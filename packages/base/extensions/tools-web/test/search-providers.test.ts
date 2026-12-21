@@ -127,11 +127,33 @@ describe('official search providers', () => {
   it('keeps API keys in the credential store and reports an unconfigured default', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agh-search-'))
     const store = credentials()
-    const admin = createSearchAdmin({ dataDir: dir, credentials: store, fetchImpl: jsonFetch({}).fetchImpl })
+    let online = true
+    const interfaces = () =>
+      online
+        ? {
+            eth0: [
+              {
+                address: '192.0.2.1',
+                netmask: '255.255.255.0',
+                family: 'IPv4' as const,
+                mac: '00:00:00:00:00:00',
+                cidr: '192.0.2.1/24',
+                internal: false,
+              },
+            ],
+          }
+        : {}
+    const admin = createSearchAdmin({
+      dataDir: dir,
+      credentials: store,
+      fetchImpl: jsonFetch({}).fetchImpl,
+      interfaces,
+    })
     const empty = await admin.handle('GET', 'search', undefined)
     expect(empty.body).toMatchObject({ configured: false, defaultProvider: null })
     const readiness = createOfficialSearchProvider({
       dataDir: dir,
+      interfaces,
       resolveSecret: (ref) => store.values.get(ref),
     })
     expect(readiness.ready?.()).toBe(false)
@@ -157,6 +179,28 @@ describe('official search providers', () => {
     })
     expect(store.values.get(searchSecretRef('brave'))).toBe(KEY)
     expect(readiness.ready?.()).toBe(true)
+    online = false
+    expect(readiness.ready?.()).toBe(false)
+    expect((await admin.handle('GET', 'search', undefined)).body).toMatchObject({
+      configured: true,
+      defaultProvider: 'brave',
+      providers: expect.arrayContaining([expect.objectContaining({ id: 'brave', ready: false })]),
+    })
+    await expect(
+      readiness.search(['agnes'], { signal: new AbortController().signal, timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'SEARCH_OFFLINE' })
+    expect(
+      await createWebSearchTool(readiness).execute({ queries: ['agnes'] }, fakeToolContext()),
+    ).toMatchObject({
+      isError: true,
+      details: { code: 'SEARCH_OFFLINE' },
+      content: [{ type: 'text', text: expect.stringContaining('no external network interface') }],
+    })
+    online = true
+    expect(readiness.ready?.()).toBe(true)
+    expect((await admin.handle('GET', 'search', undefined)).body).toMatchObject({
+      providers: expect.arrayContaining([expect.objectContaining({ id: 'brave', ready: true })]),
+    })
     // A keyed backend without its key is not ready.
     expect(createOfficialSearchProvider({ dataDir: dir, resolveSecret: () => undefined }).ready?.()).toBe(
       false,
@@ -204,6 +248,7 @@ describe('official search providers', () => {
       dataDir: dir,
       credentials: store,
       fetchImpl: jsonFetch({ results: [] }).fetchImpl,
+      interfaces: () => ({}),
       now: () => 1_000,
     })
     await admin.handle('PUT', 'search', {
@@ -221,9 +266,15 @@ describe('official search providers', () => {
     const provider = createOfficialSearchProvider({
       dataDir: dir,
       fetchImpl,
+      interfaces: () => ({}),
       now: () => 1_000,
       resolveSecret: () => undefined,
     })
+    expect((await admin.handle('GET', 'search', undefined)).body).toMatchObject({
+      configured: true,
+      providers: expect.arrayContaining([expect.objectContaining({ id: 'searxng', ready: true })]),
+    })
+    expect(provider.ready?.()).toBe(true)
     await provider.search(['one'], { signal: new AbortController().signal, timeoutMs: 1000 })
     const limited = await createWebSearchTool(provider).execute({ queries: ['two'] }, fakeToolContext())
     expect(limited.details).toEqual({ code: 'SEARCH_RATE_LIMITED' })

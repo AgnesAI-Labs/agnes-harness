@@ -37,6 +37,7 @@ type Registration = {
 /** Community adapters receive the existing facade's credential and wire path. */
 class CommunityWireAdapter extends WireAdapter {
   readonly id: string
+  declare readonly physicalSendGate?: true
   complete?: NonNullable<ModelAdapterInstance['complete']>
   constructor(
     private readonly instance: ModelAdapterInstance,
@@ -49,6 +50,13 @@ class CommunityWireAdapter extends WireAdapter {
   ) {
     super()
     this.id = instance.id
+    if (instance.physicalSendGate === true) this.physicalSendGate = true
+    const bounds = instance.localBounds?.bind(instance)
+    if (bounds)
+      this.localBounds = (route, request) => {
+        this.assertActive()
+        return bounds(route, request)
+      }
     const complete = instance.complete?.bind(instance)
     if (complete)
       this.complete = (route, request, options) => {
@@ -114,12 +122,20 @@ class CommunityWireAdapter extends WireAdapter {
           await iterator.return?.()
         })
         return {
-          next: () =>
-            lifecycle.run(async () => {
-              const result = await iterator.next()
-              if (result.done) await close()
-              return result
-            }, signal),
+          next: async () => {
+            let result: Awaited<ReturnType<typeof iterator.next>>
+            try {
+              result = await lifecycle.run(() => iterator.next(), signal)
+            } catch (error) {
+              // A rejected next() does not trigger AsyncIteratorClose. In particular,
+              // cancellation can mask a terminal yield before the adapter drains its
+              // transport. Start teardown now. The lifetime still owns cleanup failures.
+              void close().catch(() => undefined)
+              throw error
+            }
+            if (result.done) await close()
+            return result
+          },
           return: async () => {
             await close()
             return { done: true as const, value: undefined }
@@ -185,6 +201,8 @@ export class ModelAdapterRegistry extends Service {
             models: (route) => wire.models(route),
             stream: (route, request, options) => wire.stream(route, request, options),
             bindCredential: (route, value) => wire.bindCredential(route, value),
+            ...(wire.physicalSendGate ? { physicalSendGate: true as const } : {}),
+            ...(wire.localBounds ? { localBounds: wire.localBounds.bind(wire) } : {}),
             ...(wire.complete ? { complete: wire.complete.bind(wire) } : {}),
             ...(wire.count ? { count: wire.count.bind(wire) } : {}),
             ...(wire.refresh ? { refresh: wire.refresh.bind(wire) } : {}),

@@ -29,6 +29,15 @@ export type {
   CompactionReplacement,
 } from './compaction-engine.js'
 export { createCompactionThreshold } from './compaction-engine.js'
+export type {
+  BoundHistoryView,
+  BoundRefReader,
+  ContextPipelinePins,
+  ReadMode,
+  RefReply,
+  ResultPolicy,
+  ShortRef,
+} from './context-pipeline.js'
 export * from './decisions.js'
 export * from './errors.js'
 export * from './extension.js'
@@ -77,6 +86,7 @@ export * from './scheduling.js'
 export * from './search-provider.js'
 export * from './service-provider.js'
 export * from './services.js'
+export type * from './session-model.js'
 export * from './session-work.js'
 export * from './side-call.js'
 export * from './skill-install.js'

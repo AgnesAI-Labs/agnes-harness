@@ -117,7 +117,11 @@ async function pluginsOverview(page: Page, runtime: Runtime, build: StagedBuild,
     })(),
   ])
   expect(app.status()).toBe(200)
-  expect(createHash('sha256').update(await app.body()).digest('hex')).toBe(build.web)
+  expect(
+    createHash('sha256')
+      .update(await app.body())
+      .digest('hex'),
+  ).toBe(build.web)
   return overview
 }
 
@@ -145,9 +149,7 @@ async function assertLegacyOverview(
   if (!Array.isArray(features) || !Array.isArray(packages))
     throw new Error('Expected admin capability and inventory arrays')
   expect(features.includes(additiveFeature)).toBe(options.daemonSupportsAdditive)
-  expect(packages).not.toContainEqual(
-    expect.objectContaining({ additiveUiEligible: expect.anything() }),
-  )
+  expect(packages).not.toContainEqual(expect.objectContaining({ additiveUiEligible: expect.anything() }))
   if (options.installedId)
     expect(packages).toContainEqual(expect.objectContaining({ id: options.installedId }))
 }
@@ -183,7 +185,13 @@ async function attachPair(
 ) {
   await info.attach('mixed-pair.json', {
     body: JSON.stringify(
-      { launcherSha256: launcher.launcher, webSha256: launcher.web, daemonSha256: daemon.daemon, owner, ...traffic },
+      {
+        launcherSha256: launcher.launcher,
+        webSha256: launcher.web,
+        daemonSha256: daemon.daemon,
+        owner,
+        ...traffic,
+      },
       null,
       2,
     ),
@@ -216,8 +224,7 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
       expect(features).toEqual(expect.any(Array))
       expect(features).not.toContain(additiveFeature)
       const owner = await test.step('Replace only the Web launcher with the candidate entry', () =>
-        runtime.replaceWebLauncher(candidate.entry),
-      )
+        runtime.replaceWebLauncher(candidate.entry))
       const traffic = browserTraffic(page, runtime.url)
       await assertLegacyOverview(await pluginsOverview(page, runtime, candidate, true), {
         browserOptedIn: true,
@@ -236,7 +243,9 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
   })
 
   for (const marked of [false, true]) {
-    test(`old Web and launcher read new daemon management${marked ? ' with approved PostTrain' : ''}`, async ({ page }, info) => {
+    test(`old Web and launcher read new daemon management${marked ? ' with approved PostTrain' : ''}`, async ({
+      page,
+    }, info) => {
       test.skip(
         marked && !posttrainArchive,
         'Set AGH_WEB_TEST_POSTTRAIN_ARCHIVE and AGH_WEB_TEST_POSTTRAIN_SHA256 for the marked package case.',
@@ -251,7 +260,9 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
           const archive = await stagedFile(posttrainArchive, 'AGH_WEB_TEST_POSTTRAIN_ARCHIVE')
           const expected = process.env.AGH_WEB_TEST_POSTTRAIN_SHA256
           if (!expected || !/^[a-f0-9]{64}$/.test(expected))
-            throw new Error('Set AGH_WEB_TEST_POSTTRAIN_SHA256 to the reviewed archive SHA-256 in lowercase hex')
+            throw new Error(
+              'Set AGH_WEB_TEST_POSTTRAIN_SHA256 to the reviewed archive SHA-256 in lowercase hex',
+            )
           expect(await sha256(archive)).toBe(expected)
           const control = browserTraffic(page, runtime.url)
           await pluginsOverview(page, runtime, candidate, true)
@@ -271,8 +282,7 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
         } else installedId = (await install(client, legacySource)).id
 
         const owner = await test.step('Replace only the Web launcher with the baseline entry', () =>
-          runtime.replaceWebLauncher(baseline.entry),
-        )
+          runtime.replaceWebLauncher(baseline.entry))
         const traffic = browserTraffic(page, runtime.url)
         await assertLegacyOverview(await pluginsOverview(page, runtime, baseline, !marked), {
           browserOptedIn: false,
@@ -289,7 +299,9 @@ test.describe('staged Web launcher and daemon mixed versions', () => {
           const { rows } = await client.clientModules.list(profile)
           expect(rows?.find((row) => row.packageId === posttrainId)?.entryUrl).toBeUndefined()
           expect(rows).not.toContainEqual(
-            expect.objectContaining({ documentAdmission: expect.objectContaining({ kind: 'approved-additive' }) }),
+            expect.objectContaining({
+              documentAdmission: expect.objectContaining({ kind: 'approved-additive' }),
+            }),
           )
           const { rows: current } = await client.clientModules.listAdditive(profile)
           expect(current).toContainEqual(

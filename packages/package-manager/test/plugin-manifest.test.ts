@@ -193,10 +193,15 @@ describe('package.json agnes.plugins', () => {
 
   it('separates Surface-callable services from Cordis provide names', () => {
     const [entry] = parseAgnesPluginEntries('@acme/example', [
-      { apiRange: '^5.0.0', export: 'main', provide: ['clock'], services: ['data.read'] },
+      {
+        apiRange: '^5.0.0',
+        export: 'main',
+        provide: ['clock'],
+        services: ['data.read', 'fusion.previewSelection'],
+      },
     ])
     expect(entry?.provide).toEqual(['clock'])
-    expect(entry?.services).toEqual(['data.read'])
+    expect(entry?.services).toEqual(['data.read', 'fusion.previewSelection'])
     expect(Object.isFrozen(entry?.services)).toBe(true)
     expect(() =>
       parseAgnesPluginEntries('@acme/example', [
@@ -269,25 +274,33 @@ it('accepts multiple declared package kinds, preserves absence and rejects unsup
   expect(parseAgnesPluginProvides(['channel'])).toEqual(['channel'])
   expect(Object.isFrozen(parseAgnesPluginProvides(['tool', 'ui']))).toBe(true)
   for (const input of [null, 'tool', ['tool', 'tool'], ['channel', 'channel'], ['unknown'], [1]])
-    expect(() => parseAgnesPluginProvides(input)).toThrow('agnes.provides')
+    expect(() => parseAgnesPluginProvides(input)).toThrow(
+      expect.objectContaining({
+        code: 'E_PACKAGE_SOURCE',
+        detail: { diagnostics: [expect.objectContaining({ field: 'agnes.provides' })] },
+      }),
+    )
 })
 
 it('validates explicit launch blocks without inheriting them and reports static preflight stages', () => {
   const launch = { title: { en: 'Work' }, description: { en: 'Work safely' }, preset: 'safe' }
   const bundles = {
-    base: { presets: { safe: { name: 'safe' } }, launch },
+    base: { presets: { safe: { name: 'safe' } }, launch, mainSkills: ['team-routing'], lockPreset: true },
     child: { extends: ['acme/kit#base'] },
   }
   const input = { packageId: 'acme/kit', bundles }
-  expect(
-    parsePackageBundleContract(input.packageId, bundles)['acme/kit#child']?.document.launch,
-  ).toBeUndefined()
+  const parsed = parsePackageBundleContract(input.packageId, bundles)
+  expect(parsed['acme/kit#base']?.document.lockPreset).toBe(true)
+  expect(parsed['acme/kit#child']?.document.launch).toBeUndefined()
+  expect(parsed['acme/kit#child']?.document.lockPreset).toBeUndefined()
   expect(preflightPackageBundles({ ...input, stage: 'structural' }).level).toBe('structural')
   expect(preflightPackageBundles(input).level).toBe('static-references')
   expect(
     preflightPackageBundles({
       ...input,
-      bundles: { base: { ...bundles.base, launch: { ...launch, preset: 'deployment' } } },
+      bundles: {
+        base: { ...bundles.base, lockPreset: false, launch: { ...launch, preset: 'deployment' } },
+      },
     }),
   ).toMatchObject({
     level: 'deployment-dependent',
@@ -299,6 +312,12 @@ it('validates explicit launch blocks without inheriting them and reports static 
   )
   for (const invalid of [
     { base: { ...bundles.base, launch: { ...launch, preset: undefined } } },
+    { base: { ...bundles.base, lockPreset: 'yes' } },
+    { base: { presets: { safe: { name: 'safe' } }, lockPreset: true } },
+    { base: { ...bundles.base, launch: { ...launch, preset: 'deployment' }, lockPreset: true } },
+    { base: { mainSkills: ['../escape'] } },
+    { base: { mainSkills: ['team-routing', 'team-routing'] } },
+    { base: { mainSkills: [{ name: 'inline', body: 'not package data' }] } },
     { base: { extends: ['base'] } },
     { base: { extends: ['acme/kit#missing'] } },
     { base: { extends: ['acme/kit#base'] } },

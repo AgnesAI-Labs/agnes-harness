@@ -2,7 +2,11 @@ import { randomBytes } from 'node:crypto'
 import { lstatSync, watch } from 'node:fs'
 import { createPackageUiStreamAuthority, type PackageUiStreamAuthority, pluginRowSource } from '@agnes/host'
 import { hashDirectoryAsync } from '@agnes/package-manager'
-import { parseSnapshotPluginLocator, type RuntimeConvergenceReport, type RuntimeTarget } from '@agnes/plugin-runtime/host'
+import {
+  parseSnapshotPluginLocator,
+  type RuntimeConvergenceReport,
+  type RuntimeTarget,
+} from '@agnes/plugin-runtime/host'
 import { type ClientModuleRosterRow, type PluginStreamOpen, validatePackageAdminData } from '@agnes/protocol'
 
 export type AdditiveStreamLease = Readonly<{
@@ -36,7 +40,9 @@ const RELAY_DEADLINE_MS = 5000
 
 /** The only producer is the supervisor, after a fresh read of the shared additive roster. */
 export function createProfileAdditiveStreamAuthority(
-  source: AuthoritySource, lifetime: AbortSignal, tick = () => performance.now(),
+  source: AuthoritySource,
+  lifetime: AbortSignal,
+  tick = () => performance.now(),
 ): ProfileAdditiveStreamAuthority {
   const leases = new Map<string, Lease>()
   const offers = new Map<string, RelayOffer>()
@@ -46,8 +52,7 @@ export function createProfileAdditiveStreamAuthority(
   }
   const expireOffers = () => {
     const now = tick()
-    for (const [proof, offer] of offers)
-      if (offer.deadline <= now) releaseOffer(proof, offer)
+    for (const [proof, offer] of offers) if (offer.deadline <= now) releaseOffer(proof, offer)
   }
   const reserve = (lease: Lease, name: string) => {
     if (offers.size >= MAX_RELAY_OFFERS) expireOffers()
@@ -78,11 +83,17 @@ export function createProfileAdditiveStreamAuthority(
       if (!offer || offer.deadline <= tick()) throw new Error('additive-ui-stream-refused')
       const { row } = offer.lease
       const client = request.client
-      if (row.documentAdmission?.kind !== 'approved-additive' ||
-          client?.bindingDigest !== row.documentAdmission.bindingDigest ||
-          client.rowId !== row.rowId || client.revision !== row.revision || client.contentDigest !== row.contentDigest ||
-          request.scope.profileId !== row.binding?.profileId || request.owner !== row.moduleName ||
-          request.name !== offer.name) throw new Error('additive-ui-stream-refused')
+      if (
+        row.documentAdmission?.kind !== 'approved-additive' ||
+        client?.bindingDigest !== row.documentAdmission.bindingDigest ||
+        client.rowId !== row.rowId ||
+        client.revision !== row.revision ||
+        client.contentDigest !== row.contentDigest ||
+        request.scope.profileId !== row.binding?.profileId ||
+        request.owner !== row.moduleName ||
+        request.name !== offer.name
+      )
+        throw new Error('additive-ui-stream-refused')
       releaseOffer(proof, offer)
       return offer.lease
     },
@@ -93,47 +104,78 @@ export function createProfileAdditiveStreamAuthority(
     async publish(value, activeBindings, generation) {
       lifetime.throwIfAborted()
       if (epoch !== generation) throw new Error('additive-ui-stream-refused')
-      if (!value || typeof value !== 'object' || !('row' in value) || !('backendRows' in value) ||
-          !Array.isArray(value.backendRows) || !value.backendRows.length ||
-          !value.backendRows.every((id: unknown): id is string => typeof id === 'string') ||
-          !('sourceDirectory' in value) || typeof value.sourceDirectory !== 'string' ||
-          !('treeIntegrity' in value) || typeof value.treeIntegrity !== 'string' ||
-          !('name' in value) || typeof value.name !== 'string' ||
-          !('target' in value) || !value.target || typeof value.target !== 'object')
+      if (
+        !value ||
+        typeof value !== 'object' ||
+        !('row' in value) ||
+        !('backendRows' in value) ||
+        !Array.isArray(value.backendRows) ||
+        !value.backendRows.length ||
+        !value.backendRows.every((id: unknown): id is string => typeof id === 'string') ||
+        !('sourceDirectory' in value) ||
+        typeof value.sourceDirectory !== 'string' ||
+        !('treeIntegrity' in value) ||
+        typeof value.treeIntegrity !== 'string' ||
+        !('name' in value) ||
+        typeof value.name !== 'string' ||
+        !('target' in value) ||
+        !value.target ||
+        typeof value.target !== 'object'
+      )
         throw new Error('additive-ui-stream-refused')
       const checked = validatePackageAdminData('ClientModuleRosterRow', value.row)
       if (!checked.ok) throw new Error('additive-ui-stream-refused')
       const row = checked.value as ClientModuleRosterRow
       const { packageId, revision: integrity, rowId, documentAdmission, binding, moduleName } = row
       const { backendRows, sourceDirectory, treeIntegrity, target, name } = value
-      if (!packageId || !integrity || !row.enabled || row.phase !== 'ready' ||
-          documentAdmission?.kind !== 'approved-additive' || binding?.profileId !== source.profile ||
-          binding.availability !== 'active' || binding.lifetime !== 'profile' ||
-          !row.extIds?.includes(moduleName) || !row.streams?.includes(name) ||
-          !backendRows[0] || pluginRowSource(backendRows[0]) !== moduleName ||
-          !('treeHash' in target) || !('resourceRevision' in target) || !('compositeRevision' in target))
+      if (
+        !packageId ||
+        !integrity ||
+        !row.enabled ||
+        row.phase !== 'ready' ||
+        documentAdmission?.kind !== 'approved-additive' ||
+        binding?.profileId !== source.profile ||
+        binding.availability !== 'active' ||
+        binding.lifetime !== 'profile' ||
+        !row.extIds?.includes(moduleName) ||
+        !row.streams?.includes(name) ||
+        !backendRows[0] ||
+        pluginRowSource(backendRows[0]) !== moduleName ||
+        !('treeHash' in target) ||
+        !('resourceRevision' in target) ||
+        !('compositeRevision' in target)
+      )
         throw new Error('additive-ui-stream-refused')
       const { bindingDigest } = documentAdmission
       const currentTarget = () => {
         const snapshot = source.runtimeTargetSnapshot()
-        if (!snapshot ||
-            snapshot.resource.target.treeHash !== target.treeHash ||
-            snapshot.resource.target.resourceRevision !== target.resourceRevision ||
-            snapshot.resource.target.compositeRevision !== target.compositeRevision)
+        if (
+          !snapshot ||
+          snapshot.resource.target.treeHash !== target.treeHash ||
+          snapshot.resource.target.resourceRevision !== target.resourceRevision ||
+          snapshot.resource.target.compositeRevision !== target.compositeRevision
+        )
           throw new Error('additive-ui-stream-refused')
         return snapshot
       }
       const initialTarget = currentTarget()
       const backendOwner = initialTarget.tree.rows.find((item) => item.id === backendRows[0])
-      if (!backendOwner || backendOwner.disabled || backendOwner.entryRevision !== integrity ||
-          parseSnapshotPluginLocator(backendOwner.plugin)?.packageId !== packageId)
+      if (
+        !backendOwner ||
+        backendOwner.disabled ||
+        backendOwner.entryRevision !== integrity ||
+        parseSnapshotPluginLocator(backendOwner.plugin)?.packageId !== packageId
+      )
         throw new Error('additive-ui-stream-refused')
       let previousReport: RuntimeConvergenceReport | undefined
       const assertBackend = () => {
         currentTarget()
         const report = source.ordinaryConvergence()
         if (report === previousReport) return
-        if (!report.ok || !backendRows.every((id) => report.rows.some((item) => item.id === id && item.state === 'active')))
+        if (
+          !report.ok ||
+          !backendRows.every((id) => report.rows.some((item) => item.id === id && item.state === 'active'))
+        )
           throw new Error('additive-ui-stream-refused')
         previousReport = report
       }
@@ -142,8 +184,13 @@ export function createProfileAdditiveStreamAuthority(
         const lease = leases.get(bindingDigest)
         if (!lease) return
         lease.assertCurrent()
-        if (lease.row.packageId === packageId && lease.row.rowId === rowId && lease.row.revision === integrity &&
-            lease.row.contentDigest === row.contentDigest && lease.row.binding?.activationId === binding.activationId)
+        if (
+          lease.row.packageId === packageId &&
+          lease.row.rowId === rowId &&
+          lease.row.revision === integrity &&
+          lease.row.contentDigest === row.contentDigest &&
+          lease.row.binding?.activationId === binding.activationId
+        )
           return lease
       }
       const cached = matchingLease()
@@ -182,8 +229,11 @@ export function createProfileAdditiveStreamAuthority(
           approval.assertCurrent()
           assertBackend()
           const currentSource = lstatSync(sourceDirectory, { bigint: true })
-          if (currentSource.dev !== sourceStat.dev || currentSource.ino !== sourceStat.ino ||
-              currentSource.ctimeNs !== sourceStat.ctimeNs)
+          if (
+            currentSource.dev !== sourceStat.dev ||
+            currentSource.ino !== sourceStat.ino ||
+            currentSource.ctimeNs !== sourceStat.ctimeNs
+          )
             throw new Error('additive-ui-stream-refused')
         } catch (error) {
           stop()
@@ -194,15 +244,23 @@ export function createProfileAdditiveStreamAuthority(
       try {
         const watcher = watch(sourceDirectory, { recursive: true, persistent: false, signal }, stop)
         watcher.on('error', stop)
-        if ((await hashDirectoryAsync(sourceDirectory, { exclude: [], verifyFiles: freshSourceFiles, signal })) !== treeIntegrity ||
-            epoch !== generation) throw new Error('additive-ui-stream-refused')
+        if (
+          (await hashDirectoryAsync(sourceDirectory, {
+            exclude: [],
+            verifyFiles: freshSourceFiles,
+            signal,
+          })) !== treeIntegrity ||
+          epoch !== generation
+        )
+          throw new Error('additive-ui-stream-refused')
         assertCurrent()
         const concurrent = matchingLease()
         if (concurrent) {
           stop()
           return reserve(concurrent, name)
         }
-        if (leases.has(bindingDigest) || leases.size >= MAX_LEASES) throw new Error('additive-ui-stream-refused')
+        if (leases.has(bindingDigest) || leases.size >= MAX_LEASES)
+          throw new Error('additive-ui-stream-refused')
         const lease: Lease = { row, signal, assertCurrent, stop, offers: new Set() }
         const proof = reserve(lease, name)
         leases.set(bindingDigest, lease)

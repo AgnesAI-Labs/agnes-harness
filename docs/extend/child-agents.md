@@ -69,7 +69,7 @@ retaining a child or collecting its result does not spend a lifetime quota. Alre
 work retains its reservation until drained. Approval waits retain the configured timeout; an unanswered
 request reports its actual unavailable reason.
 
-The default concurrent child cap is **8**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
+The default concurrent child cap is **16**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
 
 ## Tools
 

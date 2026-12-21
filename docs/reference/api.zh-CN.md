@@ -65,6 +65,8 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 `client.session.btw(sessionId, question)` 基于当前对话回答一个旁问（1 至 4000 字符），不进 transcript：账本里只多一条 `side-call` 的费用行，模型不能调用工具；回合进行中只看到该回合之前已完成的部分。同一会话同时只能有一个旁问（`SESSION_BUSY`）；单次请求或树预算不足是 `SEMANTIC_REJECTED`（`reason: 'BUDGET'`），60 秒超时是 `REQUEST_TIMEOUT`。模型一旦被调用，超时或失败也会写入 `side-call` 费用行（标记为中断）。
 
+使用 ACP 时，先检查 `initialize` 返回的 `agentCapabilities._meta["ai.agnes.harness"].sessionBtw`。值为 `true` 时，可通过 `_agnes/session/btw` 发送 `{ sessionId, question }`，接收 `{ text, model, credits? }`。该请求和 SDK 共用会话归属校验、并发限制与预算。服务端不支持旁问时，请停用入口，避免把问题发到主对话。
+
 `_agnes/v1/session.voice.transcribe`（`sessionId`、`audio`，可选 `language`）把一段录音转成文字，`_agnes/v1/session.voice.speak`（`sessionId`、`text`，可选 `voice` 和 `speed`）返回 base64 的 `audio/mpeg`。两者都只对会话所有者开放，使用语音设置所选的语音账户；`language`、`voice` 和 `speed` 缺省时取已保存的设置。`_agnes/v1/voice.status` 不需要会话，返回 `transcribe` 和 `speech` 两项功能的状态（`available`、`unconfigured`、`no-model`、`credential-missing` 或 `ambiguous`）、所选的 `account`、没有可用账户时的 `reason`，以及已保存的 `settings`；`voice.settings.get` 和 `voice.settings.save` 读写这些设置，只接受本地所有者。见[和智能体说话](../guide/voice.zh-CN.md#费用与限制)。
 
 - **输入限制**：`audio` 是 base64 的 PCM WAV，16 kHz 单声道 16 位，长度 64 至 900,000 个 base64 字符；`text` 为 1 至 120 个 UTF-16 码元（表情符号计为 2）。超出这些 schema 边界的值是普通的 `INVALID_PARAMS`，带 `code`、`key` 和 `path`，没有 `reason`。通过 schema 之后，host 会把格式不对的 WAV 拒绝为 `INVALID_PARAMS`（`reason: 'VOICE_AUDIO_FORMAT'`），把超过 20 秒（容差半秒）的录音拒绝为 `INVALID_PARAMS`（`reason: 'VOICE_TOO_LARGE'`）。

@@ -6,13 +6,8 @@ import type { Actor, Billing, ContentBlock, InputDeliverer, SystemInput } from '
 // so the reducer and its consumers agree on one reading of each row; the ledger itself still accepts
 // any JSON for these types, so a value read out of `data` is a claim, not a guarantee.
 
-export type PlanItem = {
-  id: string
-  text: string
-  status: 'todo' | 'doing' | 'done' | 'blocked'
-  check?: string
-}
-export type PlanItems = { items: PlanItem[]; customInstructions?: string }
+export type PlanItems = NonNullable<import('@agnes/protocol/gen/session-v1').PlanItems>
+export type PlanItem = PlanItems['items'][number]
 
 export type BudgetState = {
   slot: string

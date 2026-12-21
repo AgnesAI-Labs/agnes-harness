@@ -27,9 +27,15 @@ function readEpoch(path: string): Epoch | undefined {
     if (!('prior' in value)) return { revision: value.revision }
     const { prior } = value
     if (
-      prior && typeof prior === 'object' && 'revision' in prior && revision(prior.revision) &&
-      'entryDigest' in prior && typeof prior.entryDigest === 'string' && prior.revision + 1 === value.revision
-    ) return { revision: value.revision, prior: { revision: prior.revision, entryDigest: prior.entryDigest } }
+      prior &&
+      typeof prior === 'object' &&
+      'revision' in prior &&
+      revision(prior.revision) &&
+      'entryDigest' in prior &&
+      typeof prior.entryDigest === 'string' &&
+      prior.revision + 1 === value.revision
+    )
+      return { revision: value.revision, prior: { revision: prior.revision, entryDigest: prior.entryDigest } }
   }
   throw new Error('Invalid additive UI lifecycle state')
 }
@@ -50,7 +56,10 @@ function effective(state: Epoch, entry: LockEntry | null): number {
 
 /** Reads the epoch for this installed fact. Only create under the same lock as package writers. */
 export function readPackageUiEpoch(
-  directory: string, packageId: string, entry: LockEntry | null, track = false,
+  directory: string,
+  packageId: string,
+  entry: LockEntry | null,
+  track = false,
 ): number {
   const path = epochPath(directory, packageId)
   const state = readEpoch(path)
@@ -62,18 +71,25 @@ export function readPackageUiEpoch(
 
 /** Called with the package lock immediately before atomically publishing the new lockfile. */
 export function fencePackageUiEpoch(
-  directory: string, packageId: string, old: LockEntry | null, next: LockEntry | null,
+  directory: string,
+  packageId: string,
+  old: LockEntry | null,
+  next: LockEntry | null,
 ): void {
   const path = epochPath(directory, packageId)
   const state = readEpoch(path)
   if (!state) return
   if (canonical(old) === canonical(next)) return
   const current = effective(state, old)
-  const retired = old !== null && (
-    next === null || old.integrity !== next.integrity || old.treeIntegrity !== next.treeIntegrity ||
-    old.version !== next.version || canonical(old.source) !== canonical(next.source) ||
-    (old.state.enabled && !next.state.enabled) || (old.state.trusted !== null && next.state.trusted === null)
-  )
+  const retired =
+    old !== null &&
+    (next === null ||
+      old.integrity !== next.integrity ||
+      old.treeIntegrity !== next.treeIntegrity ||
+      old.version !== next.version ||
+      canonical(old.source) !== canonical(next.source) ||
+      (old.state.enabled && !next.state.enabled) ||
+      (old.state.trusted !== null && next.state.trusted === null))
   if (retired) {
     if (!revision(current + 1)) throw new Error('Additive UI lifecycle epoch exhausted')
     // Until the lock publishes, the old installed fact still names its original epoch. The next

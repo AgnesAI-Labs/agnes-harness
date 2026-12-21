@@ -1,5 +1,4 @@
-import { type SystemPromptSaveParams, type SystemPromptSnapshot, validateAgainst } from '@agnes/protocol'
-import { SystemPromptSnapshot as Schema } from '@agnes/protocol/gen/agnes-v1'
+import { type SystemPromptSaveParams, type SystemPromptSnapshot, validateMethod } from '@agnes/protocol'
 /**
  * A save made against a revision that is no longer stored: another window saved first. `current` is
  * that saved value with its revision; keep the draft, show `current`, and save again against it.
@@ -37,10 +36,11 @@ export function systemPromptApi(fetcher: typeof fetch = fetch) {
     if (
       response.status === 409 &&
       conflict?.code === 'CONFIG_REVISION_CONFLICT' &&
-      validateAgainst(Schema, conflict.current).ok
+      validateMethod('_agnes/v1/systemPrompt.save', 'result', conflict.current).ok
     )
       throw new SystemPromptConflict(conflict.current as SystemPromptSnapshot)
-    if (!response.ok || !validateAgainst(Schema, result).ok) throw new Error('Prompt unavailable')
+    const method = input ? '_agnes/v1/systemPrompt.save' : '_agnes/v1/systemPrompt.get'
+    if (!response.ok || !validateMethod(method, 'result', result).ok) throw new Error('Prompt unavailable')
     return result as SystemPromptSnapshot
   }
   return {

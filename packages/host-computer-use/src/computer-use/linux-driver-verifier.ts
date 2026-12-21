@@ -3,6 +3,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { authorizedDriverCommand } from './dispatch-authorization.js'
 import type { ComputerUseDriverLock } from './driver-lock.js'
 import type { VerifiedLinuxComputerUseDriver } from './linux-driver-backend.js'
 
@@ -95,7 +96,7 @@ export async function verifyLinuxComputerUseDriver(
     throw new Error('Computer Use Linux driver tree does not match the locked release')
   const version = lock.source.tag.slice('cua-driver-rs-v'.length)
   const executablePath = join(directory, 'cua-driver')
-  const result = await (dependencies.run ?? run)(executablePath, ['--version'])
+  const result = await authorizedDriverCommand(() => (dependencies.run ?? run)(executablePath, ['--version']))
   if (result.stdout.trim() !== `cua-driver ${version}` || result.stderr.trim())
     throw new Error('Computer Use Linux driver version differs from the lock')
   return Object.freeze({

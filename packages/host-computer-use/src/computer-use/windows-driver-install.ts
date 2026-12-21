@@ -10,6 +10,7 @@ import {
   windowsReadPrivateTextSync,
   windowsWritePrivateFile,
 } from '@agnes/system-node'
+import { checkDriverPreparation } from './dispatch-authorization.js'
 import { type ComputerUseDriverLock, inspectComputerUseDriverLock } from './driver-lock.js'
 import { connectComputerUseDriver } from './fake/connection.js'
 import {
@@ -605,7 +606,7 @@ export async function installOrUpdateLockedWindowsComputerUseDriver(input: {
   const dependencies = input.dependencies ?? {}
   const signal = input.signal ?? new AbortController().signal
   return withRootQueue(root, async () => {
-    signal.throwIfAborted()
+    checkDriverPreparation(signal)
     const ensure = dependencies.ensurePrivateDirectory ?? windowsEnsurePrivateDirectorySync
     ensure(root)
     const unlock = await acquireProcessLock(root, dependencies)
@@ -627,7 +628,7 @@ export async function installOrUpdateLockedWindowsComputerUseDriver(input: {
             verified,
           })
         } catch {
-          signal.throwIfAborted()
+          checkDriverPreparation(signal)
           const lkg = before.lastKnownGood
           if (lkg && lkg.directory !== before.active.directory) {
             try {
@@ -646,7 +647,7 @@ export async function installOrUpdateLockedWindowsComputerUseDriver(input: {
                 verified,
               })
             } catch {
-              signal.throwIfAborted()
+              checkDriverPreparation(signal)
             }
           }
           // Do not overwrite or delete the suspect directory. Reinstall the exact current lock into
@@ -712,7 +713,7 @@ export async function installOrUpdateLockedWindowsComputerUseDriver(input: {
           verified,
         })
       } catch (candidateError) {
-        signal.throwIfAborted()
+        checkDriverPreparation(signal)
         if (!before.active) throw candidateError
         try {
           const verified = await verifyStoredHealthyRecord(root, before.active, dependencies, signal)
@@ -723,6 +724,7 @@ export async function installOrUpdateLockedWindowsComputerUseDriver(input: {
             verified,
           })
         } catch (rollbackError) {
+          checkDriverPreparation(signal)
           throw new AggregateError(
             [candidateError, rollbackError],
             'Computer Use candidate and active fallback are both unavailable',
@@ -749,7 +751,7 @@ export async function recoverLockedWindowsComputerUseDriver(input: {
   const dependencies = input.dependencies ?? {}
   const signal = input.signal ?? new AbortController().signal
   return withRootQueue(root, async () => {
-    signal.throwIfAborted()
+    checkDriverPreparation(signal)
     const ensure = dependencies.ensurePrivateDirectory ?? windowsEnsurePrivateDirectorySync
     ensure(root)
     const unlock = await acquireProcessLock(root, dependencies)
@@ -761,7 +763,7 @@ export async function recoverLockedWindowsComputerUseDriver(input: {
         await (dependencies.health ?? probeWindowsComputerUseDriverHealth)(verified, signal)
         return Object.freeze({ state: current, verified, rolledBack: false })
       } catch (activeError) {
-        signal.throwIfAborted()
+        checkDriverPreparation(signal)
         const lkg = current.lastKnownGood
         if (!lkg || lkg.directory === current.active.directory)
           throw new AggregateError(
@@ -781,6 +783,7 @@ export async function recoverLockedWindowsComputerUseDriver(input: {
           await writeState(root, after, dependencies)
           return Object.freeze({ state: after, verified, rolledBack: true })
         } catch (rollbackError) {
+          checkDriverPreparation(signal)
           throw new AggregateError(
             [activeError, rollbackError],
             'Computer Use active driver and LKG are both unhealthy',

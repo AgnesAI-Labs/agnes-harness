@@ -52,7 +52,7 @@ describe('signal ladder', () => {
     expect(exits).toEqual([143])
     await tick(80)
     expect(seen).toEqual(['cancel', 'close'])
-    expect(exits).toEqual([143, 130])
+    expect(exits).toEqual([143])
   })
 
   // A shutdown that overran the grace used to exit twice: once when the timer fired and again when

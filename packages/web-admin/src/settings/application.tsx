@@ -4,7 +4,6 @@ import {
   Icon,
   SettingsBlock,
   SettingsGroup,
-  SettingsPageDescription,
   SettingsSection,
   SettingsSubpage,
   SettingsTechnicalDetails,
@@ -101,12 +100,6 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
   }
   return (
     <>
-      <SettingsPageDescription>
-        {tr(
-          'An application changes the name, home page, navigation and available agents. Existing conversations keep their settings.',
-          '应用会改变名称、首页、导航和可选智能体。已有对话保留原来的运行设置。',
-        )}
-      </SettingsPageDescription>
       <div className="application-settings">
         {!state && <SettingsBlock state={error || resource.error ? 'error' : 'loading'} onReload={refresh} />}
         {error && state && <p role="alert">{error}</p>}
@@ -192,10 +185,10 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
           >
             <div className="agnes-settings-stack" data-testid="application-preview-page">
               <ApplicationPreviewSummary preview={preview} application />
-              <p className="agnes-settings-note">
+              <p className="agnes-settings-note" data-testid="application-preview-scope">
                 {tr(
-                  'You can switch applications again from the sidebar.',
-                  '可随时通过侧栏的“切换应用”回到此页。',
+                  'Existing conversations keep their current settings. You can switch applications again from the sidebar.',
+                  '已有对话保持原运行设置。可随时通过侧栏的“切换应用”回到此页。',
                 )}
               </p>
               <div className="home-push-actions">
@@ -221,14 +214,17 @@ export function ApplicationPanel({ api, canSave }: { api?: PluginAdminApi | unde
             </div>
           </SettingsSubpage>
         )}
-        <SettingsTechnicalDetails title={tr('Recovery tools', '恢复工具')}>
+        <SettingsTechnicalDetails icon="shield" title={tr('Recovery tools', '恢复工具')}>
           <p>
             <a href="/?admin">{tr('Host recovery', '宿主恢复')}</a> · <code>{clearCommand}</code>
           </p>
         </SettingsTechnicalDetails>
       </div>
       {state && (
-        <SettingsTechnicalDetails title={tr('Advanced interface choices', '高级界面选择')}>
+        <SettingsTechnicalDetails
+          icon="sliders-horizontal"
+          title={tr('Advanced interface bindings', '高级界面绑定详情')}
+        >
           <InterfaceImplementations
             api={api}
             state={state}

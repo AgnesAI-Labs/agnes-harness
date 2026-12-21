@@ -1,3 +1,4 @@
+import type { PackageAdminService } from '@agnes/daemon-admin/packages/index'
 import type { BoundWakeService } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { AdditiveServiceAdmission, Host } from '@agnes/host'
@@ -7,32 +8,47 @@ import {
   type ProfileServiceOperationParams,
   rpcError,
 } from '@agnes/protocol'
-import type { PackageAdminService } from '@agnes/daemon-admin/packages/index'
 
 type Runtime = NonNullable<Host['profileServices']>
 type ProfileCalls = {
-  call(params: ProfileServiceCallParams, credential: unknown, signal?: AbortSignal): ReturnType<Runtime['call']>
-  readOperation(params: ProfileServiceOperationParams, credential: unknown): ReturnType<Runtime['readOperation']>
+  call(
+    params: ProfileServiceCallParams,
+    credential: unknown,
+    signal?: AbortSignal,
+  ): ReturnType<Runtime['call']>
+  readOperation(
+    params: ProfileServiceOperationParams,
+    credential: unknown,
+  ): ReturnType<Runtime['readOperation']>
   callAdditive?(
-    params: ProfileServiceCallParams, credential: unknown, signal: AbortSignal, authority: AdditiveServiceAdmission,
+    params: ProfileServiceCallParams,
+    credential: unknown,
+    signal: AbortSignal,
+    authority: AdditiveServiceAdmission,
   ): ReturnType<Runtime['call']>
   readAdditiveOperation?(
-    params: ProfileServiceOperationParams, credential: unknown, signal: AbortSignal, authority: AdditiveServiceAdmission,
+    params: ProfileServiceOperationParams,
+    credential: unknown,
+    signal: AbortSignal,
+    authority: AdditiveServiceAdmission,
   ): ReturnType<Runtime['readOperation']>
 }
 /** Fixed profile ingress. A page cannot submit actor, role, owner, profile or approval proof. */
 export function registerProfileServices(
   ep: LocalEndpoint,
-  runtime: Pick<Runtime, 'listDecisions' | 'answerDecision'> & ProfileCalls & {
-    listDecisionState?(credential: unknown): Promise<{
-      principal: { id: string; org: string }
-      decisions: import('@agnes/protocol').DecisionSnapshot[]
-    }>
-  },
+  runtime: Pick<Runtime, 'listDecisions' | 'answerDecision'> &
+    ProfileCalls & {
+      listDecisionState?(credential: unknown): Promise<{
+        principal: { id: string; org: string }
+        decisions: import('@agnes/protocol').DecisionSnapshot[]
+      }>
+    },
   wakes?: BoundWakeService,
   barrier?: Host['activationBarrier'],
   requireSessionRead?: (method: string, sessionId: string, call: CallContext) => void,
-  authorizeClient?: (input: Omit<Parameters<NonNullable<PackageAdminService['authorizeAdditiveClient']>>[0], 'profile'>) => Promise<AdditiveServiceAdmission>,
+  authorizeClient?: (
+    input: Omit<Parameters<NonNullable<PackageAdminService['authorizeAdditiveClient']>>[0], 'profile'>,
+  ) => Promise<AdditiveServiceAdmission>,
 ): void {
   const serviceCredential = (call: CallContext, params: { extension: string; service: string }) => {
     const { conn } = call
@@ -53,10 +69,22 @@ export function registerProfileServices(
       grants: [{ extension: params.extension, name: params.service, range: '*' }],
     }
   }
-  const verifyClient = async (params: ProfileServiceCallParams | ProfileServiceOperationParams, call: CallContext) => {
-    if (!params.clientModule || !authorizeClient || call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
+  const verifyClient = async (
+    params: ProfileServiceCallParams | ProfileServiceOperationParams,
+    call: CallContext,
+  ) => {
+    if (
+      !params.clientModule ||
+      !authorizeClient ||
+      call.conn.authKind !== 'local' ||
+      call.conn.credentialKind !== 'local'
+    )
       throw rpcError('CAPABILITY_DENIED')
-    const authority = await authorizeClient({ ...params.clientModule, extension: params.extension, service: params.service })
+    const authority = await authorizeClient({
+      ...params.clientModule,
+      extension: params.extension,
+      service: params.service,
+    })
     call.signal.throwIfAborted()
     return authority
   }
@@ -92,7 +120,10 @@ export function registerProfileServices(
         if (!requireSessionRead) throw rpcError('CAPABILITY_DENIED')
         requireSessionRead('extension.callScoped', sessionId, call)
       }
-      const credential = { ...serviceCredential(call, p), ...(p.sessionReads !== undefined ? { sessionReads } : {}) }
+      const credential = {
+        ...serviceCredential(call, p),
+        ...(p.sessionReads !== undefined ? { sessionReads } : {}),
+      }
       const { clientModule, ...request } = p
       if (!clientModule) return runtime.call(p, credential, call.signal)
       const dispatch = runtime.callAdditive

@@ -315,6 +315,7 @@ function mergeHistoryState(
  */
 export function bindHomeRouting(): () => void {
   let restoring = false
+  let skillsWorkspace: string | undefined
   const readLocation = () => {
     const params = new URLSearchParams(location.search)
     if (!backendFrame() && params.has('remote')) return
@@ -328,28 +329,32 @@ export function bindHomeRouting(): () => void {
         const kind = params.get('kind')
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
+        const nextWorkspace = skillsWorkspaceId(params)
+        const sameWorkspace = skillsWorkspace === nextWorkspace
+        skillsWorkspace = nextWorkspace
         if (destination !== page) {
           const url = new URL(location.href)
           url.searchParams.set('page', destination)
           history.replaceState(history.state, '', preserveRouteParams(url))
         }
-        if (owner) {
-          const ref = `${owner}#${destination}`
-          const saved = readSavedHomeSelection(history.state, ref)
-          const selection =
-            saved !== undefined
-              ? saved
-              : tab || segment
-                ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) }
-                : undefined
-          homeNavigation.openRef(ref, selection)
-        } else {
-          const selection =
-            tab || segment || kind
-              ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}), ...(kind ? { kind } : {}) }
+        const ref = owner ? `${owner}#${destination}` : undefined
+        const current = homeNavigation.getSnapshot()
+        const saved = ref ? readSavedHomeSelection(history.state, ref) : undefined
+        const selection =
+          saved !== undefined
+            ? saved
+            : tab || segment || (!ref && kind)
+              ? {
+                  ...(tab ? { tab } : {}),
+                  ...(segment ? { segment } : {}),
+                  ...(!ref && kind ? { kind } : {}),
+                }
               : undefined
-          homeNavigation.open(destination, selection)
-        }
+        const sameSelection = JSON.stringify(current?.selection) === JSON.stringify(selection)
+        // The settings address can traverse history without changing the page underneath it.
+        if (sameWorkspace && current?.id === destination && current.pageRef === ref && sameSelection) return
+        if (ref) homeNavigation.openRef(ref, selection)
+        else homeNavigation.open(destination, selection)
       } else homeNavigation.close()
     } finally {
       restoring = false
@@ -395,6 +400,7 @@ export function bindHomeRouting(): () => void {
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')
+    skillsWorkspace = skillsWorkspaceId(url.searchParams)
     const address = preserveRouteParams(url)
     const urlChanged = new URL(address, url.origin).href !== before
     const clonedSelection = isPluginPage ? cloneBoundedSelection(requested?.selection) : undefined

@@ -1,6 +1,7 @@
 import { type InputHTMLAttributes, useEffect, useRef, useState } from 'react'
 import { PLUGIN_CONFIG_NAMESPACE, pluginConfigCatalog } from './locales/plugin-config.js'
 import { SettingsInput, SettingsSelect } from './settings-layout.js'
+import { StatusDot } from './ui/status-dot.js'
 import { useUiText } from './ui-locale.js'
 
 /** Partial reference typing stays local; plaintext never enters the configuration draft. */
@@ -78,7 +79,18 @@ export function PluginSchemaSecret({
           }
         }}
       />
-      <p role={invalid ? 'alert' : undefined}>{t('secretHelp')}</p>
+      <div className="plugin-schema-secret-meta">
+        {!invalid && reference(text) && (
+          <span
+            className="plugin-schema-secret-status"
+            data-testid={`plugin-config-credential-status${path || '/'}`}
+          >
+            <StatusDot tone="success" />
+            {t('credential.configured')}
+          </span>
+        )}
+        <p role={invalid ? 'alert' : undefined}>{t('secretHelp')}</p>
+      </div>
     </>
   )
 }

@@ -19,10 +19,10 @@ model:
     verifier: { route: default, model: default }
   prompt_sections: [persona, environment, tools-available, coding-doctrine]
 disclosure: standard
-tools: { core: [read, write, edit, shell, grep, find, ls, todo, web_fetch, web_search, ask_user_question, ui_guide, ui_render, ui_update, ui_close, ui_submit, present, generate_image, generate_video, job_output, job_list, job_kill, schedule_create, schedule_list, schedule_update, schedule_delete] }
+tools: { core: [read, write, edit, shell, grep, find, ls, todo, update_plan, web_fetch, web_search, ask_user_question, ui_guide, ui_render, ui_update, ui_close, ui_submit, present, generate_image, generate_video, job_output, job_list, job_kill, schedule_create, schedule_list, schedule_update, schedule_delete] }
 mcp: { defer: true }
 # No cumulative step ceiling: completion, cancellation and failure end a normal task.
 budget: { per_request_cap: 4000, max_steps: null }
-subagent: { max_depth: 1, max_fan_out: 8 }
+subagent: { max_depth: 1, max_fan_out: 16 }
 ext_ui: { input: prompt, unattended: decline }
 hooks: [session_start, tool_call, tool_result, format_deviation]

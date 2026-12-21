@@ -18,6 +18,7 @@ import type {
 } from './reconcile/contracts.js'
 import { createReconcileLifecycle } from './reconcile/lifecycle.js'
 import { createRosterNavigation } from './reconcile/navigation.js'
+import { activationPlan, isRealBrowser, isSidebarModule, orderedModules } from './reconcile/priority.js'
 import { validDocumentAdmission } from './reconcile/roster.js'
 import { prepareDocumentStyles } from './reconcile/styles.js'
 
@@ -352,6 +353,8 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           return !roster.additiveUnavailable
         case 'approved-presentation':
           return !reloadRequired && !roster.presentationUnavailable
+        default:
+          return false
       }
     })
     if (!reloadRequired && !roster.presentationUnavailable) return { ...roster, modules: selected }
@@ -432,9 +435,10 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
         const removalEpoch = ++state.epoch
         const preserveFailure = retiredAdditive.has(rowId) && state.phase === 'failed'
         const previous = state.active ?? state.target
-        const declaration = previous?.documentAdmission.kind !== 'approved-additive' && previous
-          ? navigation.describe(previous)
-          : undefined
+        const declaration =
+          previous?.documentAdmission.kind !== 'approved-additive' && previous
+            ? navigation.describe(previous)
+            : undefined
         state.target = undefined
         stopVisibleStyles(state)
         state.cleanup = {
@@ -479,21 +483,12 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       fail(rowId, state, 'row-alias')
     }
     if (!reloads) return waits
-    const additive = roster.modules.flatMap((mod) =>
-      mod.documentAdmission.kind === 'approved-additive'
-        ? [{ mod, time: Date.parse(mod.documentAdmission.approvedAt) }]
-        : [],
-    )
-    additive.sort((a, b) => a.time - b.time || rowKey(a.mod).localeCompare(rowKey(b.mod), 'en'))
     let previousAdditive: Promise<void> | undefined
-    const ordered = additive.length
-      ? [
-          ...roster.modules.filter((row) => row.documentAdmission.kind !== 'approved-additive'),
-          ...additive.map(({ mod }) => mod),
-        ]
-      : roster.modules
-    for (const mod of ordered) {
-      const rowId = rowKey(mod)
+    const prioritizeNav = isRealBrowser()
+    const entries = orderedModules(wanted, prioritizeNav)
+    const homeEntryWaits: Promise<void>[] = []
+    const navWaits: Promise<void>[] = []
+    for (const [rowId, mod] of entries) {
       const isAdditive = mod.documentAdmission.kind === 'approved-additive'
       if (blockedRows.has(rowId)) continue
       const state = stateOf(rowId)
@@ -561,12 +556,19 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
+      const { gates, deferOffscreen } = activationPlan(mod, forced, prioritizeNav, homeEntryWaits, navWaits)
       // Start code/style preparation independently, but assign global registration seats in order.
       if (isAdditive) previousAdditive ??= Promise.allSettled(waits).then(() => {})
-      const applied = applyTarget(rowId, state, mod, isAdditive ? previousAdditive : undefined)
+      const applied = applyTarget(rowId, state, mod, gates, isAdditive ? previousAdditive : undefined)
       if (isAdditive) previousAdditive = Promise.allSettled([previousAdditive, applied]).then(() => {})
       if (forced) reloads.work.set(mod, applied)
-      waits.push(applied)
+      // Additive registration already waits for the release modules. Never feed it back into their gates.
+      if (prioritizeNav && !isAdditive) {
+        if (mod.homeEntries?.length) homeEntryWaits.push(applied)
+        else if (isSidebarModule(mod)) navWaits.push(applied)
+      }
+      if (!deferOffscreen) waits.push(applied)
+      else void applied.catch(() => undefined)
     }
     return waits
   }
@@ -708,7 +710,9 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     if (!presentationUnavailable) presentationRetryAttempt = 0
     if (!additiveUnavailable) additiveRetryAttempt = 0
     if (source.available?.() !== true) return
-    const presentationDelay = presentationUnavailable ? AUTHORITY_RETRY_DELAYS[presentationRetryAttempt] : undefined
+    const presentationDelay = presentationUnavailable
+      ? AUTHORITY_RETRY_DELAYS[presentationRetryAttempt]
+      : undefined
     const additiveDelay = additiveUnavailable ? AUTHORITY_RETRY_DELAYS[additiveRetryAttempt] : undefined
     // One read checks both authorities. Keep the legacy cadence when both need a retry.
     const delay = presentationDelay ?? additiveDelay

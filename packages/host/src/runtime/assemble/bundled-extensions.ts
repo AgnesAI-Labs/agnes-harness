@@ -160,7 +160,7 @@ export function createBundledExtensions(
     shutdown: (source, context) => dispatchExtensionShutdown(source, context),
     reservedTool: (name, rowId) => {
       const owner = reservedTools.get(reservedToolName(name))
-      return owner !== undefined && owner !== rowId
+      return owner !== undefined && owner !== rowId ? owner : false
     },
     governance: new Map(
       pkgs.grants.governance().map((extensionId) => {

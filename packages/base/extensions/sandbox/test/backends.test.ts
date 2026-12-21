@@ -160,6 +160,10 @@ describe('closed-network backend compilers', () => {
       expect(backend.confine(['true'], { ...options, network: 'allow' })[2]).toContain(trust)
       expect(backend.confine(['true'], { ...options, networkAllow: ['*'] })[2]).toContain(trust)
       expect(backend.confine(['true'], options)[2]).not.toContain('mach-lookup')
+      const build = ['dotnet', 'build', 'app.csproj']
+      expect(backend.confine(build, { ...options, network: 'allow' }).slice(3)).toEqual(build)
+      const app = ['sh', '-c', 'dotnet app.dll']
+      expect(backend.confine(app, options).slice(3)).toEqual(app)
     }
   })
 

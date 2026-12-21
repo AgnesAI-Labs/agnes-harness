@@ -10,6 +10,7 @@ import {
   DEFAULT_ENABLED_BUNDLED_PACKAGES,
   hashDirectory,
   OPTIONAL_BUNDLED_PACKAGES,
+  readBundleMainSkill,
 } from '@agnes/package-manager'
 import { build } from 'esbuild'
 import { afterEach, expect, it } from 'vitest'
@@ -31,7 +32,7 @@ it.each([
   roots.push(root)
   const output = join(root, 'runtime')
   await copyBundledPlugins(output)
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((pkg) => pkg.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
   // The release digest is the same formula boot would otherwise compute over the final payload.
   const payload = { root: output, path: `bundled-plugins/${helper.name}` }
   expect(bundledPluginDigest(payload)).toBe(hashDirectory(join(output, payload.path)))
@@ -200,10 +201,38 @@ it('ships the optional judgment payload with its callable plugin and release dig
   expect(bundle).not.toContain('from "@agnes/core"')
 })
 
-it('ships the default Superagent payload with its resource folders, callable plugin and release digest', async () => {
+it('ships the optional knowledge payload with a bundle generated from packages/knowledge', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agnes-knowledge-delivery-'))
+  roots.push(root)
+  await copyBundledPlugins(root)
+  const payload = join(root, 'bundled-plugins', 'knowledge')
+  expect((await readdir(payload)).sort()).toEqual([
+    'LICENSE',
+    'NOTICE',
+    'README.md',
+    'index.mjs',
+    'package.json',
+  ])
+  expect(bundledPluginDigest({ root, path: 'bundled-plugins/knowledge' })).toBe(hashDirectory(payload))
+  expect(JSON.parse(await readFile(join(root, BUNDLED_PLUGIN_DIGESTS), 'utf8'))).toHaveProperty(
+    'bundled-plugins/knowledge',
+    hashDirectory(payload),
+  )
+  // @agnes/extension-api and @agnes/protocol are host-provided; check the bundle text instead of loading it.
+  const bundle = await readFile(join(payload, 'index.mjs'), 'utf8')
+  expect(bundle).toMatch(/^export \{[^}]*\bknowledgePlugin\b[^}]*\}/m)
+  expect(bundle).not.toContain('from "@agnes/core"')
+  expect(bundle).not.toMatch(/from "@agnes\/(?!extension-api"|protocol")/)
+})
+
+it('ships the default agents with their resource folders, callable plugin and release digest', async () => {
   const root = await mkdtemp(join(tmpdir(), 'agnes-superagent-delivery-'))
   roots.push(root)
   await copyBundledPlugins(root)
+  const fusion = join(root, 'bundled-plugins', 'fusion-x')
+  const handbook = readBundleMainSkill(fusion, 'subagent-coordination')
+  expect(handbook.body).toContain('Task-Shape Routing Matrix')
+  expect(bundledPluginDigest({ root, path: 'bundled-plugins/fusion-x' })).toBe(hashDirectory(fusion))
   // Superagent reads its generated prompts, skills and locale folders next to its entry.
   const superagent = join(root, 'bundled-plugins', 'superagent')
   expect((await readdir(superagent)).sort()).toEqual([

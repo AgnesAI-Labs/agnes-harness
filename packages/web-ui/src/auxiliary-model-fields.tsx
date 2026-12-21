@@ -1,9 +1,9 @@
 import type { AuxiliaryModelSlots } from '@agnes/protocol'
 import type { ReactNode } from 'react'
 import { fallbackT, type Translate } from './locales/index.js'
+import { ModelFieldSelect } from './model-picker/field.js'
 import { SettingsGroup, SettingsItem } from './settings-layout.js'
 import { Badge } from './ui/badge.js'
-import { SettingsPickerSelect } from './ui/picker-select.js'
 
 /** `label` names the account the model comes from and `name` the model; ids are only the fallback. */
 export type AuxiliaryModelOption = { route: string; id: string; label?: string; name?: string }
@@ -28,9 +28,9 @@ function PickedSelect({
   children: ReactNode
 }) {
   return (
-    <SettingsPickerSelect {...props} label={label} onChange={(event) => onChange(event.target.value)}>
+    <ModelFieldSelect {...props} label={label} onChange={(event) => onChange(event.target.value)}>
       {children}
-    </SettingsPickerSelect>
+    </ModelFieldSelect>
   )
 }
 export function AuxiliaryModelFields({
@@ -116,6 +116,7 @@ export function AuxiliaryModelFields({
               {models.map((model) => (
                 <option
                   key={JSON.stringify([model.route, model.id])}
+                  data-model-id={model.id}
                   value={JSON.stringify([model.route, model.id])}
                 >
                   {auxiliaryModelLabel(model)}

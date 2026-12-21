@@ -30,6 +30,7 @@ export async function readNavigationCardsPage(
     (q) => session.scan(q),
     { lane: session.lane, afterSeq: input.afterSeq, toSeq: head },
     {
+      checkpointOwner: session,
       limit: input.limit,
       fits: (items) => envelope + encodedBytes(items) - 2 <= NAVIGATION_CARDS_PAGE_BYTES,
     },

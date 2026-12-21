@@ -58,6 +58,31 @@ describe('api command', () => {
     expect(r.endpoint.calls.at(-1)).toMatchObject({ params: { limit: 2 } })
   })
 
+  it('submits an MCP tool review with the exact definition and expected revision', async () => {
+    const params = {
+      profile: 'local-dev',
+      serverId: 'fixture',
+      expectedRevision: 'a'.repeat(64),
+      clientId: 'cli-fixture',
+      commandId: 'review-fixture',
+      definition: {
+        serverId: 'fixture',
+        displayName: 'Fixture',
+        transport: { kind: 'http', url: 'https://fixture.invalid/mcp' },
+        secretBinding: { kind: 'none' },
+        toolReviews: [{ digest: 'b'.repeat(64), decision: 'rejected', reason: 'Fixture review evidence' }],
+      },
+    }
+    stdin.text = JSON.stringify(params)
+    const receipt = { operationId: 'resource-review-fixture', state: 'received' }
+    const result = await run(['mcp.servers.update', '--params', '-', '--json'], {
+      '_agnes/v1/mcp.servers.update': () => receipt,
+    })
+    expect(result.exit).toBe(0)
+    expect(result.endpoint.calls.at(-1)).toMatchObject({ method: '_agnes/v1/mcp.servers.update', params })
+    expect(JSON.parse(result.out)).toEqual(receipt)
+  })
+
   it('shows a daemon refusal on stderr and exits 1, for an admin method without an admin connection', async () => {
     const r = await run(['config.get'], {
       '_agnes/v1/config.get': () => {

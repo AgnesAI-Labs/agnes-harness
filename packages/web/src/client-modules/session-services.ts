@@ -1,10 +1,18 @@
+import { validateAgainst } from '@agnes/protocol'
+import { ClientModuleHandoffResult } from '@agnes/protocol/gen/package-admin'
 import { JsonRpcError } from '@agnes/sdk/browser'
-import type { ClientEffectCaller, ClientServiceCaller } from '@agnes/web-client'
+import type { ClientEffectCaller, ClientHandoffCaller, ClientServiceCaller } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
 
 export function clientSessionServices(t: Translate) {
   const call = async (
-    request: { rowId: string; bindingDigest?: string; sessionId: string; service: string; input: Record<string, unknown> },
+    request: {
+      rowId: string
+      bindingDigest?: string
+      sessionId: string
+      service: string
+      input: Record<string, unknown>
+    },
     options: { commandId: string } | { signal: AbortSignal },
   ) => {
     const commandId = 'commandId' in options ? options.commandId : undefined
@@ -34,16 +42,42 @@ export function clientSessionServices(t: Translate) {
     return body.output
   }
   const clientServiceCaller: ClientServiceCaller = (module, sessionId, service, input, signal) =>
-    call({
-      rowId: module.rowId ?? module.packageId,
-      ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
-      sessionId, service, input,
-    }, { signal })
+    call(
+      {
+        rowId: module.rowId ?? module.packageId,
+        ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
+        sessionId,
+        service,
+        input,
+      },
+      { signal },
+    )
   const clientEffectCaller: ClientEffectCaller = (module, sessionId, service, commandId, input) =>
-    call({
-      rowId: module.rowId ?? module.packageId,
-      ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
-      sessionId, service, input,
-    }, { commandId })
-  return { clientServiceCaller, clientEffectCaller }
+    call(
+      {
+        rowId: module.rowId ?? module.packageId,
+        ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
+        sessionId,
+        service,
+        input,
+      },
+      { commandId },
+    )
+  const clientHandoffCaller: ClientHandoffCaller = async (request, signal) => {
+    const response = await fetch('/api/client-modules/handoffs', {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(request),
+    })
+    if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
+    const result = validateAgainst<ClientModuleHandoffResult>(
+      ClientModuleHandoffResult,
+      await response.json(),
+    )
+    if (!result.ok) throw new Error(t('app.plugin.serviceUnavailable'))
+    return result.value
+  }
+  return { clientServiceCaller, clientEffectCaller, clientHandoffCaller }
 }

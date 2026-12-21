@@ -1,5 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
-import { boundToolResult } from '@agnes/core-effects/effects/tool-dispatch'
+import { boundHookToolResult, validProcessReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import { type HookEvent, type HookReturnMap, redactSecrets } from '@agnes/extension-api'
 import { HOOK_TABLE, inspectJsonData, validateAgainst, validateHook } from '@agnes/protocol'
 import type { ContextReturn } from '@agnes/protocol/gen/hooks'
@@ -24,6 +24,12 @@ const authorToolResult = Type.Object(
               ),
             ]),
           ),
+          exitCode: Type.Optional(Type.Union([Type.Integer({ minimum: 0 }), Type.Null()])),
+          signal: Type.Optional(
+            Type.Union([Type.String({ pattern: '^SIG[A-Z0-9]+$', maxLength: 32 }), Type.Null()]),
+          ),
+          timedOut: Type.Optional(Type.Boolean()),
+          providerExecuted: Type.Optional(Type.Literal(true)),
           isError: Type.Optional(Type.Boolean()),
           details: Type.Optional(JsonValue),
           structured: Type.Optional(JsonValue),
@@ -82,7 +88,7 @@ function contextWire(snapshot: unknown): ContextReturn {
 }
 
 /** Largest tool result a hook may hand back before the session's own budget cuts it down. */
-const HOOK_TOOL_RESULT_MAX_BYTES = 16_777_216
+export const HOOK_TOOL_RESULT_MAX_BYTES = 16_777_216
 
 /**
  * Closed author return validation. Never execute getters or reuse an extension-owned object.
@@ -93,6 +99,7 @@ export function authorHookReturn<E extends HookEvent>(
   event: E,
   value: unknown,
   resultMaxBytes = Number.POSITIVE_INFINITY,
+  resultOwner?: object,
 ): HookReturnMap[E] {
   if (HOOK_TABLE[event].category === 'observe') {
     if (value !== undefined || !validateHook(event, 'return', null).ok) invalid()
@@ -104,11 +111,14 @@ export function authorHookReturn<E extends HookEvent>(
   )
   if (!inspected.ok) invalid()
   const snapshot =
-    event === 'tool_result' ? boundedHookResult(inspected.value, resultMaxBytes) : inspected.value
+    event === 'tool_result'
+      ? boundedHookResult(inspected.value, resultMaxBytes, resultOwner)
+      : inspected.value
   if (event === 'context') contextWire(snapshot)
   else if (event === 'tool_result') {
     if (!validateAgainst(authorToolResult, snapshot).ok) invalid()
-    const { reminder } = snapshot as HookReturnMap['tool_result']
+    const { result, reminder } = snapshot as HookReturnMap['tool_result']
+    if (result && !validProcessReceipt(result)) invalid()
     if (reminder !== undefined) {
       if (!validateHook(event, 'return', { reminder }).ok) invalid()
       if ([reminder.reasonCode, ...reminder.ruleIds].some((id) => redactSecrets(id) !== id)) invalid()
@@ -124,9 +134,9 @@ export function contextReturnToWire(value: HookReturnMap['context']): ContextRet
   return contextWire(authorHookReturn('context', value))
 }
 
-function boundedHookResult(snapshot: unknown, resultMaxBytes: number): unknown {
+function boundedHookResult(snapshot: unknown, resultMaxBytes: number, owner?: object): unknown {
   const result = (snapshot as { result?: unknown } | null)?.result
   return result === undefined
     ? snapshot
-    : { ...(snapshot as object), result: boundToolResult(result, resultMaxBytes) }
+    : { ...(snapshot as object), result: boundHookToolResult(result, resultMaxBytes, owner, true) }
 }

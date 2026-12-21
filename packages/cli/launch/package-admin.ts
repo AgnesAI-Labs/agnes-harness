@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AdminSurfaceAction, createAdminSurface } from '@agnes/daemon/packages'
 import type {
-  AdditiveUiApproveParams,
   AdditiveUiConfirmParams,
   AdditiveUiPreviewParams,
   AdditiveUiRevokeParams,
@@ -242,7 +241,7 @@ export function localPackageAdmin(
       case 'additive-ui/confirm':
         return client.request('_agnes/v1/additiveUi.confirm', params as AdditiveUiConfirmParams)
       case 'additive-ui/approve':
-        return client.request('_agnes/v1/additiveUi.approve', params as AdditiveUiApproveParams)
+        return client.request('_agnes/v1/additiveUi.approve', params as AdditiveUiConfirmParams)
       case 'additive-ui/list':
         return client.request('_agnes/v1/additiveUi.list', params as PackageListParams)
       case 'additive-ui/revoke':

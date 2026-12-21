@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { sha256Hex, type ToolRegistry, ToolRegistryView } from '@agnes/core'
+import { type RegisteredTool, sha256Hex, type ToolRegistry, ToolRegistryView } from '@agnes/core'
+import { isMcpServerRowId } from '@agnes/extension-api/mcp-naming'
 import type { CompositionPatch, ResolvedComposition } from '@agnes/host-common/profile/composition'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import type { CompositionToolGroup } from '@agnes/host-providers/profile/composition-state'
@@ -17,6 +18,11 @@ type VisibilitySelection = Pick<
   'packages' | 'toolPolicy' | 'tools' | 'mcp' | 'skills' | 'uiModules' | 'shell' | 'surfaces'
 >
 
+function isMcpTool(tool: RegisteredTool): boolean {
+  const rowId = tool.source.pluginRowId
+  return (rowId !== undefined && isMcpServerRowId(rowId)) || isMcpServerRowId(`ext:${tool.source.source}`)
+}
+
 /** A read facade; registration and leases stay owned by the generation's original registry. */
 export function compositionTools(
   tools: ToolRegistry,
@@ -31,13 +37,16 @@ export function compositionTools(
       scope,
       installed: { tools: capabilityToolCatalog(tools) },
     })
+  const explicit = new Set(selection.tools ?? [])
   return new ToolRegistryView(
     tools,
     () =>
       capabilities()
         .tools.filter((tool) => tool.enabled)
         .map((tool) => tool.id),
-    selection.tools ?? [],
+    selection.toolPolicy?.eager
+      ? { test: (tool) => !isMcpTool(tool) || explicit.has(tool.name) }
+      : (selection.tools ?? []),
   )
 }
 

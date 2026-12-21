@@ -1,12 +1,12 @@
 import type { PackageCatalogDescriptor, PackageInstalledDescriptor } from '@agnes/protocol'
 import { resolvePluginMetadata } from '@agnes/protocol'
-import { type JSX, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, isValidElement, type JSX, type ReactNode, useEffect, useRef, useState } from 'react'
 import type { RuntimeStateView } from './admin-text.js'
 import { ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog } from './locales/admin-list.js'
 import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './locales/plugin-presentation.js'
 import type { PluginPresentation } from './plugin-presentation.js'
 import { PluginPrimaryStatus } from './plugin-primary-status.js'
-import { PluginPurposeBadges, PluginSourceBadge, pluginIconName } from './plugin-purpose.js'
+import { PluginPurposeBadges, PluginSourceBadge, pluginIconName, pluginIconTone } from './plugin-purpose.js'
 import { SettingsDetails, SettingsList, SettingsState } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { EmptyState } from './ui/empty-state.js'
@@ -175,6 +175,16 @@ function RowControl({
   return actionButton()
 }
 
+function hasRenderableNode(node: ReactNode): boolean {
+  if (node === null || node === undefined || typeof node === 'boolean') return false
+  if (typeof node === 'string') return node.trim().length > 0
+  if (Array.isArray(node)) return node.some(hasRenderableNode)
+  if (isValidElement<{ children?: ReactNode }>(node) && node.type === Fragment) {
+    return hasRenderableNode(node.props.children)
+  }
+  return true
+}
+
 export function PluginList({
   tab,
   rows,
@@ -247,15 +257,15 @@ export function PluginList({
     const key = tab === 'discover' ? row.id : `${row.id}@${row.version}`
     groups.set(key, [...(groups.get(key) ?? []), row])
   }
-  if (loading && !rows.length) {
+  const hasLeading = hasRenderableNode(leading)
+  if (loading && !rows.length && !hasLeading) {
     return (
       <SettingsState tone="loading" aria-busy="true">
         {t('empty.loading')}
       </SettingsState>
     )
   }
-  if (!rows.length && leading) return <SettingsList>{leading}</SettingsList>
-  if (!rows.length) {
+  if (!rows.length && !hasLeading) {
     const title =
       query || filtered
         ? t('empty.query')
@@ -282,18 +292,30 @@ export function PluginList({
       />
     )
   }
+  const resolvedGroups = [...groups.values()].map((group) => {
+    const item = group.find((row) => row.version === versions[row.id]) ?? group[0]!
+    const alternatives = group.filter(
+      (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
+    )
+    const primaryAction = primaryActionOf(item)
+    return { item, alternatives, primaryAction }
+  })
+  const heldCount =
+    tab === 'installed'
+      ? resolvedGroups.filter(({ item, primaryAction }) => {
+          const status = (item as PackageInstalledDescriptor).primaryStatus
+          const hasAction = Boolean(status && status.nextAction !== 'none' && primaryAction)
+          return status?.reasonCode === 'ready-with-history' && !hasAction
+        }).length
+      : 0
   return (
     <>
-      {tab === 'installed' && !inventoryAuthoritative && (
+      {tab === 'installed' && !inventoryAuthoritative && !loading && (
         <p className="plugin-inventory-status">{t('inventory.stale')}</p>
       )}
       <SettingsList>
         {leading}
-        {[...groups.values()].map((group) => {
-          const item = group.find((row) => row.version === versions[row.id]) ?? group[0]!
-          const alternatives = group.filter(
-            (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
-          )
+        {resolvedGroups.map(({ item, alternatives, primaryAction }) => {
           const purpose = resolvePluginMetadata(item.metadata, locale)
           const displayName = purpose?.displayName ?? item.id
           const description = purpose?.summary
@@ -305,7 +327,8 @@ export function PluginList({
               data-plugin-version={item.version}
               data-tab={tab}
               data-highlighted={highlighted === item.id || undefined}
-              icon={<Icon name={pluginIconName(item.id)} size={20} />}
+              icon={<Icon name={pluginIconName(item.id, item.provides)} size={20} />}
+              iconTone={pluginIconTone(item)}
               titleClassName="plugin-details-button"
               title={displayName}
               titleLabel={t('row.details', { id: displayName })}
@@ -319,7 +342,8 @@ export function PluginList({
                   ) : (
                     <PluginPrimaryStatus
                       status={(item as PackageInstalledDescriptor).primaryStatus}
-                      action={primaryActionOf(item)}
+                      action={primaryAction}
+                      presentation="installed-row"
                     />
                   )}
                 </>
@@ -331,7 +355,7 @@ export function PluginList({
                     tab={tab}
                     item={item}
                     runtime={runtimeOf(item.id)}
-                    primaryAction={primaryActionOf(item)}
+                    primaryAction={primaryAction}
                     busy={pendingOf?.(item) ?? false}
                     switchDisabled={
                       tab === 'installed' ? switchDisabledOf(item as PackageInstalledDescriptor) : true
@@ -380,6 +404,20 @@ export function PluginList({
           )
         })}
       </SettingsList>
+      {loading && !rows.length && (
+        <SettingsState tone="loading" aria-busy="true">
+          {t('empty.loading')}
+        </SettingsState>
+      )}
+      {heldCount > 0 && (
+        <p
+          className="agnes-settings-note plugin-held-history-summary"
+          role="status"
+          data-testid="plugins-held-history-summary"
+        >
+          {t(heldCount === 1 ? 'held-history.one' : 'held-history.many', { count: heldCount })}
+        </p>
+      )}
       {tab === 'discover' && nextCursor && (
         <Button htmlType="button" className="plugin-more" onClick={onLoadMore}>
           {t('load-more')}

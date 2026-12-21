@@ -18,3 +18,34 @@ it('follows the last action: pointer hides the focus ring, a real key brings it 
   expect(root.getAttribute(INPUT_MODALITY_ATTRIBUTE)).toBe('keyboard')
   root.removeAttribute(INPUT_MODALITY_ATTRIBUTE)
 })
+
+it('scopes pointer focus to the active control and clears it for keyboard navigation', () => {
+  const first = document.createElement('button')
+  const second = document.createElement('button')
+  const wrapper = document.createElement('div')
+  wrapper.className = 'control-wrapper'
+  wrapper.append(second)
+  const pointerFocus = 'data-agnes-pointer-focus'
+  document.body.append(first, wrapper)
+  const stop = trackInputModality(document, '.control-wrapper')
+  try {
+    first.focus()
+    expect(first.hasAttribute(pointerFocus)).toBe(false)
+    second.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(first.hasAttribute(pointerFocus)).toBe(true)
+
+    second.focus()
+    expect(first.hasAttribute(pointerFocus)).toBe(false)
+    expect(second.hasAttribute(pointerFocus)).toBe(true)
+    expect(wrapper.hasAttribute(pointerFocus)).toBe(true)
+
+    second.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    expect(second.hasAttribute(pointerFocus)).toBe(false)
+    expect(wrapper.hasAttribute(pointerFocus)).toBe(false)
+  } finally {
+    stop()
+    first.remove()
+    wrapper.remove()
+    document.documentElement.removeAttribute(INPUT_MODALITY_ATTRIBUTE)
+  }
+})

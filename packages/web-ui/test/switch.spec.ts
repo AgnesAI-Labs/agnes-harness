@@ -1,6 +1,6 @@
 /**
  * AGH has one switch size. The shared `Switch` passes antd's `size` through, so the refinement layer has to give antd's
- * small switch the same proportions as the default one: a 38×22 track with an 18px knob centred against its end.
+ * small switch the same proportions as the default one: a 34×20 macOS Sequoia track with a 16px knob centred against its end.
  */
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -77,7 +77,7 @@ const differing = (left: Styles, right: Styles) =>
   )
 
 for (const theme of ['light', 'dark'] as const)
-  test(`a small switch renders as AGH's one 38×22 switch with its 18px knob centred (${theme})`, async ({
+  test(`a small switch renders as AGH's one 34×20 switch with its 16px knob centred (${theme})`, async ({
     page,
   }) => {
     await page.setContent(`<html lang="en"${theme === 'dark' ? ' class="dark"' : ''}><head><title>Switch</title>
@@ -88,9 +88,9 @@ for (const theme of ['light', 'dark'] as const)
     for (const state of ['off', 'on']) {
       const standard = await geometry(page, `default ${state}`)
       expect(standard).toEqual({
-        width: 38,
-        height: 22,
-        knob: { width: 18, height: 18 },
+        width: 34,
+        height: 20,
+        knob: { width: 16, height: 16 },
         offCentre: 0,
         inset: 2,
       })

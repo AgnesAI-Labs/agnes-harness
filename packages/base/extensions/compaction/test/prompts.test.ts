@@ -16,6 +16,7 @@ describe('compaction prompts', () => {
     expect(SUMMARY_SYSTEM).toMatch(/never invent/i)
     expect(SUMMARY_SYSTEM).toContain('neutral, concise English technical prose')
     expect(SUMMARY_SYSTEM).toContain('Never apply them to the summary itself')
+    expect(SUMMARY_SYSTEM).toContain('Never record them as constraints for the continuing agent')
   })
 
   it('builds initial and iterative variants with optional turn prefix', () => {

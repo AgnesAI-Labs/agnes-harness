@@ -176,6 +176,7 @@ export type MethodName =
   | '_agnes/v1/session.deliverables'
   | '_agnes/v1/session.navigationCards'
   | '_agnes/v1/session.fork'
+  | '_agnes/session/btw'
   | '_agnes/v1/session.btw'
   | '_agnes/v1/session.refine'
   | '_agnes/v1/session.refine.rollback'
@@ -302,7 +303,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/trace.request': clientRequest(A.ModelRequestParams, A.ModelRequestResult),
   '_agnes/v1/config.get': clientRequest(A.ConfigEmptyParams, A.ConfigSnapshot),
   '_agnes/v1/config.oauth': clientRequest(A.ConfigOAuthInput, A.ConfigOAuthResult),
-  '_agnes/v1/config.providers': clientRequest(A.ConfigEmptyParams, A.ConfigProvidersResult),
+  '_agnes/v1/config.providers': clientRequest(A.ConfigProvidersParams, A.ConfigProvidersResult),
   '_agnes/v1/config.test': clientRequest(A.ConfigTestInput, A.ConfigTestResult),
   '_agnes/v1/config.save': clientRequest(A.ConfigSaveInput, A.ConfigSnapshot),
   '_agnes/v1/config.account': clientRequest(A.ConfigAccountInput, A.ConfigSnapshot),
@@ -470,6 +471,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     params: A.SessionForkParams,
     result: A.SessionIdParams,
   },
+  '_agnes/session/btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.refine': clientRequest(A.SessionRefineParams, A.SessionRefineResult),
   '_agnes/v1/session.refine.save': clientRequest(A.SessionRefineSaveParams, A.SessionRefineSaveResult),

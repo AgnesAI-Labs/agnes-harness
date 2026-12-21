@@ -81,8 +81,11 @@ const sent = {
 }
 
 describe('deterministic request media protocol', () => {
-  it('keeps request/sent structurally identical to the provider ContractStamp', () => {
-    expect(dereferenceModelSha(sessionSchema.$defs.RequestSent)).toEqual(
+  it('adds the optional ledger tool declarations to the provider ContractStamp', () => {
+    const ledger = sessionSchema.$defs.RequestSent!
+    const { tools, ...stamp } = ledger.properties as Record<string, unknown>
+    expect(tools).toEqual({ type: 'array', items: { $ref: 'model.json#/$defs/ToolSchema' } })
+    expect(dereferenceModelSha({ ...ledger, properties: stamp })).toEqual(
       dereferenceModelSha(modelSchema.$defs.ContractStamp),
     )
   })
@@ -90,6 +93,19 @@ describe('deterministic request media protocol', () => {
   it('keeps a legacy request/header readable while accepting a complete versioned media contract', () => {
     expect(validateEvent(envelope('request/header', legacyHeader)).ok).toBe(true)
     expect(validateEvent(envelope('request/header', { ...legacyHeader, media })).ok).toBe(true)
+    const check = (inlineToolImages: unknown[]) =>
+      validateEvent(envelope('request/header', { ...legacyHeader, media, inlineToolImages })).ok
+    const entry = {
+      nodeSeq: 9,
+      blockIndex: 1,
+      deliverySha256: 'a'.repeat(64),
+      mime: 'image/png',
+      width: 16,
+      height: 16,
+    }
+    expect(check([])).toBe(true)
+    expect(check([entry])).toBe(true)
+    expect(check([entry, { ...entry, width: 17 }])).toBe(false)
   })
 
   it('fails closed on partial or malformed media metadata without guessing runtime caps', () => {

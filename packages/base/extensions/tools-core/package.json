@@ -1,6 +1,6 @@
 {
   "name": "@agnes/tools-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
@@ -24,6 +24,7 @@
               "edit",
               "shell",
               "todo",
+              "update_plan",
               "memory_recall",
               "memory_delete"
             ]

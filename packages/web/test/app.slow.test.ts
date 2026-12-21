@@ -1158,7 +1158,13 @@ describe('web permission synchronization', () => {
             toolPolicy: 'default',
             toolRuntime: 'default',
             readOnly: false,
-            sandbox: { provider: 'local', onUnavailable: 'deny' },
+            sandbox: {
+              provider: 'local',
+              onUnavailable: 'deny',
+              enforcement: timeline.yolo
+                ? { level: 'partial', scope: ['file'] }
+                : { level: 'full', scope: ['file', 'network', 'process'] },
+            },
             permission: {
               policy: timeline.yolo ? 'full-access' : 'workspace-write',
               principal: 'core-parent',
@@ -1189,6 +1195,11 @@ describe('web permission synchronization', () => {
       publish(!before, 'x/core/permission-projection-invalidated', { to: before })
       await vi.waitFor(() => expect(label()).toBe(before ? '可修改工作区' : '完全访问'))
       await vi.waitFor(() => expect(summary()).toContain(before ? '可修改工作区' : '完全访问'))
+      const isolation = () =>
+        document.querySelector('#composer-permission [data-isolation-note]')?.textContent
+      await vi.waitFor(() => expect(isolation()).toBe(before ? undefined : '系统沙箱未启用'))
+      publish(before, 'x/core/permission-projection-invalidated', { to: !before })
+      await vi.waitFor(() => expect(isolation()).toBe(before ? '系统沙箱未启用' : undefined))
       expect(runtime).toHaveBeenLastCalledWith('old')
       expect(old.setYolo).not.toHaveBeenCalled()
     },
@@ -1335,6 +1346,17 @@ describe('web permission synchronization', () => {
       await expect(answer).resolves.toEqual({ optionId: 'reject_once' })
     })
   })
+
+  it('does not keep full access on screen when a downgrade succeeds but its projection read fails', async () => {
+    const { old } = await boot(true, { permission: 'workspace-write' })
+    old.setYolo.mockResolvedValueOnce({ effectiveFromSeq: 11 })
+    old.projectUI.mockRejectedValueOnce(new Error('permission projection unavailable'))
+    await choose('可修改工作区')
+    await vi.waitFor(() => expect(old.setYolo).toHaveBeenCalledWith(false))
+    await vi.waitFor(() => expect(label()).toBe('请选择权限'))
+    submit('wait for the applied permission')
+    expect(old.prompt).not.toHaveBeenCalled()
+  }, 40_000)
 
   it('requires a confirmed selection when an older backend omits its permission state', async () => {
     const { old, timeline, connect } = await boot(undefined)
@@ -1762,13 +1784,22 @@ describe('web session selection', () => {
     }))
 
     await bootApp()
-    const createInBeta = await vi.waitFor(() => {
+    const betaMenuButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
-        '[data-workspace-new-session="/workspace/beta"]',
+        'button[aria-label="项目操作「Beta」"], button[aria-label="Project actions for “Beta”"]',
       )
       expect(button).toBeTruthy()
       expect(button?.disabled).toBe(false)
       return button as HTMLButtonElement
+    })
+    betaMenuButton.click()
+    const createInBeta = await vi.waitFor(() => {
+      expect(betaMenuButton.getAttribute('aria-expanded')).toBe('true')
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) =>
+        /新建会话|New session/.test(node.textContent ?? ''),
+      )
+      expect(item).toBeTruthy()
+      return item as HTMLElement
     })
     createInBeta.click()
 
@@ -3131,7 +3162,35 @@ describe('web session selection', () => {
     async (mode) => {
       installPublicFixture()
       history.replaceState(null, '', '/#test-launcher-token')
-      const fresh = session('fresh', async () => idleTimeline('fresh'))
+      const timeline = idleTimeline('fresh')
+      const fresh = session('fresh', async () => ({ ...timeline }))
+      const inbox = deferred<void>()
+      const result = deferred<void>()
+      fresh.events.mockReturnValue({
+        async *[Symbol.asyncIterator]() {
+          await inbox.promise
+          yield { type: 'inbox', seq: timeline.upto, data: {} }
+        },
+      })
+      fresh.prompt.mockImplementation(async () => {
+        timeline.upto++
+        timeline.pendingInputs = [
+          { itemId: 'first', preview: 'first message' },
+          { itemId: 'follow', preview: 'later message' },
+        ]
+        inbox.resolve()
+        return result.promise
+      })
+      fresh.controls.mockImplementation(async () => ({
+        controls: {},
+        paused: false,
+        pending: (timeline.pendingInputs ?? []).map(({ itemId }) => ({
+          itemId,
+          target: 'next-turn',
+          kind: itemId === 'first' ? 'prompt' : 'follow_up',
+          content: [],
+        })),
+      }))
       const listing = deferred<{ items: Array<{ sessionId: string; title: string }> }>()
       let created = false
       const workspace = {
@@ -3194,6 +3253,8 @@ describe('web session selection', () => {
             references: [],
           }),
         )
+        await vi.waitFor(() => expect(document.querySelector('[data-queue-item="follow"]')).toBeTruthy())
+        expect(document.querySelector('[data-queue-item="first"]')).toBeNull()
         if (mode === 'failed') {
           listing.reject(new Error('sidebar list failed'))
           await vi.waitFor(() =>
@@ -3205,6 +3266,7 @@ describe('web session selection', () => {
         expect((document.getElementById('prompt') as HTMLTextAreaElement).value).toBe('')
         expect(fresh.prompt).toHaveBeenCalledTimes(1)
       } finally {
+        result.resolve()
         listing.resolve({ items: [{ sessionId: 'fresh', title: 'fresh' }] })
       }
     },
@@ -4200,8 +4262,9 @@ describe('session action review regressions', () => {
 })
 
 describe('sidebar recency', () => {
-  it('re-lists after a user message so the chatted session moves up', async () => {
+  it('updates the sidebar for a user message and new background sessions without changing selection', async () => {
     installPublicFixture()
+    const on = vi.fn()
     const old = session('old', async () => idleTimeline('old'))
     const arrival = deferred<IteratorResult<unknown>>()
     let pulls = 0
@@ -4212,12 +4275,10 @@ describe('sidebar recency', () => {
       }),
     })
     let chatted = false
+    const scheduled: { sessionId: string; title: string }[] = []
     const list = vi.fn(async () => ({
       items: chatted
-        ? [
-            { sessionId: 'old', title: '旧任务' },
-            { sessionId: 'other', title: '别的任务' },
-          ]
+        ? [...scheduled, { sessionId: 'old', title: '旧任务' }, { sessionId: 'other', title: '别的任务' }]
         : [
             { sessionId: 'other', title: '别的任务' },
             { sessionId: 'old', title: '旧任务' },
@@ -4225,7 +4286,7 @@ describe('sidebar recency', () => {
     }))
     sdk.createClient.mockReturnValue({
       initialize: vi.fn(initialized),
-      on: vi.fn(),
+      on,
       close: vi.fn(async () => undefined),
       apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
       config: {
@@ -4244,6 +4305,24 @@ describe('sidebar recency', () => {
     chatted = true
     arrival.resolve({ done: false, value: { type: 'user/message', seq: 9, data: {} } })
     await vi.waitFor(() => expect(order()).toEqual(['old', 'other']))
+    const activity = (sessionId: string, state: 'running' | 'idle') => {
+      for (const [name, listener] of on.mock.calls)
+        if (name === 'notice') listener({ kind: 'session_activity', detail: { sessionId, state } })
+    }
+    scheduled.unshift({ sessionId: 'auto', title: '定时任务' })
+    activity('auto', 'running')
+    await vi.waitFor(() => expect(order()).toContain('auto'))
+    // The flat view reads the app's full inventory on demand, independently of paged groups.
+    const { sessionInventory } = await import('../src/session-inventory.js')
+    await sessionInventory.ensureLoaded()
+    const inventory = () => sessionInventory.getSnapshot().rows.map((row) => row.sessionId)
+    expect(inventory()).toContain('auto')
+    scheduled.unshift({ sessionId: 'manual', title: '立即运行' })
+    activity('manual', 'running')
+    activity('manual', 'idle')
+    await sessionInventory.ensureLoaded()
+    expect(inventory()).toContain('manual')
+    await vi.waitFor(() => expect(order()).toContain('manual'))
     expect(new URL(location.href).searchParams.get('session')).toBe('old')
     expect(document.getElementById('task-title')?.textContent).toBe('旧任务')
   })
@@ -4441,6 +4520,42 @@ describe('incremental opening', () => {
     paused: false,
     facts,
     pending: [],
+  })
+
+  it('keeps a direct prompt out of the queue when continuing an idle session', async () => {
+    const timeline: UITimeline = { ...idleTimeline('old'), upto: 4, turns: [finishedTurn] }
+    const inbox = deferred<void>()
+    const result = deferred<void>()
+    const { old } = await bootWith(
+      async () => ({ ...timeline }),
+      true,
+      (old) => {
+        old.controls.mockResolvedValue(controlState())
+        old.events.mockReturnValue({
+          async *[Symbol.asyncIterator]() {
+            await inbox.promise
+            yield { type: 'inbox', seq: timeline.upto, data: {} }
+          },
+        })
+        old.prompt.mockImplementation(async () => {
+          timeline.upto++
+          timeline.pendingInputs = [
+            { itemId: 'direct', preview: 'continue' },
+            { itemId: 'follow', preview: 'later message' },
+          ]
+          inbox.resolve()
+          return result.promise
+        })
+      },
+    )
+    try {
+      await vi.waitFor(() => expect(old.events).toHaveBeenCalled())
+      submit('continue')
+      await vi.waitFor(() => expect(document.querySelector('[data-queue-item="follow"]')).toBeTruthy())
+      expect(document.querySelector('[data-queue-item="direct"]')).toBeNull()
+    } finally {
+      result.resolve()
+    }
   })
 
   it('reads session controls while the opening is out and applies them only after it', async () => {
@@ -5254,6 +5369,7 @@ describe('session that cannot continue on this build', () => {
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
       expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(true)
       expect(document.body.textContent).not.toContain('这个会话在这里只读')
+      history.replaceState(null, '', '/?session=source')
       opening.reject(error)
       const banner = await vi.waitFor(() => {
         const found = document.querySelector<HTMLElement>('[data-testid="session-read-only"]')
@@ -5271,6 +5387,7 @@ describe('session that cannot continue on this build', () => {
         '会话详情',
         ...buttons,
       ])
+      expect(new URL(location.href).searchParams.get('session')).toBe('old')
       // The conversation is rendered from the record, and nothing can be sent into it.
       expect(document.getElementById('transcript')?.textContent).toContain('历史问题')
       expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(true)

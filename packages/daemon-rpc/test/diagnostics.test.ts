@@ -114,6 +114,10 @@ describe('diagnostics.export', () => {
       },
       sessionSnapshot: (key) =>
         key === 'historical' ? { lastSeq: 23, loop: { id: 'synthetic-loop', version: '1.0.0' } } : undefined,
+      exporterHealth: async () => ({
+        workerState: 'available',
+        workerHealth: { status: 'disabled', queued: 0, dropped: 1, failures: 0, seriesDropped: 1 },
+      }),
     })
     const exported = await call<DiagnosticsExportResult>(ep, '_agnes/v1/diagnostics.export', {
       sessionId: 'historical',
@@ -134,6 +138,8 @@ describe('diagnostics.export', () => {
     expect((await call(ep, '_agnes/v1/admin.observability', {})).result).toMatchObject({
       settings: { enabled: false },
       health: { status: 'disabled' },
+      workerState: 'available',
+      workerHealth: { seriesDropped: 1 },
     })
     for (const deniedAuthority of [denyPackageAdminAuthority, localWebSkinReadAuthority]) {
       authority = deniedAuthority
@@ -159,6 +165,12 @@ describe('diagnostics.export', () => {
         'E_ADMIN_READ_ONLY',
       )
     expect(() => statSync(join(home, 'observability.json'))).toThrow()
+    readOnly = false
+    const settings = { enabled: false, metricsSessionResource: true }
+    expect(await call(ep, '_agnes/v1/admin.observability', { settings })).toMatchObject({
+      result: { settings },
+    })
+    expect(await call(ep, '_agnes/v1/admin.observability', {})).toMatchObject({ result: { settings } })
     ep.conn.authKind = 'jwt'
     expect(await call(ep, '_agnes/v1/admin.observability', {})).toHaveProperty(
       'error.data.code',

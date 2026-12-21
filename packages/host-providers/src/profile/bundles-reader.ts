@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { type BundleCatalog, parsePackageBundles } from '@agnes/host-common/profile/composition'
 import {
+  type BundleMainSkill,
   defaultVerifyIntegrity,
   defaultVerifyIntegrityAsync,
   type Lockfile,
@@ -9,6 +10,7 @@ import {
   parseAgnesPluginEntries,
   parsePackageSharedTools,
   type RuntimePluginSnapshot,
+  readBundleMainSkill,
   validSharedToolsDeclaration,
   verifiedDirectoryDigestAsync,
 } from '@agnes/package-manager'
@@ -45,7 +47,20 @@ function readPackageBundleEntry(
   }
   const agnes = pkg && typeof pkg === 'object' && !Array.isArray(pkg) ? pkg.agnes : undefined
   const parsedBundles = parsePackageBundles(packageId, agnes?.bundles)
-  Object.assign(catalog, parsedBundles)
+  const cache = new Map<string, BundleMainSkill>()
+  const load = (name: string) => {
+    const existing = cache.get(name)
+    if (existing) return existing
+    const skill = readBundleMainSkill(dirname(file), name)
+    cache.set(name, skill)
+    return skill
+  }
+  for (const entry of Object.values(parsedBundles)) {
+    const names = entry.document.mainSkills
+    catalog[entry.id] = names?.length
+      ? Object.freeze({ ...entry, mainSkills: Object.freeze(names.map(load)) })
+      : entry
+  }
   let declared: readonly string[] | undefined
   if (agnes?.sharedTools !== undefined) {
     try {

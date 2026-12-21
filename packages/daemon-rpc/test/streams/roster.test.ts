@@ -95,18 +95,30 @@ it('uses the real contribution binding and exact row allowlist, revoking stale p
   }
   await expect(authorize(principal, request, registration)).rejects.toThrow()
   if (!request.client) throw new Error('missing test client')
-  const additive = await authorize(principal, { ...request, client: { ...request.client, bindingDigest } }, registration)
+  const additive = await authorize(
+    principal,
+    { ...request, client: { ...request.client, bindingDigest } },
+    registration,
+  )
   additive.assertCurrent()
   current = {
     ...row,
-    documentAdmission: { kind: 'approved-additive', bindingDigest: 'e'.repeat(64), approvedAt: '2026-12-08T00:00:00.000Z' },
+    documentAdmission: {
+      kind: 'approved-additive',
+      bindingDigest: 'e'.repeat(64),
+      approvedAt: '2026-12-08T00:00:00.000Z',
+    },
   }
   expect(() => additive.assertCurrent()).toThrow()
   current = undefined
   expect(() => additive.assertCurrent()).toThrow()
   const additiveRow = {
     ...row,
-    documentAdmission: { kind: 'approved-additive' as const, bindingDigest, approvedAt: '2026-12-08T00:00:00.000Z' },
+    documentAdmission: {
+      kind: 'approved-additive' as const,
+      bindingDigest,
+      approvedAt: '2026-12-08T00:00:00.000Z',
+    },
   }
   current = additiveRow
   const exactAdditive = createRosterStreamAuthorizer({
@@ -114,7 +126,11 @@ it('uses the real contribution binding and exact row allowlist, revoking stale p
       return { current: () => current, backendActivationId: () => 'active', signal, assertScope() {} }
     },
   })
-  const exactAdmission = await exactAdditive(principal, { ...request, client: { ...request.client, bindingDigest } }, registration)
+  const exactAdmission = await exactAdditive(
+    principal,
+    { ...request, client: { ...request.client, bindingDigest } },
+    registration,
+  )
   current = { ...additiveRow, binding: { ...row.binding, activationId: 'different-ui-activation' } }
   expect(() => exactAdmission.assertCurrent()).toThrow()
   current = { ...row, binding: { ...row.binding, activationId: 'ui-epoch' } }

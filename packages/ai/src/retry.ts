@@ -11,10 +11,16 @@ export type ClassifiedModelFailure = {
   retryAfterMs?: number
 }
 
+// Some SDKs flatten the fetch/body exception to just its message. Match the complete diagnostic:
+// e.g. an account being terminated is not evidence that a socket was terminated.
+export const streamDisconnect =
+  /^(?:(?:type)?error:\s*)?(?:transport|terminated|unexpected (?:eof|end of (?:stream|file))|(?:socket|connection) (?:was |is )?(?:closed|reset)(?: by (?:peer|server))?|other side closed|premature close)[.!]?$/i
+
 const CLASSES: Array<[RegExp, ModelFailureClass]> = [
   [/\b429\b|rate limit/i, 'rate_limit'],
   [/\b408\b|timed? ?out|ETIMEDOUT|deadline/i, 'timeout'],
   [/overloaded|at capacity/i, 'overload'],
+  [streamDisconnect, 'server'],
   [/\b5\d{2}\b|ECONN|EAI_AGAIN|socket hang up/i, 'server'],
 ]
 

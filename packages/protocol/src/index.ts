@@ -1,7 +1,7 @@
 export type { ApplicationWorkbenchText } from '../gen/ts/extension-manifest.js'
 export type { DecisionPresentation, InputDeliverer, ToolPresentation } from '../gen/ts/session-v1.js'
 // jcs is the shared strict RFC 8785 serializer for SDK/daemon signature bytes; it does not replace core request hashing.
-export { type ValidatedRequestMedia, validateRequestMedia } from './request-media.js'
+export { deliveryDigest, type ValidatedRequestMedia, validateRequestMedia } from './request-media.js'
 export * from './session-title.js'
 export {
   isSkillBundleIgnored,
@@ -87,6 +87,7 @@ export type {
   ConfigOAuthPrompt,
   ConfigOAuthResult,
   ConfigProvider,
+  ConfigProvidersParams,
   ConfigProvidersResult,
   ConfigSaveInput,
   ConfigSnapshot,
@@ -138,6 +139,7 @@ export type {
   ModelRequestParams,
   ModelRequestResult,
   ModelRequestSnapshot,
+  ModelRetryAttempt,
   NewSessionMeta,
   PageSessionMeta,
   ParticipantListResult,
@@ -361,6 +363,9 @@ export type {
   BundleLaunch,
   Capabilities,
   ClientContribution,
+  ClientHandoffActionId,
+  ClientHandoffDeclaration,
+  ClientHandoffDeclarations,
   DeclaredAgent,
   ExtensionManifest,
   HomeContributionDeclaration,
@@ -530,6 +535,10 @@ export type {
   McpToolCatalogPage,
   McpToolDisclosure,
   McpToolPolicy,
+  McpToolReview,
+  McpToolReviewDigest,
+  McpToolReviewRecord,
+  McpToolReviews,
   McpToolsListParams,
   McpTrustSetParams,
   ProfileId,
@@ -598,6 +607,7 @@ export type {
   HarnessRefine,
   Inbox,
   InboxItem,
+  InlineToolImageSnapshot,
   JsonValue,
   OpState,
   Participant,
@@ -671,6 +681,7 @@ export { configurationRevision, JcsByteLimitError, jcs, jcsChunks, jcsWrite } fr
 export { DEFAULT_JSON_DATA_MAX_BYTES, inspectJsonData } from './json-data.js'
 export * from './loop-selection.js'
 export type * from './managed-input.js'
+export { expiryTime } from './memory-expiry.js'
 export * from './meta.js'
 export * from './method-tiers.js'
 export * from './methods.js'
@@ -724,6 +735,7 @@ export * from './runtime-admin.js'
 export * from './runtime-target-artifact.js'
 export type { RuntimeVersionQueryPort } from './runtime-version.js'
 export * from './schedules.js'
+export { SECRET_LIKE_PATTERN } from './secret-like.js'
 export * from './sequence.js'
 export { validateExtensionCall, validateExtensionCallError, validateServiceCapability } from './services.js'
 export * from './session-artifacts.js'
@@ -756,6 +768,7 @@ export {
   describeValidationErrors,
   isDateTime,
   modelImageInputError,
+  TOOL_IMAGE_ORIGINAL_LIMITS,
   toRpcError,
   USER_IMAGE_ORIGINAL_LIMITS,
   USER_MESSAGE_ATTACHMENT_LIMITS,

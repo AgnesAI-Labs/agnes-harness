@@ -383,7 +383,11 @@ export async function isolatedRuntime(
       const { pid, processStartId, generation } = await daemonOwner(home)
       const requireSameOwner = async () => {
         const current = await daemonOwner(home)
-        if (current.pid !== pid || current.processStartId !== processStartId || current.generation !== generation)
+        if (
+          current.pid !== pid ||
+          current.processStartId !== processStartId ||
+          current.generation !== generation
+        )
           throw new Error('Daemon owner changed during Web launcher replacement')
       }
       // Leave the original daemon and CLI entry in place. Normal `serve` must reuse that owner.

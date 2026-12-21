@@ -1,5 +1,5 @@
 import { Button, SettingsBlock, SettingsInput, SettingsItem, useUiText } from '@agnes/web-ui'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { clearEntryExpiry, deleteEntry, memoryEntries, setEntryExpiry } from './memory-entries.js'
 import { useDeadlineTick } from './memory-expiry.js'
 import { memoryCatalog } from './memory-locale.js'
@@ -37,8 +37,10 @@ export function MemoryEntriesBlock(props: {
 }) {
   const { content, dirty, memoryOff, onSave } = props
   const disabled = props.disabled || dirty
+  const clearNoteId = useId()
   const { t, locale } = useUiText('@agnes/web/memory', memoryCatalog)
   const entries = useMemo(() => memoryEntries(content), [content])
+  const hasExpiry = entries.some((entry) => entry.expiry.length > 0)
   const [editing, setEditing] = useState<{ start: number; initialLocal: string; initialIso: string }>()
   const [local, setLocal] = useState('')
   const [choice, setChoice] = useState('')
@@ -59,6 +61,11 @@ export function MemoryEntriesBlock(props: {
   return (
     <SettingsBlock label={t('entries.title')} data-testid="memory-entries">
       <p className="agnes-settings-note">{t('entries.help')}</p>
+      {hasExpiry && (
+        <p id={clearNoteId} className="agnes-settings-note" data-testid="memory-entries-clear-note">
+          {t('entries.clearNote')}
+        </p>
+      )}
       {memoryOff && <p className="agnes-settings-note">{t('expiry.off')}</p>}
       {dirty && (
         <p className="agnes-settings-note" role="status">
@@ -161,6 +168,7 @@ export function MemoryEntriesBlock(props: {
             {!!entry.expiry.length && (
               <Button
                 size="small"
+                aria-describedby={clearNoteId}
                 disabled={disabled}
                 onClick={() => onSave(clearEntryExpiry(content, entry))}
               >

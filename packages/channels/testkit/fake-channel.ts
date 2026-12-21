@@ -63,7 +63,7 @@ export class FakeChannel implements ChannelAdapter {
   readonly reactions: Array<{ ref: MessageRef; emoji: string }> = []
   connected = false
   directoryEntries: DirectoryEntry[] = []
-  private eventHandler: ((event: ChannelEvent) => void) | undefined
+  private eventHandler: ConnectOptions['onEvent'] | undefined
   private abortSignal: AbortSignal | undefined
   private counter = 0
   private readonly caps: ChannelCapabilities
@@ -86,8 +86,8 @@ export class FakeChannel implements ChannelAdapter {
     this.disconnectNow()
   }
 
-  emit(event: ChannelEvent): void {
-    if (this.connected) this.eventHandler?.(event)
+  emit(event: ChannelEvent): void | Promise<void> {
+    if (this.connected) return this.eventHandler?.(event)
   }
 
   toSession(event: ChannelEvent, context: { tenant: string; agent: string }): InboundIntent | null {

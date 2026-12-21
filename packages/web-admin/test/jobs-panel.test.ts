@@ -248,3 +248,29 @@ it.each(['saved', 'failed'] as const)(
     }
   },
 )
+
+it('routes back to diagnostics with a bubbling string event and optional callback when no sessions exist', async () => {
+  const api = { read: vi.fn(), control: vi.fn() }
+  const sessions = { current: () => undefined, list: async () => [] }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const routed: unknown[] = []
+  host.addEventListener('agnes:settings-route', (event) => routed.push((event as CustomEvent).detail))
+  try {
+    await act(async () => root.render(createElement(JobsPanel, { api, sessions })))
+    await act(async () => {})
+    const backBtn = host.querySelector<HTMLButtonElement>('[data-testid="jobs-back-diagnostics"]')
+    expect(backBtn).not.toBeNull()
+    await act(async () => backBtn?.click())
+    expect(routed).toEqual(['diagnostics'])
+
+    const onBackToDiagnostics = vi.fn()
+    await act(async () => root.render(createElement(JobsPanel, { api, sessions, onBackToDiagnostics })))
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-testid="jobs-back-diagnostics"]')?.click(),
+    )
+    expect(onBackToDiagnostics).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(async () => root.unmount())
+  }
+})

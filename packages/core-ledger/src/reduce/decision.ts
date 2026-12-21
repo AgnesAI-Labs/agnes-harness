@@ -1,18 +1,36 @@
 import { acceptedOptions } from '@agnes/core-common/command-table/prefix'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError, type Event } from '@agnes/core-common/types'
-import {
-  automaticPermissionDecision,
-  type DecisionSnapshot,
-  inspectJsonData,
-  validateAgainst,
-} from '@agnes/protocol'
+import { type DecisionSnapshot, inspectJsonData, validateAgainst } from '@agnes/protocol'
 import { DecisionSnapshot as SnapshotSchema } from '@agnes/protocol/gen/session-v1'
 
 function fail(message: string): never {
   throw new CoreError('E_RELATION', `decision/state: ${message}`)
 }
 export const decisionSubjectDigest = (subject: unknown): string => sha256Hex(canonicalJson(subject))
+
+// Replay only. Older versions signed on behalf of the selected principal. Validate the
+// historical value without allowing the live permission service to produce a signature.
+function legacyBusinessSignature(snapshot: DecisionSnapshot): boolean {
+  const { options, presentation } = snapshot.request.spec
+  const { result } = snapshot
+  if (
+    result?.reason !== 'answered' ||
+    !result.authorization ||
+    ['system', 'agent'].includes(result.answeredBy.role) ||
+    result.answeredBy.attrs.confirmationMode !== 'auto-confirmed under full access' ||
+    options.length !== 2 ||
+    !options.includes('allowed-once') ||
+    !options.includes('rejected') ||
+    !presentation
+  )
+    return false
+  const locales = Object.keys(presentation).sort()
+  const preferred = locales.includes('en') ? 'en' : locales[0]
+  if (preferred === undefined || locales.some((locale) => !presentation[locale]?.responseValue?.trim()))
+    return false
+  return result.response.value === presentation[preferred]?.responseValue
+}
 
 /** Full snapshots keep one register truth; malformed immutable/revision history refuses reconstruction. */
 export function reduceDecision(previous: DecisionSnapshot | undefined, event: Event): DecisionSnapshot {
@@ -33,25 +51,12 @@ export function reduceDecision(previous: DecisionSnapshot | undefined, event: Ev
     fail('invalid deadline')
   if (decisionSubjectDigest(next.request.spec.subject) !== next.request.subjectDigest) fail('subject digest')
   const automatic = next.result?.reason === 'answered' && next.result.code === 'full-access'
-  const business =
-    automatic && next.result?.reason === 'answered' && next.request.spec.purpose === 'business.confirm'
-      ? automaticPermissionDecision(
-          { policy: 'full-access', actor: next.result.answeredBy },
-          next.request.spec.purpose,
-          next.request.spec.options,
-          'question',
-          next.request.spec.presentation,
-        )
-      : undefined
   if (
     automatic &&
     (next.result?.reason !== 'answered' ||
       next.result.response.option !== 'allowed-once' ||
       (next.request.spec.purpose === 'business.confirm'
-        ? !business ||
-          next.result.response.value !== business.responseValue ||
-          !next.result.authorization ||
-          next.result.answeredBy.attrs.confirmationMode !== 'auto-confirmed under full access'
+        ? !legacyBusinessSignature(next)
         : next.result.answeredBy.role !== 'system') ||
       next.result.answeredBy.attrs.permissionPolicy !== 'full-access' ||
       next.answerCommand !== null)

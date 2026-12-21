@@ -53,16 +53,21 @@ export async function copyForkBookmarks(
   }
 }
 
+/** Orders archived preference writes with managed input enqueue, independently of prompt admission. */
+export const sessionArchiveQueueKey = (sessionId: string): string => `session-archive\0${sessionId}`
+
 export function registerSessionPreferences(
   endpoint: LocalEndpoint,
   lister: SessionLister,
   store: SessionPreferencesStore,
   hooks?: {
     commandQueue?: CommandQueue
+    serializeArchiveWithInput?(sessionId: string): boolean
     onArchiving?(sessionId: string): Promise<boolean>
     onArchived?(sessionId: string): Promise<void> | void
     onUnarchived?(sessionId: string): Promise<void> | void
   },
+  creation?: (key: string) => Promise<string | undefined>,
 ): void {
   const requireSession = async (sessionId: string, context: CallContext) => {
     // A remote authenticated identity is not automatically the local workspace owner.
@@ -80,7 +85,9 @@ export function registerSessionPreferences(
   endpoint.register('_agnes/v1/session.rename', async (params, context) => {
     const request = params as SessionRenameParams
     await requireSession(request.sessionId, context)
-    return store.rename(request.sessionId, request.title)
+    // A missing creation proof leaves the preference local to the sidebar.
+    const incarnation = await creation?.(request.sessionId).catch(() => undefined)
+    return store.rename(request.sessionId, request.title, incarnation)
   })
   endpoint.register('_agnes/v1/session.archive', async (params, context) => {
     const request = params as SessionArchiveParams
@@ -90,7 +97,16 @@ export function registerSessionPreferences(
         request.archived && !store.get(request.sessionId).archived
           ? await hooks?.onArchiving?.(request.sessionId)
           : false
-      const preferences = store.archive(request.sessionId, request.archived)
+      const save = () => store.archive(request.sessionId, request.archived)
+      const preferences =
+        hooks?.commandQueue && hooks.serializeArchiveWithInput?.(request.sessionId)
+          ? await runQueued(
+              hooks.commandQueue,
+              sessionArchiveQueueKey(request.sessionId),
+              context.signal,
+              async () => save(),
+            )
+          : save()
       try {
         if (!request.archived) await hooks?.onUnarchived?.(request.sessionId)
         else if (!detached) await hooks?.onArchived?.(request.sessionId)

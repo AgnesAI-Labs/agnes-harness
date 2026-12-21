@@ -49,10 +49,24 @@ export function createPtyTools(jobs: ShellJobs) {
             args.cwd ?? ctx.cwd,
             { columns: args.columns ?? 100, rows: args.rows ?? 30 },
           )
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify(job) }],
-            structured: { jobId: job.id, status: job.status },
-            details: { jobId: job.id },
+          try {
+            const { job: opened, receipt } = await jobs.readPty(ctx, job.id, Math.min(250, ctx.timeoutMs))
+            const result = await guardedResult(ctx, JSON.stringify({ ...opened, ...receipt }), receipt)
+            ctx.signal.throwIfAborted()
+            return { ...result, details: { jobId: job.id } }
+          } catch (error) {
+            try {
+              await jobs.kill(ctx, job.id)
+            } catch (cleanup) {
+              return {
+                content: [
+                  { type: 'text' as const, text: `PTY cleanup failed for ${job.id}: ${String(cleanup)}` },
+                ],
+                isError: true,
+                details: { jobId: job.id },
+              }
+            }
+            throw error
           }
         } catch (error) {
           return { content: [{ type: 'text' as const, text: String(error) }], isError: true }
@@ -76,15 +90,15 @@ export function createPtyTools(jobs: ShellJobs) {
       },
       async execute(args, ctx) {
         try {
-          const job = await jobs.wait(
+          const { job, receipt } = await jobs.readPty(
             ctx,
             args.jobId,
             // A wait never runs into the turn's deadline; the job itself keeps running.
             deadlineWait(ctx, Math.min(args.waitMs ?? 0, ctx.timeoutMs)).waitMs,
           )
           return {
-            ...(await guardedResult(ctx, JSON.stringify(job), { jobId: job.id, status: job.status })),
-            details: { jobId: job.id, status: job.status },
+            ...(await guardedResult(ctx, JSON.stringify({ ...job, ...receipt }), receipt)),
+            details: receipt,
           }
         } catch (error) {
           return { content: [{ type: 'text' as const, text: String(error) }], isError: true }
@@ -101,8 +115,18 @@ export function createPtyTools(jobs: ShellJobs) {
       meta: { ...meta, commandArg: 'text' },
       async execute(args, ctx) {
         try {
-          await jobs.send(ctx, args.jobId, args.text)
-          return { content: [{ type: 'text' as const, text: 'sent' }] }
+          const receipt = await jobs.send(
+            ctx,
+            args.jobId,
+            args.text,
+            deadlineWait(ctx, Math.min(500, ctx.timeoutMs)).waitMs,
+            ctx.session.toolUseId,
+            ctx.signal,
+          )
+          return {
+            ...(await guardedResult(ctx, JSON.stringify(receipt), receipt)),
+            ...(receipt.delivery === 'failed' ? { isError: true } : {}),
+          }
         } catch (error) {
           return { content: [{ type: 'text' as const, text: String(error) }], isError: true }
         }
@@ -167,11 +191,10 @@ export function createPtyTools(jobs: ShellJobs) {
       meta,
       async execute(args, ctx) {
         try {
-          const job = await jobs.kill(ctx, args.jobId)
-          return {
-            content: [{ type: 'text' as const, text: JSON.stringify({ id: job.id, status: job.status }) }],
-            structured: { jobId: job.id, status: job.status },
-          }
+          await jobs.readPty(ctx, args.jobId, 0)
+          await jobs.kill(ctx, args.jobId)
+          const { receipt } = await jobs.readPty(ctx, args.jobId, 0)
+          return guardedResult(ctx, JSON.stringify(receipt), receipt)
         } catch (error) {
           return { content: [{ type: 'text' as const, text: String(error) }], isError: true }
         }

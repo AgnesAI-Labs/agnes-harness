@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandFrame, ReplyFrame } from '../src/frames.js'
 import { encodeFrame, JsonlDecoder } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
+import { approvedMcpDefinition } from './mcp-review-fixture.js'
 
 // End-to-end resource reload integration test. Every earlier task-level test either (a) drives handleCommand directly with a hand-built ctx
 // (resource-reload.test.ts) or (b) drives the real dispatch()/runWorker() wire loop but against a
@@ -100,14 +101,15 @@ afterEach(async () => {
   if (errors.length) throw new AggregateError(errors, 'resource-reload-e2e fixture cleanup failed')
 })
 
+const reloadTool = (name: string, description: string) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+})
+const fixtureDescription = (serverId: string) => `resource-reload-e2e fixture tool for server ${serverId}`
+
 async function mcpFixture(serverId: string, toolName: string): Promise<string> {
-  const tools = [
-    {
-      name: toolName,
-      description: `resource-reload-e2e fixture tool for server ${serverId}`,
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    },
-  ]
+  const tools = [reloadTool(toolName, fixtureDescription(serverId))]
   const server = createServer((req, res) => {
     void (async () => {
       const mcp = new Server(
@@ -137,19 +139,24 @@ async function mcpFixture(serverId: string, toolName: string): Promise<string> {
   return `http://127.0.0.1:${address.port}/mcp`
 }
 
-function snapshotDoc(servers: ReadonlyArray<{ serverId: string; url: string; toolName: string }>): unknown {
+function snapshotDoc(
+  servers: ReadonlyArray<{ serverId: string; url: string; toolName: string; description?: string }>,
+): unknown {
   return {
     version: 1,
     mcpAuthority: 'resource-control',
     skills: { control: { desired: [], trust: [] } },
-    mcp: servers.map(({ serverId, url, toolName }) => ({
-      definition: {
-        serverId,
-        displayName: serverId,
-        transport: { kind: 'http', url },
-        secretBinding: { kind: 'none' },
-        toolPolicy: { allow: [toolName] },
-      },
+    mcp: servers.map(({ serverId, url, toolName, description }) => ({
+      definition: approvedMcpDefinition(
+        {
+          serverId,
+          displayName: serverId,
+          transport: { kind: 'http', url },
+          secretBinding: { kind: 'none' },
+          toolPolicy: { allow: [toolName] },
+        },
+        [reloadTool(toolName, description ?? fixtureDescription(serverId))],
+      ),
       revision: 'a'.repeat(64),
       desired: 'enabled',
       trust: 'trusted',
@@ -380,11 +387,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     // connection lists once when it lands, so a reconnect shows up as a second list.
     const lists = new Map<string, number>()
     const countingFixture = async (serverId: string, toolNames: readonly string[]): Promise<string> => {
-      const tools = toolNames.map((name) => ({
-        name,
-        description: `${serverId} ${name}`,
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      }))
+      const tools = toolNames.map((name) => reloadTool(name, `${serverId} ${name}`))
       const server = createServer((req, res) => {
         void (async () => {
           const mcp = new Server({ name: `rows-${serverId}`, version: '1' }, { capabilities: { tools: {} } })
@@ -414,13 +417,16 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       return `http://127.0.0.1:${address.port}/mcp`
     }
     const entry = (serverId: string, url: string, allow: string, revision: string) => ({
-      definition: {
-        serverId,
-        displayName: serverId,
-        transport: { kind: 'http', url },
-        secretBinding: { kind: 'none' },
-        toolPolicy: { allow: [allow] },
-      },
+      definition: approvedMcpDefinition(
+        {
+          serverId,
+          displayName: serverId,
+          transport: { kind: 'http', url },
+          secretBinding: { kind: 'none' },
+          toolPolicy: { allow: [allow] },
+        },
+        [reloadTool(allow, `${serverId} ${allow}`)],
+      ),
       revision,
       desired: 'enabled',
       trust: 'trusted',
@@ -622,7 +628,19 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     )
     const url = `http://127.0.0.1:${address.port}/mcp`
     const snapshotPath = join(root, 'snapshot.json')
-    await writeFile(snapshotPath, JSON.stringify(snapshotDoc([{ serverId: 'a', url, toolName: 'toolA' }])))
+    await writeFile(
+      snapshotPath,
+      JSON.stringify(
+        snapshotDoc([
+          {
+            serverId: 'a',
+            url,
+            toolName: 'toolA',
+            description: 'held until the ordinary session has opened',
+          },
+        ]),
+      ),
+    )
     const profile = join(root, 'profile.json')
     await writeFile(
       profile,

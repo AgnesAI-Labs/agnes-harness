@@ -95,6 +95,7 @@ export function seamPinError(
   const notice = sessionVersionNotice(issue, {
     sessionId: sessionKey,
     reason,
+    cause,
     repinnable: issue === 'older',
     ...(ledgerPath ? { ledgerPath } : {}),
   })

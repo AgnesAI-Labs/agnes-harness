@@ -39,6 +39,7 @@ export const pluginAdminLocaleCatalog: LocaleCatalog = {
     'status.restartHelp':
       'Restart the AGH service from the terminal where it was started, then refresh plugin status.',
     'status.understood': 'Understood',
+    'status.retainedSummaryOne': '1 open session retains its version.',
     'status.retainedSummary': '{sessions} open sessions retain their versions.',
     'example.parent.title': 'Managed by the parent plugin',
     'example.parent.missing':
@@ -105,6 +106,7 @@ export const pluginAdminLocaleCatalog: LocaleCatalog = {
     'status.restartTitle': '需要重启',
     'status.restartHelp': '请在启动 AGH 的终端重启服务，然后刷新插件状态。',
     'status.understood': '知道了',
+    'status.retainedSummaryOne': '1 个已打开的会话继续保留各自版本。',
     'status.retainedSummary': '{sessions} 个已打开的会话继续保留各自版本。',
     'example.parent.title': '由所属插件管理',
     'example.parent.missing':

@@ -148,13 +148,14 @@ it('gives a variant disclosure the shared chevron, a named region and a reported
   expect(summary?.textContent).toBe('Advanced')
   expect(summary?.getAttribute('aria-expanded')).toBe('false')
   expect(summary?.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
-  const body = details?.querySelector<HTMLElement>('.agh-disclosure-body')
+  const body = details?.querySelector<HTMLElement>('.agh-expand-track')
   expect(body?.textContent).toBe('Hidden content')
   expect(body?.id).toBe(summary?.getAttribute('aria-controls'))
-  expect(body?.hidden).toBe(true)
+  expect(body?.getAttribute('aria-hidden')).toBe('true')
+  expect(body?.inert).toBe(true)
   flushSync(() => summary?.click())
   expect(toggled).toHaveBeenCalledExactlyOnceWith(true)
-  expect([details?.dataset.open, summary?.getAttribute('aria-expanded'), body?.hidden]).toEqual([
+  expect([details?.dataset.open, summary?.getAttribute('aria-expanded'), body?.inert]).toEqual([
     'true',
     'true',
     false,

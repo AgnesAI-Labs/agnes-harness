@@ -47,7 +47,7 @@ export function GoalPanel({ context }: { context: UiExtensionContext }) {
           </dl>
           {goal.reason && (
             <p role="status" data-testid="goal-reason">
-              {t(goalReasonKey(goal.reason))}
+              {goal.phase === 'complete' ? goal.reason : t(goalReasonKey(goal.reason))}
             </p>
           )}
           <GoalActions goal={goal} disabled={disabled} onCommand={command} t={t} prefix="goal-panel" />

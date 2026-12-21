@@ -1,4 +1,5 @@
 import type { Seq } from '@agnes/core-common/types'
+import type { ProcessReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import type { PromptSection } from './contribute.js'
 
 // The assembled shape core derives and hands to the model layer. It is deliberately not protocol's
@@ -17,7 +18,7 @@ export type RequestMessage = {
     // carried so a later request can put it back in the same place.
     | { type: 'thinking'; text: string; signature?: string }
     | { type: 'image'; data: string; mimeType: string }
-    | { type: 'tool_result'; toolUseId: string; text: string; isError: boolean }
+    | ({ type: 'tool_result'; toolUseId: string; text: string; isError: boolean } & ProcessReceipt)
   >
   // `ordinal` is the turn-wide position the `tool_use_id` was minted from, carried rather than
   // recomputed from an array index downstream: the two disagree the moment one turn has two

@@ -4,12 +4,14 @@ import {
   Banner,
   Button,
   CopyButton,
+  FactList,
   MetaText,
   reportSuccess,
   resolveFeedback,
   SettingsDetails,
   SettingsFooter,
   SettingsGroup,
+  SettingsInfo,
   SettingsInput,
   SettingsItem,
   SettingsList,
@@ -59,8 +61,12 @@ export function ProvidersPanel({
           key={kind}
           aria-label={t(`provider.${kind}`)}
           data-testid={`providers-${kind}`}
-          title={t(`provider.${kind}`)}
-          description={t(`providerHelp.${kind}`)}
+          title={
+            <>
+              {t(`provider.${kind}`)}
+              <SettingsInfo text={t(`providerHelp.${kind}`)} />
+            </>
+          }
         >
           {kind === 'persistence' && (
             <SettingsTechnicalDetails data-testid="persistence-provider-help">
@@ -96,31 +102,46 @@ export function ProvidersPanel({
                       .join(' · ')}
                   </MetaText>
                   <SettingsTechnicalDetails data-testid="provider-technical-details">
-                    <dl>
-                      <dt>{t('providerName')}</dt>
-                      <dd>
-                        <code>{entry.id}</code>{' '}
-                        <CopyButton text={entry.id} label={t('copyId')} copiedLabel={t('copiedId')} />
-                      </dd>
-                      <dt>{t('providerKind')}</dt>
-                      <dd>
-                        <code>{kind}</code>
-                      </dd>
-                      <dt>{t('providerVersion')}</dt>
-                      <dd>{entry.version}</dd>
-                      <dt>{t('source')}</dt>
-                      <dd>{entry.sourcePackage}</dd>
-                      <dt>{t('capabilities')}</dt>
-                      <dd>{entry.capabilities.join(', ') || '—'}</dd>
-                      <dt>{t('scopes')}</dt>
-                      <dd>{entry.selectedFor.join(', ') || '—'}</dd>
-                      {entry.scope && (
-                        <>
-                          <dt>{t('lifecycle')}</dt>
-                          <dd>{entry.scope}</dd>
-                        </>
-                      )}
-                    </dl>
+                    <FactList
+                      flat
+                      rows={[
+                        {
+                          key: 'id',
+                          label: t('providerName'),
+                          layout: 'stacked',
+                          value: (
+                            <span className="agh-fact-inline-copy">
+                              <code>{entry.id}</code>
+                              <CopyButton text={entry.id} label={t('copyId')} copiedLabel={t('copiedId')} />
+                            </span>
+                          ),
+                        },
+                        { key: 'kind', label: t('providerKind'), value: <code>{kind}</code>, mono: true },
+                        { key: 'version', label: t('providerVersion'), value: entry.version, mono: true },
+                        {
+                          key: 'source',
+                          label: t('source'),
+                          value: entry.sourcePackage,
+                          mono: true,
+                          layout: entry.sourcePackage.length > 32 ? 'stacked' : undefined,
+                        },
+                        {
+                          key: 'capabilities',
+                          label: t('capabilities'),
+                          value: entry.capabilities.join(', ') || '—',
+                          layout: entry.capabilities.length > 2 ? 'stacked' : undefined,
+                        },
+                        {
+                          key: 'scopes',
+                          label: t('scopes'),
+                          value: entry.selectedFor.join(', ') || '—',
+                          layout: entry.selectedFor.length > 2 ? 'stacked' : undefined,
+                        },
+                        ...(entry.scope
+                          ? [{ key: 'lifecycle', label: t('lifecycle'), value: entry.scope }]
+                          : []),
+                      ]}
+                    />
                   </SettingsTechnicalDetails>
                 </SettingsRow>
               ))}
@@ -194,7 +215,7 @@ export function GenerationsPanel({
   return (
     <SettingsDetails
       data-testid="plugin-generations"
-      title={t('generation')}
+      title={t('generationDetails')}
       summary={
         status?.generations.length ? t('generationCount', { count: status.generations.length }) : undefined
       }
@@ -218,21 +239,40 @@ export function GenerationsPanel({
             >
               {generation.error && <SettingsState tone="error">{t('generationFailure')}</SettingsState>}
               <SettingsTechnicalDetails>
-                <dl>
-                  <dt>{t('generationId')}</dt>
-                  <dd>
-                    <code>{generation.id}</code>{' '}
-                    <CopyButton text={generation.id} label={t('copyId')} copiedLabel={t('copiedId')} />
-                  </dd>
-                  <dt>{t('generationPackages')}</dt>
-                  <dd>{generation.packages.map((pkg) => `${pkg.id} ${pkg.version}`).join(', ') || '—'}</dd>
-                  {generation.sessions && generation.sessions.length > 0 && (
-                    <>
-                      <dt>{t('generationSessions')}</dt>
-                      <dd>{generation.sessions.map((item) => item.key).join(', ')}</dd>
-                    </>
-                  )}
-                </dl>
+                <FactList
+                  flat
+                  rows={[
+                    {
+                      key: 'id',
+                      label: t('generationId'),
+                      layout: 'stacked',
+                      value: (
+                        <span className="agh-fact-inline-copy">
+                          <code>{generation.id}</code>
+                          <CopyButton text={generation.id} label={t('copyId')} copiedLabel={t('copiedId')} />
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'packages',
+                      label: t('generationPackages'),
+                      layout: 'stacked',
+                      mono: true,
+                      value: generation.packages.map((pkg) => `${pkg.id} ${pkg.version}`).join(', ') || '—',
+                    },
+                    ...(generation.sessions && generation.sessions.length > 0
+                      ? [
+                          {
+                            key: 'sessions',
+                            label: t('generationSessions'),
+                            layout: 'stacked' as const,
+                            mono: true,
+                            value: generation.sessions.map((item) => item.key).join(', '),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               </SettingsTechnicalDetails>
             </SettingsRow>
           ))}
@@ -492,18 +532,27 @@ export function LocalPluginsPanel({
     }
   }
   return (
-    <SettingsDetails data-testid="local-plugins" title={t('local')}>
+    <SettingsDetails data-testid="local-plugins" title={t('localDetails')}>
       <SettingsSection description={t('localHelp')}>
-        <dl>
-          <dt>{t('home')}</dt>
-          <dd>
-            <code>{snapshot.localPluginFolders.home}</code>
-          </dd>
-          <dt>{t('workspace')}</dt>
-          <dd>
-            <code>{snapshot.localPluginFolders.workspace}</code>
-          </dd>
-        </dl>
+        <FactList
+          flat
+          rows={[
+            {
+              key: 'home',
+              label: t('home'),
+              layout: 'stacked',
+              mono: true,
+              value: <code>{snapshot.localPluginFolders.home}</code>,
+            },
+            {
+              key: 'workspace',
+              label: t('workspace'),
+              layout: 'stacked',
+              mono: true,
+              value: <code>{snapshot.localPluginFolders.workspace}</code>,
+            },
+          ]}
+        />
       </SettingsSection>
       {deployments.length > 0 && (
         <SettingsSection title={t('workspaceDeployments')}>

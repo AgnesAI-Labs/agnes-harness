@@ -229,9 +229,9 @@ used in a tab. Capture `ctx` from `apply`; use declared profile queries for curr
 Subscribe to `ctx.session.projection` invalidations and `ctx.session.readiness` epochs to refresh after
 tool writes, discard stale reads and unsubscribe on unmount. Do not poll. `signatures` reuses the
 host's current decision actions, including independent `business.confirm`; full-access permission
-handling does not turn a business signature into a client-side write. Under full access, the Host
-auto-confirms eligible business decisions and records that mode without a pending card; standard and
-workspace-write permissions retain manual confirmation. Never label an automatic confirmation as a manual click. `evidence` reads session tool
+handling does not turn a business signature into a client-side write. The Host requires a human response to
+business signatures at all permission levels, including full access. Historical automatic receipts
+remain visible for audit and cannot authorize a new signature. `evidence` reads session tool
 receipts and opens the existing execution records and report files. Gallery scenarios replace role
 launch lists for workbench applications; role descriptions remain in collapsed details.
 

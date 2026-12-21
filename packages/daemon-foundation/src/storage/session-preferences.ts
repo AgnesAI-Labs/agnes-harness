@@ -16,6 +16,8 @@ export class SessionPreferencesStore {
       session_key TEXT PRIMARY KEY, title TEXT, archived INTEGER NOT NULL DEFAULT 0, pinned_at INTEGER,
       bookmarks TEXT
     )`)
+    table?.exec(`CREATE TABLE IF NOT EXISTS session_title_instances (
+      session_key TEXT PRIMARY KEY, incarnation TEXT NOT NULL, title TEXT NOT NULL)`)
   }
 
   get(sessionId: string): SessionPreferences {
@@ -37,7 +39,12 @@ export class SessionPreferencesStore {
     }
   }
 
-  private writeTitle(sessionId: string, title: string, initial: boolean): SessionPreferences {
+  private writeTitle(
+    sessionId: string,
+    title: string,
+    initial: boolean,
+    incarnation?: string,
+  ): SessionPreferences {
     const normalized = title.trim()
     if (
       !normalized ||
@@ -48,20 +55,30 @@ export class SessionPreferencesStore {
         code: 'SESSION_TITLE_INVALID',
         reason: 'A title must be 1–80 characters on one visible line.',
       })
-    if (this.table)
-      this.table.exec(
-        `INSERT INTO session_preferences (session_key, title) VALUES (?, ?)
-       ON CONFLICT(session_key) DO UPDATE SET title = excluded.title
-       ${initial ? 'WHERE session_preferences.title IS NULL' : ''}`,
-        [sessionId, normalized],
-      )
+    const table = this.table
+    if (table)
+      table.transaction(() => {
+        if (initial && this.get(sessionId).title) return
+        table.exec(
+          `INSERT INTO session_preferences (session_key, title) VALUES (?, ?)
+       ON CONFLICT(session_key) DO UPDATE SET title = excluded.title`,
+          [sessionId, normalized],
+        )
+        if (incarnation)
+          table.exec('INSERT OR REPLACE INTO session_title_instances VALUES(?,?,?)', [
+            sessionId,
+            incarnation,
+            normalized,
+          ])
+        else table.exec('DELETE FROM session_title_instances WHERE session_key=?', [sessionId])
+      })
     else if (!initial || !this.get(sessionId).title)
       this.memory.set(sessionId, { ...this.get(sessionId), title: normalized })
     return this.get(sessionId)
   }
 
-  rename(sessionId: string, title: string): SessionPreferences {
-    return this.writeTitle(sessionId, title, false)
+  rename(sessionId: string, title: string, incarnation?: string): SessionPreferences {
+    return this.writeTitle(sessionId, title, false, incarnation)
   }
 
   initializeTitle(sessionId: string, title: string): SessionPreferences {

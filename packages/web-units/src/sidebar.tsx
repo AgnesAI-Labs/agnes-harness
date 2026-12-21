@@ -373,7 +373,7 @@ const SidebarBuiltin = forwardRef<
       {sectionLabel !== null && (
         <div className="sidebar-section-heading">
           <p className="section-label">{sectionLabel}</p>
-          {listTools}
+          <div className="sidebar-section-heading-tools">{listTools}</div>
         </div>
       )}
       <span className="visually-hidden" role="status" aria-live="polite">
@@ -390,7 +390,24 @@ const SidebarBuiltin = forwardRef<
             id="settings"
             appearance="ghost"
             aria-label={t('sidebar.settings')}
-            onClick={actions.openSettings}
+            onClick={(event) => {
+              const nativeBrowser =
+                typeof requestAnimationFrame === 'function' &&
+                typeof navigator === 'object' &&
+                !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+                /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+              if (
+                event.detail > 0 &&
+                nativeBrowser &&
+                !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+              ) {
+                requestAnimationFrame(() => {
+                  window.setTimeout(() => actions.openSettings(), 0)
+                })
+              } else {
+                actions.openSettings()
+              }
+            }}
           >
             <Icon name="settings" />
             <span>{t('sidebar.settings')}</span>

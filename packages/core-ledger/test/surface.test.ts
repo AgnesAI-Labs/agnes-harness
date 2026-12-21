@@ -66,17 +66,22 @@ const res = (id: string, extra: Partial<Event> = {}) =>
   )
 
 describe('surface', () => {
-  it.each(['spawn', 'fork'] as const)('scopes a delegated %s conversation on replay', (kind) => {
+  it.each([
+    ['spawn', 'main'],
+    ['spawn', 'side'],
+    ['fork', 'main'],
+    ['fork', 'side'],
+  ] as const)('scopes a delegated %s conversation on replay in lane %s', (kind, lane) => {
     seq = 0
-    const inherited = [user('parent task'), asst('pending parent orchestration')]
+    const inherited = [user('parent task', { lane }), asst('pending parent orchestration', { lane })]
     const start = ev('session/start', { parent: { key: 'parent', boundarySeq: seq }, delegation: { kind } })
-    const own = user('child task')
+    const own = user('child task', { lane })
     const events = [...inherited, start, own]
     const expected = kind === 'spawn' ? [own.seq] : [...inherited.map((e) => e.seq), own.seq]
-    const cache = new SurfaceCache('main')
+    const cache = new SurfaceCache(lane)
     cache.push(events)
     expect(cache.nodes().map((node) => node.seq)).toEqual(expected)
-    expect(computeSurface(events).map((node) => node.seq)).toEqual(expected)
+    expect(computeSurface(events, { lane }).map((node) => node.seq)).toEqual(expected)
     expect(inherited.map((e) => e.data)).toEqual([
       { content: [{ type: 'text', text: 'parent task' }] },
       { content: [{ type: 'text', text: 'pending parent orchestration' }], stopReason: 'end_turn' },

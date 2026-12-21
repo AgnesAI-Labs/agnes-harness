@@ -416,7 +416,6 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
     'call skill_helper_install ' + JSON.stringify({ action: 'commit', proposalId: skill.candidateId }),
   )
   await reviewType('skill')
-  await page.getByTestId('home-page-plugins').getByTestId('candidate-refresh').click()
   const skillRow = page
     .getByTestId('home-page-plugins')
     .getByTestId('candidate-list')
@@ -455,8 +454,8 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
   await expect(pluginPage.getByTestId('candidate-review')).toHaveCount(0)
   await expect(pluginPage.getByTestId('candidate-list').getByTestId('candidate-open')).toHaveCount(0)
   const pluginHistory = pluginPage.getByTestId('candidate-history')
-  await expect(pluginHistory).toHaveAttribute('data-open', 'false')
-  await pluginHistory.locator('summary, .agh-disclosure-summary').click()
+  // The type filter narrows the same retained inbox, so the history stays as the skill view left it.
+  await expand(pluginHistory)
   await expect(pluginHistory.getByTestId('candidate-open')).toHaveCount(1)
   await expect(pluginHistory.locator(`li[data-candidate-id="${draft.candidateId}"]`)).toContainText(
     'Published',
@@ -529,8 +528,7 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
     await expect(rows.getByTestId('candidate-origin-time')).toHaveCount(2)
     await reviewType('skill')
     const skillCandidateHistory = page.getByTestId('home-page-plugins').getByTestId('candidate-history')
-    await expect(skillCandidateHistory).toHaveAttribute('data-open', 'false')
-    await skillCandidateHistory.locator('summary, .agh-disclosure-summary').click()
+    await expand(skillCandidateHistory)
     await expect(
       page
         .getByTestId('home-page-plugins')
@@ -644,7 +642,6 @@ test('agent candidate inbox rejects a skill, reviews an update diff and publishe
     'call skill_helper_install ' + JSON.stringify({ action: 'commit', proposalId: publishSkill.candidateId }),
   )
   await reviewType('skill')
-  await page.getByTestId('home-page-plugins').getByTestId('candidate-refresh').click()
   const publishSkillRow = page
     .getByTestId('home-page-plugins')
     .getByTestId('candidate-list')

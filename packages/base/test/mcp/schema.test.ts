@@ -187,7 +187,9 @@ describe('MCP remote schema in the core argument validator', () => {
       properties: { x: { type: 'array', items: [{ type: 'string' }], minItems: 1, additionalItems: false } },
     },
   ])('skips a tool with an invalid or unsupported schema before registration: %j', async (schema) => {
-    await expect(attempted(schema)).resolves.toEqual({ skipped: [{ code: 'invalid-schema', name: 'probe' }] })
+    const { tool, skipped } = await attempted(schema)
+    expect(tool).toBeUndefined()
+    expect(skipped).toMatchObject([{ code: 'invalid-schema', name: 'probe' }])
   })
 })
 

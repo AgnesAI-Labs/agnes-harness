@@ -1,7 +1,9 @@
 import type { ResponseMeta, ToolCall } from '@agnes/protocol'
 import type { Api, AssistantMessage, AssistantMessageEvent, Model } from '@earendil-works/pi-ai'
 import type { WireEvent } from '../../adapter.js'
+import { canonicalJson } from '../../hash.js'
 import { type BadRequestBody, classifyPiError } from './errors.js'
+import type { geminiToolSignatures } from './wire.js'
 
 export function wireTokens(u: AssistantMessage['usage']) {
   const { input, output, cacheRead, cacheWrite, reasoning } = u
@@ -42,6 +44,7 @@ export function translateEvent(
   wire: ResponseMeta = {},
   badRequest?: BadRequestBody,
   contentSeen = false,
+  toolSignatures?: ReturnType<typeof geminiToolSignatures>,
 ): WireEvent[] {
   switch (ev.type) {
     case 'start':
@@ -94,7 +97,9 @@ export function translateEvent(
                 b.thinkingSignature !== '',
             )
           : undefined
-      const thinkingSignature = signature?.type === 'thinking' ? signature.thinkingSignature : undefined
+      const reasoning = signature?.type === 'thinking' ? signature.thinkingSignature : undefined
+      const thinkingSignature =
+        reason !== 'length' && toolSignatures ? toolSignatures.encode(ev.message, reasoning) : reasoning
       // Some transports deliver the truncated tool block only on the terminal message.
       // Mark its presence for Core without manufacturing a completed call or a result.
       const truncatedTool =
@@ -196,5 +201,218 @@ function translateUsage(message: AssistantMessage, wire: ResponseMeta): WireEven
     tokens: wireTokens(message.usage),
     creditSource: 'estimated',
     ...withResponse(wire, message.responseId, message.responseModel),
+  }
+}
+
+const rawCount = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+
+/** Read the provider's own counters before the SDK replaces omitted counters with zero. */
+export class PiTerminalEvidence {
+  private readonly finishReasons: string[] = []
+  private inputTotal: number | null = null
+  private output: number | null = null
+  private cachedRead: number | null = null
+  private reasoning: number | null = null
+  private split?: { input: number; cacheRead: number; cacheWrite: number }
+  private pendingUsageTrailer: string | undefined
+  private usages = 0
+  constructor(
+    private readonly api: string,
+    private readonly cacheWriteRate?: number,
+  ) {}
+
+  normalize(event: AssistantMessageEvent, interrupted: boolean): AssistantMessageEvent {
+    const usage = this.lengthUsage()
+    if (!usage || event.type !== 'error' || event.reason === 'aborted' || interrupted) return event
+    return {
+      type: 'done',
+      reason: 'length',
+      message: { ...event.error, stopReason: 'length', usage: { ...event.error.usage, ...usage } },
+    }
+  }
+
+  private lengthUsage() {
+    if (
+      !this.api.endsWith('responses') ||
+      this.usages !== 1 ||
+      this.finishReasons.length !== 1 ||
+      this.finishReasons[0] !== 'length' ||
+      this.inputTotal === null ||
+      this.output === null
+    )
+      return
+    const cacheRead = this.cachedRead ?? 0
+    if (cacheRead > this.inputTotal) return
+    return {
+      ...(this.split ?? { input: this.inputTotal - cacheRead, cacheRead, cacheWrite: 0 }),
+      output: this.output,
+      totalTokens: this.inputTotal + this.output,
+      ...(this.reasoning !== null && this.reasoning <= this.output ? { reasoning: this.reasoning } : {}),
+    }
+  }
+
+  private observeInclusiveSplit(total: number | null, read: unknown, write: unknown) {
+    const cacheRead = rawCount(read)
+    const cacheWrite = write === undefined && this.cacheWriteRate === 0 ? 0 : rawCount(write)
+    if (total !== null && cacheRead !== null && cacheWrite !== null && cacheRead + cacheWrite <= total)
+      this.split = { input: total - cacheRead - cacheWrite, cacheRead, cacheWrite }
+  }
+
+  observe(value: unknown) {
+    if (!value || typeof value !== 'object') return
+    const event = value as {
+      type?: string
+      id?: string
+      model?: string
+      choices?: { finish_reason?: unknown; usage?: Record<string, unknown> }[]
+      usage?: Record<string, unknown>
+      message?: { usage?: Record<string, unknown> }
+      delta?: { stop_reason?: string }
+      response?: {
+        status?: string
+        incomplete_details?: { reason?: string }
+        error?: unknown
+        output?: { type?: string; status?: string; content?: { type?: string }[] }[]
+        usage?: Record<string, unknown>
+      }
+    }
+    if (this.api === 'openai-completions' || this.api === 'mistral-conversations') {
+      const pending = this.pendingUsageTrailer
+      this.pendingUsageTrailer = undefined
+      if (!Array.isArray(event.choices)) return
+      for (const choice of event.choices)
+        if (typeof choice?.finish_reason === 'string') this.finishReasons.push(choice.finish_reason)
+      const usage = event.usage ?? event.choices[0]?.usage
+      if (usage) {
+        // Some Completions servers repeat the finish frame's cumulative usage in the
+        // following empty-choice trailer. Accept one identical, response-bound copy.
+        const stamp =
+          typeof event.id === 'string' && event.id && typeof event.model === 'string' && event.model
+            ? canonicalJson([event.id, event.model, usage])
+            : undefined
+        if (!event.choices.length && pending && stamp === pending) return
+        if (!this.usages && event.choices.length === 1 && event.choices[0]?.finish_reason === 'stop')
+          this.pendingUsageTrailer = stamp
+        this.usages++
+        this.inputTotal = rawCount(usage.prompt_tokens)
+        this.cachedRead = rawCount(
+          usage.prompt_cache_hit_tokens ??
+            (usage.prompt_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens ??
+            usage.cached_tokens,
+        )
+        this.output = rawCount(usage.completion_tokens)
+        const detail = usage.prompt_tokens_details as Record<string, unknown> | undefined
+        this.observeInclusiveSplit(
+          this.inputTotal,
+          detail?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? usage.cached_tokens,
+          detail?.cache_write_tokens,
+        )
+      }
+    } else if (
+      this.api.endsWith('responses') &&
+      typeof event.type === 'string' &&
+      ['response.completed', 'response.incomplete', 'response.failed'].includes(event.type)
+    ) {
+      const response = event.response
+      // Responses names a normal stop on the envelope. An incomplete, failed or
+      // refused response cannot authorize a summary even when it streamed text.
+      const completed =
+        event.type === 'response.completed' &&
+        response?.status === 'completed' &&
+        !response.error &&
+        !response.incomplete_details &&
+        Array.isArray(response.output) &&
+        response.output.every(
+          (item) =>
+            (item.type === 'message' || item.type === 'reasoning') &&
+            (item.status === undefined || item.status === 'completed') &&
+            !item.content?.some((part) => part.type === 'refusal'),
+        )
+      const length =
+        event.type === 'response.incomplete' &&
+        response?.status === 'incomplete' &&
+        !response.error &&
+        ['max_output_tokens', 'length'].includes(response.incomplete_details?.reason ?? '')
+      this.finishReasons.push(completed ? 'stop' : length ? 'length' : event.type)
+      this.usages++
+      this.inputTotal = rawCount(response?.usage?.input_tokens)
+      this.cachedRead = rawCount(
+        (response?.usage?.input_tokens_details as { cached_tokens?: unknown } | undefined)?.cached_tokens,
+      )
+      this.output = rawCount(response?.usage?.output_tokens)
+      this.reasoning = rawCount(
+        (response?.usage?.output_tokens_details as { reasoning_tokens?: unknown } | undefined)
+          ?.reasoning_tokens,
+      )
+      const detail = response?.usage?.input_tokens_details as Record<string, unknown> | undefined
+      this.observeInclusiveSplit(this.inputTotal, detail?.cached_tokens, detail?.cache_write_tokens)
+    } else if (this.api === 'anthropic-messages') {
+      if (event.type === 'message_start') {
+        const u = event.message?.usage
+        const buckets = [u?.input_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens].map(
+          rawCount,
+        )
+        this.cachedRead = rawCount(u?.cache_read_input_tokens)
+        const [input, cacheRead, cacheWrite] = buckets
+        if (input != null && cacheRead != null && cacheWrite != null)
+          this.split = { input, cacheRead, cacheWrite }
+        this.inputTotal = buckets.every((n) => n !== null)
+          ? rawCount(buckets.reduce((total, n) => total + n, 0))
+          : null
+      }
+      if (event.type === 'message_delta' && typeof event.delta?.stop_reason === 'string') {
+        this.usages++
+        this.finishReasons.push(event.delta.stop_reason)
+        this.output = rawCount(event.usage?.output_tokens)
+      }
+    }
+  }
+
+  streamObserver(
+    observer: object,
+    signal: AbortSignal,
+    attemptId: () => string | undefined,
+    provider: string,
+    account: string,
+  ) {
+    let stopped = false
+    const flush = () => {
+      stopped = true
+      const id = attemptId()
+      if (id && 'observeLateUsage' in observer && typeof observer.observeLateUsage === 'function') {
+        const evidence = this.finish(id, provider, account)
+        if (evidence.finishReasons.length || evidence.inputTotal !== null || evidence.output !== null)
+          observer.observeLateUsage(evidence)
+      }
+    }
+    return Object.assign(
+      (chunk: unknown) => {
+        this.observe(chunk)
+        if (stopped || signal.aborted) flush()
+      },
+      { flush },
+    )
+  }
+
+  finish(attemptId: string, provider: string, account: string, raw?: string) {
+    return {
+      attemptId,
+      provider,
+      account,
+      finishReasons:
+        this.finishReasons.length ||
+        !raw ||
+        this.api === 'openai-completions' ||
+        this.api === 'mistral-conversations'
+          ? [...this.finishReasons]
+          : [raw],
+      cachedRead: this.usages === 1 ? this.cachedRead : null,
+      inputTotal: this.usages === 1 ? this.inputTotal : null,
+      output: this.usages === 1 ? this.output : null,
+      ...(this.usages === 1 && this.split && this.output !== null
+        ? { buckets: { ...this.split, output: this.output } }
+        : {}),
+    }
   }
 }

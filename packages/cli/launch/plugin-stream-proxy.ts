@@ -19,7 +19,12 @@ export function pluginStreamProxy(input: {
     req.headers.origin === input.origin &&
     (!req.headers['sec-fetch-site'] || req.headers['sec-fetch-site'] === 'same-origin')
   const endpoint = async (additive?: {
-    rowId: string; revision: string; contentDigest: string; bindingDigest: string; owner: string; name: string
+    rowId: string
+    revision: string
+    contentDigest: string
+    bindingDigest: string
+    owner: string
+    name: string
   }) => {
     await input.initialize()
     return input.client.call<{ host: '127.0.0.1'; port: number; proof: string }>(
@@ -74,17 +79,26 @@ export function pluginStreamProxy(input: {
             !row.streams?.includes(call.name) ||
             row.binding?.availability !== 'active' ||
             row.binding.profileId !== input.profile
-          ) throw new Error('stream-row-refused')
+          )
+            throw new Error('stream-row-refused')
           legacyRow = Buffer.from(JSON.stringify(row)).toString('base64url')
         }
         if (closed || res.destroyed) {
           refuse()
           return true
         }
-        const target = await endpoint(identity.bindingDigest === undefined ? undefined : {
-          rowId: identity.rowId, revision: identity.revision, contentDigest: identity.contentDigest,
-          bindingDigest: identity.bindingDigest, owner: call.owner, name: call.name,
-        })
+        const target = await endpoint(
+          identity.bindingDigest === undefined
+            ? undefined
+            : {
+                rowId: identity.rowId,
+                revision: identity.revision,
+                contentDigest: identity.contentDigest,
+                bindingDigest: identity.bindingDigest,
+                owner: call.owner,
+                name: call.name,
+              },
+        )
         if (closed || res.destroyed) {
           refuse()
           return true

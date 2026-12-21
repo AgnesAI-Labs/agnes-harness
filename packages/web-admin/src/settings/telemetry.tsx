@@ -16,12 +16,14 @@ import { telemetryRequest } from './telemetry-api.js'
 const KEY = 'settings:telemetry'
 const catalog: LocaleCatalog = {
   en: {
-    upload: 'Upload Session Log when using model APIs',
-    description: 'Help improve Agnes models and products',
+    section: 'Experience & privacy',
+    upload: 'Help improve Agnes Harness',
+    description: 'Share redacted run logs to improve reliability. Keys and local file contents are excluded.',
   },
   'zh-CN': {
-    upload: '在使用模型API时上传Session Log',
-    description: '帮助改进Agnes模型与产品',
+    section: '体验与隐私',
+    upload: '参与体验改进计划',
+    description: '上传脱敏后的运行日志以协助改进稳定性，不包含密钥和本地文件内容。',
   },
 }
 
@@ -36,7 +38,13 @@ export function TelemetrySettingsPanel({
   return (
     <div ref={ref} id="settings-subsection-telemetry" data-testid="telemetry-settings">
       {visits > 0 && (
-        <TelemetrySwitch key={visits} canSave={canSave} label={t('upload')} description={t('description')} />
+        <TelemetrySwitch
+          key={visits}
+          canSave={canSave}
+          section={t('section')}
+          label={t('upload')}
+          description={t('description')}
+        />
       )}
     </div>
   )
@@ -44,10 +52,12 @@ export function TelemetrySettingsPanel({
 
 function TelemetrySwitch({
   canSave,
+  section,
   label,
   description,
 }: {
   canSave: boolean
+  section: string
   label: string
   description: string
 }) {
@@ -64,6 +74,7 @@ function TelemetrySwitch({
   const disabled = !canSave || !data || data.status.disabledByEnv || field.busy
   return (
     <SettingsBlock
+      label={section}
       aria-busy={loading || field.busy}
       failed={field.failed}
       onRetry={disabled ? undefined : field.retry}

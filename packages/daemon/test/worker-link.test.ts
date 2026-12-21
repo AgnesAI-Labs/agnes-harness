@@ -267,7 +267,9 @@ describe('WorkerLink command settlement', () => {
         order.push(event.seq)
         if (sessionKey === 'session-a') throw new Error('projection failed')
       },
-      async onRequest() {},
+      async onRequest(frame) {
+        return frame.requestId
+      },
       onSessionFailure,
     })
     socket.emit(
@@ -284,6 +286,15 @@ describe('WorkerLink command settlement', () => {
         encodeFrame({ kind: 'event', sessionKey: 'session-a', event: { seq: 1 } }),
         encodeFrame({ kind: 'event', sessionKey: 'session-a', event: { seq: 2 } }),
         encodeFrame({ kind: 'event', sessionKey: 'session-b', event: { seq: 3 } }),
+        ...[{ release: 'lease', lane: 'main' }, { release: 'lease' }].map((params, index) =>
+          encodeFrame({
+            kind: 'request',
+            requestId: `w${index}`,
+            method: 'artifact-media-read',
+            sessionKey: 'session-a',
+            params,
+          }),
+        ),
       ]),
     )
     await vi.waitFor(() => expect(onSessionFailure).toHaveBeenCalledOnce())
@@ -291,6 +302,7 @@ describe('WorkerLink command settlement', () => {
     expect(order).toEqual([1, 3])
     await new Promise((r) => setTimeout(r, 20))
     expect(unhandled).toEqual([])
+    expect(socket.writes.map((bytes) => JSON.parse(bytes.toString()).result)).toEqual(['w1'])
   })
 
   it.each([

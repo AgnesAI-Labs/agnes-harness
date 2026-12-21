@@ -63,7 +63,7 @@ describe('preset view', () => {
     expect(d.deferred).toEqual({ pollMs: 2000 })
     expect(d.depthLimit).toBe(2)
     expect(d.generationLimit).toBe(1)
-    expect(d.maxFanOut).toBe(8)
+    expect(d.maxFanOut).toBe(16)
     expect(d.treeBudgetCredits).toBeNull()
     expect(d.ext).toEqual({ eventsPerTurn: 200 })
   })

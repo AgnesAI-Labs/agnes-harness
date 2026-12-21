@@ -134,7 +134,9 @@ it('the toolbar search field owns its type scale and a visible border in every s
 
 it('keeps the Agnes mark while hiding the wordmark in the collapsed sidebar', async () => {
   const css = readWebStyleSource(resolve(publicDirectory, 'style.css'))
-  const wordmark = css.match(/body\.sidebar-collapsed \.brand-wordmark-text\s*\{[^}]*\}/)?.[0]
+  const wordmark = css.match(
+    /body\.sidebar-collapsed\s+\.sidebar\s+:is\(\s*\.brand-wordmark-text,[\s\S]*?\)\s*\{[^}]*\}/,
+  )?.[0]
   expect(wordmark).toContain('display: none')
 })
 

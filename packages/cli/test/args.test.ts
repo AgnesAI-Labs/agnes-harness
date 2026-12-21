@@ -59,6 +59,34 @@ describe('parseArgs: the common forms', () => {
     expect(p.command).toBeUndefined()
   })
 
+  it('collects session bundles, with the fusion-x preset adding its bundle once', () => {
+    const fusion = '@agnes/fusion-x#fusion-x'
+    expect(parseArgs([]).bundles).toBeUndefined()
+    expect(parseArgs(['--preset', 'standard']).bundles).toBeUndefined()
+    expect(parseArgs(['--preset', 'fusion-x']).bundles).toEqual([fusion])
+    expect(parseArgs(['--bundle', fusion])).toMatchObject({ preset: 'fusion-x', bundles: [fusion] })
+    expect(parseArgs(['--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles).toEqual([
+      '@acme/kit#review',
+      fusion,
+    ])
+    expect(
+      parseArgs(['--bundle', fusion, '--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles,
+    ).toEqual([fusion, '@acme/kit#review'])
+    expect(parseArgs(['--bundle=@acme/kit#review']).bundles).toEqual(['@acme/kit#review'])
+    for (const argv of [
+      ['--bundle'],
+      ['--bundle='],
+      ['--bundle', fusion, '--bundle', fusion],
+      ['--bundle', fusion, '--continue'],
+      ['--bundle', fusion, '--resume', 'sid'],
+      ['--agent', '@acme/kit#review', '--bundle', fusion],
+      ['--preset', 'fusion-x', '--model', 'primary=deepseek/deepseek-v4-pro'],
+      ['--bundle', fusion, '--model', 'primary=deepseek/deepseek-v4-pro'],
+      ['--bundle', fusion, '--preset', 'standard'],
+    ])
+      expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError)
+  })
+
   it('--no-alt-screen is a boolean flag of the interactive form, absent by default and listed in usage', () => {
     expect(parseArgs(['hello'])).not.toHaveProperty('noAltScreen')
     expect(parseArgs(['--no-alt-screen', 'hello'])).toMatchObject({
@@ -522,6 +550,7 @@ describe('usage', () => {
     for (const flag of [
       '--profile',
       '--preset',
+      '--bundle',
       '--cwd',
       '--continue',
       '--resume',

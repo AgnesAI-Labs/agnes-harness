@@ -207,6 +207,7 @@ it.each([undefined, 'en', 'zh-CN'] as const)(
     finish()
     await vi.waitFor(async () =>
       expect(await titleRecord(f.session)).toMatchObject({
+        purpose: 'controller_internal',
         status: 'generated',
         title: titleLocale === 'zh-CN' ? 'Fix login issue' : '修复登录问题',
         model: 'm1',

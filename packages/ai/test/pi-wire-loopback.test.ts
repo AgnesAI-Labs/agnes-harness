@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
 import { toContext } from '../src/adapters/pi/to-context.js'
+import { PiTerminalEvidence } from '../src/adapters/pi/translate.js'
 import { streamOverApi } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
 import { PiAdapter, toPiModel } from '../src/index.js'
@@ -35,6 +37,7 @@ type Hit = { url: string; headers: Record<string, string> }
 let server: Server
 let port = 0
 let hits: Hit[] = []
+let receivedHash = ''
 let originalFetch: typeof globalThis.fetch
 const savedEnv: Record<string, string | undefined> = {}
 
@@ -48,7 +51,10 @@ const baseUrl = () => `http://127.0.0.1:${port}`
 
 beforeAll(async () => {
   installLoopbackOnly()
-  server = createServer((req, res) => {
+  server = createServer(async (req, res) => {
+    const digest = createHash('sha256')
+    for await (const chunk of req) digest.update(chunk)
+    receivedHash = digest.digest('hex')
     hits.push({
       url: req.url ?? '',
       headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])),
@@ -59,6 +65,59 @@ beforeAll(async () => {
     if ((req.url ?? '').includes('/computeMetadata/')) {
       res.writeHead(200, { 'content-type': 'application/json', 'metadata-flavor': 'Google' })
       res.end(JSON.stringify({ access_token: `gcp-${MARKER}`, expires_in: 3600, token_type: 'Bearer' }))
+      return
+    }
+    if (req.url?.startsWith('/bounded/')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const content of ['x'.repeat(65535), 'y', 'z', 'never admitted']) {
+        res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n')
+      }
+      // No terminal event: only cancellation can finish this request promptly.
+      return
+    }
+    if (req.url?.startsWith('/terminal/')) {
+      const [, , reason] = req.url.split('/')
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const chunk = {
+        id: 'response',
+        model: 'm1',
+        choices: [
+          { index: 0, delta: { content: '{}' }, finish_reason: reason === 'length' ? 'length' : 'stop' },
+        ],
+      }
+      if (reason === 'cancel') {
+        res.write(
+          'data: ' +
+            JSON.stringify({
+              ...chunk,
+              usage: {
+                prompt_tokens: 1000,
+                completion_tokens: 100,
+                prompt_tokens_details: { cached_tokens: 200, cache_write_tokens: 100 },
+              },
+            }) +
+            '\n\n',
+        )
+        return
+      }
+      res.end(
+        'data: ' +
+          JSON.stringify({
+            ...chunk,
+            ...(reason === 'missing'
+              ? {}
+              : {
+                  usage: {
+                    prompt_tokens: 1000,
+                    completion_tokens: 100,
+                    ...(reason === 'split'
+                      ? { prompt_tokens_details: { cached_tokens: 300, cache_write_tokens: 200 } }
+                      : {}),
+                  },
+                }),
+          }) +
+          '\n\ndata: [DONE]\n\n',
+      )
       return
     }
     res.writeHead(500, { 'content-type': 'application/json' })
@@ -163,6 +222,144 @@ const runLibraryDirectly = async (api: string, apiKey?: string): Promise<void> =
   }
 }
 
+it.each(['stop', 'length', 'missing', 'split'])(
+  'records raw terminal and usage presence for %s',
+  async (reason) => {
+    const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/' + reason })
+    const adapter = new PiAdapter({ manualRoutes: [decl] })
+    adapter.bindCredential(decl.route, 'fixture')
+    const attempts: string[] = []
+    let drained: Promise<void> | undefined
+    const terminals: unknown[] = []
+    const sends: unknown[] = []
+    const events = []
+    for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+      signal: new AbortController().signal,
+      sessionKey: 'test',
+      toolNames: [],
+      timeoutMs: { firstToken: 3000, total: 5000 },
+      beforePhysicalSend: async (a, transport) => {
+        drained = transport?.drained
+        attempts.push(a.attemptId)
+      },
+      observeTerminal: Object.assign((e: unknown) => terminals.push(e), {
+        observePhysicalPrefix: (attemptId: string, prefix: unknown) => sends.push({ attemptId, prefix }),
+      }),
+    }))
+      events.push(event)
+    expect(events.at(-1)).toMatchObject({ type: 'done', reason: reason === 'length' ? 'length' : 'stop' })
+    expect(drained).toBeInstanceOf(Promise)
+    await drained
+    expect(sends).toMatchObject([{ attemptId: attempts[0], prefix: { sentHash: receivedHash } }])
+    expect(terminals).toMatchObject([
+      {
+        attemptId: attempts[0],
+        finishReasons: [reason === 'length' ? 'length' : 'stop'],
+        inputTotal: reason === 'missing' ? null : 1000,
+        output: reason === 'missing' ? null : 100,
+        cachedRead: reason === 'split' ? 300 : null,
+        physical: [
+          expect.objectContaining({
+            attemptId: attempts[0],
+            firstDifference: 'unknown',
+            sentHash: receivedHash,
+            commonPrefixBytes: null,
+          }),
+        ],
+      },
+    ])
+    if (reason === 'split')
+      expect(terminals[0]).toMatchObject({
+        buckets: { input: 500, output: 100, cacheRead: 300, cacheWrite: 200 },
+      })
+    else expect(terminals[0]).not.toHaveProperty('buckets')
+    if (reason === 'stop')
+      expect(events.find((e) => e.type === 'usage')).toMatchObject({
+        tokens: { cacheRead: 0, cacheWrite: 0 },
+      })
+  },
+)
+
+it('flushes raw billing when cancelled after the terminal frame and before SDK completion', async () => {
+  const controller = new AbortController()
+  const observe = PiTerminalEvidence.prototype.observe
+  const captured = vi.spyOn(PiTerminalEvidence.prototype, 'observe').mockImplementation(function (
+    this: PiTerminalEvidence,
+    chunk,
+  ) {
+    observe.call(this, chunk)
+    if ((chunk as { usage?: unknown }).usage) queueMicrotask(() => controller.abort())
+  })
+  const decl = route('openai-completions', { baseUrl: baseUrl() + '/terminal/cancel' })
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0 })
+  adapter.bindCredential(decl.route, 'fixture')
+  const completed = vi.fn(),
+    billed = vi.fn()
+  let attempt = ''
+  try {
+    for await (const _event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+      signal: controller.signal,
+      sessionKey: 'test',
+      toolNames: [],
+      timeoutMs: { firstToken: 3000, total: 5000 },
+      beforePhysicalSend: async (a) => {
+        attempt = a.attemptId
+      },
+      observeTerminal: Object.assign(completed, { observeLateUsage: billed }),
+    })) {
+    }
+    expect(controller.signal.aborted).toBe(true)
+    expect(completed).not.toHaveBeenCalled()
+    expect(billed.mock.calls).toMatchObject([
+      [
+        {
+          attemptId: attempt,
+          finishReasons: ['stop'],
+          buckets: { input: 700, cacheRead: 200, cacheWrite: 100, output: 100 },
+        },
+      ],
+    ])
+  } finally {
+    captured.mockRestore()
+  }
+})
+
+it('rechecks authority on a physical retry after passive capture', async () => {
+  const decl = route('openai-completions')
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 2, sleep: async () => {} })
+  adapter.bindCredential(decl.route, 'fixture')
+  const attempts: string[] = []
+  const captured: (string | undefined)[] = []
+  const events: WireEvent[] = []
+  for await (const event of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+    signal: new AbortController().signal,
+    sessionKey: 'test',
+    toolNames: [],
+    timeoutMs: { firstToken: 3000, total: 5000 },
+    reportRequest: async (_body, id) => {
+      captured.push(id)
+      throw new Error('passive observer failed')
+    },
+    beforePhysicalSend: async ({ attemptId }) => {
+      attempts.push(attemptId)
+      if (attempts.length === 1) return
+      let current = true
+      queueMicrotask(() => {
+        current = false
+      })
+      return () => {
+        if (!current) throw new Error('authority changed after asynchronous admission')
+      }
+    },
+  }))
+    events.push(event)
+  expect(attempts).toHaveLength(2)
+  expect(new Set(attempts).size).toBe(2)
+  expect(captured).toEqual(attempts)
+  expect(hits).toHaveLength(1)
+  expect(events.at(-1)).toMatchObject({ type: 'error', code: 'AUTH', retryable: false })
+})
+
 describe('the two apis whose SDK authenticates from the host environment', () => {
   // Why `keyless` cannot be honoured here, shown rather than asserted: given no key, the AWS client
   // signs with whatever identity the host exports and sends it to the endpoint the route declared.
@@ -265,4 +462,30 @@ describe('a bound credential still reaches the wire on both apis', () => {
     await runAdapter(route('bedrock-converse-stream', { credentialRef: 'secret://agnes/bed' }), 'bed-BOUND')
     expect(hits.length).toBe(3)
   })
+})
+
+it('aborts the real Pi producer before it can queue the first over-budget delta', async () => {
+  const decl = route('openai-completions', { baseUrl: baseUrl() + '/bounded/' })
+  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0 })
+  adapter.bindCredential(decl.route, 'fixture')
+  const observed: number[] = []
+  const seen: WireEvent[] = []
+  let admitted = 0
+  for await (const e of adapter.stream(decl.route, fakeRequest({ route: decl.route, model: 'm1' }), {
+    signal: new AbortController().signal,
+    toolNames: [],
+    sessionKey: 'bounded',
+    timeoutMs: { firstToken: 5000, total: 5000 },
+    checkPrivateDelta(_kind, delta) {
+      const bytes = Buffer.byteLength(delta)
+      observed.push(bytes)
+      if (admitted + bytes > 65536) throw new Error('full')
+      admitted += bytes
+    },
+  }))
+    seen.push(e)
+  expect(observed).toEqual([65535, 1, 1])
+  expect(admitted).toBe(65536)
+  expect(seen.at(-1)).toMatchObject({ type: 'error', code: 'CONTRACT_MISMATCH', retryable: false })
+  expect(seen.flatMap((e) => (e.type === 'text_delta' ? [e.delta] : []))).not.toContain('z')
 })

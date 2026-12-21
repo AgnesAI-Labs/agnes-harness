@@ -97,7 +97,11 @@ export async function createPublishedFrontend(input: {
   const forwarded = (source: IncomingHttpHeaders, upgrade = false): IncomingHttpHeaders => {
     const result = headers(source)
     for (const key of Object.keys(result)) {
-      if (!upgrade && (key === 'x-agnes-stream-open' || key === PACKAGE_ADDITIVE_UI_HEADER) && source[key] === '1')
+      if (
+        !upgrade &&
+        (key === 'x-agnes-stream-open' || key === PACKAGE_ADDITIVE_UI_HEADER) &&
+        source[key] === '1'
+      )
         continue
       if (
         /^(?:forwarded|x-forwarded-|x-agnes-|e2b-traffic-access-token$|proxy-authorization|authorization|cookie|referer)/iu.test(

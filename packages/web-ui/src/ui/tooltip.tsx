@@ -1,5 +1,5 @@
 import { Tooltip as AntTooltip, type TooltipProps as AntTooltipProps } from 'antd'
-import { cloneElement, type ReactElement, type ReactNode, useId, useRef, useState } from 'react'
+import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Kbd, type ShortcutKey } from './kbd.js'
 
 export type TooltipProps = Omit<AntTooltipProps, 'children' | 'title' | 'open' | 'trigger' | 'disabled'> & {
@@ -30,6 +30,13 @@ export function Tooltip({ title, children, disabled = false, shortcut, ...props 
   const [open, setOpen] = useState(false)
   const id = useId()
   const anchor = useRef<HTMLSpanElement>(null)
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(
+    () => () => {
+      if (hoverTimer.current !== undefined) clearTimeout(hoverTimer.current)
+    },
+    [],
+  )
   if (!children) return null
   const text = () => (typeof title === 'function' ? title() : title)
   // A controller can enable a control after render; the hint follows the control, not the props.
@@ -40,7 +47,28 @@ export function Tooltip({ title, children, disabled = false, shortcut, ...props 
     const control = anchor.current?.querySelector<HTMLButtonElement>('button, input, select, textarea')
     return control ? !control.disabled : false
   }
-  const reveal = (next: boolean) => setOpen(next && !explainsNothing())
+  const clearHover = () => {
+    if (hoverTimer.current !== undefined) {
+      clearTimeout(hoverTimer.current)
+      hoverTimer.current = undefined
+    }
+  }
+  const reveal = (next: boolean) => {
+    clearHover()
+    const want = next && !explainsNothing()
+    setOpen((current) => (current === want ? current : want))
+  }
+  const dismiss = () => {
+    clearHover()
+    setOpen((current) => (current ? false : current))
+  }
+  const startHover = () => {
+    clearHover()
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = undefined
+      reveal(true)
+    }, 500)
+  }
   const expanded =
     'aria-expanded' in children.props &&
     (children.props['aria-expanded'] === true || children.props['aria-expanded'] === 'true')
@@ -71,8 +99,8 @@ export function Tooltip({ title, children, disabled = false, shortcut, ...props 
           : text
       }
       open={visible}
-      trigger="hover"
-      mouseEnterDelay={0.5}
+      // Own hover/focus transitions here so rc-trigger never runs setMousePosByEvent on unrelated clicks.
+      trigger={[]}
       onOpenChange={reveal}
       rootClassName={['agh-tooltip', props.rootClassName].filter(Boolean).join(' ')}
     >
@@ -82,13 +110,18 @@ export function Tooltip({ title, children, disabled = false, shortcut, ...props 
         role="group"
         tabIndex={disabled ? 0 : undefined}
         aria-label={disabled && typeof title === 'string' ? title : undefined}
-        onFocusCapture={() => reveal(keyNavigation)}
-        onBlurCapture={() => setOpen(false)}
-        onClickCapture={() => setOpen(false)}
+        onMouseEnter={startHover}
+        onMouseLeave={dismiss}
+        onPointerDownCapture={dismiss}
+        onFocusCapture={() => {
+          if (keyNavigation) reveal(true)
+        }}
+        onBlurCapture={dismiss}
+        onClickCapture={dismiss}
         onKeyDownCapture={(event) => {
           if (event.key === 'Escape' && open) {
             // Dismiss the hint without cancelling the surrounding modal's Escape behavior.
-            setOpen(false)
+            dismiss()
           }
         }}
       >

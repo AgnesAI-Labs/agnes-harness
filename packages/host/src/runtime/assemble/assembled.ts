@@ -99,6 +99,7 @@ export type Assembled = {
   /** Reviewed bundled API-key routes fitted at assembly, eligible for runtime model switching. */
   preconfiguredRoutes: readonly string[]
   presets: Record<string, PresetDoc>
+  immutablePresets: ReadonlySet<string>
   retainedModelBootstrap?: boolean
   runtimes: Partial<Record<'python' | 'typescript', RuntimeFactory>>
   adapters: AdapterBundle

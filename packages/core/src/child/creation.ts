@@ -16,6 +16,28 @@ export function rootTaskIdOf(session: SessionImpl): string {
   return `${session.key}:${session.lane}:${turn?.startSeq ?? 0}`
 }
 
+/** A fork's inherited history may contain its parent's dispatch. Only the child-local fact binds it. */
+export async function childDispatch(parent: SessionImpl, record: ChildTaskRecord) {
+  const [row] = await parent.d.log.storage.scan(record.childKey, {
+    type: 'x/core/child-dispatch',
+    fromSeq: record.boundarySeq + 1,
+    limit: 1,
+  })
+  const data = row?.data as
+    | { childKey?: string; dispatchSeq?: number; laneId?: string; toolUseId?: string }
+    | undefined
+  if (
+    row?.trust !== 'trusted' ||
+    row.origin !== 'system' ||
+    data?.childKey !== record.childKey ||
+    typeof data.dispatchSeq !== 'number' ||
+    typeof data.laneId !== 'string' ||
+    typeof data.toolUseId !== 'string'
+  )
+    return {}
+  return { dispatchSeq: data.dispatchSeq, laneId: data.laneId, toolUseId: data.toolUseId }
+}
+
 /** Preserve the failed-attach hook without delivering completion into a parent's pending gate. */
 export async function reportFailedCreation(
   parent: SessionImpl,
@@ -62,4 +84,21 @@ export async function cancelOpenAttempt(
     attemptId: attempt.attemptId,
     cause: failure instanceof Error ? failure.message : String(failure),
   })
+}
+
+export async function recordChildDispatch(
+  child: SessionImpl,
+  record: ChildTaskRecord,
+  dispatchSeq: number | undefined,
+  laneId: string,
+  toolUseId: string | undefined,
+) {
+  if (record.creationPhase === 'committed' || dispatchSeq === undefined || !toolUseId) return
+  await child.d.log.append([
+    child.ev(
+      'x/core/child-dispatch',
+      { childKey: child.key, dispatchSeq, laneId, toolUseId },
+      { ignorable: true },
+    ),
+  ])
 }

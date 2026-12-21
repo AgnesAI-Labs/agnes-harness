@@ -467,7 +467,13 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     },
   },
   'GET policy/history': { answer: () => server.history },
-  'POST policy-sync/:id': { answer: ({ params }) => ({ policy: server.settings.policy.sources[params.id] }) },
+  'POST policy-sync/:id': {
+    answer: ({ params }) => ({
+      policy: server.settings.policy.sources[params.id],
+      added: [{ id: 'ou_bob', name: 'Bob' }],
+      removed: [{ id: 'ou_carol' }],
+    }),
+  },
   'POST setup/check': { answer: () => ({ restarting: true }) },
   'GET models': {
     answer: () => ({

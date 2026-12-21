@@ -1,9 +1,10 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
-import type { ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
+import type { CommandReceipt, ToolContext, ToolResult, ToolRuntime } from '@agnes/extension-api'
 import { type ExecutionDomain, inspectJsonData } from '@agnes/protocol'
 import { attestedRejection } from './effect-scope.js'
 import type { ExecuteAttempt } from './execute-permits.js'
+import { boundTyped, finalRetention, type RetentionAttempt, retentionOf } from './result-retention.js'
 
 /** Bounded diagnostic data; only platform-owned ports can attest no effect. */
 export type RejectedBeforeEffectError = Readonly<{
@@ -55,7 +56,47 @@ type DispatchInput = Omit<HostToolDispatchInput, 'invoke'> &
     concurrencySafe?: boolean
   }>
 
-const TOOL_RESULT_KEYS = new Set(['content', 'isError', 'details', 'terminate', 'structured', 'deferred'])
+export type ProcessReceipt = CommandReceipt
+
+type ReceiptInput = { exitCode?: unknown; signal?: unknown; timedOut?: unknown; providerExecuted?: unknown }
+const RECEIPT_KEYS = ['exitCode', 'signal', 'timedOut', 'providerExecuted']
+
+function readReceipt(input: ReceiptInput): ProcessReceipt | undefined {
+  if (!RECEIPT_KEYS.some((key) => Object.hasOwn(input, key))) return {}
+  const { exitCode, signal, timedOut, providerExecuted } = input
+  if (
+    providerExecuted !== true ||
+    typeof timedOut !== 'boolean' ||
+    !(
+      exitCode === null ||
+      (typeof exitCode === 'number' && Number.isSafeInteger(exitCode) && exitCode >= 0)
+    ) ||
+    !(signal === null || (typeof signal === 'string' && /^SIG[A-Z0-9]{1,29}$/.test(signal)))
+  )
+    return undefined
+  return { exitCode, signal, timedOut, providerExecuted }
+}
+
+/** A legacy result has no receipt. Malformed partial receipts must not become legacy results during replay. */
+export function processReceipt(input: ReceiptInput): ProcessReceipt {
+  const receipt = readReceipt(input)
+  if (!receipt) throw new CoreError('E_ENVELOPE', 'invalid process receipt')
+  return receipt
+}
+
+export function validProcessReceipt(input: ReceiptInput): boolean {
+  return readReceipt(input) !== undefined
+}
+
+const TOOL_RESULT_KEYS = new Set([
+  'content',
+  'isError',
+  'details',
+  'terminate',
+  'structured',
+  'deferred',
+  ...RECEIPT_KEYS,
+])
 const ARTIFACT_REF_KEYS = new Set(['sha256', 'size', 'mime'])
 const DEFERRED_KEYS = new Set(['jobId'])
 const TOOL_TEXT_MAX_LENGTH = 1_048_576
@@ -174,6 +215,42 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return cut.endsWith('\uFFFD') ? cut.slice(0, -1) : cut
 }
 
+// The hook dispatcher owns the scope. A late callback cannot amend a finished attempt.
+const hookScopes = new WeakMap<object, { attempt: RetentionAttempt | undefined; active: boolean }>()
+export type BindResultRetention = <P extends object>(payload: P) => P
+export async function withResultHookRetention<T>(
+  attempt: RetentionAttempt | undefined,
+  run: (bind: BindResultRetention) => Promise<T>,
+) {
+  const scope = { attempt, active: true }
+  try {
+    return await run((payload) => {
+      hookScopes.set(payload, scope)
+      return payload
+    })
+  } finally {
+    scope.active = false
+  }
+}
+
+function hookContent(input: unknown[]): input is ToolResult['content'] {
+  if (input.length > 4096) return false
+  let bytes = 0
+  for (const b of input) {
+    if (
+      isRecord(b) &&
+      b.type === 'text' &&
+      typeof b.text === 'string' &&
+      hasOnlyKeys(b, new Set(['type', 'text']))
+    )
+      bytes += Buffer.byteLength(b.text)
+    else if (isContentBlock(b)) bytes += Buffer.byteLength(JSON.stringify(b))
+    else return false
+    if (bytes > 16_777_216) return false
+  }
+  return true
+}
+
 /**
  * Enforce the result budget on a value that has not been validated, cloned, hooked or persisted yet:
  * total UTF-8 text bytes (`outputMaxBytes`), block count, and the encoded size and depth of
@@ -183,6 +260,34 @@ function truncateUtf8(text: string, maxBytes: number): string {
  * `kept` says where the dispatch stored the whole content first (see `boundAndKeep`). A value that is not
  * result-shaped is returned untouched for validation to refuse.
  */
+const hookCandidates = new WeakMap<object, () => void>()
+
+export function acceptHookResult(value: unknown) {
+  if (!isRecord(value)) return
+  const commit = hookCandidates.get(value)
+  hookCandidates.delete(value)
+  commit?.()
+}
+
+export function boundHookToolResult<T>(value: T, outputMaxBytes: number, owner?: object, preview = false): T {
+  if (!isRecord(value) || !Array.isArray(value.content)) return value
+  const scope = owner && hookScopes.get(owner)
+  if (scope?.active && scope.attempt) {
+    if (!hookContent(value.content)) return undefined as T
+    const header = boundToolResult({ ...value, content: [] }, outputMaxBytes)
+    if (!isToolResult(header)) return undefined as T
+    const content = header.content.length ? [...value.content, ...header.content] : value.content
+    const attempt = scope.attempt
+    if (!preview) return { ...header, content: finalRetention(content, attempt) } as T
+    const candidate = { ...header, content: finalRetention(content, { ...attempt }) }
+    hookCandidates.set(candidate, () => {
+      if (scope.active) candidate.content = finalRetention(content, attempt)
+    })
+    return candidate as T
+  }
+  return boundToolResult(value, outputMaxBytes)
+}
+
 export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: string): T {
   if (!isRecord(value) || !Array.isArray(value.content)) return value
   const omitted: string[] = []
@@ -229,6 +334,7 @@ export function boundToolResult<T>(value: T, outputMaxBytes: number, kept?: stri
 
 export function isToolResult(value: unknown): value is ToolResult {
   if (!isRecord(value) || !hasOnlyKeys(value, TOOL_RESULT_KEYS) || !Array.isArray(value.content)) return false
+  if (!validProcessReceipt(value)) return false
   if (!value.content.every(isContentBlock)) return false
   if (value.isError !== undefined && typeof value.isError !== 'boolean') return false
   if (value.terminate !== undefined && typeof value.terminate !== 'boolean') return false
@@ -302,6 +408,39 @@ type BoundContext = Readonly<{ outputMaxBytes: number; artifacts?: Pick<ToolCont
  */
 async function boundAndKeep(value: unknown, context: BoundContext): Promise<unknown> {
   const max = context.outputMaxBytes
+  const attempt = retentionOf(context)
+  if (attempt) {
+    if (!isRecord(value) || !Array.isArray(value.content)) return value
+    // Validate block shapes before inspecting or staging them. Only text length is
+    // allowed to exceed the normal envelope at this upstream observation boundary.
+    for (const block of value.content) {
+      if (
+        isRecord(block) &&
+        block.type === 'text' &&
+        typeof block.text === 'string' &&
+        hasOnlyKeys(block, new Set(['type', 'text']))
+      )
+        continue
+      if (!isContentBlock(block)) return undefined
+    }
+    const bounded = boundToolResult({ ...value, content: [] as ToolResult['content'] }, max)
+    if (!isToolResult(bounded)) return undefined
+    attempt.originalIsError = bounded.isError === true
+    if (attempt.trustedSource && isRecord(bounded.structured)) {
+      const facts = bounded.structured.sourceObservation
+      if (isRecord(facts)) {
+        if (typeof facts.version === 'string' && facts.version.length <= 256)
+          attempt.sourceVersion = facts.version
+        attempt.captureComplete = facts.captureComplete === true && attempt.captureComplete !== false
+        attempt.sourceViewComplete = facts.viewComplete === true
+      }
+    }
+    const content = value.content as ToolResult['content']
+    return {
+      ...bounded,
+      content: await boundTyped(bounded.content.length ? [...content, ...bounded.content] : content, attempt),
+    }
+  }
   if (!context.artifacts || !cutsContent(value, max)) return boundToolResult(value, max)
   let kept: string
   try {

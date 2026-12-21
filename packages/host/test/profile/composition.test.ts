@@ -1277,3 +1277,36 @@ it('reads verified bundle catalogs and package sharedTools in one pass and fails
     await expect(readRuntimeBundleCatalog(badSources)).rejects.toThrow('E_COMPOSITION_BUNDLE_INTEGRITY')
   }
 })
+
+it('excludes newly installed bundle-owned package tools from historical pinned non-bundle sessions', async () => {
+  const historicalProfile = await resolveProfile({ builtin: 'local-dev', user: { name: 'local-dev' } }, env)
+  const historicalTree = resolveComposition(historicalProfile, { preset: { name: 'standard' } })
+  const upgradedCatalog = parsePackageBundles('acme/new-mode', {
+    mode: {
+      launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'new-mode' },
+      presets: { 'new-mode': { name: 'new-mode', extends: 'standard' } },
+    },
+  })
+  const upgradedDeployment = profileForComposition(
+    { ...historicalProfile, bundleCatalog: upgradedCatalog },
+    historicalTree,
+  )
+  expect(upgradedDeployment.compositionToolScope?.bundlePackages).toContain('acme/new-mode')
+  const capabilities = resolveSessionCapabilities({
+    profile: upgradedDeployment,
+    composition: historicalTree,
+    routes: { primary: { route: 'fixture', model: 'synthetic-model' } },
+    preset: { name: 'standard' },
+    installed: {
+      tools: [
+        { name: 'read', readOnly: true },
+        { name: 'mode_switch', readOnly: false, packageId: 'acme/new-mode' },
+      ],
+    },
+  })
+  expect(capabilities.tools.filter((item) => item.enabled).map((item) => item.id)).toEqual(['read'])
+  expect(capabilities.tools.find((item) => item.id === 'mode_switch')).toMatchObject({
+    enabled: false,
+    reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
+  })
+})

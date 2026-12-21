@@ -182,7 +182,7 @@ export function CustomInstructions({
           data-settings-expand
           data-testid="custom-instructions-closing"
           label={t('suffix')}
-          hint={t('suffixHelp')}
+          info={t('suffixHelp')}
           value={suffix ? <span className="agnes-settings-value-text">{suffix}</span> : t('notSet')}
           open={closingOpen}
           onOpenChange={setClosingOpen}

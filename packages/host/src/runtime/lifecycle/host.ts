@@ -29,8 +29,8 @@ import type { PackageLoader } from '@agnes/host-extensions/assemble/packages'
 import type { ExtensionActivationBarrier } from '@agnes/host-extensions/ext-host/activation-barrier'
 import type { ExtensionStatus } from '@agnes/host-extensions/ext-host/index'
 import {
-  type ServiceDispatchGuard,
   markServicePreDispatchFailure,
+  type ServiceDispatchGuard,
   type ServiceEffectAdmission,
   type ServiceInspection,
 } from '@agnes/host-extensions/ext-host/service-invocation'
@@ -61,9 +61,9 @@ import {
 } from '../sessions/session.js'
 import { startSessionBackground } from '../sessions/session-background.js'
 import {
-  assertSandboxUnchanged,
+  applySessionPresetSwitch,
+  resolveSessionPresetSwitch,
   validateModelSwitch,
-  validatePresetSwitch,
 } from '../sessions/session-switch.js'
 import { createTitleQueue } from '../sessions/session-title.js'
 import { readStoredSessionView } from '../sessions/session-view.js'
@@ -189,6 +189,10 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
   ): ReturnType<Assembled['authorizeServiceControl']>
+  /** Deployment-wide invalidation after a durable credential deletion. */
+  refreshMediaCredentials?(): Promise<void>
+  /** Rediscover chat model contributions from the active deployment without applying saved settings. */
+  refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
   readonly profile: ResolvedProfile
   readonly kernel: Kernel
@@ -201,6 +205,8 @@ export interface Host extends HostManagement {
   /** A person's management of saved task experience paragraphs, on the memory session the editor uses. */
   readonly savedParagraphs: Assembled['savedParagraphs']
   readonly providers: Assembled['providers']
+  /** Per live container, the providers whose package a disable or remove would take from it. */
+  providerCatalogs?(): readonly ReturnType<Assembled['providers']['catalog']>[]
   /** The implementation each seam kind was bound to in this container. */
   seamBindings: Assembled['seamBindings']
   readonly runtimes: Assembled['runtimes']
@@ -779,11 +785,10 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         throw new HostError('E_DEP_MISSING', `session ${sessionKey} is not open`, {
           detail: { sessionKey, reason: 'session-not-open' },
         })
-      const resolved = validatePresetSwitch(profile, a, name, session.preset.permission)
-      assertSandboxUnchanged(a, session.preset, resolved, name)
+      const resolved = resolveSessionPresetSwitch(profile, a, name, session)
       if (profile.composition)
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
-      return session.setPreset(resolved.view)
+      return applySessionPresetSwitch(a, session, resolved)
     },
     extensions: () => a.extensionStatus(),
     reloadEcosystemExtension: (id, freshInit) => {
@@ -828,10 +833,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
       // With a session named, the caller applies the result to it in process, so the session's own
       // permission carries over and the sandbox comparison runs here rather than only in the worker.
-      const session = sessionKey ? a.kernel.get(sessionKey) : undefined
-      const resolved = validatePresetSwitch(profile, a, name, session?.preset.permission)
-      if (session) assertSandboxUnchanged(a, session.preset, resolved, name)
-      return resolved
+      return resolveSessionPresetSwitch(profile, a, name, sessionKey ? a.kernel.get(sessionKey) : undefined)
     },
     validateModelSwitch: (sel) => validateModelSwitch(profile, a, sel),
     close() {

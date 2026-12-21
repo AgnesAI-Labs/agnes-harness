@@ -13,7 +13,7 @@ import {
   UI_LOCALES,
   type UiLocale,
 } from '../src/locale-preference.js'
-import { FONT_SCALE_STORAGE_KEY, THEME_STORAGE_KEY } from '../src/theme.js'
+import { FONT_SCALE_STORAGE_KEY, PALETTE_STORAGE_KEY, THEME_STORAGE_KEY } from '../src/theme.js'
 
 // i18n: these suites assert zh-CN catalog output; pin the translator before imports run.
 setLocaleTranslator(zhT)
@@ -552,5 +552,41 @@ describe('bindAppearance language picker', () => {
     appearance.sync()
     expect(select.value).toBe('zh-CN')
     unmount()
+  })
+})
+
+describe('bindAppearance 主题色组', () => {
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <fieldset>
+        <label><input type="radio" name="agnes-palette" value="graphite" /></label>
+        <label><input type="radio" name="agnes-palette" value="linen" /></label>
+        <label><input type="radio" name="agnes-palette" value="fjord" /></label>
+        <label><input type="radio" name="agnes-palette" value="agnes" /></label>
+      </fieldset>
+    `
+    delete document.documentElement.dataset.agnesPalette
+  })
+
+  it.each([
+    ['linen', 'agnes'],
+    ['agnes', 'fjord'],
+  ])('默认回填 graphite，切换到 %s 后保存，并回填 %s', (selected, stored) => {
+    const storage = fakeStorage()
+    const controller = bindAppearance({ scope: document, root: document.documentElement, storage })
+    const paletteRadio = (value: string): HTMLInputElement => {
+      const radio = document.querySelector<HTMLInputElement>(`input[name="agnes-palette"][value="${value}"]`)
+      if (!radio) throw new Error(`Missing palette radio: ${value}`)
+      return radio
+    }
+    expect(paletteRadio('graphite').checked).toBe(true)
+    const input = paletteRadio(selected)
+    input.checked = true
+    input.dispatchEvent(new Event('change'))
+    expect(storage.read(PALETTE_STORAGE_KEY)).toBe(selected)
+    expect(document.documentElement.dataset.agnesPalette).toBe(selected)
+    storage.setItem(PALETTE_STORAGE_KEY, stored)
+    controller.sync()
+    expect(paletteRadio(stored).checked).toBe(true)
   })
 })

@@ -70,11 +70,11 @@ function currentUserSid(): string {
 
 // SetFileSecurityW with a self-relative descriptor whose DACL is present but NULL. Neither icacls
 // nor the .NET ACL classes can express a NULL DACL.
-function setNullDacl(path: string): void {
+function setNullDacl(directory: string, file: string): void {
   const script = join(scripts, 'null-dacl.ps1')
   writeFileSync(
     script,
-    `param([string]$Path)
+    `param([string]$Directory, [string]$File)
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -89,13 +89,14 @@ public static class AghNullDacl {
   }
 }
 '@
-[AghNullDacl]::Apply($Path)
+[AghNullDacl]::Apply($Directory)
+[AghNullDacl]::Apply($File)
 `,
   )
   execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, path],
-    { stdio: 'pipe' },
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, directory, file],
+    { stdio: 'pipe', timeout: 45_000 },
   )
 }
 
@@ -271,7 +272,11 @@ describe.skipIf(process.platform !== 'win32')('Windows ACL primitives on NTFS', 
   it('tells a NULL DACL from an empty DACL', () => {
     const nullRoot = join(base, 'null-root')
     mkdirSync(nullRoot)
-    setNullDacl(nullRoot)
+    const root = join(base, 'root')
+    mkdirSync(root)
+    const nullFile = join(root, 'null.txt')
+    writeFileSync(nullFile, '')
+    setNullDacl(nullRoot, nullFile)
     expect(() => inspectWindowsAcl(nullRoot)).toThrow(code('E_ACL_NULL_DACL'))
 
     // An empty DACL grants nothing, and every open asks for SYNCHRONIZE besides what it names, so not
@@ -284,10 +289,6 @@ describe.skipIf(process.platform !== 'win32')('Windows ACL primitives on NTFS', 
     expect(() => inspectWindowsAcl(emptyTree)).toThrow(
       expect.objectContaining({ code: 'EACCES', path: join(realpathSync.native(emptyTree), 'empty.txt') }),
     )
-    const root = join(base, 'root')
-    mkdirSync(root)
-    writeFileSync(join(root, 'null.txt'), '')
-    setNullDacl(join(root, 'null.txt'))
     expect(() => inspectWindowsAcl(root)).toThrow(
       expect.objectContaining({ code: 'E_ACL_NULL_DACL', path: join(realpathSync.native(root), 'null.txt') }),
     )
@@ -297,7 +298,7 @@ describe.skipIf(process.platform !== 'win32')('Windows ACL primitives on NTFS', 
     mkdirSync(emptyRoot)
     icacls(emptyRoot, '/inheritance:r')
     expect(() => inspectWindowsAcl(emptyRoot)).toThrow(code('EACCES'))
-  })
+  }, 60_000)
 
   it('refuses a grant without the rights it needs and leaves the root unchanged', () => {
     const root = join(base, 'root')
@@ -308,6 +309,19 @@ describe.skipIf(process.platform !== 'win32')('Windows ACL primitives on NTFS', 
       code('EACCES'),
     )
     expect(inspectWindowsAcl(root).fingerprint).toBe(before.fingerprint)
+  })
+
+  it('can grant a writable workspace through an ancestor without explicit traverse access', () => {
+    const ancestor = join(base, 'ancestor')
+    const root = join(ancestor, '工作 区')
+    mkdirSync(root, { recursive: true })
+    // The normal Windows token can traverse a path without FILE_TRAVERSE on an open handle.
+    // Apply a deny to the ancestor only; it must not affect the workspace's own permissions.
+    icacls(ancestor, '/deny', `*${currentUserSid()}:(X)`)
+    const before = inspectWindowsAcl(root)
+    const { result, root: change } = grant(before, writeSid())
+    expect(result.complete, JSON.stringify(result.failures)).toBe(true)
+    expect(change?.added).toHaveLength(3)
   })
 
   it('grants, keeps every other entry, allows ordinary work and restores exactly', () => {

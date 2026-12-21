@@ -32,9 +32,8 @@ export function createRosterStreamAuthorizer(options: {
     registration: StreamRegistration,
   ): Promise<StreamAdmission> => {
     const selected = await options.resolve(principal, request, registration)
-    const additiveActivation = request.client?.bindingDigest === undefined
-      ? undefined
-      : selected.current()?.binding?.activationId
+    const additiveActivation =
+      request.client?.bindingDigest === undefined ? undefined : selected.current()?.binding?.activationId
     const assertCurrent = () => {
       selected.signal.throwIfAborted()
       principal.signal.throwIfAborted()

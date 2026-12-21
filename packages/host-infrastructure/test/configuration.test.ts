@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import * as fsPromises from 'node:fs/promises'
 import { access, chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
@@ -6,6 +7,7 @@ import { join } from 'node:path'
 import { getApiKeyProvider, PiAdapter } from '@agnes/ai'
 import { fakeRequest } from '@agnes/ai/testkit'
 import { mergeRoutes } from '@agnes/host-common/profile/resolve'
+import type { RequestBody } from '@agnes/protocol'
 import * as systemNode from '@agnes/system-node'
 import { createPrivateDirectorySync } from '@agnes/system-node'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -541,6 +543,227 @@ it('uses endpoint context limits over saved fallbacks and preserves them in runt
   expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.contextWindow).toBe(1048576)
 })
 
+it('saves probed compatible reasoning and reopens with exact effort and native replay on the wire', async () => {
+  const model = 'synthetic-reasoner'
+  const sibling = 'synthetic-chat'
+  const bodies: {
+    model: string
+    tools: unknown
+    messages: { role: string; reasoning_content?: string }[]
+  }[] = []
+  const endpoint = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: model,
+              reasoning: true,
+              reasoning_levels: ['low', 'high', 'max', 'ultra'],
+              context_length: 262144,
+            },
+            { id: sibling },
+          ],
+        }),
+      )
+      return
+    }
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString()))
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      'data: {"choices":[{"index":0,"delta":{"reasoning_content":"prior thought"},"finish_reason":null}]}\n\n' +
+        'data: {"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    )
+  })
+  servers.push(endpoint)
+  const listening = once(endpoint, 'listening')
+  endpoint.listen(0, '127.0.0.1')
+  await listening
+  const { port } = endpoint.address() as { port: number }
+  // This path triggers the wire library's OpenAI role heuristic without leaving loopback.
+  const baseUrl = `http://127.0.0.1:${port}/api.openai.com/v1`
+  const root = await home()
+  const open = () => createConfigurationService({ home: root, profile: 'test' })
+  const account = { providerId: 'openai-compatible', accountId: 'reasoning', baseUrl, model }
+  const service = open()
+  const [reasoner, plain] = (await service.test(account)).models
+  if (!reasoner || !plain) throw new Error('catalogue did not list both fixture models')
+  const thinkingLevelMap = { low: 'low', high: 'high', max: 'max' }
+  expect(reasoner).toMatchObject({ reasoning: true, contextWindow: 262144 })
+  expect(reasoner.thinkingLevelMap).toEqual(thinkingLevelMap)
+  const models = [
+    { ...reasoner, contextWindow: 32768, limitsUserOverride: true as const },
+    // A forged but well-shaped echo cannot enable the other model even on the same endpoint.
+    { ...plain, reasoning: true, thinkingLevelMap },
+  ]
+  await expect(
+    service.save({ ...account, models, defaultSettings: { thinking: 'medium' } }),
+  ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+  const defaultSettings = { thinking: 'high', contextWindow: 8192 } as const
+  await service.save({ ...account, models, defaultSettings })
+  const reopened = open()
+  const [savedModel, savedSibling] = (await reopened.get()).accounts?.[0]?.models ?? []
+  expect(savedModel).toMatchObject({
+    reasoning: true,
+    thinkingLevelMap,
+    defaultSettings,
+    contextWindow: 32768,
+  })
+  expect(savedSibling).not.toHaveProperty('reasoning')
+  expect(savedSibling).not.toHaveProperty('thinkingLevelMap')
+  expect((await reopened.test(account)).models[0]?.contextWindow).toBe(32768)
+
+  // Changing the selected model in the negotiated editor does not pin the endpoint's effort map.
+  await reopened.save({
+    ...account,
+    model: sibling,
+    modelSelection: [model, sibling],
+    models: [
+      {
+        id: model,
+        name: reasoner.name,
+        contextWindow: 32768,
+        maxTokens: 8192,
+        limitsUserOverride: true,
+        defaultSettings: { thinking: 'high' },
+      },
+      { id: sibling, name: plain.name },
+    ],
+  })
+  const route = (await open().profileInput()).provider?.routes?.[0]
+  if (!route?.models) throw new Error('reopened account did not publish a model route')
+  expect(route.models.map(({ id }) => id)).toEqual([sibling, model])
+  expect(route.models[1]).toMatchObject({
+    reasoning: true,
+    thinkingLevelMap,
+    thinkingReplay: 'native',
+    defaultSettings,
+  })
+  const adapter = new PiAdapter({ manualRoutes: [{ ...route, models: route.models }], maxRetries: 0 })
+  adapter.bindCredential(route.route, 'no-key')
+  const initial: RequestBody['messages'] = [{ role: 'user', content: [{ type: 'text', text: 'question' }] }]
+  const run = async (
+    id: string,
+    thinking: NonNullable<RequestBody['sampling']>['thinking'],
+    messages = initial,
+  ) => {
+    const req = fakeRequest({
+      route: route.route,
+      model: id,
+      system: 'fixed instructions',
+      messages,
+      tools: [{ name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }],
+      sampling: { maxTokens: 1024, ...(thinking === undefined ? {} : { thinking }) },
+    })
+    const events = []
+    for await (const event of adapter.stream(route.route, req, {
+      signal: new AbortController().signal,
+      toolNames: ['read'],
+      sessionKey: 'compatible-wire',
+      timeoutMs: { firstToken: 5000, total: 10000 },
+    }))
+      events.push(event)
+    return events
+  }
+
+  expect((await run(model, 'low')).at(-1)).toMatchObject({ type: 'done' })
+  const first = await run(model, 'high')
+  const done = first.at(-1)
+  if (done?.type !== 'done' || !done.thinkingSignature) throw new Error('missing reasoning replay signature')
+  const history: RequestBody['messages'] = [
+    ...initial,
+    {
+      role: 'assistant',
+      content: [
+        {
+          type: 'thinking',
+          signature: done.thinkingSignature,
+          text: first.flatMap((event) => (event.type === 'thinking_delta' ? [event.delta] : [])).join(''),
+        },
+        { type: 'text', text: 'answer' },
+      ],
+    },
+    { role: 'user', content: [{ type: 'text', text: 'next' }] },
+  ]
+  expect((await run(model, 'max', history)).at(-1)).toMatchObject({ type: 'done' })
+  expect((await run(model, undefined)).at(-1)).toMatchObject({ type: 'done' })
+  expect((await run(model, 'medium')).at(-1)).toMatchObject({ type: 'error', code: 'FORMAT' })
+  expect((await run(sibling, 'high')).at(-1)).toMatchObject({ type: 'error', code: 'FORMAT' })
+  expect((await run(sibling, undefined, history)).at(-1)).toMatchObject({ type: 'done' })
+  expect(bodies).toMatchObject([
+    { model, reasoning_effort: 'low', max_tokens: 1024 },
+    { model, reasoning_effort: 'high', max_tokens: 1024 },
+    { model, reasoning_effort: 'max', max_tokens: 1024 },
+    { model, max_tokens: 1024 },
+    { model: sibling, max_tokens: 1024 },
+  ])
+  expect(bodies[2]?.messages[0]).toEqual({ role: 'system', content: 'fixed instructions' })
+  expect(bodies[2]?.tools).toEqual(bodies[1]?.tools)
+  expect(bodies[2]?.messages.slice(0, bodies[1]?.messages.length)).toEqual(bodies[1]?.messages)
+  expect(bodies[2]?.messages.find(({ role }) => role === 'assistant')?.reasoning_content).toBe(
+    'prior thought',
+  )
+  expect(bodies[3]).not.toHaveProperty('reasoning_effort')
+  expect(bodies[4]).not.toHaveProperty('reasoning_effort')
+  expect(bodies[4]?.messages.find(({ role }) => role === 'assistant')).not.toHaveProperty('reasoning_content')
+})
+
+it.each(['legacy', 'fresh', 'explicit'] as const)(
+  'sends the reopened %s model budget on the wire',
+  async (kind) => {
+    const id = 'glm-5.3'
+    const root = await home()
+    const server = await fixture(id)
+    const service = createConfigurationService({ home: root, profile: 'local-dev' })
+    await service.save({
+      providerId: 'openai-compatible',
+      baseUrl: server.baseUrl,
+      accountId: 'relay',
+      model: id,
+      models: [{ id, name: id, ...(kind === 'explicit' ? { contextWindow: 128000, maxTokens: 8192 } : {}) }],
+    })
+    if (kind === 'legacy') {
+      const file = join(root, 'profiles', 'local-dev', 'configuration.json')
+      const old = JSON.parse(await readFile(file, 'utf8'))
+      old.accounts[0].models = [{ id, name: id, contextWindow: 128000, maxTokens: 8192 }]
+      await writeFile(file, JSON.stringify(old))
+    }
+    const reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    const route = (await reopened.profileInput()).provider!.routes![0]!
+    const expected = kind === 'explicit' ? 8192 : 131072
+    expect(route.models![0]!.maxTokens).toBe(expected)
+    let sent: number | undefined
+    const endpoint = createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      sent = JSON.parse(Buffer.concat(chunks).toString()).max_tokens
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    })
+    servers.push(endpoint)
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+    const port = (endpoint.address() as { port: number }).port
+    const adapter = new PiAdapter({
+      manualRoutes: [{ ...route, models: route.models!, baseUrl: `http://127.0.0.1:${port}/v1` }],
+      maxRetries: 0,
+    })
+    adapter.bindCredential(route.route, 'synthetic-test-key')
+    for await (const event of adapter.stream(route.route, fakeRequest({ route: route.route, model: id }), {
+      signal: new AbortController().signal,
+      toolNames: [],
+      sessionKey: 'budget',
+      timeoutMs: { firstToken: 5000, total: 10000 },
+    }))
+      expect(event.type).not.toBe('error')
+    expect(sent).toBe(expected)
+  },
+)
+
 it('probed output limit overrides the saved value, like the context window', async () => {
   const server = await fixture([
     { id: 'probed', max_input_tokens: 1000000, max_output_tokens: 256000 },
@@ -886,7 +1109,13 @@ it('saves a payload-only account bound to a generic credential and renders its r
     ...jevAccount(ref),
     models: [
       JEV_MODEL,
-      { id: 'typesafe/jev-1.12-20260801', name: 'Jev 1.12', contextWindow: 65536, maxTokens: 32768 },
+      {
+        id: 'typesafe/jev-1.12-20260801',
+        name: 'Jev 1.12',
+        contextWindow: 65536,
+        maxTokens: 32768,
+        input: ['text', 'image'],
+      },
     ],
     expectedRevision: 0,
   })
@@ -933,7 +1162,7 @@ it('saves a payload-only account bound to a generic credential and renders its r
           route: 'account-jev',
           baseUrl: 'https://openrouter.ai/api/v1',
           reasoning: false,
-          input: ['text'],
+          input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 65536,
           maxTokens: 32768,
@@ -2034,80 +2263,83 @@ it.each(['missing', 'unreadable'] as const)(
   },
 )
 
-it('discovers image input and keeps explicit choices through retesting, reopening and runtime projection', async () => {
-  const server = await fixture([{ id: 'vision', input_modalities: ['text', 'image'] }, { id: 'plain' }])
-  const root = await home()
-  const service = createConfigurationService({ home: root, profile: 'local-dev' })
-  const account = { providerId: 'openai-compatible', accountId: 'vision', baseUrl: server.baseUrl }
-  const found = await service.test(account)
-  expect(found.models[0]).toMatchObject({ input: ['text', 'image'] })
-  expect(found.models[1]).not.toHaveProperty('input')
-  await service.save({ ...account, model: 'vision', models: found.models })
-  let reopened = createConfigurationService({ home: root, profile: 'local-dev' })
-  const route = (await reopened.profileInput()).provider!.routes![0]!
-  expect(route.models?.[0]?.input).toEqual(['text', 'image'])
-  let received: unknown
-  const endpoint = createServer(async (request, response) => {
-    const chunks: Buffer[] = []
-    for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    received = JSON.parse(Buffer.concat(chunks).toString())
-    response.writeHead(200, { 'content-type': 'text/event-stream' })
-    response.end(
-      'data: {"id":"local-image","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"seen"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-    )
-  })
-  servers.push(endpoint)
-  await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
-  const address = endpoint.address() as { port: number }
-  const adapter = new PiAdapter({
-    manualRoutes: [{ ...route, baseUrl: `http://127.0.0.1:${address.port}/v1`, models: route.models! }],
-    maxRetries: 0,
-  })
-  adapter.bindCredential(route.route, 'synthetic-test-key')
-  const png =
-    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
-  const events = []
-  for await (const event of adapter.stream(
-    route.route,
-    fakeRequest({
-      route: route.route,
-      model: 'vision',
-      messages: [{ role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: png }] }],
-    }),
-    {
-      signal: new AbortController().signal,
-      toolNames: [],
-      sessionKey: 'image-test',
-      timeoutMs: { firstToken: 5000, total: 10000 },
-    },
-  ))
-    events.push(event)
-  expect(
-    events.some((event) => event.type === 'error'),
-    JSON.stringify(events),
-  ).toBe(false)
-  expect(JSON.stringify(received)).toContain(`data:image/png;base64,${png}`)
-  expect(JSON.stringify(received)).toContain('image_url')
-  await reopened.save({
-    ...account,
-    model: 'vision',
-    models: [{ ...found.models[0]!, input: ['text'], inputUserOverride: true }],
-  } as never)
-  reopened = createConfigurationService({ home: root, profile: 'local-dev' })
-  expect((await reopened.test(account)).models[0]?.input).toEqual(['text'])
-  expect((await reopened.get()).accounts?.[0]?.models[0]?.input).toEqual(['text'])
-  expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
-  const before = (await reopened.get()).revision
-  for (const input of [[], ['audio'], ['text', 'text']])
-    await expect(
-      reopened.save({
-        ...account,
-        model: 'vision',
-        models: [{ id: 'vision', name: 'vision', input }],
-      } as never),
-    ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
-  expect((await reopened.get()).revision).toBe(before)
-})
+it.each([{ id: 'vision', input_modalities: ['text', 'image'] }, { id: 'gpt-6.2-astra' }])(
+  'sends native image input for $id and keeps explicit choices through retesting and reopening',
+  async (model) => {
+    const server = await fixture([model, { id: 'plain' }])
+    const root = await home()
+    const service = createConfigurationService({ home: root, profile: 'local-dev' })
+    const account = { providerId: 'openai-compatible', accountId: 'vision', baseUrl: server.baseUrl }
+    const found = await service.test(account)
+    expect(found.models[0]).toMatchObject({ input: ['text', 'image'] })
+    expect(found.models[1]).not.toHaveProperty('input')
+    await service.save({ ...account, model: model.id, models: found.models })
+    let reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    const route = (await reopened.profileInput()).provider!.routes![0]!
+    expect(route.models?.[0]?.input).toEqual(['text', 'image'])
+    let received: unknown
+    const endpoint = createServer(async (request, response) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(Buffer.from(chunk))
+      received = JSON.parse(Buffer.concat(chunks).toString())
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(
+        'data: {"id":"local-image","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"seen"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    })
+    servers.push(endpoint)
+    await new Promise<void>((resolve) => endpoint.listen(0, '127.0.0.1', resolve))
+    const address = endpoint.address() as { port: number }
+    const adapter = new PiAdapter({
+      manualRoutes: [{ ...route, baseUrl: `http://127.0.0.1:${address.port}/v1`, models: route.models! }],
+      maxRetries: 0,
+    })
+    adapter.bindCredential(route.route, 'synthetic-test-key')
+    const png =
+      'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg=='
+    const events = []
+    for await (const event of adapter.stream(
+      route.route,
+      fakeRequest({
+        route: route.route,
+        model: model.id,
+        messages: [{ role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: png }] }],
+      }),
+      {
+        signal: new AbortController().signal,
+        toolNames: [],
+        sessionKey: 'image-test',
+        timeoutMs: { firstToken: 5000, total: 10000 },
+      },
+    ))
+      events.push(event)
+    expect(
+      events.some((event) => event.type === 'error'),
+      JSON.stringify(events),
+    ).toBe(false)
+    expect(JSON.stringify(received)).toContain(`data:image/png;base64,${png}`)
+    expect(JSON.stringify(received)).toContain('image_url')
+    await reopened.save({
+      ...account,
+      model: model.id,
+      models: [{ ...found.models[0]!, input: ['text'], inputUserOverride: true }],
+    } as never)
+    reopened = createConfigurationService({ home: root, profile: 'local-dev' })
+    expect((await reopened.test(account)).models[0]?.input).toEqual(['text'])
+    expect((await reopened.get()).accounts?.[0]?.models[0]?.input).toEqual(['text'])
+    expect((await reopened.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
+    const before = (await reopened.get()).revision
+    for (const input of [[], ['audio'], ['text', 'text']])
+      await expect(
+        reopened.save({
+          ...account,
+          model: model.id,
+          models: [{ id: model.id, name: model.id, input }],
+        } as never),
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID_INPUT' })
+    expect((await reopened.get()).revision).toBe(before)
+  },
+)
 
 it('inherits image input from the matching official catalogue, else from the catalogues that know the id', async () => {
   const entry = getApiKeyProvider('moonshotai-cn')!
@@ -2124,7 +2356,7 @@ it('inherits image input from the matching official catalogue, else from the cat
     providerId: 'openai-compatible',
     baseUrl: 'https://gateway.invalid/v1',
   })
-  expect(gateway.models[0]).not.toHaveProperty('input')
+  expect(gateway.models[0]?.input).toEqual(['text', 'image'])
   // Its capacity comes from the same catalogue entry rather than the 128K default.
   expect(gateway.models[0]).toMatchObject({ contextWindow: model.contextWindow, maxTokens: model.maxTokens })
   expect(model.contextWindow).not.toBe(128_000)
@@ -2133,7 +2365,7 @@ it('inherits image input from the matching official catalogue, else from the cat
   expect(gateway.models[1]).toMatchObject({ contextWindow: 128_000, maxTokens: 8_192 })
 })
 
-it('leaves a saved account on an arbitrary gateway as it was saved, and infers only while listing', async () => {
+it('applies known vision defaults to a saved compatible account without rewriting it', async () => {
   const service = createConfigurationService({
     home: await home(),
     profile: 'local-dev',
@@ -2147,9 +2379,8 @@ it('leaves a saved account on an arbitrary gateway as it was saved, and infers o
     models: [{ id: 'kimi-k3', name: 'kimi-k3', contextWindow: 128_000, maxTokens: 8_192 }],
   } as never)
   expect((await service.get()).accounts?.[0]?.models[0]).not.toHaveProperty('input')
-  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text'])
-  // Fetching the list again offers what the catalogues know, for the person to save.
-  expect((await service.test(gateway)).models[0]).not.toHaveProperty('input')
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.input).toEqual(['text', 'image'])
+  expect((await service.test(gateway)).models[0]?.input).toEqual(['text', 'image'])
 })
 
 it('projects installed input types and permits only named per-model input overrides', async () => {
@@ -2359,6 +2590,25 @@ it('lists image and video models for dedicated media accounts using either raw a
     slots: { image: { route: 'account-media-reused', model: 'gpt-image-2' } },
   })
   expect(slotsSaved.slots.image).toEqual({ route: 'account-media-reused', model: 'gpt-image-2' })
+  await expect(
+    reopened.save({
+      providerId: 'agnes-media-image',
+      accountId: 'media-reused',
+      baseUrl: server.baseUrl,
+      credentialRef: 'account://relay',
+      model: 'dall-e-3',
+      models: [
+        {
+          id: 'dall-e-3',
+          name: 'DALL-E',
+          contextWindow: 128000,
+          maxTokens: 8192,
+          mediaCapabilities: ['image'],
+          mediaWire: 'openai-images',
+        },
+      ],
+    }),
+  ).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   await reopened.account({
     accountId: 'relay',
     action: 'remove',
@@ -2608,16 +2858,26 @@ it('isolates a cold failed dynamic route and retains supplementary Unicode model
   expect(routes[0]?.models?.map((m) => m.id)).toContain(unicode)
 })
 
-it('reconciles compatible draft echoes offline and confines explicit choices to the key and endpoint', async () => {
+it('reconciles compatible draft echoes offline and confines probed capabilities to the key and endpoint', async () => {
   let available = true,
-    vision = true
+    vision = true,
+    reasoningLevels = ['low', 'high']
   const service = createConfigurationService({
     home: await home(),
     profile: 'test',
-    request: async () => {
+    request: async (url, init) => {
       if (!available) throw new Error('offline')
+      const matches =
+        String(url).startsWith('https://a.invalid/') &&
+        new Headers(init?.headers).get('authorization') === 'Bearer one-key'
       return Response.json({
-        data: [{ id: 'chat', input_modalities: vision ? ['text', 'image'] : ['text'] }],
+        data: [
+          {
+            id: 'chat',
+            input_modalities: vision ? ['text', 'image'] : ['text'],
+            ...(matches ? { reasoning: true, reasoning_levels: reasoningLevels } : {}),
+          },
+        ],
       })
     },
   })
@@ -2628,16 +2888,43 @@ it('reconciles compatible draft echoes offline and confines explicit choices to 
     apiKey: 'one-key',
     model: 'chat',
   }
-  const echo = (await service.test(args)).models
+  const defaults = { thinking: 'high', contextWindow: 8192 } as const
+  const [listed] = (await service.test(args)).models
+  if (!listed) throw new Error('probe did not list the configured fixture model')
+  const echo = { ...listed, defaultSettings: defaults }
   vision = false
-  await service.save({ ...args, models: echo })
+  await service.save({ ...args, models: [echo] })
   available = false
-  expect((await service.save({ ...args, models: echo })).accounts?.[0]?.models[0]?.input).toEqual(['text'])
-  await service.save({ ...args, models: [{ ...echo[0]!, inputUserOverride: true }] })
+  const offline = await service.save({ ...args, models: [echo] })
+  expect(offline.accounts?.[0]?.models[0]).toMatchObject({
+    input: ['text'],
+    defaultSettings: defaults,
+    thinkingLevelMap: { low: 'low', high: 'high' },
+  })
+  await service.save({ ...args, models: [{ ...echo, inputUserOverride: true }] })
+  const otherAccount = await service.save({ ...args, accountId: 'never-verified', models: [echo] })
+  expect(
+    otherAccount.accounts?.find((row) => row.accountId === 'never-verified')?.models[0],
+  ).not.toHaveProperty('thinkingLevelMap')
   available = true
   expect((await service.test(args)).models[0]?.input).toEqual(['text', 'image'])
-  for (const change of [{ apiKey: 'two-key' }, { baseUrl: 'https://b.invalid/v1' }])
-    expect((await service.test({ ...args, ...change })).models[0]?.input).toEqual(['text'])
+  for (const change of [{ apiKey: 'two-key' }, { baseUrl: 'https://b.invalid/v1' }]) {
+    const [other] = (await service.test({ ...args, ...change })).models
+    expect(other?.input).toEqual(['text'])
+    expect(other).not.toHaveProperty('thinkingLevelMap')
+  }
+  reasoningLevels = ['low']
+  const narrowed = (await service.test(args)).models[0]
+  expect(narrowed?.thinkingLevelMap).toEqual({ low: 'low' })
+  expect(narrowed?.defaultSettings).toEqual({ contextWindow: 8192 })
+  await expect(service.save({ ...args, models: [echo], defaultSettings: defaults })).rejects.toMatchObject({
+    code: 'CONFIG_INVALID_INPUT',
+  })
+  reasoningLevels = []
+  const refreshed = await service.save({ ...args, models: [echo] })
+  expect(refreshed.accounts?.[0]?.models[0]).not.toHaveProperty('thinkingLevelMap')
+  expect(refreshed.accounts?.[0]?.models[0]?.defaultSettings).toEqual({ contextWindow: 8192 })
+  expect((await service.profileInput()).provider?.routes?.[0]?.models?.[0]?.reasoning).toBe(false)
 })
 
 it('narrows static relay input on the verified connection and discards an excluded compatible echo', async () => {
@@ -2785,22 +3072,13 @@ it('revalidates compatible default fields as a remote context grows and shrinks 
     createConfigurationService({
       home: root,
       profile: 'local-dev',
-      request: async () => Response.json({ data: [{ id: 'opaque', context_window: context }] }),
+      request: async () =>
+        Response.json({
+          data: [{ id: 'opaque', context_window: context, reasoning: true, reasoning_levels: ['high'] }],
+        }),
     })
   const s = open()
-  await s.save({
-    ...account,
-    models: [{ id: 'opaque', name: 'Opaque', contextWindow: 1024, defaultSettings: { contextWindow: 1024 } }],
-  })
-  // An installed row can already have a separately validated reasoning preference.
-  const path = await savedModelPath(root),
-    state = JSON.parse(await readFile(path, 'utf8'))
-  Object.assign(state.accounts[0].models[0], {
-    reasoning: true,
-    thinkingEfforts: { high: 'high' },
-    defaultSettings: { contextWindow: 1024, thinking: 'high' },
-  })
-  await writeFile(path, JSON.stringify(state))
+  await s.save({ ...account, defaultSettings: { contextWindow: 1024, thinking: 'high' } })
   for (const [capacity, oldDefault] of [
     [8192, 1024],
     [2048, 4096],
@@ -2840,4 +3118,24 @@ it('rejects a manually named model later advertised as output-only while keeping
   await expect(service.save(input)).rejects.toMatchObject({ code: 'CONFIG_MODEL_UNAVAILABLE' })
   const saved = await service.save({ ...input, model: 'unlisted' })
   expect(saved.accounts?.[0]?.models.map((m) => m.id)).toEqual(['unlisted'])
+})
+
+it('previews new dynamic models without publishing them or invalidating the installed catalogue', async () => {
+  let ids = ['active']
+  const service = createConfigurationService({
+    home: await home(),
+    profile: 'test',
+    request: async () => Response.json({ data: ids.map((id) => ({ id })) }),
+  })
+  const input = { providerId: 'deepseek', accountId: 'preview' }
+  const before = await service.save({ ...input, model: 'active', apiKey: 'fake' })
+  ids = ['active', 'candidate']
+  const changed = vi.fn(async () => {})
+  const result = await service.test({ ...input, previewOnly: true }, undefined, changed)
+  expect(result.models.map((m) => m.id)).toEqual(ids)
+  expect(changed).not.toHaveBeenCalled()
+  expect(await service.get()).toEqual(before)
+  await service.test(input, undefined, changed)
+  expect(changed).toHaveBeenCalled()
+  expect((await service.get()).accounts?.[0]?.models.map((m) => m.id)).toEqual(ids)
 })

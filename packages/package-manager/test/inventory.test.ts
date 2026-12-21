@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -542,9 +543,13 @@ it('shares fresh verification only while waiting for the lock and for the same p
 
   // Finishing a scan must leave the next waiting batch available to join.
   const running = fresh()
+  // Queue the barrier before the next scan so the FIFO lock still holds that scan when we join.
+  const barrier = withLock(f.profileDir, async () => {
+    await running
+    return [fresh()]
+  })
   const waiting = fresh()
-  await running
-  const [joining] = await withLock(f.profileDir, async () => [fresh()])
+  const [joining] = await barrier
   const [next, joined] = await Promise.all([waiting, joining])
   expect(joined).toBe(next)
 
@@ -590,12 +595,38 @@ it.each([false, true])('rejects a late fresh reader after hashing old bytes (que
 
 it('cuts read boundaries on mutations, fresh verification and administrator policy changes', async () => {
   const f = await currentFixture()
-  const before = f.manager.inventory(f.profileDir)
-  const disable = f.manager.enable(f.profileDir, f.id, false)
-  const during = f.manager.inventory(f.profileDir)
-  await before
-  await disable
-  expect((await during).packages[0]?.enabled).toBe(false)
+  expect((await f.manager.inventory(f.profileDir)).packages[0]?.enabled).toBe(true)
+  const alias = join(f.root, 'profile-alias')
+  symlinkSync(dirname(f.profileDir), alias, 'junction')
+  const release = deferred<void>()
+  const held = withLock(f.profileDir, () => release.promise)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const disable = f.manager.enable(f.profileDir, f.id, false)
+    await vi.advanceTimersByTimeAsync(11)
+    const during = f.manager.inventory(join(alias, f.lock.profile))
+    // Release between the disable's first lock retry and the inventory's first retry.
+    await vi.advanceTimersByTimeAsync(13)
+    release.resolve()
+    await held
+    let settled = false
+    const operations = Promise.all([disable, during])
+    void operations.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await vi.waitFor(() => expect(settled).toBe(true))
+    const [, inventory] = await operations
+    expect(inventory.packages[0]?.enabled).toBe(false)
+  } finally {
+    release.resolve()
+    await held
+    vi.useRealTimers()
+  }
   await f.manager.enable(f.profileDir, f.id, true)
   const ordinary = f.manager.inventory(f.profileDir)
   const fresh = f.manager.inventory(f.profileDir, { fresh: true })

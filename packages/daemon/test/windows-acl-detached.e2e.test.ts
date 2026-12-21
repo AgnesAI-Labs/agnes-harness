@@ -4,7 +4,7 @@
 // the tool a prompt names), under Windows PowerShell 5.1 and PowerShell 7, and as Node. Home, data,
 // LocalAppData, workspace and every input are synthetic; no credential is read.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import {
   existsSync,
@@ -249,8 +249,46 @@ for (const version of ['5.1', '7'] as const)
       const timeline = async (session: Session) => JSON.stringify(await session.projectUI())
       const shellCall = (args: Record<string, unknown>) => `call shell ${JSON.stringify(args)}`
 
+      it('keeps one workspace-write PowerShell across terminal command replay', async () => {
+        const session = await newSession()
+        const open = { operation: 'open', columns: 100, rows: 30, commandId: randomUUID() } as const
+        const { output } = await session.jobsControl(open)
+        if (!('id' in output)) throw new Error('Missing terminal job')
+        const jobId = output.id
+        const stdout = async () => (await session.jobsRead(jobId)).job?.stdout ?? ''
+        try {
+          expect((await session.jobsControl(open)).output).toMatchObject({ id: jobId, shell: 'pwsh' })
+          expect((await session.jobsRead()).jobs).toHaveLength(1)
+          await expect.poll(stdout, { timeout: 30_000 }).toContain('PS ')
+          const input = {
+            operation: 'send',
+            jobId,
+            commandId: randomUUID(),
+            text: "$count += 1; 'version-' + $PSVersionTable.PSVersion.Major + '-中文'\r",
+          } as const
+          await session.jobsControl(input)
+          await session.jobsControl(input)
+          await expect
+            .poll(stdout, { timeout: 20_000 })
+            .toContain(`version-${version === '5.1' ? 5 : 7}-中文`)
+          await session.jobsControl({ operation: 'resize', jobId, columns: 120, rows: 40 })
+          await session.jobsControl({
+            operation: 'send',
+            jobId,
+            text: "'count-' + $count; exit 7\r",
+          })
+          const result = await settled(session, jobId)
+          expect(result.code).toBe(7)
+          expect(result.stdout).toContain('count-1')
+        } finally {
+          if ((await session.jobsRead(jobId)).job?.status === 'running')
+            await session.jobsControl({ operation: 'kill', jobId })
+        }
+      })
+
       it('runs the selected PowerShell and Node with literal arguments, Unicode, stdin to EOF and exit code 7', async () => {
         const session = await newSession()
+        expect((await session.jobsRead()).jobs).toEqual([])
         const shell = await (
           await job(session, "[Console]::Out.Write('ps=' + $PSVersionTable.PSVersion.Major + ' 中文')")
         ).done()
@@ -307,6 +345,10 @@ for (const version of ['5.1', '7'] as const)
         // (the preset's own rule), and says which boundary a command it did run would be under. What
         // the token itself denies a read-only command is proved in the system-node and Host files.
         const readOnly = await newSession('read-only')
+        await expect(readOnly.jobsControl({ operation: 'open' })).rejects.toMatchObject({
+          data: { code: 'CAPABILITY_DENIED' },
+        })
+        expect((await readOnly.jobsRead()).jobs).toEqual([])
         const refused = await readOnly.prompt(
           shellCall({
             command: `Set-Content -LiteralPath 'read-only.txt' -Value 'x'; Set-Content -LiteralPath ${literal(outsideFile)} -Value 'x'`,

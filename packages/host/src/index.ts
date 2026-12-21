@@ -11,6 +11,8 @@ export {
   projectNavigationCards,
   projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+  requestMediaOriginIsValid,
   SCAN_PAGE_MAX,
   type ScanRead,
   scanAll,
@@ -20,6 +22,7 @@ export {
 } from '@agnes/core'
 // Whether a session's policy holds outward commands for a person; the worker answers it for the daemon.
 export { outwardCheckpointEnforced } from '@agnes/core/command-table'
+export { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 export {
   ARTIFACT_RECLAIMED_FAILURE,
   createLocalArtifactReadStore,
@@ -33,6 +36,7 @@ export {
 export {
   composeProductionRequestMedia,
   createProductionImageInputTokenFallback,
+  createToolMediaRuntime,
   type ProductionRequestMediaConfiguration,
 } from '@agnes/host-artifacts/request-media-runtime'
 export {
@@ -596,6 +600,7 @@ export { createHost, type Host, type HostOptions, type HostSession } from './run
 export {
   assertHostPublication,
   type HostConvergenceReport,
+  HostDependencyMissing,
   HostPublicationError,
   type HostPublicationReport,
   hostInspectionSource,
@@ -644,6 +649,12 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
+export {
+  openHistoryAuditView,
+  openHistoryBindings,
+  workerHistoryContext,
+} from './runtime/sessions/context-bindings.js'
+export { acquireContextTransport, configureContextQuota } from './runtime/sessions/context-quota.js'
 export { readFactChainBinding } from './runtime/sessions/fact-chain-binding.js'
 export {
   type CreateSessionOptions,

@@ -7,6 +7,7 @@ import {
   modelImageInputError,
   pixelOnlyPng,
   resolveImageDeliveryLimits,
+  resolveToolImageDeliveryLimits,
   SafeImageError,
   type SafeImageLimits,
   USER_MESSAGE_IMAGE_LIMITS,
@@ -532,6 +533,60 @@ describe('safe image decoder', () => {
 })
 
 describe('model image limits', () => {
+  it('limits high resolution to declared tool dimensions and keeps binary and Base64 caps distinct', () => {
+    const resize = { maxWidth: 4096, maxHeight: 1800, maxBytes: 4000, jpegQuality: 70 }
+    const model = { input: ['image'], route: 'ark', inputLimits: { images: { resize } } }
+    for (const maxBytes of [4000, 4001, 4002, 4003]) {
+      resize.maxBytes = maxBytes
+      expect(resolveToolImageDeliveryLimits(model, true)).toMatchObject({
+        maxWidth: 2048,
+        maxHeight: 1800,
+        maxPixels: 2048 ** 2,
+        maxBytes: 3000,
+        minDimension: 14,
+        jpegQuality: 70,
+      })
+    }
+    expect(resolveToolImageDeliveryLimits(model, false)).toEqual({
+      ...resolveImageDeliveryLimits(model, 'tool'),
+      maxPixels: 1456 ** 2,
+    })
+    for (const undeclared of [undefined, { input: ['image'] }, { ...model, input: ['text'] }])
+      expect(resolveToolImageDeliveryLimits(undeclared, true)).toMatchObject({
+        maxWidth: 1456,
+        maxHeight: 1456,
+        maxPixels: 1456 ** 2,
+      })
+    resize.maxHeight = 512
+    resize.maxBytes = 3
+    expect(resolveToolImageDeliveryLimits(model, true)).toMatchObject({
+      maxWidth: 2048,
+      maxHeight: 512,
+      maxBytes: 0,
+    })
+    expect(resolveImageDeliveryLimits(model, 'user')).toMatchObject({ maxWidth: 1456, maxHeight: 512 })
+  })
+
+  it('accepts only authorized large tool blocks at final delivery, including in mixed requests', () => {
+    const resize = { maxWidth: 4096, maxHeight: 2048 }
+    const model = { input: ['image'], inputLimits: { images: { resize } } }
+    const image = { type: 'image', data: base64(png(2048, 2048)), mimeType: 'image/png' }
+    const message = { role: 'tool_result', content: [{ type: 'text' }, image] }
+    const allow = (message: number, block: number) => message === 0 && block === 1
+    expect(modelImageInputError(model, [message])).toBeDefined()
+    expect(modelImageInputError(model, [message], 'delivery', allow)).toBeUndefined()
+    expect(modelImageInputError(model, [message, message], 'delivery', allow)).toBeDefined()
+    for (const role of ['user', 'assistant', ''])
+      expect(modelImageInputError(model, [{ ...message, role }], 'delivery', allow)).toBeDefined()
+    expect(modelImageInputError({ input: ['image'] }, [message], 'delivery', allow)).toBeDefined()
+    const wide = { ...image, data: base64(png(2049, 14)) }
+    expect(
+      modelImageInputError(model, [{ role: 'tool', content: [wide] }], 'delivery', () => true),
+    ).toBeDefined()
+    resize.maxHeight = 1900
+    expect(modelImageInputError(model, [message], 'delivery', allow)).toBeDefined()
+  })
+
   it.each(['user', 'tool'] as const)(
     'enforces Ark delivery dimensions and byte caps for %s without changing preview',
     (source) => {

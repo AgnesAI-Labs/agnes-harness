@@ -42,7 +42,8 @@ function handle(message) {
       serverInfo: { name: 'agnes-fake-cua-driver', version: '0.28.1-test' },
       ...(mode === 'real-contract' ? {} : { capabilityVersion: '1' }),
     }
-    if (mode === 'slow-init') setTimeout(() => result(message.id, initialized), 40)
+    if (mode === 'cursor-startup') setTimeout(() => result(message.id, initialized), 400)
+    else if (mode === 'slow-init') setTimeout(() => result(message.id, initialized), 40)
     // Logs the request and never answers it, so the startup deadline is sure to pass.
     else if (mode === 'silent-init') return
     else result(message.id, initialized)
@@ -53,6 +54,15 @@ function handle(message) {
     result(message.id, {
       ...(mode === 'real-contract' ? { capability_version: '1' } : {}),
       tools: [
+        ...(mode === 'cursor-startup'
+          ? ['start_session', 'set_agent_cursor_enabled', 'end_session'].map((name) => ({
+              name,
+              description: name,
+              inputSchema: { type: 'object' },
+              capabilities: [],
+              capabilityVersion: '1',
+            }))
+          : []),
         {
           name: 'capture',
           description: 'fake capture',

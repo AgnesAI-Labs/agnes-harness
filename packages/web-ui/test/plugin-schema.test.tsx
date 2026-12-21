@@ -306,4 +306,49 @@ describe('plugin schema form projection', () => {
       host.remove()
     }
   })
+
+  it('humanizes property names, marks customized defaults with inline reset, and shows configured secret status', async () => {
+    const schema: PluginSchema = {
+      type: 'object',
+      properties: {
+        maxConcurrent: { type: 'integer', default: 4 },
+        apiCredential: { type: 'string', format: 'credential-reference' },
+      },
+    }
+    let value: unknown = { maxConcurrent: 8, apiCredential: 'secret://demo/token' }
+    function Harness() {
+      const [draft, setDraft] = useState(value)
+      return createElement(PluginSchemaFields, {
+        root: schema,
+        schema,
+        value: draft,
+        path: '',
+        issues: [],
+        onInvalid() {},
+        onChange(next) {
+          value = next
+          setDraft(next)
+        },
+      })
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(Harness)))
+      expect(host.textContent).toContain('Max Concurrent')
+      expect(host.querySelector('[data-testid="plugin-config-customized/maxConcurrent"]')).not.toBeNull()
+      expect(
+        host.querySelector('[data-testid="plugin-config-credential-status/apiCredential"]')?.textContent,
+      ).toContain('Configured')
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="plugin-config-reset/maxConcurrent"]')?.click()
+      })
+      expect((value as Record<string, unknown>).maxConcurrent).toBe(4)
+      expect(host.querySelector('[data-testid="plugin-config-customized/maxConcurrent"]')).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+    }
+  })
 })

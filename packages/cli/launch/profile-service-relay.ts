@@ -7,6 +7,25 @@ import {
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
 
+/** The composer is first-party, not a client-module row. It cannot supply an owner or read scope. */
+function composerSelection(body: Record<string, unknown>): ProfileServiceCallParams | undefined {
+  const { service, operationId } = body
+  if (
+    !Object.keys(body).every((key) => ['service', 'operationId', 'input'].includes(key)) ||
+    (service !== 'fusion.previewSelection' && service !== 'fusion.stageSelection') ||
+    (service === 'fusion.stageSelection' ? typeof operationId !== 'string' : operationId !== undefined)
+  )
+    return
+  const params = {
+    extension: 'plugin/6917775c7c7e027e',
+    service,
+    input: body.input,
+    ...(operationId === undefined ? {} : { operationId }),
+  }
+  if (validateMethod('_agnes/v1/extension.callScoped', 'params', params).ok)
+    return params as ProfileServiceCallParams
+}
+
 /** Same-origin profile relay. Reconciles the current roster without opening a session. */
 export function profileServiceRelay(input: {
   client: Client
@@ -18,7 +37,8 @@ export function profileServiceRelay(input: {
 }) {
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const url = new URL(request.url ?? '/', input.origin)
-    if (url.pathname !== '/api/client-modules/profile') return false
+    const composer = url.pathname === '/api/fusion/selection'
+    if (!composer && url.pathname !== '/api/client-modules/profile') return false
     if (
       request.method !== 'POST' ||
       url.search ||
@@ -30,6 +50,20 @@ export function profileServiceRelay(input: {
       return true
     }
     const body = await input.body(request)
+    if (composer) {
+      const params = body && composerSelection(body)
+      if (!params) {
+        input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+        return true
+      }
+      try {
+        await input.initialize()
+        input.reply(response, 200, await input.client.call('_agnes/v1/extension.callScoped', params))
+      } catch {
+        input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+      }
+      return true
+    }
     if (
       !body ||
       !Object.keys(body).every((key) =>

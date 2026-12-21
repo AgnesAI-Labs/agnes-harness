@@ -11,8 +11,15 @@ import type {
   Seq,
   SessionRef,
 } from './common.js'
+import {
+  type BoundHistoryView,
+  type BoundRefReader,
+  isResultPolicy,
+  type ResultPolicy,
+} from './context-pipeline.js'
 import type { DecisionPort } from './decisions.js'
 import type { ProjectionReader } from './projections.js'
+import type { SessionModelControlPort } from './session-model.js'
 import { authenticationProblem, parameterObject } from './tool-authentication.js'
 
 export type ReplayPolicy = 'safe' | 'never' | 'idempotent'
@@ -68,6 +75,7 @@ export interface WorkspacePathArgument {
   nonWorkspaceSchemes?: readonly string[]
 }
 export interface ToolMeta {
+  readonly resultPolicy?: ResultPolicy
   /** Evidence exports/reports must wait for the session history hash check before dispatch. */
   attestsHistory?: boolean
 
@@ -142,7 +150,11 @@ export const TOOL_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 
 // The author-facing content shape is deliberately not the ledger's tool-result shape; the
 // kernel converts between them when it records the call.
-export interface ToolResult {
+/** The four command-provider fields form a single optional receipt. */
+export type CommandReceipt =
+  | { exitCode: number | null; signal: string | null; timedOut: boolean; providerExecuted: true }
+  | { exitCode?: never; signal?: never; timedOut?: never; providerExecuted?: never }
+export type ToolResult = CommandReceipt & {
   content: Array<
     | { type: 'text'; text: string }
     | { type: 'image'; ref: ArtifactRef; mime: string }
@@ -194,7 +206,7 @@ export interface PublicFetchResult {
 }
 export type PublicFetch = (
   url: string,
-  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip' },
+  options: { signal: AbortSignal; timeoutMs: number; responseType?: 'zip'; publicHttpsRedirects?: boolean },
 ) => Promise<PublicFetchResult>
 // Four states, matching the plan register the kernel keeps. A tool whose own surface exposes
 // fewer states maps onto these in its implementation.
@@ -204,8 +216,20 @@ export type PlanItem = {
   status: 'todo' | 'doing' | 'done' | 'blocked'
   check?: string
 }
+export type PlanRevision = {
+  items?: PlanItem[]
+  version: Seq
+  goal: string
+  status: 'active' | 'replaced' | 'revoked'
+  reason?: string
+}
+export type PlanChange = { goal?: string; reason?: string; revoked?: boolean }
+/** The parent ledger address and model call that dispatched this child. */
 export type ChildStatus = {
   childKey: string
+  dispatchSeq?: number
+  laneId?: string
+  toolUseId?: string
   status:
     | 'starting'
     | 'running'
@@ -227,6 +251,9 @@ export type ChildStatus = {
   /** The cap a `failed` child's last turn stopped at, when it did not end in error. */
   stopReason?: 'budget' | 'max_steps'
   credits?: number
+  /** Ledger step number in the latest child turn, when available. */
+  stepsUsed?: number
+  terminalReason?: string
   waitTimedOut?: boolean
   completionId?: string
   completionSeq?: number
@@ -294,7 +321,21 @@ export type ToolRequestAvailability = Readonly<{
   message: string
 }>
 
+/** Host-attested physical adapter boundary. Keep the synchronous check next to the
+ * actual write and pass only the receiver's structured business response to received. */
+export interface ActionDispatch {
+  readonly authEpoch: string
+  readonly argsDigest: string
+  readonly effectId: string
+  beforeSend(args: unknown): Promise<() => void>
+  received(structured: unknown): void
+}
 export interface ToolContext {
+  readonly actionDispatch?: ActionDispatch
+  readonly refReader?: BoundRefReader
+  readonly authorizeHistory?: (signal?: AbortSignal) => Promise<BoundHistoryView>
+  /** Invocation-scoped model control, present only with Host authorization. */
+  readonly sessionModel?: SessionModelControlPort
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Read-only session resource access. Each operation acquires a fresh workspace invocation;
@@ -309,6 +350,7 @@ export interface ToolContext {
   readonly skillInstall?: import('./skill-install.js').SkillInstallPort
   readonly projections: ProjectionReader
   readonly session: SessionRef & {
+    readonly clarificationCallback?: true
     readonly toolUseId: string
     readonly depth: number
     readonly generationDepth: number
@@ -391,6 +433,9 @@ export interface ToolContext {
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
+    /** Lexical filter only. Pass listed only for a name just returned by fs.list on its parent.
+     * Actual stat, list and read independently enforce the canonical path policy. */
+    maySearch?(path: string, listed?: boolean): boolean
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
     resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>
@@ -419,6 +464,8 @@ export interface ToolContext {
     openProcess?: (
       request: Readonly<{
         argv: readonly string[]
+        /** Complete POSIX one-shot program. A Host supporting sealed input returns stdinSealed. */
+        oneShotScript?: string
         /** Cancellation while opening; returning a handle detaches its lifetime from this call. */
         signal?: AbortSignal
         /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
@@ -444,7 +491,7 @@ export interface ToolContext {
     /** Admit one already-authorized MCP server into the current turn. Builtin discovery only. */
     admitMcpCatalog?(serverId: string): Promise<void>
     /** Whether this turn may wait for one MCP server. Builtin discovery only. */
-    authorizeMcpCatalog?(serverId: string): boolean
+    authorizeMcpCatalog?(serverId: string, name?: string): boolean
     /**
      * Notifies when one server loses scoped discovery authority, including once if it already has.
      * The returned function removes the subscription. Builtin discovery only.
@@ -492,7 +539,12 @@ export interface ToolContext {
         resident?: boolean
         toolFilter?: ChildAgentToolFilter
       },
-    ): Promise<{ childKey: string; worktree?: string; role?: import('./child-agent.js').ChildRole }>
+    ): Promise<
+      Pick<ChildStatus, 'childKey' | 'dispatchSeq' | 'laneId' | 'toolUseId'> & {
+        worktree?: string
+        role?: import('./child-agent.js').ChildRole
+      }
+    >
     collect(childKey: string, opts?: { wait?: boolean }): Promise<ChildStatus>
     cancel(childKey: string): Promise<ChildStatus>
     resume(childKey: string): Promise<{
@@ -528,7 +580,10 @@ export interface ToolContext {
     sendMessage?(childKey: string, text: string, signal?: AbortSignal): Promise<{ messageId: string }>
     interrupt?(childKey: string): Promise<{ accepted: boolean }>
   }
-  readonly plan: { set(items: PlanItem[]): Promise<Seq> }
+  readonly plan: {
+    set(items: PlanItem[], change?: PlanChange): Promise<Seq>
+    history?(includeActiveItems?: boolean): Promise<PlanRevision[]>
+  }
   requestCompaction(instructions?: string): void
   progress(note: string): void
   readonly signal: AbortSignal
@@ -565,6 +620,8 @@ export interface ToolDef<P extends TSchema = TSchema> {
    * presentation only: parameters remains the execution, classification and authorization schema.
    */
   modelParameters?: TSchema
+  /** Built-in code-mode cell with mandatory approval and individually admitted nested tools. */
+  delegation?: 'code-helpers'
   meta: ToolMeta
   /**
    * Stable author-supplied classifier version used in the tool-definition fingerprint. Required
@@ -599,6 +656,8 @@ export function checkToolMeta(meta: unknown): CheckResult {
   for (const k of ['isReadOnly', 'isDestructive', 'isConcurrencySafe', 'isOpenWorld'] as const)
     if (typeof m[k] !== 'boolean') problems.push(`${k}: expected boolean`)
   if (!REPLAY.has(String(m.replay))) problems.push('replay: expected safe | never | idempotent')
+  if (m.resultPolicy !== undefined && !isResultPolicy(m.resultPolicy))
+    problems.push('resultPolicy: invalid policy')
   if (m.presentation !== undefined) {
     const view = m.presentation
     if (!view || typeof view !== 'object' || Array.isArray(view))

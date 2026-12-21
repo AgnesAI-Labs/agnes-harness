@@ -21,8 +21,8 @@ import {
   verifySnapshot,
 } from './client-module-snapshots.js'
 import type { ClientModuleRegistry, ClientModuleRegistryOptions } from './client-modules.js'
-import type { PackageActivationObservation } from './handler.js'
 import { sameBackendRows } from './client-runtime-truth.js'
+import type { PackageActivationObservation } from './handler.js'
 
 type ReadContext = Parameters<ClientModuleRegistry['list']>[0]
 export type ReadInput = ReadContext & Pick<ClientModuleReadParams, 'path' | 'purpose'>
@@ -48,7 +48,9 @@ export function observationAllows(freshness: ObservationStatus, authority?: Read
   return freshness !== 'runtime-changed' && (!authority || freshness[authority] === 'current')
 }
 
-export async function checkAuthority(observation: { current(): Promise<boolean> } | undefined): Promise<AuthorityStatus> {
+export async function checkAuthority(
+  observation: { current(): Promise<boolean> } | undefined,
+): Promise<AuthorityStatus> {
   try {
     if (observation) return (await observation.current()) ? 'current' : 'changed'
   } catch {
@@ -85,7 +87,12 @@ export const MAX_BATCH_READS = 32
 const MAX_BATCH_BYTES = CLIENT_RESOURCE_MAX_FILE_BYTES
 const strictSourceFiles: ReadonlyMap<string, Uint8Array> = new Map()
 
-export function assetRoute(packageId: string, revision: string, path: string, additiveBindingDigest?: string): string {
+export function assetRoute(
+  packageId: string,
+  revision: string,
+  path: string,
+  additiveBindingDigest?: string,
+): string {
   const encodedPath = path
     .split('/')
     .map((segment) => encodeURIComponent(segment))
@@ -169,14 +176,17 @@ export async function readAssetBatch(
     settle(read: PendingRead, result?: ClientModuleReadResult): void
     now(): number
   },
-): Promise<void> {
+): Promise<'runtime-changed' | undefined> {
   const ready: { read: PendingRead; bytes: Buffer; authority?: ReadAuthority | undefined }[] = []
   const authorities = new Set<ReadAuthority>()
   let buffered = 0
+  // Reported so the caller can reconcile against the fresh runtime and read the withheld paths again.
+  let moved: 'runtime-changed' | undefined
   const complete = async (): Promise<boolean> => {
     if (delivery.closed()) return false
     if (!ready.length) return true
     const freshness = await checkCurrent(authorities)
+    if (freshness === 'runtime-changed') moved = 'runtime-changed'
     if (delivery.closed() || freshness === 'runtime-changed') return false
     for (const { read, bytes, authority } of ready) {
       if (observationAllows(freshness, authority))
@@ -189,7 +199,7 @@ export async function readAssetBatch(
     return true
   }
   for (const read of reads) {
-    if (delivery.closed()) return
+    if (delivery.closed()) return moved
     const { input } = read
     let selected: ReadSelection | undefined
     try {
@@ -199,7 +209,8 @@ export async function readAssetBatch(
     }
     if (!selected || delivery.closed()) continue
     const { root, asset, kind } = selected
-    if ((kind === 'retained' || buffered + asset.file.bytes > MAX_BATCH_BYTES) && !(await complete())) return
+    if ((kind === 'retained' || buffered + asset.file.bytes > MAX_BATCH_BYTES) && !(await complete()))
+      return moved
     const bytes = await readBytes(root, asset).catch(() => undefined)
     if (!bytes || delivery.closed()) continue
     if (kind === 'retained') {
@@ -217,6 +228,7 @@ export async function readAssetBatch(
     }
   }
   await complete()
+  return moved
 }
 
 function inventoryIdentity(inventory: InstalledInventory): string {
@@ -399,7 +411,9 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
         input.archive ||
         input.sessionId !== undefined ||
         input.profileDirectory !== hint.profileDirectory ||
-        reads.some(({ input }) => input.purpose !== 'document' || hint.paths.get(input.path)?.kind !== authority)
+        reads.some(
+          ({ input }) => input.purpose !== 'document' || hint.paths.get(input.path)?.kind !== authority,
+        )
       )
         return
       const requested = new Set<string>()
@@ -459,7 +473,10 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
             const state = await readState(hint.root, profile)
             if (authority === 'approved-additive' && options.activeProfileBackendRows) {
               const proof = hint.additiveBackend
-              if (!proof || !sameBackendRows(proof.rows, await options.activeProfileBackendRows(profile, proof.digest)))
+              if (
+                !proof ||
+                !sameBackendRows(proof.rows, await options.activeProfileBackendRows(profile, proof.digest))
+              )
                 return refuse()
             }
             if (!state || !(await current.current()) || !sameRuntime(hint, profile)) return refuse()
@@ -486,12 +503,20 @@ export function createPublishedAssetReads(options: ClientModuleRegistryOptions, 
       async function observe(fresh: InstalledInventory) {
         if (authority === 'approved-presentation' && presentation) {
           const current = await presentation(fresh)
-          return { identity: presentationIdentity(current), grants: current.grants, current: () => current.current() }
+          return {
+            identity: presentationIdentity(current),
+            grants: current.grants,
+            current: () => current.current(),
+          }
         }
         if (authority === 'approved-additive' && additive) {
           const current = await additive(fresh)
           if (current.kind === 'available' && current.profile === profile)
-            return { identity: additiveIdentity(current), grants: current.approvals, current: () => current.current() }
+            return {
+              identity: additiveIdentity(current),
+              grants: current.approvals,
+              current: () => current.current(),
+            }
         }
       }
       function refuse(): ObservationStatus {

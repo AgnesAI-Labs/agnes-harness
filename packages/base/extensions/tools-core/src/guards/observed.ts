@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import type { ToolContext } from '@agnes/extension-api'
 
 // Session observations are process-local and bounded. A restart or eviction requires a fresh
-// read of an existing file; absence of an observation always fails closed for mutation.
+// read or a uniquely anchored conditional edit before overwriting a nonempty file.
 export const MAX_OBSERVED_ENTRIES = 4096
 
 const table = new Map<string, string>()

@@ -1443,6 +1443,37 @@ describe('client module immutable snapshots', () => {
     ).toEqual({ found: false })
   })
 
+  it('serves an unchanged package when the runtime moves on while its bytes are read', async () => {
+    const files = fixture()
+    const row = installed({ directory: files.packageDirectory })
+    const before = { ...inventory(row), hash: 'before-activation' }
+    const after = { ...inventory(row), hash: 'after-activation' }
+    const style = `/plugins/acme/panel/${row.entry.integrity}/dist/index.css`
+    const read = async (moveOnAt: number) => {
+      let calls = 0
+      const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
+      const result = await registry.read({
+        profile: 'local-dev',
+        profileDirectory: files.root,
+        inventory: before,
+        actual: async () => undefined,
+        // Startup refreshes the inventory once more after reconciliation, just as the read completes.
+        refreshInventory: async () => (++calls >= moveOnAt ? after : before),
+        path: style,
+        purpose: 'document',
+      })
+      registry.close()
+      return { result, calls }
+    }
+    // Move the runtime on at every inventory check of a steady read: before reconciliation, between
+    // reconciliation and the bytes, and at the freshness check after they were read.
+    const steady = await read(Number.POSITIVE_INFINITY)
+    expect(steady.result.found).toBe(true)
+    const served = { found: true, base64: Buffer.from('.panel { color: red }\n').toString('base64') }
+    for (let moveOnAt = 1; moveOnAt <= steady.calls; moveOnAt++)
+      expect((await read(moveOnAt)).result, `runtime moved on at inventory check ${moveOnAt}`).toEqual(served)
+  })
+
   it('serves only files declared by the verified snapshot manifest', async () => {
     const files = fixture()
     writeFileSync(join(files.packageDirectory, 'dist', 'scene.glb'), Buffer.from([1, 2, 3]))
@@ -1942,7 +1973,7 @@ describe('client module immutable snapshots', () => {
     const path = (leaf: string) => `/plugins/${row.id}/${row.entry.integrity}/dist/${leaf}`
     const entry = { ...input, path: path('index.js') }
     const style = { ...input, path: path('index.css') }
-    return { registry, input, entry, style }
+    return { registry, input, entry, style, files }
   }
 
   it('shares only queued roster reads with the same inventory and authority mode', async () => {
@@ -2073,11 +2104,17 @@ describe('client module immutable snapshots', () => {
     },
   )
 
-  it.each(['runtime', 'inventory', 'close'] as const)(
-    'refuses queued bytes when %s changes during the final freshness check',
+  // Bytes queued under the old runtime are never delivered. The read reconciles against the fresh
+  // runtime and serves only what it still admits, so startup's first activation is not a 404.
+  it.each(['runtime', 'inventory', 'blocked', 'close'] as const)(
+    'withholds queued bytes when %s changes during the final freshness check',
     async (change) => {
       let epoch = 1
-      const { registry, input, entry, style } = batchFixture({ activationEpoch: () => epoch })
+      const { registry, input, entry, style, files } = batchFixture({ activationEpoch: () => epoch })
+      const blocked = installed({
+        directory: files.packageDirectory,
+        blockers: [{ code: 'incompatible', references: ['reserved-row-id:web:'] }],
+      })
       let checking!: () => void
       let release!: () => void
       const checkingFinal = new Promise<void>((resolve) => {
@@ -2094,6 +2131,7 @@ describe('client module immutable snapshots', () => {
         }
         checking()
         await waitForRelease
+        if (change === 'blocked') return { ...inventory(blocked), hash: 'blocked' }
         return change === 'inventory' ? { ...input.inventory, hash: 'changed' } : input.inventory
       }
       try {
@@ -2110,7 +2148,12 @@ describe('client module immutable snapshots', () => {
           if (change === 'runtime') epoch++
           release()
         }
-        expect(await Promise.all([first, second])).toEqual([{ found: false }, { found: false }])
+        const served = change === 'runtime' || change === 'inventory'
+        expect(await Promise.all([first, second])).toEqual(
+          served
+            ? [expect.objectContaining({ found: true }), expect.objectContaining({ found: true })]
+            : [{ found: false }, { found: false }],
+        )
       } finally {
         release()
         registry.close()

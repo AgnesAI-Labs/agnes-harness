@@ -149,10 +149,14 @@ describe('fresh data directory schema', () => {
         'child_writer_gens',
         'cost_origins',
         'events',
+        'ledger_context_rows_v2',
+        'ledger_context_sessions_v2',
         'ledger_integrity_failure_v1',
         'ledger_verified_head_v1',
         'registers',
         'sessions',
+        'writer_claim_owners',
+        'writer_claim_tokens',
         'writer_claims',
       ])
       expect(sessions.version).toBe(DATA_DIR_VERSION)
@@ -199,10 +203,11 @@ describe('fresh data directory schema', () => {
       expect(db['tables/metadata_3a_40agnes_2fbase.db'].tables).toEqual(['persistence_kv'])
 
       const history = db['history-index.db']
-      expect(history.version).toBe(4)
+      expect(history.version).toBe(6)
       expect(history.columns.sessions).toContain('principal')
       expect(history.tables).not.toContain('readers')
       expect(history.tables).not.toContain('docs_fts_content')
+      expect(history.tables).not.toContain('docs_en_content')
 
       const tableFiles = readdirSync(join(dir, 'tables')).filter((f) => f.endsWith('.db'))
       expect(tableFiles.length).toBeGreaterThan(0)

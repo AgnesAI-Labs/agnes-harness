@@ -1,21 +1,57 @@
 type StyleScope = { users: number; observer: MutationObserver; head: HTMLHeadElement }
 const scopes = new WeakMap<Document, StyleScope>()
+const interceptedStyles = new WeakSet<HTMLStyleElement>()
 
 /** Ant Design still injects variable defaults in zeroRuntime mode. Keep them below the theme bridge. */
 export function retainAntdStyles(document: Document): () => void {
   let scope = scopes.get(document)
   if (!scope) {
     const { head } = document
+    const wrapCss = (css: string) =>
+      !css.trim() || css.trimStart().startsWith('@layer vendor {') ? css : `@layer vendor {\n${css}\n}`
+    const installInnerHtmlShim = (style: HTMLStyleElement, initialRaw: string, initialWrapped: string) => {
+      if (interceptedStyles.has(style)) return
+      interceptedStyles.add(style)
+      let rawCss = initialRaw
+      let wrappedCss = initialWrapped
+      const protoDesc =
+        Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML') ??
+        Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerHTML')
+      if (!protoDesc?.get || !protoDesc.set) return
+      Object.defineProperty(style, 'innerHTML', {
+        configurable: true,
+        get() {
+          const current = style.textContent ?? ''
+          return current === wrappedCss ? rawCss : (protoDesc.get?.call(style) ?? '')
+        },
+        set(next: string) {
+          const text = String(next ?? '')
+          if (text === rawCss || text === wrappedCss) return
+          rawCss = text
+          wrappedCss = wrapCss(text)
+          style.textContent = wrappedCss
+        },
+      })
+    }
     const layer = (style: HTMLStyleElement) => {
       const css = style.textContent ?? ''
-      if (!css.trim() || css.trimStart().startsWith('@layer vendor {')) return false
-      style.textContent = `@layer vendor {\n${css}\n}`
+      if (!css.trim()) {
+        installInnerHtmlShim(style, '', '')
+        return false
+      }
+      if (css.trimStart().startsWith('@layer vendor {')) {
+        installInnerHtmlShim(style, css, css)
+        return false
+      }
+      const wrapped = `@layer vendor {\n${css}\n}`
+      style.textContent = wrapped
+      installInnerHtmlShim(style, css, wrapped)
       return true
     }
     const layerStyles = () => {
       for (const style of document.querySelectorAll<HTMLStyleElement>('style[data-css-hash]')) {
-        // cssinjs prepends sheets; the canonical order must precede their first layer use.
-        if (layer(style)) head.append(style)
+        // cssinjs prepends sheets; only append when a sheet still sits before the document stylesheets.
+        if (layer(style) && style.nextElementSibling?.tagName === 'LINK') head.append(style)
       }
     }
     // The observer runs after antd's layout reads, whose first style resolution would

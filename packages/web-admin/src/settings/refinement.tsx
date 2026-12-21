@@ -10,6 +10,7 @@ import {
   Banner,
   Button,
   fallbackT,
+  ModelFieldSelect,
   reportSuccess,
   SettingsBlock,
   SettingsInput,
@@ -355,7 +356,7 @@ function RefinementFields(props: {
               {t('refinement.key.replace')}
             </Button>
           ) : (
-            <>
+            <div className="refinement-key-row">
               <SettingsInput
                 id="refinement-service-key"
                 type="password"
@@ -369,7 +370,7 @@ function RefinementFields(props: {
               <Button disabled={locked || autosave.busy || !keyInput.trim()} onClick={() => void saveKey()}>
                 {t('refinement.key.save')}
               </Button>
-            </>
+            </div>
           )}
         </SettingsItem>
         {keyError && <Banner tone="error">{t('refinement.key.error')}</Banner>}
@@ -377,8 +378,9 @@ function RefinementFields(props: {
           label={t('refinement.model')}
           description={t(modelStatus, { model: stored.model ?? '' })}
         >
-          <SettingsSelect
+          <ModelFieldSelect
             id="refinement-model"
+            label={t('refinement.model')}
             data-testid="refinement-model"
             aria-label={t('refinement.model')}
             value={(models && (settings.model ?? proposed)) || ''}
@@ -398,7 +400,7 @@ function RefinementFields(props: {
                 {name === id ? id : `${name} (${id})`}
               </option>
             ))}
-          </SettingsSelect>
+          </ModelFieldSelect>
           {(modelError || models?.length === 0) && (
             <Button disabled={locked || busy} onClick={() => setModelReads((count) => count + 1)}>
               {t('refinement.model.retry')}
@@ -407,7 +409,14 @@ function RefinementFields(props: {
         </SettingsItem>
         <SettingsItem
           label={t('refinement.enabled')}
-          description={t('refinement.enabled.hint')}
+          description={
+            <>
+              <span>{t('refinement.enabled.hint')}</span>
+              <span className="refinement-billing-note" data-testid="refinement-billing">
+                {t('refinement.billing')}
+              </span>
+            </>
+          }
           info={t('refinement.enabled.info')}
         >
           <StateSwitch
@@ -420,11 +429,8 @@ function RefinementFields(props: {
               if (!enabled || canEnable) change({ enabled })
             }}
           />
-          <p className="agnes-settings-note" data-testid="refinement-billing">
-            {t('refinement.billing')}
-          </p>
         </SettingsItem>
-        <SettingsItem label={t('refinement.mode')} description={t('refinement.mode.hint')}>
+        <SettingsItem label={t('refinement.mode')} info={t('refinement.mode.hint')}>
           <SettingsSelect
             id="refinement-mode"
             data-testid="refinement-mode"

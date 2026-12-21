@@ -121,6 +121,7 @@ it('keeps the hero free of cards even when the business-agent catalog is availab
         '[data-testid="agent-suggestion"], [data-testid="task-suggestions"], .empty-state-agents-note',
       ),
     ).toHaveLength(0)
+    expect(host.querySelector('#empty-state-title')?.textContent).toBe('Agnes Harness')
     expect(host.querySelector('.empty-state-copy')?.textContent).toBe('app.emptyState.tagline')
   } finally {
     await act(async () => root.unmount())
@@ -194,4 +195,15 @@ it('projects one card per explicit declaration, including several agents in one 
   const disabled = declaredAgentCards(rows, 'en', [{ ...installed, desired: 'installed-disabled' }])
   expect(disabled[0]?.catalogAgent?.ref).toBe('@acme/support#reply')
   expect(disabled[0]?.catalogAgent?.entry.agents?.map((agent) => agent.ref)).toEqual(['@acme/support#reply'])
+  const fusionInstalled: PackageInstalledDescriptor = {
+    ...installed,
+    id: '@agnes/fusion-x',
+    agents: [
+      {
+        ref: '@agnes/fusion-x#fusion-x',
+        launch: { title: { en: 'Fusion' }, description: { en: 'Planner + Worker' }, preset: 'fusion-x' },
+      },
+    ],
+  }
+  expect(declaredAgentCards([], 'en', [fusionInstalled])).toEqual([])
 })

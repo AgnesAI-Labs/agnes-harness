@@ -34,13 +34,29 @@ export function writeComposerMemoryFile(path: string | undefined, update: Compos
   }
 }
 
+export type ExplicitFreshSessionModel = {
+  slot: SlotName
+  route: string
+  model: string
+  thinking?: ThinkingLevel
+}
+
+export type InheritedFreshSession = { modelId?: string; notice?: string }
+
+export type InheritFreshSessionOptions = {
+  /** True leaves the model the session already established untouched and inherits only the permission memory. */
+  preserveModel?: boolean
+}
+
 export async function inheritFreshSession(
   session: Session,
   path: string | undefined,
-  explicit?: { slot: SlotName; route: string; model: string; thinking?: ThinkingLevel },
+  explicit?: ExplicitFreshSessionModel,
   locale = 'en',
-): Promise<{ modelId?: string; notice?: string }> {
-  if (explicit) {
+  options: InheritFreshSessionOptions = {},
+): Promise<InheritedFreshSession> {
+  const applyModel = !options.preserveModel
+  if (explicit && applyModel) {
     await session.setModel(explicit)
     writeComposerMemoryFile(path, {
       model: {
@@ -50,7 +66,9 @@ export async function inheritFreshSession(
       },
     })
   }
-  if (!path) return explicit ? { modelId: explicit.model } : {}
+  const explicitResult = (): InheritedFreshSession =>
+    explicit && applyModel ? { modelId: explicit.model } : {}
+  if (!path) return explicitResult()
   try {
     const remembered = readComposerMemoryFile(path)
     const listed = (await session.client.apis()).profile.models ?? []
@@ -63,7 +81,11 @@ export async function inheritFreshSession(
       models,
       ...(accountDefault ? { accountDefault } : {}),
     })
-    const model = explicit ? { route: explicit.route, id: explicit.model } : resolved.model
+    const model = applyModel
+      ? explicit
+        ? { route: explicit.route, id: explicit.model }
+        : resolved.model
+      : undefined
     if (!explicit && model)
       await session.setModel({
         slot: 'primary',
@@ -85,6 +107,6 @@ export async function inheritFreshSession(
       ...(notice ? { notice: tt('memory.noticePrefix', locale, { notice }) } : {}),
     }
   } catch {
-    return explicit ? { modelId: explicit.model } : {}
+    return explicitResult()
   }
 }

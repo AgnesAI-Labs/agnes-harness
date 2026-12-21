@@ -1,10 +1,10 @@
 /** @vitest-environment happy-dom */
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createElement } from 'react'
+import { createElement, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
-import { mountRegion, PageHeader, Segmented, Select } from '../src/index.js'
+import { mountRegion, PageHeader, ScrollTabs, Segmented, Select } from '../src/index.js'
 
 const root = resolve(import.meta.dirname, '../../..')
 const tokens = readFileSync(resolve(root, 'packages/web/public/styles/01-tokens.css'), 'utf8')
@@ -46,13 +46,13 @@ describe('refinement tokens', () => {
     expect(token('--icon-stroke-strong')).toBe('1.75')
   })
 
-  it('keeps motion between 160ms and 320ms and exits shorter than entrances', () => {
-    const durations = ['short', 'medium', 'long'].map((step) =>
+  it('keeps the shared motion timings and the legacy exit token', () => {
+    const durations = ['fast', 'short', 'base', 'long'].map((step) =>
       Number.parseInt(token(`--motion-${step}`)!, 10),
     )
-    expect(durations).toEqual([160, 260, 320])
+    expect(durations).toEqual([120, 160, 200, 220])
     expect(Number(token('--motion-exit'))).toBeLessThan(1)
-    expect(token('--press-scale')).toBe('0.97')
+    expect(token('--press-scale')).toBe('0.985')
   })
 
   it('draws hairlines on dense screens and continuous corners only where the engine supports them', () => {
@@ -101,16 +101,12 @@ describe('refinement stylesheet', () => {
     expect(before).not.toMatch(/transition:[^;]*box-shadow[^;]*var\(--motion-(medium|long)\)/)
   })
 
-  it('animates keyboard-opened menus and disclosures only for the pointer', () => {
-    expect(refinement).not.toMatch(/:root\[data-agnes-input="pointer"\]\s*:is\([^)]*\.agnes-ui-popover/)
-    expect(refinement).toContain('.agnes-ui-popover--pointer:is(')
-
-    for (const surface of ['.agh-menu-popup', '.agh-disclosure', '.ant-tabs-tabpane-active']) {
-      const rule = new RegExp(
-        `:root\\[data-agnes-input="pointer"\\][^{]*${surface.replace('.', '\\.')}[^{]*\\{[^}]*animation`,
-      )
-      expect(refinement, surface).toMatch(rule)
-    }
+  it('animates menus only for the pointer and tab panels for both input modes', () => {
+    expect(refinement).not.toContain('data-agnes-input')
+    expect(refinement).toMatch(
+      /\.agh-menu-popup--pointer,\s+\.ant-select-dropdown\.agnes-ui-select--pointer,\s+\.agnes-ui-popover--pointer[^{}]+\{[^}]*animation-name: agh-pop-in/,
+    )
+    expect(refinement).toMatch(/\.ant-tabs-tabpane-active[^}]*animation: agh-rise-in/)
   })
 })
 
@@ -166,6 +162,37 @@ describe('refined primitives', () => {
     expect(host.querySelector('.agh-page-description')?.textContent).toBe('Add capabilities to Agnes.')
     expect(host.querySelector('.agh-page-header-actions [data-testid="action"]')).toBeTruthy()
     expect(render(createElement(PageHeader, { title: 'Automation' })).querySelector('p')).toBeNull()
+  })
+
+  it('moves tab focus by arrow and preserves panel content when selection changes', async () => {
+    function Fixture() {
+      const [activeKey, onChange] = useState('installed')
+      return createElement(ScrollTabs<string>, {
+        activeKey,
+        onChange,
+        label: 'Plugins',
+        items: [
+          { key: 'installed', label: 'Installed', children: createElement('input', { defaultValue: '' }) },
+          { key: 'market', label: 'Market', children: 'Find a plugin' },
+        ],
+      })
+    }
+    const host = render(createElement(Fixture))
+    const [installed, market] = host.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    const [installedPanel, marketPanel] = host.querySelectorAll<HTMLElement>('[role="tabpanel"]')
+    const search = installedPanel!.querySelector<HTMLInputElement>('input')!
+    search.value = 'calendar'
+    installed?.focus()
+    installed?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    expect(document.activeElement).toBe(market)
+    expect(installed?.getAttribute('aria-selected')).toBe('true')
+    expect([installed?.tabIndex, market?.tabIndex]).toEqual([-1, 0])
+    market?.click()
+    await vi.waitFor(() => expect(market?.getAttribute('aria-selected')).toBe('true'))
+    expect(installedPanel?.hidden).toBe(true)
+    expect(marketPanel?.hidden).toBe(false)
+    expect(installedPanel?.querySelector('input')).toBe(search)
+    expect(search.value).toBe('calendar')
   })
 
   it('ends plain and searchable selects in the same neutral down-chevron', () => {

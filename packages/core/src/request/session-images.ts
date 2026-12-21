@@ -19,6 +19,7 @@ export async function readSessionImages(
   session: SessionImpl,
   input: { path: string; offset?: number; limit?: number; max_edge?: number },
   signal: AbortSignal,
+  stage?: (bytes: Uint8Array, mime: string) => import('@agnes/protocol').ArtifactRef,
 ): Promise<ToolResult> {
   const abort = () => {
     if (signal.aborted) throw new Error('image read cancelled')
@@ -132,14 +133,21 @@ export async function readSessionImages(
       emitted.add(digest)
       remainingBytes -= image.bytes.length
       remainingPixels -= image.pixels
-      const ref = await attachmentOperation(
-        session.d.runtime.artifactPut(image.bytes, {
-          mime: image.mime,
-          name: 'session-image',
-        }),
-        signal,
-      )
+      const ref = stage
+        ? stage(image.bytes, image.mime)
+        : await attachmentOperation(
+            session.d.runtime.artifactPut(image.bytes, {
+              mime: image.mime,
+              name: 'session-image',
+            }),
+            signal,
+          )
       verifyImageReceipt(ref, image.bytes, image.mime)
+      abort()
+      if (!stage)
+        await session.d.log.append([
+          session.ev('x/core/artifact.registered', { artifact: ref }, { ignorable: true }),
+        ])
       abort()
       content.push({ type: 'image', ref, mime: image.mime })
     }

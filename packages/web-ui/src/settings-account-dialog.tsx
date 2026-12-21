@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT, type Translate } from './locales/index.js'
 import { createRegionHost } from './region-host.js'
@@ -9,30 +9,51 @@ import { Disclosure } from './ui/disclosure.js'
 import { Field } from './ui/field.js'
 import { Icon } from './ui/icon.js'
 import { IconButton } from './ui/icon-button.js'
+import { Popover } from './ui/popover.js'
 
 /**
- * The key field. Its label row offers where to get a key, opened in place above the field, and the
- * key can be shown while it is typed; the controller owns its value, state and placeholder. For a
- * gateway with a key console of its own, the controller swaps the help for a link to that page.
+ * Keep the key aligned with the endpoint while help is open. The controller owns the key
+ * and replaces the help button with a console link for known gateways.
  */
 function AccountKeyField({ t }: { t: Translate }) {
   const [help, setHelp] = useState(false)
   const [shown, setShown] = useState(false)
+  useEffect(() => {
+    const reset = () => {
+      setShown(false)
+      setHelp(false)
+    }
+    window.addEventListener('agnes:account-draft-reset', reset)
+    return () => window.removeEventListener('agnes:account-draft-reset', reset)
+  }, [])
   return (
     <div className="account-field account-key-field">
       <div className="account-field-head">
         <Field className="form-field" label={t('accounts.apiKeyLabel')} htmlFor="config-api-key" />
-        <Button
-          id="config-key-help-toggle"
-          appearance="link"
-          size="small"
-          htmlType="button"
-          aria-expanded={help}
-          aria-controls="config-key-help"
-          onClick={() => setHelp(!help)}
+        <Popover
+          trigger="click"
+          placement="topRight"
+          motion={{ motionName: '' }}
+          open={help}
+          onOpenChange={setHelp}
+          content={
+            <p id="config-key-help" className="account-help">
+              {t('accounts.keyHelpText')}
+            </p>
+          }
         >
-          {t('accounts.keyHelp')}
-        </Button>
+          <Button
+            id="config-key-help-toggle"
+            appearance="link"
+            size="small"
+            htmlType="button"
+            aria-expanded={help}
+            aria-controls="config-key-help"
+            aria-describedby={help ? 'config-key-help' : undefined}
+          >
+            {t('accounts.keyHelp')}
+          </Button>
+        </Popover>
         <Button
           id="config-key-console"
           appearance="link"
@@ -45,9 +66,6 @@ function AccountKeyField({ t }: { t: Translate }) {
           {t('accounts.keyHelp')}
         </Button>
       </div>
-      <p id="config-key-help" className="account-help" hidden={!help}>
-        {t('accounts.keyHelpText')}
-      </p>
       <span className="account-input">
         <SettingsInput
           id="config-api-key"
@@ -85,7 +103,12 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
     bodyRef.current = node
     setBody(node)
   }, [])
-  useLayoutEffect(() => () => bodyRef.current?.remove(), [])
+  useLayoutEffect(
+    () => () => {
+      bodyRef.current?.remove()
+    },
+    [],
+  )
   return (
     <dialog ref={attach} data-agnes-region="dialog" id="account-dialog" aria-labelledby="config-detail-title">
       <Button
@@ -108,7 +131,6 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
               <p id="config-account-context">{t('accounts.context')}</p>
             </div>
             <div className="config-detail-grid">
-              {/* Two steps, named once; the line under the key says what is happening. */}
               <ol id="config-account-steps" className="account-steps" aria-label={t('accounts.stepsAria')}>
                 <li data-step="provider">{t('accounts.stepProvider')}</li>
                 <li data-step="connection">{t('accounts.stepConnect')}</li>
@@ -121,162 +143,160 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
               </fieldset>
               <div id="config-provider-choices" />
               <div className="account-connection-step">
-                <p className="field-hint">{t('accounts.connectNext')}</p>
-                {/* The provider being connected; Choose another provider goes back to the tiles. */}
-                <div className="account-provider-card" id="config-provider-card">
-                  <span className="agnes-settings-logo" id="config-provider-logo" aria-hidden="true" />
-                  <span className="account-provider-card-copy">
-                    <strong id="config-provider-name" />
-                    <span id="config-provider-host" />
-                  </span>
-                  <Button id="config-provider-change" appearance="link" size="small" htmlType="button">
-                    {t('accounts.changeProvider')}
-                  </Button>
-                </div>
                 <fieldset className="config-section account-connection">
                   <legend>{t('accounts.connectionLegend')}</legend>
-                  {/* The address comes first: a compatible account has to say where it talks to. */}
-                  <div className="account-field form-field-wide account-endpoint">
-                    <div className="account-field-head">
-                      <Field
-                        className="form-field"
-                        label={t('accounts.baseUrlLabel')}
-                        htmlFor="config-base-url"
-                      />
-                      <Button
-                        id="config-base-url-reset"
-                        appearance="link"
-                        size="small"
-                        htmlType="button"
-                        hidden
-                      >
-                        {t('accounts.resetBaseUrl')}
+                  <div className="account-connection-overview">
+                    <div className="account-provider-card" id="config-provider-card">
+                      <span className="agnes-settings-logo" id="config-provider-logo" aria-hidden="true" />
+                      <span className="account-provider-card-copy">
+                        <strong id="config-provider-name" />
+                        <span id="config-provider-host" />
+                      </span>
+                      <Button id="config-provider-change" appearance="link" size="small" htmlType="button">
+                        {t('accounts.changeProvider')}
                       </Button>
                     </div>
-                    <SettingsInput
-                      id="config-base-url"
-                      className="account-mono"
-                      autoComplete="url"
-                      aria-describedby="config-base-url-hint"
-                    />
-                    <p id="config-base-url-hint" className="field-hint" />
-                    <p id="config-base-url-error" className="account-field-error" />
+                    <div className="account-status" id="config-account-status">
+                      <p id="config-state" aria-live="polite" />
+                      <p id="config-error" role="alert" />
+                      <Button id="config-test" appearance="link" size="small" htmlType="button">
+                        {t('accounts.testConnection')}
+                      </Button>
+                      <Button id="config-retry" size="small" htmlType="button" hidden>
+                        {t('accounts.retryRead')}
+                      </Button>
+                    </div>
                   </div>
-                  {/* The select holds the choice; the controller shows it as two segments. */}
+                  <p className="field-hint account-connect-hint">{t('accounts.connectNext')}</p>
                   <div id="config-auth-method-field" className="account-auth-method">
                     <span hidden>
                       <SettingsOptionSelect id="config-auth-method" />
                     </span>
                     <div id="config-auth-choice" />
                   </div>
-                  <AccountKeyField t={t} />
+                  <div className="account-credentials">
+                    <div id="config-endpoint-top-slot" className="account-endpoint-slot">
+                      <div id="config-endpoint-host" className="account-endpoint-host">
+                        <div className="account-field form-field-wide account-endpoint">
+                          <div className="account-field-head">
+                            <Field
+                              className="form-field"
+                              label={t('accounts.baseUrlLabel')}
+                              htmlFor="config-base-url"
+                            />
+                            <Button
+                              id="config-base-url-reset"
+                              appearance="link"
+                              size="small"
+                              htmlType="button"
+                              hidden
+                            >
+                              {t('accounts.resetBaseUrl')}
+                            </Button>
+                          </div>
+                          <SettingsInput
+                            id="config-base-url"
+                            className="account-mono"
+                            autoComplete="url"
+                            aria-describedby="config-base-url-hint"
+                          />
+                          <p id="config-base-url-hint" className="field-hint" />
+                          <p id="config-base-url-error" className="account-field-error" />
+                        </div>
+                      </div>
+                    </div>
+                    <AccountKeyField t={t} />
+                  </div>
+                  <div id="config-relay-guide" className="form-field-wide" hidden />
                   <p id="config-key-hint" className="field-hint form-field-wide" />
                   <div id="config-oauth-controls" className="form-field-wide" />
-                  {/* An OpenAI-compatible account's models: listed ones to pick, others typed by hand. */}
-                  <div id="config-compatible-models" className="form-field-wide" hidden />
-                  {/* The key is tested as soon as it is entered; the result reads here, where it happened. */}
-                  <div className="account-status" id="config-account-status">
-                    <p id="config-state" aria-live="polite" />
-                    <p id="config-error" role="alert" />
-                    <Button id="config-test" appearance="link" size="small" htmlType="button">
-                      {t('accounts.testConnection')}
-                    </Button>
-                    <Button id="config-retry" size="small" htmlType="button" hidden>
-                      {t('accounts.retryRead')}
-                    </Button>
-                  </div>
+                  <Disclosure
+                    variant="plain"
+                    id="config-account-advanced"
+                    summary={t('accounts.advanced')}
+                    meta={<span id="config-account-advanced-meta" className="account-advanced-meta" />}
+                  >
+                    <div className="account-advanced">
+                      <div className="account-field">
+                        <Field className="form-field" label={t('accounts.nameLabel')}>
+                          <SettingsInput
+                            id="config-account-name"
+                            maxLength={128}
+                            autoComplete="off"
+                            placeholder={t('accounts.namePlaceholder')}
+                            aria-describedby="config-account-name-hint"
+                          />
+                        </Field>
+                        <p id="config-account-name-hint" className="field-hint">
+                          {t('accounts.nameHint')}
+                        </p>
+                        <p id="config-account-name-error" className="account-field-error" />
+                      </div>
+                      <div className="account-field">
+                        <div id="config-account-network" />
+                        <p id="config-account-network-error" className="account-field-error" />
+                      </div>
+                    </div>
+                  </Disclosure>
                 </fieldset>
-                {/* What a new session starts with; it opens once the connection has models to offer. */}
-                <fieldset className="config-section config-validation-section" id="config-model-fields">
-                  <legend>{t('accounts.validationLegend')}</legend>
-                  <p id="config-model-lock" className="account-lock-note">
-                    <Icon name="lock-keyhole" />
-                    <span id="config-model-lock-text">{t('accounts.modelLocked')}</span>
-                    <Button
-                      id="config-model-lock-test"
-                      appearance="link"
-                      size="small"
-                      htmlType="button"
-                      hidden
-                    >
-                      {t('accounts.testNow')}
-                    </Button>
-                  </p>
-                  <div className="account-field-pair">
-                    <div className="account-field">
-                      <Field className="form-field" label={t('accounts.defaultModelLabel')}>
-                        <SettingsOptionSelect id="config-model" />
-                      </Field>
-                    </div>
-                    <div className="account-field">
-                      <Field className="form-field" label={t('accounts.defaultThinkingLabel')}>
-                        <SettingsOptionSelect id="config-thinking" />
-                      </Field>
-                      <p id="config-thinking-error" className="account-field-error" />
-                    </div>
+                <div id="config-account-model-manager" />
+                <div id="config-compatible-models" className="form-field-wide" hidden />
+                <div className="account-legacy-model-settings">
+                  <div className="account-field">
+                    <Field className="form-field" label={t('accounts.defaultThinkingLabel')}>
+                      <SettingsOptionSelect id="config-thinking" />
+                    </Field>
+                    <p id="config-thinking-error" className="account-field-error" />
                   </div>
                   <div id="config-model-inputs" className="form-field-wide" hidden />
-                  <div className="account-field account-budget-field">
-                    <Field
-                      className="form-field"
-                      htmlFor="config-context-window"
-                      label={
-                        <>
-                          {t('accounts.contextBudgetLabel')}
-                          <span id="config-model-capacity" className="account-field-aside" />
-                        </>
-                      }
-                    >
-                      <span className="account-input">
-                        <SettingsInput
-                          id="config-context-window"
-                          type="text"
-                          maxLength={32}
-                          placeholder={t('accounts.contextBudgetPlaceholder')}
-                          aria-describedby="config-model-settings-hint"
-                        />
-                        <span className="account-input-suffix">{t('accounts.tokensUnit')}</span>
-                      </span>
-                    </Field>
-                    <p id="config-model-settings-hint" className="field-hint">
-                      {t('accounts.modelSettingsHint')}
-                    </p>
-                    <p id="config-context-window-error" className="account-field-error" />
-                  </div>
-                </fieldset>
-                {/* The summary names the values set inside, so a closed section still says what it holds. */}
-                <Disclosure
-                  variant="plain"
-                  id="config-account-advanced"
-                  summary={t('accounts.advanced')}
-                  meta={<span id="config-account-advanced-meta" className="account-advanced-meta" />}
-                >
-                  <div className="account-advanced">
-                    <div className="account-field">
-                      <Field className="form-field" label={t('accounts.nameLabel')}>
-                        <SettingsInput
-                          id="config-account-name"
-                          maxLength={128}
-                          autoComplete="off"
-                          placeholder={t('accounts.namePlaceholder')}
-                          aria-describedby="config-account-name-hint"
-                        />
-                      </Field>
-                      <p id="config-account-name-hint" className="field-hint">
-                        {t('accounts.nameHint')}
-                      </p>
-                      <p id="config-account-name-error" className="account-field-error" />
-                    </div>
-                    <div className="account-field">
-                      <div id="config-account-network" />
-                      <p id="config-account-network-error" className="account-field-error" />
-                    </div>
-                  </div>
-                </Disclosure>
-                <p id="config-account-guard">{t('accounts.guard')}</p>
+                </div>
+                {/* Retain the controller's saved budget binding without offering edits. */}
+                <div hidden>
+                  <Field
+                    className="form-field"
+                    htmlFor="config-context-window"
+                    label={
+                      <>
+                        {t('accounts.contextBudgetLabel')}
+                        <span id="config-model-capacity" className="account-field-aside" />
+                      </>
+                    }
+                  >
+                    <span className="account-input">
+                      <SettingsInput
+                        id="config-context-window"
+                        type="text"
+                        maxLength={32}
+                        placeholder={t('accounts.contextBudgetPlaceholder')}
+                        aria-describedby="config-model-settings-hint"
+                      />
+                      <span className="account-input-suffix">{t('accounts.tokensUnit')}</span>
+                    </span>
+                  </Field>
+                  <p id="config-model-settings-hint" className="field-hint">
+                    {t('accounts.modelSettingsHint')}
+                  </p>
+                </div>
+                <p id="config-context-window-error" className="account-field-error" />
+                <p id="config-account-guard" className="agnes-settings-note">
+                  <Icon name="info" />
+                  <span>{t('accounts.guard')}</span>
+                </p>
               </div>
             </div>
             <div className="config-detail-footer">
+              <fieldset className="config-section config-validation-section" id="config-model-fields">
+                <p id="config-model-lock" className="account-lock-note">
+                  <Icon name="lock-keyhole" />
+                  <span id="config-model-lock-text">{t('accounts.modelLocked')}</span>
+                  <Button id="config-model-lock-test" appearance="link" size="small" htmlType="button" hidden>
+                    {t('accounts.testNow')}
+                  </Button>
+                </p>
+                <Field className="form-field" label={t('accounts.validationLegend')}>
+                  <SettingsOptionSelect id="config-model" modelLabel={t('accounts.validationLegend')} />
+                </Field>
+              </fieldset>
               <div id="config-account-discard" hidden role="alert">
                 <p>{t('accounts.discard')}</p>
                 <Button id="config-account-keep" htmlType="button">
@@ -290,7 +310,7 @@ export function SettingsAccountDialog({ t = fallbackT }: { t?: Translate }) {
                 <Button id="config-account-back" appearance="ghost" htmlType="button">
                   {t('accounts.back')}
                 </Button>
-                <Button id="config-account-cancel" htmlType="button">
+                <Button id="config-account-cancel" appearance="ghost" htmlType="button">
                   {t('accounts.cancel')}
                 </Button>
                 <Button

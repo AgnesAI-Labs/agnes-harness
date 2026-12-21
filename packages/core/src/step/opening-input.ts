@@ -1,5 +1,6 @@
 import type { Actor } from '@agnes/protocol'
 import { parentAgentInput } from '@agnes/protocol/input-author'
+import { DELEGATED_TASK_PREAMBLE } from './delegated-task.js'
 import type { SessionImpl } from './session.js'
 import { childInputActor, isUnattended } from './turn-restore.js'
 
@@ -75,9 +76,6 @@ export async function childFirstInputActor(
     if (opened?.[attr.key] === attr.value) attrs = { ...attrs, [attr.key]: attr.value }
   return attrs === actor.attrs ? actor : { ...actor, attrs }
 }
-
-const DELEGATED_TASK_PREAMBLE =
-  'You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.'
 
 export function delegationTrust(parent: SessionImpl, child: SessionImpl) {
   return child.d.roleDelegation?.parentTainted === false && !parent.laneTaint()

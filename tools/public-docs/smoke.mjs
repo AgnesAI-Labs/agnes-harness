@@ -95,6 +95,10 @@ const pass = (name) => {
   passed.push(name)
   console.log(`PASS ${name}`)
 }
+const queueDiscoveredTool = (name, args) => {
+  provider.queueTool({ name: 'tool_describe', args: { name } })
+  provider.queueTool({ name, args })
+}
 try {
   assert.match((await run(['--help'])).stdout, /agh/)
   pass('built CLI help')
@@ -116,10 +120,15 @@ try {
   })
   await client.initialize()
   stage = 'provider configuration'
-  const catalogue = await client.config.test({ providerId: 'deepseek' })
+  provider = await startProviderFixture('Public documentation smoke reply.')
+  const catalogue = await client.config.test({
+    providerId: 'deepseek',
+    baseUrl: provider.baseUrl,
+    apiKey: provider.apiKey,
+  })
+  assert.equal(catalogue.verified, true, 'loopback fixture credential must be verified')
   const model = catalogue.models[0]?.id
-  assert.ok(model, 'installed DeepSeek catalogue must contain a model')
-  provider = await startProviderFixture('Public documentation smoke reply.', undefined, model)
+  assert.ok(model, 'loopback fixture catalogue must contain a model')
   assert.equal((await client.config.get()).configured, false)
   await client.config.save({
     providerId: 'deepseek',
@@ -136,7 +145,7 @@ try {
   const sessionId = page.items[0].sessionId
   assert.ok(sessionId)
   stage = 'default helper tool'
-  provider.queueTool({ name: 'mcp_manage', args: { action: 'list' } })
+  queueDiscoveredTool('mcp_manage', { action: 'list' })
   await run(['-p', '--resume', sessionId, 'List MCP servers connected to AGH'])
   assert.ok(
     provider.requests.some((request) =>
@@ -173,29 +182,30 @@ try {
     },
   })
   await authorSession.attach()
-  const latestToolJSON = (matches) => {
-    for (const request of [...provider.requests].reverse()) {
-      for (const message of [...request.messages].reverse()) {
-        if (message.role !== 'tool' || typeof message.content !== 'string') continue
-        try {
-          const data = JSON.parse(message.content)
-          if (matches(data)) return data
-        } catch {}
-      }
-    }
-    throw new Error(`Missing actual plugin helper result at ${stage}`)
+  const toolResult = async (session, name) => {
+    const timeline = await session.projectUI(undefined, { surface: 'web' })
+    const node = timeline.nodes.findLast((node) => node.kind === 'tool' && node.name === name)
+    assert.ok(node?.resultSeq !== undefined, `Missing durable tool result for ${name}`)
+    const { result } = await session.readToolDetail(node.seq, node.resultSeq)
+    assert.equal(result?.isError, false, `Tool ${name} must succeed`)
+    assert.ok(result.structured, `Tool ${name} must return structured data`)
+    return result.structured
   }
-  provider.queueTool({ name: 'plugin_helper_guide', args: { kind: 'tool' } })
+  queueDiscoveredTool('plugin_helper_guide', { kind: 'tool' })
   await authorSession.prompt('Read the AGH plugin guide', { signal: AbortSignal.timeout(30000) })
-  const guide = latestToolJSON((data) => data.host === 'Agnes Harness' && Array.isArray(data.files))
-  const authorApi = JSON.parse(await readFile(join(repo, 'packages/extension-api/package.json'), 'utf8'))
-  assert.equal(guide.apiVersion, authorApi.version)
+  const guide = await toolResult(authorSession, 'plugin_helper_guide')
+  assert.equal(guide.host, 'Agnes Harness')
+  assert.ok(Array.isArray(guide.files))
+  const toolManifest = JSON.parse(guide.files.find((file) => file.path === 'package.json').content)
+  assert.equal(toolManifest.agnes.plugins[0].apiRange, `^${guide.apiVersion}`)
   stage = 'conversation plugin create'
-  provider.queueTool({ name: 'plugin_helper_create', args: { files: guide.files } })
+  queueDiscoveredTool('plugin_helper_create', { files: guide.files })
   await authorSession.prompt('Create the sample AGH text statistics plugin', {
     signal: AbortSignal.timeout(30000),
   })
-  const prepared = latestToolJSON((data) => data.state === 'draft' && data.candidateId)
+  const prepared = await toolResult(authorSession, 'plugin_helper_create')
+  assert.equal(prepared.state, 'draft')
+  assert.ok(prepared.candidateId)
   const candidate = await client.call('_agnes/v1/plugins.candidates.show', {
     profile: 'local-dev',
     candidateId: prepared.candidateId,
@@ -209,12 +219,9 @@ try {
     !(await client.packages.list({ profile: 'local-dev' })).packages.some((p) => p.id === 'my-agh-plugin'),
   )
   stage = 'conversation plugin tests'
-  provider.queueTool({
-    name: 'plugin_helper_install',
-    args: { action: 'test', proposalId: prepared.candidateId },
-  })
+  queueDiscoveredTool('plugin_helper_install', { action: 'test', proposalId: prepared.candidateId })
   await authorSession.prompt('Test the exact plugin candidate', { signal: AbortSignal.timeout(30000) })
-  assert.equal(latestToolJSON((data) => data.tests).tests.state, 'passed')
+  assert.equal((await toolResult(authorSession, 'plugin_helper_install')).tests.state, 'passed')
   stage = 'conversation plugin review'
   provider.queueTool({
     name: 'plugin_helper_install',
@@ -254,7 +261,9 @@ try {
   await installedAuthor.prompt('Use the newly created text statistics tool', {
     signal: AbortSignal.timeout(30000),
   })
-  assert.equal(latestToolJSON((data) => data.characters === 14).words, 3)
+  const statistics = await toolResult(installedAuthor, 'my_text_stats')
+  assert.equal(statistics.characters, 14)
+  assert.equal(statistics.words, 3)
   pass('default Plugin Helper: guide/create/exact-hash tests/human publication/new-session tool')
   stage = 'Web launch'
   web = spawn(process.execPath, [entry, 'serve', '--port', String(port)], {
@@ -321,11 +330,12 @@ try {
       return ['completed', 'rolled-back'].includes(result.state) ? result : undefined
     })
   }
-  for (const [name, id] of [
+  const packages = [
     ['tool', '@agnes-examples/hot-tool-plugin'],
     ['panel', '@agnes-examples/client-panel'],
     ['service-v1', '@agnes-examples/client-service-panel'],
-  ]) {
+  ]
+  for (const [name, id] of packages) {
     stage = `install ${name}`
     const source = { type: 'file', ref: `file:./${name}` }
     const { preview } = await op('inspect', { source })
@@ -355,44 +365,60 @@ try {
   )
   pass('installed backend tool invoked through CLI/daemon/worker')
   stage = 'client roster'
-  const roster = await waitUntil(async () => {
-    const value = await client.clientModules.list('local-dev')
-    return value.modules.length >= 2 ? value : undefined
-  })
-  assert.ok(roster.modules.some((row) => row.packageId === '@agnes-examples/client-panel'))
-  assert.ok(roster.modules.some((row) => row.packageId === '@agnes-examples/client-service-panel'))
-  pass('frontend and linked service packages projected to client roster')
-  stage = 'linked service'
   const serviceId = '@agnes-examples/client-service-panel'
-  let serviceSessionId = toolSession.id
-  const callVersion = () =>
-    client.clientModules.callService({
-      profile: 'local-dev',
-      rowId: `web:${serviceId}`,
-      sessionId: serviceSessionId,
-      service: 'panel.version',
-      input: {},
-    })
-  assert.deepEqual((await callVersion()).output, { version: '1.0.0' })
-  pass('linked query through daemon/worker/Host (no browser)')
-  const serviceBody = JSON.stringify({
+  const panelIds = new Set(['@agnes-examples/client-panel', serviceId])
+  const roster = await client.clientModules.list('local-dev')
+  assert.equal(
+    roster.modules.some((row) => panelIds.has(row.packageId)),
+    false,
+  )
+  for (const packageId of panelIds)
+    assert.ok(
+      roster.statuses.some(
+        (row) =>
+          row.packageId === packageId && row.state === 'blocked' && row.reason === 'native-ui-not-admitted',
+      ),
+    )
+  pass('enabled legacy panels remain outside the native client roster')
+  stage = 'client service'
+  const serviceQuery = {
+    rowId: 'web:builtin:agnes/heads-up',
+    sessionId: toolSession.id,
+    service: 'headsup.read',
+    input: {},
+  }
+  const legacyQuery = {
+    profile: 'local-dev',
     rowId: `web:${serviceId}`,
-    sessionId: serviceSessionId,
+    sessionId: toolSession.id,
     service: 'panel.version',
     input: {},
-  })
+  }
+  const queryResult = await client.clientModules.callService({ profile: 'local-dev', ...serviceQuery })
+  assert.equal(queryResult.output.enabled, false)
+  await assert.rejects(() => client.clientModules.callService(legacyQuery), /CAPABILITY_DENIED/)
+  pass('built-in client query succeeds and the unadmitted panel query is refused')
   const bff = (requestOrigin) =>
     fetch(`${origin}/api/client-modules/service`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: requestOrigin },
-      body: serviceBody,
+      body: JSON.stringify(serviceQuery),
     })
   assert.equal((await bff('http://untrusted.invalid')).status, 403)
   const response = await bff(origin)
   assert.equal(response.status, 200)
-  assert.deepEqual((await response.json()).output, { version: '1.0.0' })
+  assert.deepEqual((await response.json()).output, queryResult.output)
   pass('real HTTP BFF query and wrong-Origin refusal')
-  stage = 'service update'
+  stage = 'package update'
+  const installedService = async () =>
+    (await client.packages.list({ profile: 'local-dev' })).packages.find((row) => row.id === serviceId)
+  const assertActiveVersion = async (version) => {
+    const installed = await installedService()
+    assert.equal(installed?.version, version)
+    assert.equal(installed.actual, 'running')
+    assert.equal(installed.actualIntegrity, installed.integrity)
+  }
+  await assertActiveVersion('1.0.0')
   const source = { type: 'file', ref: 'file:./service-v2' }
   const { preview } = await op('inspect', { source })
   assert.ok(preview)
@@ -403,14 +429,11 @@ try {
     capabilityHash: preview.capabilityHash,
   })
   await op('enable', { id: serviceId })
-  assert.deepEqual((await callVersion()).output, { version: '1.0.0' })
-  serviceSessionId = (await client.session.new({ cwd, permission: 'full-access', bundles: [] })).id
-  assert.deepEqual((await callVersion()).output, { version: '2.0.0' })
-  pass('linked service update v1 → v2')
-  stage = 'service rollback'
+  await assertActiveVersion('2.0.0')
+  pass('service package update v1 → v2')
+  stage = 'package rollback'
   await op('rollback', { id: serviceId })
-  serviceSessionId = (await client.session.new({ cwd, permission: 'full-access', bundles: [] })).id
-  await assert.rejects(callVersion(), /CAPABILITY_DENIED/)
+  assert.equal((await installedService())?.desired, 'installed-disabled')
   const { preview: previous } = await op('inspect', { source: { type: 'file', ref: 'file:./service-v1' } })
   await op('trust', {
     id: serviceId,
@@ -418,26 +441,24 @@ try {
     capabilityHash: previous.capabilityHash,
   })
   await op('enable', { id: serviceId })
-  serviceSessionId = (await client.session.new({ cwd, permission: 'full-access', bundles: [] })).id
-  assert.deepEqual((await callVersion()).output, { version: '1.0.0' })
-  pass('rollback denies fresh-session calls until explicit trust/enable restores v1')
+  await assertActiveVersion('1.0.0')
+  pass('rollback restores v1 through explicit trust and enable')
   stage = 'disable/remove'
-  for (const id of [
-    '@agnes-examples/hot-tool-plugin',
-    '@agnes-examples/client-panel',
-    '@agnes-examples/client-service-panel',
-  ]) {
+  for (const [, id] of packages) {
     await op('disable', { id })
     await op('remove', { id })
   }
+  const removed = new Set(packages.map(([, id]) => id))
+  const inventory = await client.packages.list({ profile: 'local-dev' })
   assert.equal(
-    (await client.clientModules.list('local-dev')).modules.some((row) =>
-      ['@agnes-examples/hot-tool-plugin', '@agnes-examples/client-panel', serviceId].includes(row.packageId),
-    ),
+    inventory.packages.some((row) => removed.has(row.id)),
     false,
   )
-  serviceSessionId = (await client.session.new({ cwd, permission: 'full-access', bundles: [] })).id
-  await assert.rejects(callVersion(), /CAPABILITY_DENIED/)
+  assert.equal(
+    (await client.clientModules.list('local-dev')).modules.some((row) => panelIds.has(row.packageId)),
+    false,
+  )
+  await assert.rejects(() => client.clientModules.callService(legacyQuery), /CAPABILITY_DENIED/)
   pass('disable/remove clears roster and denies stale service calls')
 } catch (error) {
   if (provider)

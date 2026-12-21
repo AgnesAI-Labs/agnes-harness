@@ -102,6 +102,7 @@ export function mountMcpPresets(input: {
   picker = createSelectPicker(select!, { label: input.text()('preset.label') })
   return {
     setAvailability(next: typeof availability) {
+      if (availability.hidden === next.hidden && availability.disabled === next.disabled) return
       availability = next
       renderButton()
     },

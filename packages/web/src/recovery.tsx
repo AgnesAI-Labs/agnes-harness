@@ -298,11 +298,18 @@ function AdditiveRecovery({ api }: { api: PluginAdminApi }) {
           '仅撤销选中的界面。插件、应用和其他界面选择保持不变。',
         )}
       </p>
-      {reading && <SettingsState tone="loading">{text('Reading approvals…', '正在读取批准记录…')}</SettingsState>}
+      {reading && (
+        <SettingsState tone="loading">{text('Reading approvals…', '正在读取批准记录…')}</SettingsState>
+      )}
       {failed && (
         <SettingsState tone="error">
-          {text('Could not verify the approval. Read its current status and try again.', '无法确认界面批准状态。请重新读取后重试。')}{' '}
-          <Button size="small" onClick={() => void load()}>{text('Read approvals again', '重新读取批准记录')}</Button>
+          {text(
+            'Could not verify the approval. Read its current status and try again.',
+            '无法确认界面批准状态。请重新读取后重试。',
+          )}{' '}
+          <Button size="small" onClick={() => void load()}>
+            {text('Read approvals again', '重新读取批准记录')}
+          </Button>
         </SettingsState>
       )}
       {revoked && (
@@ -312,7 +319,9 @@ function AdditiveRecovery({ api }: { api: PluginAdminApi }) {
         </SettingsState>
       )}
       {approvals?.length === 0 && (
-        <p className="recovery-note">{text('No plugin interfaces have been approved.', '没有已批准的插件界面。')}</p>
+        <p className="recovery-note">
+          {text('No plugin interfaces have been approved.', '没有已批准的插件界面。')}
+        </p>
       )}
       {!!approvals?.length && (
         <SettingsGroup>
@@ -323,7 +332,10 @@ function AdditiveRecovery({ api }: { api: PluginAdminApi }) {
                 size="small"
                 disabled={reading || pending !== undefined || failed}
                 loading={pending === approvalId}
-                aria-label={text(`Revoke ${packageId} · ${moduleClientId}`, `撤销 ${packageId} · ${moduleClientId}`)}
+                aria-label={text(
+                  `Revoke ${packageId} · ${moduleClientId}`,
+                  `撤销 ${packageId} · ${moduleClientId}`,
+                )}
                 onClick={() => void revoke(approvalId)}
               >
                 {text('Revoke interface', '撤销界面')}

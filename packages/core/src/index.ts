@@ -299,6 +299,7 @@ export {
   computeRemainingTreeCredits,
   formatSpawnBudgetRefusal,
 } from './child/tree-admission.js'
+export { surfaceProducers, surfaceToolCalls } from './execution/turn/message-producers.js'
 export {
   checkUncertainRetryFence,
   listUncertainEffects,
@@ -313,7 +314,7 @@ export { type SessionHookInputs, SessionHookPort } from './hooks/port.js'
 export type { CoreDiagName, KernelOptions, SessionOptions } from './kernel.js'
 export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
 export { createSessionWorkSideCall } from './loop/background-side-call.js'
-export { LoopEventRegistry } from './loop/events.js'
+export { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
 export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,
@@ -343,7 +344,10 @@ export {
   authorizeAuxiliaryVisionExecution,
   executeAuxiliaryVision,
 } from './orchestrator/auxiliary-vision-executor.js'
-export { REQUEST_MEDIA_ARTIFACT_RECLAIMED } from './orchestrator/request-media-surface.js'
+export {
+  REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+} from './orchestrator/request-media-surface.js'
 export type { SideCallExecutionSource } from './orchestrator/side-call-executor.js'
 export type { ApplyLimits } from './refine/apply.js'
 // Applying a refinement is the facade's job alone, between turns under the session lock.
@@ -426,7 +430,9 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 // brand exists to withhold, which is the ability to present a request that was never derived.
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
-export { toProviderRequest } from './request/to-provider.js'
+export { sentPrefixOf } from './request/prefix-window.js'
+export { isVerifiedInlineToolImage, toProviderRequest } from './request/to-provider.js'
+export { requestMediaOriginIsValid } from './request/tool-image-policy.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
 export {
   ADDITIONAL_CONTEXT_MAX_BYTES,
@@ -450,7 +456,14 @@ export {
   DecisionCommands,
   type DecisionSource,
 } from './step/decisions.js'
-export { budgetPreflight, checkpointRoutine, contextTokens, contextWindowFor, stopGate } from './step/gate.js'
+export {
+  budgetPreflight,
+  checkpointRoutine,
+  contextTokens,
+  contextWindowFor,
+  skillCatalogWindow,
+  stopGate,
+} from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
 export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'

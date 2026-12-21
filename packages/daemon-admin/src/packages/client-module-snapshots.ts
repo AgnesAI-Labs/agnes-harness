@@ -86,7 +86,11 @@ export const clientAssetRecords = (files: ReadonlyMap<string, Buffer>): Verified
   [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: digest(bytes) }))
 
 /** Digest the exact document closure used at publication for this verified descriptor row. */
-export async function additiveUiClientClosure(directory: string, descriptor: string, client: ClientContribution) {
+export async function additiveUiClientClosure(
+  directory: string,
+  descriptor: string,
+  client: ClientContribution,
+) {
   const paths = clientAssetPaths(descriptor, client)
   if (!paths) return
   const files = await clientResourceFiles(directory, { ...paths, client }, 'document')

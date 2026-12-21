@@ -3,9 +3,8 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import type { TuiApp } from './app.js'
 import type { SlashResult } from './commands.js'
-import { inheritFreshSession } from './composer-memory.js'
+import { createTuiSession, inheritCreatedSession } from './fusion-session.js'
 import { tt } from './locale-extended.js'
-import { freshTuiSessionKey } from './session-key.js'
 
 /** The path a slash argument names on this machine: `~` expanded, otherwise relative to the session workspace. */
 export const localPath = (app: TuiApp, arg: string): string =>
@@ -36,8 +35,11 @@ export async function cdSlash(app: TuiApp, line: string): Promise<SlashResult> {
   if (dir === resolve(app.cwd)) return { text: tt('cd.same', locale, { dir }) }
   const client = app.session.client
   await client.workspace.add(dir)
-  const created = await client.session.new({ cwd: dir, sessionKey: freshTuiSessionKey(app.profile) })
-  const inherited = await inheritFreshSession(created, app.composerSelectionPath, undefined, locale)
+  const created = await createTuiSession(app, { cwd: dir })
+  const inherited = await inheritCreatedSession(app, created, locale)
   const notice = tt('cd.switched', locale, { dir, old: app.session.id })
-  return { switchSession: created, text: inherited.notice ? `${notice}\n${inherited.notice}` : notice }
+  return {
+    switchSession: created.session,
+    text: inherited.notice ? `${notice}\n${inherited.notice}` : notice,
+  }
 }

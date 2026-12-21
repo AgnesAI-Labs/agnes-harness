@@ -206,30 +206,78 @@ describe('the request on the wire', () => {
     },
   )
 
-  it('reports the sent digest, then the body, then the dispatch, and only then calls fetch', async () => {
+  it('authorizes the exact captured UTF-8 body and reports dispatch only when fetch accepts it', async () => {
     const { adapter, calls, log } = harness()
-    const seen: { sent?: unknown; body?: unknown } = {}
-    await run(adapter, request(), {
+    const seen: { sent?: unknown; body?: unknown; attempt?: unknown; id?: string; drain?: Promise<void> } = {}
+    const req = request({ payload: { ...PAYLOAD, state: '一步🚶' }, sampling: { maxTokens: 1 } })
+    await run(adapter, req, {
       reportSent: (report) => {
         log.push('sent')
         seen.sent = report
       },
-      reportRequest: async (body) => {
+      reportRequest: async (body, id) => {
         log.push('request')
         seen.body = body
+        if (id) seen.id = id
+      },
+      beforePhysicalSend: async (attempt, transport) => {
+        log.push('gate')
+        seen.attempt = attempt
+        if (transport?.drained) seen.drain = transport.drained
+        return () => void log.push('check')
       },
       reportDispatch: () => {
         log.push('dispatch')
       },
     })
-    expect(log).toEqual(['sent', 'request', 'dispatch', 'fetch'])
+    expect(log).toEqual(['sent', 'request', 'gate', 'check', 'fetch', 'dispatch'])
     const text = String(calls[0]?.init.body)
+    const bytes = Buffer.byteLength(text)
+    expect(adapter.localBounds?.('jev', req)).toEqual({
+      inputTokens: bytes,
+      requestBytes: bytes,
+      outputTokens: null,
+    })
+    expect(seen.id).toBeTruthy()
+    expect(seen.attempt).toEqual({
+      route: req.route,
+      model: req.model,
+      attemptId: seen.id,
+      outputTokens: null,
+      sentHash: createHash('sha256').update(text).digest('hex'),
+    })
+    await expect(seen.drain).resolves.toBeUndefined()
     expect(seen.sent).toEqual({
       sentHash: createHash('sha256').update(text).digest('hex'),
       transforms: [{ event: 'payload_body', ext: 'typesafe-systemone' }],
     })
     expect(seen.body).toEqual(JSON.parse(text))
     expect(JSON.stringify(seen)).not.toContain(KEY)
+  })
+
+  it.each(['gate', 'check', 'abort', 'credential'])('stops before dispatch on %s', async (cause) => {
+    const { adapter, calls, log } = harness()
+    const controller = new AbortController()
+    const audit: string[] = []
+    const events = await run(adapter, request(), {
+      signal: controller.signal,
+      reportAttempt: async (attempt) => void audit.push(attempt.status),
+      beforePhysicalSend: async () => {
+        if (cause === 'gate') throw new Error(SENTINEL)
+        if (cause === 'credential') adapter.bindCredential('jev', undefined)
+        return () => {
+          if (cause === 'abort') controller.abort()
+          if (cause === 'check') throw new Error(SENTINEL)
+        }
+      },
+    })
+    expect(calls).toHaveLength(0)
+    expect(audit.at(-1)).toBe(cause === 'abort' ? 'cancelled' : 'not-sent')
+    expect(log).not.toContain('dispatch')
+    expect(events).toMatchObject([
+      { type: 'error', code: cause === 'abort' ? 'ABORTED' : 'AUTH', retryable: false },
+    ])
+    expect(JSON.stringify(events)).not.toContain(SENTINEL)
   })
 
   it('still sends when the request capture hook throws', async () => {

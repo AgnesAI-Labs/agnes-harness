@@ -1,9 +1,14 @@
 import { clientModuleRowIdForContribution, type InstalledPackage } from '@agnes/package-manager'
 import {
-  decodeRuntimeTargetArtifact, parseSnapshotPluginLocator, type PluginRow, type RuntimeTargetArtifact,
+  decodeRuntimeTargetArtifact,
+  type PluginRow,
+  parseSnapshotPluginLocator,
+  type RuntimeTargetArtifact,
 } from '@agnes/plugin-runtime/host'
 
-export function activeWebSnapshotLocator(row: Pick<PluginRow, 'id' | 'plugin' | 'entryRevision' | 'disabled'>) {
+export function activeWebSnapshotLocator(
+  row: Pick<PluginRow, 'id' | 'plugin' | 'entryRevision' | 'disabled'>,
+) {
   if (row.disabled || !row.id.startsWith('web:')) return
   const locator = parseSnapshotPluginLocator(row.plugin)
   if (locator?.exportName === 'client' && locator.snapshotId === row.entryRevision) return locator
@@ -12,15 +17,23 @@ export function activeWebSnapshotLocator(row: Pick<PluginRow, 'id' | 'plugin' | 
 function webIntegrity(row: PluginRow, pkg: InstalledPackage | undefined): string | undefined {
   const locator = activeWebSnapshotLocator(row)
   if (!locator || locator.packageId !== pkg?.id) return
-  const contributions = locator.snapshotId === pkg.entry.integrity
-    ? pkg.contributions
-    : pkg.verifiedRollbackTarget?.integrity === locator.snapshotId
-      ? pkg.verifiedRollbackTarget.contributions
-      : undefined
+  const contributions =
+    locator.snapshotId === pkg.entry.integrity
+      ? pkg.contributions
+      : pkg.verifiedRollbackTarget?.integrity === locator.snapshotId
+        ? pkg.verifiedRollbackTarget.contributions
+        : undefined
   const clients = contributions?.filter((part) => 'client' in part && part.client)
-  if (!clients?.some((part) => 'client' in part &&
-      (clients.length === 1 ? locator.contributionId === undefined : locator.contributionId === part.id) &&
-      row.id === clientModuleRowIdForContribution(pkg.id, part.id, clients.length, part.client?.id ?? part.id))) return
+  if (
+    !clients?.some(
+      (part) =>
+        'client' in part &&
+        (clients.length === 1 ? locator.contributionId === undefined : locator.contributionId === part.id) &&
+        row.id ===
+          clientModuleRowIdForContribution(pkg.id, part.id, clients.length, part.client?.id ?? part.id),
+    )
+  )
+    return
   return locator.snapshotId
 }
 
@@ -51,7 +64,11 @@ export function runningPackageIdentity(
     if (!row.plugin.startsWith(prefix)) continue
     const rest = row.plugin.slice(prefix.length)
     const slash = rest.lastIndexOf('/')
-    const integrity = row.id.startsWith('web:') ? webIntegrity(row, input.pkg) : slash > 0 ? rest.slice(0, slash) : undefined
+    const integrity = row.id.startsWith('web:')
+      ? webIntegrity(row, input.pkg)
+      : slash > 0
+        ? rest.slice(0, slash)
+        : undefined
     if (integrity === undefined) continue
     const known =
       input.pkg?.entry.integrity === integrity

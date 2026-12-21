@@ -14,11 +14,13 @@ A bundle-bearing plugin package may also declare package-level `agnes.sharedTool
 
 The compiled ownership scope (`toolScope`, including optional `sharedTools` when non-empty) is sealed with the package's lock/snapshot metadata and pinned with the composition and code generation. Packages installed, updated, disabled, or uninstalled after startup update `sharedTools` on new sessions without restarting the daemon, while existing pinned sessions keep their prior scope. Live resources retain their existing filters. Older saved bindings without `toolScope` or without `toolScope.sharedTools` restore cleanly with their prior scope; create a new session to apply updated isolation. The resolved profile adds the optional Host-generated `compositionToolScope` field; this is not a user manifest setting.
 
-In Web Settings → Models → Run configuration → Technical details → Additional combinations for all conversations → Technical details, session information lists actual tool groups and why they are active: shared tools from an enabled bundle-bearing package appear under `enabled-plugin` in ordinary sessions, while sessions selecting the package's bundle or declared loop report `bundle` or `selected-loop`. Demo fixture readers identify their packaged sources. For workspace questions, use the workspace file reader.
+In Web Settings, go to **Advanced & diagnostics → Default bundles for new sessions → Technical details**. The session information lists active tool groups and why they are active. Demo fixture readers identify their packaged sources. For workspace questions, use the workspace file reader.
+
+Shared tools appear under `enabled-plugin` in ordinary sessions. With a bundle or its loop selected, their source is `bundle` or `selected-loop`.
 
 ## Publish a bundle
 
-Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json`. Bundle identifiers are `<package-id>#<bundle-name>`; names use lowercase letters, digits and hyphens and start with a letter. A package can publish several bundles. Each document accepts `extends`, `profile` and `presets`:
+Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json`. Bundle identifiers are `<package-id>#<bundle-name>`; names use lowercase letters, digits and hyphens and start with a letter. A package can publish several bundles. Each document accepts `extends`, `profile`, `presets`, `launch`, `mainSkills` and `lockPreset`:
 
 ```json
 {
@@ -43,7 +45,13 @@ Declare `agnes.provides: ["bundle"]` and an `agnes.bundles` map in `package.json
 }
 ```
 
-The [research example](../../examples/bundles/research/README.md) declares its companion packages too. Install, trust and enable those packages independently. References do not install dependencies. Host reads bundle metadata only from enabled, trusted, integrity-verified installed packages. Workspace bundle discovery is not supported in this version.
+The [research example](../../examples/bundles/research/README.md) declares its companion packages too. Install, trust and enable those packages independently. References do not install dependencies. Host reads bundle metadata only from enabled, trusted, integrity-verified installed packages. Workspace bundle discovery is not supported in this version. Adding `"lockPreset": true` to a bundle whose `launch.preset` is defined in its own `presets` prevents live sessions from switching into or out of that preset; bundles without `lockPreset: true` keep ordinary preset switching.
+
+### Main-session Skills
+
+For instructions that belong only to the main session, add `"mainSkills": ["team-routing"]` to the bundle and ship `skills/team-routing/SKILL.md` in the same package. Use a unique kebab-case name. The YAML front matter must contain only the matching `name` and a nonempty `description`, followed by the Markdown instructions. Do not list the document as a global contribution.
+
+Selecting the bundle adds the description to the main session's native Skill catalog. The model can call `skill_read` with the name when it needs the instructions. This does not replace other Skills or grant file access. Child sessions and sessions without the bundle cannot read this contribution. Switching the main session's model does not change its Skills.
 
 ## Select and patch
 
@@ -66,7 +74,7 @@ The compiler applies bundle parents before children, once per resolution; cycles
 | `providers.persistence`, `providers.sandbox` | `{provider}` selection; uses the Host provider catalog; defaults are `sqlite` and `local` |
 | `packages` | Package references merged by id; lock/trust and capability ceilings still apply |
 | `plugins` | Ordinary row ids mapped to `{enabled, config}`; row config replaces as a whole |
-| `toolPolicy` | `readOnly`, exact-name `allow` and `deny` lists; deny wins |
+| `toolPolicy` | `readOnly`, exact-name `allow` and `deny` lists; deny wins. `eager: true` includes all visible schemas from the first request, avoiding later discovery changes at the cost of a larger initial prompt. It does not change permissions. |
 | `tools` | Model-visible and callable tool set; omitted or empty keeps the existing set |
 | `mcp` | MCP server ids (also accepts `mcp/<server-id>`) or attested tool package ids; omitted or empty keeps defaults |
 | `skills` | Skill resource ids, names or installed package ids; omitted or empty keeps defaults |

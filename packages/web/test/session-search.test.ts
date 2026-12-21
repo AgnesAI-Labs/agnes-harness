@@ -221,3 +221,95 @@ it('caps the empty-query list at eight and names both the recent count and the s
     vi.useRealTimers()
   }
 })
+
+it('preserves one live status DOM node across result transitions and lets Enter activate Filters and Load more', async () => {
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { SessionSearch } = await import('../src/session-search.js')
+  const { vi } = await import('vitest')
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  vi.useFakeTimers()
+  const opened: string[] = []
+  let closed = 0
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const type = async (value: string) => {
+    await act(async () => {
+      const input = document.querySelector<HTMLInputElement>('[data-testid="session-search-input"]')
+      if (!input) throw new Error('Missing search input')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180)
+    })
+  }
+  try {
+    await act(async () =>
+      root.render(
+        createElement(SessionSearch, {
+          open: true,
+          t: (key: string) => key,
+          recent: [],
+          titleOf: () => undefined,
+          request: async (input) =>
+            input.query === 'none'
+              ? { items: [] }
+              : {
+                  items: [hit('s1', 'first [match]'), hit('s2', 'second [match]')],
+                  next: 'cursor-2',
+                  truncated: true,
+                },
+          onOpen: (id: string) => opened.push(id),
+          onClose: () => {
+            closed += 1
+          },
+        }),
+      ),
+    )
+    const statusBefore = document.querySelector('[data-testid="session-search-status"]')
+    expect(statusBefore?.getAttribute('role')).toBe('status')
+    expect(statusBefore?.textContent).toBe('home.search.hint')
+
+    // Empty -> 2 hits with truncated=true must keep the exact same mounted status DOM node.
+    await type('match')
+    const statusAfter = document.querySelector('[data-testid="session-search-status"]')
+    expect(statusAfter).toBe(statusBefore)
+    expect(statusBefore?.isConnected).toBe(true)
+    expect(statusAfter?.textContent).toBe('home.search.capped')
+
+    // Pressing Enter on Filters or Load more buttons must NOT hijack Enter to open a session.
+    const filters = document.querySelector<HTMLButtonElement>('[data-testid="session-search-filters"]')
+    const more = document.querySelector<HTMLButtonElement>('[data-testid="session-search-more"]')
+    if (!filters || !more) throw new Error('Missing Filters or Load more button')
+    for (const button of [filters, more]) {
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      await act(async () => {
+        button.dispatchEvent(enter)
+      })
+      expect(enter.defaultPrevented).toBe(false)
+    }
+    expect(opened).toEqual([])
+    expect(closed).toBe(0)
+
+    // Non-empty -> empty still preserves the exact same status DOM node.
+    await type('none')
+    expect(document.querySelector('[data-testid="session-search-status"]')).toBe(statusBefore)
+    expect(statusBefore?.textContent).toBe('home.search.empty')
+
+    // Pressing Enter inside the search input still opens the active hit.
+    await type('match')
+    const input = document.querySelector<HTMLInputElement>('[data-testid="session-search-input"]')
+    if (!input) throw new Error('Missing search input')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(opened).toEqual(['s1'])
+    expect(closed).toBe(1)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.useRealTimers()
+  }
+})

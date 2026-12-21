@@ -487,6 +487,12 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                 withAccess(() => writeAuthority.rm!(path, opts)),
             }
           : {}),
+        ...(runtime.fs.maySearch
+          ? {
+              maySearch: (path: string, listed?: boolean) =>
+                withAccess(() => runtime.fs.maySearch!(path, listed)),
+            }
+          : {}),
         ...(runtime.fs.preflight
           ? {
               preflight: (path: string, mode: 'read' | 'write') =>
@@ -569,6 +575,9 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                   )
                   const handle: SandboxProcess = {
                     enforcement: process.enforcement,
+                    ...(process.stdinSealed ? { stdinSealed: true } : {}),
+                    ...(process.pid ? { pid: process.pid } : {}),
+                    ...(process.ptyOutputEnded ? { ptyOutputEnded: process.ptyOutputEnded } : {}),
                     exited: process.exited,
                     onOutput: (listener) => process.onOutput(listener),
                     write: (text) => process.write(text),

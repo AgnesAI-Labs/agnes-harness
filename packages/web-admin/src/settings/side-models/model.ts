@@ -280,7 +280,7 @@ const sys1Preset = (id: 'sys1-cn' | 'sys1-intl', baseUrl: string): AdapterPreset
     {
       ...blankModel(),
       id: 'agnes-sys1-1.0',
-      name: 'Agnes Sys1 1.0',
+      name: 'Agnes Decision 1.0',
       contextWindow: '8192',
       maxTokens: '1024',
     },

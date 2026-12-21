@@ -21,6 +21,25 @@ export type CompositionContainer = {
   applied?: Readonly<{ target: string; sources: readonly RuntimePluginSnapshot[] }>
 }
 
+/**
+ * The trusted package whose selected loop a session bundle runs. Disabling it leaves the composition
+ * dormant on that package's retained code, so its sessions keep the package's providers.
+ */
+export function retainedBundlePackage(
+  tree: ResolvedComposition,
+  trusted: ReadonlySet<string>,
+  host?: Host,
+): string | undefined {
+  const loop = tree.selection.loop
+  const source =
+    loop &&
+    host?.kernel.loops.catalog().find((entry) => entry.id === loop.id && entry.version === loop.version)
+      ?.sourcePackage
+  return source && trusted.has(source) && (tree.toolScope?.activePackages ?? []).includes(source)
+    ? source
+    : undefined
+}
+
 /** Only enabled rows and live resources determine whether a projected publication changes a container. */
 export const effectiveCompositionTarget = (target: Parameters<typeof targetRows>[0]): string =>
   JSON.stringify({
@@ -81,19 +100,23 @@ export function profileForComposition(profile: ResolvedProfile, tree: ResolvedCo
       ),
       ...(Object.keys(providers).length ? { providers } : {}),
     } as CompositionPatch,
-    compositionToolScope: tree.toolScope
-      ? {
-          bundlePackages: [...tree.toolScope.bundlePackages],
-          activePackages: [...tree.toolScope.activePackages],
-          ...(tree.toolScope.sharedTools
-            ? {
-                sharedTools: Object.fromEntries(
-                  Object.entries(tree.toolScope.sharedTools).map(([pkgId, tools]) => [pkgId, [...tools]]),
-                ),
-              }
-            : {}),
-        }
-      : { bundlePackages: [], activePackages: [] },
+    compositionToolScope: {
+      bundlePackages: [
+        ...new Set([
+          ...(tree.toolScope?.bundlePackages ?? []),
+          ...(profile.compositionToolScope?.bundlePackages ?? []),
+          ...Object.values(profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
+        ]),
+      ].sort(),
+      ...(tree.toolScope?.sharedTools
+        ? {
+            sharedTools: Object.fromEntries(
+              Object.entries(tree.toolScope.sharedTools).map(([pkgId, tools]) => [pkgId, [...tools]]),
+            ),
+          }
+        : {}),
+      activePackages: tree.toolScope?.activePackages ?? [],
+    },
     compositionSources: tree.sources,
     ...(tree.sessionBundles !== undefined || tree.sources.loop?.layer === 'session'
       ? {

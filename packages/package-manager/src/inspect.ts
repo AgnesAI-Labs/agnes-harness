@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { safeAuthoringDiagnostics } from '@agnes/error-sanitization'
 import { API_VERSION, checkManifest, ProviderError, satisfiesApiRange } from '@agnes/extension-api'
 import {
@@ -15,7 +15,7 @@ import {
 import { readApplicationAssets } from './application-assets.js'
 import { parseApplicationContract } from './application-contract.js'
 import { parsePackageBundleContract, preflightPackageBundles } from './bundle-contract.js'
-import { provenBundledOrigin } from './bundled-origin.js'
+import { provenBundledOrigin, requiredBundledSource } from './bundled-origin.js'
 import { normalizeClientContribution, resolveClientAssets } from './client-assets.js'
 import { isVerifiedPackageManifest } from './directory-digest.js'
 import { containedEntry } from './entry-path.js'
@@ -38,6 +38,7 @@ import {
 } from './plugin-manifest.js'
 import { checkCancelled, type OperationOptions } from './ports.js'
 import { parsePackageSharedTools } from './shared-tools-contract.js'
+import { readBundleMainSkill } from './skill-source.js'
 import { resolveSkins } from './skin-assets.js'
 import { type FetchedSource, hashDirectory, type PackageSource } from './sources.js'
 
@@ -307,6 +308,7 @@ export function inspectVerifiedTree(
     plugins = parseAgnesPluginEntries(String(pkg.name), metadata.plugins)
     declaredCapabilities = mergePluginCapabilities(plugins.map((entry) => entry.capabilities))
   } catch (error) {
+    if (error instanceof PackageError && Array.isArray(error.detail.diagnostics)) throw error
     if (isReservedPluginRowIdError(error))
       throw new PackageError('E_EXT_LOAD', 'plugin row id prefix web: is reserved; choose another id', {
         detail: { reason: 'reserved-row-id', prefix: 'web:' },
@@ -490,8 +492,22 @@ export function inspectVerifiedTree(
     ),
     runtime: plugins,
   })
-  if (preflight.level === 'refused') invalid(preflight.reasons.join('; '))
-  const agents = Object.values(parsePackageBundleContract(String(pkg.name), bundles))
+  if (preflight.level === 'refused') {
+    if (preflight.diagnostics?.length)
+      throw new PackageError('E_DEP_MISSING', 'package bundle field is invalid', {
+        detail: { diagnostics: preflight.diagnostics },
+      })
+    invalid(preflight.reasons.join('; '))
+  }
+  const definitions = parsePackageBundleContract(String(pkg.name), bundles)
+  const entries = Object.values(definitions)
+  for (const name of new Set(entries.flatMap(({ document }) => document.mainSkills ?? []))) {
+    const file = resolve(input.dir, 'skills', name, 'SKILL.md')
+    if (contributions.some((c) => c.kind === 'skill' && resolve(input.dir, c.path) === file))
+      invalid('bundle-skill-also-global')
+    readBundleMainSkill(input.dir, name)
+  }
+  const agents = entries
     .flatMap((entry) => (entry.document.launch ? [{ ref: entry.id, launch: entry.document.launch }] : []))
     .sort((a, b) => compare(a.ref, b.ref))
   for (const item of contributions) {
@@ -506,7 +522,7 @@ export function inspectVerifiedTree(
     const parsed = parseApplicationContract(
       metadata.application,
       String(pkg.name),
-      parsePackageBundleContract(String(pkg.name), bundles),
+      definitions,
       fetched.dependencies,
       contributions,
     )
@@ -565,6 +581,8 @@ export function inspectVerifiedTree(
   // Content-bound, never a signature: the shipped copy under its canonical source, or nothing.
   const identity = { id: String(pkg.name), version: String(pkg.version), source: input.source }
   const bundledOrigin = provenBundledOrigin({ ...identity, treeIntegrity, rows: plugins })
+  const reserved = requiredBundledSource({ ...identity, rows: plugins })
+  if (reserved) blockers.push({ code: 'policy', references: ['bundled-origin-required', reserved] })
   const preview = {
     id: pkg.name,
     version: pkg.version,

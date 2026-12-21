@@ -68,6 +68,7 @@ vi.mock('node:module', async (importOriginal) => {
 })
 
 class Broker extends EventEmitter {
+  ptyVersion?: number
   connected = true
   readonly pid = 4242
   readonly stdin = new PassThrough()
@@ -79,7 +80,7 @@ class Broker extends EventEmitter {
     super()
     setImmediate(() => {
       this.emit('spawn')
-      this.emit('message', { type: 'ready', version: 1 })
+      this.emit('message', { type: 'ready', version: 1, ptyVersion: this.ptyVersion })
     })
   }
   send(message: Message, done?: (error: Error | null) => void): boolean {
@@ -497,6 +498,51 @@ describe('Windows confined launch', () => {
     ).rejects.toMatchObject({ code: 'E_SYSTEM_NATIVE_UNAVAILABLE' })
     expect(old.close).toHaveBeenCalled()
     expect(fake.spawns).toBe(0)
+  })
+
+  it('never starts a pipe process when a PTY request reaches an old broker', async () => {
+    const spawn = await load('win32')
+    const gate = broker(direct)
+    await expect(
+      spawn.startWindowsJobProcess([tool], {
+        ...options(),
+        pty: { columns: 100, rows: 30 },
+      }),
+    ).rejects.toMatchObject({ code: 'E_CONPTY_UNAVAILABLE' })
+    expect(gate.sent).toEqual([])
+  })
+
+  it.each([true, false])('keeps PTY ownership until drained with confinement=%s', async (confined) => {
+    const spawn = await load('win32')
+    const gate = broker((request, owner) => {
+      if (request.type === 'resume') owner.answer({ type: 'started', pid: 98 })
+      else if (request.type === 'resize') {
+        if (request.columns === 120) owner.answer({ type: 'resized', id: request.id })
+      } else owner.answer({ type: 'created', pid: 98, start: '555' })
+    })
+    gate.ptyVersion = 1
+    const child = await spawn.startWindowsJobProcess([tool], {
+      ...options(),
+      pty: { columns: 80, rows: 24 },
+      ...(confined ? { confinement: spawn.sealWindowsConfinement(readOnly) } : {}),
+    })
+    expect(gate.sent[0]).toMatchObject({
+      type: confined ? 'run-restricted-pty' : 'run-pty',
+      columns: 80,
+      rows: 24,
+      ...(confined ? { readOnly: true, writeSids: [] } : {}),
+    })
+    expect(current.contains).toHaveBeenCalledWith(98, '555')
+    if (!child.resize) throw new Error('Missing terminal resize')
+    await expect(child.resize(0, 40)).rejects.toMatchObject({ code: 'EINVAL' })
+    await child.resize(120, 40)
+    const pending = child.resize(121, 40)
+    gate.answer({ type: 'target-exited' })
+    await expect(pending).rejects.toThrow(/closed/)
+    expect(gate.killed).toBe(false)
+    gate.answer({ type: 'exit', code: 7, signal: null })
+    expect(await child.completion).toMatchObject({ code: 7, cancelled: false })
+    expect(gate.killed).toBe(true)
   })
 
   it('checks the Job before resuming an unconfined launch too', async () => {

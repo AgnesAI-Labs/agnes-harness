@@ -9,7 +9,7 @@ with `ctx.providers.register(loopKind, factory)`. The platform owns cleanup.
 capabilities and source packages for administration. New sessions select an exact
 identity through `Kernel.session(key, { ...options, loop: { id, version } })`.
 For a profile default, set `providers.loop: { provider, version }` in the profile
-entry  An assembled `PresetView.loop` overrides the Kernel default; an explicit
+entry. An assembled `PresetView.loop` overrides the Kernel default; an explicit
 session choice overrides the preset. Existing sessions keep their persisted identity. Legacy sessions use
 `agnes.default@1.0.0`. A missing pinned loop is an error.
 
@@ -30,6 +30,14 @@ and must validate it before resuming. `loopCheckpointCodec(version, parse)` clon
 state and rejects mismatched versions; `parse` validates the loop-specific state.
 Persist progress through `ctx.checkpoints.write(driver.checkpoint())` at a safe
 boundary. A codec upgrade needs an explicit migration rather than silent reset.
+
+## Planning room for a tool result
+
+The host export `estimateRequestTokens(request, 'tool-planning')` uses one token
+per CJK character to estimate a crowded tool exchange. Core uses it to decide
+when to compact if the route has only a local estimate. The ordinary one-argument
+form keeps its existing estimate. Provider counts, admission limits and usage
+accounting are unchanged.
 
 ## Persistence contracts
 

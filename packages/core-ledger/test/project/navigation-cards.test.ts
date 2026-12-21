@@ -390,6 +390,46 @@ describe('projectNavigationCards', () => {
     expect(fitsFalse).toEqual({ upto: 10, items: [] })
   })
 
+  it('continues a paged read across approval and deduplication when the scanned prefix is unavailable', async () => {
+    const events = [
+      turnStart(1, 1),
+      cardRow(2, 'acme/board', validCard('seen')),
+      turnEnd(3, 'completed'),
+      turnStart(4, 2),
+      cardRow(5, 'acme/board', validCard('held')),
+      turnEnd(6, 'parked'),
+      turnStart(7, 3, 'approval-resume', { turn: 2, step: 1 }),
+      cardRow(8, 'acme/board', validCard('seen')),
+      turnEnd(9, 'completed'),
+    ]
+    const page = { limit: 1, fits: () => true, checkpointOwner: {} }
+    const first = await projectNavigationCards(
+      readerFor(events),
+      { lane: 'main', afterSeq: 0, toSeq: 6 },
+      page,
+    )
+    expect(first.upto).toBe(6)
+    const delta = await projectNavigationCards(
+      readerFor(events.slice(6)),
+      { lane: 'main', afterSeq: 6, toSeq: 9 },
+      page,
+    )
+    expect(delta.items.map((c) => c.surface.id)).toEqual(['held'])
+    expect(delta.upto).toBe(9)
+    const replay = await projectNavigationCards(
+      readerFor(events),
+      { lane: 'main', afterSeq: 0, toSeq: 9 },
+      page,
+    )
+    expect(replay.upto).toBe(3)
+    const second = await projectNavigationCards(
+      readerFor(events),
+      { lane: 'main', afterSeq: 3, toSeq: 9 },
+      page,
+    )
+    expect(second.items).toEqual(delta.items)
+  })
+
   it('inherits parent cards across fork boundaries, keeps sibling branches independent, and dedups inherited keys', async () => {
     const storage = new MemoryStorage()
     const clock = () => 1_757_203_200_000

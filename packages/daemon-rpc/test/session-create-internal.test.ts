@@ -11,7 +11,7 @@ const roots: string[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
-it('commits trusted creation provenance after binding and before opening or activation', async () => {
+it('commits trusted creation provenance after binding and before activation, which precedes opening', async () => {
   const root = mkdtempSync(join(tmpdir(), 'agnes-internal-new-'))
   roots.push(root)
   const ownership = new MemorySessionPrincipalOwnership()
@@ -31,7 +31,8 @@ it('commits trusted creation provenance after binding and before opening or acti
       get: () => undefined,
       open: async ({ key }: { key: string }) => {
         expect(order).toEqual(['commit'])
-        expect(ownership.resolve(key)).toBeUndefined()
+        // The session starts with its owner active: a pinned context pipeline reads history while it starts.
+        expect(ownership.resolve(key)?.active).toBe(true)
         order.push('open')
         return { key }
       },

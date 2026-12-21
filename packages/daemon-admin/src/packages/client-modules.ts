@@ -35,7 +35,7 @@ import {
   admitClient,
   type ClientAdmission,
   type DocumentAdmission,
-  installedClientTree,
+  observedTree,
   type PresentationObservation,
   type ReleaseEvidence,
 } from './client-admission.js'
@@ -301,13 +301,6 @@ function storedDeclaration(declared: ClientDeclaration): StoredDeclaration {
       : {}),
     ...(declared.client.publicConfig === undefined ? {} : { publicConfig: declared.client.publicConfig }),
   }
-}
-
-function observedTree(row: InstalledPackage, revision: string) {
-  if (revision === row.entry.integrity) return installedClientTree(row)
-  const previous = row.verifiedRollbackTarget
-  if (previous?.integrity === revision) return { packageId: row.id, ...previous }
-  return undefined
 }
 
 function treeDeclarations(row: ClientRegistryPackage, tree: VerifiedClientTree) {
@@ -1281,7 +1274,10 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
 
   const delivery = { closed: () => closed, settle: settleRead, now: () => clock().getTime() }
 
-  const readBatch = (reads: readonly PendingRead[], prepared: Reconciled): Promise<void> =>
+  const readBatch = (
+    reads: readonly PendingRead[],
+    prepared: Reconciled,
+  ): Promise<'runtime-changed' | undefined> =>
     readAssetBatch(
       reads,
       async (input) => {
@@ -1363,22 +1359,42 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
           inputs.set(profile, selected)
         }
         let prepared = await reconcile(selected)
-        // A read can start just before an unrelated change (an install, an adoption) moves the
-        // inventory or activations on. That reconciliation withholds every asset, so a page would get
-        // a 404 for packages that did not change. Reconcile against the fresh inventory a bounded
-        // number of times; each pass verifies everything again.
-        for (
-          let attempt = 0;
-          prepared.freshness === 'runtime-changed' && attempt < RUNTIME_CHANGED_READ_ATTEMPTS && !closed;
-          attempt++
-        ) {
+        // A read can overlap an unrelated change (an install, an adoption, startup's first activation)
+        // that moves the inventory or activations on, either before reconciliation or while the bytes
+        // are read. Either check withholds every asset, so a page would get a 404 for packages that
+        // did not change. Reconcile against the fresh inventory a bounded number of times and read the
+        // withheld paths again; each pass verifies everything again.
+        let attempts = 0
+        const moveOn = async () => {
+          attempts++
           selected = { ...selected, inventory: await selected.refreshInventory('asset-delivery') }
           inputs.set(profile, selected)
           prepared = await reconcile(selected)
         }
+        while (
+          prepared.freshness === 'runtime-changed' &&
+          attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
+          !closed
+        )
+          await moveOn()
         if (closed) return
         recordRoster(selected, prepared.roster, prepared.resourcesChanged)
-        await readBatch(remaining, prepared)
+        while (
+          (await readBatch(remaining, prepared)) === 'runtime-changed' &&
+          attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
+          !closed
+        ) {
+          remaining = remaining.filter((member) => pendingReads.has(member))
+          if (!remaining.length) return
+          do await moveOn()
+          while (
+            prepared.freshness === 'runtime-changed' &&
+            attempts < RUNTIME_CHANGED_READ_ATTEMPTS &&
+            !closed
+          )
+          if (closed) return
+          recordRoster(selected, prepared.roster, prepared.resourcesChanged)
+        }
       } finally {
         for (const member of reads) settleRead(member)
       }

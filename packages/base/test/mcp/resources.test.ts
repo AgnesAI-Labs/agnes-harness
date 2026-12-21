@@ -12,6 +12,7 @@ import {
   MCP_RESOURCE_READ_SUFFIX,
   MCP_RESOURCE_TEMPLATES_SUFFIX,
   mcpResourceToolName,
+  runSharedMcpResource,
 } from '../../src/mcp/resources.js'
 import { fakeToolContext } from '../../testkit/tool-context.js'
 
@@ -105,6 +106,29 @@ describe('MCP resource tools', () => {
     const { api, tools } = apiOf()
     await registerRemoteToolsStrict(api, connection({ supportsResources: false }), cfg)
     expect(tools.map((tool) => tool.name)).toEqual([mcpPublicToolName('docs', 'echo')])
+  })
+
+  it('distinguishes an unmatched resource binding from a live tools-only server', async () => {
+    const { api } = apiOf()
+    const id = 'test-weather'
+    const dispose = await registerRemoteToolsStrict(api, connection({ id, supportsResources: false }), {
+      ...cfg,
+      id,
+    })
+    try {
+      const alias = mcpPublicToolName(id, 'echo').split('__')[1] as string
+      const wrongId = await runSharedMcpResource('list', { server: alias }, fakeToolContext())
+      expect(wrongId.isError).toBe(true)
+      expect(wrongId.content[0]).toMatchObject({
+        text: expect.stringContaining('No live MCP resource binding matches that server ID'),
+      })
+      const correctId = await runSharedMcpResource('list', { server: id }, fakeToolContext())
+      expect(correctId.content[0]).toMatchObject({
+        text: 'mcp server test-weather does not advertise resources',
+      })
+    } finally {
+      dispose()
+    }
   })
 
   it('registers list, template, and read tools and omits only a conflicting name', async () => {

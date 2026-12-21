@@ -117,9 +117,9 @@ it('admits streams across the real cloud/publication/proxy chain without trustin
       if (await proxy?.handleHttp(request, response)) return
       request.resume()
       if (request.url === '/admin/plugins/api/list') {
-        response.writeHead(200, { 'content-type': 'application/json' }).end(
-          JSON.stringify({ includeAdditiveUi: request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1' }),
-        )
+        response
+          .writeHead(200, { 'content-type': 'application/json' })
+          .end(JSON.stringify({ includeAdditiveUi: request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1' }))
         return
       }
       if (request.url === '/api/partial') {
@@ -243,7 +243,11 @@ it('admits streams across the real cloud/publication/proxy chain without trustin
     })
     expect(ownerInfo.status).toBe(200)
     expect(ownerInfo.headers.get('access-control-allow-origin')).toBe(ownerOrigin)
-    for (const [value, expected] of [['1', true], ['0', false], ['1, 1', false]] as const) {
+    for (const [value, expected] of [
+      ['1', true],
+      ['0', false],
+      ['1, 1', false],
+    ] as const) {
       const inventory = await fetch(`${local}${prefix}/admin/plugins/api/list`, {
         method: 'POST',
         headers: { [PACKAGE_ADDITIVE_UI_HEADER]: value },

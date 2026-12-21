@@ -43,6 +43,13 @@ export type ClientAdmission =
 
 export const admissionDigest = (value: unknown) => createHash('sha256').update(jcs(value)).digest('hex')
 
+export function observedTree(row: InstalledPackage, revision: string) {
+  if (revision === row.entry.integrity) return installedClientTree(row)
+  const previous = row.verifiedRollbackTarget
+  if (previous?.integrity === revision) return { packageId: row.id, ...previous }
+  return undefined
+}
+
 export function installedClientTree(row: InstalledPackage): VerifiedClientTree | undefined {
   if (!row.directory || !row.entry.treeIntegrity || !row.entry.source) return undefined
   return {

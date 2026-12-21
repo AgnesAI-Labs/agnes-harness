@@ -665,7 +665,9 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
     protocol.replace('\n', ' '),
   )
   expect(item('prose')?.querySelector('[data-testid=interaction-result-summary]')).toBeNull()
-  expect(item('prose')?.textContent).toContain(`My own explanation: ${protocol}`)
+  const paragraph = item('prose')?.querySelector('.conversation-markdown p')
+  expect(paragraph?.textContent).toBe(`My own explanation: ${protocol.replace('\n', '')}`)
+  expect(paragraph?.querySelectorAll('br')).toHaveLength(1)
   const business: UINode = {
     ...tool('completed'),
     id: 'business',

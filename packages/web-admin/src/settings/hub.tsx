@@ -16,6 +16,7 @@ import {
   SettingsState,
   scopedResourceKey,
   useResource,
+  useTabIndicator,
   useUiText,
 } from '@agnes/web-ui'
 import {
@@ -194,6 +195,7 @@ export function SettingsHub({
       )
   }
   const groups = hubNavigationGroups(hubEntries())
+  const indicator = useTabIndicator(page)
   const groupEntries = hubEntries().filter(
     (entry) => !entry.nativePane && hubGroup(entry.group) === hubGroup(hubSection(page)?.group ?? ''),
   )
@@ -311,43 +313,45 @@ export function SettingsHub({
                 role="tablist"
                 aria-label={shellText(hubSection(page)?.groupTitleKey ?? '')}
               >
-                {groupEntries.map((entry) => (
-                  <Button
-                    key={entry.id}
-                    appearance="ghost"
-                    role="tab"
-                    id={`settings-section-tab-${entry.id}`}
-                    data-testid={`settings-nav-${entry.id}-tab`}
-                    aria-selected={entry.id === page}
-                    aria-controls={`settings-hub-panel-${entry.id}`}
-                    tabIndex={entry.id === page ? 0 : -1}
-                    onClick={() => navigate(entry.id)}
-                    onKeyDown={(event) => {
-                      const index = groupEntries.indexOf(entry)
-                      const next =
-                        event.key === 'Home'
-                          ? 0
-                          : event.key === 'End'
-                            ? groupEntries.length - 1
-                            : event.key === 'ArrowRight'
-                              ? (index + 1) % groupEntries.length
-                              : event.key === 'ArrowLeft'
-                                ? (index - 1 + groupEntries.length) % groupEntries.length
-                                : -1
-                      if (next < 0) return
-                      event.preventDefault()
-                      const target = groupEntries[next]
-                      if (target) {
-                        navigate(target.id)
-                        requestAnimationFrame(() =>
-                          document.getElementById(`settings-section-tab-${target.id}`)?.focus(),
-                        )
-                      }
-                    }}
-                  >
-                    {sectionTitle(entry.id)}
-                  </Button>
-                ))}
+                <div ref={indicator} className="agnes-settings-section-tabs-track">
+                  {groupEntries.map((entry) => (
+                    <Button
+                      key={entry.id}
+                      appearance="ghost"
+                      role="tab"
+                      id={`settings-section-tab-${entry.id}`}
+                      data-testid={`settings-nav-${entry.id}-tab`}
+                      aria-selected={entry.id === page}
+                      aria-controls={`settings-hub-panel-${entry.id}`}
+                      tabIndex={entry.id === page ? 0 : -1}
+                      onClick={() => navigate(entry.id)}
+                      onKeyDown={(event) => {
+                        const index = groupEntries.indexOf(entry)
+                        const next =
+                          event.key === 'Home'
+                            ? 0
+                            : event.key === 'End'
+                              ? groupEntries.length - 1
+                              : event.key === 'ArrowRight'
+                                ? (index + 1) % groupEntries.length
+                                : event.key === 'ArrowLeft'
+                                  ? (index - 1 + groupEntries.length) % groupEntries.length
+                                  : -1
+                        if (next < 0) return
+                        event.preventDefault()
+                        const target = groupEntries[next]
+                        if (target) {
+                          navigate(target.id)
+                          requestAnimationFrame(() =>
+                            document.getElementById(`settings-section-tab-${target.id}`)?.focus(),
+                          )
+                        }
+                      }}
+                    >
+                      {entry.id === 'model' ? shellText('settings-shell.tab.model') : sectionTitle(entry.id)}
+                    </Button>
+                  ))}
+                </div>
               </div>
             )}
           </>

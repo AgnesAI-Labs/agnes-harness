@@ -228,8 +228,7 @@
 
   /* Question navigation: thin horizontal lines along the conversation's left edge, one per question; hover enlarges them and opens a preview card. */
   .turn-nav-rail {
-    opacity: 0;
-    transition: opacity 140ms var(--motion-ease-out);
+    opacity: 1;
     position: absolute;
     left: 18px;
     top: 50%;
@@ -239,9 +238,6 @@
     overflow-y: auto;
     scrollbar-width: none;
     transform: translateY(-50%);
-  }
-  .turn-nav-rail:is(:hover, :focus-within) {
-    opacity: 1;
   }
   .turn-nav-rail::-webkit-scrollbar {
     display: none;
@@ -372,7 +368,6 @@
     color: var(--agnes-brand-primary);
   }
   @media (prefers-reduced-motion: reduce) {
-    .turn-nav-rail,
     .turn-nav-tick,
     .turn-nav-card {
       transition: none;

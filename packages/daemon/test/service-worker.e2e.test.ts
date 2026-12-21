@@ -728,12 +728,21 @@ describe('S5 service worker boundary', () => {
     await crashed.ep.close()
     await crashed.queue.close()
     await reopenJournal()
-    // A killed session writer keeps its durable writer lease until expiry. The immediate retry
-    // therefore cannot rebuild a workspace yet, but it must fail closed and must not execute the
-    // already-uncertain effect a second time.
+    // On Linux and macOS, dead-owner writer lease reclamation lets a fresh worker reopen the
+    // workspace immediately, where the durable command journal rejects the uncertain replay with
+    // OUTCOME_UNKNOWN. On platforms without a boot-scoped PID probe (TTL fallback), the killed
+    // writer's lease blocks reopening until expiry with INTERNAL_ERROR. Either way, the retry must
+    // fail closed and must not execute the already-uncertain effect a second time.
     const crashRetry = surfaceEndpoint(callService, inspectService, journal, resolveServiceSession)
     await expect(crashRetry.ep.handle(effectRequest(6, 'crash', 'crash-effect'))).resolves.toMatchObject({
-      error: { data: { code: 'INTERNAL_ERROR' } },
+      error: {
+        data: {
+          code:
+            process.platform === 'linux' || process.platform === 'darwin'
+              ? 'OUTCOME_UNKNOWN'
+              : 'INTERNAL_ERROR',
+        },
+      },
     })
     await crashRetry.ep.close()
     await crashRetry.queue.close()

@@ -98,6 +98,17 @@ describe('fs adapter', () => {
     await f.write('a.txt', new TextEncoder().encode('l1\nl2\nl3\n'))
     expect(new TextDecoder().decode(await f.read('a.txt', { offset: 2, limit: 1 }))).toBe('l2\n')
     expect((await f.list('.')).map((e) => e.name)).toContain('a.txt')
+    const workspace = realpathSync.native(root)
+    expect(f.maySearch!(join(workspace, 'tables', 'schema.sql'))).toBe(true)
+    expect(f.maySearch!(join(workspace, '.git', 'config'))).toBe(false)
+    const grant = createFs(
+      () => bindingFor(root),
+      localFsIo,
+      () => [workspace, outside],
+    )
+    expect(grant.maySearch!(join(workspace, '.git'), true)).toBe(false)
+    expect(grant.maySearch!(dirname(workspace))).toBe(false)
+    expect(f.maySearch!(outside)).toBe(false)
     expect((await f.list('.')).find((e) => e.name === 'a.txt')?.kind).toBe('file')
     const st = await f.stat('a.txt')
     expect(st.kind).toBe('file')

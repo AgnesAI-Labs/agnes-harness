@@ -53,16 +53,14 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
   )
   const tiles = (selector: string) =>
     [...(host.querySelector(selector)?.querySelectorAll('button') ?? [])].map((tile) => tile.dataset.provider)
-  expect(tiles('.account-provider-groups > .account-provider-choices')).toEqual([
+  expect(tiles('[data-testid="account-gateways"]')).toEqual([
     'agnes-ai',
     'agnes-ai:international',
     'preset:llm-sg',
-    'deepseek',
-    'openai',
-    'zai',
-    'openai-compatible',
   ])
+  expect(tiles('[data-testid="account-direct-providers"]')).toEqual(['deepseek', 'openai', 'zai'])
   expect(tiles('[data-testid="account-relays"]')).toEqual([
+    'openai-compatible',
     'openrouter',
     'preset:siliconflow',
     'preset:302ai',
@@ -70,18 +68,27 @@ it('offers Agnes AI first, then the popular providers, the relays, and folds a l
     'preset:volcengine-ark',
     'preset:dashscope',
   ])
-  const top = host.querySelector('.account-provider-groups > .account-provider-choices')
-  expect(top?.querySelector('[data-provider="agnes-ai"] small')?.textContent).toBe('accounts.recommended')
-  expect(top?.querySelector('[data-provider="openai"] small')?.textContent).toBe('accounts.keyOrLoginHint')
+  expect(host.querySelector('.account-provider-row small')).toBeNull()
+  const gateways = host.querySelector('[data-testid="account-gateways"]')
+  const direct = host.querySelector('[data-testid="account-direct-providers"]')
+  expect(gateways?.querySelector('[data-provider="agnes-ai"]')?.getAttribute('title')).toBe(
+    'accounts.agnesCnHint',
+  )
+  expect(gateways?.querySelector('[data-provider="agnes-ai"] .account-provider-badge')).not.toBeNull()
+  expect(direct?.querySelector('[data-provider="openai"]')?.getAttribute('title')).toBe(
+    'accounts.directKeyOrLoginHint',
+  )
   const more = host.querySelector<HTMLElement>('[data-testid="account-more-providers"]')
   expect(more?.dataset.open).toBe('false')
   expect(more?.querySelector('.agh-disclosure-meta')?.textContent).toBe('4')
   more?.querySelector<HTMLButtonElement>('[data-provider="xai"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="openai-compatible"]')?.click()
+  host.querySelector<HTMLButtonElement>('[data-provider="openai-compatible"]')?.click()
   host.querySelector<HTMLButtonElement>('[data-provider="preset:siliconflow"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="agnes-ai:international"]')?.click()
-  top?.querySelector<HTMLButtonElement>('[data-provider="preset:llm-sg"]')?.click()
-  expect(top?.querySelector('[data-provider="preset:llm-sg"] small')?.textContent).toBe('accounts.llmSgHint')
+  gateways?.querySelector<HTMLButtonElement>('[data-provider="agnes-ai:international"]')?.click()
+  gateways?.querySelector<HTMLButtonElement>('[data-provider="preset:llm-sg"]')?.click()
+  expect(gateways?.querySelector('[data-provider="preset:llm-sg"]')?.getAttribute('title')).toBe(
+    'accounts.llmSgHint',
+  )
   expect(select.mock.calls).toEqual([
     ['xai'],
     ['openai-compatible'],
@@ -123,4 +130,58 @@ it('names a new account after its provider and numbers a second one', () => {
   expect(defaultAccountLabel('DeepSeek', ['DeepSeek'])).toBe('DeepSeek 2')
   expect(defaultAccountLabel('DeepSeek', ['DeepSeek', 'DeepSeek 2'])).toBe('DeepSeek 3')
   expect(defaultAccountLabel('', ['x'])).toBe('')
+})
+
+it('filters providers across direct, relay, and folded groups via live search', async () => {
+  const all = [
+    'agnes-ai',
+    'deepseek',
+    'openai',
+    'openai-compatible',
+    'xai',
+    'minimax',
+    'kimi-coding',
+    'groq',
+  ].map((id) => provider(id))
+  const select = vi.fn()
+  const host = document.createElement('div')
+  document.body.append(host)
+  dispose.push(
+    mountRegion(
+      host,
+      providerTiles(all, (key) => key, select),
+    ),
+  )
+  const search = host.querySelector<HTMLInputElement>('[data-testid="provider-search"] input')
+  expect(search).not.toBeNull()
+  if (!search) return
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+  setValue?.call(search, 'groq')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(host.querySelector('[data-testid="account-search-results"] [data-provider="groq"]')).not.toBeNull()
+    expect(host.querySelector('[data-testid="account-gateways"]')).toBeNull()
+  })
+  host.querySelector<HTMLButtonElement>('[data-provider="groq"]')?.click()
+  expect(select).toHaveBeenCalledWith('groq')
+  setValue?.call(search, 'Ollama')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(
+      host.querySelector('[data-testid="account-search-results"] [data-provider="openai-compatible"]'),
+    ).not.toBeNull()
+  })
+  // Pressing Escape inside a non-empty search input clears the query before bubbling to subpage Escape.
+  const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  search.dispatchEvent(esc)
+  await vi.waitFor(() => {
+    expect(search.value).toBe('')
+    expect(host.querySelector('[data-testid="account-gateways"]')).not.toBeNull()
+  })
+  expect(esc.defaultPrevented).toBe(true)
+  setValue?.call(search, 'does-not-exist')
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await vi.waitFor(() => {
+    expect(host.querySelector('.account-provider-empty')?.getAttribute('role')).toBe('status')
+  })
 })

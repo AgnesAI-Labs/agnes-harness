@@ -78,7 +78,7 @@ describe('superviseConnection', () => {
     const handle = superviseConnection({ connect: async () => conn, sync, sleep: instantSleep() })
     const outcome = await handle.ready
     expect(outcome).toEqual({})
-    expect(sync).toHaveBeenCalledWith(conn, expect.anything())
+    expect(sync).toHaveBeenCalledWith(conn, expect.any(Function), expect.any(Function))
     await handle.dispose()
   })
 
@@ -97,7 +97,9 @@ describe('superviseConnection', () => {
     expect((outcome.error as Error).message).toBe('boom')
     // The supervisor keeps retrying after a failed first attempt regardless of what `ready` reports.
     await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2))
-    await vi.waitFor(() => expect(sync).toHaveBeenCalledWith(conn, expect.anything()))
+    await vi.waitFor(() =>
+      expect(sync).toHaveBeenCalledWith(conn, expect.any(Function), expect.any(Function)),
+    )
     await handle.dispose()
   })
 
@@ -446,10 +448,12 @@ describe('superviseConnection', () => {
     it('reports connecting immediately, then ready with the reported catalog info', async () => {
       const conn = fakeConnection('a')
       const events: unknown[] = []
-      const sync = vi.fn(async (_conn: McpConnection, report?: (info: unknown) => void) => {
-        report?.({ toolCount: 3, catalogRevision: 'rev1' })
-        return vi.fn()
-      })
+      const sync = vi.fn(
+        async (_conn: McpConnection, report: Parameters<ConnectionSupervisorDeps['sync']>[1]) => {
+          report?.({ toolCount: 3, catalogRevision: 'rev1', tools: [] })
+          return vi.fn()
+        },
+      )
       const handle = superviseConnection({
         connect: async () => conn,
         sync,
@@ -460,7 +464,7 @@ describe('superviseConnection', () => {
       await handle.ready
       expect(events).toEqual([
         { state: 'connecting' },
-        { state: 'ready', toolCount: 3, catalogRevision: 'rev1' },
+        { state: 'ready', toolCount: 3, catalogRevision: 'rev1', tools: [] },
       ])
       await handle.dispose()
     })
@@ -471,11 +475,13 @@ describe('superviseConnection', () => {
       const connections = [first, second]
       const events: unknown[] = []
       let calls = 0
-      const sync = vi.fn(async (_conn: McpConnection, report?: (info: unknown) => void) => {
-        calls += 1
-        report?.({ toolCount: calls, catalogRevision: `rev${calls}` })
-        return vi.fn()
-      })
+      const sync = vi.fn(
+        async (_conn: McpConnection, report: Parameters<ConnectionSupervisorDeps['sync']>[1]) => {
+          calls += 1
+          report?.({ toolCount: calls, catalogRevision: `rev${calls}`, tools: [] })
+          return vi.fn()
+        },
+      )
       const handle = superviseConnection({
         connect: async () => connections.shift() as McpConnection,
         sync,
@@ -487,9 +493,9 @@ describe('superviseConnection', () => {
       await vi.waitFor(() => expect(sync).toHaveBeenCalledTimes(2))
       expect(events).toEqual([
         { state: 'connecting' },
-        { state: 'ready', toolCount: 1, catalogRevision: 'rev1' },
+        { state: 'ready', toolCount: 1, catalogRevision: 'rev1', tools: [] },
         { state: 'unavailable', error: new Error('MCP transport closed unexpectedly'), reason: 'lost' },
-        { state: 'ready', toolCount: 2, catalogRevision: 'rev2' },
+        { state: 'ready', toolCount: 2, catalogRevision: 'rev2', tools: [] },
       ])
       await handle.dispose()
     })
@@ -521,13 +527,15 @@ describe('superviseConnection', () => {
       const conn = fakeConnection('a')
       const events: unknown[] = []
       const gate = deferred<void>()
-      const sync = vi.fn(async (_conn: McpConnection, report?: (info: unknown) => void) => {
-        await gate.promise
-        // Called after dispose() below already ran; the generation this belongs to is no longer
-        // current, so it must not be allowed to report 'ready' out from under the disposed row.
-        report?.({ toolCount: 1, catalogRevision: 'rev1' })
-        return vi.fn()
-      })
+      const sync = vi.fn(
+        async (_conn: McpConnection, report: Parameters<ConnectionSupervisorDeps['sync']>[1]) => {
+          await gate.promise
+          // Called after dispose() below already ran; the generation this belongs to is no longer
+          // current, so it must not be allowed to report 'ready' out from under the disposed row.
+          report?.({ toolCount: 1, catalogRevision: 'rev1', tools: [] })
+          return vi.fn()
+        },
+      )
       const handle = superviseConnection({
         connect: async () => conn,
         sync,

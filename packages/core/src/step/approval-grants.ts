@@ -111,6 +111,7 @@ export function permanentGrantId(input: { sessionKey: string; toolUseId: string;
 export type PersistedToolApproval = {
   requestId: string
   verdict: ApprovalVerdict | 'allow_prefix_session'
+  userWords?: unknown
   grantId?: string
   decisionRef?: DecisionHandle
   decidedAt: string
@@ -184,6 +185,7 @@ export async function persistedToolApproval(
     return {
       requestId: snapshot.handle.id,
       verdict: option as ApprovalVerdict | 'allow_prefix_session',
+      ...(option === 'rejected' ? { userWords: snapshot.result.response.value } : {}),
       decisionRef: snapshot.handle,
       decidedAt: snapshot.result.at,
       answeredBy: snapshot.result.answeredBy,

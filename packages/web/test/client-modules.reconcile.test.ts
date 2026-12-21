@@ -19,6 +19,7 @@ import { createElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { createBrowserClientRoster } from '../src/app/client-roster.js'
 import { startPluginHotReload } from '../src/client-modules/hot-reload.js'
+import { nextFrame } from '../src/client-modules/reconcile/priority.js'
 import { readyRosterModules } from '../src/client-modules/reconcile/roster.js'
 import { prepareDocumentStyles } from '../src/client-modules/reconcile/styles.js'
 import {
@@ -430,6 +431,36 @@ it('suspends only additive authority and never applies a revoked import or its r
   } finally {
     late.release()
     await h.ctx.fiber.dispose()
+  }
+})
+
+it.each(['frame', 'timeout', 'abort'])('releases sidebar activation on %s', async (reason) => {
+  vi.useFakeTimers()
+  // A hidden iframe can report a visible document while Chrome withholds animation frames.
+  const frames: FrameRequestCallback[] = []
+  vi.stubGlobal('document', { visibilityState: 'visible' })
+  vi.stubGlobal('navigator', { userAgent: 'Chrome' })
+  vi.stubGlobal('requestAnimationFrame', frames.push.bind(frames))
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.splice(id - 1, 1))
+  try {
+    const controller = new AbortController()
+    let ready = false
+    const pending = nextFrame(controller.signal).then(() => {
+      ready = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ready).toBe(false)
+    if (reason === 'frame') frames.shift()?.(16)
+    else if (reason === 'abort') controller.abort()
+    else await vi.advanceTimersByTimeAsync(100)
+    await Promise.resolve()
+    expect(ready).toBe(true)
+    await pending
+    expect(frames).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
   }
 })
 

@@ -26,7 +26,6 @@ import {
 import { windowsProcessStartTimeSync, withNodeMemoryFlags } from '@agnes/system-node'
 import { bestEffort } from './best-effort.js'
 import type { DaemonConfig } from './config.js'
-import type { RequestFrame } from './frames.js'
 import type {
   CompositeRuntimeDelivery,
   RuntimeBootDelivery,
@@ -39,6 +38,7 @@ import {
   WorkerLink,
   type WorkerSessionChannel,
 } from './worker-link.js'
+import { bindWorkerRequests, type WorkerRequestHandler } from './worker-media-permits.js'
 import {
   closeUnpublishedSession,
   fenceWorker,
@@ -158,7 +158,7 @@ export class WorkerPool {
       /** Safe live resource observations are fenced by the resource adapter's active worker key. */
       onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
       /** `shared`: the frame came over the claimed, live shared session worker link. */
-      onRequest: (key: string, f: RequestFrame, signal: AbortSignal, shared: boolean) => Promise<unknown>
+      onRequest: WorkerRequestHandler
       onLog?: (input: {
         sessionKey: string
         level: 'debug' | 'info' | 'warn' | 'error'
@@ -199,7 +199,7 @@ export class WorkerPool {
       onResourceStatus: (serverId, status) =>
         this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
       // A worker can send before its hello is claimed (a service starting with the Host); wait for it.
-      onRequest: (f, signal) => admitted.then(() => this.o.onRequest(f.sessionKey, f, signal, sharedLink())),
+      onRequest: (f, signal) => admitted.then(() => dispatch(f, signal, sharedLink())),
       onLog: (sessionKey, level, message, correlation) =>
         this.o.onLog?.({ sessionKey, level, message, ...correlation }),
       onActivity: (sessionKey) => this.touch(sessionKey),
@@ -209,10 +209,9 @@ export class WorkerPool {
         this.retire([sessionKey], 'session-projection-failed')
         this.o.onSessionFailure?.(sessionKey, error)
       },
-      onRuntimeFrame: (frame) => {
-        this.o.runtimeDelivery?.handleWorkerFrame(generation, frame)
-      },
+      onRuntimeFrame: (frame) => this.o.runtimeDelivery?.handleWorkerFrame(generation, frame),
     })
+    const dispatch = bindWorkerRequests(link, () => this.slots.get('@shared'), this.o.onRequest)
     const admitted = link.hello.then(async (h) => {
       generation = workerGeneration(h.workerGeneration)
       workerKey = h.workerKey
@@ -735,13 +734,13 @@ export class WorkerPool {
     this.activationOperation = undefined
   }
 
-  /** After beginActivation prevents new starts, wait for already-admitted handshakes to either
-   * become live or fail so the publisher can enumerate a closed worker set. */
-  async waitForStarting(): Promise<void> {
-    const starting = [...this.slots.values()].flatMap((slot) => (slot.starting ? [slot.starting] : []))
-    const settled = await Promise.allSettled(starting)
-    const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failed) throw failed.reason
+  /** Wait for admitted handshakes. A deployment activation waits for all workers after
+   * beginActivation, while a credential refresh needs only the shared Host. */
+  async waitForStarting(workerKey?: string): Promise<void> {
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    const starting = slots.flatMap((slot) => (slot?.starting ? [slot.starting] : []))
+    for (const result of await Promise.allSettled(starting))
+      if (result.status === 'rejected') throw result.reason
   }
 
   /** Used by configuration activation to reject a default change while a worker is still live. */

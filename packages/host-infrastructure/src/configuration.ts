@@ -47,9 +47,7 @@ import {
   isSessionDefaults,
   isSessionDefaultsSnapshot,
   type ModelRecord,
-  type ModelSettings,
   ModelSlotsSnapshot,
-  minimumContextBudget,
   PresentationRoleSelections,
   readChildEngineSettings,
   type SessionDefaults,
@@ -92,27 +90,40 @@ import {
   validateEndpoint,
 } from './configuration-endpoint.js'
 import { ConfigurationError, type ConfigurationErrorCode } from './configuration-error.js'
-import { readModelConfiguration, writeModelConfiguration } from './configuration-model-storage.js'
 import {
-  applyInputOverrides,
+  catalogueEditPolicy,
+  copyPreferences,
+  prepareModels,
+  previewRetained,
+  requireBoundModels,
+  selectedModels,
+  withBoundChoices,
+} from './configuration-model-preferences.js'
+import {
+  MAX_MODELS,
+  type ModelRole,
+  readModelConfiguration,
+  writeModelConfiguration,
+} from './configuration-model-storage.js'
+import {
   checkedConfigModel,
+  checkedDefaults,
   configModel,
   configModels,
   explicitModelInputs,
   factsInputs,
   filterRetiredMediaAccount,
   normalizeConfigModel,
-  normalizeModelSettings,
   projectConfigAccount,
   resetInputOverrides,
   retiredQwenPreview,
   staticAccountModels,
-  supportsModelSettings,
 } from './configuration-models.js'
 import {
   ACCOUNT_CREDENTIAL_REF,
   GENERIC_CREDENTIAL_REF,
   isPayloadOnlyEntry,
+  mediaSlotsChanged,
   parsePayloadOnlyCredentialRef,
   payloadOnlyAccountRow,
   payloadOnlyApiCapabilities,
@@ -123,6 +134,13 @@ import {
 } from './configuration-payload-only.js'
 import { presentationSnapshot, updatePresentation } from './configuration-presentation.js'
 import { configurationRegistry } from './configuration-providers.js'
+import { inputObject, parseModel, parseSaveInput, stringField, testRequest } from './configuration-request.js'
+import {
+  retainedConfiguration,
+  type StoredAccount,
+  type StoredConfiguration,
+  type StoredConfigurationV1,
+} from './configuration-state.js'
 import {
   CONFIGURATION_FILE,
   createSkinConfiguration,
@@ -143,10 +161,18 @@ const { configurationProviders, providerCatalogues, providerFor } = configuratio
   getSubscriptionProvider,
 })
 
+const modelRole: ModelRole = (id) => {
+  const entry = providerFor(id)
+  if (compatible.isCompatibleEntry(entry)) return 'compatible'
+  return isPayloadOnlyEntry(entry) ? 'payload-only' : 'catalogue'
+}
+
 export { CONFIGURATION_ERROR_CODES } from './configuration-error.js'
 export { ConfigurationError, type ConfigurationErrorCode }
 
 export interface ConfigurationService {
+  readonly modelEditor?: true
+  readonly explicitModelRemovals?: true
   application?(): Promise<ApplicationConfigSnapshot>
   saveApplication?(input: ApplicationConfigSnapshot): Promise<ApplicationConfigSnapshot>
   skin?(): Promise<SkinStoredSnapshot>
@@ -206,42 +232,6 @@ export type ConfigurationServiceOptions = {
   request?: typeof globalThis.fetch
 }
 
-type StoredConfigurationV1 = {
-  version: 1
-  profile: string
-  revision: number
-  provider: {
-    id: string
-    baseUrl: string
-    model: string
-    credentialRef: string
-    models: ConfigModel[]
-  }
-}
-
-type StoredAccount = StoredConfigurationV1['provider'] & {
-  accountId: string
-  label: string
-  route: string
-  enabled: boolean
-  authType: 'api-key' | 'oauth'
-  networkTimeouts?: import('@agnes/protocol').ConfigSaveInput['networkTimeouts']
-}
-type StoredConfiguration = {
-  executionRevision?: number
-  application?: ApplicationSelection
-  roleSelections?: PresentationRoleSelections
-  modelSlots?: AuxiliaryModelSlots
-  version: 2
-  profile: string
-  revision: number
-  accounts: StoredAccount[]
-  defaultAccountId: string | null
-  sessionDefaults?: SessionDefaults
-  childEngines?: ChildEngineSettings
-  /** Defaults-only writes must preserve the existing YAML provider overlay. */
-  inheritProvider?: true
-}
 const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,47}$/
 function accountId(value: unknown): string {
   if (typeof value !== 'string' || !ACCOUNT.test(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
@@ -252,7 +242,6 @@ function legacyAccount(id: string): string {
 }
 
 const LOCK_FILE = 'configuration-lock.sqlite'
-const MAX_MODELS = 4096
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const MODEL = /^[^\p{Cc}\p{Z}\s]{1,256}$/u
 const SAFE_TEXT = /^[^\p{Cc}]*$/u
@@ -274,41 +263,10 @@ function acceptedChildEngines(value: unknown): ChildEngineSettings | undefined {
   return engines
 }
 
-function retainedConfiguration(current: StoredConfiguration | undefined) {
-  return {
-    ...(current?.roleSelections === undefined ? {} : { roleSelections: current.roleSelections }),
-    ...(current?.application === undefined ? {} : { application: current.application }),
-    ...(current?.modelSlots === undefined ? {} : { modelSlots: current.modelSlots }),
-    ...(current?.sessionDefaults === undefined ? {} : { sessionDefaults: current.sessionDefaults }),
-    ...(current?.childEngines === undefined ? {} : { childEngines: current.childEngines }),
-  }
-}
-
-function inputObject(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
-}
-
-function stringField(value: unknown, max: number, nonempty = true): string {
-  if (
-    typeof value !== 'string' ||
-    value.length > max ||
-    !SAFE_TEXT.test(value) ||
-    (nonempty && value.length === 0)
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
-}
-
 function parseApiKey(value: unknown): string {
   const key = stringField(value, 65_536)
   if (!isUsableCredential(key)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
   return key.trim()
-}
-
-function parseModel(value: unknown): string {
-  if (typeof value !== 'string' || !MODEL.test(value)) throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return value
 }
 
 function providerEndpoint(entry: ConfigurationProvider, value: unknown): string {
@@ -327,13 +285,7 @@ function parseTestInput(value: unknown): {
   credentialRef?: string
   model?: string
 } {
-  const input = inputObject(value)
-  if (
-    !Object.keys(input).every((key) =>
-      ['providerId', 'baseUrl', 'apiKey', 'credentialRef', 'accountId', 'model'].includes(key),
-    )
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  const input = testRequest(value)
   const entry = providerFor(input.providerId)
   const baseUrl = providerEndpoint(entry, input.baseUrl)
   if (entry.id === CODEX_ID && input.apiKey !== undefined)
@@ -355,61 +307,6 @@ function parseTestInput(value: unknown): {
       ? {}
       : { credentialRef: parsePayloadOnlyCredentialRef(input.credentialRef, entry.api) }),
     ...(input.model === undefined ? {} : { model: parseModel(input.model) }),
-  }
-}
-
-function parseSaveInput(value: unknown): {
-  entry: ConfigurationProvider
-  baseUrl: string
-  model: string
-  expectedRevision?: number
-  apiKey?: string
-  models?: unknown
-  credentialRef?: string
-} {
-  const input = inputObject(value)
-  if (
-    !Object.keys(input).every((key) =>
-      [
-        'providerId',
-        'baseUrl',
-        'apiKey',
-        'model',
-        'models',
-        'credentialRef',
-        'expectedRevision',
-        'accountId',
-        'label',
-        'enabled',
-        'makeDefault',
-        'defaultSettings',
-        'networkTimeouts',
-      ].includes(key),
-    )
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  const parsed = parseTestInput({
-    providerId: input.providerId,
-    ...(input.baseUrl === undefined ? {} : { baseUrl: input.baseUrl }),
-    ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
-  })
-  // Compatible accounts declare models; catalogue accounts may only override known models
-  // through input-only rows. Credential references remain exclusive to payload accounts.
-  if (!isPayloadOnlyEntry(parsed.entry) && input.credentialRef)
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  if (input.networkTimeouts !== undefined) checkedNetworkTimeouts(input.networkTimeouts)
-  const model = parseModel(input.model)
-  if (
-    input.expectedRevision !== undefined &&
-    (!Number.isSafeInteger(input.expectedRevision) || (input.expectedRevision as number) < 0)
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return {
-    ...parsed,
-    model,
-    ...(input.models === undefined ? {} : { models: input.models }),
-    ...(input.credentialRef === undefined ? {} : { credentialRef: stringField(input.credentialRef, 2048) }),
-    ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision as number }),
   }
 }
 
@@ -505,7 +402,9 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
   for (const row of value.accounts) {
     if (
       !isRecord(row) ||
-      ![9, 10, 11].includes(Object.keys(row).length) ||
+      ![9, 10, 11].includes(
+        Object.keys(row).filter((key) => key !== 'modelSelection' && key !== 'modelOverrides').length,
+      ) ||
       !Object.keys(row).every((key) =>
         [
           'id',
@@ -519,6 +418,8 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
           'enabled',
           'authType',
           'networkTimeouts',
+          'modelSelection',
+          'modelOverrides',
         ].includes(key),
       ) ||
       typeof row.accountId !== 'string' ||
@@ -547,6 +448,10 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
           ? 'oauth'
           : 'api-key'
     const entry = providerFor(decoded.provider.id, authType)
+    if (compatible.isCompatibleEntry(entry) || dynamicChat(entry, authType))
+      decoded.provider.models = decoded.provider.models.map((model) =>
+        compatible.upgradeLegacyLimits(model, knownModel),
+      )
     const route = row.route
     if (typeof route !== 'string') return undefined
     if (
@@ -578,6 +483,8 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
     if (!validRef && !legacyRef && !genericRef) return undefined
     accounts.push({
       ...decoded.provider,
+      ...(row.modelSelection === undefined ? {} : { modelSelection: row.modelSelection as string[] }),
+      ...(row.modelOverrides === undefined ? {} : { modelOverrides: row.modelOverrides as ConfigModel[] }),
       accountId: row.accountId,
       label: row.label,
       route,
@@ -627,18 +534,6 @@ function decodeState(value: unknown, profile: string): StoredConfiguration | und
   }
 }
 
-function checkedDefaults(model: ConfigModel, value: unknown): ModelSettings {
-  const settings = normalizeModelSettings(value)
-  if (
-    !settings ||
-    !supportsModelSettings(model, settings) ||
-    (settings.contextWindow !== undefined &&
-      settings.contextWindow < minimumContextBudget(model.contextWindow))
-  )
-    throw new ConfigurationError('CONFIG_INVALID_INPUT')
-  return settings
-}
-
 export function createConfigurationService(
   options: ConfigurationServiceOptions,
 ): ConfigurationService &
@@ -658,7 +553,7 @@ export function createConfigurationService(
   const request = options.request ?? deploymentFetch
   const credentialStore = createCredentialStore({ root: home })
   let loading: Promise<StoredConfiguration | undefined> | undefined
-  const dynamic = dynamicCatalogues(isChatModelId)
+  const dynamic = dynamicCatalogues(isChatModelId, knownModel)
   const savedApplications = new WeakMap<ConfigSnapshot, () => void>()
   const staticCatalogue = providerCatalogues()
   let saveTail: Promise<unknown> = Promise.resolve({
@@ -690,7 +585,7 @@ export function createConfigurationService(
   const loadState = async (): Promise<StoredConfiguration | undefined> => {
     if (loading) return loading
     loading = (async () => {
-      const stored = await readModelConfiguration(configPath)
+      const stored = await readModelConfiguration(configPath, modelRole)
       if (stored !== undefined) {
         const state = decodeState(stored, profile)
         if (!state) throw new ConfigurationError('CONFIG_INVALID_STATE', configPath)
@@ -716,6 +611,17 @@ export function createConfigurationService(
       configuredCredential(row.credentialRef, providerFor(row.id, row.authType), row.authType),
     )
 
+  // Some older editors expanded subscriptions to the static catalogue. Restrict
+  // those rows at read time as well, without rewriting the user's configuration.
+  const entitledModels = async (row: StoredAccount) => {
+    if (row.authType !== 'oauth') return row.models
+    const credential = await readCredential(row.credentialRef)
+    if (!isSubscriptionCredential(credential, row.id)) return []
+    if (!credential.availableModelIds) return row.models
+    const allowed = new Set(credential.availableModelIds)
+    return row.models.filter((model) => allowed.has(model.id))
+  }
+
   const accountSnapshot = async (
     row: StoredAccount,
     revision: number,
@@ -730,8 +636,12 @@ export function createConfigurationService(
         : []
       : compatible.declaresModels(entry)
         ? chatModels.models(row.models, isPayloadOnlyEntry(entry), inputs)
-        : await staticAccountModels(staticCatalogue(entry), row, unavailable ?? new Set())
-    return projectConfigAccount(row, models, availability)
+        : await staticAccountModels(
+            staticCatalogue(entry),
+            availability.credentialConfigured ? { ...row, models: await entitledModels(row) } : row,
+            unavailable ?? new Set(),
+          )
+    return projectConfigAccount(row, selectedModels(models, row), availability)
   }
 
   const snapshot = async (state: StoredConfiguration | undefined): Promise<ConfigSnapshot> => {
@@ -795,13 +705,14 @@ export function createConfigurationService(
         return result
       const saved = dynamicChat(entry, row.authType)
         ? await installedModels(row, state!.revision)
-        : row.models
+        : await entitledModels(row)
       const records = new Map(
         catalogueRecords(
           { ...entry, baseUrl: row.baseUrl },
           row.authType,
           saved,
           (await staticCatalogue(entry)).records,
+          knownModel,
         ).map(({ record }) => [record.id, record]),
       )
       const api = (record: ModelRecord) =>
@@ -837,15 +748,34 @@ export function createConfigurationService(
     return row
   }
 
+  const subscriptionProbe = async (row: StoredAccount, reset: Set<string>, callerSignal?: AbortSignal) => {
+    const provider = getSubscriptionProvider(row.id)
+    if (!provider) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
+    const timeout = AbortSignal.timeout(45_000)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
+    const store = subscriptionCredentials(home, row.credentialRef, provider.id)
+    try {
+      const runtime = subscriptionAuth(provider.id, store)
+      const auth = await runtime.resolve(signal)
+      const saved = reset.size ? explicitModelInputs(row.models, reset) : row.models
+      const models = configModels(await runtime.available(signal), saved)
+      return { models, verify: (model: string) => verifySubscriptionAuth(provider.id, auth, model, signal) }
+    } catch (error) {
+      if (error instanceof ConfigurationError) throw error
+      throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
+    }
+  }
+
   const test = async (
     input: ConfigTestInput,
     callerSignal?: AbortSignal,
     reset = new Set<string>(),
-    mode: 'read' | 'test' | 'save' = 'test',
+    mode: 'read' | 'test' | 'save' | 'editor' | 'preview' = 'test',
     changed?: () => Promise<void>,
   ): Promise<ConfigTestResult> => {
     callerSignal?.throwIfAborted()
     const parsed = parseTestInput(input)
+    if (input.previewOnly) mode = 'preview'
     const state = await loadState()
     const accountRow = selectedAccount(state, input)
     const row =
@@ -882,60 +812,66 @@ export function createConfigurationService(
         },
         { request, signal: callerSignal ?? new AbortController().signal, readCredential, list },
       )
-    if (compatible.isCompatibleEntry(parsed.entry))
-      return chatModels.testCompatibleAccount(
-        { entry: parsed.entry, baseUrl, apiKey: parsed.apiKey, row },
-        { list, readCredential, catalogFacts },
-      )
     const { storedCredential, sameConnection } = await catalogueConnection(
       row,
       baseUrl,
       parsed.apiKey,
       readCredential,
     )
-    let models = configModels(
+    const savedKey =
+      storedCredential?.kind === 'api-key' && storedCredential.provider === parsed.entry.id
+        ? storedCredential.value
+        : undefined
+    // All API-key listings confirm the same saved connection in the same way.
+    const matched = sameConnection && savedKey !== undefined ? accountRow : undefined
+    const preview = (result: ConfigTestResult, published?: () => Set<string> | undefined) =>
+      input.includeRetainedModels && matched
+        ? previewRetained(
+            result,
+            published ? withBoundChoices(matched, state?.modelSlots) : matched,
+            published?.(),
+          )
+        : result
+    if (compatible.isCompatibleEntry(parsed.entry))
+      return preview(
+        await chatModels.testCompatibleAccount(
+          {
+            entry: parsed.entry,
+            baseUrl,
+            apiKey: parsed.apiKey ?? (savedKey === compatible.KEYLESS_CREDENTIAL ? undefined : savedKey),
+            saved: matched ? row?.models : undefined,
+            preview: mode === 'preview',
+            saving: mode === 'save',
+          },
+          { list, catalogFacts },
+        ),
+      )
+    if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
+      if (!isSubscriptionCredential(storedCredential, row.id)) return { models: [], verified: false }
+      const probe = await subscriptionProbe(row, reset, callerSignal)
+      const model = parsed.model ?? row.model
+      if (!probe.models.some((entry) => entry.id === model))
+        throw new ConfigurationError('CONFIG_SUBSCRIPTION_MODEL')
+      await probe.verify(model)
+      return { models: probe.models, verified: true }
+    }
+    const models = configModels(
       (await staticCatalogue(parsed.entry)).records,
       sameConnection ? row?.models : undefined,
     )
-    if (row?.authType === 'oauth' && parsed.apiKey === undefined) {
-      const provider = getSubscriptionProvider(row.id)
-      if (!provider || !isSubscriptionCredential(storedCredential, row.id)) return { models, verified: false }
-      try {
-        const timeout = AbortSignal.timeout(45_000)
-        const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
-        const store = subscriptionCredentials(home, row.credentialRef, provider.id)
-        const runtime = subscriptionAuth(provider.id, store)
-        const auth = await runtime.resolve(signal)
-        models = configModels(await runtime.available(signal), row.models)
-        const model = parsed.model ?? row.model
-        if (!models.some((entry) => entry.id === model))
-          throw new ConfigurationError('CONFIG_SUBSCRIPTION_MODEL')
-        await verifySubscriptionAuth(provider.id, auth, model, signal)
-        return { models, verified: true }
-      } catch (error) {
-        if (error instanceof ConfigurationError) throw error
-        throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
-      }
-    }
-    if (
-      parsed.apiKey === undefined &&
-      (storedCredential === null ||
-        storedCredential.kind !== 'api-key' ||
-        storedCredential.provider !== parsed.entry.id ||
-        !isUsableCredential(storedCredential.value))
-    )
+    const key = parsed.apiKey ?? savedKey
+    if (key === undefined || (parsed.apiKey === undefined && !isUsableCredential(key)))
       return { models: dynamicChat(parsed.entry, 'api-key') ? [] : models, verified: false }
-    const key = parsed.apiKey ?? (storedCredential?.kind === 'api-key' ? storedCredential.value : undefined)
-    if (key === undefined) return { models, verified: false }
-    if (dynamicChat(parsed.entry, 'api-key'))
-      return testDynamicAccount(dynamic, {
-        scope: {
-          provider: parsed.entry.id,
-          account: row?.accountId ?? input.accountId ?? legacyAccount(parsed.entry.id),
-          endpoint: baseUrl,
-          key,
-          revision: state?.revision ?? 0,
-        },
+    if (dynamicChat(parsed.entry, 'api-key')) {
+      const scope = {
+        provider: parsed.entry.id,
+        account: row?.accountId ?? input.accountId ?? legacyAccount(parsed.entry.id),
+        endpoint: baseUrl,
+        key,
+        revision: state?.revision ?? 0,
+      }
+      const result = await testDynamicAccount(dynamic, {
+        scope,
         row,
         model: input.model,
         mode,
@@ -945,26 +881,37 @@ export function createConfigurationService(
         revision: async () => (await loadState())?.revision ?? 0,
         list: () => list(parsed.entry.api, baseUrl, key),
       })
+      return preview(result, () => dynamic.publishedIds(scope))
+    }
     const probed = await list(parsed.entry.api, baseUrl, key)
     if (!('ids' in probed)) return { models, verified: false, catalogueError: probed.failure }
-    return staticListing(probed, models, baseUrl === parsed.entry.baseUrl)
+    return preview(staticListing(probed, models, baseUrl === parsed.entry.baseUrl))
   }
 
   const installedModels = (row: StoredAccount, revision: number) =>
     installedDynamicModels(dynamic, row, revision, readCredential, () =>
       test({ accountId: row.accountId, providerId: row.id }, undefined, new Set(), 'read'),
-    )
+    ).then((models) => selectedModels(models, row))
 
   const persistState = async (state: StoredConfiguration, presentationOnly = false): Promise<void> => {
     if (!presentationOnly) state.executionRevision = state.revision
     await ensureDirectory(home)
     await ensureDirectory(join(home, 'profiles'))
     await ensureDirectory(profileDir)
-    await writeModelConfiguration(configPath, state)
+    await writeModelConfiguration(configPath, state, modelRole)
+  }
+
+  // Use the same transport split as profileInput, including the default-dependent primary route.
+  const bindingRoutes = (row: StoredAccount) => {
+    if (row.authType !== 'oauth') return [row]
+    const provider = getSubscriptionProvider(row.id)
+    if (!provider) throw new ConfigurationError('CONFIG_UNKNOWN_PROVIDER')
+    const records = catalogueRecords(provider, row.authType, row.models, provider.models(), knownModel)
+    return configuredRoutes(row, provider.api, records)
   }
 
   const saveInternal = async (input: ConfigSaveInput): Promise<ConfigSnapshot> => {
-    const parsed = parseSaveInput(input)
+    const parsed = parseSaveInput(input, parseTestInput)
     chatModels.requireModel(parsed.model, isPayloadOnlyEntry(parsed.entry))
     const current = await loadState()
     const revision = current?.revision ?? 0
@@ -1004,6 +951,7 @@ export function createConfigurationService(
         label,
         baseUrl,
       })
+      if (existing) requireBoundModels([existing], [row], current?.modelSlots)
       if (!(await configuredCredential(row.credentialRef, entry, 'api-key')))
         throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
       const next: StoredConfiguration = {
@@ -1017,63 +965,93 @@ export function createConfigurationService(
       await persistState(next)
       return snapshot(next)
     }
-    const labelOnlyUpdate =
-      !!existing &&
-      parsed.apiKey === undefined &&
-      input.enabled === undefined &&
-      input.makeDefault === undefined &&
-      existing.id === parsed.entry.id &&
-      existing.baseUrl === baseUrl &&
-      existing.model === parsed.model &&
-      existing.label !== label &&
-      parsed.models === undefined
     const probe = {
       providerId: entry.id,
       accountId: id,
       baseUrl,
       ...(parsed.apiKey === undefined ? {} : { apiKey: parsed.apiKey }),
     }
+    const { sameConnection, storedCredential } = await catalogueConnection(
+      existing,
+      baseUrl,
+      parsed.apiKey,
+      readCredential,
+    )
+    const prior = sameConnection ? existing : undefined
+    const isDynamic = dynamicChat(entry, oauthEntry ? 'oauth' : 'api-key')
+    const source = oauthEntry
+      ? 'subscription'
+      : compatible.isCompatibleEntry(entry)
+        ? 'declared'
+        : isDynamic
+          ? 'dynamic'
+          : 'static'
+    const policy = catalogueEditPolicy(input, prior, source)
+    const visibleIds =
+      input.modelSelection &&
+      prior &&
+      (input.preserveModelSelection || (input.removedModelIds === undefined && prior.modelSelection)) &&
+      storedCredential?.kind === 'api-key' &&
+      dynamicChat(entry, prior.authType)
+        ? dynamic.publishedIds(
+            { provider: entry.id, account: id, endpoint: baseUrl, key: storedCredential.value, revision },
+            input.preserveModelSelection ? input.modelSelection : undefined,
+          )
+        : undefined
     const reset = resetInputOverrides(parsed.models)
-    const result = labelOnlyUpdate
-      ? {
-          models:
-            existing.enabled && dynamicChat(entry, existing.authType)
-              ? await installedModels(existing, revision)
-              : structuredClone(existing.models),
-          verified: true,
-        }
-      : compatible.isCompatibleEntry(entry) && parsed.models !== undefined
-        ? { models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input), verified: true }
-        : oauthEntry
+    const subscription =
+      oauthEntry && policy !== 'legacy-rename' ? await subscriptionProbe(existing, reset) : undefined
+    const result =
+      prior && (policy === 'legacy-rename' || policy === 'reuse-saved')
+        ? {
+            models: prior.enabled && isDynamic ? await installedModels(prior, revision) : prior.models,
+            verified: true,
+          }
+        : source === 'declared' && parsed.models !== undefined
           ? {
-              models: configModels((await staticCatalogue(entry)).records, existing?.models),
+              models: chatModels.compatibleModels(entry, baseUrl, parsed.models, input, prior?.models),
               verified: true,
             }
-          : await test({ ...probe, model: parsed.model }, undefined, reset, 'save')
-    if (compatible.isCompatibleEntry(entry) && parsed.models !== undefined)
-      result.models = await compatible.reconcileDeclaredInputs(result.models, reset, () =>
+          : subscription
+            ? { models: subscription.models, verified: true }
+            : await test(
+                isDynamic && prior?.model === parsed.model ? probe : { ...probe, model: parsed.model },
+                undefined,
+                reset,
+                input.modelSelection ? 'editor' : 'save',
+              )
+    if (source === 'declared' && parsed.models !== undefined)
+      result.models = await compatible.reconcileDeclaredModels(result.models, reset, () =>
         test(probe, undefined, reset, 'save'),
       )
-    if (!compatible.declaresModels(entry)) result.models = applyInputOverrides(result.models, parsed.models)
-    if (!result.verified) throw new ConfigurationError('CONFIG_TEST_FAILED')
+    if (!result.verified && policy !== 'allow-installed') throw new ConfigurationError('CONFIG_TEST_FAILED')
+    const liveIds = new Set(result.models.map((m) => m.id))
+    const prepared =
+      policy === 'reuse-saved' && prior
+        ? prior
+        : prepareModels(
+            input,
+            result.models,
+            source === 'declared',
+            isDynamic && prior ? withBoundChoices(prior, current?.modelSlots) : prior,
+            visibleIds,
+            isDynamic,
+          )
+    result.models = prepared.models
+    if (existing && current?.modelSlots)
+      requireBoundModels(
+        bindingRoutes(existing),
+        bindingRoutes({
+          ...existing,
+          model: parsed.model,
+          models: result.models,
+          authType: oauthEntry ? 'oauth' : 'api-key',
+        }),
+        current.modelSlots,
+      )
     if (!result.models.some((model) => model.id === parsed.model))
       throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
-    if (oauthEntry && !labelOnlyUpdate) {
-      if (!existing) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
-      const signal = AbortSignal.timeout(45_000)
-      const provider = getSubscriptionProvider(existing.id)
-      if (!provider) throw new ConfigurationError('CONFIG_CREDENTIAL_REQUIRED')
-      let auth: Awaited<ReturnType<typeof subscriptionCredentialAuth>>
-      try {
-        auth = await subscriptionAuth(
-          provider.id,
-          subscriptionCredentials(home, existing.credentialRef, provider.id),
-        ).resolve(signal)
-      } catch {
-        throw new ConfigurationError('CONFIG_SUBSCRIPTION_AUTH')
-      }
-      await verifySubscriptionAuth(provider.id, auth, parsed.model, signal)
-    }
+    await subscription?.verify(parsed.model)
     const before =
       existing && parsed.apiKey === undefined ? await readCredential(existing.credentialRef) : null
     const key =
@@ -1098,6 +1076,7 @@ export function createConfigurationService(
           ? { networkTimeouts: existing.networkTimeouts }
           : {}
         : { networkTimeouts: checkedNetworkTimeouts(input.networkTimeouts) }),
+      ...copyPreferences(prepared),
       models: result.models.map((model) => {
         const defaults =
           model.id === parsed.model && input.defaultSettings !== undefined
@@ -1144,7 +1123,7 @@ export function createConfigurationService(
       key && row.enabled && dynamicChat(entry, row.authType)
         ? dynamic.saved(
             { provider: entry.id, account: id, endpoint: baseUrl, key, revision: nextRevision },
-            row.models,
+            row.models.filter((m) => liveIds.has(m.id)),
           )
         : undefined
     const resultSnapshot = await snapshot(next)
@@ -1198,7 +1177,13 @@ export function createConfigurationService(
           : entry,
       )
     const modelSlots = structuredClone(state.modelSlots)
-    if (input.action === 'remove') pruneRemovedAccountSlots(modelSlots, id, row.route, accounts)
+    if (input.action === 'remove' && modelSlots)
+      pruneRemovedAccountSlots(
+        modelSlots,
+        id,
+        bindingRoutes(row).map((r) => r.route),
+        accounts,
+      )
     const next: StoredConfiguration = {
       ...state,
       revision: state.revision + 1,
@@ -1291,7 +1276,7 @@ export function createConfigurationService(
           accountRef(providerFor(input.providerId, 'oauth'), profile, input.accountId, revision) +
           '-g' +
           randomUUID().replaceAll('-', '')
-        const models = subscriptionModels(input.providerId, credential).map((record) => {
+        const available = subscriptionModels(input.providerId, credential).map((record) => {
           const projected = configModel(
             record,
             existing?.models.find((m) => m.id === record.id),
@@ -1303,6 +1288,7 @@ export function createConfigurationService(
             ...(defaults === undefined ? {} : { defaultSettings: checkedDefaults(projected, defaults) }),
           }
         })
+        const models = selectedModels(available, existing ?? {})
         if (!models.some((m) => m.id === model)) throw new ConfigurationError('CONFIG_MODEL_UNAVAILABLE')
         const store = subscriptionCredentials(home, ref, input.providerId)
         await store.modify(input.providerId, async () => credential, { signal })
@@ -1315,6 +1301,7 @@ export function createConfigurationService(
             route: existing?.route ?? `account-${input.accountId}`,
             baseUrl: providerFor(input.providerId, 'oauth').baseUrl,
             credentialRef: ref,
+            ...copyPreferences(existing),
             models,
             model,
             enabled: existing?.enabled ?? true,
@@ -1333,6 +1320,8 @@ export function createConfigurationService(
             defaultAccountId: current?.defaultAccountId ?? (row.enabled ? row.accountId : null),
             ...retainedConfiguration(current),
           }
+          if (existing && current?.modelSlots)
+            requireBoundModels(bindingRoutes(existing), bindingRoutes(row), current.modelSlots)
           await persistState(next)
           return snapshot(next)
         } catch (error) {
@@ -1345,6 +1334,8 @@ export function createConfigurationService(
     },
   })
   return {
+    modelEditor: true,
+    explicitModelRemovals: true,
     oauth,
     savedCatalogueApplied: (snapshot) => savedApplications.get(snapshot)?.(),
     get,
@@ -1410,7 +1401,10 @@ export function createConfigurationService(
           revision: input.revision + 1,
           modelSlots: structuredClone(input.slots),
         }
-        await persistState(next)
+        // Fast and verifier are read directly. Only media changes require Host publication.
+        const publish = mediaSlotsChanged(current?.modelSlots, input.slots)
+        if (!publish) next.executionRevision = current?.executionRevision ?? current?.revision ?? 0
+        await persistState(next, !publish)
         return slotsSnapshot(next)
       }),
     async sessionDefaults() {
@@ -1502,12 +1496,13 @@ export function createConfigurationService(
           const catalogue = await staticCatalogue(entry)
           const saved = dynamicChat(entry, row.authType)
             ? await installedModels(row, state.revision)
-            : row.models
+            : await entitledModels(row)
           const records = catalogueRecords(
             { ...entry, baseUrl: row.baseUrl },
             row.authType,
             saved,
             catalogue.records,
+            knownModel,
           )
           return configuredRoutes(row, entry.api, records)
         }),

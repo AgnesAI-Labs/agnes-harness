@@ -16,7 +16,9 @@ export type AdminDocsBackend = {
   get(params: PackageDocsGetParams, epoch: string, signal: AbortSignal): Promise<unknown>
 }
 
-export function parseAdminDocsBody(body: unknown): { params: Record<string, unknown>; epoch: string } | undefined {
+export function parseAdminDocsBody(
+  body: unknown,
+): { params: Record<string, unknown>; epoch: string } | undefined {
   if (!body || typeof body !== 'object' || Array.isArray(body) || !('docsConnectionEpoch' in body)) return
   const { docsConnectionEpoch: epoch, ...params } = body
   if (typeof epoch === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?![\s\S])/.test(epoch))
@@ -40,7 +42,8 @@ export async function readPackageAdminContext(
     inventory = await options.invoke('list', {
       profile: configured.profile,
       ...(additiveRequested && backendFeatures.includes('packages.additive-ui.v1')
-        ? { includeAdditiveUi: true } : {}),
+        ? { includeAdditiveUi: true }
+        : {}),
     })
     if (!additiveRequested) backendFeatures = (await options.backendFeatures?.()) ?? []
     return inventory
@@ -56,7 +59,8 @@ export async function readPackageAdminContext(
         ...new Set([
           ...(configured.features ?? []).filter(
             (feature) =>
-              feature !== PACKAGE_DOCS_FEATURE && feature !== 'packages.additive-ui.v1' &&
+              feature !== PACKAGE_DOCS_FEATURE &&
+              feature !== 'packages.additive-ui.v1' &&
               !feature.startsWith('packages.community-discovery.'),
           ),
           ...backendFeatures.filter((feature) => feature !== PACKAGE_DOCS_FEATURE),

@@ -64,6 +64,10 @@ export async function profileServiceCommand(
 ): Promise<unknown> {
   const p = cmd.params
   switch (cmd.method) {
+    case 'configuration.refreshMedia':
+      if (!host?.refreshMediaCredentials) throw new Error('media refresh requires an assembled Host')
+      await host.refreshMediaCredentials()
+      return { ok: true }
     case 'channels.clear':
       if (!host?.clearChannelState || typeof p.packageId !== 'string') throw rpcError('CAPABILITY_DENIED')
       host.clearChannelState(p.packageId)
@@ -270,6 +274,7 @@ export async function profileServiceCommand(
 }
 
 export const isProfileCommand = (method: string) =>
+  method === 'configuration.refreshMedia' ||
   [
     'channels.',
     'profileManaged.',

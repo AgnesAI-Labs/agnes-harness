@@ -323,11 +323,11 @@ it.each([
       return result
     })
     expect(await run(session)).toMatchObject({ reason: 'completed' })
-    expect(snapshot).toBeTruthy()
+    if (!snapshot) throw new Error('invocation boundary was never recorded')
     const reopened = setup(
       [textTurn('cold final')],
       {},
-      { storage: MemoryStorage.fromEvents('cold', snapshot!, { opCells }) },
+      { storage: MemoryStorage.fromEvents('cold', snapshot, { opCells }) },
     )
     reopened.k.tools.add(tool, { source: 'test', trust: 'builtin' })
     const cold = await reopened.k.session('cold', options)
@@ -354,7 +354,11 @@ it.each([
         },
       })
       expect(reopened.provider.calls).toBe(0)
-      expect(await cold.scan({ type: 'tool/call', limit: 10 })).toEqual([])
+      // Tool admission is durable before the dispatch marker. Recovery cannot add a second call.
+      const admitted = snapshot.filter((row) => row.type === 'tool/call')
+      expect(admitted).toHaveLength(boundary === 'uncertain-tool' ? 1 : 0)
+      expect(await cold.scan({ type: 'tool/call', limit: 10 })).toEqual(admitted)
+      expect(executions).toBe(1)
       return
     }
     expect(await run(cold)).toMatchObject({ reason: 'completed' })
@@ -446,6 +450,11 @@ it('compacts at a low-level step boundary and uses the resulting visible history
   expect(await run(session)).toMatchObject({ reason: 'completed' })
   await enqueue(session, 'new user')
   expect(await run(session)).toMatchObject({ reason: 'completed' })
+  const starts = await session.scan({ type: 'turn/start', lane: session.lane, limit: 10 })
+  expect(starts).toHaveLength(2)
+  expect(starts[1]?.sourceEventSeqs).toEqual([starts[0]?.seq])
+  const [end] = await session.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+  expect(end?.sourceEventSeqs).toEqual([starts[1]?.seq])
   const messages = JSON.stringify(f.provider.requests.at(-1)?.messages)
   expect(messages).toContain('SAVED SUMMARY')
   expect(messages).not.toContain('old answer')

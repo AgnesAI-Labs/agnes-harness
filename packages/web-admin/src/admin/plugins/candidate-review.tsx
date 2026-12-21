@@ -1,5 +1,5 @@
 import type { AuthoringCandidate } from '@agnes/protocol'
-import { Badge, Disclosure } from '@agnes/web-ui'
+import { Badge, CapabilityList, Disclosure, FactList } from '@agnes/web-ui'
 import { useMemo, useState } from 'react'
 import { candidateDiff } from './candidate-diff.js'
 
@@ -78,19 +78,21 @@ export function CandidateDelta({ value, t }: { value: AuthoringCandidate; t: Can
     },
   ]
   return (
-    <section data-testid="candidate-capability-delta" aria-label={t('candidates.delta')}>
+    <section
+      className="plugin-review-section"
+      data-testid="candidate-capability-delta"
+      aria-label={t('candidates.delta')}
+    >
       {groups.map((group, i) =>
         group.values.length ? (
-          <div key={group.label}>
-            <h5>{group.label}</h5>
-            <ul>
-              {[...new Set(group.values)].map((text) => (
-                <li key={text}>{text}</li>
-              ))}
-            </ul>
+          <div className="plugin-review-section" key={group.label}>
+            <h5 className="plugin-review-heading">{group.label}</h5>
+            <CapabilityList variant="rows" items={[...new Set(group.values)]} />
           </div>
         ) : i === 0 ? (
-          <p key={group.label}>{t('candidates.noPermissionsAdded')}</p>
+          <p className="plugin-review-empty" key={group.label}>
+            {t('candidates.noPermissionsAdded')}
+          </p>
         ) : null,
       )}
     </section>
@@ -159,28 +161,54 @@ export function CandidateTechnical({ value, t }: { value: AuthoringCandidate; t:
       data-testid="candidate-technical"
       summary={t('candidates.technical')}
     >
-      <dl>
-        <dt>{t('candidates.hash')}</dt>
-        <dd data-testid="candidate-hash">
-          <code>{value.candidateHash}</code>
-        </dd>
-        <dt>{t('candidates.base')}</dt>
-        <dd>
-          <code>{value.baseHash ?? t('candidates.new')}</code>
-        </dd>
-        <dt>{t('candidates.reviewHash')}</dt>
-        <dd data-testid="candidate-review-hash">
-          <code>{value.reviewHash ?? t('candidates.none')}</code>
-        </dd>
-        <dt>{t('candidates.testHash')}</dt>
-        <dd>
-          <code data-testid="candidate-test-hash">{value.tests?.hash ?? t('candidates.tests.none')}</code>
-        </dd>
-        <dt>{t('candidates.provenance')}</dt>
-        <dd data-testid="candidate-origin">
-          <code>{JSON.stringify({ installer: value.installer, ...value.origin }, null, 2)}</code>
-        </dd>
-      </dl>
+      <FactList
+        flat
+        rows={[
+          {
+            key: 'hash',
+            label: t('candidates.hash'),
+            value: <code data-testid="candidate-hash">{value.candidateHash}</code>,
+            mono: true,
+            layout: 'stacked',
+          },
+          {
+            key: 'base',
+            label: t('candidates.base'),
+            value: <code>{value.baseHash ?? t('candidates.new')}</code>,
+            mono: true,
+            layout: value.baseHash ? 'stacked' : undefined,
+          },
+          {
+            key: 'reviewHash',
+            label: t('candidates.reviewHash'),
+            value: (
+              <code data-testid="candidate-review-hash">{value.reviewHash ?? t('candidates.none')}</code>
+            ),
+            mono: true,
+            layout: value.reviewHash ? 'stacked' : undefined,
+          },
+          {
+            key: 'testHash',
+            label: t('candidates.testHash'),
+            value: (
+              <code data-testid="candidate-test-hash">{value.tests?.hash ?? t('candidates.tests.none')}</code>
+            ),
+            mono: true,
+            layout: value.tests?.hash ? 'stacked' : undefined,
+          },
+          {
+            key: 'provenance',
+            label: t('candidates.provenance'),
+            value: (
+              <code data-testid="candidate-origin">
+                {JSON.stringify({ installer: value.installer, ...value.origin }, null, 2)}
+              </code>
+            ),
+            mono: true,
+            layout: 'stacked',
+          },
+        ]}
+      />
       <h5>{t('candidates.rawDelta')}</h5>
       <pre
         role="region"

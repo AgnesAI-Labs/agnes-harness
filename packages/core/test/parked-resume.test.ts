@@ -133,6 +133,16 @@ describe('single-tool parked continuation', () => {
         await checkRestore(legacyReview)
         expect((await run(h)).reason).toBe('completed')
         await checkRestore(false)
+        const rows = await h.log.scan({ limit: 1000 })
+        const resumed = rows.find(
+          (r) => r.type === 'turn/start' && (r.data as { trigger: string }).trigger === 'approval-resume',
+        )!
+        const call = rows.find((r) => r.type === 'tool/call')!
+        expect(resumed.sourceEventSeqs).toContain(call.seq)
+        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)!
+        expect(step.sourceEventSeqs).toEqual([resumed.seq])
+        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)!
+        expect(intent.sourceEventSeqs).toEqual([step.seq])
       } finally {
         await h.session.close()
       }
@@ -423,6 +433,7 @@ describe('single-tool parked continuation', () => {
     const result = (await h.log.scan({ type: 'tool/result', toSeq: h.log.lastSeq }))[0]
     expect(result?.data).toMatchObject({ code: 'AUTHZ_DENIED', isError: true })
     expect(JSON.stringify(h.provider.requests[1]?.messages)).toContain('revoked')
+    expect((await h.session.projectUI()).opState).toBeNull()
   })
 
   it.each([

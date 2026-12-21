@@ -6,6 +6,14 @@ English | [简体中文](contracts-v0.1.zh-CN.md)
 
 This page maintains the author-contract inventory for product v0.1. Extension API is **5.32.0**. Source, schemas and declared package exports define current behavior; pin the source revision. This inventory is not a release or a deployment acceptance report. Record release results with version-matched CI and acceptance evidence.
 
+Tools may declare volatility, reread cost and protected `evidenceFields` in `ToolMeta.resultPolicy`. Compaction engines can read session capabilities from `CompactionInput.contextPipeline`; omission selects legacy behavior. The optional `ToolContext.refReader` binds reads to the Host caller. A policy declaration grants no read authority.
+
+Typed sessions save the admitted result policy on the physical tool call. The `deliveredBytes` field on a result records its measured wire and media cost, including error results. A call without a saved policy uses transient volatility and unavailable reread cost during recovery. A private selection authorizes only its approved bytes. A tool image stays private until its reviewed delivery decision commits with the effect settlement. Recovery promotes each committed image independently and records successful delivery in the originating lane. Historical tool result links require independent delivery evidence. Explicit file deliveries carry their own storage registration.
+
+For typed text results, Core applies a fixed per-result byte limit (`tools.output_max_bytes`, bounded only by the static primary window and parallel batch size for the step—never by current context fullness or a turn accumulator), then requests private storage for sanitized, post-hook text when oversized or above the archive threshold. The Host can approve a smaller range. Oversized approved text is archived with a scoped reference so it can be read back on demand, and each read still requires authorization. Context-window pressure is handled by compaction at checkpoint rather than by refusing tool batches or shrinking individual results.
+
+A new check supersedes the earlier observation of the same source. A missing or failed check leaves the current value unknown. An unchanged file read can point to an earlier visible copy only when both observations match in version, range, authority and complete text. For a shortened result, Core also requires a verified whole-text archive with the same digest.
+
 ## Stability and compatibility policy
 
 **stable** identifies an established author contract selected for compatibility protection in v0.1. **experimental** identifies an evolving contract that must be used with matching source, examples and testkit revisions. Neither label certifies production readiness, platform support, arbitrary plugin isolation or npm availability. The candidate policy takes effect when maintainers accept the product freeze; existing preview revisions remain subject to the [preview policy](../maintainers/versioning.md).

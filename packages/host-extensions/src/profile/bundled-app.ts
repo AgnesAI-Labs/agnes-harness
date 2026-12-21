@@ -109,7 +109,8 @@ export function openBundledApp(
   }
 }
 
-function privateDirectory(path: string): void {
+/** Create an owner-only directory, or accept an existing one that is already private. */
+export function privateDirectory(path: string): void {
   try {
     createPrivateDirectorySync(path)
   } catch (error) {

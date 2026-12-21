@@ -1,4 +1,4 @@
-import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
+import { type Billing, catalogCredits, type ModelRecord, type TokenCounts } from '@agnes/protocol'
 
 /**
  * What a turn cost, from the catalogue the route declared.
@@ -16,13 +16,7 @@ import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
 export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUsd: number): number {
   if (model.pricingUnknown) return Number.NaN
   if (Object.values(model.cost).some((rate) => !Number.isFinite(rate) || rate < 0)) return Number.NaN
-  const usd =
-    (t.input * model.cost.input +
-      t.output * model.cost.output +
-      t.cacheRead * model.cost.cacheRead +
-      t.cacheWrite * model.cost.cacheWrite) /
-    1e6
-  return Math.max(0, Math.round(usd * creditsPerUsd * 1e6) / 1e6)
+  return catalogCredits(model.cost, t, creditsPerUsd)
 }
 
 /**

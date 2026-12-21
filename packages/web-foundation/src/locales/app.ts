@@ -167,7 +167,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.guide.title': 'Guides',
     'app.rightbarTabs': 'Extension panels',
     'app.permission.notice.full':
-      'This session now has full permission and can read and write files inside and outside the workspace.',
+      'Ordinary approvals are automatic. The current command sandbox still applies. Some actions cannot be undone.',
     'app.permission.notice.mode': 'Session permission is set to “{mode}”.',
     'app.permission.newSessionsOnly':
       'A permission level applies to new sessions only. This session stays “{current}”; start a new session to use “{mode}”.',
@@ -315,7 +315,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.permission.sessionNotice': '本会话权限已设为「{mode}」。',
     'app.model.draftNotice': '新会话将使用所选模型。',
     'app.model.updatedNotice': '模型已更新，后续请求将使用所选模型。',
-    'app.model.noAccounts': '尚无启用的模型账户。请在设置中添加或启用账户。',
+    'app.model.noAccounts': '尚无启用的模型账号。请在设置中添加或启用账号。',
     'app.model.savedNotEffective': '配置已保存，但尚未生效；当前继续使用已生效的模型。请在设置中重试保存。',
     'app.model.savedNotice': '模型配置已更新。新会话沿用上次使用的模型；尚未选过时使用新的默认模型。',
     'app.admin.openFailed': '打开管理面板失败，请重试。',
@@ -324,7 +324,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.connection.lost': '与后台的连接已断开；任务是否结束请以后台状态为准。',
     'app.gap.partial': '部分历史事件已不可回放，正在读取后台现有投影。',
     'app.ws.unavailable': 'WebSocket 连接地址不可用。',
-    'app.model.noneUsable': '已连接账户，但还没有可用的模型。',
+    'app.model.noneUsable': '已连接账号，但还没有可用的模型。',
     'app.model.openSettings': '去设置',
     'app.workspaceList.unreadable': '无法读取工作区列表，请稍后重试或直接添加工作目录。',
     'app.session.notFound': '当前后台中找不到这个任务。请从侧栏选择，或新建任务。',
@@ -346,7 +346,7 @@ export const appLocaleCatalog: LocaleCatalog = {
     'app.doc.fallbackTitle': '文档',
     'app.guide.title': '指南',
     'app.rightbarTabs': '扩展面板',
-    'app.permission.notice.full': '本会话已开启完全权限，可读写工作区内外文件。',
+    'app.permission.notice.full': '本会话已开启普通操作自动审批。命令仍沿用当前沙箱设置。部分操作无法撤销。',
     'app.permission.notice.mode': '本会话权限已设为「{mode}」。',
     'app.permission.newSessionsOnly':
       '权限档只对新会话生效。本会话仍为「{current}」，要用「{mode}」请新建会话。',

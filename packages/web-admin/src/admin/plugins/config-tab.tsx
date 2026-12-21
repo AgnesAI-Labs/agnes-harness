@@ -62,6 +62,7 @@ export function PluginConfigTab({
                         api={api}
                         id={id}
                         canSave={!context.readOnly && context.permissions.includes('packages.activate')}
+                        hasSummary={Boolean(settingsSummary)}
                       />
                     )}
                   </div>

@@ -68,7 +68,8 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   snapshotRef.current = snapshot
   const [ids, setIds] = useState<string[]>([]),
     [active, setActive] = useState('')
-  const [error, setError] = useState(''),
+  const [actionError, setActionError] = useState(''),
+    [readError, setReadError] = useState(''),
     [busy, setBusy] = useState(false),
     [inputBlocked, setInputBlocked] = useState(false)
   const pendingInput = useRef<PendingInput | undefined>(undefined)
@@ -130,7 +131,8 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     setIds(stored ?? [])
     setActive(stored?.[0] ?? '')
     setSnapshot({ jobs: [], completions: [] })
-    setError('')
+    setActionError('')
+    setReadError('')
     setNames(sessionId ? terminalNames(sessionId) : {})
   }, [sessionId])
   // A child agent named in the composer tray is a job of this session, so its tab opens here.
@@ -191,7 +193,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
           ],
         }))
         terminalCount.set(session.id, value.jobs.filter(isVisibleTerminalJob).length)
-        setError('')
+        setReadError('')
         const exitedOneShotShell = new Set(
           value.jobs
             .filter((row) => row.owner === 'agent' && row.kind === 'shell' && row.status !== 'running')
@@ -268,7 +270,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
         }
       } catch (cause) {
         if (alive)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
+          setReadError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
       }
     }
     const stop = visiblePoll(poll, 1000)
@@ -322,7 +324,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     try {
       const result = await session.jobsControl(input)
       if (scope.current !== id) return false
-      setError('')
+      setActionError('')
       if ('id' in result.output) {
         const receipt = result.output
         // Render backend-confirmed lifecycle facts immediately; no extra poll is needed to show kill.
@@ -340,7 +342,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       return true
     } catch (cause) {
       if (scope.current === id)
-        setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
+        setActionError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
       return false
     } finally {
       if (scope.current === id) {
@@ -389,10 +391,12 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
 
   // A child agent's `command` is its provider id. Prefer the explicit task label when present; the
   // built-in provider otherwise names the subagent and keeps two children apart with its job id.
+  const shellLabel = (value: string) =>
+    terminalBackend?.platform === 'win32' && value === 'pwsh' ? 'PowerShell' : value
   const name = (row: SessionJob) =>
     names[row.id] ??
     (row.owner === 'human'
-      ? (row.shell ?? row.command)
+      ? shellLabel(row.shell ?? row.command)
       : row.kind === 'child'
         ? row.childLabel ||
           (row.command === 'in-process'
@@ -411,11 +415,12 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   const menuItems = [
     ...terminalShells.map((choice) => ({
       id: choice,
-      label: `${t('workbench.terminal.new')} · ${choice}${choice === shell ? ` · ${t('workbench.terminal.lastUsed')}` : ''}`,
+      label: `${t('workbench.terminal.new')} · ${shellLabel(choice)}${choice === shell ? ` · ${t('workbench.terminal.lastUsed')}` : ''}`,
       disabled: busy,
       onSelect: () => create(choice),
     })),
   ]
+  const error = actionError || readError
   const warning = notice || (job?.truncated ? t('workbench.terminal.truncated') : '')
   return (
     <section
@@ -436,7 +441,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
                 <IconButton
                   name="plus"
                   data-testid="terminal-new"
-                  label={`${t('workbench.terminal.new')} (${shell ?? t('workbench.terminal.defaultShell')})`}
+                  label={`${t('workbench.terminal.new')} (${shell ? shellLabel(shell) : t('workbench.terminal.defaultShell')})`}
                   disabled={busy}
                   onClick={() => create(shell)}
                 />
@@ -508,7 +513,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
                     .jobsControl({ operation: 'resize', jobId: job.id, columns, rows })
                     .catch((cause) => {
                       if (scope.current === id)
-                        setError(
+                        setActionError(
                           appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
                         )
                     })

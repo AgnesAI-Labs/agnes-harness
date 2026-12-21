@@ -2,13 +2,14 @@ import type { Client } from '@agnes/sdk/browser'
 import { type LocaleService, settingsSections } from '@agnes/web-client'
 import {
   Button,
+  reportSuccess,
   SettingsGroup,
   SettingsItem,
   SettingsSelect,
   SettingsToolbar,
   useDocumentLanguage,
 } from '@agnes/web-ui'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { CloudConnectionIndicator } from './cloud-connection-status.js'
 import { cloudFailureText } from './cloud-errors.js'
 import {
@@ -35,6 +36,15 @@ export function CloudConnectionSettings({
   const [credentialRef, setCredentialRef] = useState(state.credentialRef ?? '')
   const [selecting, setSelecting] = useState(false)
   const [error, setError] = useState('')
+  const attempted = useRef<string>()
+  useEffect(() => {
+    if (!attempted.current) return
+    if (state.error) attempted.current = undefined
+    if (state.status === 'ready' && state.credentialRef === attempted.current) {
+      attempted.current = undefined
+      reportSuccess('settings:cloud-connection', catalog.statusReady)
+    }
+  }, [state.status, state.credentialRef, state.error, catalog.statusReady])
   useEffect(() => {
     setSelecting(false)
     setCredentialRef(state.credentialRef ?? '')
@@ -43,18 +53,22 @@ export function CloudConnectionSettings({
     if (!selecting && (state.status !== 'connecting' || Boolean(state.error)))
       setCredentialRef(state.credentialRef ?? '')
   }, [selecting, state.credentialRef, state.status, state.error])
+  const connecting = state.status === 'connecting'
+  const credentialsEmpty = !state.credentialError && state.credentialOptions?.length === 0
+  const hasValidCredential = Boolean(state.credentialOptions?.some((item) => item.id === credentialRef))
   const connect = () => {
-    if (!state.credentialOptions?.some((item) => item.id === credentialRef)) {
+    if (!hasValidCredential) {
       setError(t('keyRequired'))
       return
     }
     setSelecting(false)
+    attempted.current = credentialRef
     onAction({ action: 'connect', credentialRef })
     setError('')
   }
   return (
     <>
-      <SettingsGroup>
+      <SettingsGroup id="cloud-connection-status">
         <SettingsItem label={t('cloudStatus')} description={t('cloudHelp')}>
           <CloudConnectionIndicator status={state.status} t={t} />
         </SettingsItem>
@@ -62,7 +76,7 @@ export function CloudConnectionSettings({
           <SettingsSelect
             id="cloud-service-credential"
             value={credentialRef}
-            disabled={!state.credentialOptions || state.status === 'connecting'}
+            disabled={!state.credentialOptions || connecting}
             onFocus={() => onAction({ action: 'refresh-credentials' })}
             onChange={(event) => {
               setSelecting(true)
@@ -70,9 +84,7 @@ export function CloudConnectionSettings({
               setError('')
             }}
           >
-            <option value="">
-              {state.credentialOptions?.length ? t('keyRequired') : t('credentialsEmpty')}
-            </option>
+            <option value="">{credentialsEmpty ? t('credentialsEmpty') : t('keyRequired')}</option>
             {state.credentialOptions?.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.label}
@@ -83,7 +95,11 @@ export function CloudConnectionSettings({
             ))}
           </SettingsSelect>
           <SettingsToolbar>
-            <Button appearance="ghost" onClick={() => onAction({ action: 'manage-credentials' })}>
+            <Button
+              appearance="ghost"
+              data-testid="cloud-manage-credentials"
+              onClick={() => onAction({ action: 'manage-credentials' })}
+            >
               {t('manageCredentials')}
             </Button>
             <Button appearance="ghost" onClick={() => onAction({ action: 'refresh-credentials' })}>
@@ -99,8 +115,14 @@ export function CloudConnectionSettings({
         </p>
       )}
       <SettingsToolbar>
-        <Button appearance="primary" disabled={state.status === 'connecting'} onClick={connect}>
-          {t('saveConnect')}
+        <Button
+          appearance="primary"
+          loading={connecting}
+          disabled={!state.credentialOptions?.length || connecting}
+          {...(credentialsEmpty && !connecting ? { disabledReason: t('credentialsEmpty') } : {})}
+          onClick={connect}
+        >
+          {t(connecting ? 'statusConnecting' : 'saveConnect')}
         </Button>
         {state.origin && (
           <>
@@ -132,11 +154,11 @@ export function installCloudConnectionSettings(
   })
   const sectionOff = settingsSections.register({
     id: CLOUD_SETTINGS_SECTION,
-    group: 'advanced',
+    group: 'cloud-connection',
     order: 35,
     icon: 'globe',
     titleKey: 'settings-shell.page.cloud-connection',
-    groupTitleKey: 'settings-shell.advanced',
+    groupTitleKey: 'settings-shell.page.cloud-connection',
     runtimeCatalog: false,
     component: CloudConnectionSection,
   })

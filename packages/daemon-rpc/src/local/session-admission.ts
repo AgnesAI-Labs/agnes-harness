@@ -4,6 +4,7 @@ import type {
 } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceBindingEnvelope, WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
 import type { Host, WorkspaceBinding } from '@agnes/host'
+import type { LocalContext } from './methods/acp.js'
 
 export class SessionAdmissionDenied extends Error {
   readonly reason = 'session owner unavailable' as const
@@ -16,6 +17,21 @@ export class SessionAdmissionDenied extends Error {
 export type SessionAdmissionPort = {
   reserve(sessionKey: string, cwd: string): Promise<{ binding: WorkspaceBinding; reservedNew: boolean }>
   activate(sessionKey: string, reservedNew: boolean): void
+}
+
+/** Ownership may be active before the worker has written the ledger. Only a confirmed empty
+ * ledger and the original principal's new-session reservation permit replaying creation. */
+export async function unfinishedNewSession(
+  cx: Pick<LocalContext, 'hasSessionLedger' | 'registry' | 'sessionOwnership'>,
+  key: string,
+  principalId: string,
+): Promise<boolean> {
+  try {
+    if (cx.registry.get(key) || !cx.sessionOwnership?.ownsNewReservation(key, principalId)) return false
+    return (await cx.hasSessionLedger?.(key)) === false && cx.registry.get(key) === undefined
+  } catch {
+    return false
+  }
 }
 
 /**

@@ -51,9 +51,22 @@ afterEach(async () => {
 const chunk = (body: object) =>
   `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'flash', ...body })}\n\n`
 
-type SentMessage = { role: string; content?: unknown; reasoning_content?: string }
+type SentMessage = {
+  role: string
+  content?: unknown
+  reasoning_content?: string
+  tool_calls?: Array<Record<string, unknown>>
+}
 
-async function listen(bodies: Array<{ messages: SentMessage[] }>): Promise<string> {
+async function listen(
+  bodies: Array<{ messages: SentMessage[] }>,
+  deltas: object[] = [
+    { reasoning_content: 'first, ' },
+    { reasoning_content: 'then this' },
+    { content: 'answer' },
+  ],
+  finishReason = 'stop',
+): Promise<string> {
   server = createServer((request, response) => {
     let raw = ''
     request.on('data', (part) => {
@@ -62,15 +75,11 @@ async function listen(bodies: Array<{ messages: SentMessage[] }>): Promise<strin
     request.on('end', () => {
       bodies.push(JSON.parse(raw))
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
-      for (const delta of [
-        { reasoning_content: 'first, ' },
-        { reasoning_content: 'then this' },
-        { content: 'answer' },
-      ])
+      for (const delta of deltas)
         response.write(chunk({ choices: [{ index: 0, delta, finish_reason: null }] }))
       response.write(
         chunk({
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
           usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 },
         }),
       )
@@ -160,3 +169,85 @@ describe('replaying the previous step reasoning', () => {
     expect(replayed?.reasoning_content).toBe('first, then this')
   })
 })
+
+it.each([false, true])(
+  'replays parallel Gemini calls after ids are reminted and the adapter reopens (visible reasoning %s)',
+  async (visible) => {
+    const bodies: Array<{ messages: SentMessage[] }> = []
+    const fn = (name: string) => ({ name, arguments: '{}' })
+    const id = 'google/gemini-3.7-flash'
+    const baseUrl = await listen(
+      bodies,
+      [
+        ...(visible ? [{ reasoning_content: 'why' }] : []),
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'a',
+              function: fn('read'),
+              extra_content: { google: { thought_signature: 'first/==' } },
+            },
+            { index: 1, id: 'b', function: fn('read') },
+            { index: 2, function: fn('read') },
+          ],
+        },
+        { tool_calls: [{ index: 2, id: 'c', thought_signature: 'third+==' }] },
+      ],
+      'tool_calls',
+    )
+    const run = async (messages: RequestBody['messages'], thinkingReplay: 'native' | 'drop' = 'native') => {
+      const model = fakeModel({ id, route: 'gw', baseUrl, thinkingReplay })
+      const adapter = new PiAdapter({
+        manualRoutes: [{ route: 'gw', api: model.api, baseUrl, models: [model], credentialRef: 'ref' }],
+        maxRetries: 0,
+      })
+      adapter.bindCredential('gw', 'sk-test')
+      const events: WireEvent[] = []
+      for await (const e of adapter.stream('gw', fakeRequest({ route: 'gw', model: id, messages }), {
+        signal: new AbortController().signal,
+        toolNames: [],
+        sessionKey: 'k',
+        timeoutMs: { firstToken: 5000, total: 5000 },
+      }))
+        events.push(e)
+      return events
+    }
+    const messages: RequestBody['messages'] = [{ role: 'user', content: [{ type: 'text', text: 'q' }] }]
+    const first = await run(messages)
+    const done = first.at(-1)
+    expect(done).toMatchObject({ type: 'done', reason: 'toolUse', thinkingSignature: expect.any(String) })
+    if (done?.type !== 'done' || !done.thinkingSignature) throw Error('missing signed terminal event')
+    const calls = first.flatMap((e) =>
+      e.type === 'toolcall_end' ? [{ ...e.call, toolUseId: 'local-' + e.call.ordinal }] : [],
+    )
+    messages.push({
+      role: 'assistant',
+      content: [
+        {
+          type: 'thinking',
+          text: first.flatMap((e) => (e.type === 'thinking_delta' ? [e.delta] : [])).join(''),
+          signature: done.thinkingSignature,
+        },
+      ],
+      toolCalls: calls,
+    })
+    for (const c of calls)
+      messages.push({
+        role: 'tool_result',
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+        toolUseId: c.toolUseId,
+      })
+    await run(messages)
+    const assistant = bodies[1]?.messages.find((m) => m.role === 'assistant')
+    expect(assistant?.reasoning_content).toBe(visible ? 'why' : undefined)
+    expect(assistant?.tool_calls?.map((c) => [c.id, c.extra_content, c.thought_signature])).toEqual([
+      ['local-0', { google: { thought_signature: 'first/==' } }, undefined],
+      ['local-1', undefined, undefined],
+      ['local-2', undefined, 'third+=='],
+    ])
+    await run(messages, 'drop')
+    expect(JSON.stringify(bodies[2])).not.toContain('thought_signature')
+  },
+)

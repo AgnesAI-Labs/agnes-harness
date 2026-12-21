@@ -312,7 +312,7 @@ function PromptPreview({ api }: { api: PromptApi }) {
               role="radiogroup"
               aria-label={t('previewTitle')}
               data-testid="system-prompt-preview-view"
-              className="agnes-settings-choices"
+              className="agnes-settings-choices agnes-settings-choices--inline"
             >
               <SettingsChoice
                 type="radio"

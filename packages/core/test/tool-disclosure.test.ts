@@ -1,4 +1,4 @@
-import { canonicalJson } from '@agnes/core-common/request/hash'
+import { canonicalJson, sha256Hex, utf8 } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { type LoopFactory, loopCheckpointCodec, type ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
@@ -7,8 +7,11 @@ import { toolAvailability } from '../src/execution/turn/tool-availability.js'
 import { createLoopContext } from '../src/loop/ports.js'
 import { ToolRegistryView } from '../src/registry/tool-allow.js'
 import { AUTO_DEFER_MAX_TOOLS, ToolRegistry } from '../src/registry/tools.js'
-import { deferredToolsSection } from '../src/request/deferred-tools.js'
+import { type LayerInput, layeredAssembly } from '../src/request/context-layers.js'
+import { deferredToolsSection, layeredDeferredTools } from '../src/request/deferred-tools.js'
 import type { RequestHeaderData } from '../src/request/derive.js'
+import { sanitize } from '../src/request/envelope.js'
+import { liveContextNotes } from '../src/request/live-context.js'
 import { discloseTools } from '../src/step/inference.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -311,6 +314,10 @@ it.each(['allowed-once', 'rejected'] as const)(
         'tool_describe',
         'tool_search',
       ])
+      const receipts = await session.scan({ type: 'request/sent', toSeq: session.lastSeq })
+      expect(receipts.map((row) => (row.data as { tools?: unknown }).tools)).toEqual(
+        provider.requests.map((request) => request.tools),
+      )
       const results = await session.scan({ type: 'tool/result', toSeq: session.lastSeq })
       expect(results[0]?.data).toMatchObject({ code: 'TOOL_NOT_DISCLOSED', isError: true })
       // The refused call loads the tool itself, with the parameters the model was missing.
@@ -546,6 +553,71 @@ it('offers explicit session names without adding discovery authority or changing
       },
       { source: 'test', trust: 'builtin' },
     )
+  const eager = new ToolRegistryView(registry, ['explicit'], 'all').snapshot(0)
+  expect(eager.defs.map((tool) => [tool.name, tool.meta.deferLoading])).toEqual([['explicit', false]])
+  expect(eager.byName.get('explicit')?.meta.requiresApproval).toBe('always')
+  expect(eager.byName.has('outside')).toBe(false)
+  const eagerView = new ToolRegistryView(registry, ['tool_search', 'tool_describe', 'explicit'], 'all')
+  expect(
+    eagerView
+      .list({ deferred: false })
+      .map((t) => t.name)
+      .sort(),
+  ).toEqual(['explicit', 'tool_describe', 'tool_search'])
+  expect(eagerView.list({ deferred: true })).toEqual([])
+
+  // An eager predicate promotes matching tools while letting excluded MCP tools obey resolveAutoDeferral.
+  const nonMcp = {
+    test: (tool: { source: { pluginRowId?: string; source: string } }) =>
+      !(tool.source.pluginRowId?.startsWith('ext:agnes/mcp-') || tool.source.source.startsWith('agnes/mcp-')),
+  }
+  const mcpRegistry = new ToolRegistry()
+  for (const name of ['tool_search', 'tool_describe', 'subagent_spawn'])
+    mcpRegistry.add(
+      { ...base, name, meta: { ...base.meta, deferLoading: name === 'subagent_spawn' } },
+      { source: 'test', trust: 'builtin' },
+    )
+  const smallMcpRow = 'ext:agnes/mcp-demo-12345678'
+  const smallMcpNames = ['tool_search', 'tool_describe', 'subagent_spawn', 'mcp__demo__one']
+  mcpRegistry.add(
+    { ...base, name: 'mcp__demo__one', meta: { ...base.meta, deferLoading: 'auto' } },
+    { source: 'agnes/mcp-demo-12345678', pluginRowId: smallMcpRow, trust: 'trusted' },
+  )
+  const smallView = new ToolRegistryView(mcpRegistry, smallMcpNames, nonMcp)
+  expect(smallView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(smallView.snapshot(0).byName.get('mcp__demo__one')?.meta.deferLoading).toBe(false)
+
+  const bigMcpRow = 'ext:agnes/mcp-big-12345678'
+  const bigMcpNames = ['tool_search', 'tool_describe', 'subagent_spawn']
+  for (let i = 0; i <= AUTO_DEFER_MAX_TOOLS + 1; i++) {
+    const name = `mcp__big__t${i}`
+    bigMcpNames.push(name)
+    mcpRegistry.add(
+      { ...base, name, meta: { ...base.meta, deferLoading: 'auto' } },
+      { source: 'agnes/mcp-big-12345678', pluginRowId: bigMcpRow, trust: 'trusted' },
+    )
+  }
+  const bigView = new ToolRegistryView(mcpRegistry, bigMcpNames, nonMcp)
+  expect(bigView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(bigView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(true)
+  expect(bigView.list({ deferred: true }).some((t) => t.name === 'mcp__big__t0')).toBe(true)
+  expect(bigView.list({ deferred: true, trust: 'trusted' }).some((t) => t.name === 'mcp__big__t0')).toBe(true)
+  expect(bigView.list({ deferred: true, names: ['mcp__big__t0'] }).map((t) => t.name)).toEqual([
+    'mcp__big__t0',
+  ])
+  // Blanket eager='all' promotes every tool unconditionally, including MCP tools.
+  const allView = new ToolRegistryView(mcpRegistry, bigMcpNames, 'all')
+  expect(allView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(false)
+  // Stacking an outer filter view over an eager view preserves inner eager promotions and MCP deferral.
+  const stackedView = new ToolRegistryView(
+    bigView,
+    bigMcpNames.filter((n) => n !== 'mcp__big__t16'),
+  )
+  expect(stackedView.snapshot(0).byName.get('subagent_spawn')?.meta.deferLoading).toBe(false)
+  expect(stackedView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(true)
+  const namedMcpView = new ToolRegistryView(mcpRegistry, bigMcpNames, ['mcp__big__t0'])
+  expect(namedMcpView.snapshot(0).byName.get('mcp__big__t0')?.meta.deferLoading).toBe(false)
+  expect(namedMcpView.snapshot(0).byName.get('mcp__big__t1')?.meta.deferLoading).toBe(true)
   const view = new ToolRegistryView(registry, ['explicit'], ['explicit'])
   expect(view.snapshot(1).defs.map((d) => [d.name, d.meta.deferLoading])).toEqual([['explicit', false]])
   expect(view.snapshot(1).byName.get('outside')).toBeUndefined()
@@ -579,4 +651,57 @@ it('offers explicit session names without adding discovery authority or changing
   } finally {
     await session.close()
   }
+})
+
+it('preserves every name of a small group when the layered catalog folds a large one', () => {
+  const tool = readTool() as ToolDef
+  const defs = Array.from({ length: 600 }, (_, i) => ({
+    ...tool,
+    name: 'large_group_tool_' + i,
+    description: '<|end|>界'.repeat(28),
+    meta: { ...tool.meta, deferLoading: true, discoveryGroup: 'large' },
+  }))
+  defs.push({ ...defs[0]!, name: 'history_read', meta: { ...defs[0]!.meta, discoveryGroup: 'history' } })
+  const catalog = () => layeredDeferredTools([...defs, { ...tool, name: 'tool_search' }])
+  const sections = catalog()
+  const text = liveContextNotes(sections, [])
+    .map((note) => sanitize(note.prefix + note.text))
+    .join('')
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8192)
+  expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(8192)
+  expect(text).toContain('history_read')
+  expect(text).toContain('omitted 600 deferred tools; use tool_search')
+  defs.reverse()
+  expect(catalog()).toEqual(sections)
+})
+
+it('plans only admitted schemas and advances epochs from the last committed observation', () => {
+  const input: LayerInput = Object.freeze({
+    snapshotHash: 'snapshot',
+    route: 'pi',
+    model: 'm',
+    systemBytes: utf8('rules'),
+    catalogBytes: utf8('directory'),
+    schemas: { a: utf8('{"name":"a"}'), b: utf8('{"name":"b"}') },
+    admittedNames: ['b', 'a', 'a'],
+    eagerNames: ['b', 'denied'],
+    loadedNames: ['a'],
+    previous: null,
+    visible: { lane: 'main', visibleSeqs: [7], replaceGeneration: 1, notes: [] },
+    viewIncarnation: 'session-A',
+    lane: 'main',
+    rendererPolicyHash: 'renderer',
+    authEpoch: 'authorization',
+    capabilitiesHash: 'adapter',
+    replayMode: 'default',
+  })
+  const plan = layeredAssembly.plan(input)
+  expect(plan.offered).toEqual(['a', 'b'])
+  expect(plan.prefix.offeredSchemaHash).toBe(sha256Hex('[{"name":"a"},{"name":"b"}]'))
+  const committed = { ...input, previous: plan.prefix }
+  expect(layeredAssembly.plan({ ...committed, loadedNames: [] }).prefix.schemaEpoch).toBe(2)
+  expect(layeredAssembly.plan({ ...committed, catalogBytes: utf8('new directory') }).prefix.schemaEpoch).toBe(
+    1,
+  )
+  expect(layeredAssembly.plan({ ...committed, authEpoch: 'revoked' }).prefix.schemaEpoch).toBe(2)
 })

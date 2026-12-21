@@ -522,8 +522,12 @@ describe('home entry names', () => {
   it('appends package-qualified entries in approval and review order without an overflow menu', async () => {
     dispose = registerBuiltinHomeEntries()
     const stopConditional = homeEntries.register({
-      id: 'pending-input', order: 60, titleKey: 'Pending input', icon: 'file',
-      placement: 'primary', component: () => null,
+      id: 'pending-input',
+      order: 60,
+      titleKey: 'Pending input',
+      icon: 'file',
+      placement: 'primary',
+      component: () => null,
     })
     const approvals = [
       ['third', '@test/later', '2026-12-08T01:00:00Z', 0],
@@ -531,24 +535,42 @@ describe('home entry names', () => {
       ['first', '@test/earlier', '2026-12-08T00:00:00Z', 0],
     ] as const
     const stops = approvals.map(([id, pkg, time, index]) =>
-      homeEntries.registerAdditive(pkg, {
-        id, order: -100, titleKey: id, icon: 'file', component: () => null,
-      }, { owner: `web:${pkg}`, approvedAt: time, index }, () => {}),
+      homeEntries.registerAdditive(
+        pkg,
+        {
+          id,
+          order: -100,
+          titleKey: id,
+          icon: 'file',
+          component: () => null,
+        },
+        { owner: `web:${pkg}`, approvedAt: time, index },
+        () => {},
+      ),
     )
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     try {
       await act(async () => root.render(createElement(HomeEntriesNav, { t: enT })))
       const nav = host.querySelector<HTMLElement>('nav')!
-      expect(Array.from(nav.querySelectorAll<HTMLButtonElement>('button'), (entry) => entry.dataset.testid)).toEqual([
-        'home-entry-plugins', 'home-entry-agents', 'home-entry-automation', 'home-entry-mhs', 'home-entry-rsi',
-        'home-entry-pending-input', 'home-entry-first', 'home-entry-second', 'home-entry-third',
+      expect(
+        Array.from(nav.querySelectorAll<HTMLButtonElement>('button'), (entry) => entry.dataset.testid),
+      ).toEqual([
+        'home-entry-plugins',
+        'home-entry-agents',
+        'home-entry-automation',
+        'home-entry-mhs',
+        'home-entry-rsi',
+        'home-entry-pending-input',
+        'home-entry-first',
+        'home-entry-second',
+        'home-entry-third',
       ])
       nav.scrollTop = 36
-      await act(async () => fireEvent.click(nav.querySelector('[data-testid=\"home-entry-third\"]')!))
+      await act(async () => fireEvent.click(nav.querySelector('[data-testid="home-entry-third"]')!))
       expect(homeNavigation.getSnapshot()?.pageRef).toBe('@test/later#third')
       expect(nav.scrollTop).toBe(36)
-      expect(nav.querySelector('[aria-current=\"page\"]')?.getAttribute('data-testid')).toBe('home-entry-third')
+      expect(nav.querySelector('[aria-current="page"]')?.getAttribute('data-testid')).toBe('home-entry-third')
     } finally {
       await act(async () => root.unmount())
       host.remove()

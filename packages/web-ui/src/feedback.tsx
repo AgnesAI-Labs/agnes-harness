@@ -1,9 +1,11 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { fallbackT } from './locales/index.js'
 import { Toast } from './overlay-toast.js'
 import { Banner } from './ui/banner.js'
 import { Button } from './ui/button.js'
+import { CompletionCheck } from './ui/completion-check.js'
+import { useReducedMotion } from './ui/overlay.js'
 
 export type FeedbackAction = { label: string; onSelect(): void; busy?: boolean }
 export type OperationFeedback = {
@@ -70,10 +72,13 @@ export function enqueueFeedback(snapshot: FeedbackSnapshot, result: OperationFee
       notices: [...snapshot.notices.filter((item) => item.scope !== result.scope), result],
     }
   if (result.outcome !== 'success') return snapshot
+  const inline = inlineSettingsSave(result)
+  const queued = snapshot.queue.filter(
+    (item) => item.scope !== result.scope && !(inline && inlineSettingsSave(item)),
+  )
   return {
-    /* Repeating one control replaces what is still waiting for it instead of queuing behind it:
-       three quick model switches would otherwise show three seconds of stale copy each. */
-    queue: [...snapshot.queue.filter((item) => item.scope !== result.scope), result],
+    // The latest confirmed setting owns the one live announcement. Unrelated operations retain their order.
+    queue: inline ? [result, ...queued] : [...queued, result],
     notices: actionable(result)
       ? [...snapshot.notices.filter((item) => item.scope !== result.scope), result]
       : snapshot.notices,
@@ -106,6 +111,50 @@ export function StatusMessage({
     </Banner>
   )
 }
+const settingsSaveAnchors: Readonly<Record<string, string>> = {
+  'settings:appearance': '.appearance-group',
+  personalization: '[data-testid="custom-instructions"]',
+  // The file editor saves inside the Memory files subpage, which hides the personalization page.
+  memory: '[data-testid="settings-subpage-memory-files"], [data-testid="personalization-memory"]',
+  'session-defaults': '#settings-subsection-models',
+  'primary-default-model': '#settings-primary-default-model',
+  'permission-defaults': '[data-testid="security-default-permissions"]',
+  'system-prompt': '[data-testid="system-prompt-editor"]',
+  'model-slots': '#auxiliary-models',
+  'interface-implementations': '[data-testid="application-current"]',
+  'settings:voice': '[data-testid="voice-settings"]',
+  'settings:telemetry': '[data-testid="telemetry-settings"]',
+  'settings:auto-review': '[data-testid="auto-review-settings"]',
+  'settings:cloud-connection': '#cloud-connection-status',
+  'settings:context': '[data-testid="context-panel"]',
+  'settings:observability': '[data-testid="settings-subpage-otlp"]',
+}
+
+function inlineSettingsSave(result: OperationFeedback): boolean {
+  return !result.effect && Object.hasOwn(settingsSaveAnchors, result.scope)
+}
+
+function InlineSettingsFeedback({ label, onDismiss }: { label: string; onDismiss(): void }) {
+  const reduced = useReducedMotion()
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement
+    parent?.setAttribute('data-save-feedback-host', '')
+    return () => parent?.removeAttribute('data-save-feedback-host')
+  }, [])
+  useEffect(() => {
+    const timer = setTimeout(onDismiss, reduced ? 2000 : 2400)
+    return () => clearTimeout(timer)
+  }, [onDismiss, reduced])
+  return (
+    <span ref={ref} className="settings-save-feedback" role="status" data-testid="settings-saved-feedback">
+      <CompletionCheck label={label} animated>
+        <span aria-hidden="true">{label}</span>
+      </CompletionCheck>
+    </span>
+  )
+}
+
 export function FeedbackHost({
   snapshot,
   onDismiss,
@@ -116,6 +165,14 @@ export function FeedbackHost({
   onDismiss(id: string): void
 }) {
   const current = snapshot.queue[0]
+  const settings = document.querySelector('#config[open]:not([data-closing])')
+  const scope =
+    current && settings && inlineSettingsSave(current) ? settingsSaveAnchors[current.scope] : undefined
+  // An anchor may name several places; the first one on screen hosts the confirmation.
+  const inlineHost = scope
+    ?.split(',')
+    .map((anchor) => settings?.querySelector(`${anchor.trim()}:not([hidden], [hidden] *)`))
+    .find(Boolean)
   const notices = snapshot.notices.map((result) => {
     const dismissible = result.outcome === 'unknown' || result.outcome === 'error'
     return (
@@ -137,18 +194,32 @@ export function FeedbackHost({
   })
   return (
     <>
-      {current && (
-        <Toast
-          key={current.id}
-          open
-          duration={3000}
-          onDismiss={() => onDismiss(current.id)}
-          data-testid="operation-toast"
-        >
-          {current.message}
-          {current.effect && !actionable(current) ? ` ${current.effect.message}` : ''}
-        </Toast>
-      )}
+      {current &&
+        (inlineHost ? (
+          createPortal(
+            <InlineSettingsFeedback
+              key={current.id}
+              label={
+                current.scope === 'settings:cloud-connection' || current.scope === 'model-slots'
+                  ? current.message
+                  : fallbackT('ui.settingsSaved')
+              }
+              onDismiss={() => onDismiss(current.id)}
+            />,
+            inlineHost,
+          )
+        ) : (
+          <Toast
+            key={current.id}
+            open
+            duration={3000}
+            onDismiss={() => onDismiss(current.id)}
+            data-testid="operation-toast"
+          >
+            {current.message}
+            {current.effect && !actionable(current) ? ` ${current.effect.message}` : ''}
+          </Toast>
+        ))}
       {notices.length > 0 &&
         (noticeContainer ? (
           createPortal(<div className="agh-feedback-notices">{notices}</div>, noticeContainer)

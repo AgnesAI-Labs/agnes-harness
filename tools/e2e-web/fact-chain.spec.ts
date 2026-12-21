@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, translated } from './quality.js'
 import {
@@ -127,8 +127,7 @@ for (const locale of ['en', 'zh-CN'])
   }) => {
     test.setTimeout(120_000)
     const client = await runtime.connect()
-    const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-    if (!model) throw new Error('Missing reviewed fixture model')
+    const model = FIXTURE_MODEL
     // The teaching demo deliberately refuses complex schemas; send scripted calls through
     // the real provider adapter, Core validation and normal tool authorization instead.
     const fixture = await startProviderFixture('Synthetic UI evidence.', undefined, model)

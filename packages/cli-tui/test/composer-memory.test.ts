@@ -119,4 +119,18 @@ describe('TUI composer memory', () => {
     await expect(inheritFreshSession(session, undefined, undefined, 'zh-CN')).resolves.toEqual({})
     expect(session.setModel).not.toHaveBeenCalled()
   })
+
+  it('preserveModel inherits permission memory without touching an already established model', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'agh-composer-')), 'composer-selection.json')
+    writeComposerMemoryFile(path, {
+      model: { route: 'deepseek', id: 'deepseek-v4-pro' },
+      permission: 'full',
+    })
+    const session = sessionDouble()
+    const inherited = await inheritFreshSession(session, path, undefined, 'en', { preserveModel: true })
+    expect(session.setModel).not.toHaveBeenCalled()
+    expect(session.setYolo).toHaveBeenCalledWith(true)
+    expect(inherited.modelId).toBeUndefined()
+    expect(inherited.notice).not.toContain('deepseek-v4-pro')
+  })
 })

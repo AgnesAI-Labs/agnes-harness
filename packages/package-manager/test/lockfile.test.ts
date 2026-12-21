@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -232,14 +233,21 @@ describe('lockfile', () => {
     },
   )
 
-  it.each(['live owner', 'fresh empty owner'])('keeps a contended lock: %s', async (owner) => {
+  it.each(['aged live owner', 'fresh empty owner'])('keeps a contended lock: %s', async (owner) => {
     const lock = join(dir, '.agnes-lock.lock')
-    const recordedOwner = owner === 'live owner' ? String(process.pid) : ''
+    const recordedOwner = owner === 'fresh empty owner' ? '' : String(process.pid)
     writeFileSync(lock, recordedOwner)
+    if (owner === 'aged live owner') {
+      const old = new Date(Date.now() - 5 * 60_000)
+      utimesSync(lock, old, old)
+    }
     vi.useFakeTimers()
     try {
       const attempt = withLock(dir, async () => 'never').catch((error: unknown) => error)
-      await vi.advanceTimersByTimeAsync(11_000)
+      await vi.advanceTimersByTimeAsync(50)
+      const next = withLock(dir, async () => 'ran').catch((error: unknown) => error)
+      // The first call times out on its next poll, before the second call's own deadline.
+      await vi.advanceTimersByTimeAsync(10_020 - 50)
       const error = (await attempt) as {
         code: string
         legacyCode: string
@@ -251,10 +259,14 @@ describe('lockfile', () => {
       expect([error.code, error.legacyCode]).toEqual(['E_PACKAGE_BUSY', 'E_LOCK_MISMATCH'])
       expect(error.detail).toMatchObject({ reason: 'busy', lockPath: lock })
       expect(String(error.detail.recovery)).toContain('delete the lock file')
+      expect(readFileSync(lock, 'utf8')).toBe(recordedOwner)
+      unlinkSync(lock)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await next).toBe('ran')
     } finally {
       vi.useRealTimers()
     }
-    expect(readFileSync(lock, 'utf8')).toBe(recordedOwner)
+    expect(existsSync(lock)).toBe(false)
   })
 
   it('reports a filesystem failure as itself, never as a busy lock', async () => {

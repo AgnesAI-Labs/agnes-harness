@@ -152,6 +152,17 @@ export class FakeEndpoint implements RpcEndpoint {
 
 const ACTOR = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 export const FAKE_SESSION_ID = 'agnes:local:default:cli:dm:main'
+export function runtimeWithPreset(name: string, bundles: string[] = []) {
+  return {
+    sessionKey: FAKE_SESSION_ID,
+    loaded: false,
+    generation: { current: true, state: 'active' as const },
+    preset: { name, bundles },
+    providers: [],
+    seams: [],
+    restartRequired: [],
+  }
+}
 
 /**
  * Pushes the rows a moment after the caller has its answer. The two directions race in the real

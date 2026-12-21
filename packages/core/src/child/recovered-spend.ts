@@ -5,7 +5,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import { budgetEffectIdError } from '@agnes/extension-api'
 import type { CostLedger } from '@agnes/extension-api/seams'
 import type { SessionImpl } from '../step/session.js'
-import { primaryReservationPrefix } from './runtime-budget.js'
+import { primaryReservationPrefix } from './primary-permit.js'
 
 /** Reconcile the committed ledger entry even if its original writer died before settling the hold. */
 export async function reconcileInferenceTreeCost(s: SessionImpl, fromSeq?: Seq) {
@@ -22,8 +22,9 @@ export async function reconcileInferenceTreeCost(s: SessionImpl, fromSeq?: Seq) 
       pending = new Set()
       let earliest = Infinity
       for (const { effectId, permitId } of held) {
-        // The legacy preflight identity is session key, last ledger sequence, and quoted credits.
-        const match = /^(\d+):[\d.e+-]+$/.exec(effectId.slice(prefix.length))
+        // The preflight identity is session key, last ledger sequence, and the funded effect id.
+        // Legacy writers ended it with the quoted credits.
+        const match = /^(\d+):[^:]+$/.exec(effectId.slice(prefix.length))
         if (!match) continue
         earliest = Math.min(earliest, Number(match[1]) + 1)
         pending.add(permitId)

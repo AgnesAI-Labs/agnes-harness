@@ -296,7 +296,7 @@ describe('answers from the host', () => {
           return { paused: true }
         },
         refreshLabels: async (id: string) => ({ added: [id] }),
-        sync: async (id: string) => ({ allowed: [id] }),
+        sync: async (id: string) => ({ policy: { allowed: [{ id }] }, added: [{ id }], removed: [] }),
       },
       checkSetup: () => calls.push('check'),
     } as unknown as PanelHost
@@ -307,7 +307,9 @@ describe('answers from the host', () => {
       added: ['github'],
     })
     expect(await run(services, 'superagent.policy.sync', { id: 'github' })).toEqual({
-      policy: { allowed: ['github'] },
+      policy: { allowed: [{ id: 'github' }] },
+      added: [{ id: 'github' }],
+      removed: [],
     })
     expect(calls).toEqual([['pause', true, 'panel'], 'check'])
   })

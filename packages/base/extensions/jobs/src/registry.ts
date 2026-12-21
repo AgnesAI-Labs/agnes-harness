@@ -3,7 +3,6 @@ import { resolve as resolvePath } from 'node:path'
 import type { ProcessOutput, SandboxProcess, SessionChildJobs, ToolContext } from '@agnes/extension-api'
 import { SHELL_SENTINEL, SHELL_STDIN_SENTINEL } from '@agnes/extension-api'
 import {
-  CHILD_OUTPUT_LIMIT,
   type ChildJobListing,
   collectBoundedJobs,
   type ExtendedChildJobsPort,
@@ -14,40 +13,25 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
+import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
 import { legacyProcess } from './legacy-process.js'
 import { OutputCapture } from './output-capture.js'
-import { OutputCursors, type OutputPosition, outputPosition } from './output-cursor.js'
-import { PersistentShell, type PersistentShellName, type ShellName, shellArgv } from './persistent-shell.js'
+import { OutputCursors, outputPosition } from './output-cursor.js'
+import {
+  oneShotArgv,
+  oneShotScript,
+  PersistentShell,
+  type PersistentShellName,
+  type ShellName,
+  shellArgv,
+} from './persistent-shell.js'
+import { PtyInteraction } from './pty-interaction.js'
 
 export type { ShellJobView }
 export type ProcessJobContext = Pick<ToolContext, 'session' | 'cwd' | 'signal' | 'fs'> & {
   sandbox: Pick<ToolContext['sandbox'], 'openProcess'> | ToolContext['sandbox']
 }
 export type JobOwner = Pick<ToolContext, 'session'>
-interface Job {
-  view: ShellJobView
-  /** When the registry took the job on; a read of a running job says how long it has run. */
-  startedAt: number
-  childIdle?: boolean
-  childTerminal?: boolean
-  readOnly?: boolean
-  /** Last output, input or read; an idle persistent shell or terminal is closed from it. */
-  activeAt: number
-  capture: OutputCapture
-  position: OutputPosition
-  cleanupPending?: boolean
-  done: Promise<ShellJobView>
-  /** Settles when the command itself has ended, even while processes it backgrounded still run. */
-  foreground: Promise<void>
-  /** The command's shell has waited for what it backgrounded and is exiting; only output may remain. */
-  shellExiting?: boolean
-  finish(code: number | null): void
-  endForeground(code: number): void
-  stop(): Promise<void>
-  refreshChild?: () => Promise<ChildJobListing | undefined>
-  /** The child's newest message as last read; a child reports one message, never a stream. */
-  childText?: string
-}
 const MAX_JOBS = 128
 /**
  * A persistent shell with no command running, or a terminal nobody has written to, read or heard
@@ -62,23 +46,6 @@ const FOREGROUND_SETTLE_MS = 100
 /** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
 const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
-const captureBounds = (job: Job): ShellJobView['capture'] =>
-  job.view.kind === 'child' && job.view.truncated
-    ? { kind: 'child-transcript', limitCodeUnits: CHILD_OUTPUT_LIMIT }
-    : job.capture.bounds()
-const copy = (job: Job) => {
-  const view = job.capture.preview(job.view)
-  const capture = captureBounds(job)
-  if (capture) view.capture = capture
-  return view
-}
-const copySummary = (outputLimit?: number) => (job: Job) => {
-  const view = job.capture.summary(job.view, outputLimit)
-  const capture = captureBounds(job)
-  if (capture) view.capture = capture
-  return view
-}
-
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
   private readonly cursors = new OutputCursors()
@@ -89,6 +56,9 @@ export class ShellJobs {
   private readonly descendants = new Map<string, Map<string, Job>>()
   private readonly processes = new Map<string, SandboxProcess>()
   private readonly shells = new Map<string, PersistentShell>()
+  private readonly capacity = new JobCapacity(MAX_JOBS)
+  private readonly selecting = new Set<string>()
+  private readonly preferred = new Map<string, string>()
   private readonly calls = new Map<string, string>()
   private readonly notifications = new Map<string, ShellJobView[]>()
   /** Per owner, the ended jobs the model has been told about, by a tool result or a notice. */
@@ -161,34 +131,16 @@ export class ShellJobs {
   private add(ctx: JobOwner, view: ShellJobView, stop: () => Promise<void>, quiet = false): Job {
     view.ownerSessionId = ctx.session.key
     const jobs = this.table(ctx)
-    if (jobs.size >= MAX_JOBS) {
-      const old = [...jobs].find(([, job]) => job.view.status !== 'running' && !job.cleanupPending)
-      if (!old) throw new Error('session job limit reached; close a running job first')
-      jobs.delete(old[0])
-      for (const [call, id] of this.calls) if (id === old[0]) this.calls.delete(call)
-    }
+    const evicted = this.capacity.evict(jobs)
+    if (evicted) for (const [call, id] of this.calls) if (id === evicted) this.calls.delete(call)
     const job = this.createJob(ctx, view, stop, quiet)
     jobs.set(view.id, job)
     return job
   }
-  private view(kind: ShellJobView['kind'], command: string, cwd: string): ShellJobView {
-    return {
-      id: randomUUID(),
-      owner: 'agent',
-      ownerSessionId: '',
-      kind,
-      command: command.slice(0, 2048),
-      cwd,
-      status: 'running',
-      code: null,
-      stdout: '',
-      stderr: '',
-      truncated: false,
-    }
-  }
   private append(job: Job, chunk: ProcessOutput) {
     job.activeAt = Date.now()
-    job.capture.append(job.view, job.position, chunk)
+    job.capture.append(job.view, job.position, chunk, job.activeAt - job.startedAt)
+    job.pty?.output(chunk)
   }
   private watchIdle(): void {
     if (this.sweeper) return
@@ -215,6 +167,8 @@ export class ShellJobs {
     await Promise.all(
       idle.map(async (job) => {
         job.view.status = 'killed'
+        if (job.view.kind === 'shell-session')
+          job.view.shellStateResetReason = 'interpreter idle limit reached'
         try {
           await job.stop()
           job.cleanupPending = false
@@ -239,23 +193,25 @@ export class ShellJobs {
     argv: string[],
     cwd: string,
     pty?: { columns: number; rows: number },
+    oneShotScript?: string,
   ): Promise<SandboxProcess> {
     ctx.signal.throwIfAborted()
     cwd = resolvePath(ctx.cwd, cwd)
     this.table(ctx)
-    if (cwd !== ctx.cwd && (await ctx.fs.stat(cwd)).kind !== 'dir')
+    if (cwd !== resolvePath(ctx.cwd) && (await ctx.fs.stat(cwd)).kind !== 'dir')
       throw new Error('job cwd must be readable')
     const opening = ctx.sandbox.openProcess
       ? ctx.sandbox.openProcess({
           argv,
+          ...(oneShotScript === undefined ? {} : { oneShotScript }),
           cwd,
-          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' },
+          env: { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1', WORKSPACE: ctx.cwd, AGH_WORKSPACE: ctx.cwd },
           signal: ctx.signal,
           ...(pty ? { pty } : {}),
         })
       : pty || argv[0] === SHELL_STDIN_SENTINEL || !('confine' in ctx.sandbox)
         ? undefined
-        : legacyProcess({ signal: ctx.signal, sandbox: ctx.sandbox }, argv, cwd)
+        : legacyProcess({ signal: ctx.signal, sandbox: ctx.sandbox, cwd: ctx.cwd }, argv, cwd)
     if (!opening) throw new Error('SANDBOX_UNAVAILABLE: this Host has no PTY process port')
     const starts = this.starting.get(owner(ctx)) ?? new Set<Promise<SandboxProcess>>()
     this.starting.set(owner(ctx), starts)
@@ -282,34 +238,32 @@ export class ShellJobs {
     }
     return handle
   }
-  async start(command: string, cwd: string, ctx: ToolContext): Promise<ShellJobView> {
+  async start(command: string, cwd: string, ctx: ToolContext, shell?: ShellName): Promise<ShellJobView> {
     const call = `${owner(ctx)}\0${ctx.session.toolUseId}`
     const prior = this.calls.get(call)
     if (prior) return copy(this.get(ctx, prior))
-    // Nothing ever writes to a command's input, so a prompt for input would wait forever. Reading
-    // from /dev/null makes it fail at once instead of leaving a process nobody can answer.
-    // The process group is stopped when the shell exits, so the shell's exit trap reports the
-    // command's own code on stderr and then waits for what the command started with & or nohup:
-    // those stay this job, under job_kill and session close, instead of being reaped at once. A
-    // second mark says that wait is over and the shell is exiting.
     const mark = `AGH_FG_${randomUUID().slice(0, 8)}:`
-    const argv =
-      ctx.platform.shell === 'powershell'
-        ? [SHELL_SENTINEL, command]
-        : [
-            'sh',
-            '-c',
-            `exec </dev/null; trap '__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; printf "${mark}exit\\n" >&2; exit "$__agh_rc"' EXIT\n${command}`,
-          ]
-    const handle = await this.open(ctx, argv, cwd)
+    const posix = shell ? shell !== 'pwsh' : ctx.platform.shell === 'posix'
+    const argv = oneShotArgv(command, shell, posix)
+    const body = posix ? oneShotScript(command, mark) : undefined
+    // A sealed launch may execute before open returns. Admit the job before sending its script.
+    const releaseSlot = this.capacity.reserve(this.table(ctx), 1)
+    let handle: SandboxProcess
+    try {
+      handle = await this.open(ctx, argv, cwd, undefined, body)
+    } finally {
+      releaseSlot()
+    }
     let job: Job
     try {
-      job = this.add(ctx, this.view('shell', command, cwd), () => handle.close())
+      job = this.add(ctx, jobView('shell', command, cwd), () => handle.close())
     } catch (error) {
       await handle.close()
       throw error
     }
+    if (handle.pid) job.view.pid = handle.pid
     this.calls.set(call, job.view.id)
+    let deliveryFailed = false
     const ended = new RegExp(`\\n?${mark}(-?\\d+)\\n?`)
     const exiting = `${mark}exit\n`
     const off = handle.onOutput((chunk) => {
@@ -329,8 +283,22 @@ export class ShellJobs {
       if (code === null && signal && !error) job.view.signal = signal
       job.cleanupPending = error !== undefined
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
-      job.finish(error ? null : code)
+      job.finish(error || deliveryFailed ? null : code)
     })
+    if (body !== undefined && !handle.stdinSealed) {
+      // Keep the supervision shell's argv free of the service name the command may search for.
+      // Read the complete script before redirecting its command's input away from the control pipe.
+      void handle.write(body).catch(async (error: unknown) => {
+        deliveryFailed = true
+        this.append(job, { stream: 'stderr', text: String(error) })
+        try {
+          await handle.close()
+        } catch {
+          job.cleanupPending = true
+        }
+        job.finish(null)
+      })
+    }
     return copy(job)
   }
   /**
@@ -350,7 +318,7 @@ export class ShellJobs {
     try {
       job = this.add(
         ctx,
-        { ...this.view('shell', command, ctx.cwd), owner: 'human' },
+        { ...jobView('shell', command, ctx.cwd), owner: 'human' },
         () => handle.close(),
         true,
       )
@@ -358,6 +326,7 @@ export class ShellJobs {
       await handle.close()
       throw error
     }
+    if (handle.pid) job.view.pid = handle.pid
     this.processes.set(job.view.id, handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
     let escalation: ReturnType<typeof setTimeout> | undefined
@@ -373,7 +342,8 @@ export class ShellJobs {
             .catch(() => undefined)
       }, 2000)
     }, timeoutMs)
-    void handle.exited.then(({ code, error, stoppedProcesses }) => {
+    void handle.exited.then(({ code, error, stoppedProcesses, signal }) => {
+      if (signal) job.view.signal = signal
       clearTimeout(timer)
       clearTimeout(escalation)
       off()
@@ -398,17 +368,23 @@ export class ShellJobs {
     try {
       job = this.add(
         ctx,
-        { ...this.view(pty ? 'pty' : 'shell-session', shell, cwd), shell, owner: origin },
+        { ...jobView(pty ? 'pty' : 'shell-session', shell, cwd), shell, owner: origin },
         () => handle.close(),
       )
     } catch (error) {
       await handle.close()
       throw error
     }
+    if (handle.pid) job.view.pid = handle.pid
     this.processes.set(job.view.id, handle)
+    if (pty) job.pty = new PtyInteraction(handle)
     const off = handle.onOutput((chunk) => this.append(job, chunk))
-    void handle.exited.then(({ code, error }) => {
+    void handle.exited.then(({ code, error, signal }) => {
       off()
+      if (signal) job.view.signal = signal
+      job.view.shellStateResetReason ??= signal
+        ? `interpreter ended by ${signal}`
+        : `interpreter exited (status ${code ?? 'unknown'})`
       job.cleanupPending = error !== undefined
       if (error) this.append(job, { stream: 'stderr', text: String(error) })
       job.finish(error ? null : code)
@@ -431,14 +407,32 @@ export class ShellJobs {
     if (prior) return copy(this.get(ctx, prior))
     const selected: PersistentShellName =
       shell ?? (ctx.platform.shell === 'powershell' ? 'powershell' : 'bash')
-    let session = sessionId
-      ? this.get(ctx, sessionId)
-      : [...this.table(ctx).values()].find(
-          (job) =>
-            job.view.kind === 'shell-session' && job.view.shell === selected && job.view.status === 'running',
-        )
-    if (!session)
-      session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)
+    const key = owner(ctx) + '\0' + selected
+    const priorId = this.preferred.get(key)
+    let session = sessionId ? this.get(ctx, sessionId) : priorId ? this.table(ctx).get(priorId) : undefined
+    let reset: string | undefined
+    if (
+      !sessionId &&
+      (!session || session.view.status !== 'running' || this.shells.get(session.view.id)?.background)
+    ) {
+      if (this.selecting.has(key)) throw new Error('SHELL_BUSY: interpreter is starting')
+      if (priorId)
+        reset =
+          session?.view.shellStateResetReason ??
+          (session
+            ? 'previous interpreter is supervising a background job'
+            : 'previous interpreter record expired')
+      const releaseSlot = this.capacity.reserve(this.table(ctx), 2)
+      this.selecting.add(key)
+      try {
+        session = this.get(ctx, (await this.openTerminal(ctx, selected, cwd ?? ctx.cwd, undefined, false)).id)
+        this.preferred.set(key, session.view.id)
+      } finally {
+        releaseSlot()
+        this.selecting.delete(key)
+      }
+    }
+    if (!session) throw new Error('shell session is closed or is not a persistent shell')
     const transport = this.shells.get(session.view.id)
     if (!transport || session.view.status !== 'running')
       throw new Error('shell session is closed or is not a persistent shell')
@@ -446,9 +440,11 @@ export class ShellJobs {
     const job = this.add(
       ctx,
       {
-        ...this.view('shell', command, session.view.cwd),
+        ...jobView('shell', command, session.view.cwd),
         shell: session.view.shell!,
         sessionId: session.view.id,
+        ...(session.view.pid ? { pid: session.view.pid } : {}),
+        ...(reset ? { shellStateResetReason: reset } : {}),
       },
       async () => {
         await this.kill(ctx, session!.view.id)
@@ -458,9 +454,19 @@ export class ShellJobs {
     const shellJob = session
     shellJob.activeAt = Date.now()
     void transport
-      .run(command, cwd, (chunk) => this.append(job, chunk))
+      .run(
+        command,
+        cwd,
+        (chunk) => this.append(job, chunk),
+        (code) => job.endForeground(code),
+      )
       .then(
-        ({ code, cwd: next }) => {
+        ({ code, cwd: next, exit }) => {
+          if (exit) {
+            job.view.shellStateResetReason = shellJob.view.shellStateResetReason ?? 'interpreter exited'
+            if (exit.signal) job.view.signal = exit.signal
+            if (exit.detachedOutput) job.view.detachedOutput = true
+          }
           shellJob.activeAt = Date.now()
           if (next) {
             shellJob.view.cwd = next
@@ -470,6 +476,8 @@ export class ShellJobs {
         },
         (error: unknown) => {
           shellJob.activeAt = Date.now()
+          job.view.shellStateResetReason = 'interpreter framing failed'
+          void this.kill(ctx, shellJob.view.id).catch(() => undefined)
           this.append(job, { stream: 'stderr', text: String(error) })
           job.finish(null)
         },
@@ -547,7 +555,7 @@ export class ShellJobs {
       create: (id, ownerSessionId, readOnly, stop) =>
         this.createJob(
           ctx,
-          { ...this.view('child', child.providerId, ctx.cwd), id, ownerSessionId },
+          { ...jobView('child', child.providerId, ctx.cwd), id, ownerSessionId },
           stop,
           readOnly,
           readOnly,
@@ -613,26 +621,7 @@ export class ShellJobs {
   output(ctx: JobOwner, id: string, cursor?: string) {
     const job = this.get(ctx, id)
     job.activeAt = Date.now()
-    const page = this.cursors.read(
-      owner(ctx),
-      id,
-      job.position,
-      job.capture.tail(job.view, 'stdout'),
-      job.capture.tail(job.view, 'stderr'),
-      cursor,
-    )
-    const capture = captureBounds(job)
-    return {
-      ...job.view,
-      startedAt: job.startedAt,
-      ...page,
-      capture,
-      // Stream reads page the rolling tail. A foreground shell preview also has the retained prefix.
-      cursorSlice:
-        cursor !== undefined || capture?.kind === 'prefix-tail'
-          ? { stdoutBytes: Buffer.byteLength(page.stdout), stderrBytes: Buffer.byteLength(page.stderr) }
-          : undefined,
-    }
+    return outputPage(job, this.cursors, owner(ctx), cursor)
   }
   async wait(
     ctx: JobOwner & Pick<ToolContext, 'signal'> & Partial<Pick<ToolContext, 'cwd' | 'subagent'>>,
@@ -717,12 +706,19 @@ export class ShellJobs {
     }
     return copy(job)
   }
-  async send(ctx: JobOwner, id: string, text: string): Promise<void> {
+  async readPty(ctx: JobOwner & { signal: AbortSignal }, id: string, ms: number) {
     const job = this.get(ctx, id)
-    if (job.view.kind !== 'pty' || job.view.status !== 'running') throw new Error('job is not a running PTY')
+    if (!job.pty) throw new Error('job is not a PTY')
+    job.activeAt = Date.now()
+    const receipt = await job.pty.read(job.view, ms, ctx.signal)
+    return { job: copy(job), receipt }
+  }
+  async send(ctx: JobOwner, id: string, text: string, ms?: number, toolUseId?: string, signal?: AbortSignal) {
+    const job = this.get(ctx, id)
+    if (!job.pty || job.view.status !== 'running') throw new Error('job is not a running PTY')
     if (Buffer.byteLength(text) > 65536) throw new Error('terminal input exceeds 64KiB')
     job.activeAt = Date.now()
-    await this.processes.get(id)!.write(text)
+    return job.pty.send(job.view, text, ms, toolUseId, signal)
   }
   async resize(ctx: JobOwner, id: string, columns: number, rows: number): Promise<void> {
     this.get(ctx, id)
@@ -773,6 +769,7 @@ export class ShellJobs {
       this.notifications.delete(ownerKey)
       this.told.delete(ownerKey)
       this.starting.delete(ownerKey)
+      for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
       for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)
       this.closing.delete(ownerKey)
     }

@@ -1,5 +1,4 @@
 import { admitBudgetMode, admitGeneration } from '@agnes/core-child-control/child/admission'
-import { setChildAgentAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { capToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { requireChildControl, trackChildAttempt } from '@agnes/core-child-control/child/store'
 import {
@@ -7,6 +6,7 @@ import {
   type ChildTaskRecord,
   isTerminalChildState,
 } from '@agnes/core-child-control/child/types'
+import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildHandle, ChildrenFactory, ChildStatus } from '@agnes/core-effects/effects/tool-context'
@@ -24,7 +24,7 @@ import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
 import { bindChildPrompt } from './child-prompt-budget.js'
 import { recordChildResultCollected } from './collected-result.js'
 import { type ChildCompletionOptions, isBackgroundChild } from './completion-notice.js'
-import { generationDepthOf, rootTaskIdOf } from './creation.js'
+import { generationDepthOf, recordChildDispatch, rootTaskIdOf } from './creation.js'
 import { type ChildEnd, childEnd, lastChildText, thrownChildEnd } from './failure.js'
 import { attachChildHeartbeat, childEventStreamFor } from './heartbeat.js'
 import {
@@ -47,7 +47,7 @@ import {
 import { bindIdleChild, noteChildIdle, withChildAdmission } from './idle-retirement.js'
 import { bindChildLifecycle, childLifecycle } from './lifecycle.js'
 import { recoverChildren } from './lost-children.js'
-import { childModels, requireChildModel, resolveChildModel } from './model-scope.js'
+import { sessionChildModels, sessionChildTarget } from './model-scope.js'
 import { runChildTurn } from './non-interruptible-receipt.js'
 import { deliverCoalescedChildCompletion as deliverNotice, expectChildNotice } from './notice-coalescer.js'
 import { openDelegatedSession } from './open-session.js'
@@ -137,7 +137,7 @@ export class KernelChildren implements ChildrenFactory {
     this.controls().pauseChild(key, opts?.reason ?? 'parent_pause')
   close = (key: string) => this.controls().closeChild(key)
   recap = (opts?: { childKey?: string }) => buildChildRecap(this.parent(), opts)
-  observedState = (key: string, state: 'waiting_approval', rev: number) =>
+  observedState = (key: string, state: 'waiting_approval' | 'paused' | 'disconnected', rev: number) =>
     recordChildStateObserved(this.parent(), key, state, rev)
 
   async create(opts: Parameters<ChildrenFactory['create']>[0]): Promise<ChildHandle> {
@@ -198,31 +198,28 @@ export class KernelChildren implements ChildrenFactory {
         row.inputHash === inputHash &&
         !(opts.role && !opts.parentEffectId && isTerminalChildState(row.state)),
     )
-    if (reused) {
-      const cached = this.handles.get(reused.childKey)
+    const reuse = (record: ChildTaskRecord) => {
+      const target = sessionChildTarget(parent, opts.model, 'existing')
+      const cached = this.handles.get(record.childKey)
       if (cached) return cached
-      if (opts.start === false && reused.creationPhase === 'deferred')
-        return this.defer(kind, parent, reused, opts)
-      return this.open(kind, parent, reused, opts)
+      return opts.start === false && record.creationPhase === 'deferred'
+        ? this.defer(kind, parent, record, opts, target)
+        : this.open(kind, parent, record, opts, target)
     }
+    if (reused) return reuse(reused)
     const ordinal = await store.nextOrdinal(parent.key, effectId)
     const creationId = `${prefix}${ordinal}`
     const existing = await store.lookupByCreationId(creationId)
     if (existing) {
       if (existing.inputHash !== inputHash)
         throw new CoreError('E_CHILD_CONFLICT', 'creationId reused with different input', { creationId })
-      const cached = this.handles.get(existing.childKey)
-      if (cached) return cached
-      if (opts.start === false && existing.creationPhase === 'deferred')
-        return this.defer(kind, parent, existing, opts)
-      return this.open(kind, parent, existing, opts)
+      return reuse(existing)
     }
 
     const childKey = `${parent.key}/${this.kernel.ids.ulid()}`
     if (childKey.length > 512)
       throw new CoreError('E_CHILD_LIMIT', 'child session key exceeds protocol limit')
-    const modelTarget =
-      opts.model === undefined ? undefined : requireChildModel(parent.d.provider, parent.preset, opts.model)
+    const modelTarget = sessionChildTarget(parent, opts.model)
 
     const rootTaskId = rootTaskIdOf(parent)
     const treeCap = capToMicrocredits(parent.preset.treeBudgetCredits ?? parent.turnBudgetCap() ?? 20)
@@ -234,7 +231,13 @@ export class KernelChildren implements ChildrenFactory {
     const guard = await ChildAdmissionGuard.reserve(
       store,
       {
-        ...(opts.role ? { fresh: true } : {}),
+        ...(opts.role
+          ? {
+              fresh: true,
+              // Named roles use their own composition and start without the parent's history.
+              ...(parent.d.log.contextIdentity ? { contextPipeline: DEFAULT_CONTEXT_PIPELINE_PINS } : {}),
+            }
+          : {}),
         childKey,
         parentKey: parent.key,
         boundarySeq,
@@ -308,7 +311,6 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   private async dropLocalChild(childKey: string, child: SessionImpl): Promise<void> {
-    setChildAgentAllowlist(childKey, undefined)
     this.handles.delete(childKey)
     this.residents.delete(childKey)
     this.continued.delete(childKey)
@@ -337,11 +339,7 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   models(): readonly { id: string; route: string; selector: string }[] {
-    return childModels(this.parent().d.provider).map((model) => ({
-      id: model.id,
-      route: model.route,
-      selector: `${model.route}/${model.id}`,
-    }))
+    return sessionChildModels(this.parent())
   }
 
   private completionOf(childKey: string): Promise<ChildAgentResult> {
@@ -696,6 +694,7 @@ export class KernelChildren implements ChildrenFactory {
     this.childSessions.set(child.key, child)
     await bindChildLifecycle(child, parent)
     await attachChildHeartbeat(parent, child)
+    await recordChildDispatch(child, record, opts.dispatchSeq, parent.lane, opts.parentEffectId)
     const lifecycle = childLifecycle(parent)
     const notify = async (outcome: Parameters<typeof deliverNotice>[2], options: ChildCompletionOptions) => {
       const uncertainEffects = await listUncertainEffects(child)
@@ -1043,10 +1042,7 @@ export class KernelChildren implements ChildrenFactory {
       ...(input.budget === undefined ? {} : { budget: input.budget }),
       ...(input.toolFilter ? { toolFilter: input.toolFilter } : {}),
     }
-    const model =
-      input.model === undefined ? undefined : resolveChildModel(parent.d.provider, parent.preset, input.model)
-    if (input.model !== undefined && !model)
-      throw new CoreError('E_UNSUPPORTED', 'Child model is unavailable')
+    const model = sessionChildTarget(parent, input.model, 'recovering')
     const needsInitialTurn = record.creationPhase !== 'committed'
     const handle = await this.open(record.kind, parent, record, opts, model)
     const resident = this.residents.get(record.childKey)!

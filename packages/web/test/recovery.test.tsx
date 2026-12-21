@@ -108,10 +108,14 @@ it('shows the reason and retries the read after a failed load', async () => {
 it('disables the restore action when the official interface is already in use', async () => {
   renderRegion(document.body, <Recovery />)
   await vi.waitFor(() =>
-    expect(button('Restore official interface')?.title).toBe('The official interface is already in use.'),
+    expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Official interface'),
   )
-  expect(button('Restore official interface')?.disabled).toBe(true)
-  expect(document.querySelector('.agnes-settings-tag')?.textContent).toBe('Official interface')
+  const restore = button('Restore official interface')
+  expect(restore?.disabled).toBe(true)
+  expect(restore?.closest('[title]')).toBeNull()
+  expect(restore?.closest('[role="group"]')?.getAttribute('aria-label')).toBe(
+    'The official interface is already in use.',
+  )
   expect(bodyText()).not.toContain('Added plugin interfaces')
   expect(admin.listAdditiveUiApprovals).not.toHaveBeenCalled()
 })
@@ -191,7 +195,9 @@ it('revokes only the selected plugin approval after the backend confirms it', as
       approvedAt: '2026-12-08T00:00:00.000Z',
     })),
   })
-  admin.revokeAdditiveUiApproval.mockResolvedValueOnce({ revoked: false }).mockResolvedValueOnce({ revoked: true })
+  admin.revokeAdditiveUiApproval
+    .mockResolvedValueOnce({ revoked: false })
+    .mockResolvedValueOnce({ revoked: true })
   renderRegion(document.body, <Recovery />)
   const target = '[aria-label="Revoke @test/first · workbench"]'
   await vi.waitFor(() => expect(document.querySelector(target)).not.toBeNull())

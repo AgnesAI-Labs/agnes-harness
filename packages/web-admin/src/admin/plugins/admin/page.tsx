@@ -34,7 +34,6 @@ import {
   type UiLocaleSource,
   unmountRegion,
 } from '@agnes/web-ui'
-import type { ReactNode } from 'react'
 import type { SettingsPage } from '../../../settings/hub.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from '../../../settings/locales.js'
 import type { SchedulesApi } from '../../../settings/schedules.js'
@@ -62,8 +61,8 @@ import {
   confirmSimple,
   offeredActions,
 } from './confirms.js'
-import { startDependentReview } from './dependent-update.js'
-import { adminErrorKey, element, markSettingsPage, setDialog } from './dom.js'
+import { blockedDependents, startDependentReview } from './dependent-update.js'
+import { adminErrorKey, element, markSettingsPage, type PendingConfirm, setDialog } from './dom.js'
 import { manageExample } from './example-parent.js'
 import {
   additivePreviewApi,
@@ -114,19 +113,6 @@ const RECONNECT_REFRESH_MS = 3_000
 const ACTIVE_REFRESH_MAX_MS = 3_000
 
 type SourceInlineError = AdminError
-type PendingConfirm = {
-  title: string | (() => string)
-  description: string | (() => string)
-  label: string | (() => string)
-  run: () => Promise<void>
-  facts?: ReactNode | (() => ReactNode)
-  preview?: PackagePreview
-  /** The main action destroys or revokes something. */
-  danger?: boolean
-  /** A second path beside the main action, e.g. install without enabling. */
-  secondary?: { label: () => string; run: () => Promise<void> }
-}
-
 type AdditiveCandidate = {
   readonly api: PluginAdminApi
   readonly preview: PackagePreview
@@ -321,6 +307,7 @@ export class PluginAdminPage {
       cancelOperation: page.cancelOperation.bind(page),
       cancelReview: page.cancelReview.bind(page),
       confirmReview: page.confirmReview.bind(page),
+      reviewedUpdateActivation: page.reviewedUpdateActivation.bind(page),
       reviewDependents: page.reviewDependents.bind(page),
       inspectCatalog: page.inspectCatalog.bind(page),
       inspectFailure: (packageId: string) => page.#flow.failure(packageId),
@@ -420,6 +407,10 @@ export class PluginAdminPage {
   #tab: 'installed' | 'discover' = 'installed'
   #query = ''
   #queryRaw = ''
+  readonly #tabFilters = new Map<
+    'installed' | 'discover',
+    { query: string; raw: string; kind: PluginKind | '' }
+  >()
   #generation = 0
   readonly #catalogReads = new CatalogReads()
   readonly #publishCatalog: CatalogPublish = (update) => {
@@ -695,17 +686,16 @@ export class PluginAdminPage {
 
   async selectTab(tab: 'installed' | 'discover'): Promise<void> {
     if (this.#tab === tab) return
+    this.#tabFilters.set(this.#tab, { query: this.#query, raw: this.#queryRaw, kind: this.#kind })
     this.#tab = tab
-    this.#catalogReads.invalidate()
-    this.#query = ''
-    this.#queryRaw = ''
-    this.#state = {
-      ...this.#state,
-      selectedCatalog: undefined,
-      preview: undefined,
-    }
+    const loading = !this.#catalogReads.invalidate(!!this.#surface) && this.#state.loading
+    const filters = this.#tabFilters.get(tab)
+    ;[this.#query, this.#queryRaw, this.#kind] = filters
+      ? [filters.query, filters.raw, filters.kind]
+      : ['', '', '']
+    this.#state = { ...this.#state, loading, selectedCatalog: undefined, preview: undefined }
     this.render()
-    if (tab === 'discover') await this.loadCatalog()
+    if (tab === 'discover' && this.#catalogReads.stale(this.#api, this.#query)) await this.loadCatalog()
   }
 
   loadCatalog(cursor?: string): Promise<void> {
@@ -886,8 +876,6 @@ export class PluginAdminPage {
     const api = this.effectApi('packages.install')
     if (!api) return undefined
     const installed = this.installedPackage(preview.id)
-    const activeIntegrity = installed ? this.activeIntegrity(installed) : undefined
-    const combined = mode === 'update' && !!installed && canCombineUpdate(this, installed, preview)
     const wantsAdditive = additive !== undefined && (mode === 'update' || enableAfter)
     const { operationId, confirmed } = await this.submitPackage(preview.id, async () => {
       let confirmed: ConfirmedAdditiveUi | undefined
@@ -916,16 +904,7 @@ export class PluginAdminPage {
               preview.id,
               preview.source,
               preview.integrity,
-              combined && installed && preview.capabilityHash && activeIntegrity !== undefined
-                ? {
-                    expectedInstalledIntegrity: installed.integrity,
-                    expectedActiveIntegrity: activeIntegrity,
-                    trust: {
-                      integrity: preview.integrity,
-                      capabilityHash: preview.capabilityHash,
-                    },
-                  }
-                : undefined,
+              installed && this.reviewedUpdateActivation(installed, preview),
               undefined,
               confirmed?.reviewId,
             )
@@ -1305,6 +1284,20 @@ export class PluginAdminPage {
     )
       return null
     return undefined
+  }
+
+  reviewedUpdateActivation(
+    installed: PackageInstalledDescriptor,
+    preview: PackagePreview,
+  ): import('@agnes/protocol').PackageActivationRequest | undefined {
+    const active = this.activeIntegrity(installed)
+    if (active === undefined || !preview.capabilityHash || !canCombineUpdate(this, installed, preview))
+      return undefined
+    return {
+      expectedInstalledIntegrity: installed.integrity,
+      expectedActiveIntegrity: active,
+      trust: { integrity: preview.integrity, capabilityHash: preview.capabilityHash },
+    }
   }
 
   packageBusy(packageId: string): boolean {

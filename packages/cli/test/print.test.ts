@@ -11,7 +11,7 @@ import type { SignalName } from '../src/errors.js'
 import { cliResultLine, findParkedTicket, lastAssistantText } from '../src/modes/result-line.js'
 import { runPrint } from '../src/run-print.js'
 import type { Booted } from '../src/types.js'
-import { FAKE_SESSION_ID, type FakeEndpoint, scriptedEndpoint } from './fake-endpoint.js'
+import { FAKE_SESSION_ID, type FakeEndpoint, runtimeWithPreset, scriptedEndpoint } from './fake-endpoint.js'
 
 async function booted(ep: FakeEndpoint = scriptedEndpoint()): Promise<Booted> {
   const client = createClient({ transport: { kind: 'inproc', endpoint: ep }, journal: memoryJournal() })
@@ -287,6 +287,47 @@ describe('runPrint in text mode', () => {
     expect(o.err()).toBe(`Session: ${FAKE_SESSION_ID}\n`)
   })
 
+  it('detaches from the durable session after a headless run that keeps background jobs', async () => {
+    const ep = scriptedEndpoint()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'serve', '--keep-background-jobs']), io())).toBe(
+      0,
+    )
+    expect(ep.calls).toContainEqual(
+      expect.objectContaining({
+        method: '_agnes/v1/session.detach',
+        params: { sessionId: FAKE_SESSION_ID },
+      }),
+    )
+    for (const flag of ['--ephemeral', '--standalone'])
+      expect(() => parseArgs(['-p', flag, '--keep-background-jobs'])).toThrow('daemon-backed')
+  })
+
+  it.each(['success', 'failure', 'timeout', 'signal'])(
+    'writes one consistent result after detach %s',
+    async (mode) => {
+      const ep = scriptedEndpoint()
+      const o = io()
+      let atDetach: string | undefined
+      let signal: SignalName | undefined
+      ep.on('_agnes/v1/session.detach', async () => {
+        atDetach = o.out()
+        if (mode === 'signal') signal = 'SIGTERM'
+        if (mode === 'failure') throw new Error('refused')
+        if (mode === 'timeout') return new Promise(() => {})
+        return {}
+      })
+      const code = await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--mode', 'json', '--keep-background-jobs']),
+        { ...o, signal: () => signal },
+      )
+      expect(atDetach).toBe('')
+      expect(JSON.parse(o.out())).toMatchObject({ reason: signal ? 'aborted' : 'completed', exitCode: code })
+      expect(code).toBe(signal ? 143 : 0)
+      expect(o.err().includes('detach was not confirmed')).toBe(mode === 'failure' || mode === 'timeout')
+    },
+  )
+
   it('keeps escapes in the reply away from a terminal, and passes them through a pipe', async () => {
     const reply = 'ok\x1b]52;c;cm0gLXJm\x07\x1b[2Jdone'
     const tty = io({ stdoutTTY: true })
@@ -353,6 +394,32 @@ describe('runPrint in text mode', () => {
     expect(methods.indexOf('_agnes/v1/session.attach')).toBeLessThan(methods.indexOf('session/prompt'))
   })
 
+  it('reports the confirmed resume cursor when interrupted during attach before prompting', async () => {
+    let signal: SignalName | undefined
+    const ep = scriptedEndpoint({ history: 'previous answer' }).on('_agnes/v1/session.attach', () => {
+      signal = 'SIGTERM'
+      return { generation: 1, lastSeq: 3, resolvedProfileHash: 'h' }
+    })
+    const streams = io()
+    const b = await booted(ep)
+    try {
+      const code = await runPrint(b, parseArgs(['--resume', FAKE_SESSION_ID, '-p', 'q', '--mode=json']), {
+        ...streams,
+        signal: () => signal,
+      })
+      expect(code).toBe(143)
+      expect(JSON.parse(streams.out())).toMatchObject({
+        sessionId: FAKE_SESSION_ID,
+        reason: 'aborted',
+        exitCode: code,
+        lastSeq: 3,
+      })
+      expect(ep.calls.some((call) => call.method === 'session/prompt')).toBe(false)
+    } finally {
+      await b.close()
+    }
+  })
+
   it.each(['attach', 'setModel'])(
     'writes one aborted result when signalled twice during %s',
     async (wait) => {
@@ -408,6 +475,7 @@ describe('runPrint in text mode', () => {
         await entered
         proc.emit('SIGTERM')
         proc.emit('SIGTERM')
+        await vi.waitFor(() => expect(o.out()).toContain('agnes-cli-result/v1'))
         const forced = o.out()
         expect(JSON.parse(forced)).toMatchObject({
           sessionId: FAKE_SESSION_ID,
@@ -424,6 +492,42 @@ describe('runPrint in text mode', () => {
         await run.catch(() => undefined)
         await b.close()
       }
+    },
+  )
+
+  it.each([130, 143])(
+    'drains the observed call and one synthetic receipt before forced exit %d',
+    async (code) => {
+      const output = io()
+      let finish!: (exitCode: number) => { written: Promise<void> }
+      let delivered: Promise<void> | undefined
+      output.stdout.on('data', (bytes: Buffer) => {
+        if (String(bytes).includes('"type":"tool/call"')) delivered = finish(code).written
+      })
+      const ep = scriptedEndpoint({ toolCall: { toolUseId: 'pending', name: 'read' } })
+      await runPrint(await booted(ep), parseArgs(['-p', 'q', '--mode=stream-json']), {
+        ...output,
+        registerForcedResult: (fn) => {
+          finish = fn
+        },
+      })
+      await delivered
+      const rows = output
+        .out()
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(rows.map((row) => row.event?.type ?? row.v)).toEqual([
+        'turn/start',
+        'tool/call',
+        'tool/result',
+        'agnes-cli-result/v1',
+      ])
+      expect(rows[2].event).toMatchObject({
+        sourceEventSeqs: [rows[1].event.seq],
+        data: { toolUseId: 'pending', isError: true, aborted: true },
+      })
+      expect(rows[3]).toMatchObject({ reason: 'aborted', exitCode: code, lastSeq: rows[1].event.seq })
     },
   )
 
@@ -496,16 +600,16 @@ describe('runPrint in text mode', () => {
             },
           },
         )
-        expect(code).toBe(0)
+        expect(code).toBe(143)
         expect(forced).toHaveLength(1)
         const lines = o.out().trimEnd().split('\n')
         expect(lines).toHaveLength(1)
         expect(JSON.parse(lines[0] as string)).toEqual({
           v: 'agnes-cli-result/v1',
-          sessionId: FAKE_SESSION_ID,
+          sessionId: '',
           reason: 'aborted',
           exitCode: 143,
-          lastSeq: expect.any(Number),
+          lastSeq: 0,
         })
       },
     )
@@ -531,6 +635,7 @@ describe('runPrint in text mode', () => {
     it.each([
       ['completed', 0, { reply: 'done' }],
       ['parked', 3, { parkedTicket: 'tk-9' }],
+      ['aborted', 130, { toolCall: { toolUseId: 'unfinished', name: 'read' } }],
     ])(
       'stream-json writes each event as its own line before the %s result line',
       async (reason, code, extra) => {
@@ -545,8 +650,26 @@ describe('runPrint in text mode', () => {
           .map((line) => JSON.parse(line))
         const result = lines.at(-1)
         expect(result).toMatchObject({ v: 'agnes-cli-result/v1', reason, exitCode: code })
-        const events = lines.slice(0, -1)
-        expect(events.length).toBeGreaterThan(0)
+        const receipts = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-interruption/v1')
+        const events = lines.slice(0, -1).filter((line) => line.schema === 'agnes-cli-event/v1')
+        if (reason === 'aborted') {
+          const call = events.find((line) => line.event.type === 'tool/call').event
+          expect(receipts).toMatchObject([
+            {
+              event: {
+                type: 'tool/result',
+                sourceEventSeqs: [call.seq],
+                data: { toolUseId: call.data.toolUseId, isError: true, aborted: true },
+              },
+            },
+          ])
+          expect(result.cancelledTools).toEqual([
+            { toolUseId: call.data.toolUseId, name: 'read', outcome: 'aborted' },
+          ])
+        } else expect(receipts).toHaveLength(0)
+        expect(events.filter((line) => line.event.type === 'turn/start')).toHaveLength(1)
+        expect(events.filter((line) => line.event.type === 'turn/end')).toHaveLength(1)
+        expect(new Set(events.map((line) => line.event.seq)).size).toBe(events.length)
         for (const line of events)
           expect(line).toMatchObject({ schema: 'agnes-cli-event/v1', event: { type: expect.any(String) } })
         expect(events.at(-1).event.type).toBe('turn/end')
@@ -702,7 +825,7 @@ describe('runPrint in text mode', () => {
     await expect(
       runPrint(
         await booted(ep),
-        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--permission', 'read-only']),
+        parseArgs(['-p', '- Review the files', '--resume', FAKE_SESSION_ID, '--permission', 'read-only']),
         io(),
       ),
     ).rejects.toThrow()
@@ -1048,6 +1171,7 @@ describe('runPrint in text mode', () => {
       cwd: '/w',
     })
     expect(ep.calls.map((c) => c.method)).not.toContain('session/new')
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.runtime')
   })
 
   it('--continue with no session in this directory says so instead of starting a new one', async () => {
@@ -1073,6 +1197,69 @@ describe('runPrint in text mode', () => {
     const promptIndex = ep.calls.findIndex((c) => c.method === 'session/prompt')
     expect(setModelIndex).toBeGreaterThanOrEqual(0)
     expect(setModelIndex).toBeLessThan(promptIndex)
+  })
+
+  it('refuses a primary model override when a resumed or continued session is Fusion', async () => {
+    for (const argv of [
+      ['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'primary=r/m'],
+      ['-p', 'q', '--continue', '--model', 'primary=r/m'],
+    ]) {
+      const ep = scriptedEndpoint()
+        .on('_agnes/v1/session.list', () => ({
+          items: [
+            { sessionId: FAKE_SESSION_ID, createdAt: 't', lastSeq: 3, generation: 1, preset: 'fusion-x' },
+          ],
+        }))
+        .on('_agnes/v1/session.runtime', () => runtimeWithPreset('fusion-x', ['@agnes/fusion-x#fusion-x']))
+
+      const error = await runPrint(await booted(ep), parseArgs(argv), io()).catch((x: unknown) => x)
+
+      expect(error).toMatchObject({ name: 'CommandError', code: 1 })
+      expect((error as Error).message).toContain('cannot change the primary model of a Fusion session')
+      const methods = ep.calls.map((c) => c.method)
+      expect(methods).toContain('_agnes/v1/session.runtime')
+      expect(methods).not.toContain('session/load')
+      expect(methods).not.toContain('_agnes/v1/session.setModel')
+      expect(methods).not.toContain('session/prompt')
+    }
+  })
+
+  it('keeps a resumed ordinary primary model switch and probes composition only for that switch', async () => {
+    const ep = scriptedEndpoint()
+      .on('_agnes/v1/session.runtime', () => runtimeWithPreset('standard'))
+      .on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 5 }))
+
+    expect(
+      await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'primary=r/m']),
+        io(),
+      ),
+    ).toBe(0)
+
+    const methods = ep.calls.map((c) => c.method)
+    expect(methods.indexOf('_agnes/v1/session.runtime')).toBeLessThan(methods.indexOf('session/load'))
+    expect(methods.indexOf('_agnes/v1/session.setModel')).toBeGreaterThan(methods.indexOf('session/load'))
+    expect(methods.indexOf('_agnes/v1/session.setModel')).toBeLessThan(methods.indexOf('session/prompt'))
+  })
+
+  it('does not probe composition for a non-primary model slot on resume', async () => {
+    const ep = scriptedEndpoint().on('_agnes/v1/session.setModel', () => ({ effectiveFromSeq: 5 }))
+
+    expect(
+      await runPrint(
+        await booted(ep),
+        parseArgs(['-p', 'q', '--resume', FAKE_SESSION_ID, '--model', 'fast=r/m']),
+        io(),
+      ),
+    ).toBe(0)
+
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.runtime')
+    expect(ep.calls.find((c) => c.method === '_agnes/v1/session.setModel')?.params).toMatchObject({
+      slot: 'fast',
+      route: 'r',
+      model: 'm',
+    })
   })
 
   it('--tools and --disallowed-tools narrow the session before anything else is sent, resumed or not', async () => {
@@ -1135,6 +1322,20 @@ describe('runPrint in text mode', () => {
     }
     expect(params).toMatchObject({ _meta: { 'ai.agnes.harness': { preset: 'standard' } } })
     expect(params._meta['ai.agnes.harness']).toHaveProperty('permission', 'default')
+  })
+
+  it('--preset fusion-x adds its session bundle on session/new', async () => {
+    const ep = scriptedEndpoint()
+    expect(await runPrint(await booted(ep), parseArgs(['-p', 'q', '--preset', 'fusion-x']), io())).toBe(0)
+    expect(ep.calls.find((c) => c.method === 'session/new')?.params).toMatchObject({
+      _meta: {
+        'ai.agnes.harness': {
+          preset: 'fusion-x',
+          bundles: ['@agnes/fusion-x#fusion-x'],
+        },
+      },
+    })
+    expect(ep.calls.map((c) => c.method)).not.toContain('_agnes/v1/session.setModel')
   })
 
   it('--permission on a new session travels with --preset on session/new', async () => {

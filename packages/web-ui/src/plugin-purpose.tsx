@@ -2,28 +2,100 @@ import { resolvePluginMetadata } from '@agnes/protocol'
 import type { ReactNode } from 'react'
 import { PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog } from './locales/plugin-presentation.js'
 import { type PluginPresentation, type PluginPurposeItem, pluginOrigin } from './plugin-presentation.js'
-import { SettingsDetails, SettingsTechnicalDetails } from './settings-layout.js'
+import { SettingsTechnicalDetails } from './settings-layout.js'
 import { Badge } from './ui/badge.js'
 import type { IconName } from './ui/icon-set.js'
+import type { IconTileTone } from './ui/icon-tile.js'
 import { MetaText } from './ui/tag.js'
 import { useUiText } from './ui-locale.js'
 
-const PLUGIN_ICONS = new Map<string, IconName>([
-  ['@agnes/plugin-helper', 'puzzle'],
-  ['@agnes/document-reader', 'file-text'],
-  ['@agnes/skill-helper', 'sparkles'],
-  ['@agnes/mcp-helper', 'plug'],
+type PluginGlyph = Readonly<{ icon: IconName; tone: IconTileTone }>
+
+const PLUGIN_GLYPHS = new Map<string, PluginGlyph>([
+  ['@agnes/browser', { icon: 'globe', tone: 'azure' }],
+  ['@agnes/conversation-ui', { icon: 'message-square', tone: 'azure' }],
+  ['@agnes/deliverables-ui', { icon: 'folder-open', tone: 'amber' }],
+  ['@agnes/document-reader', { icon: 'file-text', tone: 'emerald' }],
+  ['@agnes/goal-ui', { icon: 'activity', tone: 'emerald' }],
+  ['@agnes/interaction-ui', { icon: 'sliders-horizontal', tone: 'violet' }],
+  ['@agnes/jev-loop', { icon: 'route', tone: 'indigo' }],
+  ['@agnes/judgment', { icon: 'shield-check', tone: 'violet' }],
+  ['@agnes/mcp-helper', { icon: 'plug', tone: 'emerald' }],
+  ['@agnes/navigation-ui', { icon: 'panel-left', tone: 'slate' }],
+  ['@agnes/plugin-helper', { icon: 'puzzle', tone: 'violet' }],
+  ['@agnes/skill-helper', { icon: 'sparkles', tone: 'amber' }],
+  ['@agnes/superagent', { icon: 'bot', tone: 'indigo' }],
 ])
 
-/** Known package IDs carry purpose across locales; other plugins keep the generic glyph. */
-export const pluginIconName = (id: string): IconName => PLUGIN_ICONS.get(id) ?? 'puzzle'
+const KEYWORD_TONES: readonly (readonly [RegExp, IconTileTone])[] = [
+  [/browser|web|search|http|fetch|crawl|url|ui|panel|view|card|nav/i, 'azure'],
+  [/agent|bot|assistant|chat|loop|dag|plan|route|workflow|batch/i, 'indigo'],
+  [/mcp|bridge|connect|plug|doc|read|pdf|markdown|note|wiki|goal/i, 'emerald'],
+  [/skill|prompt|spark|magic|file|folder|deliver|storage|drive/i, 'amber'],
+  [/policy|guard|shield|auth|security|judgment|audit|review/i, 'violet'],
+  [/code|dev|sandbox|docker|terminal|git|shell|cli/i, 'slate'],
+]
+
+const TONE_CYCLE: readonly IconTileTone[] = ['azure', 'indigo', 'emerald', 'amber', 'violet', 'slate']
+
+function hashTone(seed: string): IconTileTone {
+  let hash = 0
+  for (let index = 0; index < seed.length; index += 1) {
+    hash = (hash * 31 + seed.charCodeAt(index)) >>> 0
+  }
+  return TONE_CYCLE[hash % TONE_CYCLE.length] ?? 'slate'
+}
+
+const UI_EXAMPLE_GLYPHS: readonly (readonly [RegExp, PluginGlyph])[] = [
+  [/workbench|panel/i, { icon: 'panel-right', tone: 'indigo' }],
+  [/service|bridge/i, { icon: 'plug', tone: 'emerald' }],
+  [/composer|input|control/i, { icon: 'sliders-horizontal', tone: 'violet' }],
+  [/model|primary|fallback|slot/i, { icon: 'sparkles', tone: 'amber' }],
+  [/tool|terminal|result/i, { icon: 'terminal', tone: 'slate' }],
+  [/theme|skin|appearance|dark/i, { icon: 'moon', tone: 'indigo' }],
+  [/multi|layout|nav/i, { icon: 'panel-left', tone: 'azure' }],
+]
+
+function glyphForProvides(id: string, provides?: readonly string[]): PluginGlyph | undefined {
+  if (!provides?.length) return undefined
+  if (provides.includes('bundle')) return { icon: 'bot', tone: 'indigo' }
+  if (provides.includes('skills')) return { icon: 'sparkles', tone: 'amber' }
+  if (provides.includes('mcp')) return { icon: 'plug', tone: 'emerald' }
+  if (provides.includes('ui')) {
+    for (const [pattern, glyph] of UI_EXAMPLE_GLYPHS) {
+      if (pattern.test(id)) return glyph
+    }
+    return { icon: 'panel-left', tone: hashTone(id) }
+  }
+  if (provides.includes('tool')) return { icon: 'code', tone: 'violet' }
+  return undefined
+}
+
+/** Known package IDs and declared capabilities carry purposeful glyphs; arbitrary IDs keep puzzle. */
+export const pluginIconName = (id: string, provides?: readonly string[]): IconName =>
+  PLUGIN_GLYPHS.get(id)?.icon ?? glyphForProvides(id, provides)?.icon ?? 'puzzle'
+
+/** Category-tinted squircle palette tone for installed rows and marketplace cards. */
+export const pluginIconTone = (item: {
+  id: string
+  provides?: readonly string[] | undefined
+}): IconTileTone => {
+  const known = PLUGIN_GLYPHS.get(item.id)
+  if (known) return known.tone
+  const byProvides = glyphForProvides(item.id, item.provides)
+  if (byProvides) return byProvides.tone
+  for (const [pattern, tone] of KEYWORD_TONES) {
+    if (pattern.test(item.id)) return tone
+  }
+  return hashTone(item.id)
+}
 
 /** Where the plugin comes from: built in, official, community, local or an example. */
 export function PluginSourceBadge({ item }: { item: PluginPurposeItem }) {
   const { t } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const origin = pluginOrigin(item)
   return (
-    <Badge>
+    <Badge className={`agnes-plugin-source-badge agnes-plugin-source-badge--${origin}`}>
       <span data-testid="plugin-source-badge" data-origin={origin}>
         {t(`origin.${origin}`)}
       </span>
@@ -160,21 +232,6 @@ export function PluginPurposeSections({
               {t('docs')}
             </a>
           )}
-          {!!item.presentation?.rows.length && (
-            <SettingsDetails title={t('rowPurpose')} data-testid="plugin-row-purposes">
-              <p>{t('rowPurposeHelp')}</p>
-              {item.presentation.rows.map((row) => {
-                const text = resolvePluginMetadata(row.metadata ?? item.metadata, locale)
-                return (
-                  <div className="agnes-settings-row" key={row.id}>
-                    <strong>{text?.displayName ?? row.id}</strong>
-                    <p>{text?.summary ?? t('noDescription')}</p>
-                    <code>{row.id}</code>
-                  </div>
-                )
-              })}
-            </SettingsDetails>
-          )}
         </section>
       )}
       {(!section || (section === 'overview' && !!value?.provides.length)) && (
@@ -183,7 +240,8 @@ export function PluginPurposeSections({
           <PluginProvidesChips value={value} />
           {!!value?.provides.length && (
             <SettingsTechnicalDetails title={t('technical')}>
-              <ul>
+              {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+              <ul role="list" className="agh-structured-list agh-structured-list--compact">
                 {value.provides.map((entry) => (
                   <li key={`${entry.kind}:${entry.id}`}>
                     <code>{entry.id}</code> ·{' '}
@@ -200,7 +258,7 @@ export function PluginPurposeSections({
         </section>
       )}
       {(!section || section === 'overview') && (
-        <section data-testid="plugin-appears-detail">
+        <section data-testid="plugin-appears-detail" className="plugin-purpose-card">
           <h3>{t('appears')}</h3>
           <p data-testid="plugin-appears">
             {value?.appearsIn.length
@@ -211,11 +269,10 @@ export function PluginPurposeSections({
                   ? t('none')
                   : t('unavailable')}
           </p>
-          <p>{t('appearanceHelp')}</p>
         </section>
       )}
       {(!section || section === 'settings') && (
-        <section data-testid="plugin-settings-detail">
+        <section data-testid="plugin-settings-detail" className="plugin-purpose-card">
           <h3>{t('settings')}</h3>
           <p>
             {settings.length
@@ -224,15 +281,6 @@ export function PluginPurposeSections({
                 ? t('settingsSlots')
                 : t('noSettings')}
           </p>
-          {!!settings.length && (
-            <ul>
-              {settings.map((row) => (
-                <li key={row.id}>
-                  <code>{row.id}</code>
-                </li>
-              ))}
-            </ul>
-          )}
         </section>
       )}
       {(!section || section === 'permissions') && (

@@ -3,6 +3,7 @@ import {
   Banner,
   Button,
   CopyButton,
+  FactList,
   Icon,
   ListRow,
   SettingsList,
@@ -173,18 +174,33 @@ export function PinsPanel({
             >
               {errors.get(pin.pinId) && <SettingsState tone="error">{errors.get(pin.pinId)}</SettingsState>}
               <SettingsTechnicalDetails>
-                <dl>
-                  <dt>{t('pinsId')}</dt>
-                  <dd>
-                    <code>{pin.pinId}</code>{' '}
-                    <CopyButton text={pin.pinId} label={t('copyId')} copiedLabel={t('copiedId')} />
-                  </dd>
-                  <dt>{t('pinsSnapshot')}</dt>
-                  <dd>
-                    <code>{pin.snapshotId}</code>{' '}
-                    <CopyButton text={pin.snapshotId} label={t('copyId')} copiedLabel={t('copiedId')} />
-                  </dd>
-                </dl>
+                <FactList
+                  flat
+                  rows={[
+                    {
+                      key: 'pin-id',
+                      label: t('pinsId'),
+                      layout: 'stacked',
+                      value: (
+                        <span className="agh-fact-inline-copy">
+                          <code>{pin.pinId}</code>
+                          <CopyButton text={pin.pinId} label={t('copyId')} copiedLabel={t('copiedId')} />
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'snapshot-id',
+                      label: t('pinsSnapshot'),
+                      layout: 'stacked',
+                      value: (
+                        <span className="agh-fact-inline-copy">
+                          <code>{pin.snapshotId}</code>
+                          <CopyButton text={pin.snapshotId} label={t('copyId')} copiedLabel={t('copiedId')} />
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
               </SettingsTechnicalDetails>
             </ListRow>
           ))}

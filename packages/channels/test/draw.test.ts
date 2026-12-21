@@ -238,6 +238,17 @@ describe('whatToDraw', () => {
         context,
       )?.blocks[0],
     ).toEqual({ kind: 'text', markdown: '已批准 by 财务经理' })
+    const rejected: UINode = {
+      ...pending,
+      state: 'decided',
+      decision: { verdict: 'rejected', via: 'callback', byLabel: '财务经理' },
+    }
+    expect(whatToDraw(rejected, { ...context, approvalTextChars: 3 })?.blocks).toEqual([
+      { kind: 'text', markdown: '已拒绝' },
+    ])
+    expect(whatToDraw(rejected, { ...context, approvalTextChars: 1 })?.blocks).toEqual([
+      { kind: 'text', markdown: '拒' },
+    ])
     expect(whatToDraw({ ...pending, state: 'expired' }, context)?.blocks[0]).toEqual({
       kind: 'text',
       markdown: '审批已超时',

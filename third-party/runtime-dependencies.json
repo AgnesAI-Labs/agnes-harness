@@ -118,7 +118,7 @@
       "source": "https://github.com/laurent22/joplin-turndown-plugin-gfm",
       "purpose": "Adds GitHub Flavored Markdown table and strikethrough rules to public-page conversion.",
       "rationale": "Uses the maintained Turndown GFM rules instead of duplicating Markdown conversion behavior.",
-      "consumers": ["packages/base"]
+      "consumers": ["packages/base", "packages/knowledge"]
     },
     {
       "name": "@standard-schema/spec",
@@ -144,6 +144,7 @@
         "packages/code",
         "packages/core",
         "packages/extension-api",
+        "packages/fusion-x",
         "packages/host",
         "packages/host-computer-use",
         "packages/host-extensions",
@@ -235,7 +236,7 @@
       "source": "https://github.com/mixmark-io/turndown",
       "purpose": "Converts fetched HTML into bounded Markdown tool output.",
       "rationale": "Uses a maintained HTML-to-Markdown implementation before applying the product's output limits.",
-      "consumers": ["packages/base"]
+      "consumers": ["packages/base", "packages/knowledge"]
     },
     {
       "name": "undici",

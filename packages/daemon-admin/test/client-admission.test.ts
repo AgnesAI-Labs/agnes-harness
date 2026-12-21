@@ -18,8 +18,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AdditiveUiGrant, AdditiveUiObservation } from '../src/packages/additive-ui.js'
 import { admissionDigest } from '../src/packages/client-admission.js'
 import { additiveUiClientClosure } from '../src/packages/client-module-snapshots.js'
-import type { PackageActivationObservation } from '../src/packages/handler.js'
 import { type ClientModulesChanged, createClientModuleRegistry } from '../src/packages/client-modules.js'
+import type { PackageActivationObservation } from '../src/packages/handler.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
 import { scopedPackageProfileDirectory } from '../src/packages/project.js'
@@ -160,32 +160,38 @@ it('binds additive roster rows and bytes to the exact current client, profile an
   let actual: PackageActivationObservation['actual'] = 'running'
   const ownerRow = 'ext:acme/additive'
   const dependencyRow = 'ext:acme/dependency'
-  const target = encodeRuntimeTargetArtifact(buildRuntimeTarget({
-    rows: [
-      [approvedRowId, 'client'],
-      [existingRowId, 'client'],
-      [ownerRow, 'main'],
-      ['ext:acme/existing', 'other'],
-      [dependencyRow, 'dependency'],
-    ].map(([rowId, mount]) => createPluginRow({
-      id: rowId ?? '',
-      plugin: `${id}@${entry.integrity}/${mount}`,
-      snapshotDigest: entry.integrity,
-      entryRevision: entry.integrity,
-      exportName: mount ?? '',
-      extrasRevision: 'none',
-      mountRevision: mount === 'client' ? 'host-web-row:v1' : 'host-ordinary-row:v1',
-      runtime: 'in-process',
-    })),
-    resources: { mcp: [], skills: {} },
-    resourceRevision: 'a'.repeat(64),
-    compositeRevision: 'b'.repeat(64),
-  }))
+  const target = encodeRuntimeTargetArtifact(
+    buildRuntimeTarget({
+      rows: [
+        [approvedRowId, 'client'],
+        [existingRowId, 'client'],
+        [ownerRow, 'main'],
+        ['ext:acme/existing', 'other'],
+        [dependencyRow, 'dependency'],
+      ].map(([rowId, mount]) =>
+        createPluginRow({
+          id: rowId ?? '',
+          plugin: `${id}@${entry.integrity}/${mount}`,
+          snapshotDigest: entry.integrity,
+          entryRevision: entry.integrity,
+          exportName: mount ?? '',
+          extrasRevision: 'none',
+          mountRevision: mount === 'client' ? 'host-web-row:v1' : 'host-ordinary-row:v1',
+          runtime: 'in-process',
+        }),
+      ),
+      resources: { mcp: [], skills: {} },
+      resourceRevision: 'a'.repeat(64),
+      compositeRevision: 'b'.repeat(64),
+    }),
+  )
   const runningRows = new Set([ownerRow, dependencyRow])
   let activeBackendRows: ReadonlySet<string> | undefined = runningRows
   const registryOptions = {
     runtimeArtifacts: () => ({
-      desired: target, lastGood: target, activeBackendRows: runningRows,
+      desired: target,
+      lastGood: target,
+      activeBackendRows: runningRows,
     }),
     activeProfileBackendRows: async () => activeBackendRows,
   }
@@ -261,7 +267,10 @@ it('binds additive roster rows and bytes to the exact current client, profile an
         bindingDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
         approvedAt: grant.approvedAt,
       },
-      homeEntries: [{ id: 'first', placement: 'primary' }, { id: 'second', placement: 'primary' }],
+      homeEntries: [
+        { id: 'first', placement: 'primary' },
+        { id: 'second', placement: 'primary' },
+      ],
       services: ['panel.read'],
       streams: ['panel.events'],
     })
@@ -316,8 +325,9 @@ it('binds additive roster rows and bytes to the exact current client, profile an
       expect(paused.rows.map((row) => row.rowId)).toEqual([existingRowId])
       actual = 'running'
       activeBackendRows = runningRows
-      expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.documentAdmission)
-        .toEqual(scoped.documentAdmission)
+      expect(
+        (await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.documentAdmission,
+      ).toEqual(scoped.documentAdmission)
       expect(await read(asset)).toEqual(bytes('export { shared } from "./shared.js"'))
     }
     for (const inactive of [ownerRow, dependencyRow]) {
@@ -344,7 +354,9 @@ it('binds additive roster rows and bytes to the exact current client, profile an
       expect(notices).toEqual([])
       expect(await read(asset)).toEqual(absent)
       authority = 'available'
-      expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(asset)
+      expect((await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl).toBe(
+        asset,
+      )
       notices.length = 0
     }
     for (const mismatch of [
@@ -388,12 +400,14 @@ it('binds additive roster rows and bytes to the exact current client, profile an
     const revoked = await registry.refresh(input, 'resources', id)
     expect(revoked).not.toHaveProperty('additiveAuthority')
     expect(revoked.rows.map((row) => row.rowId)).toEqual([existingRowId])
-    expect(notices).toEqual([{
-      profile: inventory.profile,
-      packageId: id,
-      reason: 'resources',
-      revision: revoked.revision,
-    }])
+    expect(notices).toEqual([
+      {
+        profile: inventory.profile,
+        packageId: id,
+        reason: 'resources',
+        revision: revoked.revision,
+      },
+    ])
     expect(await read(css)).toEqual(absent)
     approved = { ...grant, approvalId: '884abd8f-3f86-49dc-955b-ba295fc8c3bc' }
     const reapproved = (await registry.list(input)).rows.find((row) => row.rowId === approvedRowId)?.entryUrl
@@ -428,7 +442,9 @@ it('binds additive roster rows and bytes to the exact current client, profile an
           expect(await quotaRegistry.read({ ...input, path: siblingUrl, purpose: 'document' })).toEqual(
             bytes(siblingSource),
           )
-          expect(await quotaRegistry.read({ ...input, path: reapproved, purpose: 'document' })).toEqual(absent)
+          expect(await quotaRegistry.read({ ...input, path: reapproved, purpose: 'document' })).toEqual(
+            absent,
+          )
         }
       } finally {
         quotaRegistry.close()

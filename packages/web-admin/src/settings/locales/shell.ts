@@ -3,6 +3,7 @@ import type { LocaleCatalog } from '@agnes/web-ui'
 export const shellCatalog: LocaleCatalog = {
   en: {
     agentGallery: 'Choose who answers: Agents',
+    browseAgents: 'Browse agents',
     open: 'Open',
     copyId: 'Copy technical ID',
     copiedId: 'ID copied',
@@ -13,7 +14,7 @@ export const shellCatalog: LocaleCatalog = {
     providerCount: '{kinds} kinds · {count}',
     generationHelp: 'Move sessions to the current plugin version',
     localShort: 'Rescan and trust workspace plugins',
-    runConfigIntro: 'These settings only affect new sessions.',
+    compositionDetailsTitle: 'Default bundles for new sessions',
     compositionDetailsHelp:
       'Bundles layer reusable plugin settings; Preset IDs identify permission profiles. These advanced defaults apply to all new sessions, including agents. Review the effective configuration before saving.',
     isolationDetails: 'Isolation technical details',
@@ -120,6 +121,7 @@ export const shellCatalog: LocaleCatalog = {
     persistenceHelp:
       'Persistence can use SQLite or a complete non-SQL provider. Select it in the profile and restart. Existing files stay with their provider; export and import sessions to move history.',
     generation: 'Runtime generations',
+    generationDetails: 'Published generations & session migration',
     bound: 'Bound sessions',
     openSessions: 'Open sessions',
     generationSessions: 'Sessions',
@@ -156,6 +158,7 @@ export const shellCatalog: LocaleCatalog = {
     publicationApplied: 'Applied',
     publicationFailed: 'Failed',
     local: 'Local plugins',
+    localDetails: 'Watched folders & workspace trust',
     home: 'Home folder',
     workspace: 'Workspace folder',
     localHelp:
@@ -198,6 +201,7 @@ export const shellCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     agentGallery: '选择由谁回答：智能体',
+    browseAgents: '查看智能体',
     open: '打开',
     copyId: '复制技术标识',
     copiedId: '已复制标识',
@@ -208,7 +212,7 @@ export const shellCatalog: LocaleCatalog = {
     providerCount: '{kinds} 类 · {count} 个',
     generationHelp: '把会话迁移到当前插件版本',
     localShort: '重新加载、信任工作区插件',
-    runConfigIntro: '以下设置只影响新会话。',
+    compositionDetailsTitle: '新会话默认组合',
     compositionDetailsHelp:
       'Bundle 叠加可复用的插件设置；Preset 标识对应权限方案。这些高级默认值作用于所有新会话，包括智能体；保存前请查看最终生效配置。',
     isolationDetails: '隔离保护技术详情',
@@ -312,6 +316,7 @@ export const shellCatalog: LocaleCatalog = {
     persistenceHelp:
       '持久化支持 SQLite 或完整的非 SQL 插件实现。在配置中选择后重启生效。原文件仍归原插件实现；迁移历史请导出并导入会话。',
     generation: '运行代际',
+    generationDetails: '已发布代际与会话迁移',
     bound: '绑定会话数',
     openSessions: '打开的会话数',
     generationSessions: '绑定的会话',
@@ -345,6 +350,7 @@ export const shellCatalog: LocaleCatalog = {
     publicationApplied: '已应用',
     publicationFailed: '失败',
     local: '本地插件',
+    localDetails: '监听目录与工作区信任',
     home: '用户插件目录',
     workspace: '工作区插件目录',
     localHelp:

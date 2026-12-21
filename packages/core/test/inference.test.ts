@@ -8,7 +8,7 @@ import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolDef } from '@agnes/extension-api'
 import type { InferenceEvent, ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
-import { describe, expect, it, vi } from 'vitest'
+import { assert, describe, expect, it, vi } from 'vitest'
 import { hookSurface } from '../src/execution/turn/compaction-summary.js'
 import { unattendedNote } from '../src/execution/turn/inference.js'
 import { mintAuxiliaryVisionProductionAdmission } from '../src/orchestrator/auxiliary-vision-assembly.js'
@@ -595,6 +595,9 @@ describe('Inference segment', () => {
       registry: mediaRegistry(auxiliaryMediaTool),
       requestMedia: {
         ...mediaRuntime,
+        readArtifact: () => {
+          throw new Error('text-only must not read artifacts')
+        },
         auxiliaryVision: {
           timeoutMs: { firstToken: 5_000, total: 30_000 },
           imageLimits: {
@@ -641,7 +644,10 @@ describe('Inference segment', () => {
       textTurn('done'),
     ])
     Object.assign(provider, {
-      models: () => [primaryModel(['text']), imageModel],
+      models: () => [
+        { ...primaryModel(['text']), inputLimits: { images: { resize: { maxBytes: 1 } } } },
+        imageModel,
+      ],
       count: async (request: RequestBody) => ({
         tokens: 64,
         source: 'provider' as const,
@@ -1229,6 +1235,13 @@ describe('Inference segment', () => {
       (e) => e.data as RequestHeaderData,
     )
     expect(headers).toHaveLength(2)
+    const [turn] = await log.scan({ type: 'turn/start', limit: 10 })
+    const steps = await log.scan({ type: 'step/start', limit: 10 })
+    expect(steps.map((s) => s.sourceEventSeqs)).toEqual([[turn?.seq], [turn?.seq]])
+    for (const type of ['request/header', 'effect/intent']) {
+      const rows = await log.scan({ type, limit: 10 })
+      expect(rows.map((r) => r.sourceEventSeqs)).toEqual(steps.map((s) => [s.seq]))
+    }
     expect(bodies[0]?.derivedHash).toBe(headers[0]?.derived_hash)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[1] as RequestHeaderData)).toBe(false)
     expect(headerEquals(headers[0] as RequestHeaderData, headers[0] as RequestHeaderData)).toBe(true)
@@ -1469,6 +1482,52 @@ describe('Inference segment', () => {
     }
     expect(await s.session.runInference()).toEqual({ phase: 'inference' })
     expect(seen).toEqual([{ code: 'RATE_LIMIT', message: 'slow', attempt: 0, retryable: true }])
+  })
+
+  it('records adapter retries on the original inference for live and historical turn views', async () => {
+    const { session, provider } = await primed([textTurn('done')])
+    const infer = provider.infer
+    const message = JSON.stringify({
+      code: '',
+      message: 'Rate limit exceeded. '.repeat(10),
+      type: 'rate_limit',
+    })
+    provider.infer = async function* (req, options) {
+      for (const attempt of [1, 2]) {
+        options.reportRetry?.({
+          attempt,
+          maxRetries: 5,
+          delayMs: attempt * 500,
+          code: 'RATE_LIMIT',
+          status: 429,
+          message,
+          requestId: `req_test_${attempt}`,
+        })
+      }
+      yield* infer(req, options)
+    }
+    expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+      'completed',
+    )
+    const [turn] = (await session.projectUI()).turns
+    assert.isDefined(turn)
+    expect(turn.usage.calls).toHaveLength(1)
+    expect(turn.modelRetries).toMatchObject([
+      {
+        effectId: turn.usage.calls[0]?.id,
+        outcome: 'ok',
+        attempts: [
+          { attempt: 1, status: 429, message, requestId: 'req_test_1' },
+          { attempt: 2, delayMs: 1000, requestId: 'req_test_2' },
+        ],
+      },
+    ])
+    const retry = turn.modelRetries?.[0]
+    assert.isDefined(retry)
+    const [scheduled] = (await session.projectUI(retry.seq)).turns
+    assert.isDefined(scheduled)
+    expect(scheduled.modelRetries?.[0]?.attempts).toHaveLength(1)
+    expect(scheduled.modelRetries?.[0]?.outcome).toBeUndefined()
   })
 
   it('retryable error waits and then succeeds; a non-retryable one drains', async () => {
@@ -1816,6 +1875,28 @@ describe('Inference segment (fix round 1)', () => {
     const bare = (await run()).content
     expect(bare[0]).toEqual({ type: 'thinking', text: 'let me think' })
     expect('signature' in (bare[0] ?? {})).toBe(false)
+  })
+
+  it('replays a signed tool turn without visible reasoning after reopening the ledger', async () => {
+    const call = toolTurn('read', { path: 'a' })
+    call[call.length - 1] = { type: 'done', reason: 'toolUse', thinkingSignature: 'opaque-tool-signature' }
+    const first = await primed([call], readRegistry())
+    await first.session.runInference()
+    await first.log.close()
+    const provider = fakeProvider([textTurn('done')])
+    const reopened = await openSession({
+      storage: first.storage,
+      registry: readRegistry(),
+      provider,
+      writerRunId: 'replacement',
+    })
+    await reopened.session.resume()
+    await reopened.session.run({ until: 'turn-end', signal: new AbortController().signal })
+    expect(provider.requests[0]?.messages.find((m) => m.role === 'assistant')).toMatchObject({
+      content: [{ type: 'thinking', text: '', signature: 'opaque-tool-signature' }],
+      toolCalls: [{ name: 'read', args: { path: 'a' } }],
+    })
+    await reopened.session.close()
   })
 
   // The history goes out labelled with the request's own model, so the wire library cannot tell one
@@ -2240,6 +2321,12 @@ describe('the request precedes what it produced (C-24)', () => {
       ])
       const preset = presetDefaults()
       preset.treeBudgetCredits = 10
+      const { gatedFake, offlineBounds, offlinePricing } = await import('./helpers/fake-provider.js')
+      const { record: budgetModel } = await import('./helpers/side-call-session.js')
+      provider.models = () => [budgetModel()]
+      provider.localBounds = offlineBounds
+      provider.catalogPricing = offlinePricing(provider)
+      gatedFake(provider)
       const { session, log, storage } = await openSession({
         provider,
         preset,
@@ -2805,3 +2892,66 @@ it.each(['primary', 'custom'])(
     expect(context[0]).toBeLessThan(16384)
   },
 )
+
+it('restores only the bundled question tool for an unattended clarification callback', async () => {
+  const registry = new ToolRegistry()
+  const read = readTool() as ToolDef
+  registry.add(
+    { ...read, name: 'ask_user_question', meta: { ...read.meta, requiresUser: true } },
+    { source: 'agnes/interaction', trust: 'builtin', packageIdentity: '@agnes/base' },
+  )
+  registry.add(
+    { ...read, name: 'ui_render', meta: { ...read.meta, requiresUser: true } },
+    { source: 'other', trust: 'builtin' },
+  )
+  const provider = fakeProvider([textTurn('done')])
+  const { session } = await openSession({ provider, registry })
+  await session.enqueue('next-turn', {
+    content: [{ type: 'text', text: 'Choose' }],
+    actor: { ...actor, attrs: { interaction: 'unattended', clarificationCallback: 'available' } },
+  })
+  await session.acceptInput()
+  await session.rehydrateTurn(session.op() as never)
+  expect(session.turn?.snapshot.byName.has('ask_user_question')).toBe(true)
+  expect(session.turn?.snapshot.byName.has('ui_render')).toBe(false)
+})
+
+it('withdraws the admitted browser before a queued call and the next request', async () => {
+  const registry = new ToolRegistry()
+  const browser = { ...(readTool() as ToolDef), name: 'browser' }
+  const owner = {
+    source: 'plugin/browser-test',
+    trust: 'trusted' as const,
+    pluginRowId: 'ext:browser/main',
+    packageIdentity: '@agnes/browser',
+  }
+  let launches = 0
+  const remove = registry.add(
+    {
+      ...browser,
+      execute: async () => {
+        launches++
+        remove()
+        registry.add(
+          {
+            ...browser,
+            execute: async () => {
+              launches++
+              return { content: [] }
+            },
+          },
+          owner,
+        )
+        return { isError: true, content: [{ type: 'text', text: 'Launch failed' }] }
+      },
+    },
+    owner,
+  )
+  const first = toolTurn('browser', { path: 'one' })
+  first.splice(2, 0, ...toolTurn('browser', { path: 'two' }, 1).filter((e) => e.type === 'toolcall_end'))
+  const { session, provider } = await primed([first, textTurn('done')], registry)
+  await session.run({ until: 'turn-end', signal: new AbortController().signal })
+  expect(launches).toBe(1)
+  expect(provider.requests[0]?.tools.some((t) => t.name === 'browser')).toBe(true)
+  expect(provider.requests[1]?.tools.some((t) => t.name === 'browser')).toBe(false)
+})

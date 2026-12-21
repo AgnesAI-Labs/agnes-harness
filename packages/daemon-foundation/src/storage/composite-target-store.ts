@@ -2,6 +2,7 @@ import { types as utilTypes } from 'node:util'
 import type { RuntimeTarget, RuntimeTargetArtifact, RuntimeTargetIdentity } from '@agnes/plugin-runtime/host'
 import { decodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
 import { withoutPackageRows } from '../composite-desired.js'
+import { packageMissingServices } from './composite-missing-services.js'
 import { PluginConfigAuditStore } from './plugin-config-audit.js'
 import { ensure, type TableHandle } from './table.js'
 
@@ -23,6 +24,7 @@ export type CompositePackageFailure = Readonly<{
   digest: string
   phase: string
   message: string
+  missingServices?: readonly string[]
   at: string
 }>
 
@@ -260,6 +262,20 @@ export class CompositeTargetStore {
     return parseJson<CompositeTargetFailure>(this.#row().last_failure_json)
   }
 
+  missingServices(packageId: string, digest?: string): readonly string[] {
+    if (digest !== undefined) {
+      const held = this.packageFailure(packageId)
+      if (held?.digest === digest) return held.missingServices ?? []
+    }
+    const desired = this.desired()
+    const failure = this.lastFailure()
+    return desired &&
+      failure?.digest === desired.digest &&
+      (digest === undefined || digest === desired.digest)
+      ? packageMissingServices(this.target(desired).tree.rows, failure, packageId)
+      : []
+  }
+
   acknowledged(): CompositeTargetAck | undefined {
     return parseJson<CompositeTargetAck>(this.#row().acknowledged_json)
   }
@@ -412,7 +428,8 @@ export class CompositeTargetStore {
   revertDesired(input: CompositeTargetRevert): boolean {
     const target = freezeArtifact(input.target)
     const applied = this.#table.transaction(() => {
-      if (this.desired()?.digest !== input.expectedDigest) return false
+      const failedTarget = this.desired()
+      if (!failedTarget || failedTarget.digest !== input.expectedDigest) return false
       this.#table.exec(
         `UPDATE composite_targets
          SET desired_json = ?, acknowledged_json = NULL, last_failure_json = NULL
@@ -420,10 +437,16 @@ export class CompositeTargetStore {
         [JSON.stringify(target), this.#profile],
       )
       for (const packageId of input.packages) {
+        const missingServices = packageMissingServices(
+          this.target(failedTarget).tree.rows,
+          input.failure,
+          packageId,
+        )
         const failure: CompositePackageFailure = Object.freeze({
           digest: input.failure.digest,
           phase: input.failure.phase,
           message: input.failure.message,
+          ...(missingServices.length ? { missingServices } : {}),
           at: input.at,
         })
         this.#table.exec(

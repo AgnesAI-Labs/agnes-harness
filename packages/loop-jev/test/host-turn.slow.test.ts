@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PICK_LS, PICK_RESPOND } from './helpers/fake-jev.js'
 import {
@@ -19,11 +21,13 @@ import {
 describe('agnes.jev in a real host with a loopback Jev', () => {
   useLoopback()
   it('lists the workspace without the model, then answers with one inference request', async () => {
+    const dataDir = await jevDataDir()
+    mkdirSync(join(dataDir, 'notes'))
     const fake = await startJev(jevAnswers([PICK_LS, PICK_RESPOND]))
     const kit = await bootJevLoop({
-      dataDir: await jevDataDir(),
+      dataDir,
       fake,
-      main: [textReply('The workspace has a credentials folder.')],
+      main: [textReply('The workspace has a notes folder.')],
     })
     try {
       const session = await kit.open('turn')
@@ -33,7 +37,10 @@ describe('agnes.jev in a real host with a loopback Jev', () => {
       expect(costs(rows).filter((r) => data(r).purpose === 'inference')).toHaveLength(1)
       const [call] = ofType(rows, 'tool/call')
       expect(data(call)).toMatchObject({ name: 'ls', args: { path: '.' } })
-      expect(JSON.stringify(data(ofType(rows, 'tool/result')[0]))).toContain('credentials/')
+      const listing = JSON.stringify(data(ofType(rows, 'tool/result')[0]))
+      expect(listing).toContain('notes/')
+      expect(listing).not.toContain('credentials')
+      expect(listing).not.toContain('sessions.db')
       const before = rows.filter((r) => r.seq < (call?.seq ?? 0) && r.type === 'assistant/message').at(-1)
       expect(data(before).content).toEqual([])
       // The host adds its own time context; the loop's note is the only other runtime context.

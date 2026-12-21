@@ -4,6 +4,7 @@ import type {
   ModelAdapterCatalogEntry,
 } from '@agnes/extension-api'
 import {
+  type BundleMainSkill,
   parsePackageBundleContract,
   RELEASE_DEFAULTS,
   validSharedToolsDeclaration,
@@ -37,7 +38,7 @@ export type CompositionPatch = {
   providers?: CompositionProviders
   packages?: PackageRef[]
   plugins?: Record<string, { enabled?: boolean; config?: JsonValue }>
-  toolPolicy?: { readOnly?: boolean; allow?: string[]; deny?: string[] }
+  toolPolicy?: { readOnly?: boolean; eager?: boolean; allow?: string[]; deny?: string[] }
   tools?: string[]
   mcp?: string[]
   skills?: string[]
@@ -75,12 +76,20 @@ export function bindProviderSelections(patch: CompositionPatch): ResolvedComposi
 }
 
 export type BundleDocument = {
+  mainSkills?: string[]
+  lockPreset?: boolean
   launch?: BundleLaunch
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
 }
-export type BundleCatalogEntry = Readonly<{ id: string; sourcePackage: string; document: BundleDocument }>
+export type BundleCatalogEntry = Readonly<{
+  id: string
+  sourcePackage: string
+  document: BundleDocument
+  /** Private, integrity-checked package instructions. Not a manifest input. */
+  mainSkills?: readonly BundleMainSkill[]
+}>
 export type BundleCatalog = Readonly<Record<string, BundleCatalogEntry>>
 export type CompositionRow = Readonly<{ id: string; packageId: string; enabled: boolean; config?: JsonValue }>
 export type CompositionCatalog = Readonly<{
@@ -271,7 +280,8 @@ export function checkCompositionPatch(value: unknown): CompositionPatch {
     const policy = value.toolPolicy
     if (
       !map(policy) ||
-      Object.keys(policy).some((key) => !['readOnly', 'allow', 'deny'].includes(key)) ||
+      Object.keys(policy).some((key) => !['readOnly', 'eager', 'allow', 'deny'].includes(key)) ||
+      (policy.eager !== undefined && typeof policy.eager !== 'boolean') ||
       (policy.readOnly !== undefined && typeof policy.readOnly !== 'boolean') ||
       (policy.allow !== undefined && !list(policy.allow)) ||
       (policy.deny !== undefined && !list(policy.deny))

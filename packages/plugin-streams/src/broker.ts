@@ -87,8 +87,11 @@ export function createPluginStreamBroker(options: {
   const same = (a: StreamPrincipal, b: StreamPrincipal) =>
     actorKey(a) === actorKey(b) && a.connectionId === b.connectionId && a.source === b.source
   const pendingTicket = (t: Ticket) =>
-    t.expiresAt > now() && t.expiresTick > tick() && !t.principal.signal.aborted &&
-    !t.registration.signal.aborted && !t.admission.signal.aborted
+    t.expiresAt > now() &&
+    t.expiresTick > tick() &&
+    !t.principal.signal.aborted &&
+    !t.registration.signal.aborted &&
+    !t.admission.signal.aborted
   function reserveBinding(digest: string, signal: AbortSignal): () => void {
     signal.throwIfAborted()
     const release = () => {
@@ -130,8 +133,12 @@ export function createPluginStreamBroker(options: {
       const active = new Set(pendingBindings.values())
       for (const ticket of tickets.values()) {
         const digest = ticket.request.client?.bindingDigest
-        if (digest !== undefined && pendingTicket(ticket) && (!ticket.admission.control ||
-            (ticket.admission.control.expiresAt > now() && (ticket.controlTick ?? 0) > tick())))
+        if (
+          digest !== undefined &&
+          pendingTicket(ticket) &&
+          (!ticket.admission.control ||
+            (ticket.admission.control.expiresAt > now() && (ticket.controlTick ?? 0) > tick()))
+        )
           active.add(digest)
       }
       for (const connection of connections)
@@ -188,8 +195,13 @@ export function createPluginStreamBroker(options: {
       rate.count++
       rates.set(key, rate)
       const digest = request.client?.bindingDigest
-      const release = digest === undefined ? undefined : reserveBinding(digest, operationSignal
-        ? AbortSignal.any([principal.signal, operationSignal]) : principal.signal)
+      const release =
+        digest === undefined
+          ? undefined
+          : reserveBinding(
+              digest,
+              operationSignal ? AbortSignal.any([principal.signal, operationSignal]) : principal.signal,
+            )
       try {
         await options.resolveRegistration?.(principal, request)
         operationSignal?.throwIfAborted()

@@ -1,8 +1,10 @@
 import type { SchedulesListParams } from '@agnes/protocol'
 import { Field, SettingsInput, SettingsSelect } from '@agnes/web-ui'
+import type { ReactNode } from 'react'
 import type { ScheduleRow, SessionInfo, Workspace } from './schedule-model.js'
 import type { Text } from './schedule-text.js'
 
+export type TaskTarget = 'all' | 'new-session' | 'session'
 export type TaskStatus = NonNullable<SchedulesListParams['status']> | 'all'
 export function matchesSchedule(
   row: ScheduleRow,
@@ -27,22 +29,34 @@ export function ScheduleFilters({
   status,
   workspace,
   workspaces,
+  target,
+  children,
   onSearch,
   onStatus,
   onWorkspace,
+  onTarget,
   ux,
 }: {
   search: string
   status: TaskStatus
   workspace: string
   workspaces: readonly Workspace[]
+  target: TaskTarget
+  children?: ReactNode
   onSearch(value: string): void
   onStatus(value: TaskStatus): void
   onWorkspace(value: string): void
+  onTarget(value: TaskTarget): void
   ux: Text
 }) {
+  const value = target !== 'all' ? `target:${target}` : workspace ? `workspace:${workspace}` : status
+  const selectFilter = (value: string) => {
+    onWorkspace(value.startsWith('workspace:') ? value.slice('workspace:'.length) : '')
+    onTarget(value === 'target:session' ? 'session' : value === 'target:new-session' ? 'new-session' : 'all')
+    onStatus(value.includes(':') ? 'all' : (value as TaskStatus))
+  }
   return (
-    <div className="agnes-settings-filters">
+    <div className="automation-toolbar" data-testid="schedules-toolbar">
       <Field label={ux('taskSearch')}>
         <SettingsInput
           data-testid="schedules-search"
@@ -57,31 +71,30 @@ export function ScheduleFilters({
         <SettingsSelect
           data-testid="schedules-status-filter"
           aria-label={ux('taskStatus')}
-          value={status}
-          onChange={(event) => onStatus(event.target.value as TaskStatus)}
+          value={value}
+          onChange={(event) => selectFilter(event.target.value)}
         >
           {['all', 'active', 'paused', 'ended', 'archived', 'failed', 'needs_attention'].map((value) => (
             <option key={value} value={value}>
               {ux(`filterStatus.${value}`)}
             </option>
           ))}
+          <optgroup label={ux('filterLabel')}>
+            <option value="target:new-session">{ux('filterNew')}</option>
+            <option value="target:session">{ux('filterSession')}</option>
+          </optgroup>
+          {workspaces.length > 0 && (
+            <optgroup label={ux('workspace')}>
+              {workspaces.map((item) => (
+                <option key={item.path} value={`workspace:${item.path}`}>
+                  {item.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </SettingsSelect>
       </Field>
-      <Field label={ux('workspace')}>
-        <SettingsSelect
-          data-testid="schedules-workspace-filter"
-          aria-label={ux('workspace')}
-          value={workspace}
-          onChange={(event) => onWorkspace(event.target.value)}
-        >
-          <option value="">{ux('allWorkspaces')}</option>
-          {workspaces.map((item) => (
-            <option key={item.path} value={item.path}>
-              {item.name}
-            </option>
-          ))}
-        </SettingsSelect>
-      </Field>
+      {children}
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { hasChildControl } from '@agnes/core-child-control/child/store'
 import { isActiveChildState } from '@agnes/core-child-control/child/types'
+import { authEpoch } from '@agnes/core-common/context-pipeline'
 import { defaultIds } from '@agnes/core-common/ids'
 import { LEGACY_LOOP, LoopRegistry, loopKey } from '@agnes/core-common/loop/registry'
 import type { PresetView } from '@agnes/core-common/step/preset'
@@ -17,19 +18,19 @@ import type {
   SessionWorkspaceRuntime,
   WorkspaceInvocationPort,
 } from '@agnes/core-effects/workspace/runtime'
+import { readContextPrefix } from '@agnes/core-ledger'
 import { CORE_CHECKS } from '@agnes/core-ledger/invariants/core-checks'
 import { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { forkChecks, forkPaths } from '@agnes/core-ledger/log/fork-seed'
 import type { Timers } from '@agnes/core-ledger/log/session-log'
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { ProjectionRegistry } from '@agnes/core-ledger/project/named'
-import { openTracked } from '@agnes/core-ledger/reduce/tracker'
+import type { openTracked } from '@agnes/core-ledger/reduce/tracker'
 import type {
   ChildAgentParentScope,
   ChildAgentSessionService,
   HookContext,
   Logger,
-  LoopEventRegistryPort,
   LoopFactory,
   LoopRegistryPort,
   LoopSelection,
@@ -47,9 +48,14 @@ import { readRoleDelegation } from './child/role-snapshot.js'
 import { type ChildRolePort, ROLE_DELEGATION, type RoleDelegation } from './child/roles.js'
 import { bindChildFactory } from './child/sessions.js'
 import { bindChildSessionToolFilter, narrowedRuntime, sessionToolView } from './child/tool-filter.js'
-import { type DispatchContext, HookEngine } from './hooks/engine.js'
-import { LoopEventRegistry } from './loop/events.js'
-import { hookSideCallFactory } from './loop/scoped-side-call.js'
+import {
+  type ContextSessionOpen,
+  contextSessionPorts,
+  contextStartRow,
+  openContextTracked,
+} from './context-session-open.js'
+import { type DispatchContext, HookEngine, sessionHookPorts } from './hooks/engine.js'
+import { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
 import { bindRefinement, captureRefinement } from './refinement/capture.js'
 import type { RefinementDeps } from './refinement/scheduler.js'
 import type { RefinementTriggerSink } from './refinement/triggers.js'
@@ -73,43 +79,7 @@ import {
 } from './step/session.js'
 import { restoreToolFilter } from './step/tool-filter.js'
 
-/**
- * The closed set of `x/core/*` diagnostic names. Five of them are written outside this file:
- * `registers-rebuilt` by the materialization check on open, `contribute-conflict`,
- * `context-breakdown` and `request-media-window` by the inference segment, plus
- * `manual-compaction` by the explicit session operation. A name missing from here stops `diag`
- * compiling at its call site, which is the point of closing the set rather than accepting any string.
- */
-export const CORE_DIAG_NAMES = [
-  'projection-failed',
-  'seam-failed',
-  'hook-failed',
-  'hook-context-overflow',
-  'hook-compact-plan-ignored',
-  'hook-quota',
-  'operation-failed',
-  'compaction-failed',
-  'manual-compaction',
-  'approval-callback-rejected',
-  'invariant',
-  'preset-switch',
-  'refine-rollback',
-  'budget-recount',
-  'child-interrupted',
-  'resume-closed',
-  'ledger-tail-recovered',
-  'tool-missing-on-resume',
-  'tool-policy-refused-on-resume',
-  'registers-rebuilt',
-  'contribute-conflict',
-  'context-breakdown',
-  'turn-wait',
-  'request-media-window',
-  'tool-source-pending',
-  'memory-external-change',
-  'refinement-prefix-change',
-] as const
-export type CoreDiagName = (typeof CORE_DIAG_NAMES)[number]
+export { CORE_DIAG_NAMES, type CoreDiagName } from './kernel-diagnostics.js'
 
 export type KernelOptions = {
   childRoles?: ChildRolePort
@@ -118,7 +88,7 @@ export type KernelOptions = {
   loopChildren?: (parent: ChildAgentParentScope) => ChildAgentSessionService
   toolRuntimes?: ToolRuntimeRegistryPort
   toolPolicies?: ToolPolicyRegistryPort
-  loopEvents?: LoopEventRegistryPort
+  loopEvents?: CoreLoopEventRegistry
   loops?: LoopRegistryPort
   loop?: LoopSelection
   storage: StorageAdapter
@@ -161,6 +131,8 @@ export type KernelOptions = {
   refinement?: RefinementDeps
   /** Host-owned lookup of the generation currently published for an open session. */
   currentRuntime?: CurrentRuntimeLookup
+  /** Host visibility rules for the assembly registry when no runtime scope is published. */
+  fallbackToolView?: (tools: ToolRegistry) => ToolRegistry
   /** Host-owned overlay apply. Core setPreset calls this and never talks to Cordis. */
   sessionOverlay?: import('./runtime/overlay.js').SessionOverlayPort
   compaction?: CompactionPort
@@ -199,6 +171,8 @@ export type KernelOptions = {
   onRunFailure?: SessionDeps['onRunFailure']
   logger?: Logger
   agnesVersion?: string
+  /** Host-resolved session owner by session key, asked per tool call; undefined when unknown. */
+  sessionPrincipal?: SessionDeps['sessionPrincipal']
   leaseTtlMs?: number
   /** Shared reconcile gate handed to every session this Kernel assembles, including descendants. */
   quiet?: NonNullable<SessionImpl['d']['quiet']>
@@ -209,6 +183,7 @@ export type KernelOptions = {
 }
 export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
+  context?: ContextSessionOpen
   scopedPermission?: boolean
   uiComponentDeclarations?: import('./execution/turn/navigation-card.js').UiComponentDeclarationsLookup
   /** Trusted Host input gate, evaluated under the Core inbox writer lock. */
@@ -264,12 +239,7 @@ export type SessionOptions = {
   skipSessionStartHooks?: boolean
   /** Written into a new session's session/start; an importer's record of where the ledger came from. */
   imported?: SessionStart['imported']
-  delegation?: {
-    kind: 'fork' | 'spawn'
-    creationId: string
-    rootTaskId: string
-    generationDepth: number
-  }
+  delegation?: NonNullable<SessionStart['delegation']>
 }
 
 const noop = () => undefined
@@ -336,9 +306,10 @@ function lifecyclePort(session: SessionImpl, hooks: HookEngine, logger: Logger):
 
 /** The composition root: it fits the seams, opens ledgers, and hands back assembled sessions. */
 export class Kernel {
+  static readonly contextHistory = Object.freeze({ authEpoch, readContextPrefix })
   readonly toolRuntimes: ToolRuntimeRegistryPort
   readonly toolPolicies: ToolPolicyRegistryPort
-  readonly loopEvents: LoopEventRegistryPort
+  readonly loopEvents: CoreLoopEventRegistry
   readonly loops: LoopRegistryPort
   readonly tools = new ToolRegistry()
   readonly sessions = new Map<SessionKey, SessionImpl>()
@@ -383,7 +354,7 @@ export class Kernel {
         diag: (name, data) => logger.warn(`x/core/${name}`, data as never),
         eventsPerTurn: preset.ext.eventsPerTurn,
         platform: this.platform,
-        ...(session ? { sideCallFor: hookSideCallFactory(session) } : {}),
+        ...sessionHookPorts(session),
         toolResultMaxBytes: preset.tools.outputMaxBytes,
         ...(this.o.hookLeaseFor ? { leaseFor: this.o.hookLeaseFor } : {}),
         ...(this.o.retainSessionRefIdentity
@@ -445,6 +416,7 @@ export class Kernel {
 
   private readonly construction = new AbortController()
   private readonly creating = new Set<Promise<SessionImpl>>()
+  private readonly sessionContexts = new WeakMap<SessionImpl, ContextSessionOpen>()
   private closing?: Promise<void>
 
   private readonly commandRules = (o: SessionOptions) =>
@@ -533,6 +505,7 @@ export class Kernel {
     const fitted = { ...this.o.seams, ...(so.seams ?? {}) }
     const fsOps = so.workspaceRuntime?.fs ?? this.o.fsOps
     await assertFsEnforces(fsOps, fitted.sandbox.fsPolicy())
+    let context = so.context
     let forked: Awaited<ReturnType<SessionImpl['d']['log']['forkInto']>> | undefined
     const requestedLoop = async () =>
       so.loop ??
@@ -548,6 +521,9 @@ export class Kernel {
         throw new CoreError('E_DEPTH_EXCEEDED', `parent session ${so.parent.key} is not open`, {
           parent: so.parent.key,
         })
+      const childWorkspace = so.workspaceIdentity ?? so.workspaceRuntime?.identity
+      if (parent.d.log.contextIdentity && childWorkspace?.sessionKey === key)
+        context ??= this.sessionContexts.get(parent)?.forChild?.(childWorkspace, so.parent.boundarySeq)
       forked = await parent.d.log.forkInto(so.parent.boundarySeq, key, {
         commitCheck: () => {
           if (parent.closingOrClosed) throw new CoreError('E_CLOSED', 'parent session closed')
@@ -580,6 +556,7 @@ export class Kernel {
             : []
         }),
         ...(so.delegation ? { delegation: so.delegation } : {}),
+        ...(context?.pins ? { contextPipeline: context.pins } : {}),
       })
       const path = forkPaths.get(forked)
       forkPaths.delete(forked)
@@ -591,22 +568,27 @@ export class Kernel {
     // report nothing and the model would never see the conversation.
     let tracked: Awaited<ReturnType<typeof openTracked>>
     try {
-      tracked = await openTracked({
-        storage: this.o.storage,
-        verification: {
-          ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
-          ...(so.historySignal ? { signal: so.historySignal } : {}),
+      tracked = await openContextTracked(
+        {
+          storage: this.o.storage,
+          verification: {
+            ...(so.onHistoryProgress ? { onProgress: so.onHistoryProgress } : {}),
+            ...(so.historySignal ? { signal: so.historySignal } : {}),
+          },
+          key,
+          writerRunId: so.writerRunId,
+          ttlMs: this.o.leaseTtlMs ?? 30_000,
+          ids: this.ids,
+          clock: this.clock,
+          lane,
+          ...(forked ? { existing: forked } : {}),
+          ...(this.o.timers ? { timers: this.o.timers } : {}),
+          ...(this.o.loopStepTimeoutMs ? { loopStepTimeoutMs: this.o.loopStepTimeoutMs } : {}),
         },
-        key,
-        writerRunId: so.writerRunId,
-        ttlMs: this.o.leaseTtlMs ?? 30_000,
-        ids: this.ids,
-        clock: this.clock,
-        lane,
-        ...(forked ? { existing: forked } : {}),
-        ...(this.o.timers ? { timers: this.o.timers } : {}),
-        ...(this.o.loopStepTimeoutMs ? { loopStepTimeoutMs: this.o.loopStepTimeoutMs } : {}),
-      })
+        context,
+        async () => contextStartRow(key, so, preset, await requestedLoop(), this.o),
+        so.actor,
+      )
       if (forked) forkChecks.get(forked)?.()
     } catch (error) {
       // Abandoned rather than closed: a writer whose open never finished is marked faulted before its
@@ -628,7 +610,10 @@ export class Kernel {
       const persistedPrompt = tracker.state.session?.systemPrompt
       if (persistedPrompt && !promptPort)
         throw new CoreError('E_ENVELOPE', 'pinned system prompt provider is unavailable')
-      if (so.systemPromptAppend !== undefined && (!promptPort || tracker.state.session || so.parent))
+      if (
+        so.systemPromptAppend !== undefined &&
+        (!promptPort || (tracker.state.session && !log.created) || so.parent)
+      )
         throw new CoreError(
           'E_ENVELOPE',
           'system prompt append applies only to a new session',
@@ -691,10 +676,12 @@ export class Kernel {
         reopened: !forked && Boolean(tracker.state.session),
         scan: (q) => log.scan(q),
       })
+      const fallback = this.o.fallbackToolView?.(this.tools) ?? this.tools
       const sessionTools = sessionToolView(so.toolFilter, refinement.hiddenTools)
       const workspaceRoot = workspaceIdentity?.canonicalRoot ?? so.cwd
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
+        ...contextSessionPorts(context, log),
         ...(so.uiComponentDeclarations ? { uiComponentDeclarations: so.uiComponentDeclarations } : {}),
         ...(so.inputAdmission ? { inputAdmission: so.inputAdmission } : {}),
         ...(this.o.commandPathScopeFor
@@ -726,7 +713,8 @@ export class Kernel {
         },
         lane,
         runtime,
-        provider: this.o.provider,
+        provider:
+          log.contextIdentity && context?.provider ? context.provider(this.o.provider) : this.o.provider,
         loopFactory,
         loopSourcePackage: this.loops
           .catalog()
@@ -736,9 +724,9 @@ export class Kernel {
         toolRuntimes: this.toolRuntimes,
         toolPolicies: this.toolPolicies,
         loopEvents: this.loopEvents,
-        loopResume: !forked && Boolean(tracker.state.session),
+        loopResume: !forked && !log.created && Boolean(tracker.state.session),
         ...(this.o.withModelSnapshot ? { withModelSnapshot: this.o.withModelSnapshot } : {}),
-        registry: sessionTools ? sessionTools(this.tools) : this.tools,
+        registry: sessionTools?.(fallback) ?? fallback,
         resources: this.resources,
         ...(this.o.currentRuntime
           ? {
@@ -786,6 +774,7 @@ export class Kernel {
           : {}),
         logger,
         ...(this.o.onRunFailure ? { onRunFailure: this.o.onRunFailure } : {}),
+        ...(this.o.sessionPrincipal ? { sessionPrincipal: this.o.sessionPrincipal } : {}),
         invariants: this.invariants,
         segments,
         ...(this.o.timers ? { timers: this.o.timers } : {}),
@@ -836,7 +825,7 @@ export class Kernel {
         so.historySignal?.throwIfAborted()
         // Before anything can resume or run: a damaged filter row refuses the open, never "no filter".
         await restoreToolFilter(session)
-        const reason = forked ? 'new' : session.state.session ? 'resume' : 'new'
+        const reason = forked || log.created ? 'new' : session.state.session ? 'resume' : 'new'
         resumed = reason === 'resume'
         await session.start()
         if (so.roleDelegation && !capturedRole)
@@ -864,6 +853,7 @@ export class Kernel {
             await log.append([session.ev('x/core/ledger-tail-recovered', log.recovery, { ignorable: true })])
         }
         forkChecks.get(log)?.()
+        if (context) this.sessionContexts.set(session, context)
         this.sessions.set(key, session)
         this.notifySessionOpened(session)
         creationSignal.throwIfAborted()

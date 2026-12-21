@@ -4,6 +4,8 @@ import type { LoopContext } from '@agnes/extension-api'
 import type { LoopScope } from '../step/loop-deadline.js'
 import type { SessionImpl } from '../step/session.js'
 
+import { checkDelivery } from './delivery.js'
+
 const owners = new WeakMap<object, object>()
 /** Stable identity for session-owned caches; execution-owned state uses the scope token. */
 export const sessionIdentity = (session: object): object => owners.get(session) ?? session
@@ -31,6 +33,36 @@ export function sessionForLoop(
       )
       // Only Core's settlement of an intent this execution actually committed has this authority.
       if (!sources.length || sources.some((seq) => seq === undefined)) scope.assertAlive()
+      // This append cannot commit the foreground approval or consume its short-ref number.
+      const scoped = events.some(
+        (row) =>
+          row.type === 'x/core/context-ref-batch' ||
+          row.type === 'x/core/result-image-delivery' ||
+          row.type === 'x/core/artifact.registered',
+      )
+      const content = [
+        { type: 'text', text: '[Tool returned after revocation; its reviewed output was not committed.]' },
+      ]
+      const recorded = events
+        .filter((row) => receipts.has(row.type))
+        .map(({ type, data }) => {
+          if (scoped && type === 'x/core/tool-response') {
+            const d = data as { version: number; toolUseId: string; result: { isError?: boolean } }
+            return {
+              type,
+              data: {
+                version: d.version,
+                toolUseId: d.toolUseId,
+                result: { content, isError: !!d.result.isError },
+              },
+            }
+          }
+          if (scoped && type === 'tool/result') {
+            const { toolUseId, isError } = data as { toolUseId: string; isError: boolean }
+            return { type, data: { toolUseId, content, isError } }
+          }
+          return { type, data }
+        })
       const rows = events.filter((row) => row.type === 'cost/ledger')
       rows.push(
         session.ev(
@@ -38,9 +70,7 @@ export function sessionForLoop(
           {
             version: 1,
             effects: settlements.map((row) => row.data),
-            receipts: events
-              .filter((row) => receipts.has(row.type))
-              .map((row) => ({ type: row.type, data: row.data })),
+            receipts: recorded,
           },
           { ignorable: true, sourceEventSeqs: sources as number[] },
         ),
@@ -59,6 +89,7 @@ export function sessionForLoop(
         commitCheck: () => {
           scope.assertAlive()
           options.commitCheck?.()
+          scope.assertAlive()
         },
       })
       events.forEach((row, index) => {
@@ -111,6 +142,7 @@ export function sessionForLoop(
 /** Guard every callable port, including iterator advancement and returned child handles. */
 export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContext {
   function result(value: unknown): unknown {
+    checkDelivery(value)
     if (value && typeof value === 'object' && Symbol.asyncIterator in value) {
       const source = value as AsyncIterable<unknown>
       return {
@@ -121,6 +153,7 @@ export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContex
               scope.assertAlive()
               const next = await iterator.next()
               scope.assertAlive()
+              if (!next.done) checkDelivery(next.value)
               return next
             },
             return: (value?: unknown) => iterator.return?.(value) ?? Promise.resolve({ done: true, value }),
@@ -136,6 +169,19 @@ export function scopeLoopContext(ctx: LoopContext, scope: LoopScope): LoopContex
     const guarded = Object.fromEntries(
       Object.entries(port).map(([key, value]) => {
         const name = `${path}.${key}`
+        if (name === '.effects.status')
+          return [
+            key,
+            async (id: string) => {
+              const status = await value.call(port, id)
+              try {
+                checkDelivery(status)
+                return status
+              } catch {
+                return { invocationId: id, status: 'may-have-sent', checkpoint: null }
+              }
+            },
+          ]
         if (
           typeof value === 'function' &&
           ![

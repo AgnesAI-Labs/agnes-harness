@@ -6,6 +6,7 @@ import { ClientResourceService, SessionService, SlotRegistry } from '@agnes/web-
 import { getByRole } from '@testing-library/dom'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { broadcast } from '../src/app/global-events.js'
 import * as frameContext from '../src/backends/frame-context.js'
 import { localSidebarProjection, registerWorkbenchController } from '../src/backends/local-workbench-bus.js'
 import {
@@ -28,6 +29,7 @@ import {
   TRACE_SLOT,
   TRANSCRIPT_SLOT,
 } from '../src/region-slots.js'
+import { sidebarGrouping } from '../src/sidebar-grouping.js'
 import { zhLocaleService } from './helpers/locale.js'
 
 // A slot change commits in a few milliseconds, but a loaded runner has taken longer than the fixed
@@ -121,6 +123,20 @@ describe('migrated empty-state region', () => {
       ).toHaveLength(0)
       expect(section.textContent).not.toContain('业务 Agent 是装好就能用')
     }, committed)
+  })
+
+  it('replays the tagline on a new draft without remounting the brand or other hero slots', async () => {
+    const slots = await registry()
+    const section = document.body.appendChild(document.createElement('section'))
+    mounts.push(mountEmptyStateRegion(slots, section, { locale: zhLocaleService() }))
+    const tagline = () => section.querySelector('.empty-state-copy')
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('sheen'), committed)
+    const heading = section.querySelector('#empty-state-title')
+    broadcast('agnes:draft-started')
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('intro'), committed)
+    expect(tagline()?.children).toHaveLength(Array.from('以可信为根基，为真实世界而生。').length)
+    expect(section.querySelector('#empty-state-title')).toBe(heading)
+    await vi.waitFor(() => expect(tagline()?.getAttribute('data-phase')).toBe('sheen'), committed)
   })
 
   it('allows a lower-priority replaceable unit without changing the outer section', async () => {
@@ -349,7 +365,23 @@ describe('migrated sidebar region', () => {
         expect(panel.querySelector('[data-section="workspaces"]')).toBeTruthy()
         expect(sidebar.querySelector('.sidebar-section-heading')).toBeNull()
       }, committed)
+      sidebarGrouping.setGrouping('list')
+      await vi.waitFor(() => {
+        const panel = getByRole(sidebar, 'tabpanel')
+        expect(panel.querySelector('[data-testid="session-inventory"]')).toBeTruthy()
+        expect(panel.querySelector('#workspace-add')).toBeTruthy()
+        expect(panel.querySelector('#session-view')).toBeTruthy()
+      }, committed)
+      sidebar.querySelector<HTMLButtonElement>('#session-view')?.click()
+      const grouped = await vi.waitFor(() => {
+        const item = document.querySelector<HTMLElement>('[data-testid="session-view-group-workspace"]')
+        if (!item) throw new Error('missing workspace view option')
+        return item
+      }, committed)
+      grouped.click()
+      await vi.waitFor(() => expect(sidebar.querySelector('[data-section="workspaces"]')).toBeTruthy())
     } finally {
+      sidebarGrouping.reset()
       unregister()
       localSidebarProjection.publish(undefined)
     }
@@ -505,7 +537,7 @@ describe('migrated settings panes', () => {
 
     await vi.waitFor(() => expect(intro()).toContain('界面外观和语言'), committed)
     expect(config.querySelector('#appearance-settings-pane')?.textContent).toContain('通用')
-    expect(config.querySelector('#model-settings-pane')?.textContent).toContain('模型与账户')
+    expect(config.querySelector('#model-settings-pane')?.textContent).toContain('模型与账号')
     const hosts = [
       ...config.querySelectorAll<HTMLElement>('[data-agnes-settings-pane-slot], [data-agnes-dsh-slot]'),
     ]
@@ -522,7 +554,7 @@ describe('migrated settings panes', () => {
     expect(config.querySelector('#appearance-settings-pane')?.textContent).toContain('Font size')
     // 模型面板的标题与说明也要跟着切换，而不是停在挂载时的语言。
     expect(config.querySelector('#model-settings-pane')?.textContent).toContain('Models & accounts')
-    expect(config.querySelector('#model-settings-pane')?.textContent).not.toContain('模型与账户')
+    expect(config.querySelector('#model-settings-pane')?.textContent).not.toContain('模型与账号')
     for (const host of hosts) expect(config.querySelector(`#${host.id}`)).toBe(host)
     expect(config.querySelector('#config-accounts')).toBe(accounts)
     expect(config.querySelector('#model-settings-pane .agnes-settings-header button')).toBeNull()

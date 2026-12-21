@@ -52,10 +52,9 @@ export class NavigationCardsStore {
   private readonly listeners = new Set<() => void>()
   private readonly stops: (() => void)[] = []
   private detach: (() => void) | undefined
-  private generation = 0
   private baseline = 0
   private disposed = false
-  private running = false
+  private running: number | undefined
   private requested = false
   private supported: boolean | undefined
   private upto = 0
@@ -80,7 +79,6 @@ export class NavigationCardsStore {
       if (key === this.boundKey && handle === this.boundHandle) return
       this.boundKey = key
       this.boundHandle = handle
-      this.generation++
       this.dropBaseline()
       this.detach?.()
       this.detach = undefined
@@ -164,13 +162,12 @@ export class NavigationCardsStore {
 
   refresh = async (): Promise<void> => {
     this.requested = true
-    if (this.running || this.disposed) return
-    this.running = true
+    const baseline = this.baseline
+    if (this.running === baseline || this.disposed) return
+    this.running = baseline
     try {
-      while (this.requested && !this.disposed) {
+      while (this.requested && !this.disposed && baseline === this.baseline) {
         this.requested = false
-        const generation = this.generation
-        const baseline = this.baseline
         const sessionId = this.session.sessionId
         if (!sessionId || this.session.readiness.getSnapshot().status !== 'ready') continue
         const handle = this.client.sessions?.get?.(sessionId)
@@ -180,11 +177,7 @@ export class NavigationCardsStore {
         }
         if (this.supported === undefined) {
           const probe = await this.probeSupport()
-          if (this.disposed || generation !== this.generation) continue
-          if (baseline !== this.baseline) {
-            this.requested = true
-            continue
-          }
+          if (this.disposed || baseline !== this.baseline) return
           if (probe === 'failed') {
             this.publishCurrent(sessionId, undefined)
             continue
@@ -201,7 +194,7 @@ export class NavigationCardsStore {
           const seenCursors = new Set<number>()
           while (afterSeq !== undefined) {
             const page = await handle.navigationCards({ afterSeq })
-            if (this.disposed || generation !== this.generation || baseline !== this.baseline) break
+            if (this.disposed || baseline !== this.baseline) break
             if (page.upto > this.upto) this.upto = page.upto
             for (const item of page.items) {
               const existing = this.cardsBySeq.get(item.seq)
@@ -215,11 +208,7 @@ export class NavigationCardsStore {
             seenCursors.add(page.nextAfterSeq)
             afterSeq = page.nextAfterSeq
           }
-          if (this.disposed || generation !== this.generation) continue
-          if (baseline !== this.baseline) {
-            this.requested = true
-            continue
-          }
+          if (this.disposed || baseline !== this.baseline) return
           if (
             changed ||
             this.needsPublish ||
@@ -230,11 +219,7 @@ export class NavigationCardsStore {
             this.publishCurrent(sessionId, true)
           }
         } catch {
-          if (this.disposed || generation !== this.generation) continue
-          if (baseline !== this.baseline) {
-            this.requested = true
-            continue
-          }
+          if (this.disposed || baseline !== this.baseline) return
           if (
             changed ||
             this.needsPublish ||
@@ -247,13 +232,13 @@ export class NavigationCardsStore {
         }
       }
     } finally {
-      this.running = false
+      if (this.running === baseline) this.running = undefined
     }
   }
 
   dispose = (): void => {
     this.disposed = true
-    this.generation++
+    this.baseline++
     this.detach?.()
     this.detach = undefined
     for (const stop of this.stops) stop()
@@ -263,6 +248,7 @@ export class NavigationCardsStore {
 
   private dropBaseline(): void {
     this.baseline++
+    this.requested = false
     this.upto = 0
     this.cardsBySeq.clear()
     this.sawCardEvent = false

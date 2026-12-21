@@ -553,6 +553,7 @@ describe('tools phase', () => {
     expect(asks).toBe(0)
     expect((await s.log.scan({ type: 'tool/result', limit: 5 }))[0]?.data).toMatchObject({
       code: 'HOOK_DENIED',
+      structured: { code: 'HOOK_DENIED', policyId: expect.any(String), channel: 'exec', reason: 'policy' },
     })
   })
 

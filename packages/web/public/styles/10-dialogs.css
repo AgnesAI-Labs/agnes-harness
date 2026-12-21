@@ -144,4 +144,17 @@
     gap: var(--s8);
     padding-top: var(--s16);
   }
+  .plugin-dialog-form > .dialog-actions {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-dialog-form .form-field {
+    display: grid;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  .plugin-dialog-form .form-field > span:first-child {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
 }

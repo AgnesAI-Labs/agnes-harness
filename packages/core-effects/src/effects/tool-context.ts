@@ -24,6 +24,7 @@ import type { Actor } from '@agnes/protocol'
 import type { CheckpointWorkspaceContext, WorkspaceHookSandbox } from '../workspace/runtime.js'
 import { checkpointedFiles } from './checkpointed-files.js'
 import { ToolEffectScope } from './effect-scope.js'
+import { bindResultRetention, type RetentionAttempt } from './result-retention.js'
 import type { RejectedBeforeEffectError } from './tool-dispatch.js'
 import type { SeamRuntime } from './wrap.js'
 
@@ -75,7 +76,12 @@ export function memoryRefusedBeforeEffect(error: unknown): RejectedBeforeEffectE
 
 export type ChildStatus = {
   state: 'running' | 'done' | 'error'
+  dispatchSeq?: Seq
+  laneId?: string
+  toolUseId?: string
   lastSeq: Seq
+  stepsUsed?: number
+  terminalReason?: string
   text?: string
   /** Why a failed child's last turn ended in error; the message is clipped adapter text. */
   error?: NonNullable<ChildResult['error']>
@@ -141,6 +147,7 @@ export type ChildrenFactory = {
     isolation?: 'worktree' | 'shared'
     input?: string
     parentEffectId?: string
+    dispatchSeq?: Seq
     start?: boolean
     resident?: boolean
     toolFilter?: ChildAgentToolFilter
@@ -153,7 +160,11 @@ export type ChildrenFactory = {
   get?(childKey: string): ChildHandle | undefined
   inspect?(childKey: string): Promise<ChildStatus | null>
   collected?(childKey: string, completionId: string, resultSeq: Seq): Promise<void>
-  observedState?(childKey: string, state: 'waiting_approval', stateRevision: number): Promise<void>
+  observedState?(
+    childKey: string,
+    state: 'waiting_approval' | 'paused' | 'disconnected',
+    stateRevision: number,
+  ): Promise<void>
   /** Backend recovery on an explicit owning-session run; not a model operation. */
   recover?(): Promise<void>
   /** Release owned child instances when the parent session closes. */
@@ -202,6 +213,7 @@ export type FsOps = {
   authorizeWrite?(path: string, createTarget?: string | null): Promise<void>
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   rm?(path: string, opts?: { recursive?: boolean }): Promise<void>
+  maySearch?(path: string, listed?: boolean): boolean
   resolveResource?(path: string): Promise<string | undefined>
   preflight?(path: string, mode: 'read' | 'write'): Promise<void>
   /**
@@ -226,6 +238,9 @@ export type FsOps = {
 }
 
 export type ToolContextDeps = {
+  stageResultImage?(bytes: Uint8Array, mime: string): ArtifactRef
+  retention?: RetentionAttempt
+  clarificationCallback?: true
   boundResources?: ReadonlyMap<string, string>
   lexicalPaths?: ReadonlyMap<string, string>
   decisions?: import('@agnes/extension-api').DecisionPort
@@ -239,6 +254,8 @@ export type ToolContextDeps = {
   approval?: ToolContext['approval']
   cwd: string
   workspaceRoot: string
+  /** Host-resolved session owner for this call; omitted when unknown, never empty. */
+  principal?: string
   fullAccess?: boolean
   runtime: SeamRuntime
   preset: PresetView
@@ -269,12 +286,14 @@ export type ToolContextDeps = {
     opts: { signal?: AbortSignal; depth: number; parentEffectId?: string },
   ): Promise<ToolResult>
   listTools(): ToolDef[]
+  historyTool?: Pick<ToolContext, 'refReader' | 'authorizeHistory'>
   toolAvailability?: ToolContext['tools']['availability']
   discloseTool?(name: string, signal: AbortSignal): Promise<void>
   admitMcpCatalog?(serverId: string, signal: AbortSignal): Promise<void>
-  authorizeMcpCatalog?(serverId: string): boolean
+  authorizeMcpCatalog?(serverId: string, name?: string): boolean
   watchMcpCatalog?(serverId: string, onWithdrawn: () => void): () => void
-  appendPlan(items: PlanItem[]): Promise<Seq>
+  appendPlan(items: PlanItem[], change?: import('@agnes/extension-api').PlanChange): Promise<Seq>
+  planHistory?: NonNullable<ToolContext['plan']['history']>
   requestCompaction(instructions?: string): void
   readImages?: ToolContext['session']['readImages']
   imageInputPolicy?: ToolContext['session']['imageInputPolicy']
@@ -286,10 +305,22 @@ export type ToolContextDeps = {
   lease: { remainingMs(): number }
 }
 
+/** Only Host-attested bundled web_fetch may move an anonymous retrieval to another HTTPS origin. */
+export function fetchPorts(
+  fetch: PublicFetch | undefined,
+  tool: { name: string; source: { source: string; trust: string }; packageIdentity?: string },
+): Pick<ToolContextDeps, 'publicFetch'> {
+  if (!fetch) return {}
+  const publicHttpsRedirects =
+    tool.name === 'web_fetch' &&
+    tool.source.source === 'agnes/tools-web' &&
+    tool.source.trust === 'builtin' &&
+    tool.packageIdentity === '@agnes/base'
+  return { publicFetch: (url, options) => fetch(url, { ...options, publicHttpsRedirects }) }
+}
+
 /**
- * Every side effect a tool can reach, and nothing else. A tool is handed this object and no
- * ambient capability: the sandbox, the approval-bearing seams and the ledger are all on the other
- * side of it, so what a tool did is recoverable from the ledger rather than from the process.
+ * The sandbox, approval seams and ledger stay behind the capabilities bound to this invocation.
  *
  * The path policy is not applied here. It used to be, on the raw string the caller wrote, while the
  * file system underneath applied the same rule again after resolving symlinks and folding case -
@@ -302,6 +333,7 @@ export function buildToolContext(
   d: ToolContextDeps,
   call: {
     toolUseId: string
+    dispatchSeq?: Seq
     name: string
     /** Host-granted port fitted before binding; only invoke starts an effect. */
     sideCall?: ToolContext['sideCall']
@@ -316,7 +348,7 @@ export function buildToolContext(
   const publicFetch = d.publicFetch
   // Every call gets one: a memory write and a Host-owned port can both prove a refusal before effect.
   const effects = new ToolEffectScope()
-  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = checkpointedFiles(
+  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned, maySearch } = checkpointedFiles(
     d,
     effects,
     call.signal,
@@ -355,13 +387,16 @@ export function buildToolContext(
     : workspaceFiles
   const sessionFiles = d.runtime.sessionFiles()
   const context: ToolContext = {
+    ...d.historyTool,
     ...(sessionFiles ? { sessionFiles } : {}),
     decisions: d.decisions ?? unavailableDecisions,
     ...(d.approval ? { approval: structuredClone(d.approval) } : {}),
     session: {
       key: d.sessionKey,
+      ...(d.clarificationCallback ? { clarificationCallback: true as const } : {}),
       lane: d.lane,
       workspaceRoot: d.workspaceRoot,
+      ...(d.principal ? { principal: d.principal } : {}),
       fullAccess: d.fullAccess === true,
       turn: d.turn,
       step: d.step,
@@ -433,7 +468,7 @@ export function buildToolContext(
               publicFetch(url, {
                 signal: call.signal,
                 timeoutMs: Math.min(call.timeoutMs, d.lease.remainingMs()),
-                ...options,
+                ...(options?.responseType === 'zip' ? { responseType: 'zip' } : {}),
               }),
           }
         : {}),
@@ -514,6 +549,7 @@ export function buildToolContext(
           cwd: d.cwd,
           input: question,
           parentEffectId: call.toolUseId,
+          ...(call.dispatchSeq === undefined ? {} : { dispatchSeq: call.dispatchSeq }),
           ...(opts?.model !== undefined ? { model: opts.model } : {}),
         }
         const child = d.children.createWithKind
@@ -531,6 +567,7 @@ export function buildToolContext(
           cwd: opts?.cwd ?? d.cwd,
           input: task,
           parentEffectId: call.toolUseId,
+          ...(call.dispatchSeq === undefined ? {} : { dispatchSeq: call.dispatchSeq }),
           ...(opts?.role !== undefined ? { role: opts.role } : {}),
           ...(opts?.model !== undefined ? { model: opts.model } : {}),
           ...(opts?.budget !== undefined ? { budget: opts.budget } : {}),
@@ -545,6 +582,9 @@ export function buildToolContext(
         if (opts?.start !== false) void child.run(task).catch(() => undefined)
         return {
           childKey: child.key,
+          ...(call.dispatchSeq === undefined
+            ? {}
+            : { dispatchSeq: call.dispatchSeq, laneId: d.lane, toolUseId: call.toolUseId }),
           ...(child.role ? { role: child.role } : {}),
           ...(child.worktree ? { worktree: child.worktree } : {}),
         }
@@ -605,9 +645,12 @@ export function buildToolContext(
                 },
               )
             }
-          } else if (status === 'waiting_approval' && snap.stateRevision !== undefined) {
+          } else if (
+            (status === 'waiting_approval' || status === 'paused' || status === 'disconnected') &&
+            snap.stateRevision !== undefined
+          ) {
             try {
-              await d.children.observedState?.(childKey, 'waiting_approval', snap.stateRevision)
+              await d.children.observedState?.(childKey, status, snap.stateRevision)
             } catch (error) {
               const readError = error instanceof Error ? error.message : String(error)
               throw new CoreError(
@@ -625,6 +668,11 @@ export function buildToolContext(
           return {
             childKey: child?.key ?? childKey,
             status,
+            ...(snap.dispatchSeq === undefined || snap.laneId === undefined || snap.toolUseId === undefined
+              ? {}
+              : { dispatchSeq: snap.dispatchSeq, laneId: snap.laneId, toolUseId: snap.toolUseId }),
+            ...(snap.stepsUsed === undefined ? {} : { stepsUsed: snap.stepsUsed }),
+            ...(snap.terminalReason ? { terminalReason: snap.terminalReason } : {}),
             ...(snap.executionState ? { executionState: snap.executionState } : {}),
             ...(snap.completionId === undefined ? {} : { completionId: snap.completionId }),
             ...(snap.completionSeq === undefined ? {} : { completionSeq: snap.completionSeq }),
@@ -709,7 +757,10 @@ export function buildToolContext(
           }
         : {}),
     },
-    plan: { set: (items) => d.appendPlan(items as unknown as PlanItem[]) },
+    plan: {
+      set: (items, change) => d.appendPlan(items as unknown as PlanItem[], change),
+      ...(d.planHistory ? { history: d.planHistory } : {}),
+    },
     requestCompaction: (instructions) => d.requestCompaction(instructions),
     progress: (note) => d.progress(note),
     signal: call.signal,
@@ -738,7 +789,7 @@ export function buildToolContext(
   const resource = (path: string) => d.boundResources?.get(path) ?? path
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
-  return effects.bind({
+  const bound = effects.bind({
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),
@@ -768,6 +819,7 @@ export function buildToolContext(
         : {}),
       list: (path) => files.list(resource(path)),
       stat: (path) => files.stat(resource(path)),
+      ...(maySearch ? { maySearch } : {}),
       ...(d.boundResources || files.resolveResource
         ? {
             resolveResource: async (path: string) =>
@@ -795,4 +847,13 @@ export function buildToolContext(
     decisions: effects.guard(context.decisions),
     plan: effects.guard(context.plan),
   })
+  if (d.stageResultImage)
+    Object.defineProperty(bound, Symbol.for('agnes.context.stageResultImage'), {
+      enumerable: true,
+      value: (bytes: Uint8Array, mime: string) => {
+        call.signal.throwIfAborted()
+        return d.stageResultImage!(bytes, mime)
+      },
+    })
+  return bindResultRetention(bound, d.retention)
 }

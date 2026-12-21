@@ -42,8 +42,12 @@ export default defineConfig({
       ensureJevPayload,
       fileURLToPath(new URL('./packages/package-manager/tools/ensure-judgment-payload.mjs', import.meta.url)),
       fileURLToPath(
+        new URL('./packages/package-manager/tools/ensure-knowledge-payload.mjs', import.meta.url),
+      ),
+      fileURLToPath(
         new URL('./packages/package-manager/tools/ensure-superagent-payload.mjs', import.meta.url),
       ),
+      fileURLToPath(new URL('./packages/package-manager/tools/ensure-fusion-x-payload.mjs', import.meta.url)),
       fileURLToPath(new URL('./tools/presentation-test-setup.mjs', import.meta.url)),
     ],
     reporters: ['default', zeroTestReporter],

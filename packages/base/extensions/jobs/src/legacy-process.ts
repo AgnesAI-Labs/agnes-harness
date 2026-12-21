@@ -44,7 +44,7 @@ function groupAlreadyGone(pid: number, error: unknown, afterExit: boolean): bool
 
 /** Compatibility for older Hosts: still goes through the public confine port. No PTY fallback. */
 export async function legacyProcess(
-  ctx: Pick<ToolContext, 'signal' | 'sandbox'>,
+  ctx: Pick<ToolContext, 'signal' | 'sandbox'> & Partial<Pick<ToolContext, 'cwd'>>,
   raw: string[],
   cwd: string,
 ): Promise<SandboxProcess> {
@@ -52,7 +52,12 @@ export async function legacyProcess(
   if (windows) throw new Error('SANDBOX_UNAVAILABLE: Windows requires the Host process port')
   const argv = await ctx.sandbox.confine(raw)
   ctx.signal.throwIfAborted()
-  const env: Record<string, string> = { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' }
+  const env: Record<string, string> = {
+    PYTHONUNBUFFERED: '1',
+    PYTHONUTF8: '1',
+    WORKSPACE: ctx.cwd ?? cwd,
+    AGH_WORKSPACE: ctx.cwd ?? cwd,
+  }
   for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key]!
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -120,6 +125,7 @@ export async function legacyProcess(
   })
   child.stdin.on('error', () => undefined)
   return {
+    ...(child.pid ? { pid: child.pid } : {}),
     enforcement: ctx.sandbox.enforcement(),
     exited,
     onOutput(listener) {

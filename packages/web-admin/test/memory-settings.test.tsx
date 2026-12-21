@@ -638,9 +638,16 @@ it('preserves the later expiry in a fall-back overlap and requires a choice for 
     [...section().querySelectorAll('button')].find((b) => b.textContent === label)!
   try {
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="memory-open"]')!.click())
+    const openIndex = host.querySelector<HTMLButtonElement>('[data-testid="memory-open-index"]')
+    expect(openIndex?.textContent).toBe('Currently open')
+    expect(openIndex?.getAttribute('aria-current')).toBe('true')
     const original = `<!-- expires_at: ${later} -->\nRemember`
     await editContent(host, original)
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="memory-save"]')!.click())
+    expect(section().textContent).toMatch(/overwrites or deletion.*non-empty files/i)
+    const clearNote = section().querySelector<HTMLElement>('[data-testid="memory-entries-clear-note"]')
+    expect(clearNote?.textContent).toMatch(/reference and topic-link hiding rules still apply/i)
+    expect(button('Clear expiry').getAttribute('aria-describedby')).toBe(clearNote?.id)
     await act(async () => button('Edit expiry').click())
     await act(async () => button('Save').click())
     expect(requests.filter((req) => req.content).map((req) => req.content)).toEqual([original, original])
@@ -771,8 +778,19 @@ it('lists saved task experience with review dates and renews, withdraws or conve
     expect(memory).toContainEqual({ cwd: '/work/WorkLLM', saved: { action: 'list' } })
     const section = host.querySelector<HTMLElement>('[data-testid="memory-saved"]')
     expect(section?.textContent).toContain('30-day review')
+    // Withdraw and convert consequences stay visible and linked to their buttons before acting.
+    expect(section?.textContent).toMatch(/withdraw deletes.*stops automatic and model saves.*only your own/i)
+    expect(section?.textContent).toMatch(/make ordinary keeps the text without a review date/i)
     // Memory full: nothing is merged automatically; the person frees space.
     expect(section?.textContent).toMatch(/full.*nothing is merged.*free space/i)
+    const helpId = section?.querySelector<HTMLElement>('p.agnes-settings-note')?.id
+    expect(helpId).toBeTruthy()
+    expect(
+      section?.querySelector('[data-testid="memory-saved-withdraw"]')?.getAttribute('aria-describedby'),
+    ).toBe(helpId)
+    expect(
+      section?.querySelector('[data-testid="memory-saved-convert"]')?.getAttribute('aria-describedby'),
+    ).toBe(helpId)
     const rows = () => [...host.querySelectorAll<HTMLElement>('[data-testid="memory-saved-paragraph"]')]
     expect(rows().map((row) => row.querySelector('[translate="no"]')?.textContent)).toEqual([
       'Lint first',
@@ -842,6 +860,14 @@ it('user-layer RSI sections show validity and can be renewed or withdrawn', asyn
     const section = host.querySelector<HTMLElement>('[data-testid="memory-user-saved"]')
     expect(section?.textContent).toContain('user memory')
     expect(section?.textContent).toMatch(/every workspace/i)
+    expect(section?.textContent).toMatch(
+      /withdraw deletes.*those workspaces.*stops automatic and model saves/i,
+    )
+    const userHelpId = section?.querySelector<HTMLElement>('p.agnes-settings-note')?.id
+    expect(userHelpId).toBeTruthy()
+    expect(
+      section?.querySelector('[data-testid="memory-saved-withdraw"]')?.getAttribute('aria-describedby'),
+    ).toBe(userHelpId)
     // Memory is off in this workspace: it does not read user memory, and the page says so.
     expect(section?.textContent).toMatch(/this workspace does not read user memory/i)
     const rows = () => [...host.querySelectorAll<HTMLElement>('[data-testid="memory-user-saved-paragraph"]')]

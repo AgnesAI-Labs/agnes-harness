@@ -11,6 +11,7 @@ import type {
   MemorySession,
   MemoryValidityView,
 } from '@agnes/extension-api'
+import { SECRET_LIKE_PATTERN } from '@agnes/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildView,
@@ -340,6 +341,8 @@ describe('file memory contract', () => {
     await f.session.configure({ mode: 'ask', indexMaxBytes: 200, indexMaxLines: 5 })
     let approved = false
     for (const content of ['x'.repeat(201), '1\n2\n3\n4\n5\n6', 'api_key=synthetic-sensitive-key']) {
+      // The shared pattern is the one the memory check applies.
+      expect(SECRET_LIKE_PATTERN.test(content)).toBe(content.startsWith('api_key'))
       await expect(
         f
           .files(1, async () => {

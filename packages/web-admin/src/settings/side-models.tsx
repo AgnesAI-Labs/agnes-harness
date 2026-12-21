@@ -4,6 +4,7 @@ import {
   Button,
   createDocumentLocaleSource,
   EmptyState,
+  ExpandTrack,
   Icon,
   preserveRouteParams,
   SettingsGroup,
@@ -222,12 +223,39 @@ function SideModels({
       ...presetFields(preset),
     }
   }
-  /** Open the editor on its settings page when the pane has one, else below the list. */
+  const editorTriggerRef = useRef<HTMLElement | null>(null)
+  const editorReturnSelectorRef = useRef<string | null>(null)
+  const wasEditorOpenRef = useRef(false)
+  useEffect(() => {
+    const wasOpen = wasEditorOpenRef.current
+    wasEditorOpenRef.current = editorOpen
+    if (!wasOpen || editorOpen) return
+    const trigger = editorTriggerRef.current
+    const selector = editorReturnSelectorRef.current
+    editorTriggerRef.current = null
+    editorReturnSelectorRef.current = null
+    if (trigger?.isConnected && !trigger.closest('[hidden]')) {
+      trigger.focus({ preventScroll: true })
+      return
+    }
+    if (selector) {
+      const found = document.querySelector<HTMLElement>(selector)
+      if (found && !found.closest('[hidden]')) found.focus({ preventScroll: true })
+    }
+  }, [editorOpen])
+  /** Expand the editor inline inside the card so adding or editing never pushes away the model page. */
   const show = (next: EditorDraft) => {
+    const active = document.activeElement
+    editorTriggerRef.current = active instanceof HTMLElement ? active : null
+    const testId = active instanceof HTMLElement ? active.getAttribute('data-testid') : null
+    editorReturnSelectorRef.current = testId
+      ? `[data-testid="${testId.replace(/["\\]/g, '\\$&')}"]`
+      : '[data-testid="side-model-add"]'
     editorEpoch.current++
     setBusy(false)
     resetMessages()
     setRemoving(undefined)
+    setPaged(false)
     setDraft(next)
     if (voicePaged) {
       setPaged(true)
@@ -235,12 +263,14 @@ function SideModels({
       if (!next.isNew) syncSideAccountParam(next.accountId)
       return
     }
-    const id = next.isNew ? SIDE_MODEL_PAGE_IDS.add : SIDE_MODEL_PAGE_IDS.edit
-    const row =
-      kind === 'decision' ? document.querySelector<HTMLButtonElement>(`[data-settings-drill="${id}"]`) : null
-    setPaged(!!row)
-    if (row && row.getAttribute('aria-expanded') !== 'true') row.click()
-    if (row && !next.isNew) syncSideAccountParam(next.accountId)
+    const decisionPaged = kind === 'decision' && subpages.stack.includes('decision-models')
+    if (decisionPaged) {
+      const id = next.isNew ? SIDE_MODEL_PAGE_IDS.add : SIDE_MODEL_PAGE_IDS.edit
+      const row = document.querySelector<HTMLButtonElement>(`[data-settings-drill="${id}"]`)
+      setPaged(!!row)
+      if (row && row.getAttribute('aria-expanded') !== 'true') row.click()
+      if (row && !next.isNew) syncSideAccountParam(next.accountId)
+    }
   }
   const openEdit = (account: ConfigAccount) => {
     const saved = savedDraft(account)
@@ -654,7 +684,9 @@ function SideModels({
         onRemove={(account) => setRemoving(account?.accountId)}
         onConfirmRemove={(account) => void act(account.accountId, 'remove')}
       >
-        {!paged && editor}
+        <ExpandTrack open={!paged && !!editor} id={`${kind}-editor-expand`}>
+          {!paged && editor}
+        </ExpandTrack>
       </SideModelList>
       {voicePaged ? (
         <>

@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { McpStatus } from '@agnes/protocol'
 import {
   createResourceControlService,
   McpResourceStore,
@@ -23,19 +24,23 @@ afterEach(async () => {
   directory = ''
 })
 
-it('reads the enabled, trusted MCP connections with its own read-only authority, following each change', async () => {
+it('reads the configured MCP connections eligible for launch with its own read-only authority', async () => {
   directory = await mkdtemp(join(tmpdir(), 'agnes-configured-mcp-'))
+  let hostAvailable = true
   const store = new McpResourceStore(directory, { allowedProfiles: [profile] }, {
-    reconcile: async ({ serverId }: { serverId: string }) => ({
-      status: {
-        serverId,
-        connectionState: 'disabled' as const,
-        observedRevision: null,
-        catalogRevision: null,
-        toolCount: 0,
-        observedAt: new Date().toISOString(),
-      },
-    }),
+    reconcile: async ({ serverId }: { serverId: string }) => {
+      if (!hostAvailable) throw new Error('Host has not started')
+      return {
+        status: {
+          serverId,
+          connectionState: 'disabled' as const,
+          observedRevision: null,
+          catalogRevision: null,
+          toolCount: 0,
+          observedAt: new Date().toISOString(),
+        },
+      }
+    },
     reconnect: async () => {
       throw new Error('not used')
     },
@@ -54,6 +59,18 @@ it('reads the enabled, trusted MCP connections with its own read-only authority,
   const revision = async (serverId: string) =>
     ((await control.call('_agnes/v1/mcp.servers.get', { profile, serverId }, owner)) as { revision: string })
       .revision
+  const observe = async (serverId: string, connectionState: McpStatus['connectionState'], code?: string) =>
+    store.observeWorker(profile, [
+      {
+        serverId,
+        connectionState,
+        observedRevision: connectionState === 'ready' ? await revision(serverId) : null,
+        catalogRevision: null,
+        toolCount: 0,
+        observedAt: new Date().toISOString(),
+        ...(code === undefined ? {} : { lastSafeError: { code, message: code } }),
+      },
+    ])
   const read = configuredMcpReader(control)
   expect(await read(profile)).toEqual(new Set())
   const definition = {
@@ -66,10 +83,10 @@ it('reads the enabled, trusted MCP connections with its own read-only authority,
   // A connection is configured but starts disabled: it does not count until it is enabled.
   expect(await read(profile)).toEqual(new Set())
   let commands = 0
-  const set = async (method: string, extra: Record<string, unknown> = {}) =>
+  const set = async (method: string, extra: Record<string, unknown> = {}, serverId = definition.serverId) =>
     run(
       `_agnes/v1/mcp.servers.${method}`,
-      { serverId: 'career-map', expectedRevision: await revision('career-map'), ...extra },
+      { serverId, expectedRevision: await revision(serverId), ...extra },
       `${method.replace('.', '-')}-${++commands}`,
     )
   // Enabled but not trusted never connects: it does not count either.
@@ -77,12 +94,54 @@ it('reads the enabled, trusted MCP connections with its own read-only authority,
   expect(await read(profile)).toEqual(new Set())
   await set('trust.set', { trust: 'trusted' })
   expect(await read(profile)).toEqual(new Set(['career-map']))
+  await observe(definition.serverId, 'ready')
+  hostAvailable = false
+  await store.recover()
+  expect(await read(profile)).toEqual(new Set(['career-map']))
+  hostAvailable = true
+  for (const [state, code, eligible] of [
+    ['connecting', undefined, true],
+    ['unavailable', undefined, true],
+    ['unavailable', 'MCP_RESTART_REQUIRED', true],
+    ['unavailable', 'MCP_OBSERVATION_TIMEOUT', true],
+    ['unavailable', 'MCP_AUTH_REQUIRED', false],
+    ['unavailable', 'MCP_AUTH_FAILED', false],
+    ['unavailable', 'MCP_CONNECTION_LOST', false],
+    ['unavailable', 'MCP_CONNECT_FAILED', false],
+    ['unavailable', 'MCP_CONNECT_TIMEOUT', false],
+    ['ready', undefined, true],
+  ] as const) {
+    await observe(definition.serverId, state, code)
+    expect(await read(profile), code ?? state).toEqual(new Set(eligible ? ['career-map'] : []))
+  }
   await set('disable')
   expect(await read(profile)).toEqual(new Set())
   await set('enable')
   expect(await read(profile)).toEqual(new Set(['career-map']))
   // Trust revoked while enabled.
   await set('trust.set', { trust: 'rejected' })
+  expect(await read(profile)).toEqual(new Set())
+
+  const oauth = { ...definition, serverId: 'docs', secretBinding: { kind: 'oauth' as const } }
+  await run('_agnes/v1/mcp.servers.create', { definition: oauth }, 'create-oauth')
+  await set('trust.set', { trust: 'trusted' }, oauth.serverId)
+  await set('enable', {}, oauth.serverId)
+  expect(await read(profile)).toEqual(new Set())
+  await observe(oauth.serverId, 'ready')
+  expect(await read(profile)).toEqual(new Set(['docs']))
+  // Cancelling a new sign-in records an error without retiring the existing connection.
+  await control.call(
+    '_agnes/v1/mcp.servers.oauth.status.set',
+    { profile, serverId: oauth.serverId, status: 'error' },
+    owner,
+  )
+  expect(await read(profile)).toEqual(new Set(['docs']))
+  await observe(oauth.serverId, 'unavailable', 'MCP_OAUTH_NEEDS_RECONNECT')
+  expect(await read(profile)).toEqual(new Set())
+  await observe(oauth.serverId, 'ready')
+  expect(await read(profile)).toEqual(new Set(['docs']))
+  // The journal records sign-out even if the Host has not retired its ready connection yet.
+  await set('oauth.signOut', {}, oauth.serverId)
   expect(await read(profile)).toEqual(new Set())
 })
 

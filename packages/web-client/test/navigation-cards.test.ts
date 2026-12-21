@@ -322,6 +322,34 @@ it.each(['gap', 'generationChanged'] as const)(
   },
 )
 
+it('loads the new session while the previous session is still reading and ignores late cards', async () => {
+  const old = createHarness({ sessionId: 's1', readiness: 'ready' })
+  const card = makeCard(3, 5, 'turn:1', 'new')
+  const next = createHarness({ sessionId: 's2', pages: () => ({ sessionId: 's2', upto: 5, items: [card] }) })
+  const pending = Promise.withResolvers<SessionNavigationCardsResult>()
+  old.navigationCards.mockImplementationOnce(() => pending.promise)
+  const lookup = old.client.sessions.get.bind(old.client.sessions)
+  vi.spyOn(old.client.sessions, 'get').mockImplementation((id) => lookup(id) ?? next.client.sessions.get(id))
+  const store = new NavigationCardsStore(old.client, old.session)
+  try {
+    await vi.waitFor(() => expect(old.navigationCards).toHaveBeenCalled())
+    old.session.setSession('s2', 'ready')
+    await vi.waitFor(() =>
+      expect(store.getSnapshot()).toMatchObject({ sessionId: 's2', loading: false, cards: [card] }),
+    )
+    pending.resolve({ sessionId: 's1', upto: 8, items: [makeCard(6, 8, 'turn:2', 'old')] })
+    await pending.promise
+    await store.refresh()
+    expect(store.getSnapshot().cards).toEqual([card])
+    expect(next.navigationCards).toHaveBeenLastCalledWith({ afterSeq: 5 })
+  } finally {
+    pending.resolve({ sessionId: 's1', upto: 0, items: [] })
+    store.dispose()
+    await old.ctx.fiber.dispose()
+    await next.ctx.fiber.dispose()
+  }
+})
+
 it('issues zero requests during history-only preview and loads cleanly once ready', async () => {
   const card = makeCard(3, 5, 'turn:1', 'preview-card')
   const harness = createHarness({

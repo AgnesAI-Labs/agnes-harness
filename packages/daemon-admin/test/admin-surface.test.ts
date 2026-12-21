@@ -212,10 +212,18 @@ describe('local package admin surface trust boundary', () => {
       const additive = !!params && typeof params === 'object' && 'includeAdditiveUi' in params
       if (action === 'operation/get') {
         return {
-          profile: 'local-dev', operationId: 'operation', operation: 'enable', state: 'completed',
-          progress: 100, cancellable: false, retryable: false,
-          startedAt: '2026-12-08T00:00:00.000Z', updatedAt: '2026-12-08T00:00:00.000Z',
-          ...(additive ? { additiveUi: { status: 'unapproved', reason: 'ADDITIVE_UI_REVIEW_NOT_APPLIED' } } : {}),
+          profile: 'local-dev',
+          operationId: 'operation',
+          operation: 'enable',
+          state: 'completed',
+          progress: 100,
+          cancellable: false,
+          retryable: false,
+          startedAt: '2026-12-08T00:00:00.000Z',
+          updatedAt: '2026-12-08T00:00:00.000Z',
+          ...(additive
+            ? { additiveUi: { status: 'unapproved', reason: 'ADDITIVE_UI_REVIEW_NOT_APPLIED' } }
+            : {}),
         }
       }
       return additive ? additiveInventory : inventory
@@ -225,13 +233,16 @@ describe('local package admin surface trust boundary', () => {
     expect((await (await s.request('overview', undefined, header)).json()).inventory).toEqual(inventory)
     features = ['packages.additive-ui.v1']
     expect((await (await s.request('overview')).json()).inventory).toEqual(inventory)
-    expect((await (await s.request('overview', undefined, header)).json()).inventory).toEqual(additiveInventory)
+    expect((await (await s.request('overview', undefined, header)).json()).inventory).toEqual(
+      additiveInventory,
+    )
     const target = { profile: 'local-dev', operationId: 'operation' }
     const legacy = await s.request('operation/get', target)
     expect(legacy.status).toBe(200)
     expect(await legacy.json()).not.toHaveProperty('additiveUi')
-    expect(await (await s.request('operation/get', target, header)).json())
-      .toMatchObject({ additiveUi: { status: 'unapproved' } })
+    expect(await (await s.request('operation/get', target, header)).json()).toMatchObject({
+      additiveUi: { status: 'unapproved' },
+    })
     expect((await s.request('list', { profile: 'local-dev', includeAdditiveUi: true })).status).toBe(400)
   })
 
@@ -736,6 +747,14 @@ it('reads real selection catalogs and protects defaults with the existing admin 
   const unavailable = await s.selectionRequest('model-slots', 'POST', slots)
   expect(unavailable.status).toBe(400)
   expect(await unavailable.json()).toMatchObject({ error: { data: { code: 'CONFIG_INVALID_INPUT' } } })
+  modelSlots.save.mockRejectedValueOnce({ code: 'CONFIG_APPLY_PENDING' })
+  const pending = await s.selectionRequest('model-slots', 'POST', slots)
+  expect(pending.status).toBe(503)
+  expect(await pending.json()).toMatchObject({ error: { data: { code: 'CONFIG_APPLY_PENDING' } } })
+  modelSlots.save.mockRejectedValueOnce({ code: -32011, rpc: { data: { reason: 'unknown' } } })
+  const unknown = await s.selectionRequest('model-slots', 'POST', slots)
+  expect(unknown.status).toBe(502)
+  expect(await unknown.json()).toMatchObject({ error: { data: { code: 'E_ADMIN_BACKEND' } } })
   modelSlots.save.mockRejectedValueOnce({ rpc: { data: { reason: 'CONFIG_REVISION_CONFLICT' } } })
   expect((await s.selectionRequest('model-slots', 'POST', slots)).status).toBe(409)
   expect(await (await s.selectionRequest('loops')).json()).toEqual({ loops: [loop], ...snapshot })

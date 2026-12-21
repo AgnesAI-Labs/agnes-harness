@@ -4,7 +4,9 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -51,6 +53,30 @@ describe('write staleness on the real file system adapter', () => {
   }
   const run = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
     tool(name).execute(args as never, ctx)
+
+  it.each([
+    ['original', undefined, true],
+    ['originaX', undefined, false],
+    ['originaX', 3, false],
+    ['original', 3, false],
+  ] as const)('checks a replacement inode (%s, read limit %s)', async (copy, limit, admitted) => {
+    const path = join(root, 'layer')
+    writeFileSync(path, 'original')
+    utimesSync(path, 100, 100)
+    const { version } = await localFsIo.readVersioned!(path, limit)
+    writeFileSync(path + '.upper', copy)
+    utimesSync(path + '.upper', 100, 100)
+    renameSync(path + '.upper', path)
+    const write = localFsIo.writeVersioned!(path, Buffer.from('next'), version)
+    if (admitted) {
+      const next = await write
+      expect(next).toBe((await localFsIo.readVersioned!(path)).version)
+      expect(readFileSync(path, 'utf8')).toBe('next')
+    } else {
+      await expect(write).rejects.toMatchObject({ code: 'FS_STALE_VERSION' })
+      expect(readFileSync(path, 'utf8')).toBe(copy)
+    }
+  })
 
   it.each(['EACCES', 'ENOTDIR'])('attests a read-only parent traversal failure (%s)', async (code) => {
     const error = Object.assign(new Error('parent traversal failed'), { code })

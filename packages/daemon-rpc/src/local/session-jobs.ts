@@ -2,6 +2,7 @@ import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/
 import { ActivationInProgressError } from '@agnes/host'
 import {
   type ExtensionCallParams,
+  publicErrorReason,
   rpcError,
   type SessionJobsControlParams,
   type SessionJobsReadParams,
@@ -86,7 +87,7 @@ export function registerSessionJobs(
           )
             throw rpcError('CAPABILITY_DENIED')
         }
-        return executeJournaledEffect({
+        const result = await executeJournaledEffect({
           ...services,
           params: { ...input, commandId: control.commandId },
           credential: proof,
@@ -100,6 +101,14 @@ export function registerSessionJobs(
           },
           bindingKind: 'session.jobs.control',
         })
+        if (control.operation === 'open') {
+          const refusal = (result.output as { openRefused?: unknown } | null)?.openRefused
+          const code = 'SANDBOX_UNAVAILABLE'
+          const reason = publicErrorReason({ code, reason: refusal })
+          if (refusal === 'sandbox-unavailable' || reason)
+            throw rpcError('SEMANTIC_REJECTED', { code, ...(reason ? { reason } : {}) })
+        }
+        return result
       })
     })
 }

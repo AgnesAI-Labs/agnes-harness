@@ -1,8 +1,8 @@
 import { type ReactNode, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { fallbackT, type Translate } from './locales/index.js'
-import { SettingsPage, SettingsTechnicalDetails } from './settings-layout.js'
+import { SettingsPage } from './settings-layout.js'
 import { SettingsBlock } from './ui/settings-controls.js'
-import { SettingsDrill, SettingsInfo } from './ui/settings-subpages.js'
+import { SettingsDrill } from './ui/settings-subpages.js'
 
 /** What shows the account form inside a settings page: the account controller registers it. */
 export type SettingsAccountPage = {
@@ -82,11 +82,13 @@ function SideModelPageHost({ mode }: { mode: 'add' | 'edit' }) {
 export function SettingsModelPane({
   beforeAccounts,
   afterAccounts,
+  primaryModel,
   extras,
   t = fallbackT,
 }: {
   beforeAccounts: ReactNode
   afterAccounts: ReactNode
+  primaryModel?: ReactNode
   /** Specialized model drill-down rows rendered directly inside the Model page frame. */
   extras?: ReactNode
   t?: Translate
@@ -106,12 +108,7 @@ export function SettingsModelPane({
         bare
         className="config-accounts-section"
         aria-label={t('settings-shell.accountsAria')}
-        label={
-          <>
-            {t('settings-shell.accountsTitle')}
-            <SettingsInfo text={t('settings-shell.accountsNote')} />
-          </>
-        }
+        label={t('settings-shell.accountsTitle')}
       >
         <div
           id="config-accounts"
@@ -119,18 +116,24 @@ export function SettingsModelPane({
           data-loading-text={t('accounts.loading')}
         />
       </SettingsBlock>
+      {primaryModel}
       {extras ?? (
-        <SettingsTechnicalDetails
-          title={
+        <SettingsBlock
+          bare
+          className="config-advanced-models-section"
+          data-testid="advanced-models"
+          data-open="true"
+          label={
             t('settings-shell.advancedModels') === 'settings-shell.advancedModels'
               ? fallbackT('ui.advancedModels')
               : t('settings-shell.advancedModels')
           }
-          data-testid="advanced-models"
         >
-          <div id="config-side-models" />
-          <div id="config-auxiliary-models" />
-        </SettingsTechnicalDetails>
+          <div className="advanced-models-stack">
+            <div id="config-auxiliary-models" />
+            <div id="config-side-models" />
+          </div>
+        </SettingsBlock>
       )}
       {afterAccounts}
       {/* The two account pages open from the add row and from an account row; their rows stay hidden. */}

@@ -5,7 +5,19 @@ import type { VerifierVerdict } from '@agnes/core-effects/effects/seams'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
 import type { BudgetState, Inbox, PlanItems, RepairDecision } from '@agnes/core-ledger/reduce/shapes'
 import { minimumContextBudget } from '@agnes/protocol'
-import { quoteBudget } from '../../step/calibrate.js'
+import { waitForChildHandoff } from '../../child/passive-handoff.js'
+import { compactionGate, installedCompaction } from '../../loop/background-compaction.js'
+import { bindStrictPrimaryWire } from '../../loop/background-primary-wire.js'
+import {
+  cleared,
+  compactionBudget,
+  reclaimCheckpoint,
+  stopCompactionBudget,
+  thresholdCheckpoint,
+} from '../../loop/background-threshold.js'
+import { catalogReference } from '../../request/frozen-catalog.js'
+import { primaryRecount } from '../../request/projected-primary.js'
+import { matchesCalibration, quoteBudget } from '../../step/calibrate.js'
 import { finishAborted } from '../../step/control.js'
 import { claimFrom } from '../../step/inbox.js'
 import { replacementEffects, runCoreReplacement, runSlot } from '../../step/reentry.js'
@@ -17,6 +29,7 @@ import type {
   StepOutcome,
   StopGateReplacementOutput,
   TurnEndReason,
+  TurnMemory,
 } from '../../step/session.js'
 import { turnMaxSteps, wrapUpEnabled } from '../../step/step-cap.js'
 import { isDeadlineExceeded, requestTimeout, turnTimeLimit } from '../../step/time-limit.js'
@@ -24,6 +37,8 @@ import { type CoreVerifyInput, turnVerifyInput } from '../../step/verify-input.j
 import { discloseTools, estimateTokens, resolveModel } from './inference.js'
 import { settleToolGate } from './tool-gate-contract.js'
 import { closingRequest } from './wrap-up.js'
+
+export { acceptedThreshold } from '../../loop/background-threshold.js'
 
 // A provider is free to publish nothing for a route, same as resolveModel's own fallback; this is
 // the only value used when a real ModelRecord could not be found, never a default layered on top of
@@ -38,7 +53,7 @@ const STOP_END_REASONS = new Set<TurnEndReason>(['completed', 'blocked'])
  * whatever was appended after that request — so a long session's preflight cost stays bounded by
  * what changed since the last real count, instead of re-estimating the whole surface every step.
  */
-function tokensSince(s: SessionImpl, anchor: { seq: Seq; total: number } | null): number {
+export function tokensSince(s: SessionImpl, anchor: { seq: Seq; total: number } | null): number {
   let n = anchor?.total ?? 0
   for (const node of s.surface()) {
     if (anchor && node.seq <= anchor.seq) continue
@@ -57,6 +72,14 @@ export function contextTokens(s: SessionImpl): number {
   return tokensSince(s, s.state.lastLedgerTokens)
 }
 
+export function currentCountAnchor(s: SessionImpl) {
+  const anchor = (s.latest('budget.state') as BudgetState | undefined)?.lastPreflight
+  const ledger = s.state.lastLedgerTokens
+  return anchor?.source === 'count' && anchor.seq !== undefined && (!ledger || anchor.seq >= ledger.seq)
+    ? anchor
+    : undefined
+}
+
 /**
  * What the compaction trigger reads, distinct from `contextTokens`'s own anchor: prefers a real
  * `provider.count()` calibration over the reported-usage anchor when the calibration is the more
@@ -68,15 +91,15 @@ export function contextTokens(s: SessionImpl): number {
  * usage anchor would not be "consulting a calibration," it would be re-estimating under a
  * different name.
  */
-export function compactionTriggerTokens(s: SessionImpl): number {
-  const budget = s.latest('budget.state') as BudgetState | undefined
-  const calibrated = budget?.lastPreflight
-  const ledger = s.state.lastLedgerTokens
-  const useCalibrated =
-    calibrated?.source === 'count' &&
-    calibrated.seq !== undefined &&
-    (!ledger || calibrated.seq >= ledger.seq)
-  return tokensSince(s, useCalibrated ? { seq: calibrated.seq as Seq, total: calibrated.tokens } : ledger)
+export function contextTokenAnchor(s: SessionImpl, wire?: import('@agnes/protocol').RequestBody) {
+  const anchor = currentCountAnchor(s)
+  return anchor && (!wire || matchesCalibration(s, wire, anchor))
+    ? { seq: anchor.seq as Seq, total: anchor.tokens }
+    : s.state.lastLedgerTokens
+}
+
+export function compactionTriggerTokens(s: SessionImpl, wire?: import('@agnes/protocol').RequestBody) {
+  return tokensSince(s, contextTokenAnchor(s, wire))
 }
 
 /** The most recent inference's cache-read/input token counts, when a ledger anchor exists. */
@@ -102,6 +125,15 @@ export function contextWindowFor(s: SessionImpl, route: string, model: string, s
   const window =
     selected.route === route && selected.model === model ? s.preset.model.contextWindow?.[slot] : undefined
   return window ?? modelCapacityFor(s, route, model)
+}
+
+/** Host-only allocation reference and effective context budget for primary requests. */
+export function skillCatalogWindow(s: SessionImpl) {
+  const target = resolveModel(s, 'primary')
+  return {
+    contextWindow: contextWindowFor(s, target.route, target.model),
+    reference: catalogReference(s, target),
+  }
 }
 
 /** What the fixed instructions and tool schemas cost every request, estimated the way budgets judge it. */
@@ -286,6 +318,26 @@ export async function beforeStepGate(s: SessionImpl, step: number): Promise<'ok'
   }
   await s.endTurn('parked')
   return { phase: 'terminal', reason: 'parked' }
+}
+
+type PreparedStepGate = {
+  hooks: SessionImpl['hooks']
+  step: number
+  trigger: number
+}
+const preparedStepGates = new WeakMap<TurnMemory, PreparedStepGate>()
+
+/** A checkpoint may open the hook gate before preparing the primary for compaction. Its
+ * approval belongs to that one step and accepted input, even across the compaction transition. */
+export async function beforePrimaryStep(s: SessionImpl, step: number, prepare = false) {
+  const turn = s.turn!
+  const current = { hooks: s.hooks, step, trigger: s.op()!.meta.triggerSeq }
+  const prior = preparedStepGates.get(turn)
+  if (prior?.step === step && prior.hooks === current.hooks && prior.trigger === current.trigger) return 'ok'
+
+  const result = await beforeStepGate(s, step)
+  if (prepare && result === 'ok') preparedStepGates.set(turn, current)
+  return result
 }
 
 /** A loop may stop at its completion edge or request another model round. */
@@ -483,6 +535,15 @@ async function builtinStopGate(s: SessionImpl, _resume: GateResume): Promise<Ste
 
 export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'): Promise<StepOutcome> {
   await s.requireVerifiedHistory()
+  const handoff = await waitForChildHandoff(s)
+  if (handoff === 'claimed') return { phase: 'checkpoint' }
+  if (handoff === 'aborted') return finishAborted(s)
+  if (handoff === 'timeout') {
+    await s.endTurn('blocked', {
+      error: { code: 'CHILD_WAIT_TIMEOUT', message: 'Timed out waiting for background child results.' },
+    })
+    return { phase: 'terminal', reason: 'blocked' }
+  }
   if (!s.d.segments?.StopGate) return builtinStopGate(s, resume)
   const op = s.op() as OpStateObj
   let delegated = false
@@ -522,12 +583,6 @@ export async function stopGate(s: SessionImpl, resume: GateResume = 'continue'):
   return { phase: 'checkpoint' }
 }
 
-/**
- * `resumeAfter` is stored as JSON, and `undefined` is not a JSON value: clearing the one-shot flag
- * means deleting the key, not assigning `undefined` to it, or the envelope refuses the row.
- */
-const cleared = ({ skipInboxOnce: _once, ...rest }: CheckpointPhase): CheckpointPhase => rest
-
 async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   if (!s.d.segments?.Inbox) return claimFrom(inbox, 'next-step')
   const builtin = claimFrom(inbox, 'next-step')
@@ -558,7 +613,27 @@ async function claimCheckpointInbox(s: SessionImpl, inbox: Inbox | undefined) {
   }
 }
 
-export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+export function checkStrictPrimarySend(
+  s: SessionImpl,
+  wire: import('@agnes/protocol').RequestBody,
+  notes?: import('../../request/derive.js').DeriveOutput['notes'],
+) {
+  if (wire.slot === 'primary' && installedCompaction(s)?.producer?.strictThreshold)
+    bindStrictPrimaryWire(s, wire, notes)
+}
+
+const checkpoints = new WeakMap<object, Promise<StepOutcome>>()
+export function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
+  const scope = s.loopScope
+  let active = checkpoints.get(scope)
+  if (!active) {
+    active = runCheckpoint(s).finally(() => checkpoints.delete(scope))
+    checkpoints.set(scope, active)
+  }
+  return active
+}
+
+async function runCheckpoint(s: SessionImpl): Promise<StepOutcome> {
   const op = s.op() as OpStateObj
   const ph = op.phase as CheckpointPhase
   if (await settleToolGate(s, op.meta.triggerSeq)) return { phase: 'terminal', reason: 'blocked' }
@@ -567,8 +642,12 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
     await s.endTurn('max_steps')
     return { phase: 'terminal', reason: s.committedTurnReason ?? 'max_steps' }
   }
-  if (!ph.skipInboxOnce) {
-    const claimed = await claimCheckpointInbox(s, s.latest('inbox') as Inbox | undefined)
+  if (ph.skipInboxOnce) await s.admissionHistoryReady
+  const stamp = s.admittedInputStamp
+  const inbox = s.latest('inbox') as Inbox | undefined
+  if (!ph.skipInboxOnce || s.latestAdmissionSeq > (ph.skipAdmissionSeq ?? s.opSeq() ?? 0)) {
+    const claimed = await claimCheckpointInbox(s, inbox)
+    if (stamp !== s.admittedInputStamp) return reclaimCheckpoint(s)
     if (claimed) {
       const item = await s.controls.claim(claimed.item.itemId)
       if (item) return { phase: 'checkpoint' }
@@ -576,55 +655,82 @@ export async function checkpointRoutine(s: SessionImpl): Promise<StepOutcome> {
   }
   const t = s.turn
   if (t && t.compactionRequested !== false && s.preset.compaction.enabled) {
-    const custom = t.compactionRequested
-    t.compactionRequested = false
-    await s.transition(
-      [],
-      withPhase(op, {
-        kind: 'compaction',
-        reason: 'requested',
-        resumeAfter: cleared(ph),
-        ...(custom ? { plan: { customInstructions: custom } } : {}),
-      }),
+    const policy = installedCompaction(s)
+    const gate = compactionGate(
+      {
+        input: 0,
+        window: 0,
+        reserve: 0,
+        manual: true,
+        budget: !policy?.producer || compactionBudget(s),
+        cancelled:
+          s.ac.signal.aborted ||
+          !!policy?.cancelled(op.meta.triggerSeq) ||
+          op.control.status === 'cancel_requested',
+      },
+      policy?.observe() ?? { state: 'empty' },
     )
-    return { phase: 'compaction' }
-  }
-  if (s.preset.compaction.enabled && ph.thresholdCheckedSeq !== ph.triggerSeq) {
-    const { route, model } = resolveModel(s, 'primary')
-    const contextWindow = contextWindowFor(s, route, model)
-    const { reserveTokens } = compactionSettingsFor(s, contextWindow)
-    const cache = lastCacheHint(s)
-    // A route that failed outright is spared attempts, but never once the window is nearly full.
-    const held =
-      s.compaction.suspended?.(op.meta.turn) === true && !nearlyFull(s, contextWindow, reserveTokens)
-    if (
-      !held &&
-      s.compaction.shouldCompact({
-        contextTokens: compactionTriggerTokens(s),
-        contextWindow,
-        reserveTokens,
-        ...(cache ? { cache } : {}),
-      })
-    ) {
+    if (gate.choice === 'stop' && gate.reason === 'budget') return stopCompactionBudget(s)
+    if (gate.choice === 'stop')
+      return s.closingOrClosed ? { phase: 'terminal', reason: 'aborted' } : finishAborted(s)
+    policy?.revoke('stale', 'takeover')
+    const custom = t.compactionRequested
+    const changed = new Error('new manual checkpoint input')
+    try {
       await s.transition(
         [],
         withPhase(op, {
           kind: 'compaction',
-          reason: 'threshold',
-          resumeAfter: { ...cleared(ph), thresholdCheckedSeq: ph.triggerSeq },
+          reason: 'requested',
+          resumeAfter: cleared(ph),
+          ...(custom ? { plan: { customInstructions: custom } } : {}),
         }),
+        {
+          commitCheck() {
+            if (stamp !== s.admittedInputStamp) throw changed
+          },
+        },
       )
-      return { phase: 'compaction' }
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
     }
+    t.compactionRequested = false
+    return { phase: 'compaction' }
+  }
+  // Reuse an admitted original-request preflight if threshold preparation needed it.
+  let preflight: ReturnType<typeof budgetPreflight> | undefined
+  const admit = () => (preflight ??= budgetPreflight(s))
+  if (
+    s.preset.compaction.enabled &&
+    (ph.thresholdCheckedSeq !== ph.triggerSeq ||
+      installedCompaction(s)?.producer?.strictThreshold ||
+      // The foreground may have kept a newly measured original. Its pending send
+      // is checked on the final wire, not against the older usage that led here.
+      (installedCompaction(s)?.takeoverUnresolved(ph.triggerSeq) && !primaryRecount(s)))
+  ) {
+    const outcome = await thresholdCheckpoint(s, op, ph, stamp, admit)
+    if (outcome) return outcome
   }
   if (ph.continuation === 'need_assistant') {
-    const pre = await budgetPreflight(s)
+    const pre = await admit()
     if (pre !== 'ok') return { phase: 'terminal', reason: pre.reason }
     // Write the phase, do not merely report it: step() dispatches on op().phase.kind, so a
     // checkpoint that only returned { phase: 'inference' } would be re-entered forever and the
     // inference segment would never run.
     const cur = s.op() as OpStateObj
-    await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }))
+    if (s.admittedInputStamp !== stamp) return reclaimCheckpoint(s)
+    const changed = new Error('new inbox admission')
+    try {
+      await s.transition([], withPhase(cur, { kind: 'inference', gen: { status: 'ready', attempt: 0 } }), {
+        commitCheck() {
+          if (s.admittedInputStamp !== stamp) throw changed
+        },
+      })
+    } catch (error) {
+      if (error !== changed) throw error
+      return reclaimCheckpoint(s)
+    }
     return { phase: 'inference' }
   }
   return stopGate(s)

@@ -98,7 +98,12 @@ export function ComputerUseCapability({
               <span data-testid="computer-use-summary">{view.status.summary}</span>{' '}
               <span data-testid="computer-use-runtime">{view.status.runtime}</span>
               {view.status.blockers.length > 0 && (
-                <ul data-testid="computer-use-blockers">
+                <ul
+                  // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+                  role="list"
+                  data-testid="computer-use-blockers"
+                  className="agh-structured-list agh-structured-list--compact"
+                >
                   {view.status.blockers.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
@@ -168,7 +173,7 @@ export function ComputerUseCapability({
             description={<span data-testid="computer-use-doctor-summary">{view.doctor.summary}</span>}
           >
             <Button
-              appearance={attention.doctor ? 'primary' : 'ghost'}
+              appearance={attention.doctor ? 'primary' : 'secondary'}
               data-testid="computer-use-doctor-run"
               disabled={view.controls.doctorDisabled}
               onClick={() => void actions.doctor()}
@@ -189,7 +194,7 @@ export function ComputerUseCapability({
             description={<span data-testid="computer-use-operation-summary">{view.operation.summary}</span>}
           >
             <Button
-              appearance="ghost"
+              appearance="secondary"
               data-testid="computer-use-update"
               disabled={view.controls.updateDisabled}
               onClick={() => void actions.update()}
@@ -197,7 +202,7 @@ export function ComputerUseCapability({
               {label('computerUse.action.update')}
             </Button>
             <Button
-              appearance="ghost"
+              appearance="secondary"
               data-testid="computer-use-restart"
               disabled={view.controls.restartDisabled}
               onClick={() => void actions.restart()}
@@ -205,7 +210,7 @@ export function ComputerUseCapability({
               {label('computerUse.action.restart')}
             </Button>
             <Button
-              appearance="ghost"
+              appearance="secondary"
               data-testid="computer-use-operation-refresh"
               disabled={view.controls.operationRefreshDisabled}
               onClick={() => void actions.refreshOperation()}
@@ -214,7 +219,7 @@ export function ComputerUseCapability({
             </Button>
             {!view.controls.cancelHidden && (
               <Button
-                appearance="ghost"
+                appearance="secondary"
                 data-testid="computer-use-operation-cancel"
                 disabled={view.controls.cancelDisabled}
                 onClick={() => void actions.cancelOperation()}

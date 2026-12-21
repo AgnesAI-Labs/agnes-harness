@@ -57,4 +57,25 @@
     font-size: var(--font-size-sm);
     overflow-wrap: anywhere;
   }
+  .mcp-tool-review-state {
+    margin-inline-start: var(--s8);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+  .mcp-tool-review-fields {
+    display: grid;
+    justify-items: start;
+    gap: var(--s8);
+    margin-block-start: var(--s8);
+  }
+  .mcp-tool-review-fields .agh-field {
+    width: 100%;
+  }
+  .mcp-tool-review-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s8);
+    margin-block: var(--s8);
+  }
 }

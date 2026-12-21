@@ -1,4 +1,6 @@
 .superpowers/
+
+# Node workspace dependencies and build output.
 node_modules/
 dist/
 *.tsbuildinfo
@@ -68,6 +70,10 @@ packages/package-manager/bundled-plugins/browser/NOTICE
 packages/package-manager/bundled-plugins/judgment/index.mjs
 packages/package-manager/bundled-plugins/judgment/index.mjs.*.tmp
 
+# Generated from packages/knowledge by `pnpm --filter @agnes/package-manager build:knowledge-payload`.
+packages/package-manager/bundled-plugins/knowledge/index.mjs
+packages/package-manager/bundled-plugins/knowledge/index.mjs.*.tmp
+
 # Browser client generated into the existing optional judgment package.
 packages/package-manager/bundled-plugins/judgment/src/client.js
 
@@ -80,6 +86,12 @@ packages/package-manager/bundled-plugins/superagent/prompts/
 packages/package-manager/bundled-plugins/superagent/skills/
 packages/package-manager/bundled-plugins/superagent/locale/
 packages/package-manager/bundled-plugins/superagent/*.tmp/
+
+# Generated default Fusion-X payload entry and skills copy from packages/fusion-x.
+packages/package-manager/bundled-plugins/fusion-x/index.mjs
+packages/package-manager/bundled-plugins/fusion-x/index.mjs.*.tmp
+packages/package-manager/bundled-plugins/fusion-x/skills/
+packages/package-manager/bundled-plugins/fusion-x/skills.*.tmp/
 
 # Cloud image tooling is maintained in the private CNB cloud plugin repository.
 /tools/cloud-image/

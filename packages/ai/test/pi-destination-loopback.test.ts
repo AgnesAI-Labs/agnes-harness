@@ -2,8 +2,8 @@ import { createServer, type Server, type ServerResponse } from 'node:http'
 import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ManualRoute } from '../src/adapters/pi/index.js'
-import type { WireEvent } from '../src/index.js'
-import { PiAdapter } from '../src/index.js'
+import type { AdapterStreamOptions, WireEvent } from '../src/index.js'
+import { fetchProviderModels, PiAdapter } from '../src/index.js'
 import { fakeModel, fakeRequest } from '../testkit/index.js'
 import { assertLoopbackOnly, installLoopbackOnly, restoreLoopbackOnly } from './loopback-only.js'
 
@@ -216,8 +216,10 @@ const run = async (
     cacheProbe?: boolean
     model?: Partial<ModelRecord>
     sampling?: RequestBody['sampling']
+    beforePhysicalSend?: AdapterStreamOptions['beforePhysicalSend']
     networkTimeouts?: ManualRoute['networkTimeouts']
     signal?: AbortSignal
+    maxRetries?: number
   } = {},
 ): Promise<WireEvent[]> => {
   const model = fakeModel({
@@ -236,7 +238,11 @@ const run = async (
     models: [model],
     ...(options.networkTimeouts ? { networkTimeouts: options.networkTimeouts } : {}),
   }
-  const adapter = new PiAdapter({ manualRoutes: [decl], maxRetries: 0, sleep: async () => {} })
+  const adapter = new PiAdapter({
+    manualRoutes: [decl],
+    maxRetries: options.maxRetries ?? 0,
+    sleep: async () => {},
+  })
   adapter.bindCredential('gw', credential)
   const out: WireEvent[] = []
   for await (const event of adapter.stream(
@@ -249,6 +255,7 @@ const run = async (
     }),
     {
       signal: options.signal ?? new AbortController().signal,
+      ...(options.beforePhysicalSend ? { beforePhysicalSend: options.beforePhysicalSend } : {}),
       toolNames: [],
       sessionKey: 'agnes:t:a:cli:dm:x',
       timeoutMs: { firstToken: 2000, total: 8000 },
@@ -260,6 +267,128 @@ const run = async (
 }
 
 describe('the request goes to the endpoint the route declared', () => {
+  it('uses discovered thinking values on the OpenAI-compatible wire and refuses missing levels', async () => {
+    const api = 'openai-completions'
+    const baseUrl = `${declaredUrl()}/v1`
+    const credential = 'BOUND-KEY'
+    const id = 'relay-reasoner'
+    stall = (response) => {
+      if (response.req.url === '/v1/models?detail=true') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id, thinkingLevelMap: { high: 'deep', off: 'none' } }] }))
+        return
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(
+        'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      )
+    }
+    try {
+      const catalogue = await fetchProviderModels({ api, baseUrl, credential })
+      if ('failure' in catalogue) throw new Error(catalogue.failure.reason)
+      const thinkingLevelMap = catalogue.thinkingLevelMaps?.[id]
+      if (!thinkingLevelMap) throw new Error('missing discovered thinking map')
+      const model = { id, reasoning: true, thinkingLevelMap }
+      const cases = [
+        [{ model, sampling: { thinking: 'high' } }, 'deep'],
+        [{ model, sampling: { thinking: 'off' } }, 'none'],
+        [{ model }, 'none'], // With no selection, pi uses the declared off value.
+        [{ model: { ...model, thinkingLevelMap: { high: 'deep' } } }, undefined],
+        [{ model: { id, reasoning: false } }, undefined],
+      ] as const
+      for (const [options, effort] of cases) {
+        const events = await run(api, credential, baseUrl, options)
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+        const body = JSON.parse(hits.at(-1)?.body ?? '{}')
+        expect(body.model).toBe(id)
+        expect(body.reasoning_effort).toBe(effort)
+        expect(body).not.toHaveProperty('thinkingLevelMap')
+      }
+      expect(await run(api, credential, baseUrl, { model, sampling: { thinking: 'low' } })).toMatchObject([
+        { type: 'error', code: 'FORMAT', retryable: false },
+      ])
+      expect(hits).toMatchObject([
+        { where: 'DECLARED', url: '/v1/models?detail=true' },
+        ...cases.map(() => ({ where: 'DECLARED', url: '/v1/chat/completions' })),
+      ])
+    } finally {
+      stall = undefined
+    }
+  })
+
+  it('recovers an HTTP 200 stream that closes before its first completion frame', async () => {
+    let requests = 0
+    stall = (response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (++requests <= 3) response.end(': keepalive\n\n')
+      else
+        response.end(
+          'data: {"choices":[{"index":0,"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        )
+    }
+    try {
+      const events = await run('openai-completions', 'BOUND-KEY', declaredUrl(), { maxRetries: 5 })
+      expect(events.filter((event) => event.type === 'text_delta')).toEqual([
+        { type: 'text_delta', delta: 'recovered' },
+      ])
+      expect(events.at(-1)).toMatchObject({ type: 'done' })
+      expect(requests).toBe(4)
+    } finally {
+      stall = undefined
+    }
+  })
+
+  it.each([
+    { adaptive: true, thinking: 'high' as const, maxTokens: 4096 },
+    { adaptive: true, thinking: 'high' as const, maxTokens: 128_000 },
+    { adaptive: true, thinking: undefined, maxTokens: 4096 },
+    { adaptive: true, thinking: 'off' as const, maxTokens: 4096 },
+    { adaptive: false, thinking: 'high' as const, maxTokens: 4096 },
+    { adaptive: false, thinking: 'high' as const, maxTokens: 1500 },
+    { adaptive: false, thinking: 'high' as const, maxTokens: 1024 },
+  ])(
+    'maps Anthropic thinking ($thinking) inside $maxTokens tokens (adaptive=$adaptive)',
+    async ({ adaptive, thinking, maxTokens }) => {
+      const authorizedOutput: (number | null | undefined)[] = []
+      const events = await run('anthropic-messages', 'BOUND-KEY', declaredUrl(), {
+        model: {
+          reasoning: true,
+          thinkingLevelMap: { off: 'off', high: 'max' },
+          compat: { forceAdaptiveThinking: adaptive, supportsMidConvoEffort: adaptive },
+          contextWindow: 1_000_000,
+          maxTokens: 128_000,
+        },
+        sampling: { ...(thinking === undefined ? {} : { thinking }), maxTokens },
+        beforePhysicalSend: async ({ outputTokens }) => {
+          authorizedOutput.push(outputTokens)
+        },
+      })
+      if (maxTokens === 1024) {
+        expect(events.at(-1)).toMatchObject({ type: 'error', code: 'OVERFLOW', dispatched: false })
+        expect(authorizedOutput).toEqual([])
+        expect(hits).toEqual([])
+        return
+      }
+      expect(authorizedOutput).toEqual([maxTokens])
+      expect(hits).toMatchObject([{ where: 'DECLARED', kind: 'request' }])
+      const payload = JSON.parse(hits[0]?.body ?? '{}')
+      expect(payload.max_tokens).toBe(maxTokens)
+      if (thinking === 'off') {
+        expect(payload.thinking).toEqual({ type: 'disabled' })
+        expect(payload.output_config).toBeUndefined()
+      } else if (adaptive) {
+        expect(payload.thinking).toMatchObject({ type: 'adaptive', display: 'summarized' })
+        if (thinking === undefined) expect(payload.output_config).toBeUndefined()
+        else expect(payload.output_config).toEqual({ effort: 'max' })
+      } else {
+        expect(payload.thinking).toMatchObject({
+          type: 'enabled',
+          budget_tokens: maxTokens === 1500 ? 1024 : 3072,
+        })
+      }
+    },
+  )
+
   it('ignores ambient long cache retention for Anthropic requests', async () => {
     const previous = process.env.PI_CACHE_RETENTION
     setEnv('PI_CACHE_RETENTION', 'long')

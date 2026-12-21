@@ -65,6 +65,15 @@ describe('local production artifact read store', () => {
   it('reads the exact Base content-addressed layout and returns an independent copy', async () => {
     const item = await fixture('x'.repeat(4 * 1024 * 1024 + 1))
     const store = createLocalArtifactReadStore({ dataDir: item.dataDir, maxArtifactBytes: 32 * 1024 * 1024 })
+    const { sha256, mime } = item.ref
+    race.before = async (operation) => {
+      if (operation === 'open') throw new Error('preflight must not read the body')
+    }
+    await expect(store.stat({ sha256, mime }, new AbortController().signal)).resolves.toEqual(item.ref)
+    await expect(store.inspect({ sha256, mime }, new AbortController().signal)).rejects.toThrow(
+      'artifact bytes unavailable',
+    )
+    race.before = undefined
     const read = await store.get(item.ref, new AbortController().signal)
     expect(Buffer.compare(read, item.bytes)).toBe(0)
     await expect(

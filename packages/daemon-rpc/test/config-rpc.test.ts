@@ -31,6 +31,55 @@ function endpoint(local: boolean, configuration?: ConfigurationService) {
 const request = (ep: LocalEndpoint, method: string, params: unknown = {}) =>
   ep.handle({ jsonrpc: '2.0', id: 1, method, params })
 
+it('exposes removal support and retained previews only with client and host opt-in', async () => {
+  const provider = { id: 'p', label: 'Provider', api: 'a', baseUrl: 'http://localhost' }
+  const editor = { modelEditor: true } as const
+  const options = { ...editor, explicitModelRemovals: true } as const
+  const preview = { providerId: 'p', previewOnly: true }
+  const recovered = { id: 'back', name: 'Recovered' }
+  const retainedModels = [recovered, { id: 'gone', name: 'Missing' }]
+  const result = { models: [recovered], verified: true }
+  const configuration = {
+    ...service(),
+    ...editor,
+    providers: async () => ({ providers: [{ ...provider, ...options }] }),
+    test: async () => ({ ...result, retainedModels }),
+  }
+  const local = endpoint(true, {
+    ...configuration,
+    ...options,
+    providers: async () => ({ providers: [provider] }),
+  })
+  const older = endpoint(true, configuration)
+  const providers = '_agnes/v1/config.providers'
+  const test = '_agnes/v1/config.test'
+  const save = '_agnes/v1/config.save'
+  try {
+    expect(await request(local, providers)).toHaveProperty('result.providers', [provider])
+    const editorRows = [{ ...provider, ...editor }]
+    expect(await request(local, providers, editor)).toHaveProperty('result.providers', editorRows)
+    expect(await request(older, providers, options)).toHaveProperty('result.providers', editorRows)
+    expect(await request(older, providers)).toHaveProperty('result.providers', [provider])
+    expect(await request(local, providers, options)).toHaveProperty('result.providers', [
+      { ...provider, ...options },
+    ])
+    expect(await request(local, test, preview)).toHaveProperty('result', result)
+    const probe = { ...preview, includeRetainedModels: true }
+    expect(await request(local, test, probe)).toHaveProperty('result', { ...result, retainedModels })
+    expect(await request(older, test, probe)).toHaveProperty('error.data.reason', 'CONFIG_INVALID_INPUT')
+    const input = { providerId: 'p', model: 'back', modelSelection: ['back'], removedModelIds: ['gone'] }
+    expect(await request(older, save, input)).toHaveProperty('error.data.reason', 'CONFIG_INVALID_INPUT')
+    expect(configuration.save).not.toHaveBeenCalled()
+    expect(await request(local, save, input)).toHaveProperty('result')
+    expect(configuration.save).toHaveBeenCalledWith(input)
+    const preserve = { ...input, removedModelIds: [], preserveModelSelection: true }
+    expect(await request(local, save, preserve)).toHaveProperty('result')
+    expect(configuration.save).toHaveBeenCalledWith(preserve)
+  } finally {
+    await Promise.all([local.close(), older.close()])
+  }
+})
+
 it('gates OAuth locally, supplies connection ownership/lifetime and applies a committed snapshot', async () => {
   const oauth = vi.fn<NonNullable<ConfigurationService['oauth']>>(async () => ({
     operationId: 'op',

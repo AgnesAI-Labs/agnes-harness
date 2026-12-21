@@ -1,21 +1,35 @@
+import {
+  AppendGate,
+  type AppendOptions,
+  bindAppend,
+  checkAppendCommit,
+  type OpenLogOptions,
+  prepareAppend,
+  requireVerifiedHistory,
+  type Timers,
+  verifyAppendHistory,
+} from './append-gate.js'
+import { CommitObservers } from './commit-observers.js'
+
+export type { AppendedExtra, AppendOptions, OpenLogOptions, Timers } from './append-gate.js'
 export { createBackgroundAppendAuthority } from './background-authority.js'
 
+import { CoreError, type Event, type EventInput, type Seq, type SessionKey } from '@agnes/core-common/types'
 import {
-  type Clock,
-  CoreError,
-  type Event,
-  type EventInput,
-  type IdMinter,
-  LEDGER_FORMAT_VERSION,
-  ledgerFormatError,
-  type PreparedEvent,
-  type Seq,
-  type SessionKey,
-} from '@agnes/core-common/types'
-import { describeValidationErrors, type ThinkingLevel, validateOpState } from '@agnes/protocol'
-import { DeliveryMarkerIndex, withoutInlineMarkers } from './delivery-marker.js'
-import { type ForkOpener, forkInto, verifiedRange } from './fork-log.js'
-import { type ForkBase, forkChecks, seededLogs } from './fork-seed.js'
+  admitContext,
+  claimFor,
+  classifyAppend,
+  contextInputs,
+  contextState,
+  initializeContext,
+  publicEvent,
+  replayContext,
+  stageContext,
+  stampMembers,
+} from './context-session.js'
+import { DeliveryMarkerIndex } from './delivery-marker.js'
+import { type ForkOpener, forkInto, readLiveFork } from './fork-log.js'
+import { type ForkBase, seededLogs } from './fork-seed.js'
 import {
   type FullVerifyReport,
   verifyCheckpointHistory,
@@ -29,78 +43,19 @@ import {
   prepareIntegrity,
 } from './integrity.js'
 import { NavigationCardMarkerIndex } from './navigation-card.js'
+import { checkOpenedLog, failLogOpen, retainedOptions } from './open-log.js'
 import {
   type CommitReceipt,
-  type IntegrityCommit,
-  type OpWrite,
+  type IntegrityRow,
   RegisterMap,
   type RegisterRow,
   registerKey,
   type ScanQuery,
   type StorageAdapter,
 } from './storage.js'
-import { prepareEvents } from './validate.js'
 import { makeVerifiedHead } from './verified-head.js'
 
 export type { FullVerifyReport } from './history-verification.js'
-
-export type AppendOptions = {
-  /** Internal per-invocation writer claim, never serialized or exposed to extensions. */
-  backgroundAuthority?: object
-  /** Cancellation discards optional rule notifications while preserving settled effects and row indices. */
-  reminderSignal?: AbortSignal
-  /** Backend command authority recheck after queued writes, immediately before storage commit. */
-  beforeCommit?: () => void | Promise<void>
-  /** Synchronous authority fence after async rechecks, with no await before commit admission. */
-  commitCheck?: () => void
-
-  expectedRegisterSeq?: { register: string; key: string; seq: Seq | null }
-  refineCaller?: boolean
-  /** The program counter of one lane, committed as a register cell at the seq of the batch's last row. */
-  opState?: OpWrite
-  opStateAt?: (firstSeq: Seq) => OpWrite
-  /** Refuse a pending evidence write when the caller already holds its own writer lock. */
-  beforeFullVerify?: 'allow' | 'refuse'
-}
-
-/** What one committed batch carried besides its rows. */
-export type AppendedExtra = {
-  /** One entry per event; implementers may ignore it. */
-  integrity?: readonly IntegrityCommit[]
-  /** The program-counter cell this batch wrote, when it wrote one. */
-  op?: OpWrite
-}
-
-/** Injectable timer pair, so lease renewal can be driven by hand in tests. */
-export type Timers = {
-  setTimeout(fn: () => void, ms: number): unknown
-  clearTimeout(handle: unknown): void
-}
-
-export type OpenLogOptions = {
-  storage: StorageAdapter
-  key: SessionKey
-  writerRunId: string
-  ttlMs: number
-  ids: IdMinter
-  clock: Clock
-  timers?: Timers
-  /** `op` is the program-counter cell the batch will write, when it writes one. */
-  relationCheck?: (
-    events: PreparedEvent[],
-    log: SessionLogImpl,
-    op: OpWrite | undefined,
-    backgroundAuthority?: object,
-  ) => void
-  onAppended?: (events: Event[], extra: AppendedExtra) => void
-  /** Folds open-time checked pages in order; the prefix remains provisional until fullVerified(). */
-  verification?: import('./integrity.js').VerificationOptions
-  replay?: {
-    page(events: Event[]): void
-  }
-  /** Called once per background full verification, including the one started on open. */
-  onFullVerify?: (r: FullVerifyReport) => void
-}
 
 /** What opening a session did, for diagnostics and tests: sizes carry no content. */
 export type SessionOpenStats = {
@@ -114,11 +69,7 @@ export type SessionOpenStats = {
  * seals itself the moment a commit fails so no caller can build on a half-written history.
  */
 export class SessionLogImpl {
-  private readonly observers = new Set<{
-    types: ReadonlySet<string> | '*'
-    notify: (events: Event[]) => void
-  }>()
-  private readonly faultListeners = new Set<(e: CoreError) => void>()
+  private readonly observers = new CommitObservers()
   private faultCause: CoreError | undefined
   /** Each queued item's delivery marker, so a claim reads it without a scan (see delivery-marker.ts). */
   readonly deliveryMarkers = new DeliveryMarkerIndex((q) => this.scan(q))
@@ -130,11 +81,7 @@ export class SessionLogImpl {
    */
   observeCommitted(types: readonly string[] | '*', notify: (events: Event[]) => void): () => void {
     this.guard()
-    const observer = { types: types === '*' ? types : new Set(types), notify }
-    this.observers.add(observer)
-    return () => {
-      this.observers.delete(observer)
-    }
+    return this.observers.add(types, notify)
   }
 
   /**
@@ -143,15 +90,7 @@ export class SessionLogImpl {
    */
   onFault(fn: (e: CoreError) => void): () => void {
     if (this.closed) return () => undefined
-    this.faultListeners.add(fn)
-    const cause = this.faultCause
-    if (cause)
-      queueMicrotask(() => {
-        if (this.faultListeners.delete(fn) && !this.closed) fn(cause)
-      })
-    return () => {
-      this.faultListeners.delete(fn)
-    }
+    return this.observers.onFault(fn, this.faultCause)
   }
 
   /** Redacted first fault, for evidence outside this sealed ledger. */
@@ -177,15 +116,7 @@ export class SessionLogImpl {
     this.faultCause =
       cause instanceof CoreError ? cause : new CoreError('E_STORAGE_FAULT', 'session is faulted; reopen')
     this.faultValue = Object.freeze({ reason, code: this.faultCause.code })
-    const listeners = [...this.faultListeners]
-    this.faultListeners.clear()
-    for (const fn of listeners) {
-      try {
-        fn(this.faultCause)
-      } catch {
-        /* isolated advisory listener */
-      }
-    }
+    this.observers.fault(this.faultCause)
   }
 
   private lastSeqValue: Seq
@@ -210,7 +141,7 @@ export class SessionLogImpl {
   // Appends are serialized through a promise chain rather than run concurrently: seq assignment and
   // the register cache update must observe each batch in commit order. close() awaits the chain,
   // which is what "drain the appends already admitted" means.
-  private drain: Promise<void> = Promise.resolve()
+  private readonly appendGate = new AppendGate()
   private timer: unknown
   /** Work outside any turn that still needs the lease kept, such as a background model call. */
   private renewalHolds = 0
@@ -239,36 +170,31 @@ export class SessionLogImpl {
   }
 
   static async open(o: OpenLogOptions): Promise<SessionLogImpl> {
-    const opened = await o.storage.open(o.key, { writerRunId: o.writerRunId, ttlMs: o.ttlMs })
+    const opened = await o.storage.open(o.key, claimFor(o))
     try {
-      const failure = await o.storage.readIntegrityFailure?.(o.key)
-      if (failure)
-        throw new LedgerIntegrityFailure('session history was sealed by a previous verification', failure)
-      if (opened.formatVersion !== LEDGER_FORMAT_VERSION) throw ledgerFormatError(o.key, opened.formatVersion)
+      await checkOpenedLog(o, opened)
       // A cold open does not hash the prefix. Every row is checked for sequence and structure while it
       // is folded, the rows after the checkpoint (the last few without one) are hashed, and a replay
       // consumer only sees rows that passed those checks. The full background check starts below;
       // auditHistory requests a fresh check later.
-      const replay = o.replay
-      const { decision, state: integrityState } = await verifyCheckpointHistory(
-        o.storage,
-        o.key,
-        opened.lastSeq,
-        o.verification ?? {},
-        // Cold opens still read every row and check contiguity, even without a replay consumer.
-        (events) => replay?.page(events),
-      )
+      const { decision, state: integrityState, context } = await replayContext(o, opened)
       const rows = await o.storage.registers(o.key)
-      // Opening observers belong to the caller, not to the lifetime of the cached session.
-      const { verification: _opening, ...retained } = o
       const log = new SessionLogImpl(
-        retained,
+        retainedOptions(o),
         opened.lastSeq,
         rows,
         integrityState,
         opened.created === true,
         opened.parent,
       )
+      if (context) {
+        try {
+          await initializeContext(log, context, o)
+        } catch (error) {
+          await log.abandon().catch(() => undefined)
+          throw error
+        }
+      }
       log.recovery = opened.recovery
       log.openStats = {
         lastSeq: opened.lastSeq,
@@ -282,24 +208,11 @@ export class SessionLogImpl {
       else log.verifiedFullAtMs = o.clock()
       return log
     } catch (error) {
-      if (error instanceof CoreError && error.code === 'E_LEDGER_INTEGRITY') {
-        const seq = error.detail?.seq
-        await o.storage
-          .writeIntegrityFailure?.(o.key, typeof seq === 'number' ? { seq } : {})
-          .catch(() => undefined)
-        await o.storage.deleteVerifiedHead?.(o.key).catch(() => undefined)
-      }
-      await o.storage.release(o.key, o.writerRunId).catch(() => undefined)
-      throw error
+      return failLogOpen(o, error)
     }
   }
 
-  /**
-   * Opens a delegated child from its live parent without re-reading the parent's history: the chain
-   * state at the boundary comes from the parent and may still be provisional. Only the child's own
-   * rows are checked here; its inherited prefix is independently verified in the background.
-   * ES-private, so no caller can hand in a chain state.
-   */
+  /** Open from a live fork point. Only this class can supply its provisional chain state. */
   static async #openFromLiveParent(
     o: OpenLogOptions,
     parent: { key: SessionKey; boundarySeq: Seq },
@@ -307,29 +220,13 @@ export class SessionLogImpl {
     seed: { base: ForkBase; inherited: Event[] },
     checkParent: () => void,
   ): Promise<SessionLogImpl> {
-    const opened = await o.storage.open(o.key, { writerRunId: o.writerRunId, ttlMs: o.ttlMs })
+    const opened = await o.storage.open(o.key, claimFor(o))
     try {
       checkParent()
-      const failure = await o.storage.readIntegrityFailure?.(o.key)
-      if (failure)
-        throw new LedgerIntegrityFailure('session history was sealed by a previous verification', failure)
-      if (opened.formatVersion !== LEDGER_FORMAT_VERSION) throw ledgerFormatError(o.key, opened.formatVersion)
-      if (
-        opened.parent?.key !== parent.key ||
-        opened.parent.boundarySeq !== parent.boundarySeq ||
-        opened.lastSeq < parent.boundarySeq
-      )
-        throw new CoreError('E_STORAGE_FAULT', 'child ledger ancestry does not match its live parent', {
-          childKey: o.key,
-        })
-      const own = await verifiedRange(o.storage, o.key, start, opened.lastSeq, checkParent)
-      checkParent()
-      const rows = await o.storage.registers(o.key)
-      checkParent()
-      // Opening observers belong to the caller, not to the lifetime of the cached session.
-      const { verification: _opening, ...retained } = o
+      await checkOpenedLog(o, opened)
+      const { own, rows } = await readLiveFork(o, opened, parent, start, checkParent)
       const log = new SessionLogImpl(
-        retained,
+        retainedOptions(o),
         opened.lastSeq,
         rows,
         own.state,
@@ -340,16 +237,41 @@ export class SessionLogImpl {
       log.fullVerifyPromise = log.startBackgroundVerify({ ...own.state })
       return log
     } catch (error) {
-      if (error instanceof CoreError && error.code === 'E_LEDGER_INTEGRITY') {
-        const seq = error.detail?.seq
-        await o.storage
-          .writeIntegrityFailure?.(o.key, typeof seq === 'number' ? { seq } : {})
-          .catch(() => undefined)
-        await o.storage.deleteVerifiedHead?.(o.key).catch(() => undefined)
-      }
-      await o.storage.release(o.key, o.writerRunId).catch(() => undefined)
-      throw error
+      return failLogOpen(o, error)
     }
+  }
+
+  get contextIdentity() {
+    return structuredClone(contextState(this)?.identity)
+  }
+  contextRefHighWater(lane: string) {
+    this.guard()
+    return contextState(this)?.view.highWater(lane) ?? 0
+  }
+  contextReplaceSeq(incarnation: string, lane: string, ticketId: string) {
+    this.guard()
+    return contextState(this)?.view.replaceSeq(incarnation, lane, ticketId)
+  }
+  private verifiedContext() {
+    this.guard()
+    if (!this.historyVerified)
+      throw new CoreError('E_LANE_BUSY', 'context history is pending', {
+        cause: 'HISTORY_VERIFICATION_PENDING',
+      })
+    return contextState(this)
+  }
+  contextReceiptEnd(lane: string, id: string, seq: number) {
+    return this.verifiedContext()?.view.receiptEnd(lane, id, seq)
+  }
+  contextToolRetention(lane: string, sourceEventId: string, seq?: number) {
+    return this.verifiedContext()?.view.retention(lane, sourceEventId, seq)
+  }
+  contextToolRetentions(lane: string) {
+    return this.verifiedContext()?.view.toolRetentions(lane) ?? []
+  }
+  contextRef(lane: string, ref: string) {
+    const state = this.verifiedContext()
+    return state?.identity && state.view.resolve(state.identity.incarnation, lane, ref)
   }
 
   get storage(): StorageAdapter {
@@ -420,7 +342,7 @@ export class SessionLogImpl {
     if (signal?.aborted) return Promise.reject(new CoreError('E_CLOSED', 'audit wait cancelled'))
     // Each request gets a scan started after it arrived. Coalescing with an older scan could miss a
     // row changed after that scan passed it, or newly appended rows beyond its captured cut.
-    const committed = this.drain
+    const committed = this.appendGate.drain
     const audit = this.auditTail.then(async () => {
       await committed
       await this.fullVerified()
@@ -601,14 +523,7 @@ export class SessionLogImpl {
     }
   }
 
-  /**
-   * Fits the live projection callbacks onto a child log opened by `forkInto`.
-   *
-   * A fork has to claim its writer and append `session/start` before the child Session exists, so it
-   * cannot receive that Session's tracker callbacks at construction time. They may be attached once
-   * before any higher-level caller receives the log; replacing an existing callback would let two
-   * trackers silently compete for one ledger.
-   */
+  /** Attach the child tracker once, after the fork has written its own start. */
   attach(hooks: {
     relationCheck: NonNullable<OpenLogOptions['relationCheck']>
     onAppended: NonNullable<OpenLogOptions['onAppended']>
@@ -620,11 +535,7 @@ export class SessionLogImpl {
     this.o.onAppended = hooks.onAppended
   }
 
-  /**
-   * How long this writer's lease is still good for, measured from the last renewal that landed. A
-   * tool budgeting its own work needs the real deadline: a constant handed out in its place plans
-   * against a lease that may already have lapsed.
-   */
+  /** Remaining time on the writer’s last successful lease renewal. */
   leaseRemainingMs(): number {
     return Math.max(0, this.o.ttlMs - (this.o.clock() - this.leaseRenewedAt))
   }
@@ -720,68 +631,50 @@ export class SessionLogImpl {
 
   async append(tx: EventInput[], opts: AppendOptions = {}): Promise<{ firstSeq: Seq; seqs: Seq[] }> {
     this.guard()
-    // Decisions and final verifier conclusions attest history; ordinary execution remains available.
-    const attests = tx.some(attestsHistory)
-    if (attests) {
-      if (opts.beforeFullVerify === 'refuse') {
-        if (!this.historyVerified)
-          throw new CoreError(
-            'E_LANE_BUSY',
-            'verifying history; retry the evidence operation after verification',
-          )
-      } else await this.fullVerified()
-    }
-    // No closed row is written with a delivery marker inline; see delivery-marker.ts.
-    const events = prepareEvents(withoutInlineMarkers(tx), {
-      ids: this.o.ids,
-      clock: this.o.clock,
-      refineCaller: opts.refineCaller === true,
-    })
-    let release!: () => void
-    const gate = new Promise<void>((res) => {
-      release = res
-    })
-    const prev = this.drain
-    this.drain = prev.then(() => gate)
+    const events = prepareAppend(this.o, contextInputs(this, tx, opts), opts)
+    admitContext(this, tx, events, opts)
+    const verification = verifyAppendHistory(this, events, opts)
+    if (verification) await verification
+    const { previous, release } = this.appendGate.enter()
     try {
-      await prev
+      await previous
       // The fault seal is re-checked here, not only on entry: a batch that queued behind an earlier
       // one must not reach storage if that earlier batch sealed the session while this one waited.
       // `closed` is deliberately not re-checked, because close() promises to drain what it admitted.
       this.sealCheck()
-      const op = opts.opStateAt?.((this.lastSeqValue + 1) as Seq) ?? opts.opState
-      if (op) {
-        const checked = validateOpState(op.data)
-        if (!checked.ok)
-          throw new CoreError('E_ENVELOPE', describeValidationErrors(checked.errors), {
-            errors: checked.errors,
-          })
+      const op = bindAppend(events, this.lastSeqValue + 1, opts)
+      if (opts.beforeCommit) {
+        classifyAppend(this, events, opts)
+        this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
+        await opts.beforeCommit()
       }
-      this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
-      if (opts.beforeCommit) await opts.beforeCommit()
-      this.o.relationCheck?.(events, this, op, opts.backgroundAuthority)
-      this.sealCheck()
-      if (events.some(attestsHistory) && !this.historyVerified)
-        throw new CoreError(
-          'E_LANE_BUSY',
-          'verifying history; retry the evidence operation after verification',
-        )
-      opts.commitCheck?.()
-      if (opts.reminderSignal?.aborted) {
-        for (const [i, row] of events.entries())
-          if (row.type === 'x/core/tool-reminder') {
-            events[i] = { ...row, type: 'x/core/cancelled-reminder', data: {} }
-          }
+      let originals: Map<number, IntegrityRow> | undefined
+      if (events.some((e) => e.type === 'x/core/context-summary')) {
+        requireVerifiedHistory(this)
+        originals = await contextState(this)?.view.loadOriginals(events, this.key)
       }
-      forkChecks.get(this)?.()
+      const protocol = checkAppendCommit(this, this.o, events, op, opts)
+      if (protocol) stampMembers(this, events)
       let committed: CommitReceipt
-      const stamped = events.map((e, i) => ({ ...e, seq: this.lastSeqValue + i + 1 }))
-      const nextIntegrity = prepareIntegrity(this.o.key, stamped, this.integrityState)
+      const physical = events.map((e, i) => ({ ...e, seq: this.lastSeqValue + i + 1 }))
+      const nextIntegrity = prepareIntegrity(this.o.key, physical, this.integrityState)
+      const publish =
+        contextState(this) &&
+        stageContext(
+          this,
+          physical.map((event, i) => ({ event, sessionKey: this.key, integrity: nextIntegrity.entries[i]! })),
+          protocol,
+          originals,
+        )
+      const stamped = contextState(this) ? physical.map(publicEvent) : physical
       const claim = { ttlMs: this.o.ttlMs, expectedLastSeq: this.lastSeqValue }
       const writtenAt = this.o.clock()
       try {
         committed = await this.o.storage.commit(this.o.key, {
           events,
+          ...(contextState(this)
+            ? { contextIncarnation: contextState(this)?.identity?.incarnation ?? null }
+            : {}),
           integrity: nextIntegrity.entries,
           expectedWriterRunId: this.o.writerRunId,
           ...(opts.expectedRegisterSeq ? { expectedRegisterSeq: opts.expectedRegisterSeq } : {}),
@@ -815,6 +708,7 @@ export class SessionLogImpl {
             data: e.data,
           })
       }
+      publish?.()
       this.deliveryMarkers.observe(stamped)
       this.navigationCards.observe(stamped)
       this.lastSeqValue = committed.seqs[committed.seqs.length - 1] as Seq
@@ -833,17 +727,7 @@ export class SessionLogImpl {
       if (this.o.onAppended)
         this.o.onAppended(stamped, { integrity: nextIntegrity.entries, ...(op ? { op } : {}) })
       else seededLogs.get(this)?.tail.push(...stamped)
-      for (const observer of this.observers) {
-        const { types } = observer
-        const selected = types === '*' ? stamped : stamped.filter((event) => types.has(event.type))
-        if (!selected.length) continue
-        // An advisory observer must never turn a successful storage commit into an append failure.
-        try {
-          void Promise.resolve(observer.notify(structuredClone(selected))).catch(() => undefined)
-        } catch {
-          /* isolated advisory observer */
-        }
-      }
+      this.observers.publish(stamped)
       return committed
     } finally {
       release()
@@ -857,14 +741,9 @@ export class SessionLogImpl {
    */
   async claimLease(): Promise<void> {
     this.guard()
-    let release!: () => void
-    const gate = new Promise<void>((res) => {
-      release = res
-    })
-    const prev = this.drain
-    this.drain = prev.then(() => gate)
+    const { previous, release } = this.appendGate.enter()
     try {
-      await prev
+      await previous
       this.sealCheck()
       const claimedAt = this.o.clock()
       const claim = { ttlMs: this.o.ttlMs, expectedLastSeq: this.lastSeqValue }
@@ -922,16 +801,7 @@ export class SessionLogImpl {
     )
   }
 
-  /**
-   * Replaces the materialized cache with rows folded from the ledger itself, which is what
-   * discarding a drifted register table means in-process. The rows go in through the same door every
-   * other write uses, so the read side finds them: a reseed that spelled its own composite key would
-   * leave every rebuilt register unreadable and lose the state silently on the recovery path.
-   *
-   * It is gated like a write, because it is one: this class is a root export, so without the gate a
-   * consumer can reseed the cache of a log that is closed or faulted, and a reader of `latest` then
-   * gets cells no live ledger stands behind.
-   */
+  /** Reseed the live register cache from a ledger fold under the same seal as a write. */
   replaceRegisterCache(rows: RegisterRow[]): void {
     this.guard()
     this.registersCache.replaceAll(rows)
@@ -952,27 +822,12 @@ export class SessionLogImpl {
     this.closed = true
     this.verifyAbort.abort()
     this.observers.clear()
-    this.faultListeners.clear()
     this.timers().clearTimeout(this.timer)
-    await this.drain.catch(() => undefined)
+    await this.appendGate.drain.catch(() => undefined)
     // Never publish a checkpoint for a background verification cancelled by close.
     await this.fullVerifyPromise.catch(() => undefined)
     await this.writeHead().catch(() => undefined)
     await this.checkpointOperations
     if (release) await (this.faultRelease ?? this.releaseAfterRenewals())
   }
-}
-
-/** Evidence-bearing decisions, permission reviews and final gate verdicts use the same ledger fence. */
-function attestsHistory(event: EventInput): boolean {
-  if (event.type === 'verifier/signal') return (event.data as { scope?: unknown })?.scope === 'turn'
-  if (event.type === 'x/core/permission-auto-allowed') return true
-  if (event.type === 'x/approval/review') return true
-  if (event.register !== 'decision/state') return false
-  const data = event.data as {
-    result?: { reason?: string }
-    consumption?: unknown
-    invalidation?: unknown
-  } | null
-  return !data?.invalidation && (data?.result?.reason === 'answered' || !!data?.consumption)
 }

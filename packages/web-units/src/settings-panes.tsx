@@ -8,15 +8,12 @@ import {
   SettingsPageHeader,
   SettingsSubpageFrame,
   SettingsUndoScope,
-  StateSwitch,
-  setAdvancedSettingsShown,
-  useAdvancedSettings,
 } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import type { SettingsPane } from './settings.js'
 import { SettingsDshHost } from './settings-shell.js'
 
-/** The General pane; its controller owns the palette, skin, font size and language values. */
+/** The General pane; its controller owns the color scheme, skin, font size and language values. */
 export function SettingsStaticPane({
   pane,
   translate,
@@ -24,10 +21,9 @@ export function SettingsStaticPane({
 }: {
   pane: SettingsPane
   translate?: (key: string) => string
-  /** Groups the host adds between the appearance settings and the advanced switch. */
+  /** Groups the host adds after the appearance settings. */
   extras?: ReactNode
 }) {
-  const advanced = useAdvancedSettings()
   const text = (key: string, fallback: string) => {
     const value = translate?.(key) ?? key
     return value === key ? fallback : value
@@ -115,21 +111,6 @@ export function SettingsStaticPane({
               </SettingsItem>
             </SettingsBlock>
             {extras}
-            <SettingsBlock>
-              <SettingsItem
-                label={<span>{text('settings-shell.showAdvanced', '显示高级设置')}</span>}
-                info={text('settings-shell.showAdvancedHelp', '运行配置、诊断和各页里的高级选项。')}
-              >
-                <StateSwitch
-                  id="settings-advanced-switch"
-                  testId="settings-advanced-switch"
-                  label={text('settings-shell.showAdvanced', '显示高级设置')}
-                  checked={advanced}
-                  disabled={false}
-                  onToggle={setAdvancedSettingsShown}
-                />
-              </SettingsItem>
-            </SettingsBlock>
           </div>
         </SettingsSubpageFrame>
       </SettingsUndoScope>

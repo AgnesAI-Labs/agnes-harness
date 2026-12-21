@@ -276,8 +276,8 @@ it.each(['local', 'cloud'] as const)(
     )
     expect(commands).toEqual([['cloud', { kind: 'new' }]])
     const status = host.querySelector('[data-testid="cloud-connection-status"]')
-    expect(status?.getAttribute('aria-label')).toBe('Ready')
-    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Ready')
+    expect(status?.getAttribute('aria-label')).toBe('Connected')
+    expect(status?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('Connected')
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-testid="backend-group-cloud"]')?.click(),
     )
@@ -298,7 +298,7 @@ it.each(['local', 'cloud'] as const)(
 )
 
 it.each([
-  [undefined, undefined, 'Not configured'],
+  [undefined, undefined, 'Not connected'],
   ['http://cloud.test:8443', undefined, 'Connecting'],
   [
     'http://cloud.test:8443',
@@ -460,10 +460,54 @@ it('connects by credential without exposing sandbox addresses and rejects unsafe
     expect(host.textContent).not.toContain('云端服务地址')
     expect(host.querySelector('#cloud-service-origin')).toBeNull()
     expect(host.querySelector<HTMLSelectElement>('#cloud-service-credential')?.disabled).toBe(true)
-    expect(find('保存并连接')?.disabled).toBe(true)
+    const connecting = getByRole(host, 'button', { name: /连接中/ })
+    expect(connecting.classList.contains('ant-btn-loading')).toBe(true)
+    expect(connecting.closest('[title]')).toBeNull()
+    expect(connecting.closest('[role="group"]')).toBeNull()
   } finally {
     document.documentElement.lang = previousLanguage
   }
+})
+
+it.each([{}, { credentialOptions: [], credentialError: true }])(
+  'does not claim the key list is empty before a successful read (%j)',
+  async (credentials) => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    await act(async () => {
+      dispose = mountApplication(
+        host,
+        <CloudConnectionSettings state={{ status: 'unconfigured', ...credentials }} onAction={vi.fn()} />,
+      )
+    })
+    const button = getByRole(host, 'button', { name: workbenchCatalog.en.saveConnect })
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(button.closest('[title], [role="group"]')).toBeNull()
+    expect(host.textContent).not.toContain(workbenchCatalog.en.credentialsEmpty)
+  },
+)
+
+it('only explains a confirmed empty cloud key list with a single hover hint', async () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  await act(async () => {
+    dispose = mountApplication(
+      host,
+      <CloudConnectionSettings
+        state={{ status: 'unconfigured', credentialOptions: [] }}
+        onAction={vi.fn()}
+      />,
+    )
+  })
+  const button = getByRole(host, 'button', { name: workbenchCatalog.en.saveConnect })
+  expect(button.closest('[title]')).toBeNull()
+  const anchor = getByRole(host, 'group', { name: workbenchCatalog.en.credentialsEmpty })
+  expect(anchor.contains(button)).toBe(true)
+  await act(async () => {
+    anchor.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 550))
+  })
+  expect(getByRole(document.body, 'tooltip').textContent).toBe(workbenchCatalog.en.credentialsEmpty)
 })
 
 it('shows only recovery guidance when a cloud page cannot start, keeping address inputs in settings', async () => {

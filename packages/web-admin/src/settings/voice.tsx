@@ -257,13 +257,12 @@ function VoiceFields(props: {
       <SettingsItem
         key={name}
         label={t(ui.labelKey)}
+        info={'hintKey' in ui ? t(ui.hintKey) : undefined}
         description={
           problem ? (
             <span role="alert" data-testid={`${ui.testId}-error`}>
               {t(MESSAGE[name as TextField], { min: schema.minimum ?? 0, max: schema.maximum ?? 0 })}
             </span>
-          ) : 'hintKey' in ui ? (
-            t(ui.hintKey)
           ) : undefined
         }
       >
@@ -279,7 +278,7 @@ function VoiceFields(props: {
         failed={autosave.failed}
         onRetry={autosave.retry}
       >
-        <SettingsItem label={t('voice.account')} description={t('voice.account.hint')}>
+        <SettingsItem label={t('voice.account')} info={t('voice.account.hint')}>
           <SettingsSelect
             id="voice-account"
             data-testid="voice-account"
@@ -300,9 +299,10 @@ function VoiceFields(props: {
             ))}
           </SettingsSelect>
         </SettingsItem>
-        <SettingsItem label={t('voice.privacy.title')}>
-          <span data-testid="voice-privacy">{t('voice.privacy')}</span>
-        </SettingsItem>
+        <SettingsItem
+          label={t('voice.privacy.title')}
+          description={<span data-testid="voice-privacy">{t('voice.privacy')}</span>}
+        />
       </SettingsBlock>
       <SettingsBlock label={t('voice.group.input')}>
         {row('inputEnabled', toggle('inputEnabled'))}

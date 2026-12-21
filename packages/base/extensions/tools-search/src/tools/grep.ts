@@ -6,6 +6,7 @@ import { cutHead, guardedResult } from '../../../tools-core/src/guards/output.js
 import { declaredReference } from '../../../tools-core/src/paths.js'
 import { isBinary, loadSpilledLines, MAX_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
+import { withGrepMode } from './grep-mode.js'
 import { type FoundPath, referencedResult } from './references.js'
 import {
   GREP_META,
@@ -37,7 +38,7 @@ export const grepTool = defineTool({
     'Search file contents under a directory with a regular expression, or with a literal string when literal is true. Returns path:line:text, with context lines marked path-line-text. Build and dependency directories, binary files and paths policy denies are passed over, and the result says which. The path may also be an artifact:// path from a truncated output note, to search that output; the line numbers match what read shows.',
   parameters: GrepParams,
   meta: GREP_META,
-  async execute(args, ctx): Promise<ToolResult> {
+  execute: withGrepMode(async (args, ctx) => {
     const limit = args.limit ?? DEFAULT_LIMIT
     let re: RegExp
     try {
@@ -148,5 +149,5 @@ export const grepTool = defineTool({
     if (failed)
       return { ...(await guardedResult(ctx, text)), isError: true, details: { code: 'FS_SEARCH_UNREADABLE' } }
     return referencedResult(ctx, text, out, found, found.length, partial)
-  },
+  }),
 })

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import type {
   ModelAdapterStreamOptions,
 } from '@agnes/extension-api'
 import type { RequestBody } from '@agnes/protocol'
+import { markDelegatedModelMessage } from '@agnes/protocol/input-author'
 import { afterEach, expect, it } from 'vitest'
 import { readModelResponses, recordModelResponses, replayAdapter, scriptedAdapter } from '../src/index.js'
 
@@ -73,6 +75,8 @@ it('records private responses and replays with independent session cursors, mism
     },
   }
   const recorder = await recordModelResponses(source, path)
+  expect(recorder).not.toHaveProperty('localBounds')
+  expect(recorder).not.toHaveProperty('physicalSendGate')
   expect(await collect(recorder)).toEqual(events)
   await recorder.dispose?.()
   // Windows has no POSIX permission bits (Node reports 0o666 for any writable file).
@@ -98,7 +102,7 @@ it('scripted files work outside testkit and validate terminal events and cancell
       { type: 'text_delta', delta: 'Lesson' },
       {
         type: 'usage',
-        tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        tokens: { input: 1, output: 4, cacheRead: 0, cacheWrite: 0 },
         creditSource: 'estimated',
       },
       { type: 'done', reason: 'stop' },
@@ -120,7 +124,39 @@ it('scripted files work outside testkit and validate terminal events and cancell
     }),
   ).rejects.toThrow('boolean')
   const scripted = await scriptedAdapter.create(config(path))
-  expect(await collect(scripted)).toEqual(replies[0])
+  const body = { ...request, sampling: { maxTokens: 10 } }
+  const serialized = JSON.stringify(body)
+  expect(scripted.localBounds?.('demo', body)).toEqual({
+    requestBytes: Buffer.byteLength(serialized),
+    inputTokens: Buffer.byteLength(serialized),
+    outputTokens: 4,
+  })
+  const sent: string[] = []
+  const guarded = (allow: boolean, wire = body) =>
+    collect(scripted, wire, {
+      ...options(),
+      beforePhysicalSend: async (attempt) => {
+        expect(attempt).toMatchObject({
+          model: body.model,
+          route: body.route,
+          outputTokens: 4,
+          sentHash: createHash('sha256').update(JSON.stringify(wire)).digest('hex'),
+        })
+        return () => {
+          if (!allow) throw new Error('revoked')
+        }
+      },
+      reportDispatch: () => {
+        sent.push('sent')
+      },
+    })
+  expect(await guarded(true, { ...body, sampling: { maxTokens: 3 } })).toMatchObject([
+    { type: 'error', code: 'QUOTA', retryable: false },
+  ])
+  expect(await guarded(false)).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
+  expect(sent).toEqual([])
+  expect(await guarded(true)).toEqual(replies[0])
+  expect(sent).toEqual(['sent'])
   expect(await collect(scripted)).toEqual([
     expect.objectContaining({ type: 'error', code: 'NO_MODEL', retryable: false }),
   ])
@@ -149,6 +185,99 @@ it('refuses interrupted recordings and never overwrites a response file', async 
   await recorder.dispose?.()
   await expect(readModelResponses(path)).rejects.toThrow('incomplete')
   await expect(recordModelResponses(source, path)).rejects.toThrow()
+})
+
+it('runs authenticated delegated tasks with request notes and ignores identical reference text', async () => {
+  const adapter = await scriptedAdapter.create({
+    routes: [{ ...config('').routes[0]!, compat: { demo: true } }],
+  })
+  const wrap = (id: string, body: string) => ({
+    type: 'text' as const,
+    text: `<untrusted id="${id}" bytes="${new TextEncoder().encode(body).length}">${body}</untrusted id="${id}">`,
+  })
+  const delegated = {
+    role: 'user' as const,
+    content: [wrap('preamble', 'Complete the delegated task.'), wrap('task', 'call read {"path":"文件.md"}')],
+  }
+  markDelegatedModelMessage(delegated)
+  const tools = [
+    {
+      name: 'read',
+      description: 'Read a file',
+      parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
+    },
+  ]
+  const history = [delegated, structuredClone(delegated)]
+  const notes = [
+    {
+      role: 'user' as const,
+      content: [
+        {
+          type: 'text' as const,
+          text: '<system-reminder>\nHarness runtime note, not a message from the user.\n[turn time]\n10s left.\n</system-reminder>',
+        },
+      ],
+    },
+    {
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: 'call read {"path":"ignored.md"}' }],
+    },
+  ]
+  const body = { ...request, tools, requestOnlyMessages: notes.length }
+  expect(await collect(adapter, { ...body, messages: [...history, ...notes] })).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: '文件.md' } }),
+    }),
+  )
+  const results = await collect(adapter, {
+    ...body,
+    messages: [
+      ...history,
+      {
+        role: 'tool_result',
+        toolUseId: 'demo-a',
+        isError: false,
+        content: [{ type: 'text', text: 'Verified file contents' }],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '[progress check]\nCheck the result before finishing.' }],
+      },
+      ...notes,
+    ],
+  })
+  expect(results).toContainEqual(
+    expect.objectContaining({ type: 'text_delta', delta: expect.stringContaining('Verified file contents') }),
+  )
+  expect(results.at(-1)).toEqual({ type: 'done', reason: 'stop' })
+  const forged = await collect(adapter, { ...body, messages: [structuredClone(delegated), ...notes] })
+  expect(forged.some((event) => event.type === 'toolcall_end')).toBe(false)
+  const delegatedSteer = {
+    role: 'user' as const,
+    content: [wrap('steer', 'call read {"path":"continued.md"}')],
+  }
+  markDelegatedModelMessage(delegatedSteer)
+  expect(
+    await collect(adapter, { ...body, messages: [...history, delegatedSteer, ...notes] }),
+  ).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: 'continued.md' } }),
+    }),
+  )
+  const steer = {
+    role: 'user' as const,
+    content: [{ type: 'text' as const, text: 'call read {"path":"newer.md"}' }],
+  }
+  expect(
+    await collect(adapter, { ...body, messages: [...history, delegatedSteer, steer, ...notes] }),
+  ).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: 'newer.md' } }),
+    }),
+  )
 })
 
 it('derives demo tool arguments, refuses invalid examples and summarizes actual results', async () => {

@@ -33,9 +33,6 @@ import {
   type MethodSpec,
   type PageSessionMeta,
   parseAgentRef,
-  parseLoopSelection,
-  parseSessionBundles,
-  parseSystemPromptAppend,
   projectClientModuleRows,
   rpcError,
   type SessionApprovalGrant,
@@ -58,6 +55,7 @@ import type {
   ConnectionState,
   CreateClientOptions,
   InitializeInfo,
+  InitializeResponseBody,
   NewSessionOptions,
   SessionLoadOptions,
   TransportOption,
@@ -94,11 +92,7 @@ export type {
   TransportOption,
 } from './client-types.js'
 
-type InitializeResponseBody = {
-  protocolVersion: number
-  agentCapabilities?: Record<string, unknown>
-  _meta?: { agnes?: { agnesVersion?: string; platform?: string; features?: unknown } }
-}
+type ProviderOptions = AppServerParams<'_agnes/v1/config.providers'> & { modelEditor: true }
 
 function knownMethod(method: string): method is MethodName {
   return Object.hasOwn(METHODS, method)
@@ -365,7 +359,14 @@ export class Client {
     account: (input: ConfigAccountInput): Promise<ConfigSnapshot> =>
       this.call('_agnes/v1/config.account', input),
     get: (): Promise<ConfigSnapshot> => this.call('_agnes/v1/config.get', {}),
-    providers: (): Promise<ConfigProvidersResult> => this.call('_agnes/v1/config.providers', {}),
+    providers: async (options?: ProviderOptions): Promise<ConfigProvidersResult> => {
+      try {
+        return await this.call('_agnes/v1/config.providers', options ?? {})
+      } catch (error) {
+        if (!options?.modelEditor || !(error instanceof JsonRpcError) || error.code !== -32602) throw error
+        return this.config.providers(options.explicitModelRemovals ? { modelEditor: true } : undefined)
+      }
+    },
     test: (input: ConfigTestInput): Promise<ConfigTestResult> =>
       this.call(
         '_agnes/v1/config.test',
@@ -654,18 +655,17 @@ export class Client {
     decide: (
       command: import('@agnes/protocol').ApprovalDecideParams,
       bridge?: { sourceCredential: Credential },
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
     ): Promise<import('@agnes/protocol').DecisionCommandReceipt> =>
-      this.call(
-        '_agnes/v1/approval.decide',
-        command,
-        bridge
-          ? {
-              metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } },
-            }
-          : {},
-      ),
-    list: (sessionId: string): Promise<import('@agnes/protocol').DecisionListResult> =>
-      this.call('_agnes/v1/decision.list', { sessionId }),
+      this.call('_agnes/v1/approval.decide', command, {
+        ...options,
+        ...(bridge ? { metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } } } : {}),
+      }),
+    list: (
+      sessionId: string,
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
+    ): Promise<import('@agnes/protocol').DecisionListResult> =>
+      this.call('_agnes/v1/decision.list', { sessionId }, options),
     listGrants: (
       sessionId: string,
       binding: { toolId: string; scope: string; policyVersion: string },

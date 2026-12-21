@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import { checkDriverPreparation } from './dispatch-authorization.js'
 import type { ComputerUseLiveProcessIdentity } from './windows-driver-backend.js'
 
 declare const AGNES_PACKAGED_BUILTINS: boolean | undefined
@@ -44,6 +45,7 @@ export function macosLiveAppIdentitySync(
     throw new TypeError('Expected a positive macOS process ID')
   if (createPlatform().os !== 'darwin' && !dependencies.run)
     throw new Error('macOS application identity is unavailable on this platform')
+  checkDriverPreparation()
   const result = dependencies.run
     ? dependencies.run(macosLiveAppIdentityBinary(), [String(pid)])
     : (() => {

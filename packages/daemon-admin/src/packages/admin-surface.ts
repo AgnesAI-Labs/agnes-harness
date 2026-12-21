@@ -12,6 +12,7 @@ import {
   isSessionDefaultsSnapshot,
   ModelSlotsSnapshot,
   normalizeRpcError,
+  PACKAGE_ADDITIVE_UI_HEADER,
   PACKAGE_ADMIN_METHODS,
   PACKAGE_ADMIN_PERMISSIONS,
   PACKAGE_DOCS_CONTEXT_HEADER,
@@ -21,7 +22,6 @@ import {
   type PackageCatalogPage,
   type RpcError,
   RuntimeAdminSnapshot,
-  PACKAGE_ADDITIVE_UI_HEADER,
   rpcError,
   validateAgainst,
   validatePackageAdminCall,
@@ -37,8 +37,14 @@ import {
   SystemPromptSnapshot,
 } from '@agnes/protocol/gen/agnes-v1'
 
-import { type AdminDocsBackend, parseAdminDocsBody, readPackageAdminContext, serveAdminDocs } from './admin-docs.js'
+import {
+  type AdminDocsBackend,
+  parseAdminDocsBody,
+  readPackageAdminContext,
+  serveAdminDocs,
+} from './admin-docs.js'
 import { backendCause, invalidResponse, responseCause } from './admin-failure.js'
+import { readBody } from './admin-http.js'
 import { validCatalogProjection } from './catalog-query.js'
 import { configurationFailureStatus, configurationReadOnly } from './permissions.js'
 
@@ -150,24 +156,6 @@ const validSurfaceLink = (value: unknown): value is AdminSurfaceLink =>
   typeof value.mount === 'string' &&
   mountPattern.test(value.mount) &&
   value.mount.length <= 256
-
-async function readBody(request: IncomingMessage): Promise<unknown> {
-  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json')
-    throw new Error('request')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += bytes.length
-    if (size > 1_048_576) throw new Error('request')
-    chunks.push(bytes)
-  }
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
-  } catch {
-    throw new Error('request')
-  }
-}
 
 function reply(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -379,9 +367,13 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
             })
           } catch (cause) {
             const rpc = (cause as { rpc?: RpcError })?.rpc
-            const data = rpc?.data
-            const reason = record(data) ? data.reason : undefined
-            const code = (record(cause) ? cause.code : undefined) ?? reason
+            const reason = record(rpc?.data) ? rpc.data.reason : undefined
+            // JsonRpcError.code is numeric. Only direct configuration errors carry a string code.
+            const code = record(cause) && typeof cause.code === 'string' ? cause.code : reason
+            if (code === 'CONFIG_APPLY_PENDING') {
+              error(response, 503, code, '')
+              return true
+            }
             const conflict = code === 'CONFIG_REVISION_CONFLICT'
             const invalid = code === 'CONFIG_MODEL_UNAVAILABLE' || code === 'CONFIG_INVALID_INPUT'
             error(
@@ -968,8 +960,11 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
           await serveAdminDocs(options.docs, body, docs?.epoch, response, reply)
           return true
         }
-        if (additiveRequested && (name === 'list' || name === 'operation/get') &&
-            (await options.backendFeatures?.())?.includes('packages.additive-ui.v1'))
+        if (
+          additiveRequested &&
+          (name === 'list' || name === 'operation/get') &&
+          (await options.backendFeatures?.())?.includes('packages.additive-ui.v1')
+        )
           body = { ...body, includeAdditiveUi: true }
         const result = await options.invoke(name, body)
         if (

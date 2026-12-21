@@ -55,40 +55,42 @@ export function SourceDialogContent({
           <h2 id="source-dialog-title">{title}</h2>
         </div>
       </div>
-      <p className="dialog-intro">{intro}</p>
-      <Field className="form-field" htmlFor="source-type" label={t('source.type')}>
-        <SettingsSelect
-          id="source-type"
-          value={type}
-          onChange={(event) => onTypeChange(event.currentTarget.value)}
-        >
-          {typeOptions.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </SettingsSelect>
-      </Field>
-      <Field className="form-field" htmlFor="source-ref" label={t('source.reference')}>
-        <SettingsInput
-          id="source-ref"
-          required
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={placeholder}
-          value={ref_}
-          onChange={(event) => onRefChange(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              if (!busy && !submitDisabled) onSubmit()
-            }
-          }}
-        />
-      </Field>
-      <p id="source-error" className="plugin-form-error" role="alert">
-        {error}
-      </p>
+      {intro && <p className="dialog-intro">{intro}</p>}
+      <div className="source-dialog-card">
+        <Field className="form-field" htmlFor="source-type" label={t('source.type')}>
+          <SettingsSelect
+            id="source-type"
+            value={type}
+            onChange={(event) => onTypeChange(event.currentTarget.value)}
+          >
+            {typeOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </SettingsSelect>
+        </Field>
+        <Field className="form-field" htmlFor="source-ref" label={t('source.reference')}>
+          <SettingsInput
+            id="source-ref"
+            required
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={placeholder}
+            value={ref_}
+            onChange={(event) => onRefChange(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                if (!busy && !submitDisabled) onSubmit()
+              }
+            }}
+          />
+        </Field>
+        <p id="source-error" className="plugin-form-error" role="alert">
+          {error}
+        </p>
+      </div>
       <div className="dialog-actions">
         <Button id="source-cancel" htmlType="button" appearance="secondary" onClick={onCancel}>
           {t('cancel')}

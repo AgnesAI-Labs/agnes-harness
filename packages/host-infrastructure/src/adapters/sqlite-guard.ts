@@ -132,9 +132,14 @@ export function retireConnection(db: DatabaseSync, file: string, error: unknown)
   return pending
 }
 
-export function guardedTransaction<T>(db: DatabaseSync, work: () => T, retire: (e: unknown) => void): T {
+export function guardedTransaction<T>(
+  db: DatabaseSync,
+  work: () => T,
+  retire: (e: unknown) => void,
+  mode: 'read' | 'write' = 'write',
+): T {
   try {
-    db.exec('BEGIN IMMEDIATE')
+    db.exec(mode === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE')
   } catch (error) {
     if (corrupt(error)) retire(error)
     throw error
@@ -333,6 +338,8 @@ export function recoverableLedger(
     },
     childControlFormat: () => read((storage) => storage.childControlFormat()),
     assertWritableFormat: () => read((storage) => storage.assertWritableFormat()),
+    bindUnusedTakeover: (...args) => read((storage) => storage.bindUnusedTakeover?.(...args) ?? false),
+    claimReservationSend: (...args) => read((storage) => storage.claimReservationSend?.(...args) ?? false),
     coreTableNames: () => read((storage) => storage.coreTableNames()),
     journalMode: () => read((storage) => storage.journalMode()),
     crashReclaim: methods(

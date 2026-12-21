@@ -73,18 +73,20 @@ export function WorkspaceMenu({
   )
   return (
     <>
-      <div className="workspace-row-actions">
-        <Button
-          appearance="ghost"
-          className="workspace-new-session"
-          data-workspace-new-session={workspace.path}
-          aria-label={t('nav.newSessionInWorkspace', { name })}
-          title={t('nav.newSessionInWorkspace', { name })}
-          disabled={newDisabled}
-          onClick={newSession}
-        >
-          <Icon name="compose" />
-        </Button>
+      <div className="workspace-row-actions" data-menu={managed ? undefined : 'true'}>
+        {(managed || !action) && (
+          <Button
+            appearance="ghost"
+            className="workspace-new-session"
+            data-workspace-new-session={workspace.path}
+            aria-label={t('nav.newSessionInWorkspace', { name })}
+            title={t('nav.newSessionInWorkspace', { name })}
+            disabled={newDisabled}
+            onClick={newSession}
+          >
+            <Icon name="compose" />
+          </Button>
+        )}
         {managed ? null : disabled || pending ? (
           button
         ) : (

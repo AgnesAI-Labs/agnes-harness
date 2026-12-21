@@ -98,7 +98,7 @@ for (const locale of ['en', 'zh-CN'])
       ])
       await page.getByTestId('settings-subpage-back').click()
       await expect(doctor).toContainText(
-        locale === 'zh-CN' ? '当前没有运行中的后台工作进程' : 'No background worker is currently running',
+        locale === 'zh-CN' ? '当前没有运行中的后台任务' : 'No background worker is currently running',
       )
       await doctor.scrollIntoViewIfNeeded()
       await screen(page, info, `diagnostics-status-${locale}-${theme}`)

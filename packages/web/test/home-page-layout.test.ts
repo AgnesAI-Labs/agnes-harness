@@ -56,5 +56,6 @@ describe('home page layout', () => {
   it('keeps the sidebar footer pinned: the sidebar clips, only the session list scrolls', () => {
     expect(ruleBody('.sidebar')).toMatch(/overflow: hidden;/)
     expect(ruleBody('.sidebar-footer')).toMatch(/flex: none;/)
+    expect(ruleBody('.backend-session-native > .sidebar-leading')).toMatch(/overflow-y:\s*visible;/)
   })
 })

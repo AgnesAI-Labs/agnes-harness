@@ -1,5 +1,10 @@
 /** @vitest-environment happy-dom */
-import type { AdditiveUiReview, PackageInstalledDescriptor, PackageOperation, PackagePreview } from '@agnes/protocol'
+import type {
+  AdditiveUiReview,
+  PackageInstalledDescriptor,
+  PackageOperation,
+  PackagePreview,
+} from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { forgetInventory } from '../src/admin/plugins/admin/inventory-cache.js'
 import { PluginAdminPage } from '../src/admin/plugins/admin/page.js'

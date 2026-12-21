@@ -50,6 +50,7 @@ import * as AppGen from '../gen/ts/app-server.js'
 import * as AuthzGen from '../gen/ts/authz.js'
 import * as BridgeGen from '../gen/ts/bridge.js'
 import * as ChannelGen from '../gen/ts/channel.js'
+import * as ContextPipelineGen from '../gen/ts/context-pipeline.js'
 import * as DeployManifestGen from '../gen/ts/deploy-manifest.js'
 import * as ExtensionManifestGen from '../gen/ts/extension-manifest.js'
 import * as ServiceGen from '../gen/ts/extension-service.js'
@@ -111,6 +112,7 @@ import { SessionIntegrityParams, SessionIntegrityStatus } from '../src/session-i
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from '../src/session-runtime.js'
 import { SessionToolsParams, SessionToolsResult } from '../src/session-tools.js'
 import { SuperagentSessionUpgradeParams, SuperagentSessionUpgradeResult } from '../src/superagent.js'
+import { contextPipelineSamples } from './parity-context-pipeline-samples.js'
 import { intelligentUiSamples } from './parity-intelligent-ui-samples.js'
 
 type Json = Record<string, unknown>
@@ -334,6 +336,8 @@ ajv.addSchema(IntelligentUiDoc)
 const NavigationCardDoc = JSON.parse(readFileSync(`${pkgRoot}schema/navigation-card.json`, 'utf8')) as Json
 ajv.addSchema(NavigationCardDoc)
 ajv.addSchema(AppDoc)
+const contextPipelineDoc = JSON.parse(readFileSync(`${pkgRoot}schema/context-pipeline.json`, 'utf8')) as Json
+ajv.addSchema(contextPipelineDoc)
 ajv.addSchema(sessionSchemaDoc)
 ajv.addSchema(agnesSchemaDoc)
 ajv.addSchema(modelSchemaDoc)
@@ -449,6 +453,7 @@ const SESSION_DEFS: Record<string, TSchema> = {
   RequestMediaManifestEntry: SessionGen.RequestMediaManifestEntry,
   RequestMediaManifest: SessionGen.RequestMediaManifest,
   RequestMediaHeader: SessionGen.RequestMediaHeader,
+  InlineToolImageSnapshot: SessionGen.InlineToolImageSnapshot,
   RequestHeader: SessionGen.RequestHeader,
   RequestSent: SessionGen.RequestSent,
   OpState: SessionGen.OpState,
@@ -597,6 +602,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   ConfigTestInput: AgnesGen.ConfigTestInput,
   ConfigTestResult: AgnesGen.ConfigTestResult,
   ConfigSaveInput: AgnesGen.ConfigSaveInput,
+  ConfigProvidersParams: AgnesGen.ConfigProvidersParams,
   ConfigProvidersResult: AgnesGen.ConfigProvidersResult,
   ConfigEmptyParams: AgnesGen.ConfigEmptyParams,
 
@@ -640,6 +646,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   UITurnCall: AgnesGen.UITurnCall,
   UITurnUsage: AgnesGen.UITurnUsage,
   UISpan: AgnesGen.UISpan,
+  ModelRetryAttempt: AgnesGen.ModelRetryAttempt,
   UITurn: AgnesGen.UITurn,
   UIOperationState: AgnesGen.UIOperationState,
   UITimeline: AgnesGen.UITimeline,
@@ -1197,6 +1204,14 @@ const requestMediaHeaderOk = requestMediaDataOf('request-media-header-ok') as Js
 const requestMediaOk = requestMediaHeaderOk.media as Json
 const requestMediaManifestOk = requestMediaOk.manifest as unknown[]
 const requestMediaManifestEntryOk = requestMediaManifestOk[1] as Json
+const inlineToolImageOk = {
+  nodeSeq: 9,
+  blockIndex: 1,
+  deliverySha256: 'a'.repeat(64),
+  mime: 'image/png',
+  width: 16,
+  height: 16,
+}
 const requestSentOk = requestMediaDataOf('request-sent-ok') as Json
 const opStateOk = dataOf('i1-op-state-ok') as Json
 const opStateOkBatch = (opStateOk.phase as Json).batch as Json
@@ -1708,8 +1723,22 @@ const SESSION_SAMPLES: Record<string, Sample> = {
     ],
     note: 'one optional closed header makes version, order, pre-routed capability path and manifest all-or-none',
   },
+  InlineToolImageSnapshot: {
+    valid: inlineToolImageOk,
+    invalid: [
+      { ...inlineToolImageOk, nodeSeq: 0 },
+      { ...inlineToolImageOk, blockIndex: -1 },
+      { ...inlineToolImageOk, blockIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { ...inlineToolImageOk, deliverySha256: 'short' },
+      { ...inlineToolImageOk, mime: 'image/svg+xml' },
+      { ...inlineToolImageOk, width: 0 },
+      { ...inlineToolImageOk, height: 0 },
+      { ...inlineToolImageOk, data: 'forbidden' },
+    ],
+    note: 'a frozen inline position carries verified delivery metadata only',
+  },
   RequestHeader: {
-    valid: requestMediaHeaderOk,
+    valid: { ...requestMediaHeaderOk, inlineToolImages: [inlineToolImageOk] },
     invalid: [
       dataOf('i1-request-header-missing-envelopenonce'),
       { ...requestHeaderOk, envelopeNonce: rep(65) }, // boundary: maxLength:64
@@ -2260,6 +2289,13 @@ const REVIEW_RESULT = {
   selected: REVIEW_SELECTED,
 }
 
+const providerRow = {
+  id: 'openai',
+  label: 'OpenAI',
+  api: 'openai-completions',
+  baseUrl: 'https://api.example/v1',
+}
+const selection = { providerId: 'openai', model: 'm', modelSelection: ['m'] }
 const AGNES_SAMPLES: Record<string, Sample> = {
   SessionOpenParams: {
     valid: { sessionId: 's', cwd: '/synthetic', requestId: 'open-1' },
@@ -2978,8 +3014,13 @@ const AGNES_SAMPLES: Record<string, Sample> = {
 
   ConfigProvider: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { id: 'openai', label: 'OpenAI', api: 'openai-completions', baseUrl: 'https://api.example/v1' },
-    invalid: [{ id: '' }, { id: 'a', label: 'A', api: 'a', baseUrl: 'x', apiKey: 'secret' }],
+    valid: { ...providerRow, modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { id: '' },
+      { ...providerRow, apiKey: 'secret' },
+      { ...providerRow, explicitModelRemovals: true },
+      { ...providerRow, modelEditor: true, explicitModelRemovals: false },
+    ],
   },
   ConfigModel: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
@@ -3008,31 +3049,64 @@ const AGNES_SAMPLES: Record<string, Sample> = {
   },
   ConfigTestInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', baseUrl: 'http://localhost:1234/v1', apiKey: 'test' },
+    valid: { providerId: 'openai', apiKey: 'test', previewOnly: true, includeRetainedModels: true },
     invalid: [
       { providerId: '' },
       { providerId: 'p', apiKey: rep(65537) },
+      { providerId: 'p', previewOnly: false },
+      { providerId: 'p', includeRetainedModels: true },
+      { providerId: 'p', previewOnly: true, includeRetainedModels: false },
       { providerId: 'p', baseUrl: rep(2049) },
       { providerId: 'p', credentialRef: 'not-a-secret-ref' },
     ],
   },
   ConfigTestResult: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { models: [{ id: 'm', name: 'Model' }], verified: true },
+    valid: {
+      models: [{ id: 'm', name: 'Model' }],
+      retainedModels: [
+        { id: 'm', name: 'Recovered' },
+        { id: 'n', name: 'Unavailable' },
+      ],
+      verified: true,
+    },
     invalid: [
       { models: [], verified: 'yes' },
       { models: [], verified: true, apiKey: 'secret' },
+      { models: [], verified: true, retainedModels: [{ id: 'm', name: 'M', secret: true }] },
+      { models: [], verified: true, retainedModels: Array(4097).fill({ id: 'm', name: 'M' }) },
     ],
   },
   ConfigSaveInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', model: 'm', expectedRevision: 0 },
+    valid: { ...selection, expectedRevision: 0, removedModelIds: [], preserveModelSelection: true },
     invalid: [
       { providerId: 'openai', model: 'm', expectedRevision: -1 },
       { providerId: 'openai', model: 'm', expectedRevision: 1.1 },
+      { providerId: 'openai', model: 'm', modelSelection: [] },
+      { providerId: 'openai', model: 'm', modelLimitResets: [{ id: 'm', field: 'name' }] },
+      { providerId: 'openai', model: 'm', modelSelection: ['m', 'm'] },
+      { providerId: 'openai', model: 'm', removedModelIds: [] },
+      { ...selection, removedModelIds: ['', 'n'] },
+      { ...selection, removedModelIds: [rep(257)] },
+      { ...selection, removedModelIds: ['n', 'n'] },
+      { ...selection, removedModelIds: Array.from({ length: 4097 }, (_, i) => String(i)) },
+      { ...selection, preserveModelSelection: true },
+      { ...selection, removedModelIds: ['n'], preserveModelSelection: true },
+      { ...selection, removedModelIds: [], preserveModelSelection: false },
       { providerId: 'openai' },
       { providerId: 'openai', model: 'm', credentialRef: 'not-a-secret-ref' },
       { providerId: 'openai', model: 'm', models: [{ id: 'm', name: 'M', maxTokens: 0 }] },
+    ],
+  },
+  ConfigProvidersParams: {
+    note: 'Model editing is advertised only on explicit opt-in.',
+    valid: { modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { modelEditor: false },
+      { explicitModelRemovals: true },
+      { modelEditor: true, explicitModelRemovals: false },
+      { apiKey: 'secret' },
     ],
   },
   ConfigProvidersResult: {
@@ -3450,6 +3524,23 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'trace tree node; children required; kind closed',
   },
+  ModelRetryAttempt: {
+    valid: {
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 477,
+      code: 'RATE_LIMIT',
+      status: 429,
+      message: '{"message":"Too many requests"}',
+      requestId: 'req_example',
+    },
+    invalid: [
+      { attempt: 0, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' },
+      { attempt: 1, maxRetries: 5, delayMs: -1, code: 'TRANSPORT' },
+      { attempt: 1, maxRetries: 5, delayMs: 0, code: 'RATE_LIMIT', message: rep(4001) },
+    ],
+    note: 'scheduled model retries are one-based with nonnegative delays and bounded diagnostics',
+  },
   UITurn: {
     valid: {
       id: 'turn:1',
@@ -3462,6 +3553,15 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       status: 'completed',
       reason: 'completed',
       nodeIds: ['u1', 'a1'],
+      modelRetries: [
+        {
+          effectId: 'inference-1',
+          seq: 4,
+          retryAt: 1789257600477,
+          attempts: [{ attempt: 1, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' }],
+          outcome: 'ok',
+        },
+      ],
       usage: {
         totals: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 1 },
         reasoningComplete: true,
@@ -8572,6 +8672,13 @@ function resourceControlSamples(): Record<ResourceControlSampleName, Sample> {
     ]),
     McpToolPolicy: ok({ allow: ['search'] }),
     McpToolDisclosure: ok('on-demand', ['lazy']),
+    McpToolReviewDigest: ok(rev, ['wrong']),
+    McpToolReviewRecord: ok(
+      { digest: rev, decision: 'approved', reason: 'Reviewed documentation', readOnly: true },
+      [{ digest: rev, decision: 'approved', reason: '   ' }],
+    ),
+    McpToolReviews: ok([{ digest: rev, decision: 'rejected', reason: 'Unexpected capability' }]),
+    McpToolReview: ok({ digest: rev, state: 'pending', annotations: { readOnlyHint: true } }),
     McpServerDefinitionInput: ok(definitionSseValid, [
       { ...definition, secretBinding: httpBinding },
       definitionSseInvalid,
@@ -9785,6 +9892,12 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   ['surface.json', SurfaceDoc, 'https://agnes.ai/schema/surface.json', surfaceSamples()],
   ['extension-service.json', ServiceDoc, 'https://agnes.ai/schema/extension-service.json', ServiceSamples],
   ['projection.json', ProjectionDoc, 'https://agnes.ai/schema/projection.json', ProjectionSamples],
+  [
+    'context-pipeline.json',
+    contextPipelineDoc,
+    'https://agnes.ai/schema/context-pipeline.json',
+    contextPipelineSamples,
+  ],
   ['session-v1.json', sessionSchemaDoc, SESSION_ID, SESSION_SAMPLES],
   ['agnes-v1.json', agnesSchemaDoc, AGNES_ID, AGNES_SAMPLES],
   ['model.json', modelSchemaDoc, MODEL_ID, MODEL_SAMPLES],
@@ -9821,6 +9934,12 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
 ]
 
 const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
+  'https://agnes.ai/schema/context-pipeline.json': Object.fromEntries(
+    Object.keys(contextPipelineSamples).map((key) => [
+      key,
+      (ContextPipelineGen as unknown as Record<string, TSchema>)[key]!,
+    ]),
+  ),
   'https://agnes.ai/schema/intelligent-ui.json': Object.fromEntries(
     Object.keys(intelligentUiSamples).map((key) => [
       key,
@@ -9900,6 +10019,10 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     McpToolCatalogPage: ResourceControlGen.McpToolCatalogPage,
     McpToolPolicy: ResourceControlGen.McpToolPolicy,
     McpToolDisclosure: ResourceControlGen.McpToolDisclosure,
+    McpToolReviewDigest: ResourceControlGen.McpToolReviewDigest,
+    McpToolReviewRecord: ResourceControlGen.McpToolReviewRecord,
+    McpToolReviews: ResourceControlGen.McpToolReviews,
+    McpToolReview: ResourceControlGen.McpToolReview,
     McpToolsListParams: ResourceControlGen.McpToolsListParams,
     McpTrustSetParams: ResourceControlGen.McpTrustSetParams,
     McpOAuthStatusSetParams: ResourceControlGen.McpOAuthStatusSetParams,
@@ -11148,7 +11271,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/config.oauth': { fileId: AGNES_ID, params: 'ConfigOAuthInput', result: 'ConfigOAuthResult' },
   '_agnes/v1/config.providers': {
     fileId: AGNES_ID,
-    params: 'ConfigEmptyParams',
+    params: 'ConfigProvidersParams',
     result: 'ConfigProvidersResult',
   },
   '_agnes/v1/config.test': { fileId: AGNES_ID, params: 'ConfigTestInput', result: 'ConfigTestResult' },
@@ -11297,6 +11420,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/session.preview': { fileId: AGNES_ID, params: 'SessionPreviewParams' },
   '_agnes/v1/daemon.notice': { fileId: AGNES_ID, params: 'DaemonNotice' },
   '_agnes/v1/session.fork': { fileId: AGNES_ID, params: 'SessionForkParams', result: 'SessionIdParams' },
+  '_agnes/session/btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.refine': {
     fileId: AGNES_ID,
@@ -12416,7 +12540,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     valid: { action: 'poll', operationId: 'op' },
     invalid: [{ action: 'unknown' }],
   },
-  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigEmptyParams as Sample,
+  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigProvidersParams as Sample,
   '_agnes/v1/config.test': AGNES_SAMPLES.ConfigTestInput as Sample,
   '_agnes/v1/config.account': {
     note: 'account management validates identity and revision',
@@ -12541,6 +12665,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.preview': AGNES_SAMPLES.SessionPreviewParams as Sample,
   '_agnes/v1/daemon.notice': AGNES_SAMPLES.DaemonNotice as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionForkParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineParams as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackParams as Sample,
@@ -13045,9 +13170,16 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/admin.observability': {
     valid: {
       settings: { enabled: false },
-      health: { status: 'disabled', queued: 0, dropped: 0, failures: 0 },
+      health: { status: 'disabled', queued: 0, seriesDropped: 0, dropped: 0, failures: 0 },
+      workerHealth: { status: 'ok', queued: 0, seriesDropped: 2, dropped: 2, failures: 0 },
     },
-    invalid: [null],
+    invalid: [
+      null,
+      {
+        settings: { enabled: false },
+        health: { status: 'ok', queued: 0, seriesDropped: -1, dropped: 0, failures: 0 },
+      },
+    ],
     note: 'Exporter admin result',
   },
   '_agnes/v1/admin.memory': {
@@ -13374,6 +13506,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesResult as Sample,
   '_agnes/v1/session.navigationCards': AGNES_SAMPLES.SessionNavigationCardsResult as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionIdParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineResult as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackResult as Sample,

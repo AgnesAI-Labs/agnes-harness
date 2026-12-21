@@ -1,27 +1,19 @@
 import type { Client } from '@agnes/sdk/browser'
 import { bindJobsSessions } from '@agnes/web-admin/settings/jobs-api'
-import { registerJobsSettingsContribution } from '@agnes/web-admin/settings/registry'
 import { workbenchPanels } from '@agnes/web-client'
 import { TerminalPanel, terminalCount } from '@agnes/web-conversation/workbench/terminal'
 
 /** The shared jobs client contribution consumes the session service contract, independent of its owner. */
 export function registerJobsClientContribution(): () => void {
-  const releases: Array<() => void> = []
-  if (!workbenchPanels.get('terminal'))
-    releases.push(
-      workbenchPanels.register({
-        id: 'terminal',
-        order: 50,
-        edge: 'right',
-        titleKey: 'workbench.terminal.title',
-        count: terminalCount,
-        component: TerminalPanel,
-      }),
-    )
-  releases.push(registerJobsSettingsContribution())
-  return () => {
-    for (const release of releases.reverse()) release()
-  }
+  if (workbenchPanels.get('terminal')) return () => undefined
+  return workbenchPanels.register({
+    id: 'terminal',
+    order: 50,
+    edge: 'right',
+    titleKey: 'workbench.terminal.title',
+    count: terminalCount,
+    component: TerminalPanel,
+  })
 }
 
 /** The application supplies its existing authenticated client and current selection. */

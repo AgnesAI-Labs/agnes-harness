@@ -121,6 +121,31 @@ it('shows one polite toast for 3 seconds without moving focus, then advances to 
   expect(document.activeElement).toBe(trigger)
 })
 
+it('announces the latest confirmed setting next to its group when two controls save quickly', async () => {
+  const feedback = createOperationFeedback()
+  const modal = document.body.appendChild(document.createElement('dialog'))
+  modal.id = 'config'
+  modal.setAttribute('open', '')
+  const appearance = modal.appendChild(document.createElement('div'))
+  appearance.className = 'appearance-group'
+  const personalization = modal.appendChild(document.createElement('div'))
+  personalization.dataset.testid = 'custom-instructions'
+  const host = document.body.appendChild(document.createElement('div'))
+  function Harness() {
+    return createElement(FeedbackHost, {
+      snapshot: useStoreSelector(feedback.store, (value) => value),
+      onDismiss: feedback.dismiss,
+    })
+  }
+  dispose = mountRegion(host, createElement(Harness))
+  await act(async () => feedback.sink.publish({ ...result('theme'), scope: 'settings:appearance' }))
+  expect(appearance.querySelector('[role="status"]')).not.toBeNull()
+  await act(async () => feedback.sink.publish({ ...result('instructions'), scope: 'personalization' }))
+  expect(appearance.querySelector('[role="status"]')).toBeNull()
+  expect(personalization.querySelector('[role="status"]')).not.toBeNull()
+  expect(modal.querySelectorAll('[role="status"]')).toHaveLength(1)
+})
+
 it('replaces a pending toast from the same scope and restarts its 3 seconds', async () => {
   vi.useFakeTimers()
   const feedback = createOperationFeedback()

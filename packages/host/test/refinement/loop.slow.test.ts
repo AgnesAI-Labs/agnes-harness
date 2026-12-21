@@ -434,10 +434,10 @@ describe('the refinement loop in an assembled host', () => {
             () => session.state.refinementRuns.get(next.runId)?.state === 'no-op',
           )
           expect(planner().map(({ body }) => body)).toMatchObject([
-            { model: fallback.id, max_completion_tokens: fallback.maxTokens },
+            { model: fallback.id, max_tokens: fallback.maxTokens },
           ])
           expect(alternatePlanner().map(({ body }) => body)).toMatchObject([
-            { model: advertised.id, max_completion_tokens: advertised.maxTokens },
+            { model: advertised.id, max_tokens: advertised.maxTokens },
           ])
           expect(main().map(({ body }) => body)).toMatchObject([{ model: 'fixture' }, { model: 'fixture' }])
           expect(session.d.provider.models().some(({ route }) => route === REFINEMENT_SERVICE.route)).toBe(

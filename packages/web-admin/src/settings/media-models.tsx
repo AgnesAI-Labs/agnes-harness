@@ -6,13 +6,13 @@ import {
   Field,
   Icon,
   Menu,
+  ModelFieldSelect,
   preserveRouteParams,
   reportSuccess,
   SettingsBlock,
   SettingsDrill,
   SettingsGroup,
   SettingsInfo,
-  SettingsSelect,
   SettingsSubpage,
   SettingsTag,
   StateSwitch,
@@ -20,7 +20,7 @@ import {
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MediaAccountEditor } from './media-account-editor.js'
-import { type ModelSlotsState, modelSlotsSettings } from './model-slots.js'
+import { ModelSlotsPending, type ModelSlotsState, modelSlotsSettings } from './model-slots.js'
 import { failureCode, type SideModelsClient, type SideModelsCredentials } from './side-models/model.js'
 
 const BUILTIN_IMAGE_MODEL_HINTS = new Set([
@@ -185,6 +185,7 @@ export function MediaModelsPanel({
   const [slotsState, setSlotsState] = useState<ModelSlotsState>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [pending, setPending] = useState<MediaKind>()
   const [editingAccountId, setEditingAccountId] = useState<Partial<Record<MediaKind, string>>>({})
   const [removingId, setRemovingId] = useState<string | undefined>()
   const abortRef = useRef<AbortController>()
@@ -278,12 +279,12 @@ export function MediaModelsPanel({
     setEditingAccountId((prev) => (Object.keys(prev).length > 0 ? {} : prev))
   }, [subpages.stack, editingAccountId, imageDedicated, videoDedicated])
 
-  const saveSlot = async (kind: MediaKind, encoded: string) => {
+  const saveSlot = async (kind: MediaKind, encoded?: string) => {
     if (!slotsState?.canSave || busy) return
     const nextSlots = { ...slotsState.slots }
-    if (!encoded) {
+    if (encoded === '') {
       delete nextSlots[kind]
-    } else {
+    } else if (encoded !== undefined) {
       const [route, model] = JSON.parse(encoded) as [string, string]
       nextSlots[kind] = { route, model }
     }
@@ -296,6 +297,7 @@ export function MediaModelsPanel({
       )
       if (!abortRef.current?.signal.aborted) {
         setSlotsState(saved)
+        setPending(undefined)
         refreshMediaSettingsRevision()
         reportSuccess(
           `media-slot-${kind}`,
@@ -309,11 +311,13 @@ export function MediaModelsPanel({
         )
         window.dispatchEvent(new Event('agnes:model-slots-changed'))
       }
-    } catch {
-      if (!abortRef.current?.signal.aborted) {
-        void loadSlots(abortRef.current?.signal)
-        setError(zh ? '保存失败，请重试。' : 'Could not save media model slot.')
-      }
+    } catch (cause) {
+      const signal = abortRef.current?.signal
+      if (signal?.aborted) return
+      await loadSlots(signal)
+      if (signal?.aborted) return
+      if (cause instanceof ModelSlotsPending) setPending(kind)
+      else setError(zh ? '保存失败，请重试。' : 'Could not save media model slot.')
     } finally {
       if (!abortRef.current?.signal.aborted) setBusy(false)
     }
@@ -357,24 +361,9 @@ export function MediaModelsPanel({
       : undefined
     const autoDefault = options.find((opt) => opt.group === 'dedicated')?.label ?? options[0]?.label
     const defaultText = matched ? matched.label : autoDefault
-    const dedicatedText =
-      dedicated.length > 0
-        ? zh
-          ? `${dedicated.length} 个专用账户`
-          : `${dedicated.length} dedicated`
-        : zh
-          ? '尚未添加专用账户'
-          : 'No dedicated accounts'
-    if (defaultText) {
-      return zh ? `默认：${defaultText} · ${dedicatedText}` : `Default: ${defaultText} · ${dedicatedText}`
-    }
-    return kind === 'image'
-      ? zh
-        ? '点击配置默认生图模型或添加专用图像模型账户'
-        : 'Configure default image model or add dedicated image accounts'
-      : zh
-        ? '点击配置默认生视频模型或添加专用视频模型账户'
-        : 'Configure default video model or add dedicated video accounts'
+    if (defaultText) return defaultText
+    if (!dedicated.length) return ''
+    return zh ? `${dedicated.length} 个专用账号` : `${dedicated.length} dedicated`
   }
 
   const openDetail = (kind: MediaKind, account: ConfigAccount) => {
@@ -418,23 +407,37 @@ export function MediaModelsPanel({
 
     const requestedId = editingAccountId[kind] ?? readMediaAccountParam()
     const editingAccount = requestedId ? dedicated.find((row) => row.accountId === requestedId) : dedicated[0]
+    const modelLabel = isImage
+      ? zh
+        ? '默认生图模型'
+        : 'Default image model'
+      : zh
+        ? '默认生视频模型'
+        : 'Default video model'
     const badgeGlyph = isImage ? (zh ? '图' : 'I') : zh ? '视' : 'V'
 
     return (
       <div data-testid={`media-section-${kind}`}>
         {error && <Banner tone="error">{error}</Banner>}
+        {pending === kind && (
+          <Banner tone="warning">
+            {zh
+              ? '已保存，尚未生效。请重试应用，必要时重启服务。'
+              : 'Saved but not active. Retry or restart the service.'}
+            <Button
+              htmlType="button"
+              appearance="ghost"
+              disabled={busy || !effectiveCanSave || !slotsState?.canSave}
+              onClick={() => void saveSlot(kind)}
+            >
+              {zh ? '重试应用' : 'Retry activation'}
+            </Button>
+          </Banner>
+        )}
 
         <SettingsBlock bare>
           <Field
-            label={
-              isImage
-                ? zh
-                  ? '默认生图模型'
-                  : 'Default image model'
-                : zh
-                  ? '默认生视频模型'
-                  : 'Default video model'
-            }
+            label={modelLabel}
             hint={
               isImage
                 ? zh
@@ -445,7 +448,8 @@ export function MediaModelsPanel({
                   : 'Used automatically for video generation. Choose from existing or dedicated accounts.'
             }
           >
-            <SettingsSelect
+            <ModelFieldSelect
+              label={modelLabel}
               data-testid={`media-slot-${kind}`}
               value={value}
               disabled={!effectiveCanSave || !slotsState?.canSave || busy}
@@ -468,7 +472,11 @@ export function MediaModelsPanel({
                   }
                 >
                   {dedicatedOpts.map((opt) => (
-                    <option key={`${opt.route}:${opt.model}`} value={JSON.stringify([opt.route, opt.model])}>
+                    <option
+                      data-model-id={opt.model}
+                      key={`${opt.route}:${opt.model}`}
+                      value={JSON.stringify([opt.route, opt.model])}
+                    >
                       {opt.label}
                     </option>
                   ))}
@@ -477,13 +485,17 @@ export function MediaModelsPanel({
               {existingOpts.length > 0 && (
                 <optgroup label={zh ? '已有账户模型' : 'Existing account models'}>
                   {existingOpts.map((opt) => (
-                    <option key={`${opt.route}:${opt.model}`} value={JSON.stringify([opt.route, opt.model])}>
+                    <option
+                      data-model-id={opt.model}
+                      key={`${opt.route}:${opt.model}`}
+                      value={JSON.stringify([opt.route, opt.model])}
+                    >
                       {opt.label}
                     </option>
                   ))}
                 </optgroup>
               )}
-            </SettingsSelect>
+            </ModelFieldSelect>
           </Field>
         </SettingsBlock>
 

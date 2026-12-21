@@ -64,6 +64,8 @@ Core 在 hook、授权和副作用之前拒绝无效工具参数，并返回指�
 
 工具可以通过公开 `ToolMeta` 合同声明 `meta.paths: [{ arg: 'path', access: 'read' | 'write' }]`。每项指定顶层字符串参数，可选 `default` 指定省略参数时的路径，`nonWorkspaceSchemes` 将声明的 URI scheme 交给工具自身的资源服务。Core 在选择策略之前通过实时工作区文件系统预检这些路径，manual、smart、auto-review、off 模式使用相同检查，不认识官方工具名或参数名。没有此元数据的工具保持原有行为。预检不替代执行时的文件系统限制；资源 scheme 不扩大文件系统权限。元数据会被快照并纳入工具定义指纹。
 
+搜索工具可调用可选的 `ctx.fs.maySearch(path, listed)` 在遍历前筛选路径。只有当前目录列表返回的名称才传入 `true`。路径预检不授予访问权。读取仍须经过文件接口，由宿主检查解析后的目标和当前授权。
+
 ## 模型辅助策略
 
 官方 `@agnes/base` 注册 `auto-review` 策略。可在 preset 或配置档中选择 `providers.tool-policy: { provider: auto-review }`，或在默认策略的 Web 设置卡中启用；可信 profile 也支持 `approvals.mode: auto-review`。设置卡不会替换自定义、只读或完全访问策略。

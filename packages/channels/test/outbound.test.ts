@@ -505,8 +505,17 @@ it('limits Feishu private deliverables across flushes, revised sources and resta
   }
 })
 
-it.each([false, true])('only updates previously delivered editable approval cards (%s)', async (edit) => {
-  const { adapter, client, outbound, refs, session } = await setup({ caps: { card: edit, edit } })
+it.each([
+  { edit: false, state: 'decided', verdict: 'allowed-once', markdown: '已批准 by Owner' },
+  { edit: true, state: 'decided', verdict: 'allowed-once', markdown: '已批准 by Owner' },
+  { edit: true, state: 'decided', verdict: 'rejected', markdown: '已拒绝 by Owner' },
+  { edit: true, state: 'expired', markdown: '审批已超时' },
+] as const)('closes only a delivered approval card ($edit, $markdown)', async (scenario) => {
+  const { edit, markdown } = scenario
+  const { adapter, client, outbound, refs, session } = await setup({
+    caps: { card: edit, edit },
+    textChars: 64,
+  })
   const pending: Extract<UITimeline['nodes'][number], { kind: 'approval' }> = {
     kind: 'approval',
     id: 'existing',
@@ -516,17 +525,27 @@ it.each([false, true])('only updates previously delivered editable approval card
     risk: 'destructive',
     options: ['allow_once', 'reject_once'],
     decisionRef: { sessionId: 'k', id: 'decision', revision: 1 },
+    subjectText: 'Review the plan.\n'.repeat(10),
   }
-  const decided = {
-    ...pending,
-    state: 'decided' as const,
-    decision: { verdict: 'allowed-once' as const, via: 'human' as const, byLabel: 'Owner' },
-  }
+  const settled =
+    scenario.state === 'decided'
+      ? {
+          ...pending,
+          state: scenario.state,
+          decision: { verdict: scenario.verdict, via: 'human' as const, byLabel: 'Owner' },
+        }
+      : { ...pending, state: scenario.state }
 
   try {
     client.setTimeline('k', timeline([pending], 2))
     await outbound.flush('k')
-    expect(adapter.sent).toHaveLength(1)
+    const sent = adapter.sent.length
+    const previous = refs.getState('k', pending.id, session.id)
+    const card = adapter.sent.at(-1)
+    const result = { ref: card?.ref, msg: { blocks: [{ kind: 'text', markdown }] } }
+    expect(sent).toBeGreaterThan(2)
+    expect(previous?.complete).toBe(true)
+    expect(card?.msg.blocks[0]?.kind).toBe(edit ? 'approval' : 'text')
 
     refs.putIntent('k', session.id, {
       nodeId: 'already-approved',
@@ -542,24 +561,44 @@ it.each([false, true])('only updates previously delivered editable approval card
       'k',
       timeline(
         [
-          { ...decided, id: 'already-approved', seq: 1 },
-          decided,
+          { ...settled, id: 'already-approved', seq: 1 },
+          settled,
           { ...pending, id: 'already-expired', seq: 3, state: 'expired' },
           { kind: 'assistant', id: 'answer', seq: 4, text: 'The presentation is ready.' },
         ],
         4,
       ),
     )
-    await outbound.flush('k')
+    if (edit && markdown === '已批准 by Owner') {
+      const putProgress = refs.putProgress.bind(refs)
+      const fail = vi.spyOn(refs, 'putProgress').mockImplementation((...args) => {
+        if (args[2] === pending.id && args[5]) throw new Error('approval receipt unavailable')
+        return putProgress(...args)
+      })
+      await expect(outbound.flush('k')).rejects.toThrow('approval receipt unavailable')
+      fail.mockRestore()
+      expect(adapter.updates).toEqual([result])
+      expect(refs.getState('k', pending.id, session.id)).toEqual(previous)
+      adapter.updates.length = 0
+    }
+    await outbound.flushSession(session.id, 'gap')
+    await outbound.flushSession(session.id, 'generationChanged')
 
-    expect(adapter.sent.slice(1).map((message) => message.msg.blocks)).toEqual([
+    expect(adapter.sent.slice(sent).map((message) => message.msg.blocks)).toEqual([
       [{ kind: 'text', markdown: 'The presentation is ready.' }],
     ])
-    expect(adapter.updates.map((message) => message.msg.blocks)).toEqual(
-      edit ? [[{ kind: 'text', markdown: '已批准 by Owner' }]] : [],
-    )
+    expect(adapter.updates).toEqual(edit ? [result] : [])
+    if (edit) {
+      const current = refs.getState('k', pending.id, session.id)
+      expect(current?.complete).toBe(true)
+      expect(current?.parts.slice(0, -1)).toEqual(previous?.parts.slice(0, -1))
+      expect(current?.parts.at(-1)?.ref).toEqual(card?.ref)
+      expect(current?.parts.at(-1)?.subject).toBeUndefined()
+      expect(current?.parts.at(-1)?.closedApproval).toBe('k/decision/1')
+    }
   } finally {
     await outbound.stop()
+    refs.close()
   }
 })
 

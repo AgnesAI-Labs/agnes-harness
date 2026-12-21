@@ -19,8 +19,8 @@ export function normalizeModelSettings(value: unknown): ModelSettings | undefine
   return { ...value } as ModelSettings
 }
 
-/** Decode both legacy model rows and the current capability/default projection. */
-export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
+/** Validate a model draft before reconciling its adapter-owned capabilities. */
+export function normalizeConfigModelFields(value: unknown): ConfigModel | undefined {
   if (
     !object(value) ||
     Object.keys(value).some(
@@ -40,6 +40,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
           'mediaWire',
           'input',
           'inputUserOverride',
+          'limitsUserOverride',
         ].includes(key),
     )
   )
@@ -74,6 +75,7 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
     (typeof value.inputUserOverride !== 'boolean' || (value.inputUserOverride && !value.input))
   )
     return undefined
+  if ('limitsUserOverride' in value && value.limitsUserOverride !== true) return undefined
   if ('reasoning' in value && typeof value.reasoning !== 'boolean') return undefined
   if (
     'contextWindow' in value &&
@@ -113,9 +115,26 @@ export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
     return undefined
   if ('defaultSettings' in value && normalizeModelSettings(value.defaultSettings) === undefined)
     return undefined
-  const model = structuredClone(value) as ConfigModel
-  if (model.defaultSettings && !supportsModelSettings(model, model.defaultSettings)) return undefined
+  return structuredClone(value) as ConfigModel
+}
+
+/** Decode both legacy model rows and the current capability/default projection. */
+export function normalizeConfigModel(value: unknown): ConfigModel | undefined {
+  const model = normalizeConfigModelFields(value)
+  if (model?.defaultSettings && !supportsModelSettings(model, model.defaultSettings)) return undefined
   return model
+}
+
+export function checkedDefaults(model: ConfigModel, value: unknown): ModelSettings {
+  const settings = normalizeModelSettings(value)
+  if (
+    !settings ||
+    !supportsModelSettings(model, settings) ||
+    (settings.contextWindow !== undefined &&
+      settings.contextWindow < minimumContextBudget(model.contextWindow))
+  )
+    throw new ConfigurationError('CONFIG_INVALID_INPUT')
+  return settings
 }
 
 export function checkedConfigModel(model: ConfigModel) {

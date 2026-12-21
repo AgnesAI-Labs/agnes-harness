@@ -91,14 +91,23 @@ it.each([false, true])(
       expect(pick('workspace-write').checked).toBe(true)
       expect(recipeSelect(host)?.value).toBe('minimal')
       expect(pick('read-only').disabled).toBe(readOnly)
-      expect(host.textContent).toContain('Only affects new sessions.')
+      const scope = host.querySelector<HTMLElement>('[data-testid="security-default-scope"]')
+      expect(scope?.textContent).toContain('Only affects new sessions.')
+      expect(scope?.classList.contains('agh-visually-hidden')).toBe(true)
+      expect(host.querySelector('h3 [role="note"]')?.getAttribute('aria-label')).toBe(scope?.textContent)
+      expect(
+        host.querySelectorAll('.agnes-settings-modes .appearance-option-hint .agh-visually-hidden'),
+      ).toHaveLength(3)
+      expect(host.querySelector('fieldset.agnes-settings-modes')?.getAttribute('aria-describedby')).toBe(
+        scope?.id,
+      )
       // A locked block says why instead of only greying out.
       expect(host.querySelector('[data-testid="security-default-locked"]')?.textContent ?? null).toBe(
         readOnly ? securityUxCatalog.en?.lockedReadOnly : null,
       )
       expect(host.querySelector('[data-testid="security-full-exceptions-toggle"]')).toBeNull()
       expect(host.textContent).toContain(
-        'All actions are allowed automatically, including business sign-offs recorded as “Auto-confirmed under full access” with your identity. Questions that need your answer still ask.',
+        'Ordinary tool actions are allowed automatically. Review bulk deletions each time. You must sign business requests yourself. Some actions cannot be undone.',
       )
       expect(pick('full-access').checked).toBe(false)
       expect(document.querySelector('[data-testid="security-full-confirm"]')).toBeNull()
@@ -159,7 +168,7 @@ it.each(['en', 'zh-CN'] as const)('describes default permission boundaries in %s
     locale === 'en' ? 'Asks you before running commands' : '运行命令前先问你',
   )
   expect(copy?.['full-accessHelp']).toContain(
-    locale === 'en' ? 'business sign-offs recorded as' : '完全访问下自动确认',
+    locale === 'en' ? 'You must sign business requests yourself' : '业务签署需本人确认',
   )
 })
 
@@ -231,10 +240,12 @@ it('keeps the selected recipe and permission independent when saving', async () 
       ['', 'Default (Standard)'],
       ['minimal', 'Minimal tools'],
     ])
-    expect(host.textContent).toContain('Every tool the permission allows')
+    const help = () =>
+      host.querySelector('.agnes-settings-default-recipe [role="note"]')?.getAttribute('aria-label')
+    expect(help()).toContain('Every tool the permission allows')
     await pickRecipe(host, 'minimal')
     expect(writes).toEqual([{ revision: 2, defaults: { permission: 'read-only', preset: 'minimal' } }])
-    expect(host.textContent).toContain('Read tools only')
+    expect(help()).toContain('Read tools only')
   } finally {
     await act(async () => root.unmount())
   }

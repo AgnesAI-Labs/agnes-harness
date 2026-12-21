@@ -36,6 +36,12 @@ flowchart LR
   H --> R[插件与资源快照]
 ```
 
+处理工具图片时，Host 提供读取能力和限额。Core 按当前模型挑选合格引用，分别记录原件摘要和派生图摘要。
+Token 计数使用实际发送给模型的图片。重试沿用已记录的选择，包括空清单，发送已选图片前重新核验原件。
+
+Daemon 根据会话和 lane 授权，跨 Worker 限制并发原件读取，Worker 退出时回收许可。
+取消请求时，仍在运行的 Worker 持有许可直到原生图片处理结束。CLI 在本地串行读取。
+
 ## Web 的两条通信路径
 
 会话主路径是浏览器中的 `@agnes/sdk/browser` → WebSocket → daemon。`app.ts` 从页面 `agnes-config` 的 `data-ws` 读取地址，以 `transport.kind: 'ws'`、协议 `agnes-v1` 和 `auth.kind: 'local'` 创建客户端；会话创建/加载、prompt、事件和审批交互走这条连接。它不经过 HTTP BFF 转发；`local` 不表示可以免除服务端的回环/Origin 与权限校验。

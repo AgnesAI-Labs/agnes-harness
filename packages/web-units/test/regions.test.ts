@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { ADVANCED_SETTINGS_STORAGE_KEY, advancedSettingsShown, setAdvancedSettingsShown } from '@agnes/web-ui'
+import { ADVANCED_SETTINGS_STORAGE_KEY, setAdvancedSettingsShown } from '@agnes/web-ui'
 import { act, createElement, createRef } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -236,7 +236,7 @@ describe('independent core web-unit implementations', () => {
     expect(host.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('model')
   })
 
-  it('lists advanced pages only while the switch is on, routes merged links and the terminal', async () => {
+  it('keeps one advanced entry and routes merged links and the terminal', async () => {
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -298,8 +298,8 @@ describe('independent core web-unit implementations', () => {
     const form = host.querySelector<HTMLFormElement>('#config-form')
     if (!form) throw new Error('Missing settings navigation controls')
     form.dataset.settingsView = 'detail'
-    // Off by default: no advanced group, and a plugin's own section is listed by name.
-    expect(host.querySelector('#settings-advanced')).toBeNull()
+    // A saved visibility preference does not hide the consolidated diagnostics entry.
+    expect(host.querySelector('#settings-advanced')).not.toBeNull()
     expect(host.querySelector('[data-testid="settings-nav-models"]')).toBeNull()
     expect(host.querySelector('[data-testid="settings-nav-custom"]')?.textContent).toContain('Preferences')
     // A page that left settings is not opened here: its new home goes to the host.
@@ -317,20 +317,12 @@ describe('independent core web-unit implementations', () => {
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
     expect(new URL(location.href).hash).toBe('')
     expect(host.querySelector<HTMLElement>('#settings-sections-pane')?.hidden).toBe(false)
-    expect(host.querySelector('#settings-advanced')).toBeNull()
-    const toggle = host.querySelector<HTMLElement>('[data-testid="settings-advanced-switch"]')
-    if (!toggle) throw new Error('Missing the advanced settings switch')
-    await act(async () => toggle.click())
-    expect(advancedSettingsShown()).toBe(true)
-    expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('1')
+    expect(host.querySelector('#settings-advanced')).not.toBeNull()
+    expect(host.querySelector('[data-testid="settings-advanced-switch"]')).toBeNull()
     const advanced = host.querySelector<HTMLElement>('#settings-advanced')
-    expect(advanced?.querySelectorAll('button[data-settings-section]')).toHaveLength(2)
-    // The page already on screen is the current entry of the group that just appeared.
-    expect(host.querySelector('[data-testid="settings-nav-models"]')?.getAttribute('aria-current')).toBe(
+    expect(advanced?.querySelectorAll('button[data-settings-section]')).toHaveLength(1)
+    expect(host.querySelector('[data-testid="settings-nav-diagnostics"]')?.getAttribute('aria-current')).toBe(
       'page',
-    )
-    expect(host.querySelector('[data-testid="settings-nav-diagnostics"]')?.hasAttribute('aria-current')).toBe(
-      false,
     )
     // The hub's echo of its canonical page keeps the subsection that was asked for.
     const revealed: FrameRequestCallback[] = []
@@ -357,12 +349,10 @@ describe('independent core web-unit implementations', () => {
     expect(new URL(location.href).searchParams.get('settings')).toBe('models')
     host.querySelector<HTMLButtonElement>('#settings-back')?.click()
     expect(form.dataset.settingsView).toBe('list')
-    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('models')
-    await act(async () => toggle.click())
-    expect(host.querySelector('#settings-advanced')).toBeNull()
-    // Turning it off is an explicit choice, so it is stored rather than forgotten.
+    expect(document.activeElement?.getAttribute('data-settings-section')).toBe('diagnostics')
+    // The new navigation does not overwrite the old browser preference.
     expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('0')
-    // The background tasks page is gone: its links open the workbench terminal, like the terminal's.
+    // The `jobs` and `terminal` aliases still open the workbench terminal.
     for (const [index, id] of ['terminal', 'jobs'].entries()) {
       await act(async () => {
         form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: id, bubbles: true }))
@@ -382,7 +372,12 @@ describe('independent core web-unit implementations', () => {
     const root = createRoot(host)
     roots.push(root)
     flushSync(() => root.render(createElement(SettingsPaneBuiltin, { pane: 'appearance', translate: enT })))
-    expect(host.querySelector('input[name="agnes-theme"][value="system"]')).toBeInstanceOf(HTMLInputElement)
+    for (const scheme of ['system', 'light', 'dark']) {
+      expect(host.querySelector(`input[name="agnes-theme"][value="${scheme}"]`)).toBeInstanceOf(
+        HTMLInputElement,
+      )
+    }
+    expect(host.querySelector('input[name="agnes-palette"]')).toBeNull()
     // The appearance controller mounts the font-size Segmented into this labelled host.
     const fontScaleRow = host.querySelector('#font-scale-choices')?.closest('.agnes-settings-item')
     expect(fontScaleRow?.querySelector('.agnes-settings-item-label')?.textContent).toBe('Font size')
@@ -394,13 +389,13 @@ describe('independent core web-unit implementations', () => {
     expect(languageRow?.querySelector('.agnes-settings-item-label')?.textContent).toBe('Language')
     expect(host.querySelector('select#skin-select + #skin-option-items')).toBeTruthy()
     expect(host.querySelector('input[name="agnes-locale"], input[name="agnes-skin"]')).toBeNull()
-    // Appearance is one labelled group of rows; the advanced switch is the page's last row.
+    // Appearance is one labelled group of rows; diagnostics has its own rail entry.
     expect(host.querySelector('.appearance-group h3')?.textContent).toContain('Appearance')
     expect(
       [...host.querySelectorAll('#appearance-settings-pane .agnes-settings-block')]
         .at(-1)
         ?.querySelector('[data-testid="settings-advanced-switch"]'),
-    ).toBeTruthy()
+    ).toBeNull()
   })
 
   it('keeps the conversation child contract in the web-units package', () => {
@@ -472,5 +467,329 @@ describe('independent core web-unit implementations', () => {
     expect(rendered).toBeGreaterThan(0)
     root.unmount()
     expect(disposed).toBe(1)
+  })
+
+  it('keeps rail, header, tabs, URL, and pane atomic across Cloud -> Manage Local Credentials and tabbed general header', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    roots.push(root)
+    const region = createRef<import('../src/index.js').SettingsRegionHandle>()
+    const entries: SettingsNavigationEntry[] = [
+      {
+        id: 'general',
+        group: 'general',
+        titleKey: 'Appearance & preferences',
+        groupTitleKey: 'General',
+        icon: 'general',
+        order: 0,
+        nativePane: 'appearance',
+        navigationId: 'appearance-settings',
+      },
+      {
+        id: 'voice',
+        group: 'general',
+        titleKey: 'Voice',
+        groupTitleKey: 'General',
+        icon: 'general',
+        order: 1,
+      },
+      {
+        id: 'model',
+        group: 'accounts',
+        titleKey: 'Accounts & models',
+        groupTitleKey: 'Models & accounts',
+        icon: 'accounts',
+        order: 10,
+        nativePane: 'model',
+        navigationId: 'model-settings',
+      },
+      {
+        id: 'models',
+        group: 'accounts',
+        titleKey: 'Run configuration',
+        groupTitleKey: 'Models & accounts',
+        icon: 'agent',
+        order: 11,
+      },
+      {
+        id: 'auxiliary',
+        group: 'accounts',
+        titleKey: 'Auxiliary models',
+        groupTitleKey: 'Models & accounts',
+        icon: 'agent',
+        order: 12,
+      },
+      {
+        id: 'security',
+        group: 'security',
+        titleKey: 'Permissions & credentials',
+        groupTitleKey: 'Permissions & credentials',
+        icon: 'security',
+        order: 20,
+      },
+      {
+        id: 'cloud-connection',
+        group: 'cloud-connection',
+        titleKey: 'Cloud connection',
+        groupTitleKey: 'Cloud connection',
+        icon: 'globe',
+        order: 35,
+      },
+      {
+        id: 'diagnostics',
+        group: 'advanced',
+        titleKey: 'settings-shell.page.diagnostics',
+        groupTitleKey: 'settings-shell.advanced',
+        icon: 'diagnostics',
+        order: 80,
+      },
+    ]
+    const localeLabels: Record<string, string> = {
+      'settings-shell.railTitle': 'Settings',
+      'settings-shell.page.diagnostics': 'Advanced & diagnostics',
+      'settings-shell.advanced': 'Advanced & diagnostics',
+    }
+    const options = {
+      sections: { entries: () => entries, subscribe: () => () => undefined },
+      translate: (key: string) => localeLabels[key] ?? key,
+    }
+    flushSync(() => root.render(createElement(SettingsBuiltin, { ref: region, options })))
+    for (const pane of ['model', 'appearance'] as const) {
+      const slot = host.querySelector<HTMLElement>(`#settings-pane-slot-${pane}`)
+      if (!slot) throw new Error('Missing settings pane slot')
+      const paneRoot = createRoot(slot)
+      roots.push(paneRoot)
+      flushSync(() => paneRoot.render(createElement(SettingsPaneBuiltin, { pane })))
+    }
+    const form = host.querySelector<HTMLFormElement>('#config-form')
+    const tabs = host.querySelector<HTMLElement>('#settings-section-tabs')
+    const title = host.querySelector<HTMLElement>('#settings-group-title')
+    const sectionsPane = host.querySelector<HTMLElement>('#settings-sections-pane')
+    if (!form || !tabs || !title || !sectionsPane) throw new Error('Missing settings shell elements')
+
+    // Permanent Settings dialog title is always available for aria-labelledby regardless of active section.
+    expect(host.querySelector('#settings-dialog-title')?.textContent).toBe('Settings')
+
+    // General keeps #settings-group-title visible (never hidden) and labels #settings-section-tabs.
+    form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'general', bubbles: true }))
+    expect(title.hidden).toBe(false)
+    expect(title.textContent).toBe('General')
+    expect(tabs.hidden).toBe(false)
+    expect(tabs.getAttribute('aria-labelledby')).toBe('settings-group-title')
+
+    // Simulate real Chromium rAF + userAgent so a deferred open('model') rAF would previously clobber security.
+    const uaDescriptor = Object.getOwnPropertyDescriptor(navigator, 'userAgent')
+    Object.defineProperty(navigator, 'userAgent', {
+      value: 'Mozilla/5.0 Chrome/130.0.0.0',
+      configurable: true,
+    })
+    const queued: Map<number, FrameRequestCallback> = new Map()
+    let nextId = 1
+    const fakeRaf = Object.assign(
+      (cb: FrameRequestCallback) => {
+        const id = nextId++
+        queued.set(id, cb)
+        return id
+      },
+      { toString: () => 'function requestAnimationFrame() { [native code] }' },
+    )
+    const origRaf = globalThis.requestAnimationFrame
+    const origCancel = globalThis.cancelAnimationFrame
+    globalThis.requestAnimationFrame = fakeRaf as typeof requestAnimationFrame
+    globalThis.cancelAnimationFrame = (id: number) => {
+      queued.delete(id)
+    }
+    try {
+      // Navigate to Cloud connection first.
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      expect(
+        host.querySelector('[data-testid="settings-nav-cloud-connection"]')?.getAttribute('aria-current'),
+      ).toBe('page')
+      expect(tabs.hidden).toBe(true)
+
+      // Trigger Cloud -> Manage Local Credentials even if open('model') fires right before routing.
+      region.current?.open('model')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+      for (const cb of [...queued.values()]) cb(16)
+
+      const snapshot = () => ({
+        url: new URL(location.href).searchParams.get('settings'),
+        section: form.dataset.settingsSection,
+        railSecurity: host
+          .querySelector('[data-testid="settings-nav-security"]')
+          ?.getAttribute('aria-current'),
+        railModel: host.querySelector('[data-testid="settings-nav-model"]')?.getAttribute('aria-current'),
+        titleHidden: title.hidden,
+        tabsHidden: tabs.hidden,
+        sectionsHidden: sectionsPane.hidden,
+        modelHidden: host.querySelector<HTMLElement>('#model-settings-pane')?.hidden,
+      })
+      const viaCloud = snapshot()
+      expect(viaCloud).toEqual({
+        url: 'security',
+        section: 'security',
+        railSecurity: 'page',
+        railModel: null,
+        titleHidden: true,
+        tabsHidden: true,
+        sectionsHidden: false,
+        modelHidden: true,
+      })
+
+      // Direct navigation to security produces the exact same state.
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'model', bubbles: true }))
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      for (const cb of [...queued.values()]) cb(32)
+      expect(snapshot()).toEqual(viaCloud)
+
+      // Cross-section navigation remembers the opener and restores focus when returning after unmount.
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      const manageBtn = document.createElement('button')
+      manageBtn.type = 'button'
+      manageBtn.dataset.testid = 'cloud-manage-credentials'
+      manageBtn.textContent = 'Manage local credentials'
+      sectionsPane.append(manageBtn)
+      manageBtn.focus()
+      expect(document.activeElement).toBe(manageBtn)
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+      manageBtn.remove()
+      // Simulate navigating back to cloud-connection where the button remounts.
+      const remountedManageBtn = document.createElement('button')
+      remountedManageBtn.type = 'button'
+      remountedManageBtn.dataset.testid = 'cloud-manage-credentials'
+      remountedManageBtn.textContent = 'Manage local credentials'
+      sectionsPane.append(remountedManageBtn)
+      form.dispatchEvent(
+        new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+      )
+      for (const cb of [...queued.values()]) cb(48)
+      expect(document.activeElement).toBe(remountedManageBtn)
+      remountedManageBtn.remove()
+
+      // Desktop Browser Back to a subpage restores the recorded opener even if PushHeader auto-focused its h2.
+      history.pushState(null, '', '/?settings=security/auto-review')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      const autoReviewLink = document.createElement('button')
+      autoReviewLink.type = 'button'
+      autoReviewLink.dataset.testid = 'auto-review-model-link'
+      autoReviewLink.textContent = 'Configure auxiliary models'
+      sectionsPane.append(autoReviewLink)
+      autoReviewLink.click()
+      autoReviewLink.focus()
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'auxiliary', bubbles: true }))
+      autoReviewLink.remove()
+      // Simulate Browser Back: URL returns to security/auto-review, PushHeader mounts & auto-focuses H2 before opener mounts.
+      const pushHeader = document.createElement('header')
+      pushHeader.className = 'agh-push-header'
+      const subHeading = document.createElement('h2')
+      subHeading.tabIndex = -1
+      subHeading.textContent = 'Auto-review'
+      pushHeader.append(subHeading)
+      sectionsPane.append(pushHeader)
+      history.replaceState(null, '', '/?settings=security/auto-review')
+      form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+      subHeading.focus()
+      expect(document.activeElement).toBe(subHeading)
+      // Opener mounts on the next commit; MutationObserver overrides transient H2 autofocus and restores opener.
+      const remountedAutoReview = document.createElement('button')
+      remountedAutoReview.type = 'button'
+      remountedAutoReview.dataset.testid = 'auto-review-model-link'
+      remountedAutoReview.textContent = 'Configure auxiliary models'
+      sectionsPane.append(remountedAutoReview)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(document.activeElement).toBe(remountedAutoReview)
+      pushHeader.remove()
+      remountedAutoReview.remove()
+
+      // Mobile (390px) Browser Back restores the recorded visible opener instead of stopping on #settings-back.
+      const origMatchMedia = window.matchMedia
+      window.matchMedia = ((query: string) => ({
+        matches: query.includes('767px'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+      try {
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+        )
+        const backBtn = host.querySelector<HTMLButtonElement>('#settings-back')
+        expect(document.activeElement).toBe(backBtn)
+        const mobileManage = document.createElement('button')
+        mobileManage.type = 'button'
+        mobileManage.dataset.testid = 'cloud-manage-credentials'
+        mobileManage.textContent = 'Manage local credentials'
+        sectionsPane.append(mobileManage)
+        // Simulate pointer click where activeElement may still be #settings-back when click fires.
+        mobileManage.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'credentials', bubbles: true }))
+        mobileManage.remove()
+        const remountedMobileManage = document.createElement('button')
+        remountedMobileManage.type = 'button'
+        remountedMobileManage.dataset.testid = 'cloud-manage-credentials'
+        remountedMobileManage.textContent = 'Manage local credentials'
+        sectionsPane.append(remountedMobileManage)
+        history.replaceState(null, '', '/?settings=cloud-connection')
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'cloud-connection', bubbles: true }),
+        )
+        for (const cb of [...queued.values()]) cb(96)
+        expect(document.activeElement).toBe(remountedMobileManage)
+        remountedMobileManage.remove()
+
+        // Mobile uses Diagnostics for the old Jobs section, rather than adding a separate top-level page.
+        form.dispatchEvent(
+          new CustomEvent('agnes:settings-route', { detail: 'background-jobs', bubbles: true }),
+        )
+        expect(host.querySelector('#settings-content-slots > .agh-push-crumbs h2')?.textContent).toBe(
+          'Advanced & diagnostics',
+        )
+        const { settingsShellLocaleCatalog } = await import('../src/locales/settings-shell.js')
+        expect(settingsShellLocaleCatalog.en['settings-shell.page.security']).toBe(
+          settingsShellLocaleCatalog.en['settings-shell.group.security'],
+        )
+        expect(settingsShellLocaleCatalog['zh-CN']?.['settings-shell.page.security']).toBe(
+          settingsShellLocaleCatalog['zh-CN']?.['settings-shell.group.security'],
+        )
+
+        // Fix 2: Same-row pointer/touch return on mobile focuses #settings-back with data-pointer-focus="true",
+        // while keyboard navigation clears it so the crisp solid keyboard focus ring appears.
+        form.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: 'security', bubbles: true }))
+        const securityRail = host.querySelector<HTMLButtonElement>('[data-testid="settings-nav-security"]')
+        expect(backBtn).not.toBeNull()
+        expect(securityRail).not.toBeNull()
+        backBtn?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        backBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        expect(document.activeElement).toBe(securityRail)
+        securityRail?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+        securityRail?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+        expect(document.activeElement).toBe(backBtn)
+        expect(backBtn?.dataset.pointerFocus).toBe('true')
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+        expect(backBtn?.dataset.pointerFocus).toBeUndefined()
+        // Keyboard Back -> keyboard Enter on the same row preserves keyboard modality (no pointer suppression).
+        backBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+        expect(document.activeElement).toBe(securityRail)
+        securityRail?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }))
+        expect(document.activeElement).toBe(backBtn)
+        expect(backBtn?.dataset.pointerFocus).toBeUndefined()
+      } finally {
+        window.matchMedia = origMatchMedia
+      }
+    } finally {
+      globalThis.requestAnimationFrame = origRaf
+      globalThis.cancelAnimationFrame = origCancel
+      if (uaDescriptor) Object.defineProperty(navigator, 'userAgent', uaDescriptor)
+    }
   })
 })

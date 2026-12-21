@@ -5,7 +5,9 @@ import {
   API_KEY_CREDENTIAL_REFS,
   createApiKeyProviderConfigs,
   createProvider,
+  getApiKeyProvider,
   getSubscriptionProvider,
+  isChatModelId,
   loadContractStore,
   NullContractStore,
   openAiAudioUnits,
@@ -16,7 +18,13 @@ import {
 import { Context } from '@agnes/cordis'
 // Provider is protocol-owned and reaches this file through core's re-export.
 import type { Provider } from '@agnes/core'
-import type { Logger, ModelAdapterConfig, ModelRequestTrace } from '@agnes/extension-api'
+import type {
+  AvailableSessionModel,
+  Logger,
+  ModelAdapterCatalogEntry,
+  ModelAdapterConfig,
+  ModelRequestTrace,
+} from '@agnes/extension-api'
 import { HostError } from '@agnes/host-common/errors'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { subscriptionCredentials } from '@agnes/host-infrastructure/adapters/codex-credentials'
@@ -24,8 +32,9 @@ import {
   createCredentialStore,
   isSubscriptionCredential,
 } from '@agnes/host-infrastructure/adapters/credential-store'
+import { payloadOnlyRoutes } from '@agnes/host-infrastructure/admin-session-selection'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
-import type { ProviderAudioFacts, RouteTable } from '@agnes/protocol'
+import type { ProviderAudioFacts, RouteDecl, RouteTable, ThinkingLevel } from '@agnes/protocol'
 import {
   builtinModelAdaptersPlugin,
   installModelAdapters,
@@ -56,14 +65,8 @@ export function readCreditsPerUsd(profile: ResolvedProfile, snapshot?: unknown):
   return raw
 }
 
-/**
- * What host resolved for the model layer: the sink @agnes/ai's warnings go to, and the rate it
- * prices a turn at. A replacement provider is handed the same pair the built one gets, so a test
- * host and `AGNES_TEST_PROVIDER=faux` price the way a delivery does instead of defaulting on their
- * own - a double that is laxer than the delivered path passes cases the delivered path fails.
- */
 /** Inference refuses until the profile declares provider.routes. Host assembly still proceeds so plugin apply can boot. */
-export function unresolvedProviderAssembly(): Awaited<ReturnType<typeof buildProvider>> {
+export function unresolvedProviderAssembly(): ProviderAssembly {
   return {
     provider: {
       // biome-ignore lint/correctness/useYield: fail-closed inference has no events
@@ -81,14 +84,21 @@ export function unresolvedProviderAssembly(): Awaited<ReturnType<typeof buildPro
     contractStore: new NullContractStore(),
     preconfiguredRoutes: [],
     uncredentialedRoutes: [],
+    sessionModelCatalog: () => [],
     dispose: async () => undefined,
   }
 }
 
+/**
+ * What host resolved for the model layer: the sink @agnes/ai's warnings go to, and the rate it
+ * prices a turn at. A replacement provider is handed the same pair the built one gets, so a test
+ * host and `AGNES_TEST_PROVIDER=faux` price the way a delivery does instead of defaulting on their
+ * own - a double that is laxer than the delivered path passes cases the delivered path fails.
+ */
 export type ProviderBuildOptions = {
   log: Logger
   contractStore: ContractStore
-  pricing?: { creditsPerUsd: number }
+  pricing?: { creditsPerUsd: number | undefined }
 }
 
 function withSetupErrors<T>(create: () => T): T {
@@ -107,6 +117,103 @@ export const PROVIDER_AUDIO_FACTS: ProviderAudioFacts = Object.freeze({
   units: openAiAudioUnits,
 })
 
+type ProviderAssembly = {
+  provider: Provider & { registry?: Registry }
+  contractStore: ContractStore
+  /** Built-in API-key and provider-owned runtime routes fitted during this assembly. */
+  preconfiguredRoutes: readonly string[]
+  /**
+   * The routes fitted here whose credential reference did not resolve: built-in API-key routes, and
+   * a profile route that reuses one of their references. They stay published so a client can
+   * configure them, and answer AUTH if selected. A route that works without a bound key is never
+   * named: a keyless one declares no reference, and an OAuth one authenticates per request.
+   */
+  uncredentialedRoutes: readonly string[]
+  sessionModelCatalog(): readonly AvailableSessionModel[]
+  dispose(): Promise<void>
+}
+
+const THINKING_LEVELS: readonly ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/** Project the same verified route snapshot for every reader, without passing any provider request data. */
+function conversationCatalog(
+  provider: Provider,
+  adapters: readonly ModelAdapterCatalogEntry[],
+  configured: readonly RouteDecl[],
+  readRoutes: () => readonly RouteDecl[],
+  uncredentialed: readonly string[],
+  oauthRoutes?: ReadonlySet<string>,
+): () => readonly AvailableSessionModel[] {
+  let projected: readonly AvailableSessionModel[] | undefined
+  return () => {
+    if (projected) return projected
+    const routes = readRoutes()
+    const payloadOnly = payloadOnlyRoutes(adapters, routes)
+    const usable = new Map(
+      routes
+        .filter((route) => !payloadOnly.has(route.route) && !uncredentialed.includes(route.route))
+        .map((route) => [route.route, route]),
+    )
+    // Account configuration emits its selected route first, and its selected model first on it.
+    // Neither another wire transport nor a payload route sharing the credential is account-primary.
+    const primaryByCredential = new Map<string, RouteDecl>()
+    for (const route of configured) {
+      if (
+        usable.has(route.route) &&
+        route.credentialRef &&
+        route.models?.length &&
+        !primaryByCredential.has(route.credentialRef)
+      )
+        primaryByCredential.set(route.credentialRef, route)
+    }
+    const catalogue: AvailableSessionModel[] = []
+    for (const model of provider.models()) {
+      const route = usable.get(model.route)
+      if (!route || !model.toolCallFormats.length || !isChatModelId(model.id)) continue
+      const ref = route.credentialRef
+      const namespace = ref?.split('/', 4)[2]
+      const providerId =
+        namespace && (getApiKeyProvider(namespace)?.id ?? getSubscriptionProvider(namespace)?.id)
+      const primary = ref ? primaryByCredential.get(ref) : undefined
+      const authType = oauthRoutes?.has(route.route)
+        ? 'oauth'
+        : route.keyless === true
+          ? 'keyless'
+          : ref
+            ? 'api-key'
+            : undefined
+      const map: Record<string, string> | undefined = model.thinkingLevelMap
+      const thinkingLevels =
+        model.reasoning && map
+          ? THINKING_LEVELS.filter((level) => Object.hasOwn(map, level) && map[level]?.trim())
+          : []
+      const thinking = model.defaultSettings?.thinking
+      const { input, output, cacheRead, cacheWrite } = model.cost
+      catalogue.push(
+        Object.freeze({
+          route: model.route,
+          id: model.id,
+          name: model.name,
+          ...(providerId ? { provider: providerId } : {}),
+          ...(authType ? { authType } : {}),
+          ...(primary
+            ? { isAccountPrimary: primary.route === model.route && primary.models?.[0]?.id === model.id }
+            : {}),
+          reasoning: model.reasoning,
+          input: Object.freeze([...model.input]),
+          thinkingLevels: Object.freeze(thinkingLevels),
+          ...(thinking === undefined ? {} : { defaultThinking: thinking }),
+          contextWindow: model.contextWindow,
+          cost: Object.freeze({ input, output, cacheRead, cacheWrite }),
+          ...(model.pricingUnknown ? { pricingUnknown: true } : {}),
+        }),
+      )
+    }
+    projected = Object.freeze(catalogue)
+    return projected
+  }
+}
+
 export async function buildProvider(
   profile: ResolvedProfile,
   routes: RouteTable | undefined,
@@ -119,20 +226,7 @@ export async function buildProvider(
     trace?: ModelRequestTrace
     modelAdapters?: ModelAdapterRegistry
   },
-): Promise<{
-  provider: Provider & { registry?: Registry }
-  contractStore: ContractStore
-  /** Built-in API-key and provider-owned runtime routes fitted during this assembly. */
-  preconfiguredRoutes: readonly string[]
-  /**
-   * The routes fitted here whose credential reference did not resolve: built-in API-key routes, and
-   * a profile route that reuses one of their references. They stay published so a client can
-   * configure them, and answer AUTH if selected. A route that works without a bound key is never
-   * named: a keyless one declares no reference, and an OAuth one authenticates per request.
-   */
-  uncredentialedRoutes: readonly string[]
-  dispose(): Promise<void>
-}> {
+): Promise<ProviderAssembly> {
   // Read before the test-provider escape below, so an unusable rate is refused whatever serves the
   // model seam. A profile is configuration; it is wrong in the same way against either provider.
   const creditsPerUsd = () => readCreditsPerUsd(profile, deps.creditsSnapshot?.())
@@ -151,7 +245,7 @@ export async function buildProvider(
       ? {
           pricing: {
             get creditsPerUsd() {
-              return creditsPerUsd() as number
+              return creditsPerUsd()
             },
           },
         }
@@ -161,14 +255,24 @@ export async function buildProvider(
   // provider has no registry, which is why the field is optional on the way out - and why the
   // caller cannot treat a missing registry as "verification passed".
   const factory = deps.providerFactory
-  if (factory)
+  const configured = profile.provider.routes ?? []
+  if (factory) {
+    const provider = withSetupErrors(() => factory(profile, built))
     return {
-      provider: withSetupErrors(() => factory(profile, built)),
+      provider,
       contractStore: built.contractStore,
       preconfiguredRoutes: [],
       uncredentialedRoutes: [],
+      sessionModelCatalog: conversationCatalog(
+        provider,
+        deps.modelAdapters?.catalog() ?? [],
+        configured,
+        () => configured,
+        [],
+      ),
       dispose: async () => undefined,
     }
+  }
   const ownedRoot = deps.modelAdapters ? undefined : new Context()
   const modelAdapters = deps.modelAdapters ?? installModelAdapters(ownedRoot as Context)
   if (ownedRoot) {
@@ -210,7 +314,7 @@ export async function buildProvider(
         throw new HostError('E_DEP_MISSING', `model adapter or package is not registered: ${id}`, {
           detail: { reason: 'adapter-missing', id },
         })
-    const manualRoutes: ManualRoute[] = (profile.provider.routes ?? []).map((r) => ({
+    const manualRoutes: ManualRoute[] = configured.map((r) => ({
       ...r,
       models: r.models ?? [],
     }))
@@ -351,12 +455,23 @@ export async function buildProvider(
       ...apiKeyConfigs.flatMap((config) => config.routes.map((route) => route.route)),
       ...contributedNames,
     ])
+    const uncredentialedRoutes = Object.freeze(
+      provider.unboundRoutes.filter((route) => !oauthNames.has(route)),
+    )
     return {
       provider: Object.assign(provider, { audio: PROVIDER_AUDIO_FACTS }),
       contractStore: built.contractStore,
       dispose,
       preconfiguredRoutes,
-      uncredentialedRoutes: Object.freeze(provider.unboundRoutes.filter((route) => !oauthNames.has(route))),
+      uncredentialedRoutes,
+      sessionModelCatalog: conversationCatalog(
+        provider,
+        catalog,
+        configured,
+        () => [...manualRoutes, ...apiKeyConfigs.flatMap((item) => item.routes)],
+        uncredentialedRoutes,
+        oauthNames,
+      ),
     }
   } catch (error) {
     await dispose()

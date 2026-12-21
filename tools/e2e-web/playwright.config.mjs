@@ -31,6 +31,8 @@ export default defineConfig({
     'plugin-ui-artifacts.spec.ts',
     'plugin-ui-mixed-versions.spec.ts',
     'plugin-purpose.spec.ts',
+    'plugin-tab-state.spec.ts',
+    'account-relay-guide.spec.ts',
     'community-market-metadata.spec.ts',
     'ui-gate.spec.ts',
     'ui-flows.spec.ts',
@@ -49,6 +51,8 @@ export default defineConfig({
     'narrow.spec.ts',
     'v3-navigation.spec.ts',
     'v3-actions.spec.ts',
+    'v3-apple-polish.spec.ts',
+    'fusion-picker.spec.ts',
   ],
   workers: 2,
   // Every spec owns a fresh home and daemon; spread long flows across both workers.

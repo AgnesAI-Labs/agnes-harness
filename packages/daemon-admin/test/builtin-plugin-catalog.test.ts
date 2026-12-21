@@ -64,7 +64,7 @@ it.each([
     if (broken) mkdirSync(join(root, 'examples', 'packages'), { recursive: true })
     const catalog = await discoverLocalExamples(root)
     const result = await catalog.read({ offline: true })
-    expect(result.entries).toHaveLength(optional ? 22 : 21)
+    expect(DEFAULT_ENABLED_BUNDLED_PACKAGES.some((pkg) => pkg.id === '@agnes/fusion-x')).toBe(true)
     if (!optional) expect(OPTIONAL_BUNDLED_PACKAGES).toEqual([])
     expect(
       result.entries
@@ -86,6 +86,9 @@ it.each([
         '@community/mcp-skills',
         '@community/dag-loop-adapter',
       ].sort(),
+    )
+    expect(result.entries).toHaveLength(
+      DEFAULT_ENABLED_BUNDLED_PACKAGES.length + examples.length + (optional ? 1 : 0),
     )
     expect(
       examples.every((entry) => entry.integrity && entry.source.ref.startsWith('file:./bundled-examples/')),
@@ -124,7 +127,7 @@ it.each([
       })
     expect(result.entries.find((entry) => entry.id === '@agnes/document-reader')).toMatchObject({
       id: '@agnes/document-reader',
-      version: '0.1.4',
+      version: '0.1.5',
       source: { ref: 'file:./bundled-plugins/document-reader' },
     })
     for (const pkg of OPTIONAL_BUNDLED_PACKAGES)

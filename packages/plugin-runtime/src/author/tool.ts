@@ -2,7 +2,9 @@ import type { ToolContext, ToolDef, ToolMeta, ToolResult } from '@agnes/extensio
 import type { Static, TSchema } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 
-export type TypedToolResult<R extends TSchema> = Omit<ToolResult, 'structured'> &
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
+export type TypedToolResult<R extends TSchema> = DistributiveOmit<ToolResult, 'structured'> &
   ({ isError: true; structured?: never } | { isError?: false; structured: Static<R> })
 
 /** Tool metadata as an author writes it: `replay` may be left out and is then `never`. */

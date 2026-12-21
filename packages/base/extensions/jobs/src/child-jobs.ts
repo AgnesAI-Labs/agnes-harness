@@ -4,6 +4,9 @@ import type { OutputPosition } from './output-cursor.js'
 import type { PersistentShellName } from './persistent-shell.js'
 
 export interface ShellJobView {
+  incompleteStreams?: Partial<Record<'stdout' | 'stderr', boolean>>
+  /** Per stream, where its preview left out the middle: the index its omission line starts at. */
+  omittedAt?: Partial<Record<'stdout' | 'stderr', number>>
   id: string
   owner: 'human' | 'agent'
   ownerSessionId: string
@@ -11,6 +14,8 @@ export interface ShellJobView {
   command: string
   cwd: string
   status: 'running' | 'completed' | 'failed' | 'killed'
+  pid?: number
+  progressSamples?: Array<{ elapsedMs: number; stream: string; bytes: number }>
   code: number | null
   stdout: string
   stderr: string
@@ -23,6 +28,7 @@ export interface ShellJobView {
   /** The signal that ended the job's own shell when it did not exit by itself. */
   signal?: string
   /** A shell command's own exit code, known before the processes it backgrounded have ended. */
+  shellStateResetReason?: string
   foregroundCode?: number
   shell?: PersistentShellName
   sessionId?: string

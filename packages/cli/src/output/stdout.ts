@@ -1,3 +1,4 @@
+import { fstatSync, fsyncSync, WriteStream } from 'node:fs'
 import type { Writable } from 'node:stream'
 import {
   acquireCommandOutputs,
@@ -9,6 +10,7 @@ import {
   STALL_MS,
 } from './fd-output.js'
 import { reportOutputAdmissionFailure } from './output-admission.js'
+import { outputEndpoint } from './stream-endpoint.js'
 import { streamReceipt } from './stream-receipts.js'
 
 export { acquireOutputPipes, OutputStall } from './fd-output.js'
@@ -95,6 +97,13 @@ export async function withCommandOutput<
     const code = await run(lease.io)
     const deadline = outputFlushDeadline(lease.outputs, code !== 0)
     delivered = await flushOutputs(lease.outputs, deadline)
+    if (delivered && (code === 129 || code === 130 || code === 143 || code === 124)) {
+      const file =
+        io.stdout === process.stdout || io.stdout instanceof WriteStream
+          ? outputEndpoint(io.stdout)
+          : undefined
+      if (file && typeof file === 'object' && fstatSync(file.fd).isFile()) fsyncSync(file.fd)
+    }
     if (code || delivered) return code
     lease.io.stderr.write('agh: output did not finish draining. Output is incomplete.\n')
     await flushOutputs(lease.outputs, deadline ?? outputFlushDeadline(lease.outputs, true))
@@ -109,7 +118,7 @@ export async function withCommandOutput<
 }
 
 /** Serialize frames and bound the time without write progress, including the final frame. */
-export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => void) {
+export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => void, onStall?: () => void) {
   const command =
     stream === process.stdout ? acquireCommandOutputs({ stdout: stream, stderr: process.stderr }) : undefined
   const release = command ? () => command.release(false) : acquireOutputPipes([stream])
@@ -120,6 +129,7 @@ export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => vo
   let failure: Error | undefined
   let closed = false
   let interrupted = false
+  let forcedDeadline: number | undefined
   let exitOnStall: number | undefined
   let stalled = false
   let shortenWait: (() => void) | undefined
@@ -130,6 +140,7 @@ export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => vo
   })
   const onError = (error: Error) => {
     if (error instanceof OutputStall) {
+      if (!stalled && exitOnStall !== undefined) onStall?.()
       stalled = true
       if (!out) stalledOutputs.add(stream)
     }
@@ -140,12 +151,12 @@ export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => vo
     }
     wake?.()
   }
+  const stall = () => {
+    if (out) out.stop()
+    else onError(new OutputStall('stdout stopped draining. Output is incomplete.'))
+  }
   const frame = (text: string) =>
     new Promise<void>((resolve) => {
-      const stall = () => {
-        if (out) out.stop()
-        else onError(new OutputStall('stdout stopped draining. Output is incomplete.'))
-      }
       let timer = setTimeout(stall, interrupted ? GRACE_MS : STALL_MS)
       let progress: NodeJS.Timeout | undefined
       const refresh = () => {
@@ -207,10 +218,21 @@ export function printOutput(stream: NodeJS.WritableStream, onProgress?: () => vo
       return stalled ? exitOnStall : undefined
     },
     interrupt(code?: number) {
+      if (forcedDeadline !== undefined) return
       if (code !== undefined) exitOnStall = code
       if (interrupted) return
       interrupted = true
       shortenWait?.()
+    },
+    forceDrain(code: number) {
+      // One budget for the in-flight frame, interruption receipts and terminal frame together.
+      if (forcedDeadline !== undefined) return forcedDeadline
+      exitOnStall = code
+      forcedDeadline = performance.now() + GRACE_MS
+      const timer = setTimeout(stall, GRACE_MS)
+      const clear = () => clearTimeout(timer)
+      void pending.then(clear, clear)
+      return forcedDeadline
     },
     write(text: string) {
       pending = pending.then(async () => {

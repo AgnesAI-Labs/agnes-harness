@@ -33,8 +33,15 @@ export function createBrowserClientRoster(
       throw new Error('Client module roster unavailable')
     if (legacyEpoch !== epoch && features?.includes(ADMIN_FEATURES.additiveUi) !== false) {
       try {
-        const roster: ClientModuleListAdditiveResult = await client.clientModules.listAdditive(profile, sessionId)
-        if (!Array.isArray(roster.rows) || !Array.isArray(roster.statuses) || typeof roster.revision !== 'string')
+        const roster: ClientModuleListAdditiveResult = await client.clientModules.listAdditive(
+          profile,
+          sessionId,
+        )
+        if (
+          !Array.isArray(roster.rows) ||
+          !Array.isArray(roster.statuses) ||
+          typeof roster.revision !== 'string'
+        )
           throw new Error('Incomplete client module roster')
         return { roster, additive: true }
       } catch (error) {
@@ -88,10 +95,11 @@ export function createBrowserClientRoster(
         )
       })
       const additiveUnavailable =
-        (roster.additiveAuthority !== undefined) ||
-        rows.some(({ documentAdmission }) =>
-          documentAdmission !== undefined &&
-          !['release', 'approved-presentation', 'approved-additive'].includes(documentAdmission.kind),
+        roster.additiveAuthority !== undefined ||
+        rows.some(
+          ({ documentAdmission }) =>
+            documentAdmission !== undefined &&
+            !['release', 'approved-presentation', 'approved-additive'].includes(documentAdmission.kind),
         ) ||
         rows.filter((row) => row.documentAdmission?.kind === 'approved-additive').length !==
           modules.filter((row) => row.documentAdmission.kind === 'approved-additive').length

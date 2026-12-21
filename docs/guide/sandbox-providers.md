@@ -74,6 +74,12 @@ Local stdio MCP isolation uses the same compiler, so its strict, workspace-write
 
 Linux bubblewrap already supplies an isolated minimal device tree through `--dev /dev`, rather than exposing host raw devices. Its device permissions are not identical to Seatbelt's literal rules. Landlock is currently a diagnostic ABI check, not an alternative command confinement backend. Windows has no implemented local L1 backend; the Windows compiler refuses confinement. Read-only and workspace-write commands use the [Windows write restriction](#windows-write-restriction) instead, and full access runs directly. Neither Linux nor Windows needs a device-policy change for this macOS defect.
 
+## .NET builds on macOS
+
+In local macOS Seatbelt sessions with networking set to `deny` or `loopback-serve`, direct `dotnet build`, `dotnet msbuild` and `dotnet restore` commands and their bare `dotnet` equivalents in one-shot POSIX shell commands default to a single MSBuild node (`-m:1`) and `UseSharedCompilation=false`. This avoids worker and shared compiler socket binds without changing the processor count seen by other .NET programs. Explicit MSBuild node switches and shared compilation settings take precedence.
+
+If `TMPDIR` is missing or unwritable, the build creates a private temporary directory in its current directory and removes it on normal exit. Seatbelt still enforces all write restrictions. Use a writable working directory and prepare offline dependencies. For builds inside separate scripts or persistent shells, supply a writable `TMPDIR` and pass `-m:1 -p:UseSharedCompilation=false` to the build explicitly.
+
 ## Certificate verification with an open network
 
 When the macOS Seatbelt profile allows the network, it also permits looking up the system certificate trust services `com.apple.trustd.agent` and `com.apple.trustd`. Go programs such as `gh`, and other clients that verify server certificates with Security.framework, need them to complete TLS; without them they fail with `x509: OSStatus -26276` or a TLS error. Commands in a login session ask the trust agent and commands under a LaunchDaemon ask the system trust daemon, so both names are granted. Certificate verification stays on and no other Mach service is granted. trustd downloads intermediate certificates and revocation data for the certificates it checks, outside the profile's network rules, so the lookup comes only with a fully open network: closed-network and loopback-serving profiles receive no Mach lookup.
@@ -108,7 +114,9 @@ Setting up a write grant requires the AGH account to have `WRITE_DAC` and `WRITE
 
 Automatic Windows PowerShell selection probes a finite command through the Job gate, using a restricted token when the deployment offers restricted permissions and the ordinary token for a full-access-only deployment. An incompatible installation is skipped. Explicit version/path selection does not fall back; incompatible managed startup returns `E_POWERSHELL_UNAVAILABLE`, with attempt reason `restricted-execution-failed` or `execution-failed` respectively. The Store 7.7 installation tested here cannot join the Job, even with full access; `auto` selects a verified 5.1 installation. Restart after changing selection or installation.
 
-Every finite Windows command must join its owned Job before being resumed. Full access disables file isolation, not lifetime management. Rebuild and ship the Windows native artifact and broker together; replacing only the frontend or JavaScript is insufficient.
+Interactive terminals follow the session's tool policy. The built-in read-only preset denies opening a terminal. Authorized `workspace-write` terminals use the same restricted token, workspace grants and private temporary directory as ordinary commands. If ConPTY or the required write restriction is unavailable, startup fails with the session permissions unchanged. Ctrl+C sends interrupt input to the terminal. Terminating a terminal stops its process tree.
+
+Windows commands and terminals must join their owned Job before being resumed. Full access retains process lifetime management while disabling file isolation. Rebuild and ship the Windows native artifact and broker together.
 
 Side effects on the workspace:
 

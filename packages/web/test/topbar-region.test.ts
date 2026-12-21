@@ -299,7 +299,7 @@ describe('rendered topbar region', () => {
     expect(css).not.toContain('.workbench-toggle-label')
     const shared = readUiCss(resolve(__dirname, '../../web-ui/src/refinement.css'))
     expect(shared).toContain('.agh-segmented-thumb')
-    expect(shared).toContain('cubic-bezier(0.3, 1.35, 0.5, 1)')
+    expect(shared).toContain('var(--ease-fluid-spring)')
     expect(css).toContain('.topbar-actions::before')
     expect(css).toContain('.session-view-live')
     expect(css).toContain('[data-view-enter="right"]')

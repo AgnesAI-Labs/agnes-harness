@@ -18,7 +18,7 @@ import {
 } from '../src/child/runtime-budget.js'
 import { Kernel } from '../src/kernel.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider } from './helpers/fake-provider.js'
+import { fakeProvider, offlinePricing } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps } from './helpers/open-session.js'
 
@@ -41,6 +41,7 @@ const model = (): ModelRecord => ({
 function setup(storage = new MemoryStorage(), treeBudgetCredits: number | null = 10) {
   const provider = fakeProvider([])
   Object.assign(provider, { models: () => [model()] })
+  provider.catalogPricing = offlinePricing(provider)
   const kernel = Kernel.create({
     loops: defaultLoops(),
     storage,
@@ -107,10 +108,21 @@ describe('explicit tree budget reservation handles', () => {
     for (const terminal of ['release', 'settle'] as const) {
       const { kernel, storage } = setup()
       const session = await kernel.session(`primary-${terminal}`, sessionOpts)
-      await expect(reserveTreeBudget(session, 1, target)).resolves.toBe('ok')
+      const concurrentWire = {}
+      await expect(
+        Promise.all([
+          reserveTreeBudget(session, 1, target),
+          reserveTreeBudget(session, 1, target, 0, concurrentWire),
+        ]),
+      ).resolves.toEqual(['ok', 'ok'])
       const permit = treePermitOf(session)
       if (!permit?.rootTaskId || permit.writerGeneration === undefined)
         throw new Error('expected fenced primary permit')
+      const concurrent = treePermitOf(session, concurrentWire)!
+      expect(concurrent.permitId).not.toBe(permit.permitId)
+      await releaseTreeReservation(session, concurrentWire)
+      expect(await storage.peekReservation?.(concurrent.permitId)).toMatchObject({ status: 'released' })
+      expect(await storage.peekReservation?.(permit.permitId)).toMatchObject({ status: 'held' })
       await storage.takeoverReservation?.(permit.permitId, permit.writerGeneration)
 
       if (terminal === 'release')
@@ -233,14 +245,24 @@ describe('explicit tree budget reservation handles', () => {
     await kernel.close()
   })
 
-  it('recovers the durable handle identity after the session object is replaced', async () => {
+  it('recovers the durable handle of an existing effect after the session object is replaced', async () => {
     const storage = new MemoryStorage()
     const firstKernel = setup(storage).kernel
     const firstSession = await firstKernel.session('s', sessionOpts)
+    await firstSession.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'Open the turn.' }] })
+    await firstSession.acceptInput()
     const identity = { effectId: 'aux:crash-recovery', requestHash: 'd'.repeat(64) }
     const first = await reserveTreeBudgetHandle(firstSession, 2, target, identity, 10)
     if (first.status !== 'reserved') return
     expect(first.existing).toBe(false)
+    await firstSession.d.log.append([
+      firstSession.ev('effect/intent', {
+        effectId: identity.effectId,
+        kind: 'inference',
+        slot: 'primary',
+        replay: 'never',
+      }),
+    ])
     await firstKernel.close()
 
     const recoveredKernel = setup(storage).kernel
@@ -252,7 +274,7 @@ describe('explicit tree budget reservation handles', () => {
       durableStatus: 'held',
       handle: { permitId: first.handle.permitId, requestHash: first.handle.requestHash },
     })
-    expect((await storage.projectTree('s:main:0'))?.heldMicro).toBe(2_000_000n)
+    expect((await storage.projectTree(first.handle.rootTaskId))?.heldMicro).toBe(2_000_000n)
     if (recovered.status === 'reserved')
       await releaseTreeReservationHandle(recoveredSession, recovered.handle)
     await recoveredKernel.close()
@@ -592,3 +614,94 @@ it.each([
     }
   },
 )
+
+describe('unpriced deployment fallback when catalogPricing returns undefined', () => {
+  it('admits ordinary tree reservations at USD rate 1 while failing closed on hard caps and unlisted models', async () => {
+    const { kernel, storage } = setup(new MemoryStorage(), 0.01)
+    try {
+      const session = await kernel.session('unpriced-ordinary', sessionOpts)
+      session.d.provider.models = () => [
+        { ...model(), maxTokens: 1000, cost: { input: 2, output: 4, cacheRead: 1, cacheWrite: 2 } },
+      ]
+      session.d.provider.catalogPricing = () => undefined
+
+      // Listed model under ordinary tree budget: (1000*2 + 1000*4)/1e6 = 0.006 USD <= 0.01 cap.
+      expect(await reserveTreeBudget(session, 0, target, 1000)).toBe('ok')
+      const permit = treePermitOf(session)
+      expect(permit?.quote).toBeUndefined()
+      expect(permit?.unpricedQuote).toEqual({ microCredits: '6000', inputTokens: 1000 })
+      expect(await storage.peekReservation?.(permit!.permitId)).toMatchObject({
+        status: 'held',
+        qMicro: 6000n,
+      })
+      await releaseTreeReservation(session)
+
+      // Over-cap ordinary reservation still fails closed.
+      expect(await reserveTreeBudget(session, 0, target, 5000)).toEqual({ reason: 'budget' })
+
+      // Unlisted model with catalogPricing hook still fails closed.
+      expect(await reserveTreeBudget(session, 0, { route: 'aux', model: 'unlisted' }, 10)).toEqual({
+        reason: 'budget',
+      })
+
+      // Non-positive or non-finite creditsPerUsd override fails closed instead of collapsing hold to 0.
+      for (const badRate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(
+          await reserveTreeBudgetHandle(
+            session,
+            0,
+            target,
+            { effectId: `bad-rate:${badRate}`, requestHash: 'e'.repeat(64) },
+            100,
+            { creditsPerUsd: badRate },
+          ),
+        ).toEqual({ status: 'blocked', reason: 'budget' })
+      }
+
+      // Hard budget cap without a bound conversion rate or for a summary still fails closed;
+      // a bindPricing-bound primary hard cap (e.g. batch) admits with requirePricing at physical send.
+      const hard = await kernel.session('unpriced-hard', sessionOpts)
+      hard.preset.treeBudgetCredits = null
+      await hard.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'strict' }],
+        budget: 1,
+        hardBudget: true,
+      })
+      await hard.acceptInput()
+      expect(
+        await reserveTreeBudgetHandle(
+          hard,
+          0,
+          target,
+          { effectId: 'hard:unbound', requestHash: 'f'.repeat(64) },
+          100,
+        ),
+      ).toEqual({ status: 'blocked', reason: 'budget' })
+      expect(
+        await reserveTreeBudgetHandle(
+          hard,
+          0,
+          target,
+          { effectId: 'hard:summary', requestHash: 'f'.repeat(64) },
+          100,
+          { creditsPerUsd: 1, syncSummary: true },
+        ),
+      ).toEqual({ status: 'blocked', reason: 'budget' })
+      const hardBound = await reserveTreeBudgetHandle(
+        hard,
+        0,
+        target,
+        { effectId: 'hard:bound', requestHash: 'f'.repeat(64) },
+        100,
+        { creditsPerUsd: 1 },
+      )
+      expect(hardBound).toMatchObject({
+        status: 'reserved',
+        handle: { unpricedQuote: { inputTokens: 100, requirePricing: true } },
+      })
+    } finally {
+      await kernel.close()
+    }
+  })
+})

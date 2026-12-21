@@ -1,8 +1,8 @@
 import { parseAgentRef, parseLoopSpecifier } from '@agnes/protocol/command-line'
 import { UsageError } from './errors.js'
-import { refuseFlagConflicts } from './flag-conflicts.js'
+import { HOST_LIFETIME_FLAGS, refuseFlagConflicts } from './flag-conflicts.js'
 import { parseModel } from './model-flag.js'
-import { resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
+import { resolveSessionComposition, resolveSessionSelector, takeNewSessionFlags } from './new-session-args.js'
 import { canBeFlag, unknownFlagMessage } from './suggest.js'
 import { readToolFlag } from './tool-filter.js'
 import { TURN_CAP_FLAGS } from './turn-caps.js'
@@ -101,6 +101,7 @@ export const VALUE_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Objec
   '--from': 'from',
   '--key': 'key',
   '--session': 'key',
+  '--since': 'since',
   '--prompt': 'prompt',
   '--title': 'title',
   '--every': 'every',
@@ -126,8 +127,7 @@ export const BOOL_FLAGS: Record<string, keyof ParsedArgs> = Object.assign(Object
   '--print': 'print',
   '--continue': 'continue',
   '--park': 'park',
-  '--ephemeral': 'ephemeral',
-  '--standalone': 'standalone',
+  ...HOST_LIFETIME_FLAGS,
   '--new': 'newSession',
   '--new-session': 'newSession',
   '--all': 'all',
@@ -256,6 +256,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       continue
     }
     if (Object.hasOwn(VALUE_FLAGS, a)) {
+      if (a === '--since' && p.since !== undefined) throw new UsageError('repeated --since')
       if ((a === '--session' || a === '--key') && (p.key !== undefined || sessionSelector !== undefined))
         throw new UsageError('conflicting or repeated session selectors')
       const key = VALUE_FLAGS[a] as keyof ParsedArgs
@@ -275,37 +276,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
       write(BOOL_FLAGS[a] as keyof ParsedArgs, true)
       continue
     }
-    if (canBeFlag(a) && !(p.print && !a.startsWith('--') && !/^-[A-Za-z]$/.test(a) && argv[i - 1] === '-p')) {
+    if (canBeFlag(a) && !(p.print && !a.startsWith('--') && !/^-[A-Za-z]$/.test(a) && argv[i - 1] === '-p'))
       throw new UsageError(unknownFlagMessage(a, [...Object.keys(VALUE_FLAGS), ...Object.keys(BOOL_FLAGS)]))
-    }
     p.positional.push(a)
   }
   // Both printing modes select the one-shot form. Only acp does not, because it is a third form
   // rather than a way of printing, and resolveMode reads it as such.
   if (p.mode === 'json' || p.mode === 'stream-json' || p.mode === 'text') p.print = true
   if (sessionSelector !== undefined) resolveSessionSelector(p, sessionSelector)
-  if (p.agent && (p.loop || p.preset || p.permission))
-    throw new UsageError('--agent cannot be combined with --loop, --preset or --permission')
-  if (p.agent && (p.continue || p.resume !== undefined || p.command === 'resume' || p.key !== undefined))
-    throw new UsageError('--agent selects a new session')
-  if (p.loop && (p.continue || p.resume !== undefined || p.command === 'resume'))
-    throw new UsageError('--loop selects a new session; resumed sessions keep their pinned loop')
-  if (p.newSession && (p.continue || p.resume !== undefined || p.command === 'resume'))
-    throw new UsageError('--new cannot be combined with --continue or --resume')
+  resolveSessionComposition(p)
   refuseFlagConflicts(p)
-  if (p.steer && p.command !== 'queue') throw new UsageError('--steer is supported only by queue')
-  if (p.continue && p.resume !== undefined)
-    throw new UsageError('--continue and --resume are mutually exclusive')
-  if (p.dataDir !== undefined && !(p.command === 'computer-use' && p.positional[0] === 'rescue'))
-    throw new UsageError('--data-dir is supported only by computer-use rescue')
-  if (
-    p.probe &&
-    !(
-      p.command === 'doctor' &&
-      (p.positional.length === 0 || (p.positional[0] === 'provider' && p.positional.length === 1))
-    )
-  )
-    throw new UsageError('--probe is supported only by doctor or doctor provider')
   return p
 }
 

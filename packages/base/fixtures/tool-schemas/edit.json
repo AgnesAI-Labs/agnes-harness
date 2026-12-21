@@ -7,6 +7,13 @@
       "maxLength": 4096,
       "type": "string"
     },
+    "old_string": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "new_string": {
+      "type": "string"
+    },
     "edits": {
       "minItems": 1,
       "type": "array",
@@ -20,17 +27,19 @@
           },
           "newText": {
             "type": "string"
+          },
+          "old_string": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "new_string": {
+            "type": "string"
           }
-        },
-        "required": [
-          "oldText",
-          "newText"
-        ]
+        }
       }
     }
   },
   "required": [
-    "path",
-    "edits"
+    "path"
   ]
 }

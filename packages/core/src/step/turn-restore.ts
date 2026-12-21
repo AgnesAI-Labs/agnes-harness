@@ -8,8 +8,12 @@ import { isUnattendedRefuse, UNATTENDED_ACTOR_ATTR, unattendedInput } from './in
 import { toolsForAttendance } from './model-tools.js'
 import type { SessionImpl, TurnMemory } from './session.js'
 import { turnTimeLimit } from './time-limit.js'
+import { liveTurn } from './turn-view.js'
 
-/** Turns whose trigger declared that nobody attends them. Turn memory is per process and rebuilt on recovery. */
+const callbackTurns = new WeakSet<TurnMemory>()
+export const hasClarificationCallback = (turn: TurnMemory) => callbackTurns.has(turn)
+
+/** Turn attendance is rebuilt from its persisted trigger on recovery. */
 const unattendedTurns = new WeakMap<TurnMemory, 'refuse' | 'notify' | undefined>()
 
 type TurnTrigger = { actor?: Pick<Actor, 'attrs'> | undefined; origin?: string | undefined }
@@ -23,7 +27,9 @@ export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attr
   const input = source && 'attrs' in source ? { actor: source } : source
   const refuse = isUnattendedRefuse(input)
   if (!refuse && !unattendedInput(input?.actor)) return turn
-  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true) }
+  const callback = input?.actor?.attrs?.clarificationCallback === 'available'
+  const narrowed = { ...turn, snapshot: toolsForAttendance(turn.snapshot, true, callback) }
+  if (callback) callbackTurns.add(narrowed)
   unattendedTurns.set(
     narrowed,
     refuse ? 'refuse' : input?.actor?.attrs?.unattendedApproval === 'notify' ? 'notify' : undefined,
@@ -32,10 +38,10 @@ export function attend(turn: TurnMemory, source: TurnTrigger | Pick<Actor, 'attr
 }
 
 export const turnRefusesApproval = (turn: TurnMemory | null) =>
-  turn !== null && unattendedTurns.get(turn) === 'refuse'
+  turn !== null && unattendedTurns.get(liveTurn(turn)) === 'refuse'
 
 export function isUnattended(turn: TurnMemory): boolean {
-  return unattendedTurns.has(turn)
+  return unattendedTurns.has(liveTurn(turn))
 }
 
 /** Whether the session's open turn has nobody attending it; no open turn is attended. */

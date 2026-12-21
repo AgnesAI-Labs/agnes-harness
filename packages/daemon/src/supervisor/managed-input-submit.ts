@@ -43,6 +43,7 @@ export function projectInput(row: ManagedInputRow): ManagedInputResult {
 export type AdvanceMode = 'idle' | 'result' | 'sweep'
 
 const rejected = (code: string) => rpcError('SEMANTIC_REJECTED', { code })
+const retainedByArchive = { state: 'retained', reason: 'sessionArchived' } as const
 
 /** Archived by its manager, or by the owner in the Web. */
 const archivedSession = (deps: OwnerInputEngineDeps, record: ManagedSessionRecord) =>
@@ -61,7 +62,7 @@ function checksFor(
     (verdict ??= (async () => {
       // Detached by a package removal before the engine existed: what it kept is taken back, never run.
       if (detached(record)) return { state: 'needsOwner', reason: 'grantRevoked' } as const
-      if (archivedSession(deps, record)) return { state: 'retained', reason: 'sessionArchived' } as const
+      if (archivedSession(deps, record)) return retainedByArchive
       // Every row of a session belongs to the session's manager; a disabled package's gates may fail,
       // but a revoked workspace grant still takes its inputs back.
       if (!(await enabled(record.owner)))
@@ -173,14 +174,15 @@ export function inputProgress(deps: OwnerInputEngineDeps, notes: OwnerInputNotes
     })
     deps.faults?.afterSubmit?.()
     // Busy is definite: nothing was queued, so the row is held again.
-    if (outcome.state === 'busy') move(marked, { state: 'enqueued', reason: 'busy', submittedSeq: null })
+    if (outcome.state === 'archived') move(marked, { ...retainedByArchive, submittedSeq: null })
+    else if (outcome.state === 'busy') move(marked, { state: 'enqueued', reason: 'busy', submittedSeq: null })
     else move(marked, { state: 'enqueued', reason: 'eligible', submittedSeq: outcome.seq })
   }
 
   /** Sweeps only: starts a turn for an input a restart left queued; core finds it by id and queues nothing new. */
   const rekick = async (row: ManagedInputRow, record: ManagedSessionRecord) => {
     if (row.text === null || row.itemCommandId === null) return
-    await ports.sessions.submitInput(row.sessionId, {
+    return ports.sessions.submitInput(row.sessionId, {
       text: row.text,
       actor: deps.actor(row.actorOwner, record),
       commandId: row.itemCommandId,
@@ -215,7 +217,15 @@ export function inputProgress(deps: OwnerInputEngineDeps, notes: OwnerInputNotes
     if (settled.state !== 'enqueued') return false
     if (mode === 'idle') return true
     if (await (ports.sessions.queued?.(sessionId, commandId) ?? true)) {
-      const verdict = await checks()
+      let verdict = await checks()
+      if (
+        verdict === 'pass' &&
+        mode === 'sweep' &&
+        !(await questionOpen(sessionId)) &&
+        !(await busy(sessionId)) &&
+        (await rekick(settled, record))?.state === 'archived'
+      )
+        verdict = retainedByArchive
       // Queued, but no longer allowed to run (revoked, archived, released): taken back before a turn can.
       if (verdict !== 'pass' && verdict !== 'paused') {
         if ((await withdrawItem(sessionId, commandId)) === 'taken')
@@ -223,13 +233,6 @@ export function inputProgress(deps: OwnerInputEngineDeps, notes: OwnerInputNotes
         move(settled, { ...verdict, submittedSeq: null })
         return false
       }
-      if (
-        verdict === 'pass' &&
-        mode === 'sweep' &&
-        !(await questionOpen(sessionId)) &&
-        !(await busy(sessionId))
-      )
-        await rekick(settled, record)
       return true
     }
     const again = await settle(settled) // a turn may have taken it between the two reads
@@ -266,7 +269,7 @@ export function inputProgress(deps: OwnerInputEngineDeps, notes: OwnerInputNotes
     for (const row of inputs.held(sessionId)) {
       // Completed only by the caller's next admitInput; on an archived session it is kept, never delivered.
       if (row.state === 'queued') {
-        if (archived(record)) move(row, { state: 'retained', reason: 'sessionArchived' })
+        if (archived(record)) move(row, retainedByArchive)
         continue
       }
       const verdict = await checks()

@@ -12,9 +12,12 @@ import {
 } from '@agnes/protocol'
 import { RequestMessage as MessageSchema, ThinkingLevel as ThinkingSchema } from '@agnes/protocol/gen/model'
 import { estimateTokens } from '../execution/model-tokens.js'
+import { contextWindowFor } from '../execution/turn/gate.js'
 import { SIDE_CALL_DEADLINE_MS, sideCallEffectId } from '../orchestrator/side-call-effect-port.js'
 import type { SideCallPlan } from '../orchestrator/side-call-executor.js'
 import { bounded, ownData } from '../orchestrator/side-call-terminal.js'
+import { inputBound } from '../request/model-limits.js'
+import { isSystemOne, quoteDecision } from '../request/side-call-bounds.js'
 import type { SessionImpl } from '../step/session.js'
 
 const LABEL = /^[a-z][a-z0-9._-]{0,63}$/u
@@ -32,8 +35,7 @@ type RouteDescription = ReturnType<NonNullable<Provider['describeRoute']>>
 export type SideCallRequest = SideCallPlan &
   Readonly<{
     turnId: number
-    /** Digest of the catalog record and the provider's full route description; never written. */
-    targetDigest: string
+    currentTarget(): boolean
   }>
 
 const envelope = (reason: string, message: string) => new CoreError('E_ENVELOPE', message, { reason })
@@ -74,7 +76,13 @@ function resolveTarget(s: SessionImpl, route: unknown, model: unknown) {
     // A provider that cannot describe the route leaves the call without an adapter identity.
     description = undefined
   }
-  return { record, description, digest: digest({ record, description: description ?? null }) }
+  const pricing = s.d.provider.catalogPricing?.(route, model)
+  return {
+    record,
+    description,
+    pricing,
+    digest: digest({ record, description: description ?? null, pricing: pricing ?? null }),
+  }
 }
 
 /** The audit identity of the adapter behind a route; null when the provider gives none it can record. */
@@ -147,9 +155,13 @@ function payloadOf(value: unknown): { payload?: JsonValue; bytes: number | null 
 async function inputTokensOf(
   s: SessionImpl,
   request: RequestBody,
-): Promise<{ inputTokens: number; source: 'provider' | 'estimate' }> {
+): Promise<{ inputTokens: number; source: 'provider' | 'estimate'; localCount?: boolean }> {
   const provider = s.d.provider
-  if (request.payload === undefined && request.messages.length > 0 && typeof provider.count === 'function') {
+  if (
+    typeof provider.count === 'function' &&
+    (typeof provider.catalogPricing === 'function' ||
+      (request.payload === undefined && request.messages.length > 0))
+  ) {
     const controller = new AbortController()
     try {
       const counted = await withTimeout(
@@ -163,14 +175,19 @@ async function inputTokensOf(
         Number.isSafeInteger(counted.tokens) &&
         counted.tokens > 0
       )
-        return { inputTokens: counted.tokens, source: 'provider' }
+        return {
+          inputTokens: counted.tokens,
+          source: 'provider',
+          localCount: counted.source === 'local-tokenizer',
+        }
     } catch {
       // A count is advisory; the estimate below stands in for it.
     } finally {
       controller.abort()
     }
   }
-  return { inputTokens: estimateTokens(canonicalJson(request)), source: 'estimate' }
+  const rendered = typeof provider.catalogPricing === 'function' ? inputBound(provider, request) : undefined
+  return { inputTokens: rendered ?? estimateTokens(canonicalJson(request)), source: 'estimate' }
 }
 
 async function projectedCreditsOf(
@@ -218,7 +235,7 @@ export function sideCallRequests(
       if (typeof system !== 'string' || system.length > MAX_SYSTEM_CHARS)
         throw envelope('system', 'Side call system prompt must be a string of at most 1 MiB')
       const messages = messagesOf(given.messages)
-      const sampling = samplingOf(given.sampling)
+      const requested = samplingOf(given.sampling)
       const { payload, bytes } = payloadOf(given.payload)
       const resolved = resolveTarget(s, given.target?.route, given.target?.model)
       if (!resolved)
@@ -233,9 +250,23 @@ export function sideCallRequests(
         throw envelope('image-input', 'Side call target model does not accept images')
 
       const target = Object.freeze({ route: record.route, model: record.id })
+      const currentTarget = () => resolveTarget(s, target.route, target.model)?.digest === resolved.digest
+      const decision = isSystemOne(record.api)
+      const priced = typeof s.d.provider.catalogPricing === 'function'
+      const limit = Math.min(
+        record.maxTokens,
+        record.contextWindow,
+        contextWindowFor(s, record.route, record.id, record.slot ?? 'primary'),
+      )
+      const sampling =
+        !decision &&
+        caller !== 'core:compaction' &&
+        (priced || (requested?.maxTokens && requested.maxTokens > limit))
+          ? { ...requested, maxTokens: Math.min(requested?.maxTokens ?? limit, limit) }
+          : requested
       const subject = { system, messages, payload, sampling }
       const subjectHash = digest(subject)
-      const requestHash = digest({ label, target, ...subject, output, deadlineMs })
+      const requestHash = digest({ label, target, ...subject, sampling: requested, output, deadlineMs })
       const derivedHash = digest({ purpose: 'side-call', label, target, subjectHash, deadlineMs, output })
       const request: RequestBody = deepFreeze({
         kind: 'inference',
@@ -252,8 +283,16 @@ export function sideCallRequests(
         ...(sampling ? { sampling } : {}),
         timeoutMs: { firstToken: deadlineMs, total: deadlineMs },
       })
-      const { inputTokens, source } = await inputTokensOf(s, request)
-      const projectedCredits = await projectedCreditsOf(s, inputTokens, target.model)
+      const quote = decision ? quoteDecision(s, request, resolved, currentTarget) : undefined
+      const { inputTokens, source, localCount } =
+        decision || (boundary && caller === 'core:compaction')
+          ? {
+              inputTokens: quote?.inputTokens ?? estimateTokens(canonicalJson(request)),
+              source: 'estimate' as const,
+            }
+          : await inputTokensOf(s, request)
+      const projected = quote === null ? null : await projectedCreditsOf(s, inputTokens, target.model)
+      const projectedCredits = quote && projected !== null ? Math.max(projected, quote.credits) : projected
       const adapter = adapterOf(resolved.description)
       const call = Object.freeze({
         invocationId,
@@ -273,6 +312,8 @@ export function sideCallRequests(
         call,
         Object.freeze({
           prepared: call,
+          ...(quote === undefined ? {} : { decision: quote }),
+          localCount: localCount === true,
           request,
           binding: Object.freeze({
             effectId: sideCallEffectId(invocationId),
@@ -292,6 +333,7 @@ export function sideCallRequests(
             model: target.model,
           }),
           audit: Object.freeze({
+            requestHashVersion: 2,
             ...(boundary ? { source: boundary } : {}),
             ...(caller === undefined ? {} : { caller }),
             label,
@@ -306,7 +348,7 @@ export function sideCallRequests(
             payloadBytes: bytes,
           }),
           turnId: turn,
-          targetDigest: resolved.digest,
+          currentTarget,
         }),
       )
       return call
@@ -323,8 +365,7 @@ export function sideCallRequests(
       if (turn === undefined) throw noTurn()
       if (known.turnId !== turn)
         throw new CoreError('E_REQUEST_FROZEN', 'Side call was prepared in another turn', { reason: 'turn' })
-      const { target } = known.prepared
-      if (resolveTarget(s, target.route, target.model)?.digest !== known.targetDigest)
+      if (!known.currentTarget())
         throw new CoreError('E_REQUEST_FROZEN', 'Side call target changed after it was prepared', {
           reason: 'target-changed',
         })

@@ -1,5 +1,4 @@
-import type { CurrentSessionRuntime } from '@agnes/core'
-import { noopHooks } from '@agnes/core'
+import { type CurrentSessionRuntime, noopHooks } from '@agnes/core'
 import {
   channelKind,
   memoryKind,
@@ -135,7 +134,7 @@ function createSessionViews(
     })
     return {
       ...runtime,
-      tools: sessionChannelHub.sessionTools(runtime.tools, sessionKey),
+      tools: sessionChannelHub.sessionTools(ctx.media.view(runtime.tools), sessionKey),
     }
   }
   const sessionRuntimeView = (
@@ -224,11 +223,17 @@ function createPublisher(ctx: AssemblyContext, input: RuntimeTargetInput, shared
           )
           installToolProviders(root, origins)
           installCompactionEngines(root, origins)
-          installChildAgents(root, origins, ctx.providerSelections['child-agent'], {
-            ...(proc.adapters.windowsNodeExecutable
-              ? { windowsNodeExecutable: proc.adapters.windowsNodeExecutable }
-              : {}),
-          })
+          const { windowsNodeExecutable } = proc.adapters
+          installChildAgents(
+            root,
+            origins,
+            ctx.providerSelections['child-agent'],
+            windowsNodeExecutable ? { windowsNodeExecutable } : undefined,
+            {
+              admission: () => extensionHost.sink.current?.admission(),
+              session: (key) => ctx.live.kernel.peek()?.get(key),
+            },
+          )
           const sandboxProviders = installSandboxProviders(root, origins)
           root.providers.registerHost(
             sandboxKind,

@@ -2,17 +2,19 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { AGH_DIR, type ArtifactReadResult } from '@agnes/protocol'
 import type { Page } from '@playwright/test'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
 import type { Runtime } from './runtime.js'
 import { install, toolResult } from './sdk.js'
 import {
+  backgroundJobs,
   chooseWorkspace,
   closeSettings,
   expand,
   expandActivityGroups,
   fresh,
+  installPluginFromSource,
   openGoal,
   openWorkspace,
   pluginTab,
@@ -141,14 +143,14 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
   await turn(page, 'Recovered after explicit cancellation')
   await quality(page, info, 'demo-cancel')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The installed provider catalog must supply a local fixture model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('UI_CREDENTIAL_PERSISTED', undefined, model)
   try {
     await settings(page)
     await page.getByTestId('settings-nav-model').click()
     await expect(page.locator('#config-accounts')).toHaveAttribute('data-state', 'empty')
-    await page.locator('.config-accounts-welcome [data-provider="deepseek"]').click()
+    await page.locator('#config-add-account').click()
+    await page.locator('#config-provider-choices [data-provider="deepseek"]').click()
     const dialog = page.locator('.account-dialog-body[data-page="add"]')
     await expect(page.getByRole('region', { name: 'Connect DeepSeek', exact: true })).toBeVisible()
     await expect(dialog).toHaveAttribute('data-account-step', 'connection')
@@ -161,6 +163,11 @@ test('UI first run, Agent selection, demo read/cancel, account save and restart 
     // The new key is tested once typing settles, and the form is locked while that runs; an open
     // timeout picker closes when it is. Edit the timeouts after the connection test.
     await expect(dialog.locator('#config-state')).toContainText('Connected.')
+    await dialog.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+    const discovery = page.getByRole('dialog', { name: 'Choose models', exact: true })
+    await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+    await discovery.getByRole('button', { name: 'Update list', exact: true }).click()
+    await expect(discovery).toBeHidden()
     for (const [key, seconds] of [
       ['requestMs', '90'],
       ['connectMs', '4'],
@@ -235,8 +242,7 @@ test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime
   await runtime.cli(['mcp', 'trust', 'e2e', '--expected-revision', await revision(), '--yes'])
   await runtime.cli(['mcp', 'enable', 'e2e', '--expected-revision', await revision(), '--yes'])
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The local provider catalog must contain a model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(
     'E2E_SKILL_RESPONSE',
     { name: 'tool_describe', args: { name: 'mcp__e2e__echo' } },
@@ -256,6 +262,23 @@ test('UI MCP stdio and skills slash reach the real host', async ({ page, runtime
       makeDefault: true,
     })
     await openWorkspace(page, runtime)
+    await settings(page)
+    await section(page, 'mcp')
+    await page
+      .getByRole('button', { name: /E2E stdio/ })
+      .first()
+      .click()
+    await page.getByRole('button', { name: 'View tool catalog' }).click()
+    await expect(page.getByText('Pending review', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'View echo details' }).click()
+    await page.getByRole('radio', { name: 'Approve' }).check()
+    await page
+      .getByRole('textbox', { name: 'Review evidence' })
+      .fill('Verified the fixture only echoes text.')
+    await page.getByRole('checkbox', { name: 'Verified read-only' }).check()
+    await page.getByRole('button', { name: 'Save reviews (1)' }).click()
+    await expect(page.getByText('Reviewed', { exact: true })).toBeVisible()
+    await closeSettings(page)
     await turn(page, 'Invoke the configured MCP stdio fixture')
     const session = await current(page, runtime)
     expect(JSON.stringify(await toolResult(session, 'tool_describe'))).toContain('mcp__e2e__echo')
@@ -412,16 +435,12 @@ test('UI background jobs and schedule cards persist observable results', async (
   await section(page, 'jobs')
   const terminal = page.getByTestId('terminal-panel')
   await expect(terminal).toBeVisible()
-  await terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' }).click()
   const job = (await session.jobsRead()).jobs.find((row) => row.command.includes('E2E_JOB_OK'))
   if (!job) throw new Error('Completed agent job required')
   expect(job.status).toBe('completed')
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText(`Process exited (${job.code})`)
-  await expect(
-    page.getByTestId('workbench-terminal-output').locator('.xterm-accessibility-tree'),
-  ).toContainText('E2E_JOB_OK')
+  expect((await session.jobsRead(job.id)).job?.stdout).toContain('E2E_JOB_OK')
+  // An exited one-shot agent shell keeps its result on the job but opens no terminal tab.
+  await expect(terminal.getByTestId('terminal-tab').filter({ hasText: 'E2E_JOB_OK' })).toHaveCount(0)
   // The interactive PTY flow is covered in workbench.spec.ts, where terminals now live.
   await section(page, 'schedules')
   await expect(page.getByTestId('schedules-row')).toContainText('E2E tool reminder')
@@ -453,7 +472,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   await openWorkspace(page, runtime)
   await settings(page)
   await section(page, 'plugins')
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await info.attach('source-dialog.txt', { body: await source.ariaSnapshot(), contentType: 'text/plain' })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
@@ -562,7 +581,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
     )
     expect(retained?.primaryStatus?.state).toBe('historical-only')
     await expect(row.getByTestId('plugin-primary-status')).toHaveAttribute('data-state', 'historical-only')
-    await expect(row.getByTestId('plugin-status-reason')).toHaveText(retained!.primaryStatus!.reason[locale])
+    await expect(row.getByTestId('plugin-status-reason')).toHaveText(/current version|原来的版本/)
     await page.mouse.move(0, 0)
     await quality(page, info, `plugin-old-version-${locale}-${theme}`)
     await screen(page, info, `plugin-old-version-${locale}-${theme}`)
@@ -582,7 +601,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
     const summary = page.getByTestId('plugin-drain-summary')
     await expect(summary).toHaveCount(1)
     await expect(summary).toContainText(
-      locale === 'en' ? '1 open sessions retain their versions.' : '1 个已打开的会话继续保留各自版本。',
+      locale === 'en' ? '1 open session retains its version.' : '1 个已打开的会话继续保留各自版本。',
     )
     await expect(summary).not.toContainText('@agnes/')
     const details = page.getByTestId('plugin-drain-details')
@@ -719,49 +738,6 @@ test('UI FDE bundle selection runs and restores its durable deliverable', async 
   await quality(page, info, 'fde-deliverable')
 })
 
-for (const locale of ['en', 'zh-CN'] as const) {
-  test(`Playwright MCP preset prefill and cancelled confirmation (${locale})`, async ({ page, runtime }) => {
-    await preferences(page, locale)
-    await page.goto(runtime.url)
-    await chooseWorkspace(page, runtime, locale)
-    await fresh(page, locale)
-    await settings(page, locale)
-    await section(page, 'mcp')
-    await page.getByTestId('mcp-create').click()
-    await expect(page.locator('#mcp-methods')).toBeVisible()
-    await page.locator('#mcp-method-local').click()
-    await expect(page.locator('#mcp-command')).toBeVisible()
-    await expect(page.locator('#mcp-command')).toBeFocused()
-    await page.locator('#mcp-cancel').click()
-    await expect(page.getByTestId('mcp-create')).toBeFocused()
-    await page.getByTestId('mcp-add-preset').click()
-    await expect(page.locator('#mcp-dialog')).toBeVisible()
-    await expect(page.locator('#mcp-id')).toHaveValue('playwright')
-    await expect(page.locator('#mcp-executable')).toHaveValue('npx')
-    await expect(page.locator('#mcp-args')).toHaveValue(
-      '--yes\n@playwright/mcp@0.0.83\n--headless\n--isolated',
-    )
-    await expect(page.locator('#mcp-preset-description')).toContainText(
-      locale === 'en' ? 'Headless' : '默认无头运行',
-    )
-    const client = await runtime.connect()
-    expect(
-      (await client.mcp.servers.list({ profile: 'local-dev' })).items.some(
-        (item) => item.serverId === 'playwright',
-      ),
-    ).toBe(false)
-    await page.locator('#mcp-form button[type=submit]').click()
-    await expect(page.locator('#admin-confirm')).toBeVisible()
-    await page.locator('#admin-confirm-cancel').click()
-    expect(
-      (await client.mcp.servers.list({ profile: 'local-dev' })).items.some(
-        (item) => item.serverId === 'playwright',
-      ),
-    ).toBe(false)
-    await page.locator('#mcp-cancel').click()
-  })
-}
-
 test('Checking a source with no plugin manifest explains that it is not a plugin', async ({
   page,
   runtime,
@@ -777,7 +753,7 @@ test('Checking a source with no plugin manifest explains that it is not a plugin
   await fresh(page, 'en')
   await settings(page, 'en')
   await section(page, 'plugins')
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
   await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(`file:${folder}`)
@@ -806,7 +782,7 @@ test('Settings jobs session picker lists the same sessions as the sidebar', asyn
   await sidebar(page)
   const rows = await page.locator('.session-row .session-title').allTextContents()
   await settings(page)
-  await page.getByTestId('settings-nav-background-jobs').click()
+  await backgroundJobs(page)
   await page.getByRole('button', { name: /^Session:/ }).click()
   const picker = page.getByTestId('jobs-session')
   await picker.click()

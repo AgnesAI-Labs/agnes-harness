@@ -18,6 +18,22 @@
 #endif
 
 static pid_t child;
+/* Wake poll when the session leader exits even if a descendant keeps the slave open. */
+static volatile sig_atomic_t wake_fd = -1;
+static void child_changed(int sig) {
+  int saved = errno;
+  char byte = 1;
+  (void)sig;
+  if (wake_fd >= 0) (void)write((int)wake_fd, &byte, 1);
+  errno = saved;
+}
+static int leader_exited(void) {
+  siginfo_t info;
+  memset(&info, 0, sizeof(info));
+  int rc;
+  do { rc = waitid(P_PID, (id_t)child, &info, WEXITED | WNOHANG | WNOWAIT); } while (rc < 0 && errno == EINTR);
+  return rc == 0 && info.si_pid == child;
+}
 static void stop_session(int sig) {
   /* Interactive shells put jobs in separate process groups, all in this PTY session. */
 #ifdef __APPLE__
@@ -40,12 +56,14 @@ static void stop_session(int sig) {
     closedir(dir);
   }
 #endif
-  kill(-child, sig);
+  /* A control/cleanup request can arrive before the forked child calls setsid(). */
+  if (kill(-child, sig) < 0 && errno == ESRCH) kill(child, sig);
 }
 static int copy_all(int fd, const char *data, size_t size) {
   while (size) {
     ssize_t n = write(fd, data, size);
     if (n < 0) { if (errno == EINTR) continue; return -1; }
+    if (n == 0) return -1;
     data += n; size -= (size_t)n;
   }
   return 0;
@@ -73,18 +91,57 @@ int main(int argc, char **argv) {
   }
   close(slave);
   signal(SIGPIPE, SIG_IGN);
-  struct pollfd fds[] = {{0, POLLIN, 0}, {master, POLLIN, 0}, {3, POLLIN, 0}};
+  int wake[2];
+  if (pipe(wake) < 0) { stop_session(SIGKILL); waitpid(child, NULL, 0); return 125; }
+  wake_fd = wake[1];
+  struct sigaction action = {0};
+  action.sa_handler = child_changed;
+  action.sa_flags = SA_NOCLDSTOP;
+  sigemptyset(&action.sa_mask);
+  if (fcntl(wake[1], F_SETFL, O_NONBLOCK) < 0 || sigaction(SIGCHLD, &action, NULL) < 0) {
+    stop_session(SIGKILL); waitpid(child, NULL, 0); return 125;
+  }
+  struct pollfd fds[] = {{0, POLLIN, 0}, {master, POLLIN, 0}, {3, POLLIN, 0}, {wake[0], POLLIN, 0}};
   char buffer[8192], control[256], input[65536]; size_t used = 0, input_size = 0;
-  fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+  int flags = fcntl(master, F_GETFL);
+  if (flags < 0 || fcntl(master, F_SETFL, flags | O_NONBLOCK) < 0) {
+    stop_session(SIGKILL); waitpid(child, NULL, 0); return 125;
+  }
   int status = 0;
+  int exited = leader_exited();
   for (;;) {
+    if (exited) {
+      /* Stop writers before the final drain. WNOWAIT pins the session ID through cleanup. */
+      stop_session(SIGKILL);
+      /* A writer that left the session could still hold the terminal. Bound its final output. */
+      size_t remaining = 4 * 1024 * 1024;
+      while (fds[1].fd >= 0 && remaining) {
+        ssize_t n = read(master, buffer, remaining < sizeof(buffer) ? remaining : sizeof(buffer));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0 || copy_all(1, buffer, (size_t)n) < 0) break;
+        remaining -= (size_t)n;
+      }
+      if (!remaining) fputs("PTY final output limited to 4 MiB\n", stderr);
+      break;
+    }
     fds[0].events = input_size < sizeof(input) ? POLLIN : 0;
     fds[1].events = POLLIN | (input_size ? POLLOUT : 0);
-    if (poll(fds, 3, -1) < 0) { if (errno == EINTR) continue; break; }
+    if (poll(fds, 4, -1) < 0) { if (errno == EINTR) continue; break; }
+    if (fds[3].revents & POLLIN) {
+      (void)read(wake[0], buffer, sizeof(buffer));
+      exited = leader_exited();
+      if (exited) continue;
+    }
     if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(master, buffer, sizeof(buffer));
-      if (n < 0 && (errno == EAGAIN || errno == EINTR)) continue;
-      if (n <= 0 || copy_all(1, buffer, (size_t)n) < 0) break;
+      if (n == 0 || (n < 0 && errno == EIO)) {
+        close(STDOUT_FILENO);
+        fds[0].fd = fds[1].fd = -1;
+        fds[0].revents = fds[1].revents = 0;
+        input_size = 0;
+      } else if (n > 0) {
+        if (copy_all(1, buffer, (size_t)n) < 0) break;
+      } else if (errno != EAGAIN && errno != EINTR) break;
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(0, input + input_size, sizeof(input) - input_size);
@@ -117,8 +174,18 @@ int main(int argc, char **argv) {
     }
   }
 done:
-  stop_session(SIGKILL);
+  if (!exited) stop_session(SIGKILL);
   close(master);
   while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  if (WIFSIGNALED(status)) {
+    int sig = WTERMSIG(status);
+    signal(sig, SIG_DFL);
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, sig);
+    sigprocmask(SIG_UNBLOCK, &signals, NULL);
+    raise(sig);
+    return 128 + sig;
+  }
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 125;
 }

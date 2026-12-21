@@ -128,6 +128,21 @@ it('shows a localized durable goal and forwards human controls through slash inp
   expect(onCommand).toHaveBeenCalledWith('/goal pause')
   flushSync(() => (document.querySelector('[data-testid=goal-clear]') as HTMLButtonElement).click())
   expect(onCommand).toHaveBeenCalledWith('/goal clear')
+  renderBoth(
+    host,
+    {
+      ...live,
+      slots: live.slots.map((fill) => ({
+        ...fill,
+        payload: { ...fill.payload, goal: { ...goal, phase: 'complete', reason: '已核对算式结果为 5' } },
+      })),
+    },
+    false,
+    onCommand,
+  )
+  expect(panel.querySelector('[data-testid=goal-panel-phase]')?.textContent).toBe('已完成的目标')
+  expect(panel.querySelector('[data-testid=goal-reason]')?.textContent).toBe('已核对算式结果为 5')
+  expect(panel.querySelector('[data-testid=goal-panel-resume]')).toBeNull()
   renderBoth(host, live, true, onCommand)
   expect((document.querySelector('[data-testid=goal-resume]') as HTMLButtonElement).disabled).toBe(true)
   expect((panel.querySelector('[data-testid=goal-panel-resume]') as HTMLButtonElement).disabled).toBe(true)

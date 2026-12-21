@@ -570,14 +570,18 @@ describe('client capability hash integration', () => {
 
   it('rejects a direct package contribution that claims descriptor-only evidence', async () => {
     await expect(
-      staged(baseManifest, {}, {
-        kind: 'client',
-        id: 'plugin/0123456789abcdef',
-        path: './index.mjs',
-        rowId: 'ext:agnes/example/main',
-        client: { entry: './index.mjs', supportsAdditiveUi: true },
-        authoredClientFields: ['entry', 'supportsAdditiveUi'],
-      }),
+      staged(
+        baseManifest,
+        {},
+        {
+          kind: 'client',
+          id: 'plugin/0123456789abcdef',
+          path: './index.mjs',
+          rowId: 'ext:agnes/example/main',
+          client: { entry: './index.mjs', supportsAdditiveUi: true },
+          authoredClientFields: ['entry', 'supportsAdditiveUi'],
+        },
+      ),
     ).rejects.toMatchObject({
       code: 'E_PACKAGE_STATE',
       detail: { reason: 'additive-client-descriptor-required' },

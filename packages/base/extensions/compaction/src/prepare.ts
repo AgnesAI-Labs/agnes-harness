@@ -5,7 +5,7 @@ import {
   type SurfaceNode,
 } from '@agnes/extension-api'
 import { lessonNotePlaceholder } from '@agnes/protocol'
-import { chooseCut } from './cut.js'
+import { activeOpening, chooseCut, planningSurface } from './cut.js'
 
 /** Engine-level prune and image offload. Triggers stay in Core. */
 export type CompactionQualityConfig = {
@@ -119,6 +119,66 @@ export function prepareCompaction(
   input: CompactionInput,
   config: CompactionQualityConfig = DEFAULT_COMPACTION_QUALITY,
 ): CompactionOutput | null {
+  // Only propose local replacements for closed turns. Core verifies the
+  // physical receipts again and constructs the excerpt from its own ledger.
+  if (input.contextPipeline && input.contextPipeline.summary !== 'legacy') {
+    const opening = activeOpening(input.conversation)
+    const surface = planningSurface(input.beforeCompact.getSurface(), input.conversation, opening)
+    let cut = chooseCut(surface, input.budget.keepRecentTokens, true, opening)
+    if (!cut && opening !== undefined && input.beforeCompact.reason !== 'requested')
+      cut = chooseCut(surface, 0, true, opening)
+    if (!cut) return null
+    const start = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[0])
+    const end = input.conversation.findIndex((n) => n.seq === cut.summarizeRange[1])
+    if (start < 0 || end < start) return null
+    const active = opening === undefined ? -1 : input.conversation.findIndex((n) => n.seq === opening)
+    const intraTurn = active >= 0 && start > active
+    const selected = input.conversation.slice(start, end + 1)
+    if (input.beforeCompact.reason === 'threshold' && input.contextPipeline.results === 'typed') {
+      // Leave previous summaries intact. Preserve the complete conversation
+      // around an older set of re-readable files instead of summarizing it.
+      const fresh = selected.slice(selected.findLastIndex((n) => n.kind === 'summary') + 1)
+      const reads = fresh.filter((n) => n.kind === 'tool_result')
+      const shaped = intraTurn
+        ? fresh[0]?.kind === 'assistant' && fresh.at(-1)?.kind === 'tool_result'
+        : fresh[0]?.kind === 'user' && fresh.at(-1)?.kind === 'assistant'
+      if (
+        shaped &&
+        reads.length &&
+        reads.every((n) => {
+          const policy = (n.data as { resultPolicy?: { volatility?: string; rereadCost?: string } })
+            ?.resultPolicy
+          return policy?.volatility === 'volatile' && policy.rereadCost === 'cheap'
+        }) &&
+        reads.reduce((sum, n) => sum + n.tokensEstimate, 0) >= 2048
+      )
+        return {
+          kind: 'replacement',
+          mode: 'elision',
+          range: [fresh[0]!.seq, cut.summarizeRange[1]],
+          text: '[1]',
+        }
+    }
+    if (
+      selected.some(
+        (n) =>
+          n.kind === 'summary' ||
+          (n.kind === 'assistant' && (n.data as { content?: unknown[] })?.content?.length),
+      )
+    )
+      return null
+    const receipts = selected.filter((n) => n.kind === 'tool_result')
+    if (
+      !receipts.length ||
+      !receipts.every((n) => {
+        const policy = (n.data as { resultPolicy?: { volatility?: string; rereadCost?: string } })
+          ?.resultPolicy
+        return n.tokensEstimate > 0 && policy?.volatility === 'transient' && policy.rereadCost === 'cheap'
+      })
+    )
+      return null
+    return { kind: 'replacement', mode: 'elision', range: cut.summarizeRange, text: '[1]' }
+  }
   const surface: SurfaceNode[] = input.conversation.map((node) => ({
     seq: node.seq,
     type:

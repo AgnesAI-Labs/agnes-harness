@@ -118,10 +118,10 @@ function notice(this: PluginAdminViewContext) {
       : errorText(this.errorMessage(error))
     : this.state.loading
       ? ''
-      : additivePartial ??
+      : (additivePartial ??
         (operation
           ? this.t('notice.operation-refreshed', { operation: operationLabel(operation, this.adminT) })
-          : this.noticeText() || connectionNotice)
+          : this.noticeText() || connectionNotice))
   const noticeKind =
     error || additivePartial ? 'error' : connection === 'connected' ? this.noticeState.kind : 'state'
   const treeText =

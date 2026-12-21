@@ -103,16 +103,11 @@ test('settings navigation, narrow master-detail and old links keep their destina
   test.setTimeout(150_000)
   await page.goto('/?settings=model')
   await expect(page.locator('#config')).toBeVisible()
-  // General, Models, Permissions and Application.
+  // General, Models, Permissions, Cloud connection and Interface & apps.
   const everyday = page.locator('#settings-everyday button[data-settings-group]')
-  await expect(everyday).toHaveCount(4)
-  // Advanced settings show until the reader turns them off.
-  await expect(page.getByTestId('settings-advanced')).toBeVisible()
-  await section(page, 'general')
-  await page.getByTestId('settings-advanced-switch').click()
-  await expect(page.getByTestId('settings-advanced')).toHaveCount(0)
-  await page.getByTestId('settings-advanced-switch').click()
-  await expect(page.getByTestId('settings-advanced')).toBeVisible()
+  await expect(everyday).toHaveCount(5)
+  await expect(page.getByTestId('settings-nav-cloud-connection')).toBeVisible()
+  await expect(page.getByTestId('settings-nav-diagnostics')).toBeVisible()
   await section(page, 'model')
   await page.setViewportSize({ width: 375, height: 812 })
   await expect(page.getByTestId('settings-navigation')).toBeHidden()

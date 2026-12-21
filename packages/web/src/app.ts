@@ -1,6 +1,5 @@
-import { defaultLoop, defaultModelAdapter, validateAgainst } from '@agnes/protocol'
+import { defaultLoop, defaultModelAdapter } from '@agnes/protocol'
 import type { SessionControlStateResult } from '@agnes/protocol/gen/agnes-v1'
-import { ClientModuleHandoffResult } from '@agnes/protocol/gen/package-admin'
 import { PluginAdminApi } from '@agnes/web-admin/admin/plugins/api'
 import type { StartedSession } from '@agnes/web-admin/agents'
 import { createFirstRunController, needsFirstRun } from '@agnes/web-admin/first-run'
@@ -20,6 +19,7 @@ import { createBrowserClientRoster } from './app/client-roster.js'
 import { type ApplySessionControls, createCommandController } from './app/command-controller.js'
 import { createComposerController } from './app/composer-controller.js'
 import { bindConnectionEvents } from './app/connection-events.js'
+import { FusionComposer } from './app/fusion-composer.js'
 import {
   broadcast,
   onBroadcast,
@@ -131,6 +131,7 @@ import {
   isDeferredCloudSettings,
   movedSettingsTarget,
   needsModelNotice,
+  needsSettingsSectionRoute,
   openMovedSettings,
   openMovedSettingsLink,
   resolveRestoredSettingsLink,
@@ -174,6 +175,7 @@ export interface AppSessionContext {
   controlsHistory: typeof controlsHistory
   conversationRuntime: typeof conversationRuntime
   readonly submissions: SubmissionOwner
+  readonly fusion: FusionComposer
   readonly sessionActivity: SessionActivityView
   readonly sessionBinding: Pick<SessionBindingOwner, 'capture' | 'isCurrent' | 'targetId'>
   readonly current: Session | undefined
@@ -257,9 +259,11 @@ export interface AppSessionContext {
 const sessionBinding = new SessionBindingOwner()
 const submissions = new SubmissionOwner(sessionBinding)
 const sessionActivity = new SessionActivityView()
+const fusion = new FusionComposer({ persist: true })
 let runtimePlatform: string | undefined
 const appSessionContext: AppSessionContext = {
   sessionActivity,
+  fusion,
   invalidateSessionRuntime: (id) => sessionActions.invalidateRuntime(id),
   sessionBinding,
   submissions,
@@ -305,9 +309,7 @@ const appSessionContext: AppSessionContext = {
   get composerDraftKey() {
     return composerDrafts.key
   },
-  get selectComposerDraft() {
-    return selectComposerDraft
-  },
+  selectComposerDraft,
   get composerRuntime() {
     return composerRuntime
   },
@@ -347,9 +349,7 @@ const appSessionContext: AppSessionContext = {
   set draftLoop(value: typeof draftLoop) {
     draftLoop = value
   },
-  get draftLoopAvailable() {
-    return draftLoopAvailable
-  },
+  draftLoopAvailable,
   get draftLoopEdited() {
     return draftLoopEdited
   },
@@ -515,12 +515,8 @@ const appSessionContext: AppSessionContext = {
   get readSessionControls() {
     return readSessionControls
   },
-  get render() {
-    return render
-  },
-  get renderControls() {
-    return renderControls
-  },
+  render,
+  renderControls,
   get renderNewSessionControls() {
     return workspaceController.renderControls
   },
@@ -548,10 +544,11 @@ const appSessionContext: AppSessionContext = {
   set runtimeModels(value: typeof runtimeModels) {
     runtimeModels = value
   },
-  get draftSessionRequest() {
-    return draftSessionRequest
-  },
-  selectedModelAvailable: () => modelCatalogSource.available(runtimeModels, knownSessionModel),
+  draftSessionRequest,
+  selectedModelAvailable: () =>
+    draftingNew && fusion.active
+      ? !!fusion.planner
+      : modelCatalogSource.available(runtimeModels, knownSessionModel),
   get selectedWorkspace() {
     return selectedWorkspace
   },
@@ -735,7 +732,7 @@ let moduleSessionId: string | undefined
 const clientRoster = createBrowserClientRoster(client, () => ({
   profile: profileName,
   sessionId: moduleSessionId,
-  generation: sessionBinding.generation,
+  generation: moduleSessionId ? sessionBinding.generation : 0,
 }))
 const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
@@ -774,22 +771,6 @@ const clientModules = await startClientModules({
     })
     if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
     return response.json()
-  },
-  clientHandoffCaller: async (request, signal) => {
-    const response = await fetch('/api/client-modules/handoffs', {
-      method: 'POST',
-      credentials: 'same-origin',
-      signal,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(request),
-    })
-    if (!response.ok) throw new Error(t('app.plugin.serviceUnavailable'))
-    const result = validateAgainst<ClientModuleHandoffResult>(
-      ClientModuleHandoffResult,
-      await response.json(),
-    )
-    if (!result.ok) throw new Error(t('app.plugin.serviceUnavailable'))
-    return result.value
   },
   ...clientSessionServices((key) => t(key)),
   authorizeCommand: ({ owner, command }) =>
@@ -865,7 +846,8 @@ const clientModules = await startClientModules({
     initialDraft: savedComposerDraft.text,
     initialDraftReferences: savedComposerDraft.references,
     onAttachmentsChange: renderControls,
-    prepareUploadSession: prepareAttachmentSession,
+    prepareUploadSession: submissionController.prepareAttachmentSession,
+    draftUploads: { current: null },
     onCancel: handleComposerCancel,
     onChildControl: commandController.handleChildControl,
     onPauseResume: commandController.handlePauseResume,
@@ -879,10 +861,11 @@ const clientModules = await startClientModules({
     onModelSettingsChange: selectModelSettings,
     onPermissionSelect: selectPermission,
     onSubmit: submitComposer,
+    onSideQuestionClose: composerController.closeSideQuestion,
     onSendNow: (itemId) => handleQueuedAction(itemId, 'sendNow'),
     onPromoteQueued: (itemId) => handleQueuedAction(itemId, 'promote'),
     onRemoveQueued: (itemId) => handleQueuedAction(itemId, 'removeQueued'),
-    onWorkspace: handleComposerWorkspace,
+    onWorkspace: composerController.handleComposerWorkspace,
     onWorkspaceSelect: (workspace) => workspaceController.select(workspace),
     onWorkspaceRemove: (workspace) => run(() => workspaceController.remove(workspace)),
   },
@@ -965,9 +948,10 @@ if (!settingsRegion) throw new Error('missing settings region')
 onPageHide(installCloudConnectionSettings(clientModules.locale, client))
 const openSettingsSection = async (section: string, fromWorkbench = false) => {
   if (!fromWorkbench && requestDiagnosticBackend(section)) return
-  settingsRegion.open('model')
+  const routeNeeded = needsSettingsSectionRoute(settingsRegion.form(), section)
+  if (!settings.isOpen() && section !== 'model') settingsRegion.open('model')
   const loading = settings.open(section)
-  if (settings.isOpen()) settingsRegion.route(applySettingsSectionRoute(section))
+  if (settings.isOpen() && routeNeeded) settingsRegion.route(applySettingsSectionRoute(section))
   await loading
 }
 // The sidebar's application switch asks for the settings page in place; its href stays the fallback.
@@ -1026,8 +1010,8 @@ setLocaleTranslator(t)
 clientModules.locale.register('@agnes/web-workbench', workbenchLocaleCatalog)
 
 // Notices are invalidation hints; only the daemon's fresh roster can start client code.
-function scheduleClientRosterRead(initial = false): void {
-  void (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
+function scheduleClientRosterRead(initial = false): Promise<void> {
+  return (initial ? clientModules.reconciler.reconcileNow() : clientModules.reconciler.invalidate()).catch(
     (error) => console.warn('[client-modules] 名册重读失败', error),
   )
 }
@@ -1133,7 +1117,7 @@ function syncDraftPermission(): void {
 }
 async function refreshSessionCatalog(): Promise<void> {
   // Only the new-session composer consumes these admin catalogs.
-  if (!draftingNew || homeNavigation.getSnapshot() || !pageVisible()) return
+  if (!draftingNew || firstRun.active || homeNavigation.getSnapshot() || !pageVisible()) return
   const generation = ++sessionCatalogGeneration
   loopCatalogPending = !newSessionCatalog
   renderControls()
@@ -1317,8 +1301,9 @@ const restoreSettingsLocation = () => {
   if (!settings.isOpen()) {
     settingsRegion.open('model')
     run(async () => {
-      await settings.open(resolved.id)
+      const loading = settings.open(resolved.id)
       if (settings.isOpen()) settingsRegion.route(resolved.target)
+      await loading
     })
     return
   }
@@ -1332,7 +1317,7 @@ const firstRun = createFirstRunController({
   banner: hosts.doctorNotice,
   client,
   storage: safeThemeStorage(),
-  attachAccount: (host) => settings.attachInline(host),
+  attachAccount: (host, onState) => settings.attachInline(host, onState),
   connectAccount: () => settings.submitInline(),
   selectDemo: async () => {
     await modelRefresh.request()
@@ -1654,8 +1639,8 @@ function searchApproval(limit?: number): void {
 async function list(change?: ClientModuleSessionChange, metadata = false): Promise<PageSessionMeta> {
   const epoch = ++listGeneration
   if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
-  // A session that has just started is not in the cached full list yet.
-  if (change?.created) sessionInventory.invalidate()
+  // A metadata refresh can reveal new sessions started by automation or while disconnected.
+  if (change?.created || metadata) sessionInventory.invalidate()
   if (change?.created) {
     const groupId =
       change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
@@ -1699,9 +1684,6 @@ function forkSidebar(id: string, title: string): Promise<void> {
   homeNavigation.close()
   return sessionController.forkSidebar(id, title)
 }
-function prepareAttachmentSession(): Promise<string> {
-  return submissionController.prepareAttachmentSession()
-}
 
 function forkTurn(turn: UITurn): Promise<void> {
   return sessionController.forkTurn(turn)
@@ -1738,8 +1720,9 @@ async function beginNewDraft(
   readOnlyController.clear()
   clearSessionRecovery()
   const { binding: epoch, previous } = sessionBinding.begin()
+  if (previous.session && knownSessionModel && !fusion.isLocked(previous.session.id, sessionRows))
+    rememberWebComposer({ model: knownSessionModel })
   references.clear()
-  if (previous.session && knownSessionModel) rememberWebComposer({ model: knownSessionModel })
   const stop = previous.stop
   moduleSessionId = undefined
   clientModules.session.setSession(undefined)
@@ -1753,11 +1736,13 @@ async function beginNewDraft(
   draftPermission = undefined
   draftBundles = []
   pendingSessionKey = crypto.randomUUID()
+  broadcast('agnes:draft-started')
   knownSessionModel = defaultDraftModel()
   syncDraftPermission()
   permissionRefreshPending = false
   initialPermissionPending = undefined
   initialModelPending = undefined
+  modelChangePending = false
   liveApproval?.finish({ unanswered: 'detached' })
   liveApproval = undefined
   renderer.reset()
@@ -1889,19 +1874,21 @@ async function selectPermission(mode: PermissionMode): Promise<boolean> {
     ) ?? (permissionMode === 'view' ? 'read-only' : 'workspace-write')
   // Skipping approvals never widens a read-only session.
   const requestedYolo = yoloEnabled(mode) && level !== 'read-only'
+  const current = () =>
+    sessionBinding.isCurrent(epoch, session) &&
+    !sessionPending &&
+    connectionEpoch === permissionConnectionEpoch
   permissionChangePending = true
   renderControls()
   try {
     const applied = await session.setYolo(requestedYolo)
-    const actual = await session.projectUI(undefined, { surface: 'web' })
-    if (
-      !sessionBinding.isCurrent(epoch, session) ||
-      sessionPending ||
-      connectionEpoch !== permissionConnectionEpoch
-    )
-      return false
+    if (!current()) return false
+    // The switch is durable even if reading back the new permission fails.
     permissionSelectionSeq = applied.effectiveFromSeq
     initialPermissionPending = undefined
+    sessionYoloEnabled = undefined
+    const actual = await session.projectUI(undefined, { surface: 'web' })
+    if (!current() || (actual.yolo !== undefined && actual.upto < permissionSelectionSeq)) return false
     sessionYoloEnabled = actual.yolo ?? (requestedYolo || level === 'full-access')
     permissionMode = openSessionMode(level, sessionYoloEnabled, permissionMode)
     if (permissionMode !== mode) {
@@ -1988,6 +1975,9 @@ async function selectModelSettings(settings: ModelSettings): Promise<boolean> {
   return selectModel(knownSessionModel, settings)
 }
 async function selectModel(option: ModelPickerOption, settings?: ModelSettings): Promise<boolean> {
+  if (sessionPending || modelChangePending || auxiliaryModelPending) return false
+  if (fusion.locked || (fusion.active && (settings !== undefined || !fusion.disable(appSessionContext))))
+    return false
   const sameModel = knownSessionModel?.route === option.route && knownSessionModel.id === option.id
   const selected: KnownSessionModel =
     settings === undefined
@@ -2000,7 +1990,6 @@ async function selectModel(option: ModelPickerOption, settings?: ModelSettings):
           settings: { ...settings },
         }
   const session = sessionBinding.session
-  if (sessionPending || modelChangePending || auxiliaryModelPending) return false
   if (!session && draftingNew) {
     draftModelExplicit = true
     if (settings !== undefined) draftModelSettingsEdited = true
@@ -2099,9 +2088,6 @@ onPageHide(
 )
 onPageHide(composerCommands.subscribe(() => queueMicrotask(renderControls)))
 
-function handleComposerWorkspace(): void {
-  composerController.handleComposerWorkspace()
-}
 function handleComposerCancel(): void {
   commandController.handleComposerCancel()
 }
@@ -2124,7 +2110,7 @@ function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Ses
 }
 
 function submitComposer(options?: { steer?: boolean }): void {
-  submissionController.submitComposer(options)
+  if (!composerController.submitSideQuestion()) submissionController.submitComposer(options)
 }
 const diagnostics = createDiagnosticsDialog({
   call: (method, params) => client.call(method, params),
@@ -2178,6 +2164,8 @@ client.on('notice', (payload) => {
   if (incoming.kind === 'session_activity') {
     const detail = incoming.detail as SessionActivity | undefined
     if (detail?.sessionId && detail.state) sessionActivity.apply(detail)
+    if (detail?.state === 'running' && !sessionRows.some((row) => row.sessionId === detail.sessionId))
+      void list({ sessionId: detail.sessionId }, true).catch(showError)
     return
   }
   if (incoming.kind === 'automation_attention') {
@@ -2261,6 +2249,7 @@ const stopOpenSession = onBroadcast('agnes:open-session', (event) => {
 })
 onPageHide(() => {
   stopOpenSession()
+  fusion.dispose()
   notice.clearErrors()
   readOnlyController.clear()
   sidebarPages.reset()

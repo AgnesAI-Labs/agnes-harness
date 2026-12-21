@@ -10,6 +10,13 @@ producer activation and generation. Queries and profile services receive no bind
 retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
 system-input wake path, without owner-identity input or additional approval authority.
 
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
+
 - `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
   non-PTY process's output about a second after the process exits when something outside the
   process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,
@@ -73,8 +80,6 @@ system-input wake path, without owner-identity input or additional approval auth
 - Documented the optional `ToolResult.details.navigationCard` convention while preserving
   `ToolResult.details?: JsonValue`.
 
-## 5.30.0
-
 - Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128
   unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`). Declared shared tools are statically
   validated against tool-injecting plugin capability declarations, sealed into `capabilityHash`,
@@ -83,13 +88,25 @@ system-input wake path, without owner-identity input or additional approval auth
 - Built-in `skill_read` and `skill_read_file` tools return structured JSON outputs alongside their
   readable text.
 
-## 5.29.0
-
 - Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the
   declared, server-admitted start effect. It carries the verified task reference and target
   ordinary session, plus `bindWake()` for that session's first system input. Caller parameters
   cannot create the port, change its target or authorize later writes. Other service invocations
   receive no handoff port. Use matching Host and client builds for the reviewed handoff declaration.
+
+## 5.30.0
+
+- Add optional tool result policies, a Host-bound paged reference reader and read-only compaction capability pins. Existing tools and engines may omit these fields.
+
+## 5.29.0
+
+- `ExtensionContext.info.stateDir` is an optional private directory for a plugin package in the
+  current profile. The Host creates it, readable only by its owner, the first time a plugin reads
+  it; the path stays the same across package versions and the directory is kept when the package
+  is uninstalled. Built-in extensions do not receive it and keep using their profile data directory.
+- `SessionRef.principal` is the optional owner of the session, resolved by the Host from the same
+  source as session history. It is absent when the owner is unknown and is never empty. It is data
+  about the session, not an authorization grant by itself.
 
 ## 5.28.0
 
@@ -869,6 +886,13 @@ Adds optional `ToolPolicyDecision.allowedBy`. The command-table floor sets it to
 
 
 ## Unreleased
+
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
 
 ### Added (protocol, additive)
 

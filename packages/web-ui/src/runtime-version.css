@@ -2,51 +2,57 @@
   .agnes-runtime-version-row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 12px;
-    border-block-end: 1px solid var(--agnes-line-hairline);
-    font-size: 12px;
+    gap: var(--s12, 12px);
+    padding: 14px var(--s16, 16px);
+    border-block-end: var(--hairline, 1px) solid var(--agnes-line-hairline);
+    font-size: var(--font-size-sm, 13px);
     color: var(--agnes-text-secondary);
   }
   .agnes-runtime-version-identity {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex: none;
   }
   .agnes-runtime-version-mark {
-    width: 24px;
-    height: 24px;
-    background: var(--agnes-brand-primary);
+    width: 20px;
+    height: 20px;
+    background: var(--agnes-brand-mark, var(--agnes-brand-primary));
     mask: url("/brand-mark.png") center / contain no-repeat;
     -webkit-mask: url("/brand-mark.png") center / contain no-repeat;
     flex: none;
   }
   .agnes-runtime-version-identity > div {
-    display: grid;
-    gap: 2px;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .agnes-runtime-version-identity strong {
     color: var(--agnes-text-primary);
-    font-weight: 600;
+    font-weight: var(--font-weight-semibold, 600);
   }
   .agnes-runtime-version-identity code {
-    font-size: 11px;
+    color: var(--agnes-text-tertiary);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--font-size-xs, 12px);
+    font-variant-numeric: tabular-nums;
   }
   .agnes-runtime-version-result {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 12px;
+    gap: var(--s12, 12px);
     min-width: 0;
     margin-inline-start: auto;
   }
   .agnes-runtime-version-state {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 7px;
     margin: 0;
-    line-height: 16px;
+    font-size: var(--font-size-xs, 12px);
+    line-height: 18px;
   }
   .agnes-runtime-version-result > a {
     flex: none;

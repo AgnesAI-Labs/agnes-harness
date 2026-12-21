@@ -146,6 +146,7 @@ export type TestHostOptions = {
   assemblyCause?: import('../src/runtime/assemble/assembly-deps.js').AssemblyCause
   /** Opt out of the production publisher view in tests that deliberately exercise raw Kernel ports. */
   currentRuntime?: import('@agnes/core').KernelOptions['currentRuntime']
+  mediaProvider?: HostOptions['mediaProvider']
   serviceAuthority?: import('@agnes/host-extensions/ext-host/service-invocation').ServiceAuthority
   channelRuntime?: HostOptions['channelRuntime']
   /** Daemon-owned owner client for release-granted bundled applications. */
@@ -199,6 +200,7 @@ export type TestHostOptions = {
   /** Private daemon-owned Skill view, for asserting the production Host request path. */
   mcpManage?: HostOptions['mcpManage']
   pluginManage?: HostOptions['pluginManage']
+  requestMedia?: HostOptions['requestMedia']
   scheduling?: HostOptions['scheduling']
   skillResources?: SkillRuntimeInput
   skillContribution?: HostOptions['skillContribution']
@@ -452,6 +454,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.extensionLoader ? { extensionLoader: o.extensionLoader } : {}),
     ...(o.extensionIsolation ? { extensionIsolation: o.extensionIsolation } : {}),
     ...(o.pluginManage ? { pluginManage: o.pluginManage } : {}),
+    ...(o.requestMedia ? { requestMedia: o.requestMedia } : {}),
     ...(o.scheduling ? { scheduling: o.scheduling } : {}),
     ...(o.mcpManage ? { mcpManage: o.mcpManage } : {}),
     ...(o.extensionIsolationServices ? { extensionIsolationServices: o.extensionIsolationServices } : {}),
@@ -462,6 +465,7 @@ export async function createTestHost(o: TestHostOptions): Promise<TestHost> {
     ...(o.trajectoryFetch ? { trajectoryFetch: o.trajectoryFetch } : {}),
     ...(o.trajectoryResolver ? { trajectoryResolver: o.trajectoryResolver } : {}),
     ...(o.disableSessionTitle ? { disableSessionTitle: true } : {}),
+    ...(o.mediaProvider ? { mediaProvider: o.mediaProvider } : {}),
     ...(o.currentRuntime ? { currentRuntime: o.currentRuntime } : {}),
     // Omission exercises production buildProvider. A script explicitly requests the test model.
     ...(o.provider !== undefined || o.script !== undefined

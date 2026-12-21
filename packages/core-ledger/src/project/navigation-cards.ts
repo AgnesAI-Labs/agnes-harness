@@ -12,12 +12,34 @@ const PROJECTION_ROWS = ['turn/start', 'turn/end', TURN_NAVIGATION_CARD_EVENT]
 export type NavigationCardsRange = { lane: string; afterSeq: Seq; toSeq: Seq }
 export type NavigationCardsPage = { upto: Seq; items: SessionNavigationCard[] }
 export type NavigationCardsPageOptions = {
+  /** Stable identity of one append-only session incarnation. Omit for stateless reads. */
+  checkpointOwner?: object
   limit: number
   fits: (items: SessionNavigationCard[]) => boolean
 }
 
 type PendingCandidate = { seq: Seq; entry: TurnNavigationCard }
-type CompletedTurnCards = { completedSeq: Seq; cards: SessionNavigationCard[] }
+function newProjection() {
+  return {
+    physicalTurns: new Map<number, string>(),
+    pendingByTurn: new Map<string, PendingCandidate[]>(),
+    promotedCountByTurn: new Map<string, number>(),
+    seenCardKeys: new Set<string>(),
+    currentTurnId: undefined as string | undefined,
+  }
+}
+
+// Hold only the logical turn index, dedup keys and unresolved turns. Never retain returned pages.
+const checkpoints = new WeakMap<
+  object,
+  {
+    lane: string
+    cursor: Seq
+    head: Seq
+    fromSeq: Seq
+    state: ReturnType<typeof newProjection>
+  }
+>()
 
 export function projectNavigationCards(
   read: ScanRead<Event>,
@@ -37,29 +59,40 @@ export async function projectNavigationCards(
   const cursor = Math.max(0, afterSeq)
   if (toSeq < 1 || cursor >= toSeq) return page ? { upto: toSeq, items: [] } : []
 
-  const physicalTurns = new Map<number, string>()
-  const pendingByTurn = new Map<string, PendingCandidate[]>()
-  const promotedCountByTurn = new Map<string, number>()
-  const seenCardKeys = new Set<string>()
-  const completedTurns: CompletedTurnCards[] = []
-  let currentTurnId: string | undefined
+  const owner = page?.checkpointOwner
+  const previous = owner && checkpoints.get(owner)
+  // Take exclusive ownership before the first await. Concurrent scans rebuild independently.
+  if (owner) checkpoints.delete(owner)
+  const resume = previous && previous.lane === lane && previous.cursor === cursor && previous.head <= toSeq
+  const state = resume ? previous.state : newProjection()
+  const { physicalTurns, pendingByTurn, promotedCountByTurn, seenCardKeys } = state
+  const items: SessionNavigationCard[] = []
+  const limit = page ? Math.max(0, Math.floor(page.limit)) : Infinity
+  let upto = cursor
+  function save(cursor: Seq, fromSeq: Seq) {
+    if (owner) checkpoints.set(owner, { lane, cursor, head: toSeq, fromSeq, state })
+  }
 
-  for await (const rows of scanPages(read, {
-    fromSeq: 1,
-    toSeq,
-    lane,
-    type: PROJECTION_ROWS,
-    order: 'asc',
-  })) {
+  for await (const rows of scanPages(
+    read,
+    {
+      fromSeq: resume ? previous.fromSeq : 1,
+      toSeq,
+      lane,
+      type: PROJECTION_ROWS,
+      order: 'asc',
+    },
+    page ? 64 : undefined,
+  )) {
     for (const row of rows) {
       if (row.type === TURN_NAVIGATION_CARD_EVENT) {
-        if (currentTurnId === undefined) continue
+        if (state.currentTurnId === undefined) continue
         const entry = turnNavigationCardOf(row)
         if (!entry) continue
-        let bucket = pendingByTurn.get(currentTurnId)
+        let bucket = pendingByTurn.get(state.currentTurnId)
         if (!bucket) {
           bucket = []
-          pendingByTurn.set(currentTurnId, bucket)
+          pendingByTurn.set(state.currentTurnId, bucket)
         }
         bucket.push({ seq: row.seq, entry })
         continue
@@ -74,7 +107,7 @@ export async function projectNavigationCards(
         } | null
         const turnNumber = data?.turn
         if (typeof turnNumber !== 'number' || !Number.isSafeInteger(turnNumber) || turnNumber < 1) {
-          currentTurnId = undefined
+          state.currentTurnId = undefined
           continue
         }
         const continuedTurn =
@@ -84,35 +117,38 @@ export async function projectNavigationCards(
         const continuedId = typeof continuedTurn === 'number' ? physicalTurns.get(continuedTurn) : undefined
         if (continuedId !== undefined) {
           physicalTurns.set(turnNumber, continuedId)
-          currentTurnId = continuedId
+          state.currentTurnId = continuedId
         } else {
           const turnId = `turn:${turnNumber}`
           physicalTurns.set(turnNumber, turnId)
-          currentTurnId = turnId
+          state.currentTurnId = turnId
           if (!pendingByTurn.has(turnId)) pendingByTurn.set(turnId, [])
         }
         continue
       }
 
       if (row.type === 'turn/end') {
-        if (currentTurnId === undefined) continue
+        if (state.currentTurnId === undefined) continue
         const event = normalize(row)
-        const turnId = currentTurnId
-        currentTurnId = undefined
+        const turnId = state.currentTurnId
         const reason = (event.data as { reason?: unknown } | null)?.reason
-        if (reason === 'parked') continue
         const candidates = pendingByTurn.get(turnId)
-        pendingByTurn.delete(turnId)
-        if (reason !== 'completed' || !candidates?.length) continue
+        if (reason !== 'completed' || !candidates?.length) {
+          state.currentTurnId = undefined
+          if (reason !== 'parked') pendingByTurn.delete(turnId)
+          continue
+        }
 
+        const keys = new Set<string>()
         let count = promotedCountByTurn.get(turnId) ?? 0
         const promoted: SessionNavigationCard[] = []
         for (const { seq, entry } of candidates) {
           if (count >= NAVIGATION_CARD_LIMITS.maxCardsPerTurn) break
           const cardKey = `${entry.packageId}\0${entry.card.surface.id}`
-          if (seenCardKeys.has(cardKey)) continue
-          seenCardKeys.add(cardKey)
+          if (seenCardKeys.has(cardKey) || keys.has(cardKey)) continue
+          keys.add(cardKey)
           count += 1
+          if (event.seq <= cursor) continue
           promoted.push({
             seq,
             completedSeq: event.seq,
@@ -123,31 +159,23 @@ export async function projectNavigationCards(
             navigation: structuredClone(entry.card.navigation),
           })
         }
+        if (promoted.length) {
+          if (page && (items.length + promoted.length > limit || !page.fits([...items, ...promoted]))) {
+            // Replay just this turn/end with its candidates intact, even if the next limit changes.
+            save(upto, row.seq)
+            return { upto, items }
+          }
+          items.push(...promoted)
+          upto = event.seq
+        }
+        state.currentTurnId = undefined
+        pendingByTurn.delete(turnId)
+        for (const key of keys) seenCardKeys.add(key)
         promotedCountByTurn.set(turnId, count)
-        if (promoted.length > 0) completedTurns.push({ completedSeq: event.seq, cards: promoted })
       }
     }
   }
 
-  const eligible = completedTurns.filter((turn) => turn.completedSeq > cursor)
-  if (!page) return eligible.flatMap((turn) => turn.cards)
-
-  const limit = Math.max(0, Math.floor(page.limit))
-  const items: SessionNavigationCard[] = []
-  let upto: Seq = cursor
-  let truncated = false
-  for (const turn of eligible) {
-    if (items.length + turn.cards.length > limit) {
-      truncated = true
-      break
-    }
-    const nextItems = [...items, ...turn.cards]
-    if (!page.fits(nextItems)) {
-      truncated = true
-      break
-    }
-    items.push(...turn.cards)
-    upto = turn.completedSeq
-  }
-  return truncated ? { upto, items } : { upto: toSeq, items }
+  save(toSeq, toSeq + 1)
+  return page ? { upto: toSeq, items } : items
 }

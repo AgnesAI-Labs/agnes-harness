@@ -7,6 +7,7 @@ const KEYS: Readonly<Record<string, string>> = {
   SEARCH_RATE_LIMITED: 'errorRate',
   SEARCH_TIMEOUT: 'errorTimeout',
   SEARCH_NETWORK_FAILED: 'errorNetwork',
+  SEARCH_OFFLINE: 'errorNetwork',
   SEARCH_NOT_CONFIGURED: 'errorIncomplete',
   SEARCH_INVALID: 'errorInvalid',
   SEARCH_FAILED: 'testFailed',

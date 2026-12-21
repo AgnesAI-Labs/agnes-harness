@@ -99,7 +99,9 @@ export function runtimeClientTruth(
   const active = new Map<string, Readonly<{ packageId: string; revision: string }>>()
   const backend = new Map<string, Readonly<{ packageId: string; revision: string }>>()
   const referenced = new Map<string, Set<string>>()
-  const readRows = (artifact: RuntimeTargetArtifact | undefined): readonly Readonly<PluginRow>[] | undefined => {
+  const readRows = (
+    artifact: RuntimeTargetArtifact | undefined,
+  ): readonly Readonly<PluginRow>[] | undefined => {
     if (!artifact) return undefined
     try {
       return decodeRuntimeTargetArtifact(artifact).tree.rows
@@ -128,7 +130,9 @@ export function runtimeClientTruth(
   }
   return {
     useArtifact: Boolean(artifacts.lastGood || artifacts.desired || artifacts.previous),
-    ...(selectedRows && artifacts.activeBackendRows ? { activeBackendRows: artifacts.activeBackendRows } : {}),
+    ...(selectedRows && artifacts.activeBackendRows
+      ? { activeBackendRows: artifacts.activeBackendRows }
+      : {}),
     active,
     backend,
     referenced,

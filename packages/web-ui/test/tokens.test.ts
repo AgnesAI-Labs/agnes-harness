@@ -11,7 +11,9 @@ describe('web-ui theme bridge', () => {
     const bridge = readFileSync(resolve(root, 'packages/web-ui/src/tokens.css'), 'utf8')
     const skin = readWebStyleSource(resolve(root, 'packages/web/public/style.css'))
     const references = [...bridge.matchAll(/var\((--[a-z0-9-]+)/g)].map((match) => match[1])
-    const missing = [...new Set(references)].filter((name) => !skin.includes(`${name}:`))
+    const missing = [...new Set(references)].filter(
+      (name) => !skin.includes(`${name}:`) && !bridge.includes(`${name}:`),
+    )
     expect(missing).toEqual([])
   })
 

@@ -20,6 +20,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'firstRun.account': 'Connect a model account',
     'firstRun.accountHelp':
       'Add an account and test the connection before saving. Your API key is stored privately and never displayed again.',
+    'firstRun.invalidEndpoint': 'Enter a full endpoint URL starting with http:// or https:// first.',
     'firstRun.model': 'Choose your default model',
     'firstRun.modelHelp':
       'This account and model will be used for new sessions. Existing sessions keep their choices.',
@@ -92,7 +93,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.fix.credentials':
       'Open Settings → Models and re-enter the API key for an account whose credential is missing or unreadable. Diagnostics never show key values.',
     'doctor.fix.sandbox':
-      'Enable the OS sandbox: Seatbelt on macOS, bubblewrap and user namespaces on Linux. Check Landlock support with agh doctor platform. Unavailable isolation refuses protected commands.',
+      'On Windows, run agh doctor windows-acl --cwd <workspace> to inspect the workspace write restriction. This restriction does not provide full command isolation. On macOS, check Seatbelt. On Linux, check bubblewrap, user namespaces and Landlock with agh doctor platform.',
     'doctor.fix.connection':
       'Start AGH with the same home and profile. If the Web port is busy, choose another with --port.',
     'doctor.fix.disk': 'Free space on the home volume. Review session data before removing any files.',
@@ -122,10 +123,11 @@ export const firstRunCatalog: LocaleCatalog = {
     'firstRun.welcome': '欢迎使用 Agnes Harness',
     'firstRun.welcomeHelp':
       '连接模型、选择默认值，然后开始第一个任务。你可以跳过引导，随时回到设置完成配置。',
-    'firstRun.account': '连接模型账户',
-    'firstRun.accountHelp': '添加账户并测试连接后再保存。密钥保存在私有目录中，写入后不再显示。',
+    'firstRun.account': '连接模型账号',
+    'firstRun.accountHelp': '添加账号并测试连接后再保存。密钥保存在私有目录中，写入后不再显示。',
+    'firstRun.invalidEndpoint': '请先填写以 http:// 或 https:// 开头的完整服务地址。',
     'firstRun.model': '选择默认模型',
-    'firstRun.modelHelp': '新会话将使用此账户和模型；已有会话保留原来的选择。',
+    'firstRun.modelHelp': '新会话将使用此账号和模型；已有会话保留原来的选择。',
     'firstRun.examples': '按需添加能力',
     'firstRun.examplesHelp': '产品应用演示完整行业流程。安装前审阅能力；采纳应用是管理员单独确认的操作。',
     'firstRun.ready': '开始你的第一个任务',
@@ -137,7 +139,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'firstRun.skip': '暂时跳过',
     'firstRun.begin': '开始配置',
     'firstRun.add': '使用自己的 API Key',
-    'firstRun.accountLabel': '模型账户',
+    'firstRun.accountLabel': '模型账号',
     'firstRun.modelLabel': '默认模型',
     'firstRun.review': '想看产品演示？打开智能体',
     'firstRun.start': '开始对话',
@@ -147,7 +149,7 @@ export const firstRunCatalog: LocaleCatalog = {
       '已打开系统文件夹窗口。如果没有看到，它可能在浏览器后面，请查看任务栏或 Dock。也可以在下方手动输入路径，或暂时跳过。',
     'firstRun.pickerCancel': '取消',
     'doctor.title': '运行诊断',
-    'doctor.intro': '检查本地安装状态。只有你主动测试账户时，才会连接模型服务。',
+    'doctor.intro': '检查本地安装状态。只有你主动测试账号时，才会连接模型服务。',
     'doctor.group.environment': '运行环境',
     'doctor.group.data': '数据与安全',
     'doctor.group.isolation': '隔离',
@@ -156,13 +158,13 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.checking': '检查中…',
     'doctor.justNow': '刚刚',
     'doctor.minutesAgo': '{count} 分钟前',
-    'doctor.open.model': '设置 · 模型与账户',
+    'doctor.open.model': '设置 · 模型与账号',
     'doctor.open.plugins': '打开插件',
     'doctor.open.mcp': '打开 MCP',
     'doctor.open.credentials': '设置 · 凭据',
     'doctor.open.isolation': '设置 · 隔离',
     'doctor.run': '检查',
-    'doctor.probe': '测试模型账户',
+    'doctor.probe': '测试模型账号',
     'doctor.test': '测试',
     'doctor.probed': '已测试连接',
     'doctor.loading': '正在检查本地安装…',
@@ -181,7 +183,7 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.check.sandbox': '本地命令隔离',
     'doctor.check.connection': 'Daemon 连接',
     'doctor.check.disk': '磁盘可用空间',
-    'doctor.check.accounts': '模型账户',
+    'doctor.check.accounts': '模型账号',
     'doctor.check.plugins': '插件完整性',
     'doctor.check.mcp': 'MCP 命令隔离',
     'doctor.fix.node': '请使用 Node.js 24.10 或更新版本，然后重启 AGH。',
@@ -191,13 +193,13 @@ export const firstRunCatalog: LocaleCatalog = {
     'doctor.fix.permissions':
       '请检查所有者：私有目录权限应为 0700，凭据和配置文件应为 0600；Windows 请检查私有 ACL。',
     'doctor.fix.credentials':
-      '在设置 → 模型中为凭据缺失或无法读取的账户重新填写 API key。诊断不会显示密钥内容。',
+      '在设置 → 模型与账号中为凭据缺失或无法读取的账号重新填写 API Key。诊断不会显示密钥内容。',
     'doctor.fix.sandbox':
-      '启用系统沙箱：macOS 使用 Seatbelt，Linux 使用 bubblewrap 与用户命名空间。运行 agh doctor platform 可检查 Landlock 支持；隔离不可用时，受保护的命令会被拒绝。',
+      'Windows 可运行 agh doctor windows-acl --cwd <工作区>，只读检查工作区写限制。写限制不提供完整命令隔离。macOS 请检查 Seatbelt。Linux 可运行 agh doctor platform 检查 bubblewrap、用户命名空间和 Landlock。',
     'doctor.fix.connection':
       '使用相同的运行目录和配置档启动 AGH。Web 端口被占用时，可用 --port 选择其他端口。',
     'doctor.fix.disk': '释放运行目录所在磁盘的空间。处理任何文件前，请先审阅会话数据。',
-    'doctor.fix.accounts': '在设置 → 模型中添加或修复并测试模型账户，然后选择默认模型。',
+    'doctor.fix.accounts': '在设置 → 模型与账号中添加或修复并测试模型账号，然后选择默认模型。',
     'doctor.fix.plugins': '在设置中检查插件完整性；启用前先恢复匹配的插件包，不要删除锁文件。',
     'doctor.fix.mcp': '本地 MCP 命令需要可用的沙箱及配置的沙箱预设。启用服务前，请检查 MCP 设置与信任状态。',
     'doctor.count': '已配置 {count} 项',

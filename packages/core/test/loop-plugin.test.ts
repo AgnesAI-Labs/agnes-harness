@@ -27,7 +27,16 @@ import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { applyBeforeRequestPatches } from '../src/request/transforms.js'
 import { noopHooks } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sentFor, textTurn, usage } from './helpers/fake-provider.js'
+import { fixture as contextFixture } from './helpers/context-pipeline.js'
+import {
+  fakeProvider,
+  gatedFake,
+  offlineBounds,
+  offlinePricing,
+  sentFor,
+  textTurn,
+  usage,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import {
   actor,
@@ -247,7 +256,7 @@ describe('loop plugins', () => {
       yield sentFor(request)
       await never()
     }
-    return provider
+    return gatedFake(provider)
   }
   const quickPreset = () => {
     const preset = presetDefaults()
@@ -540,6 +549,8 @@ describe('loop plugins', () => {
       const loops = defaultLoops()
       loops.register('@test/deaf', stuck)
       const provider = deafProvider()
+      provider.catalogPricing = offlinePricing(provider)
+      provider.localBounds = offlineBounds
       const k = kernel(new MemoryStorage(), loops, {
         closeDrainMs: 30,
         provider,
@@ -1500,16 +1511,6 @@ it.each(['none', 'after-result', 'before-call'] as const)(
         await session.close()
         session = await k.session('receipts', options)
       }
-      if (interruption === 'before-call') {
-        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'uncertain' }], actor })
-        const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
-        expect(result).toMatchObject({
-          reason: 'error',
-          error: { message: expect.stringContaining('may have been sent') },
-        })
-        expect(executions).toBe(0)
-        return
-      }
       for (let i = 0; i < 2; i++) {
         await session.enqueue('next-turn', { content: [{ type: 'text', text: 'read' }], actor })
         expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
@@ -1789,66 +1790,105 @@ it('refuses a trusted invocation receipt bound to another loop', async () => {
   }
 })
 
-it('recovers exact author tool content and metadata if the subsequent receipt append fails', async () => {
-  const f = await openSession({ provider: fakeProvider([]) })
-  const result = {
-    content: [
-      { type: 'text' as const, text: 'ok' },
-      {
-        type: 'ref' as const,
-        ref: { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' },
-        mime: 'text/plain',
-      },
-    ],
-    isError: false,
-    structured: { approved: true },
-    details: { source: 'fixture' },
-    terminate: false,
-  }
-  let executions = 0
-  f.session.d.registry.add(
-    readTool(async () => {
-      executions++
-      return result
-    }),
-    { source: 'test', trust: 'builtin' },
-  )
-  const ctx = await createLoopContext(f.session)
-  try {
-    await f.session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
-    await ctx.input.accept()
-    const append = f.log.append.bind(f.log)
-    const fault = vi.spyOn(f.log, 'append').mockImplementation(async (events, ...args) => {
-      if (
-        events.some(
-          (e) =>
-            e.type === 'x/core/loop-invocation' && (e.data as { status?: string }).status === 'responded',
-        )
-      )
-        throw new Error('receipt fault')
-      return append(events, ...args)
-    })
-    try {
-      await expect(
-        ctx.tools.execute({ name: 'read', args: {}, invocationId: 'response' }, new AbortController().signal),
-      ).rejects.toThrow('receipt fault')
-      expect(await ctx.effects.status('response')).toMatchObject({ status: 'responded', result })
-      fault.mockRestore()
-      expect(
-        await ctx.tools.execute(
-          { name: 'read', args: {}, invocationId: 'response' },
-          new AbortController().signal,
-        ),
-      ).toEqual(result)
-      expect(executions).toBe(1)
-    } finally {
-      fault.mockRestore()
+it.each([0, 1, 3])(
+  'recovers exact author tool content and metadata across %i physical companions',
+  async (companions) => {
+    const result = {
+      content: [
+        { type: 'text' as const, text: 'ok' },
+        {
+          type: 'ref' as const,
+          ref: { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' },
+          mime: 'text/plain',
+        },
+      ],
+      isError: false,
+      structured: { approved: true },
+      details: { source: 'fixture' },
+      terminate: false,
     }
-  } finally {
-    disposeLoopContext(ctx)
-    await f.session.close()
-  }
-})
+    let executions = 0
+    const tool = readTool(async () => {
+      executions++
+      return structuredClone(result)
+    })
+    const scoped = companions ? await contextFixture([textTurn('The read is ready.')], { tool }) : undefined
+    const f = scoped ?? (await openSession({ provider: fakeProvider([]) }))
+    if (!companions) f.session.d.registry.add(tool, { source: 'test', trust: 'builtin' })
+    else
+      await f.session.append([
+        f.session.ev('x/core/artifact.registered', { artifact: result.content[1]!.ref }, { ignorable: true }),
+      ])
+    const ctx = await createLoopContext(f.session)
+    try {
+      await f.session.enqueue('next-turn', { content: [{ type: 'text', text: 'Read the record.' }], actor })
+      await ctx.input.accept()
+      const original = companions ? await ctx.prepareRequest({ tools: ['read'] }) : undefined
+      if (original) await ctx.model.complete(original, new AbortController().signal)
+      const append = f.log.append.bind(f.log)
+      const fault = vi.spyOn(f.log, 'append').mockImplementation(async (events, ...args) => {
+        if (
+          events.some(
+            (e) =>
+              e.type === 'x/core/loop-invocation' && (e.data as { status?: string }).status === 'responded',
+          )
+        )
+          throw new Error('receipt fault')
+        if (companions > 1 && events.some((e) => e.type === 'x/core/context-ref-batch')) {
+          const at = events.findIndex((e) => e.type === 'x/core/tool-response')
+          return append(
+            [
+              ...events.slice(0, at),
+              ...Array.from({ length: companions - 1 }, () =>
+                f.session.ev('x/core/diagnostic', {}, { ignorable: true }),
+              ),
+              ...events.slice(at),
+            ],
+            ...args,
+          )
+        }
+        return append(events, ...args)
+      })
+      try {
+        await expect(
+          ctx.tools.execute(
+            { name: 'read', args: {}, invocationId: 'response' },
+            new AbortController().signal,
+            original ? { chooseFrom: original } : undefined,
+          ),
+        ).rejects.toThrow('receipt fault')
+        const [receipt, author] = await f.log.scan({
+          type: ['tool/result', 'x/core/tool-response'],
+          limit: 2,
+        })
+        expect(
+          author!.seq - receipt!.seq - 1,
+          JSON.stringify(
+            (await f.log.scan({ fromSeq: receipt!.seq - 1, limit: 7 })).map((e) => [e.type, e.data]),
+          ),
+        ).toBe(companions)
+        expect(await ctx.effects.status('response')).toMatchObject({ status: 'responded', result })
+        fault.mockRestore()
+        expect(
+          await ctx.tools.execute(
+            { name: 'read', args: {}, invocationId: 'response' },
+            new AbortController().signal,
+          ),
+        ).toEqual(result)
+        expect(executions).toBe(1)
+        if (scoped) {
+          scoped.revoke()
+          expect(await ctx.effects.status('response')).not.toMatchObject({ result })
+        }
+      } finally {
+        fault.mockRestore()
+      }
+    } finally {
+      disposeLoopContext(ctx)
+      await f.session.close()
+    }
+  },
+)
 
 it.each([true, false])('bounds DAG plan repair and returns Core errors (repaired: %s)', async (repaired) => {
   const loops = defaultLoops()

@@ -16,6 +16,7 @@ import type { RowOrigin, RowOriginLookup } from '@agnes/plugin-runtime/host'
 import { type JsonValue, jcs, type ServiceCapability } from '@agnes/protocol'
 import { BUILTIN_HOOK_RANKS } from '../assemble/ext-rows.js'
 import { bestEffort } from '../best-effort.js'
+import { lazyPluginStateDirectory } from '../profile/plugin-state.js'
 import { diagnostic, loadError } from './diagnostics.js'
 import { DisposerBag } from './disposers.js'
 import { ExtensionOwners } from './extension-owners.js'
@@ -28,7 +29,12 @@ import { type Lease, leaseFor, ROW_BOUND_LEASE_TTL_MS } from './lease.js'
 import type { ExtensionStatus } from './managed-host.js'
 import { bindPluginManage } from './plugin-manage-binding.js'
 import type { KernelPorts } from './ports.js'
-import { buildRowExtensionAPI, OBSERVE_HOOK_EVENTS, type RowExtensionApi } from './row-extension-api.js'
+import {
+  buildRowExtensionAPI,
+  OBSERVE_HOOK_EVENTS,
+  type RowExtensionApi,
+  reservedToolError,
+} from './row-extension-api.js'
 
 export type RowExtensionHostOptions = Readonly<{
   /** Called only for a live, verified installed RowOrigin. */
@@ -58,6 +64,8 @@ export type RowExtensionHostOptions = Readonly<{
   }) => Promise<import('@agnes/extension-api').WakeTarget>
   skillInstall?: import('../resources/skill-install-port.js').SkillInstallBridge
   info: ExtensionContext['info']
+  /** Parent of each plugin package's private `info.stateDir`; plugin rows get none when absent. */
+  pluginStateRoot?: string
   log: Logger
   audit?: (kind: string, detail: Record<string, unknown>) => unknown
   order: ExtensionOrder
@@ -90,8 +98,8 @@ export type RowExtensionActivation = Readonly<{
    * so the caller may release them right after the synchronous part returns.
    */
   shutdown(source: string, context: { reason: 'revoke' | 'reload'; lease: LeaseView }): Promise<void>
-  /** True when a tool name belongs to a builtin extension whose row is not `rowId`. */
-  reservedTool(name: string, rowId: string): boolean
+  /** The reserving builtin owner for a conflict with rowId, or a boolean from older hosts. */
+  reservedTool(name: string, rowId: string): boolean | string
   /** Hook events a replacement of the row must register, keyed by row id. */
   governance: ReadonlyMap<string, readonly string[] | 'unreadable'>
 }>
@@ -276,8 +284,8 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
       r.pending.delete(entry)
       if (entry.cancelled) continue
       try {
-        if (entry.kind === 'tool' && activation?.reservedTool(entry.name, r.rowId))
-          throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'tool name is reserved for a builtin extension')
+        const owner = entry.kind === 'tool' && activation?.reservedTool(entry.name, r.rowId)
+        if (owner) throw reservedToolError(entry.name, r.source, owner)
         registrationOf(r, entry)
       } catch (error) {
         r.error = loadError(error, 'factory')
@@ -343,8 +351,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
     const requestPluginManage = options.pluginManage
     const sourceIntegrity = info?.integrity
     const backgroundAuthority = options.sessionWorkAuthority
-    const openStore = options.store
-    const bindWake = options.bindWake
+    const { store: openStore, bindWake, projectionNames, hostGrants } = options
     record.api = buildRowExtensionAPI({
       assertCurrent() {
         if (
@@ -358,20 +365,20 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
       ...(backgroundAuthority && sourceIntegrity
         ? { sessionWorkAuthority: () => backgroundAuthority(origin, sourceIntegrity) }
         : {}),
-      ...(options.projectionNames ? { projectionNames: () => options.projectionNames!(origin) } : {}),
-      ...(options.hostGrants ? { hostGrants: () => options.hostGrants!(origin) } : {}),
+      ...(projectionNames ? { projectionNames: () => projectionNames(origin) } : {}),
+      ...(hostGrants ? { hostGrants: () => hostGrants(origin) } : {}),
       ...(options.sideModels ? { sideModels: options.sideModels } : {}),
       ...(options.subscribeSideModels ? { subscribeSideModels: options.subscribeSideModels } : {}),
       ...(info?.sessionWorkDeclared ? { sessionWorkDeclared: true } : {}),
       ...(info?.sideCallDeclared ? { sideCallDeclared: true } : {}),
       ...(openStore && sourceIntegrity
         ? {
-            store: () =>
+            store: (assertInvocation) =>
               openStore({
                 owner: source,
                 integrity: sourceIntegrity,
                 ...(origin.rowRevision ? { revision: origin.rowRevision } : {}),
-                alive: () => lease.assertAlive('execute'),
+                alive: assertInvocation ?? (() => lease.assertAlive('execute')),
               }),
           }
         : {}),
@@ -458,6 +465,15 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
         ? { hookRank: BUILTIN_HOOK_RANKS.get(rowId) as number }
         : {}),
       info: options.info,
+      ...(options.pluginStateRoot === undefined
+        ? {}
+        : {
+            stateDir: lazyPluginStateDirectory(
+              options.pluginStateRoot,
+              options.info.profileName,
+              origin.packageId,
+            ),
+          }),
       platform: () => activation?.platform ?? FALLBACK_PLATFORM,
       log: options.log,
       attach(kind, name, make) {

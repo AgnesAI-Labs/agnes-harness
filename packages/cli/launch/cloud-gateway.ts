@@ -265,7 +265,8 @@ export function createCloudGateway(ownerOrigin?: string) {
       const value = request.headers[name]
       if (typeof value === 'string') result[name] = value
     }
-    if (!upgrade && request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1') result[PACKAGE_ADDITIVE_UI_HEADER] = '1'
+    if (!upgrade && request.headers[PACKAGE_ADDITIVE_UI_HEADER] === '1')
+      result[PACKAGE_ADDITIVE_UI_HEADER] = '1'
     if (upgrade) Object.assign(result, { connection: 'Upgrade', upgrade: 'websocket' })
     return result
   }

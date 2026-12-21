@@ -447,6 +447,27 @@ describe('reading a screenshot that retention reclaimed', () => {
     ).resolves.toBeUndefined()
   })
 
+  it('bounds originals at 20 MiB before loading and rechecks authority before releasing a marker', async () => {
+    const large = { ...owned, artifact: { ...ref, size: 20 * 1024 * 1024 + 1 } }
+    const { authority, artifacts } = setup(large)
+    const read = createTrustedSessionArtifactReadHandler(
+      {
+        authority,
+        artifacts,
+        limits: { maxArtifactBytes: 100 * 1024 * 1024, maxResponseBytes: 8 },
+        operationTimeoutMs: 1_000,
+      },
+      async () => 'available',
+    )
+    const input = { sessionId: 'session-a', laneId: 'lane-a', ownerId: 'owner-a', sha256: ref.sha256 }
+    await expect(read(input, undefined, Number.MAX_SAFE_INTEGER)).resolves.toEqual({ tooLarge: true })
+    authority.resolve.mockResolvedValueOnce(large).mockResolvedValueOnce(undefined)
+    await expect(read(input, undefined, 4)).resolves.toBeUndefined()
+    for (const limit of [-1, Number.NaN, 1.5])
+      await expect(read(input, undefined, limit)).resolves.toBeUndefined()
+    expect(artifacts.get).not.toHaveBeenCalled()
+  })
+
   it('replies to the worker with the digest and a reclaimed flag only', () => {
     expect(artifactMediaReadReply({ reclaimed: true }, ref.sha256)).toEqual({
       sha256: ref.sha256,

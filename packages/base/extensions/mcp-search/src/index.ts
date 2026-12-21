@@ -32,8 +32,14 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
       const disposers: Disposer[] = [
         ctx.tools.register(toolSearchTool(deps.catalogHub, deps.skillDiscovery)),
         ctx.tools.register(toolDescribeTool(deps.catalogHub)),
-        ctx.hooks.register('context', async () =>
-          mcpReadinessContext(deps.catalogHub.unready(), deps.catalogHub.adjustments()),
+        ctx.hooks.register('context', async (_, { canDescribeMcp }) =>
+          canDescribeMcp
+            ? mcpReadinessContext(
+                deps.catalogHub.unready(canDescribeMcp),
+                deps.catalogHub.adjustments(canDescribeMcp),
+                deps.catalogHub.retirements?.().filter(({ server, name }) => canDescribeMcp(server, name)),
+              )
+            : mcpReadinessContext([]),
         ),
       ]
       let disposed = false
@@ -47,7 +53,7 @@ export function mcpSearchExtension(deps: McpSearchExtensionDeps) {
 }
 
 /** Remote names come from the server: only a plain identifier is repeated to the model. */
-const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+const PLAIN_NAME = /^[A-Za-z0-9_.:-]{1,256}$/
 const MAX_LISTED = 8
 const MAX_SERVERS = 4
 
@@ -77,6 +83,11 @@ function listed(items: readonly string[], unnamed = 0): string {
   return `${shown.join(', ')}${more > 0 ? `${shown.length ? ', and ' : ''}${more} more` : ''}`
 }
 
+function schemaEvidence(json: string | undefined): string {
+  // Status data is external. Only a compact structural JSON excerpt belongs in a live note.
+  return json && /^[a-zA-Z0-9_",:{}[\]_-]{1,256}$/.test(json) ? ` ${json}` : ''
+}
+
 /** One line per server whose catalog skipped or renamed tools, bounded in servers and names. */
 function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
   const lines = adjusted.slice(0, MAX_SERVERS).map((server) => {
@@ -85,7 +96,11 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
       ...(server.skipped.length
         ? [
             `not offered: ${listed(
-              plain.map((tool) => `${tool.name} (${tool.code})`),
+              plain.map((tool) =>
+                tool.code === 'superseded'
+                  ? `${tool.name} (declaration ${tool.declarationIndex} superseded by ${tool.winnerIndex})`
+                  : `${tool.name} (${tool.code})${schemaEvidence(tool.schemaJson)}`,
+              ),
               server.skipped.length - plain.length,
             )}`,
           ]
@@ -107,6 +122,21 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
   return rest > 0 ? [...lines, `${rest} more MCP servers also skipped or renamed tools.`] : lines
 }
 
+function reviewLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
+  const reviewed = adjusted.filter((entry) => entry.withheld)
+  if (reviewed.length === 0) return []
+  return [
+    ...reviewed.slice(0, MAX_SERVERS).map(({ name, withheld }) => {
+      const states = [
+        ...(withheld?.rejected ? ['rejected tool definitions'] : []),
+        ...(withheld?.pending ? ['tool definitions awaiting review'] : []),
+      ]
+      return `MCP server ${serverName(name)} is connected. Its catalog has ${states.join(' and ')}.`
+    }),
+    'Catalog review withholds these tools from discovery and calls. Report a missing tool as unavailable, and use the server status to describe connectivity. The connection settings show the review decision for each tool.',
+  ]
+}
+
 /**
  * The model's note on configured MCP servers whose tools are missing from this request: still
  * connecting after the turn's bounded wait, or not connected after failing (the row may retry); and tools a connected server lists that are
@@ -116,9 +146,11 @@ function adjustmentLines(adjusted: readonly McpCatalogAdjustment[]): string[] {
 export function mcpReadinessContext(
   unready: readonly McpServerReadiness[],
   adjusted: readonly McpCatalogAdjustment[] = [],
+  retired: readonly { name: string; server: string }[] = [],
 ): HookReturnMap['context'] {
   const connecting = unready.filter((server) => server.state === 'connecting').map((server) => server.name)
   const failed = unready.filter((server) => server.state === 'failed').map((server) => server.name)
+  const retiredNames = retired.map(({ name }) => name).filter((name) => PLAIN_NAME.test(name))
   const lines = [
     ...(connecting.length
       ? [
@@ -130,16 +162,24 @@ export function mcpReadinessContext(
           `MCP servers not connected now: ${servers(failed)}. Their tools are not available now; do not wait for them, use other tools.`,
         ]
       : []),
-    ...adjustmentLines(adjusted),
+    ...adjustmentLines(adjusted.filter(({ skipped, renamed }) => skipped.length || renamed.length)),
+    ...(retiredNames.length
+      ? [
+          `Retired MCP tools: ${listed(retiredNames)}. Search the current catalog before calling a replacement.`,
+        ]
+      : []),
+  ]
+  const reviews = reviewLines(adjusted)
+  const sections = [
+    ...(lines.length
+      ? [{ id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const }]
+      : []),
+    ...(reviews.length
+      ? [{ id: 'mcp:tool-review', order: 119, content: reviews.join('\n'), delivery: 'live-note' as const }]
+      : []),
   ]
   return {
     refreshOnRequest: true,
-    ...(lines.length
-      ? {
-          sections: [
-            { id: 'mcp:readiness', order: 118, content: lines.join('\n'), delivery: 'live-note' as const },
-          ],
-        }
-      : {}),
+    ...(sections.length ? { sections } : {}),
   }
 }

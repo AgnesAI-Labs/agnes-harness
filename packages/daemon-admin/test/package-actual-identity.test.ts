@@ -108,23 +108,47 @@ describe('runningPackageIdentity', () => {
     const pkg = {
       ...installed('1.1.0', V2),
       contributions: [
-        { kind: 'client' as const, id: 'plugin/primary', rowId: 'ext:acme/primary', path: './agnes.client.json',
-          client: { id: 'primary', entry: './index.js' } },
-        { kind: 'client' as const, id: 'plugin/other', rowId: 'ext:acme/other', path: './other/agnes.client.json',
-          client: { id: 'other', entry: './index.js' } },
+        {
+          kind: 'client' as const,
+          id: 'plugin/primary',
+          rowId: 'ext:acme/primary',
+          path: './agnes.client.json',
+          client: { id: 'primary', entry: './index.js' },
+        },
+        {
+          kind: 'client' as const,
+          id: 'plugin/other',
+          rowId: 'ext:acme/other',
+          path: './other/agnes.client.json',
+          client: { id: 'other', entry: './index.js' },
+        },
       ],
     }
-    const target = (rowId: string, revision: string) => encodeRuntimeTargetArtifact(buildRuntimeTarget({
-      rows: [row(rowId, `${PACKAGE_ID}@${V2}/client/plugin/primary`, revision)],
-      resources: { mcp: [], skills: {} },
-      resourceRevision: 'b'.repeat(64),
-      compositeRevision: 'c'.repeat(64),
-    }))
-    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:primary`, V2), packageId: PACKAGE_ID, pkg }))
-      .toEqual({ integrity: V2, version: '1.1.0' })
-    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:primary`, V1), packageId: PACKAGE_ID, pkg }))
-      .toBeUndefined()
-    expect(runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:other`, V2), packageId: PACKAGE_ID, pkg }))
-      .toBeUndefined()
+    const target = (rowId: string, revision: string) =>
+      encodeRuntimeTargetArtifact(
+        buildRuntimeTarget({
+          rows: [row(rowId, `${PACKAGE_ID}@${V2}/client/plugin/primary`, revision)],
+          resources: { mcp: [], skills: {} },
+          resourceRevision: 'b'.repeat(64),
+          compositeRevision: 'c'.repeat(64),
+        }),
+      )
+    expect(
+      runningPackageIdentity({
+        lastGood: target(`web:${PACKAGE_ID}:primary`, V2),
+        packageId: PACKAGE_ID,
+        pkg,
+      }),
+    ).toEqual({ integrity: V2, version: '1.1.0' })
+    expect(
+      runningPackageIdentity({
+        lastGood: target(`web:${PACKAGE_ID}:primary`, V1),
+        packageId: PACKAGE_ID,
+        pkg,
+      }),
+    ).toBeUndefined()
+    expect(
+      runningPackageIdentity({ lastGood: target(`web:${PACKAGE_ID}:other`, V2), packageId: PACKAGE_ID, pkg }),
+    ).toBeUndefined()
   })
 })
