@@ -69,7 +69,9 @@ export function HomeEntriesNav({
   const adopted = effectiveApplication()
   const nav = adopted?.presentation?.navigation
   const activePackage = adopted ? application?.selection?.packageId : undefined
-  const additivePages = adopted ? [] : homeEntries.additivePages()
+  const additivePages = homeEntries
+    .additivePages()
+    .filter(({ ref }) => !activePackage || !ref.startsWith(`${activePackage}#`))
   let entries = homeEntries.entries().filter((entry) => {
     if (homeEntries.isAdditive(entry)) return false
     if (nav?.hideBuiltin?.some((id) => id === entry.id)) return false
@@ -81,7 +83,7 @@ export function HomeEntriesNav({
   const references = new Map(
     (nav?.entries ?? []).flatMap((ref) => {
       const entry = resolveHomeEntry(ref)
-      return entry ? [[entry.id, ref] as const] : []
+      return entry && entries.includes(entry) ? [[entry.id, ref] as const] : []
     }),
   )
   const order = [...references.keys()]
@@ -93,11 +95,15 @@ export function HomeEntriesNav({
     })
     .map((entry, order) => ({ ...entry, order }))
   const { inline, more } = homeEntryGroups(entries)
-  const isCurrent = (entry: HomeEntry) =>
-    !quiet &&
-    !ui.sidebar &&
-    requested?.id === entry.id &&
-    (!requested.pageRef || resolveHomeEntry(requested.pageRef) === homeEntries.get(entry.id))
+  const currentEntry = requested?.pageRef
+    ? resolveHomeEntry(requested.pageRef)
+    : requested
+      ? homeEntries.get(requested.id)
+      : undefined
+  const isCurrent = (entry: HomeEntry, ref?: string) => {
+    const canonical = ref ? resolveHomeEntry(ref) : homeEntries.get(entry.id)
+    return !quiet && !ui.sidebar && currentEntry !== undefined && currentEntry === canonical
+  }
   const open = (entry: HomeEntry, ref = references.get(entry.id)) => {
     pluginUiEntries.close('sidebar')
     if (ref) homeNavigation.openRef(ref)
@@ -111,7 +117,7 @@ export function HomeEntriesNav({
         className="home-entry"
         data-testid={`home-entry-${entry.id}`}
         aria-label={entryLabel(entry, t)}
-        aria-current={isCurrent(entry) ? 'page' : undefined}
+        aria-current={isCurrent(entry, ref) ? 'page' : undefined}
         onClick={() => open(entry, ref)}
       >
         <Icon name={entryIcon(entry)} />
@@ -135,11 +141,11 @@ export function HomeEntriesNav({
   const navigation =
     entries.length > 0 || additivePages.length > 0 || children ? (
       <nav
-        className={additivePages.length ? 'home-entries home-entries--additive' : 'home-entries'}
+        className={!adopted && additivePages.length ? 'home-entries home-entries--additive' : 'home-entries'}
         aria-label={t('home.entries.nav')}
         data-testid="home-entries"
       >
-        {inline.map((entry) => renderEntry(entry))}
+        {inline.map((entry) => renderEntry(entry, references.get(entry.id)))}
         {more.length > 0 && (
           <Tooltip title={t('home.entry.more')}>
             <Menu
@@ -150,7 +156,11 @@ export function HomeEntriesNav({
                   className="home-entry"
                   data-testid="home-entry-more"
                   aria-label={t('home.entry.more')}
-                  aria-current={ui.sidebar || more.some(isCurrent) ? 'page' : undefined}
+                  aria-current={
+                    ui.sidebar || more.some((entry) => isCurrent(entry, references.get(entry.id)))
+                      ? 'page'
+                      : undefined
+                  }
                 >
                   <Icon name="ellipsis" />
                   <span className="home-entry-label">{t('home.entry.more')}</span>
@@ -160,7 +170,7 @@ export function HomeEntriesNav({
                 ...more.map((entry) => ({
                   id: entry.id,
                   label: t(entry.titleKey),
-                  onSelect: () => open(entry),
+                  onSelect: () => open(entry, references.get(entry.id)),
                 })),
                 ...pluginUiMenuItems(sidebarExtensions, openExtension, extensionLabel),
               ]}

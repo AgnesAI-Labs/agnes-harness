@@ -173,7 +173,7 @@ Existing packages that keep a minimal `agnes.application` with only `id` and `pr
 
 Do not declare presentation roles, slots, legacy row IDs, or example pages on that client. Register the reviewed pages with `ctx.homeEntries.register` and optional session panels with `ctx.workbenchPanels.register`. The host admits these contributions after separate review. The declaration alone does not authorize code, and editable sources do not qualify. See [adding and revoking plugin interfaces](../guide/packages.md#add-plugin-interface).
 
-Approval leaves the current application, navigation choices, skin, and defaults in place. Clearing an application or its interface roles does not revoke these approvals.
+Approval leaves the current application, navigation choices, skin, and defaults in place. Approved additive sidebar entries remain visible in the sidebar alongside any adopted application, placed after the adopted application's entries and host built-in entries, and are unaffected by `hideBuiltin`. Clearing an application or its interface roles does not revoke these approvals.
 
 Manage sidebar-only plugins that omit `agnes.application` from install review and plugin details. For a qualifying installed package that declares a minimal `agnes.application`, its **Agents** card opens the workbench once its interface is available, or opens plugin details for review before that. To adopt a full application, use **Settings → Application**.
 
