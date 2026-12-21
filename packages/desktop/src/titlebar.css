@@ -9,6 +9,13 @@
     --agh-desktop-caption-inset: env(titlebar-area-height, 36px);
   }
 
+  html[data-agh-desktop-chrome="mac"] {
+    /* Match the native button center: Electron y=24 plus half of the 14px button. */
+    --agh-mac-caption-center: 31px;
+    --agh-mac-caption-height: 46px;
+    --agh-desktop-caption-inset: var(--agh-mac-caption-height);
+  }
+
   html[data-agh-desktop-chrome]:has(:fullscreen) {
     --agh-desktop-caption-inset: 0px;
   }
@@ -24,31 +31,30 @@
     height: calc(100dvh - var(--agh-desktop-caption-inset) - var(--agh-workbench-block-margin, 0px));
   }
 
-  @media (min-width: 901px) {
-    /* The new conversation sheet extends behind the draggable caption. Its controls still start
-       below the caption, and the sidebar keeps the native window-control inset. */
-    html[data-agh-desktop-chrome="mac"]
-      body:has(> #agh-desktop-chrome:not([hidden]))
-      #app-root > #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
-      height: calc(100dvh - var(--agh-workbench-block-margin, 0px));
-      margin-top: calc(-1 * var(--agh-desktop-caption-inset));
-      border-top: var(--agh-desktop-caption-inset) solid transparent;
-    }
-
-    html[data-agh-desktop-chrome="mac"]
-      body:has(#app-root > #main-content:not([data-home-page]) #empty-state:not([hidden])) {
-      background-color: var(--agnes-bg-app-sidebar);
-    }
-
-    html[data-agh-desktop-chrome="mac"]
-      body:has(#app-root > #main-content:not([data-home-page]) #empty-state:not([hidden]))
-      #agh-desktop-chrome {
-      background: transparent;
-    }
-  }
-
   html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .agh-top-progress {
     top: var(--agh-desktop-caption-inset);
+  }
+
+  @media (min-width: 901px) {
+    html[data-agh-desktop-chrome="mac"]
+      body[data-agnes-region="app"]:has(> #agh-desktop-chrome:not([hidden])) {
+      &:not([data-agh-active-backend="cloud"]):has(> #app-root > #main-content) {
+        /* Extend the sheet only; keep its controls below the reserved inset. */
+        & > #app-root > #main-content {
+          height: calc(100dvh - var(--agh-workbench-block-margin, 0px));
+          margin-top: calc(-1 * var(--agh-desktop-caption-inset));
+          border-top: var(--agh-desktop-caption-inset) solid transparent;
+        }
+
+        & > #agh-desktop-chrome {
+          background: transparent;
+        }
+
+        & .agh-top-progress {
+          top: 0;
+        }
+      }
+    }
   }
 
   html[data-agh-desktop-chrome] body:has(> #agh-desktop-chrome:not([hidden])) .skip-link:focus {
@@ -92,8 +98,61 @@
   }
 
   html[data-agh-desktop-chrome="mac"] #agh-desktop-chrome .agh-desktop-caption {
-    left: 76px;
+    left: 6rem;
     right: 0;
+    height: var(--agh-mac-caption-height);
+    gap: var(--s4);
+    padding-inline: 0;
+    padding-top: calc(2 * var(--agh-mac-caption-center) - var(--agh-mac-caption-height));
+  }
+
+  @media (min-width: 901px) {
+    html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
+      body[data-agnes-region="app"]:not(.sidebar-collapsed):has(> #agh-desktop-chrome:not([hidden])):has(
+        > #app-root > .sidebar
+      ) {
+      --agh-desktop-caption-inset: 36px;
+
+      & > #app-root > .sidebar {
+        margin-top: calc(-1 * var(--agh-desktop-caption-inset));
+        padding-top: calc(var(--s20) + var(--agh-desktop-caption-inset));
+      }
+
+      &
+        .sidebar
+        :is(.sidebar-head, .sidebar-search)
+        > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
+        top: calc(var(--agh-mac-caption-center) - var(--s28) / 2);
+        -webkit-app-region: no-drag;
+      }
+
+      & .sidebar-head > .agh-tooltip-anchor:has(> .sidebar-close) {
+        inset-inline-end: var(--s16);
+      }
+
+      & .sidebar-search > .agh-tooltip-anchor:has(> #session-search) {
+        inset-inline-end: calc(var(--s16) + var(--s28) + var(--s4));
+      }
+
+      & > #agh-desktop-chrome {
+        pointer-events: none;
+
+        /* Preserve window dragging above the workbench without covering its controls. */
+        &::after {
+          content: "";
+          position: absolute;
+          inset: 0 0 0 288px;
+          pointer-events: auto;
+          -webkit-app-region: drag;
+        }
+
+        & .agh-desktop-caption {
+          right: auto;
+          width: 6rem;
+          pointer-events: auto;
+        }
+      }
+    }
   }
 
   #agh-desktop-chrome .agh-desktop-mark {
@@ -104,6 +163,10 @@
     margin-inline-end: 6px;
     object-fit: contain;
     pointer-events: none;
+  }
+
+  html[data-agh-desktop-chrome="mac"] #agh-desktop-chrome .agh-desktop-mark {
+    display: none;
   }
 
   html[data-agh-desktop-chrome]:not(.dark) #agh-desktop-chrome .agh-desktop-mark {

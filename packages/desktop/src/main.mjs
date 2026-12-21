@@ -238,7 +238,7 @@ function focusWorkbench() {
     minHeight: 540,
     titleBarStyle: 'hidden',
     ...(macOS
-      ? { trafficLightPosition: { x: 14, y: 11 } }
+      ? { trafficLightPosition: { x: 18, y: 24 } }
       : { titleBarOverlay: captionColors(), autoHideMenuBar: true }),
     icon,
     show: false,
