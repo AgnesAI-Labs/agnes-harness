@@ -18,8 +18,14 @@
 # reply suggestion. Nobody reads either in an unattended run, and neither is ever sent to the model.
 # Benchmark runs of this preset are given the task's own time limit (`agh -p --timeout`), so the model
 # is told the limit at the start, reminded at 50%, 75% and 90% of it, and no command wait outlasts it.
-# Benchmark runs of this preset leave the reasoning effort to the endpoint's default (`thinking=off`
-# in the runner sends no `reasoning_effort`; the model still reasons).
+# Benchmark runs of this preset leave the reasoning effort unset so the endpoint's own default
+# applies (`thinking=off` in the runner configures no thinking level on the self-declared model
+# and sends no `reasoning_effort` wire field; the model still reasons at its default depth).
+# Note on Arena Lite 25 (and Full 62) comparability: official leaderboard entries have
+# `reasoning_effort: "max"` forced by the evaluation proxy, whereas `lean` benchmark runs omit
+# `reasoning_effort` (~35% lower reasoning-token cost; Lite 25 89%-93% / $0.0282-$0.0299 vs
+# forced-`max` 90.0% / $0.0423, Full 62 68.1% / $0.0971 vs forced-`max` 64.9% / $0.1358).
+# State this effort setting explicitly when reporting against forced-`max` leaderboard numbers.
 # The line below is read by the benchmark runner, not by the preset loader.
 # bench-run: time_limit=task thinking=off
 name: lean
