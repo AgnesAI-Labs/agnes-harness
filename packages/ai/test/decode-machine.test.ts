@@ -144,6 +144,8 @@ describe('decode machine', () => {
   it('does not promote a call to a tool that was not disclosed', () => {
     const raw = '<function=rm_rf><parameter=path>/</parameter></function>'
     expect(merge(run(raw))).toEqual([{ type: 'text_delta', delta: raw }])
+    const inline = '{"name":"other","args":{"path":"}"}}'
+    expect(run(inline)).toEqual([{ type: 'text_delta', delta: inline }])
   })
 
   // Reasoning is where a model weighs a call it may decline, so the same syntax there stays reasoning,
@@ -174,6 +176,66 @@ describe('decode machine', () => {
       { type: 'text_delta', delta: qwen },
       { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(qwen) },
     ])
+
+    const inline = "{'name':'read','args':{'path':'a\\\\}}'}}"
+    expect(run(inline, 'text', 1, native)).toEqual([
+      { type: 'text_delta', delta: inline },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(inline) },
+    ])
+    expect(run(inline, 'text', 1, { ...ctx(), recover: ['lenient_json'] })).toEqual([
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-0', name: 'read', args: { path: 'a\\}}' }, ordinal: 0 },
+        via: 'lenient_json',
+      },
+    ])
+  })
+
+  it('continues or finishes the same inline capture independently across an escape', () => {
+    const prefix = '  {"name":"read","args":{"nested":{"path":"a\\'
+    const { state } = step(createState(), { kind: 'text', delta: prefix }, ctx())
+    Object.freeze(state.capture)
+    Object.freeze(state)
+    const branch = step(state, { kind: 'text', delta: '"}}}' }, ctx())
+    expect(branch.events).toEqual([])
+    expect(finish(state, ctx()).events).toEqual([
+      { type: 'text_delta', delta: prefix },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(prefix) },
+    ])
+    const suffix = 'n}"}}}'
+    expect(step(state, { kind: 'thinking', delta: suffix }, ctx()).events).toEqual([
+      { type: 'thinking_delta', delta: prefix + suffix },
+      { type: 'deviation', rule: 'unparsed', sampleHash: sha256Hex(prefix + suffix) },
+    ])
+    expect(step(branch.state, { kind: 'text', delta: '"}}}tail' }, ctx()).events).toEqual([
+      {
+        type: 'toolcall_end',
+        call: { toolUseId: 'dc-0', name: 'read', args: { nested: { path: 'a"}}}' } }, ordinal: 0 },
+        via: 'inline_json',
+      },
+      { type: 'text_delta', delta: 'tail' },
+    ])
+  })
+
+  it('uses the current public capture and pending text when resuming an inline call', () => {
+    const { state } = step(createState(), { kind: 'text', delta: '{"name":"read"' }, ctx())
+    const { capture } = state
+    if (!capture) throw new Error('expected an inline capture')
+    const expected = run('{"name":"read"}', 'text', 100)
+    expect(step({ ...state, capture: { ...capture } }, { kind: 'text', delta: '}' }, ctx()).events).toEqual(
+      expected,
+    )
+    const pending = ' "read'
+    const end = { kind: 'text', delta: '"}' } as const
+    expect(step({ ...state, pending }, end, ctx()).events).toEqual(expected)
+    state.pending = pending
+    expect(step(state, end, ctx()).events).toEqual(expected)
+    state.pending = '"read"'
+    capture.opened = '{{"key":'
+    expect(step(state, { kind: 'text', delta: '}' }, ctx()).events).toEqual([])
+    capture.opened = '{"name":'
+    capture.rule = { ...capture.rule, closeAt: (text) => text.indexOf('!') }
+    expect(step(state, { kind: 'text', delta: '!' }, ctx()).events).toEqual(expected)
   })
 
   // Text that carried a call shape past every rule is the case a deviation exists to count: the
@@ -202,6 +264,19 @@ describe('decode machine', () => {
     const out = merge(run(raw, 'text', 4096))
     expect(out.map((e) => e.type)).toEqual(['text_delta'])
     expect(out).toEqual([{ type: 'text_delta', delta: raw }])
+
+    const opened = '{"name":'
+    const pending = '"read"'.padEnd(CAPTURE_MAX)
+    const atLimit = step(createState(), { kind: 'text', delta: opened + pending }, ctx())
+    expect(atLimit.events).toEqual([])
+    expect(step(atLimit.state, { kind: 'text', delta: '}' }, ctx()).events).toEqual(
+      run('{"name":"read"}', 'text', 100),
+    )
+    const over = step(atLimit.state, { kind: 'text', delta: ' ' }, ctx())
+    expect(over.events).toEqual([{ type: 'text_delta', delta: `${opened}${pending} ` }])
+    expect(step(over.state, { kind: 'text', delta: '}' }, ctx()).events).toEqual([
+      { type: 'text_delta', delta: '}' },
+    ])
   })
 
   // PARSER_VERSION is stamped into every format/deviation ledger row and was asserted nowhere.
