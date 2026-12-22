@@ -70,6 +70,8 @@ it('lists changed files in one row each and opens a numbered diff with versions 
   })
   const scene = change({ path: 'scene.svg', added: undefined, removed: undefined, diffStatus: 'binary' })
   const files = [change({}), theme, scene]
+  let currentRevision = hash('c')
+  let viewerChanged = false
   const workspaceChanges = vi.fn(async (input: { scope: string; path?: string }) => ({
     scope: input.scope,
     revision: hash('r'),
@@ -81,14 +83,23 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     unrecorded: true,
     files: input.scope === 'turn' ? [theme] : files,
     ...(input.path === 'styles/theme.css'
-      ? { selected: { ...theme, beforeRevision: hash('b'), diff: themeDiff } }
+      ? { selected: { ...theme, currentRevision, viewerChanged, beforeRevision: hash('b'), diff: themeDiff } }
       : input.path === 'boot-portal.html'
         ? { selected: { ...change({}), beforeRevision: hash('b'), diff: '+<!DOCTYPE html>\n' } }
         : input.path === 'scene.svg'
           ? { selected: { ...scene, beforeRevision: hash('b') } }
           : {}),
   }))
-  const workspaceRead = vi.fn(async () => ({ text: 'now 1\nnow 2\n', binary: false, truncated: false }))
+  const original = { revision: currentRevision, text: 'now 1\nnow 2\n', binary: false, truncated: false }
+  let finishRead: (() => void) | undefined
+  const workspaceRead = vi
+    .fn(async () => original)
+    .mockImplementationOnce(
+      () =>
+        new Promise<typeof original>((resolve) => {
+          finishRead = () => resolve(original)
+        }),
+    )
   const session = { id: 's', workspaceChanges, workspaceRead } as unknown as Session
   const host = document.createElement('div')
   document.body.append(host)
@@ -121,7 +132,7 @@ it('lists changed files in one row each and opens a numbered diff with versions 
 
     flushSync(() => second?.click())
     await vi.waitFor(() => expect(host.querySelector('[data-testid=changes-diff]')).not.toBeNull())
-    expect(second?.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('[data-path="styles/theme.css"]')?.getAttribute('aria-pressed')).toBe('true')
     expect(host.querySelector('.workbench-change-head')?.textContent).toContain('第 3 轮 · write')
     // Freshness notices sit in a strip under the diff header.
     expect(host.querySelector('.workbench-change-head + .workbench-strip')?.textContent).toBe(
@@ -139,14 +150,53 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     expect(host.querySelector('[data-testid=changes-diff-fold]')).toBeNull()
     flushSync(() => (host.querySelector('[data-testid=changes-version-before]') as HTMLInputElement).click())
     expect(lines().map((line) => line.dataset.kind)).not.toContain('add')
+    const refresh = () =>
+      flushSync(() => host.querySelector<HTMLButtonElement>('[data-testid=changes-refresh]')?.click())
+    const preview = () => host.querySelector('.workbench-change-preview')?.textContent
     flushSync(() => (host.querySelector('[data-testid=changes-version-current]') as HTMLInputElement).click())
-    await vi.waitFor(() =>
-      expect(host.querySelector('[data-testid=changes-diff]')?.textContent).toContain('now 2'),
-    )
+    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.files.loading')))
     expect(workspaceRead).toHaveBeenCalledWith('styles/theme.css')
+    viewerChanged = true
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.changes.viewerChanged')))
+    expect(preview()).toContain(context.t('workbench.files.loading'))
+
+    currentRevision = hash('d')
+    workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'external edit' })
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain('external edit'))
+    finishRead?.()
+    viewerChanged = false
+    refresh()
+    await vi.waitFor(() => expect(preview()).not.toContain(context.t('workbench.changes.viewerChanged')))
+    expect(preview()).toContain('external edit')
+    expect(preview()).not.toContain('now 2')
+    expect(preview()).not.toContain('new line')
+
+    currentRevision = hash('e')
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.error')))
+    expect(preview()).not.toContain('external edit')
+    expect(preview()).not.toContain('now 2')
+    workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'latest text' })
+    workspaceChanges.mockRejectedValueOnce(new Error('denied'))
+    refresh()
+    await vi.waitFor(() => expect(host.querySelector('.workbench-change-preview')).toBeNull())
+    expect(host.textContent).toContain(context.t('workbench.error'))
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain('latest text'))
+
+    currentRevision = hash('f')
+    workspaceRead.mockRejectedValueOnce(new Error('read failed'))
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.error')))
+    expect(preview()).not.toContain('latest text')
+    workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'recovered text' })
+    refresh()
+    await vi.waitFor(() => expect(preview()).toContain('recovered text'))
 
     // A new file has no "before" version.
-    flushSync(() => first?.click())
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-path="boot-portal.html"]')?.click())
     await vi.waitFor(() =>
       expect(host.querySelector('[data-testid=changes-diff]')?.textContent).toContain('DOCTYPE'),
     )
@@ -156,7 +206,7 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     expect((host.querySelector('[data-testid=changes-version-after]') as HTMLInputElement).checked).toBe(true)
 
     // A binary change says why there is no diff, but its current version can still be read.
-    flushSync(() => third?.click())
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-path="scene.svg"]')?.click())
     await vi.waitFor(() =>
       expect(host.querySelector('.workbench-change-preview')?.textContent).toContain(
         '此更改包含二进制数据，无法显示文本差异。',
@@ -179,6 +229,73 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     host.remove()
   }
 })
+
+it.each(['after', 'current'])(
+  'clears the %s preview on a failed changes read and recovers',
+  async (version) => {
+    const selected = { ...change({}), diff: '+recorded edit\n' }
+    let unrecorded = true
+    let text = 'current text'
+    const workspaceChanges = vi.fn(async () => ({ files: [selected], selected, unrecorded }))
+    const session = {
+      id: 'review',
+      workspaceChanges,
+      workspaceRead: async () => ({
+        revision: selected.currentRevision,
+        text,
+        binary: false,
+        truncated: false,
+      }),
+    } as unknown as Session
+    const context = {
+      t: createCatalogTranslator(workbenchLocaleCatalog, 'en'),
+      selection: { sessionId: session.id, path: selected.path },
+      data: { session, mention: vi.fn() },
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const preview = () => host.querySelector('[data-testid=changes-diff]')?.textContent
+    const refresh = () =>
+      flushSync(() => host.querySelector<HTMLButtonElement>('[data-testid=changes-refresh]')?.click())
+    try {
+      renderRegion(host, <ChangesPanel context={context} />)
+      await vi.waitFor(() => expect(preview()).toContain('recorded edit'))
+      if (version === 'current') {
+        flushSync(() =>
+          host.querySelector<HTMLInputElement>('[data-testid=changes-version-current]')?.click(),
+        )
+        await vi.waitFor(() => expect(preview()).toContain('current text'))
+        unrecorded = false
+        text = 'unexpected reread'
+        window.dispatchEvent(new Event('focus'))
+        await vi.waitFor(() => expect(host.textContent).toContain(context.t('workbench.changes.footer')))
+        expect(preview()).toContain('current text')
+      }
+
+      workspaceChanges.mockRejectedValueOnce(new Error('denied'))
+      refresh()
+      await vi.waitFor(() => expect(host.textContent).toContain(context.t('workbench.error')))
+      expect(host.querySelector('[data-testid=changes-summary]')).toBeNull()
+      expect(host.querySelector('.workbench-changes-body')?.textContent).toBe('')
+      expect(
+        host.querySelector(
+          '[data-testid=changed-file], [data-testid=changes-mention], [data-testid=changes-provenance]',
+        ),
+      ).toBeNull()
+      expect(host.textContent).toContain(context.t('workbench.changes.footer'))
+      text = 'restored text'
+      const retry = [...host.querySelectorAll('button')].find(
+        (button) => button.textContent === context.t('workbench.retry'),
+      )
+      flushSync(() => retry?.click())
+      await vi.waitFor(() => expect(preview()).toContain(version === 'current' ? text : 'recorded edit'))
+      expect(host.textContent).not.toContain(context.t('workbench.error'))
+      expect(host.querySelector('[data-testid=changes-mention]')).not.toBeNull()
+    } finally {
+      unmountRegion(host)
+      host.remove()
+    }
+  },
+)
 
 it.each([false, true])(
   'pauses changes polling and catches up once (read in flight: %s)',

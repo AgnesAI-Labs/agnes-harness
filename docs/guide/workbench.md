@@ -12,6 +12,8 @@ If the terminal screen fails to load, use **Retry** inside its tab. Workbench ta
 
 Changes and Terminal pause UI polling while the browser page is hidden and catch up when you return. Background jobs and terminal processes continue running.
 
+In the Changes panel, **Current** reloads the file when it changes. If the panel cannot load changes, it clears the previous list and preview. Refresh to try again.
+
 For adopted business applications, object buttons and composer quick actions open a reviewed task with a removable context chip. Edit the request as ordinary text; remove the chip to stop attaching that context to later requests. Submitted messages retain their context chips after reload. The assistant's turn header shows the internal role handling the work. Current object, signatures and evidence tabs use the application's declared views; tools and Host decisions remain authoritative. Confirm a pending signature in its conversation card; the signatures tab shows its status and a jump to that card. Evidence tabs list declared evidence objects and output files, with the producing tool available in details.
 
 Base tool titles follow the interface language in steps, approval cards, receipts and trace views. Tool cards start collapsed. Expand a command step to read the command once, labelled output streams and its exit status; exact argument previews are in **Raw arguments**. While a confirmation card is active, one compact conversation line links to it.

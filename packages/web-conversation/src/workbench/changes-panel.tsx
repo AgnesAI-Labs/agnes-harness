@@ -54,6 +54,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     [loading, setLoading] = useState(true)
   const [outsideHistory, setOutsideHistory] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [confirmedRefresh, setConfirmedRefresh] = useState(0)
   const [version, setVersion] = useState<Version>('after')
   useEffect(() => {
     setPath(incoming?.path ?? '')
@@ -67,7 +68,6 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     setVersion('after')
     setOutsideHistory(false)
   }, [path])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh invalidates the polling request.
   useEffect(() => {
     if (!session) return
     let alive = true
@@ -80,11 +80,14 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
         })
         if (!alive) return
         setSnapshot(result)
+        setConfirmedRefresh(refresh)
         if (scope === 'session') changesCount.set(session.id, result.files.length)
         setError('')
       } catch (cause) {
-        if (alive)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
+        if (!alive) return
+        setSnapshot(undefined)
+        setOutsideHistory(false)
+        setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
       } finally {
         if (alive) setLoading(false)
       }
@@ -307,7 +310,13 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
               </p>
             )}
             {version === 'current' ? (
-              <CurrentFile key={`${session.id}:${selected.path}`} context={context} path={selected.path} />
+              <CurrentFile
+                key={`${session.id}:${selected.path}:${selected.currentRevision}`}
+                context={context}
+                path={selected.path}
+                revision={selected.currentRevision}
+                confirmedRefresh={confirmedRefresh}
+              />
             ) : selected.diffStatus === 'available' ? (
               <DiffView
                 key={`${selected.path}:${selected.afterRevision}:${version}`}
@@ -459,18 +468,33 @@ function DiffView({ rows, label, t }: { rows: DiffRow[]; label: string; t: UiExt
 }
 
 /** The file as it is now, read with the workspace permissions every file read uses. */
-function CurrentFile({ context, path }: { context: UiExtensionContext; path: string }) {
+function CurrentFile({
+  context,
+  path,
+  revision,
+  confirmedRefresh,
+}: {
+  context: UiExtensionContext
+  path: string
+  revision: string
+  confirmedRefresh: number
+}) {
   const { session } = panelContext(context),
     { t } = context
   const [file, setFile] = useState<SessionWorkspaceReadResult>()
   const [error, setError] = useState('')
   useEffect(() => {
+    if (confirmedRefresh > 0) setError('')
+  }, [confirmedRefresh])
+  useEffect(() => {
+    if (!session || file || error) return
     let alive = true
-    if (!session) return
     void session
       .workspaceRead(path)
       .then((value) => {
-        if (alive) setFile(value)
+        if (!alive) return
+        if (value.revision === revision) setFile(value)
+        else setError(t('workbench.error'))
       })
       .catch((cause) => {
         if (alive)
@@ -479,7 +503,7 @@ function CurrentFile({ context, path }: { context: UiExtensionContext; path: str
     return () => {
       alive = false
     }
-  }, [session, path, t])
+  }, [session, path, revision, file, error, t])
   if (error) return <SettingsState tone="error">{error}</SettingsState>
   if (!file) return <SettingsState tone="loading">{t('workbench.files.loading')}</SettingsState>
   if (file.binary) return <SettingsState tone="empty">{t('workbench.files.binary')}</SettingsState>
