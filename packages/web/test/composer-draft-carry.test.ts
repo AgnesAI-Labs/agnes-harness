@@ -140,17 +140,18 @@ it('restores saved file and skill references with their draft', () => {
   }
   const drafts = new ComposerDrafts(persistent, 'http://synthetic')
   drafts.select('profile', 'session', '')
-  drafts.setReferences({
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
+  const brief = { path: '/synthetic/brief.md', name: 'brief.md', directory: false }
+  const references = {
+    files: [brief, { ...brief, path: '/synthetic/b/brief.md', label: 'b/brief.md' }],
     skills: [{ name: 'review-brief', description: 'Review a product brief.', priority: 3 }],
-  })
+  }
+  drafts.setReferences(references)
 
   const restored = new ComposerDrafts(persistent, 'http://synthetic')
   restored.select('profile', 'session', '')
-  expect(restored.readReferences()).toEqual({
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
-    skills: [{ name: 'review-brief', description: 'Review a product brief.', priority: 3 }],
-  })
+  expect(restored.readReferences()).toEqual(references)
+  storage.set(`${drafts.key}:references`, JSON.stringify({ files: [{ ...brief, label: 42 }] }))
+  expect(restored.readReferences()).toEqual({ files: [brief], skills: [] })
 })
 
 it('switches drafts with their references, carries them on request and drops a lone @', () => {
@@ -160,26 +161,21 @@ it('switches drafts with their references, carries them on request and drops a l
     'http://synthetic',
   )
   const brief = {
-    files: [{ path: '/synthetic/brief.md', name: 'brief.md', directory: false }],
+    files: [
+      { path: '/synthetic/b/brief.md', name: 'brief.md', directory: false, label: 'b/brief.md' },
+      { path: '/synthetic/brief.md', name: 'brief.md', directory: false },
+    ],
     skills: [{ name: 'review-brief' }],
   }
+  const current = { text: '@b/brief.md @brief.md $review-brief', references: brief }
   drafts.select('profile', 'one', '')
-  expect(drafts.selectWithReferences('profile', 'two', { text: '@brief.md', references: brief })).toEqual({
+  expect(drafts.selectWithReferences('profile', 'two', current)).toEqual({
     text: '',
     references: { files: [], skills: [] },
   })
-  expect(drafts.selectWithReferences('profile', 'one', { text: '', references: brief })).toEqual({
-    text: '@brief.md',
-    references: brief,
-  })
-  expect(
-    drafts.selectWithReferences(
-      'profile',
-      'three',
-      { text: '$review-brief', references: brief },
-      { carry: true },
-    ),
-  ).toEqual({ text: '$review-brief', references: brief })
+  const restored = drafts.selectWithReferences('profile', 'one', { text: '', references: brief })
+  expect(restored).toEqual(current)
+  expect(drafts.selectWithReferences('profile', 'three', restored, { carry: true })).toEqual(current)
   expect(
     drafts.selectWithReferences('profile', 'four', { text: '@', references: brief }, { carry: true }),
   ).toEqual({ text: '', references: { files: [], skills: [] } })

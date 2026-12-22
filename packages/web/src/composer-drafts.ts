@@ -1,7 +1,7 @@
 import { parseSideQuestion } from './app/side-question.js'
 
 export type ComposerDraftReferences = Readonly<{
-  files: readonly Readonly<{ path: string; name: string; directory: boolean }>[]
+  files: readonly Readonly<{ path: string; name: string; directory: boolean; label?: string }>[]
   skills: readonly Readonly<{
     name: string
     description?: string
@@ -21,13 +21,24 @@ function readReferences(value: string | null): ComposerDraftReferences {
   try {
     const parsed = JSON.parse(value) as Partial<ComposerDraftReferences>
     const files = Array.isArray(parsed.files)
-      ? parsed.files.filter(
-          (file): file is ComposerDraftReferences['files'][number] =>
-            Boolean(file) &&
-            typeof file.path === 'string' &&
-            typeof file.name === 'string' &&
-            typeof file.directory === 'boolean',
-        )
+      ? parsed.files.flatMap((file) => {
+          if (
+            !file ||
+            typeof file.path !== 'string' ||
+            typeof file.name !== 'string' ||
+            typeof file.directory !== 'boolean'
+          )
+            return []
+          const { path, name, directory, label } = file
+          return [
+            {
+              path,
+              name,
+              directory,
+              ...(typeof label === 'string' && label && label !== name ? { label } : {}),
+            },
+          ]
+        })
       : []
     const skills = Array.isArray(parsed.skills)
       ? parsed.skills.filter(

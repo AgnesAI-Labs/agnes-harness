@@ -307,10 +307,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         const seenFiles = new Set<string>()
         return {
           files: mentionTokens(current, mentions.snapshot()).flatMap(
-            ({ mention: { path, name, directory } }) => {
+            ({ mention: { path, name, directory, label } }) => {
               if (seenFiles.has(path)) return []
               seenFiles.add(path)
-              return [{ path, name, directory }]
+              return [{ path, name, directory, ...(label !== name ? { label } : {}) }]
             },
           ),
           skills: selectedSkillsRef.current.filter((skill) =>

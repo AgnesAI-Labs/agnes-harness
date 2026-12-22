@@ -8,6 +8,7 @@ import {
 } from '@agnes/web-ui'
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { Translate } from '../locales/index.js'
+import type { ComposerDraftReferences } from './contracts.js'
 
 /** A mention as the draft holds it: its chip reads `@label` in the text. */
 export type DraftMention = FileMention & { label: string }
@@ -33,14 +34,58 @@ export function mentionTokens(draft: string, mentions: readonly DraftMention[]):
   return found.sort((a, b) => a.start - b.start)
 }
 
+type DraftFiles = ComposerDraftReferences['files']
+
+function pathSegments(path: string): string[] {
+  return path.split(/[\\/]/u).filter(Boolean)
+}
+
 /** A label no other mention uses: the name, then as much of the path as tells them apart. */
-function labelFor(mention: FileMention, others: readonly DraftMention[]): string {
-  const segments = mention.path.split(/[\\/]/u).filter(Boolean)
+function labelFor(mention: FileMention, used: ReadonlySet<string>): string {
+  const segments = pathSegments(mention.path)
   for (let count = 1; count <= segments.length; count++) {
     const label = count === 1 ? mention.name : segments.slice(-count).join('/')
-    if (!others.some((other) => other.label === label && other.path !== mention.path)) return label
+    if (!used.has(label)) return label
   }
   return mention.path
+}
+
+function validLabel(mention: FileMention, label: string): boolean {
+  if (label === mention.name || label === mention.path) return true
+  const count = label.split('/').length
+  return count >= 2 && pathSegments(mention.path).slice(-count).join('/') === label
+}
+
+function rebuildMentions(files: DraftFiles, current: readonly DraftMention[] = []): DraftMention[] {
+  // Text order can differ from selection order: reserve saved labels before naming legacy entries.
+  const used = new Set(current.map((item) => item.label))
+  const saved = files.map((file) => {
+    const { label } = file
+    if (typeof label !== 'string' || !label || used.has(label) || !validLabel(file, label)) return undefined
+    used.add(label)
+    return label
+  })
+  return files.map((file, index) => {
+    const label = saved[index] ?? labelFor(file, used)
+    used.add(label)
+    return { ...file, label }
+  })
+}
+
+function sameMentions(current: readonly DraftMention[], files: DraftFiles): boolean {
+  return (
+    current.length === files.length &&
+    current.every((mention, index) => {
+      const file = files[index]
+      return (
+        file &&
+        mention.path === file.path &&
+        mention.name === file.name &&
+        mention.directory === file.directory &&
+        mention.label === (file.label ?? file.name)
+      )
+    })
+  )
 }
 
 /** Keep inline reference blocks visually distinct without shifting their overlay away from the textarea caret. */
@@ -68,13 +113,11 @@ export function useFileMentions({
   prompt: RefObject<HTMLTextAreaElement | null>
   draftRef: RefObject<string>
   editDraft(start: number, end: number, text: string): void
-  initial?: readonly FileMention[]
+  initial?: DraftFiles
 }) {
-  const [mentions, setMentions] = useState<readonly DraftMention[]>(() => {
-    const rebuilt: DraftMention[] = []
-    for (const mention of initial) rebuilt.push({ ...mention, label: labelFor(mention, rebuilt) })
-    return rebuilt
-  })
+  const [mentions, setMentions] = useState<readonly DraftMention[]>(() => rebuildMentions(initial))
+  // A rejected send returns these exact blocks, without putting draft labels on the wire.
+  const [localMentions] = useState(() => new WeakMap<object, DraftMention>())
   const mentionsRef = useRef(mentions)
   mentionsRef.current = mentions
   const publish = useCallback((next: readonly DraftMention[]) => {
@@ -86,7 +129,10 @@ export function useFileMentions({
     (mention: FileMention, range?: { start: number; end: number }) => {
       const current = mentionsRef.current
       const known = current.find((item) => item.path === mention.path)
-      const entry = known ?? { ...mention, label: labelFor(mention, current) }
+      const entry = known ?? {
+        ...mention,
+        label: labelFor(mention, new Set(current.map((item) => item.label))),
+      }
       if (!known) publish([...current, entry])
       const draft = draftRef.current ?? ''
       const input = prompt.current
@@ -101,54 +147,61 @@ export function useFileMentions({
   )
 
   /** The links to send with the draft: one per mention still in the text, in text order. */
-  const blocks = useCallback((draft: string) => {
-    const seen = new Set<string>()
-    return mentionTokens(draft, mentionsRef.current).flatMap(({ mention }) => {
-      if (seen.has(mention.path)) return []
-      seen.add(mention.path)
-      return [fileMentionBlock(mention)]
-    })
-  }, [])
+  const blocks = useCallback(
+    (draft: string) => {
+      const seen = new Set<string>()
+      return mentionTokens(draft, mentionsRef.current).flatMap(({ mention }) => {
+        if (seen.has(mention.path)) return []
+        seen.add(mention.path)
+        const block = fileMentionBlock(mention)
+        if (mention.label !== mention.name) localMentions.set(block, mention)
+        return [block]
+      })
+    },
+    [localMentions],
+  )
 
   /** Take back the mentions among restored blocks; the rest are attachments. */
   const restore = useCallback(
-    <T extends { type: string; uri?: string }>(restored: readonly T[]) => {
+    <T extends Parameters<typeof fileMentionOf>[0]>(restored: readonly T[]) => {
       const rest: T[] = []
-      let next = mentionsRef.current
+      const current = mentionsRef.current
+      const seen = new Set(current.map((item) => item.path))
+      const files: DraftFiles[number][] = []
       for (const block of restored) {
-        const mention = fileMentionOf(block)
+        const saved = localMentions.get(block)
+        const expected = saved && fileMentionBlock(saved)
+        const mention =
+          expected &&
+          block.type === expected.type &&
+          block.uri === expected.uri &&
+          block.name === expected.name &&
+          block.mimeType === expected.mimeType
+            ? saved
+            : fileMentionOf(block)
         if (!mention) {
           rest.push(block)
           continue
         }
-        if (!next.some((item) => item.path === mention.path))
-          next = [...next, { ...mention, label: labelFor(mention, next) }]
+        if (seen.has(mention.path)) continue
+        seen.add(mention.path)
+        files.push(mention)
       }
-      if (next !== mentionsRef.current) publish(next)
+      if (files.length) publish([...current, ...rebuildMentions(files, current)])
       return rest
     },
-    [publish],
+    [localMentions, publish],
   )
 
   const clear = useCallback(() => {
     if (mentionsRef.current.length > 0) publish([])
   }, [publish])
   const replace = useCallback(
-    (next: readonly FileMention[]) => {
+    (next: DraftFiles) => {
       const current = mentionsRef.current
-      if (
-        current.length === next.length &&
-        current.every(
-          (mention, index) =>
-            mention.path === next[index]?.path &&
-            mention.name === next[index]?.name &&
-            mention.directory === next[index]?.directory,
-        )
-      )
-        return
-      const rebuilt: DraftMention[] = []
-      for (const mention of next) rebuilt.push({ ...mention, label: labelFor(mention, rebuilt) })
-      publish(rebuilt)
+      if (sameMentions(current, next)) return
+      const rebuilt = rebuildMentions(next)
+      if (!sameMentions(current, rebuilt)) publish(rebuilt)
     },
     [publish],
   )

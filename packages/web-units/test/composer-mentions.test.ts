@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 import { createRegionRenderer, type RegionRenderer } from '@agnes/web-ui'
-import { act, createElement, createRef } from 'react'
+import { createElement, createRef, act as reactAct } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComposerProps } from '../src/composer/contracts.js'
 import { type DraftMention, mentionTokens } from '../src/composer/file-mentions.js'
@@ -13,6 +13,18 @@ import {
 } from '../src/composer.js'
 import { webUnitsLocaleCatalog } from '../src/locales/index.js'
 import { createComposerReferences, withFolders } from '../src/reference-picker.js'
+
+function act(callback: () => void): void {
+  const key = 'IS_REACT_ACT_ENVIRONMENT'
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+  Object.defineProperty(globalThis, key, { value: true, writable: true, configurable: true })
+  try {
+    reactAct(callback)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous)
+    else Reflect.deleteProperty(globalThis, key)
+  }
+}
 
 const dependencies: ComposerDependencies = {
   translate: (key, vars) =>
@@ -183,6 +195,12 @@ describe('file chips in the draft', () => {
     expect(handle.getAttachmentBlocks()).toEqual([])
   })
 
+  const a = { path: '/synthetic/a/demo.md', name: 'demo.md', directory: false }
+  const b = { ...a, path: '/synthetic/b/demo.md' }
+  const labeledB = { ...b, label: 'b/demo.md' } satisfies DraftMention
+  const linkA = { type: 'resource_link', uri: 'file:///synthetic/a/demo.md', name: 'demo.md' }
+  const linkB = { ...linkA, uri: 'file:///synthetic/b/demo.md' }
+
   it('gives back its chips when a failed send restores the draft and its blocks', async () => {
     const { handle } = mount()
     act(() => handle.setDraft('再看 @3-report.md'))
@@ -204,6 +222,45 @@ describe('file chips in the draft', () => {
         },
       ]),
     )
+
+    act(() => handle.mention(a))
+    act(() => handle.mention(b))
+    const text = '@b/demo.md @demo.md'
+    act(() => handle.setDraft(text))
+    const blocks = handle.getAttachmentBlocks()
+    expect(blocks).toEqual([linkB, linkA])
+    act(() => {
+      handle.setDraft('')
+      handle.clearImageBlocks()
+    })
+    act(() => {
+      handle.setDraft(text)
+      handle.restoreAttachmentBlocks(blocks)
+    })
+    act(() => handle.setDraft('@demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([linkA])
+
+    const other = mount({ initialDraft: '@b/demo.md' }).handle
+    act(() => other.restoreAttachmentBlocks(blocks.slice(0, 1)))
+    expect(other.getAttachmentBlocks()).toEqual([])
+    act(() => {
+      handle.clearImageBlocks()
+      handle.setDraft('@b/demo.md')
+      handle.restoreAttachmentBlocks(blocks.slice(0, 1).map((block) => ({ ...block })))
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
+
+    const [changed] = blocks
+    if (changed?.type !== 'resource_link') throw new Error('missing file link')
+    const uri = 'file:///synthetic/other/demo.md'
+    Object.assign(changed, { uri })
+    act(() => {
+      handle.clearImageBlocks()
+      handle.restoreAttachmentBlocks([changed])
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([])
+    act(() => handle.setDraft('@demo.md'))
+    expect(handle.getAttachmentBlocks()).toEqual([{ ...linkB, uri }])
   })
 
   it('tells two files with the same name apart by their folder', () => {
@@ -214,6 +271,64 @@ describe('file chips in the draft', () => {
     ).toEqual([one.path, two.path])
     // `@3-report.md.bak` is not a chip.
     expect(mentionTokens('@3-report.md.bak', [one])).toEqual([])
+  })
+
+  it.each([
+    ['@b/demo.md', [labeledB], [linkB], '@b/demo.md', linkB],
+    ['@b/demo.md @demo.md @b/demo.md', [labeledB, a], [linkB, linkA], '@demo.md', linkA],
+  ] as const)(
+    'keeps same-name files distinct after editing and reloading %s',
+    (text, files, links, remaining, link) => {
+      const { handle, prompt } = mount()
+      act(() => handle.mention(a))
+      act(() => handle.mention(b))
+      expect(handle.getDraft()).toBe('@demo.md  @b/demo.md  ')
+      act(() => type(prompt, text))
+      expect(handle.getAttachmentBlocks()).toEqual(links)
+      const saved = handle.getDraftReferences()
+      const restored = mount({ initialDraft: text, initialDraftReferences: saved }).handle
+      act(() => restored.setDraft(remaining))
+      expect(restored.getAttachmentBlocks()).toEqual([link])
+      expect(saved.files).toEqual(files)
+      act(() => handle.restoreDraftReferences(restored.getDraftReferences()))
+      act(() => handle.setDraft(`${remaining} @demo.md.bak @other/demo.md`))
+      expect(handle.getAttachmentBlocks()).toEqual([link])
+    },
+  )
+
+  it('restores only valid path labels and updates them even when the path stays the same', () => {
+    const { handle } = mount({
+      initialDraft: '@demo.md @b/demo.md',
+      initialDraftReferences: { files: [a, b], skills: [] },
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkA, linkB])
+    const windows = { ...b, path: 'C:\\synthetic\\b\\demo.md' }
+    for (const label of ['b/demo.md', 'synthetic/b/demo.md', windows.path, 'demo.md']) {
+      act(() => {
+        handle.setDraft(`@${label}`)
+        handle.restoreDraftReferences({ files: [{ ...windows, label }], skills: [] })
+      })
+      expect(handle.getAttachmentBlocks()).toEqual([{ ...linkB, uri: 'file:///C:/synthetic/b/demo.md' }])
+    }
+    for (const label of ['renamed.md', 'c/b/demo.md', 'a/demo.md', 'b\\demo.md']) {
+      act(() => {
+        handle.setDraft(`@${label}`)
+        handle.restoreDraftReferences({ files: [{ ...windows, label }], skills: [] })
+      })
+      expect(handle.getAttachmentBlocks()).toEqual([])
+    }
+    const nested = { ...b, path: '/synthetic/c/b/demo.md' }
+    act(() => {
+      handle.setDraft('@b/demo.md')
+      handle.restoreDraftReferences({ files: [a, nested, labeledB], skills: [] })
+    })
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
+    const first = { ...labeledB }
+    act(() =>
+      handle.restoreDraftReferences({ files: [first, { ...nested, label: first.label }], skills: [] }),
+    )
+    first.path = a.path
+    expect(handle.getAttachmentBlocks()).toEqual([linkB])
   })
 })
 

@@ -227,7 +227,7 @@ export interface ComposerHandle {
 }
 
 export type ComposerDraftReferences = Readonly<{
-  files: readonly FileMention[]
+  files: readonly (FileMention & { label?: string })[]
   skills: readonly ComposerSkill[]
 }>
 
