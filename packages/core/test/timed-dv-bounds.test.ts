@@ -170,6 +170,51 @@ describe('timed unattended minimal-code-dv output and step timeout bounds', () =
     }
   })
 
+  it('prefers low over off when thinkingLevelMap declares both, and falls back to off when reasoning is undeclared', async () => {
+    const thinkingTruncated: Script = [
+      sent(),
+      { type: 'thinking_delta', delta: 'deep reasoning step' },
+      usage(),
+      { type: 'done', reason: 'length' },
+    ]
+    for (const cfg of [
+      {
+        name: 'always-thinking with off and low',
+        model: { ...bigModel(), thinkingLevelMap: { off: 'none', low: 'low', max: 'max' } },
+        expectedSecond: 'low',
+      },
+      {
+        name: 'undeclared reasoning custom openai-compatible',
+        model: { ...bigModel(), reasoning: false, thinkingLevelMap: undefined },
+        expectedSecond: 'off',
+      },
+    ]) {
+      const preset = presetDefaults()
+      preset.name = 'minimal-code-dv'
+      if (cfg.model.reasoning) preset.model.thinking.primary = 'max'
+      const provider = fakeProvider([thinkingTruncated, textTurn('done')])
+      provider.models = () => [cfg.model]
+      const { session } = await openSession({
+        provider,
+        registry: readRegistry(),
+        preset,
+        clock: () => 1_757_203_200_000,
+      })
+      try {
+        await session.enqueue('next-turn', {
+          actor: unattendedActor,
+          content: [{ type: 'text', text: cfg.name }],
+          timeLimitMs: 840_000,
+        })
+        const out = await session.run({ until: 'turn-end', signal: new AbortController().signal })
+        expect(out.reason).toBe('completed')
+        expect(provider.requests[1]?.sampling?.thinking).toBe(cfg.expectedSecond)
+      } finally {
+        await session.close()
+      }
+    }
+  })
+
   it.each(['continuous-stream', 'silent-mid-stream-hang'] as const)(
     'retries cleanly with interruptedRequestNote when a timed unattended minimal-code-dv step hits its per-step PiAdapter timeout (%s)',
     async (mode) => {

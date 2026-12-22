@@ -83,8 +83,8 @@ export async function continuationThinking(s: SessionImpl, op: OpStateObj, slot:
   const target = resolveModel(s, slot)
   const model = s.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
   const levels = model?.thinkingLevelMap
-  const preferLow = isTimedUnattendedDv(s) && model?.api === 'openai-completions'
-  if (!levels || typeof levels !== 'object') return preferLow ? 'low' : 'off'
+  if (!model?.reasoning || !levels || typeof levels !== 'object') return 'off'
+  const preferLow = isTimedUnattendedDv(s) && model.api === 'openai-completions'
   const order = preferLow
     ? (['low', 'minimal', 'medium', 'off', 'high', 'xhigh', 'max'] as const)
     : (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)
