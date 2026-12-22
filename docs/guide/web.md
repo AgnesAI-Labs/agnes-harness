@@ -190,7 +190,9 @@ For [voice input, voice conversation and read-aloud](voice.md), open **Settings 
 
 ## Everyday management
 
-The sidebar's **View options** menu groups sessions by workspace or shows one flat list, and filters them to hide archived sessions, show all conversations, or show archived sessions only. Choose **Archived only** under **Filter sessions** to show archived sessions by themselves. These filters show idle and completed sessions alongside running ones; they do not indicate that a task is executing.
+The sidebar's **View options** menu groups sessions by workspace or shows one flat list, and filters them to hide archived sessions, show all conversations, or show archived sessions only. These filters include idle and completed sessions as well as running ones.
+
+The default grouped view loads sessions by project. In the flat list, **All conversations** or **Archived only**, scroll near the bottom or use **Load more tasks** with the keyboard to fetch another batch. Last-message order applies to loaded sessions only (creation time for empty sessions), so rows can move as more arrive. In **Archived only**, searching by title or workspace reads the remaining batches before reporting no matches. Clearing the search stops that read and keeps the sessions already shown.
 
 Settings manages model accounts and appearance; the Plugins page manages plugins, Skills/MCP and Computer Use. Available actions depend on backend capabilities and permissions. Installed plugins still require trust and enablement; see [plugin management](packages.md). Reopen history from the sidebar, or choose **Archived only** under **View options** for archived tasks. Archiving does not delete session history.
 

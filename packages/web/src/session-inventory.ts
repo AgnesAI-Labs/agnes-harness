@@ -329,4 +329,4 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
 }
 
 /** One per page: the heading, the view menu and the list all read the same filter and rows. */
-export const sessionInventory = createSessionInventory()
+export const sessionInventory = createSessionInventory(undefined, { paged: true })
