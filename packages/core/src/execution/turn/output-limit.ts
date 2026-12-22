@@ -9,6 +9,8 @@ import { contextTokens, contextWindowFor } from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
 
 const continuation = 'x/core/output-continuation'
+const TIMED_DV_SHORT_TURN_MS = 1_200_000
+const TIMED_DV_SHORT_STEP_OUTPUT_TOKENS = 16_384
 const TIMED_DV_MAX_STEP_OUTPUT_TOKENS = 32_768
 const TIMED_DV_MAX_TIME_LIMIT_MS = 3_600_000
 const TIMED_DV_MAX_CONTINUATIONS = 3
@@ -29,15 +31,15 @@ export function timedDvStepOutputLimit(
   if (slot !== 'primary' || !isTimedUnattendedDv(s, t)) return resolved
   const limit = turnTimeLimit(t)
   if (!limit || limit.timeLimitMs > TIMED_DV_MAX_TIME_LIMIT_MS) return resolved
-  if (resolved !== undefined) return Math.min(resolved, TIMED_DV_MAX_STEP_OUTPUT_TOKENS)
-  return record &&
-    record.api !== 'bedrock-converse-stream' &&
-    record.maxTokens > TIMED_DV_MAX_STEP_OUTPUT_TOKENS
-    ? TIMED_DV_MAX_STEP_OUTPUT_TOKENS
-    : undefined
+  const cap =
+    limit.timeLimitMs <= TIMED_DV_SHORT_TURN_MS
+      ? TIMED_DV_SHORT_STEP_OUTPUT_TOKENS
+      : TIMED_DV_MAX_STEP_OUTPUT_TOKENS
+  if (resolved !== undefined) return Math.min(resolved, cap)
+  return record && record.api !== 'bedrock-converse-stream' && record.maxTokens > cap ? cap : undefined
 }
 
-/** Bound one primary inference request's wall-clock window in timed unattended DV turns so a stalled or runaway step still leaves time to retry. */
+/** Bound one primary inference request's wall-clock window in timed unattended DV turns without prematurely cutting active streaming before max_tokens. */
 export function timedDvRequestTimeout(s: SessionImpl, slot: string): WireBody['timeoutMs'] | undefined {
   if (slot !== 'primary' || !isTimedUnattendedDv(s)) return undefined
   const limit = turnTimeLimit(s.turn)
@@ -46,7 +48,7 @@ export function timedDvRequestTimeout(s: SessionImpl, slot: string): WireBody['t
   if (remaining < 100) return undefined
   const bound = Math.min(
     s.preset.model.timeoutMs,
-    Math.max(MIN_TIMED_DV_STEP_TIMEOUT_MS, Math.floor(limit.timeLimitMs * 0.35)),
+    Math.max(MIN_TIMED_DV_STEP_TIMEOUT_MS, Math.floor(limit.timeLimitMs * 0.65)),
     remaining,
   )
   const total = Math.max(100, Math.floor(bound))
@@ -79,11 +81,13 @@ export async function continuationThinking(s: SessionImpl, op: OpStateObj, slot:
   const data = row?.data as { step: number; thinkingOnly: boolean } | undefined
   if (!data?.thinkingOnly || op.step < data.step || op.step - data.step >= op.phase.gen.attempt) return normal
   const target = resolveModel(s, slot)
-  const levels = s.d.provider
-    .models()
-    .find((m) => m.route === target.route && m.id === target.model)?.thinkingLevelMap
-  if (!levels || typeof levels !== 'object') return 'off'
-  const order = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+  const model = s.d.provider.models().find((m) => m.route === target.route && m.id === target.model)
+  const levels = model?.thinkingLevelMap
+  const preferLow = isTimedUnattendedDv(s) && model?.api === 'openai-completions'
+  if (!levels || typeof levels !== 'object') return preferLow ? 'low' : 'off'
+  const order = preferLow
+    ? (['low', 'minimal', 'medium', 'off', 'high', 'xhigh', 'max'] as const)
+    : (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)
   return (
     order.find((level) => {
       const mapped = Reflect.get(levels, level)

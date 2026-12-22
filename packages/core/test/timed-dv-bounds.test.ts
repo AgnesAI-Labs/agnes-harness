@@ -32,12 +32,43 @@ const readRegistry = () => {
 }
 
 describe('timed unattended minimal-code-dv output and step timeout bounds', () => {
-  it('caps per-step maxTokens to 32768 and bounds request timeoutMs only for timed unattended minimal-code-dv turns', async () => {
+  it('caps per-step maxTokens (16384 on short turns, 32768 on long turns) and bounds request timeoutMs only for timed unattended minimal-code-dv turns', async () => {
     for (const cfg of [
-      { presetName: 'minimal-code-dv', unattended: true, timeLimitMs: 840_000, expectCap: true },
-      { presetName: 'minimal-code-dv', unattended: false, timeLimitMs: 840_000, expectCap: false },
-      { presetName: 'minimal-code-dv', unattended: true, timeLimitMs: undefined, expectCap: false },
-      { presetName: 'minimal-code', unattended: true, timeLimitMs: 840_000, expectCap: false },
+      {
+        presetName: 'minimal-code-dv',
+        unattended: true,
+        timeLimitMs: 840_000,
+        expectMax: 16_384,
+        expectTimeout: { firstToken: 120_000, total: 546_000 },
+      },
+      {
+        presetName: 'minimal-code-dv',
+        unattended: true,
+        timeLimitMs: 3_540_000,
+        expectMax: 32_768,
+        expectTimeout: { firstToken: 120_000, total: 600_000 },
+      },
+      {
+        presetName: 'minimal-code-dv',
+        unattended: false,
+        timeLimitMs: 840_000,
+        expectMax: undefined,
+        expectTimeout: undefined,
+      },
+      {
+        presetName: 'minimal-code-dv',
+        unattended: true,
+        timeLimitMs: undefined,
+        expectMax: undefined,
+        expectTimeout: undefined,
+      },
+      {
+        presetName: 'minimal-code',
+        unattended: true,
+        timeLimitMs: 840_000,
+        expectMax: undefined,
+        expectTimeout: undefined,
+      },
     ]) {
       const preset = presetDefaults()
       preset.name = cfg.presetName
@@ -55,18 +86,20 @@ describe('timed unattended minimal-code-dv output and step timeout bounds', () =
           'completed',
         )
         const req = provider.requests[0]
-        expect(req?.sampling?.maxTokens).toBe(cfg.expectCap ? 32_768 : undefined)
-        expect(req?.timeoutMs).toEqual(cfg.expectCap ? { firstToken: 120_000, total: 294_000 } : undefined)
+        expect(req?.sampling?.maxTokens).toBe(cfg.expectMax)
+        expect(req?.timeoutMs).toEqual(cfg.expectTimeout)
       } finally {
         await session.close()
       }
     }
   })
 
-  it('caps explicit preset maxTokens above 32768 while preserving smaller values in timed unattended minimal-code-dv', async () => {
-    for (const [configured, expected] of [
-      [65_536, 32_768],
-      [16_384, 16_384],
+  it('caps explicit preset maxTokens above the tier ceiling while preserving smaller values in timed unattended minimal-code-dv', async () => {
+    for (const [timeLimitMs, configured, expected] of [
+      [840_000, 65_536, 16_384],
+      [840_000, 8_192, 8_192],
+      [3_540_000, 65_536, 32_768],
+      [3_540_000, 16_384, 16_384],
     ] as const) {
       const preset = presetDefaults()
       preset.name = 'minimal-code-dv'
@@ -78,7 +111,7 @@ describe('timed unattended minimal-code-dv output and step timeout bounds', () =
         await session.enqueue('next-turn', {
           actor: unattendedActor,
           content: [{ type: 'text', text: 'solve task' }],
-          timeLimitMs: 840_000,
+          timeLimitMs,
         })
         expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
           'completed',
