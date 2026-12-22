@@ -146,6 +146,8 @@ Attachments can be sent by themselves or with text. While a turn is running, the
 
 If a regular composer send definitively fails in the current session, the composer restores references and places the original text before new edits. It never merges a temporary `/btw` question into the main draft. It restores the original attachments only if no new attachments are present or uploading. If the result is unconfirmed, check the original submission instead of resending.
 
+When a cancellation receipt returns queued messages, the composer appends their text and attachments once to that session’s draft. Nothing is sent automatically. If you’re typing a `/btw` question, the messages wait until you send the question or leave side-question mode. If the browser can’t read a message’s return status, that message and those after it wait for the next successful check.
+
 Retrying a turn or submitting an image edit does not mark a returned draft as sent. If browser storage fails, you can keep working in memory, but drafts and sent markers may be lost or stale after a reload.
 
 Long sessions preserve original images in their records. Selection uses model count, size and pixel limits, reserving the current turn first. Historical omission removes an oldest prefix in stable steps and records a watermark with the request, so wider model limits or a restart cannot revive previously omitted images. A confirmed missing historical original receives a text placeholder. Storage outages or corrupt bytes stop the request. The active turn includes its claimed inputs and steers. An approval continuation with no new image also requires the original turn’s images. Explicit image reads remain available through authorized tools.

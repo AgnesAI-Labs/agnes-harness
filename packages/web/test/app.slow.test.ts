@@ -4457,6 +4457,7 @@ describe('incremental opening', () => {
     installPublicFixture()
     const on = vi.fn()
     const old = session('old', opening)
+    const btw = vi.fn(async () => 'Side answer')
     configure?.(old)
     const list = vi.fn(async (_query?: { q?: { prefix?: string } }) => ({
       items: [{ sessionId: 'old', ...(titled ? { title: '旧任务' } : {}) }],
@@ -4471,7 +4472,7 @@ describe('incremental opening', () => {
         providers: vi.fn(async () => ({ providers: [] })),
       },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
-      session: { list, load: vi.fn(async () => old) },
+      session: { list, load: vi.fn(async () => old), btw },
       // Like every other client double here since approvals are looked up by decision: none pending.
       approval: { list: vi.fn(async () => ({ decisions: [] })), decide: vi.fn(async () => undefined) },
       ...clientOverrides,
@@ -4480,7 +4481,7 @@ describe('incremental opening', () => {
     await bootApp()
     const emit = (event: string, payload: unknown) =>
       on.mock.calls.find(([name]) => name === event)?.[1](payload)
-    return { old, list, emit }
+    return { old, list, emit, btw }
   }
 
   const finishedTurn: UITimeline['turns'][number] = {
@@ -4558,31 +4559,84 @@ describe('incremental opening', () => {
     }
   })
 
-  it('reads session controls while the opening is out and applies them only after it', async () => {
-    const opening = deferred<UITimeline>()
-    const returned = {
-      seq: 3,
-      action: 'cancel',
-      outcome: 'requested',
-      details: { returned: [{ content: [{ type: 'text', text: 'Returned draft' }] }] },
-    }
-    const { old } = await bootWith(
-      () => opening.promise,
-      true,
-      (old) => old.controls.mockImplementation(async () => controlState([returned])),
-    )
-    const prompt = document.getElementById('prompt') as HTMLTextAreaElement
-    await vi.waitFor(() => expect(old.projectUIOpening).toHaveBeenCalled())
-    await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(prompt.value).not.toContain('Returned draft')
-    expect(document.body.textContent).toContain('正在准备会话')
-    opening.resolve({ ...idleTimeline('old'), upto: 4 })
-    await vi.waitFor(() => expect(prompt.value).toContain('Returned draft'))
-    await vi.waitFor(() =>
-      expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
-    )
-  })
+  it.each(['ordinary', 'ask', 'edit', 'switch'])(
+    'reads session controls while the opening is out and applies them only after it: %s',
+    async (mode) => {
+      const opening = deferred<UITimeline>()
+      const content = [
+        { type: 'text', text: 'Returned draft' },
+        ...(mode === 'ordinary'
+          ? []
+          : [{ type: 'file', name: 'returned.txt', mimeType: 'text/plain', data: 'eA==' }]),
+      ]
+      const returned = {
+        seq: 3,
+        action: 'cancel',
+        outcome: 'requested',
+        details: { returned: [{ content }] },
+      }
+      const { old, btw } = await bootWith(
+        () => opening.promise,
+        true,
+        (old) =>
+          old.controls.mockResolvedValueOnce(controlState([returned])).mockResolvedValue(controlState()),
+      )
+      const prompt = document.getElementById('prompt') as HTMLTextAreaElement
+      await vi.waitFor(() => expect(old.projectUIOpening).toHaveBeenCalled())
+      await vi.waitFor(() => expect(old.controls).toHaveBeenCalled())
+      const question = ' /btw private question'
+      if (mode !== 'ordinary') editPrompt(question)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(prompt.value).not.toContain('Returned draft')
+      expect(document.body.textContent).toContain('正在准备会话')
+      opening.resolve({ ...idleTimeline('old'), upto: 4 })
+      await vi.waitFor(() => expect(releaseRuntime?.session.readiness.getSnapshot()?.status).toBe('ready'))
+      const marker = 'agnes-return:old:3'
+      const stored = () =>
+        Array.from({ length: sessionStorage.length }, (_, i) =>
+          sessionStorage.getItem(sessionStorage.key(i) ?? ''),
+        )
+      if (mode !== 'ordinary') {
+        expect(prompt.value).toBe(question)
+        expect(stored().join('')).not.toContain('private question')
+        expect(sessionStorage.getItem(marker)).toBeNull()
+        expect(document.querySelector('.composer-file-preview')).toBeNull()
+        if (mode === 'switch') {
+          const next = session('next', async () => idleTimeline('next'))
+          binding.loadWebSession.mockResolvedValueOnce({ session: next, offPermission: vi.fn() })
+          await selectionController.open?.('next')
+          editPrompt('other draft')
+          expect(prompt.value).toBe('other draft')
+          expect(document.querySelector('.composer-file-preview')).toBeNull()
+          expect(sessionStorage.getItem(marker)).toBeNull()
+          await selectionController.open?.('old')
+        } else if (mode === 'ask') {
+          submit(question)
+          await vi.waitFor(() =>
+            expect(btw).toHaveBeenCalledWith('old', 'private question', expect.anything()),
+          )
+        } else {
+          editPrompt('/btw')
+          expect(sessionStorage.getItem(marker)).toBeNull()
+          editPrompt('main')
+        }
+      }
+      const draft = mode === 'edit' ? 'main\nReturned draft' : 'Returned draft'
+      await vi.waitFor(() => expect(prompt.value).toBe(draft))
+      expect(stored()).toContain(draft)
+      expect(sessionStorage.getItem(marker)).toBe('pending')
+      if (mode !== 'ordinary') {
+        await vi.waitFor(() => expect(document.querySelectorAll('.composer-file-preview')).toHaveLength(1))
+        expect(document.querySelector('.composer-file-preview')?.textContent).toContain('returned.txt')
+      }
+      expect(old.prompt).not.toHaveBeenCalled()
+      expect(old.followUp).not.toHaveBeenCalled()
+      expect(old.steer).not.toHaveBeenCalled()
+      await vi.waitFor(() =>
+        expect((document.getElementById('send') as HTMLButtonElement).disabled).toBe(false),
+      )
+    },
+  )
 
   it('keeps the composer preparing until the session controls arrive after the opening', async () => {
     const controls = deferred<ReturnType<typeof controlState>>()

@@ -677,7 +677,11 @@ const appSessionContext: AppSessionContext = {
   },
 }
 const commandController = createCommandController(appSessionContext)
-const composerController = createComposerController(appSessionContext, () => runtimePlatform)
+const composerController = createComposerController(
+  appSessionContext,
+  commandController.resumeDeferredReturns,
+  () => runtimePlatform,
+)
 const submissionController = createSubmissionController(appSessionContext)
 const sessionController = createSessionController(appSessionContext, sessionBinding)
 const turnController = createTurnController(appSessionContext)

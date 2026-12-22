@@ -16,7 +16,7 @@ import { enT, zhT } from './helpers/locale.js'
 // guidance (a steer, joining when the current step ends). A queued follow-up can be promoted to
 // guidance, and interrupting stays available.
 
-function runningSession() {
+function runningSession(facts: unknown[] = []) {
   return {
     id: 'session',
     steer: vi.fn(async () => 2),
@@ -27,9 +27,10 @@ function runningSession() {
     pendingCommands: vi.fn(async (): Promise<PendingCommand[]> => []),
     checkCommand: vi.fn(async (_commandId: string) => {}),
     removeQueued: vi.fn(async () => 2),
-    controls: vi.fn(async () => ({
-      facts: [],
-      factsThrough: 1,
+    controls: vi.fn(async ({ afterSeq = 0 } = {}) => ({
+      facts: facts.slice(afterSeq, afterSeq + 3),
+      factsThrough: Math.min(afterSeq + 3, facts.length),
+      factsMore: afterSeq + 3 < facts.length,
       controls: { steer: true, interrupt: true, pause: true, cancel: true },
       paused: false,
       pending: [
@@ -154,6 +155,178 @@ function draftStorage(
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+const returnedFile = (seq: number) =>
+  ({ type: 'file', name: `${seq}.txt`, mimeType: 'text/plain', data: 'eA==' }) as const
+const image = { type: 'image', mimeType: 'image/png', data: 'AA==' } as const
+
+function cancellation(draft = 'editing', count = 1) {
+  const session = runningSession(
+    Array.from({ length: count }, (_, index) => ({
+      seq: index + 1,
+      action: 'cancel',
+      outcome: 'requested',
+      details: {
+        returned: [
+          { content: [{ type: 'text', text: `queued ${index + 1}` }, returnedFile(index + 1), image] },
+        ],
+      },
+    })),
+  )
+  const context = { ...submission(session, draft, [], [image]).context, controlsHistory: new Map() }
+  const controller = createCommandController(
+    context as unknown as Parameters<typeof createCommandController>[0],
+  )
+  const refresh = () => controller.refreshSessionControls(session as unknown as Session)
+  return { session, context, composer: context.composerRuntime, controller, refresh }
+}
+
+it.each([
+  ['draft', 1, false],
+  ['pending', 1, false],
+  ['pending', 4, false],
+  ['none', 4, true],
+  ['draft', 1, true],
+  ['pending', 1, true],
+] as const)(
+  'returns canceled input across pages: write failure %s at %i, read failure at 4: %s',
+  async (failure, seq, unreadable) => {
+    const { session, context, composer, refresh } = cancellation('editing', 5)
+    const storage = new Storage()
+    const key = (n: number) => `agnes-return:session:${n}`
+    storage.setItem(context.composerDraftKey, composer.getDraft())
+    storage.setItem(key(2), 'sent')
+    storage.setItem(key(3), 'pending')
+    vi.stubGlobal('sessionStorage', {
+      getItem(name: string) {
+        if (unreadable && name === key(4)) throw new Error('unreadable')
+        return storage.getItem(name)
+      },
+      setItem(name: string, value: string) {
+        if (
+          (failure === 'draft' && name === context.composerDraftKey) ||
+          (failure === 'pending' && name === key(seq))
+        )
+          throw new Error('quota')
+        storage.setItem(name, value)
+      },
+    })
+    await refresh()
+    const attachments = (ids: number[]) => [image, ...ids.flatMap((id) => [returnedFile(id), image])]
+    expect(storage.getItem(context.composerDraftKey)).toBe(seq === 1 ? 'editing' : 'editing\nqueued 1')
+    expect([1, 2, 3, 4, 5].map((id) => storage.getItem(key(id)))).toEqual([
+      seq === 1 ? null : 'pending',
+      'sent',
+      'pending',
+      null,
+      null,
+    ])
+    if (unreadable) {
+      expect(composer.getDraft()).toBe('editing\nqueued 1')
+      expect(composer.getAttachmentBlocks()).toEqual(attachments([1, 3]))
+      vi.stubGlobal('sessionStorage', storage)
+    }
+    await refresh()
+    await refresh()
+    vi.stubGlobal('sessionStorage', storage)
+    const draft = 'editing\nqueued 1\nqueued 4\nqueued 5'
+    expect(composer.getDraft()).toBe(draft)
+    expect(composer.getAttachmentBlocks()).toEqual(attachments([1, 3, 4, 5]))
+    expect(context.render).toHaveBeenCalled()
+    expect(context.recoveredReturns).toEqual(new Set([1, 3, 4, 5].map(key)))
+    expect(session.prompt).not.toHaveBeenCalled()
+    expect(session.steer).not.toHaveBeenCalled()
+    expect(session.followUp).not.toHaveBeenCalled()
+    const reopened = cancellation(storage.getItem(context.composerDraftKey) ?? '', 5)
+    await reopened.refresh()
+    expect(reopened.composer.getDraft()).toBe(draft)
+    expect(reopened.composer.getAttachmentBlocks()).toEqual(attachments([1, 3, 4, 5]))
+    expect(storage.getItem(key(5))).toBe('pending')
+  },
+)
+
+it.each(['sent', 'pending', null])(
+  'waits for a readable %s return marker without blocking controls',
+  async (marker) => {
+    const { context, composer, refresh } = cancellation()
+    const storage = new Storage()
+    if (marker) storage.setItem(returned, marker)
+    vi.stubGlobal('sessionStorage', {
+      getItem() {
+        throw new Error('unreadable')
+      },
+    })
+    await refresh()
+    expect(context.sessionControls.value).toMatchObject({ paused: false })
+    expect(context.render).toHaveBeenCalled()
+    expect(composer.getDraft()).toBe('editing')
+    expect(composer.getAttachmentBlocks()).toEqual([image])
+    expect(context.recoveredReturns.has(returned)).toBe(false)
+    vi.stubGlobal('sessionStorage', storage)
+    await refresh()
+    await refresh()
+    expect(composer.getDraft()).toBe(marker ? 'editing' : 'editing\nqueued 1')
+    expect(composer.getAttachmentBlocks()).toEqual(
+      marker === 'sent' ? [image] : [image, returnedFile(1), image],
+    )
+    expect(storage.getItem(returned)).toBe(marker ?? 'pending')
+    expect(storage.getItem(context.composerDraftKey)).toBe(marker ? null : 'editing\nqueued 1')
+  },
+)
+
+it.each(['failed read', 'unapplied read', 'reconnect'])(
+  'resumes only current returns after leaving /btw: %s',
+  async (change) => {
+    const { context, controller, session, composer, refresh } = cancellation('/btw private')
+    vi.stubGlobal('sessionStorage', new Storage())
+    await refresh()
+    expect(composer.getDraft()).toBe('/btw private')
+    expect(composer.getAttachmentBlocks()).toEqual([image])
+    expect(context.recoveredReturns.size).toBe(0)
+    expect(sessionStorage.length).toBe(0)
+    if (change === 'failed read') {
+      session.controls.mockRejectedValueOnce(new Error('controls unavailable'))
+      await expect(refresh()).rejects.toThrow('controls unavailable')
+    } else if (change === 'reconnect') {
+      context.connected = false
+      context.permissionConnectionEpoch++
+      context.connected = true
+    }
+    const apply =
+      change === 'unapplied read'
+        ? await controller.readSessionControls(session as unknown as Session)
+        : undefined
+    composer.setDraft('main')
+    controller.resumeDeferredReturns()
+    if (change !== 'failed read') {
+      expect(composer.getDraft()).toBe('main')
+      expect(composer.getAttachmentBlocks()).toEqual([image])
+      expect(sessionStorage.getItem(returned)).toBeNull()
+      if (apply) await apply()
+      else await refresh()
+    }
+    controller.resumeDeferredReturns()
+    expect(composer.getDraft()).toBe('main\nqueued 1')
+    expect(composer.getAttachmentBlocks()).toEqual([image, returnedFile(1), image])
+    expect(sessionStorage.getItem(returned)).toBe('pending')
+  },
+)
+
+it.each(['switch', 'disconnect'])('ignores a late return after %s', async (change) => {
+  const { context, controller, session, composer } = cancellation()
+  vi.stubGlobal('sessionStorage', new Storage())
+  const apply = await controller.readSessionControls(session as unknown as Session)
+  if (change === 'switch') {
+    context.current = { ...runningSession(), id: 'other' }
+    const { binding } = context.sessionBinding.begin('other')
+    context.sessionBinding.attach(binding, { session: context.current as unknown as Session })
+  } else context.connected = false
+  await apply()
+  expect(composer.getDraft()).toBe('editing')
+  expect(composer.getAttachmentBlocks()).toEqual([image])
+  expect(sessionStorage.getItem(returned)).toBeNull()
+  expect(context.recoveredReturns.size).toBe(0)
 })
 
 it.each([

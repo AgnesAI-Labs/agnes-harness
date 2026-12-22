@@ -148,9 +148,13 @@ export function createComposerController(
     | 'updateSidebar'
     | 'workspaceRows'
   >,
+  resumeDeferredReturns: () => void,
   runtimePlatform?: () => string | undefined,
 ) {
-  const side = createSideQuestions(context, renderControls)
+  const side = createSideQuestions(context, () => {
+    if (!context.composerRuntime.getDraft()) resumeDeferredReturns()
+    renderControls()
+  })
   function renderControls(): void {
     const remoteOrigin = selectedRemoteOrigin()
     const workbench: WorkbenchContext = {
@@ -649,12 +653,14 @@ export function createComposerController(
   }
 
   function handleComposerDraftChange(value: string): void {
+    const mainDraft = parseSideQuestion(value) === undefined
     try {
-      if (parseSideQuestion(value) === undefined) sessionStorage.setItem(context.composerDraftKey, value)
+      if (mainDraft) sessionStorage.setItem(context.composerDraftKey, value)
       else sessionStorage.removeItem(context.composerDraftKey)
     } catch {
       // The current draft stays in the composer and is retained in memory on a switch.
     }
+    if (mainDraft) resumeDeferredReturns()
     renderControls()
   }
 
