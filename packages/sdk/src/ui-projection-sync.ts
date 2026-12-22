@@ -75,6 +75,8 @@ const applyWindowedTurnChanges = (
     .sort((a, b) => a.startSeq - b.startSeq)
 }
 
+const isNodeCoordinate = (value: number): boolean => Number.isSafeInteger(value) && value >= 0
+
 /** Applies a daemon patch to the last authoritative Core projection held by this client. */
 export function applyUITimelinePatch(current: UITimeline, patch: UITimelinePatch): UITimeline {
   if (
@@ -103,7 +105,8 @@ export function applyUITimelinePatch(current: UITimeline, patch: UITimelinePatch
     if (change.op !== 'upsert') continue
     const previous = nodes.findIndex((node) => node.id === change.node.id)
     if (previous >= 0) nodes.splice(previous, 1)
-    if (change.index > nodes.length) throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
+    if (!isNodeCoordinate(change.index) || change.index > nodes.length)
+      throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
     nodes.splice(change.index, 0, change.node)
   }
   if (new Set(nodes.map((node) => node.id)).size !== nodes.length)
@@ -142,9 +145,9 @@ export function applyWindowedUITimelinePatch(
     patch.from !== current.upto ||
     patch.upto < patch.from ||
     patch.totalNodes === undefined ||
-    !Number.isSafeInteger(patch.totalNodes) ||
-    patch.totalNodes < 0 ||
-    coordinates.startIndex < 0 ||
+    !isNodeCoordinate(patch.totalNodes) ||
+    !isNodeCoordinate(coordinates.startIndex) ||
+    !isNodeCoordinate(coordinates.totalNodes) ||
     coordinates.startIndex + current.nodes.length !== coordinates.totalNodes
   )
     throw new Error('UI_PROJECTION_CURSOR_MISMATCH')
@@ -152,43 +155,50 @@ export function applyWindowedUITimelinePatch(
   const ids = new Set(current.nodes.map((node) => node.id))
   if (ids.size !== current.nodes.length) throw new Error('UI_PROJECTION_DUPLICATE_NODE')
   const changed = new Set<string>()
+  const upserts: Extract<(typeof patch.changes)[number], { op: 'upsert' }>[] = []
   const unseen: Array<{ id: string; node?: UINode; index?: number }> = []
   for (const change of patch.changes) {
     const id = change.op === 'remove' ? change.id : change.node.id
     if (changed.has(id)) throw new Error('UI_PROJECTION_DUPLICATE_CHANGE')
     changed.add(id)
+    if (change.op === 'upsert') {
+      if (!isNodeCoordinate(change.index) || change.index >= patch.totalNodes)
+        throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
+      upserts.push(change)
+    }
     if (!ids.has(id))
       unseen.push(change.op === 'remove' ? { id } : { id, index: change.index, node: change.node })
   }
 
-  const replaced = new Set(
-    patch.changes.filter((change) => change.op === 'upsert').map((change) => change.node.id),
-  )
-  const removed = new Set(patch.changes.filter((change) => change.op === 'remove').map((change) => change.id))
-  const survivors = current.nodes.filter((node) => !removed.has(node.id) && !replaced.has(node.id))
-  const upserts = patch.changes
-    .filter(
-      (change): change is Extract<(typeof patch.changes)[number], { op: 'upsert' }> => change.op === 'upsert',
-    )
-    .sort((a, b) => a.index - b.index)
-  if (upserts.some((change) => change.index >= (patch.totalNodes as number)))
-    throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
-
-  // The retained nodes are always a suffix. Solve the suffix start as a fixed point: prefix
-  // inserts/removes shift startIndex, while tail inserts become part of the retained window.
+  const survivors = current.nodes.filter((node) => !changed.has(node.id))
+  upserts.sort((a, b) => a.index - b.index)
   let startIndex = Math.min(coordinates.startIndex, patch.totalNodes)
-  let included: typeof upserts = []
+  let first = 0
+  let previousIndex = -1
+  for (const { index } of upserts) {
+    if (index === previousIndex) throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
+    previousIndex = index
+    if (index < startIndex) first++
+  }
+
+  // A later start can only exclude more upserts, so next is monotone and first never reverses.
   for (let pass = 0; pass <= upserts.length + 1; pass++) {
-    included = upserts.filter((change) => change.index >= startIndex)
-    const next = patch.totalNodes - survivors.length - included.length
+    const next = patch.totalNodes - survivors.length - (upserts.length - first)
     if (next < 0) throw new Error('UI_PROJECTION_WINDOW_OVERFLOW')
     if (next === startIndex) break
+    if (next > startIndex) {
+      while ((upserts[first]?.index ?? patch.totalNodes) < next) first++
+    } else {
+      while ((upserts[first - 1]?.index ?? -1) >= next) first--
+    }
     startIndex = next
     if (pass === upserts.length + 1) throw new Error('UI_PROJECTION_WINDOW_UNSTABLE')
   }
 
   const slots: Array<UINode | undefined> = Array.from({ length: patch.totalNodes - startIndex })
-  for (const change of included) {
+  for (let i = first; ; i++) {
+    const change = upserts[i]
+    if (!change) break
     const local = change.index - startIndex
     if (local < 0 || local >= slots.length || slots[local])
       throw new Error('UI_PROJECTION_INDEX_OUT_OF_RANGE')
@@ -617,7 +627,10 @@ export class UIProjectionSync {
               this.rememberDeferred(change.id, null)
               continue
             }
-            const loaded = applied.timeline.nodes.some((node) => node.id === change.id)
+            const loaded =
+              change.index !== undefined &&
+              change.index >= applied.coordinates.startIndex &&
+              applied.timeline.nodes[change.index - applied.coordinates.startIndex]?.id === change.id
             const existedAtCut = change.node.seq === undefined || change.node.seq <= (this.history?.cut ?? -1)
             // A node created after the fixed history cut cannot be overlaid onto a page from that
             // cut. If it landed in the unloaded prefix, renegotiate a bounded opening at a new cut.

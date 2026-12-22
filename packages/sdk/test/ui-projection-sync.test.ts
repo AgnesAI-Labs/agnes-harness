@@ -123,6 +123,91 @@ describe('the pure patch functions', () => {
     )
   })
 
+  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 2, JSON.parse('{"toString":"invalid"}')])(
+    'rejects node index %o',
+    (index) => {
+      const current = deepFreeze(timeline(1, [text('a', 1)]))
+      const patch = deepFreeze(
+        patchOf(1, 2, 2, [
+          { op: 'upsert', index, node: text('b', 2) },
+          { op: 'upsert', index: 1, node: text('a', 1) },
+        ]),
+      )
+      const coordinates = deepFreeze({ startIndex: 1, totalNodes: 2 })
+      expect.soft(() => applyUITimelinePatch(current, patch)).toThrow('UI_PROJECTION_INDEX_OUT_OF_RANGE')
+      expect
+        .soft(() => applyWindowedUITimelinePatch(current, coordinates, patch))
+        .toThrow('UI_PROJECTION_INDEX_OUT_OF_RANGE')
+    },
+  )
+
+  it.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects invalid window coordinates starting at %s',
+    (startIndex) => {
+      const current = deepFreeze(timeline(1, [text('a', 1)]))
+      const coordinates = deepFreeze({ startIndex, totalNodes: startIndex + 1 })
+      expect(() => applyWindowedUITimelinePatch(current, coordinates, patchOf(1, 2, 1, []))).toThrow(
+        'UI_PROJECTION_CURSOR_MISMATCH',
+      )
+    },
+  )
+
+  it('rejects duplicate prefix positions only for windows, preserving sequential full inserts', () => {
+    const a = text('a', 1)
+    const b = text('b', 2)
+    const c = text('c', 3)
+    const current = deepFreeze(timeline(1, [a]))
+    const patch = deepFreeze(
+      patchOf(1, 3, 3, [
+        { op: 'upsert', index: 0, node: b },
+        { op: 'upsert', index: 0, node: c },
+      ]),
+    )
+    expect(applyUITimelinePatch(current, patch).nodes).toEqual([c, b, a])
+    expect(() => applyWindowedUITimelinePatch(current, { startIndex: 2, totalNodes: 3 }, patch)).toThrow(
+      'UI_PROJECTION_INDEX_OUT_OF_RANGE',
+    )
+  })
+
+  it('matches the full projection when tail inserts replace the entire unloaded prefix', () => {
+    const n = 64
+    const prefix = Array.from({ length: n }, (_, i) => text(`old-${i}`, i + 1))
+    const kept = text('kept', n + 1)
+    const full = deepFreeze(timeline(n + 1, [...prefix, kept]))
+    const suffix = deepFreeze(timeline(n + 1, [kept]))
+    const coordinates = deepFreeze({ startIndex: n, totalNodes: n + 1 })
+    const patch = deepFreeze(
+      patchOf(n + 1, 2 * n + 1, n + 1, [
+        ...prefix.map(({ id }) => ({ op: 'remove' as const, id })),
+        ...prefix.map((_, i) => ({ op: 'upsert' as const, index: i + 1, node: text(`new-${i}`, n + 2 + i) })),
+      ]),
+    )
+    const result = applyWindowedUITimelinePatch(suffix, coordinates, patch)
+    expect(result.coordinates).toEqual({ startIndex: 0, totalNodes: n + 1 })
+    expect(result.timeline.nodes).toEqual(applyUITimelinePatch(full, patch).nodes)
+    expect(result.timeline.nodes[0]).toBe(kept)
+  })
+
+  it('advances the suffix past prefix inserts without reordering unseen changes', () => {
+    const current = deepFreeze(timeline(2, [text('b', 2)]))
+    const tail = text('tail', 5)
+    const patch = deepFreeze(
+      patchOf(2, 5, 5, [
+        { op: 'upsert', index: 4, node: tail },
+        { op: 'upsert', index: 1, node: text('y', 4) },
+        { op: 'upsert', index: 0, node: text('x', 3) },
+      ]),
+    )
+    const result = applyWindowedUITimelinePatch(current, { startIndex: 1, totalNodes: 2 }, patch)
+    expect(result.coordinates).toEqual({ startIndex: 3, totalNodes: 5 })
+    expect(result.timeline.nodes).toEqual([current.nodes[0], tail])
+    expect(result.unseen.map(({ id, index }) => [id, index])).toEqual([
+      ['tail', 4],
+      ['y', 1],
+      ['x', 0],
+    ])
+  })
+
   it('keep unchanged nodes and turns by identity and never write to their inputs', () => {
     const a = text('a', 1)
     const b = text('b', 2)
@@ -133,14 +218,20 @@ describe('the pure patch functions', () => {
     )
     expect(next.nodes[0]).toBe(a)
     expect(next.turns[0]).toBe(current.turns[0])
-    const windowed = applyWindowedUITimelinePatch(
-      current,
-      { startIndex: 0, totalNodes: 2 },
-      deepFreeze(patchOf(2, 3, 3, [{ op: 'upsert', index: 2, node: text('c', 3) }])),
-    )
+    const c = text('c', 3)
+    const patch = deepFreeze(patchOf(2, 3, 3, [{ op: 'upsert', index: 2, node: c }]))
+    const windowed = applyWindowedUITimelinePatch(current, { startIndex: 0, totalNodes: 2 }, patch)
     expect(windowed.timeline.nodes[0]).toBe(a)
     expect(windowed.timeline.nodes[1]).toBe(b)
+    expect(windowed.timeline.nodes[2]).toBe(c)
     expect(windowed.timeline.turns[0]).toBe(current.turns[0])
+    const empty = applyWindowedUITimelinePatch(
+      deepFreeze(timeline(2, [])),
+      { startIndex: 2, totalNodes: 2 },
+      patch,
+    )
+    expect(empty.coordinates).toEqual({ startIndex: 2, totalNodes: 3 })
+    expect(empty.timeline.nodes).toEqual([c])
   })
 })
 
@@ -308,6 +399,61 @@ describe('UIProjectionSync single flight', () => {
     await resync
     expect(h.projectUIHistory).toHaveBeenCalledTimes(1)
     expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
+    await h.sync.stop()
+  })
+
+  it('loads a new tail, overlays history at the opening cut and reopens for a new prefix node', async () => {
+    vi.useFakeTimers()
+    const b = text('b', 2, 'updated')
+    const c = text('c', 3)
+    const d = text('d', 4)
+    const h = harness(
+      {},
+      open(3, [c], { hasEarlier: true, startIndex: 2, totalNodes: 3, cursor: 'c' as never }),
+    )
+    h.projectUIPatch.mockResolvedValueOnce({
+      kind: 'patch',
+      patch: patchOf(3, 4, 4, [
+        { op: 'upsert', index: 1, node: b },
+        { op: 'upsert', index: 3, node: d },
+      ]),
+    })
+    h.projectUIHistory.mockResolvedValueOnce({
+      sessionId: 's',
+      generation: 1,
+      cut: 3,
+      totalNodes: 3,
+      startIndex: 1,
+      nodes: [text('b', 2)],
+      turns: [],
+      hasEarlier: true,
+      cursor: 'earlier' as never,
+    })
+    await h.sync.start()
+    await h.emit({ seq: 4 })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.sink.timeline).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nodes: [c, d] }),
+      expect.objectContaining({ reason: 'live', startIndex: 2 }),
+    )
+    expect(await h.sync.loadEarlier()).toBe(true)
+    expect(h.sink.timeline).toHaveBeenLastCalledWith(
+      expect.objectContaining({ nodes: [b, c, d] }),
+      expect.objectContaining({ reason: 'history', startIndex: 1 }),
+    )
+    const added = text('new', 5)
+    h.projectUIPatch.mockResolvedValueOnce({
+      kind: 'patch',
+      patch: patchOf(4, 5, 5, [{ op: 'upsert', index: 0, node: added }]),
+    })
+    h.projectUIOpening.mockResolvedValueOnce(open(5, [added, text('a', 1), b, c, d]))
+    await h.emit({ seq: 5 })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.sink.timeline).toHaveBeenLastCalledWith(
+      expect.objectContaining({ upto: 5 }),
+      expect.objectContaining({ reason: 'opening' }),
+    )
+    expect(h.sink.error).not.toHaveBeenCalled()
     await h.sync.stop()
   })
 
