@@ -2,7 +2,9 @@
 import { Context } from '@agnes/cordis'
 import type { ApplicationState, SkinChoice, SkinListResult } from '@agnes/protocol'
 import { LocaleService } from '@agnes/web-client'
-import { createRegionRenderer, SettingsOptionSelect } from '@agnes/web-ui'
+import { LOCALE_STORAGE_KEY } from '@agnes/web-foundation/locale-preference'
+import { FONT_SCALE_STORAGE_KEY, THEME_STORAGE_KEY } from '@agnes/web-foundation/theme'
+import { createRegionRenderer, installFeedbackSink, SettingsOptionSelect } from '@agnes/web-ui'
 import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAppearanceController } from '../src/app/appearance-controller.js'
@@ -51,6 +53,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   localStorage.clear()
+  window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }))
   document.body.replaceChildren()
   history.replaceState({}, '', '/')
 })
@@ -66,7 +69,11 @@ async function controller(
     ): Promise<void>
   } = {},
 ) {
-  document.body.innerHTML = '<div id="skin-option-items"></div><div id="select-host"></div>'
+  document.body.innerHTML = `<div id="skin-option-items"></div><div id="select-host"></div>
+    <input type="radio" name="agnes-theme" value="light">
+    <input type="radio" name="agnes-theme" value="dark">
+    <input type="radio" name="agnes-locale" value="zh-CN">
+    <input type="radio" name="agnes-font-scale" value="large">`
   const host = document.getElementById('select-host')
   if (!host) throw new Error('missing host')
   const root = createRegionRenderer(host)
@@ -88,6 +95,18 @@ async function controller(
 
 it('paints only a daemon-selected application skin and clears it synchronously when adoption changes', async () => {
   const css = vi.spyOn(CSSStyleSheet.prototype, 'replaceSync')
+  const persisted = localStorage
+  persisted.setItem(LOCALE_STORAGE_KEY, 'en')
+  persisted.setItem(FONT_SCALE_STORAGE_KEY, 'small')
+  let blocked = false
+  vi.stubGlobal('localStorage', {
+    getItem: persisted.getItem.bind(persisted),
+    setItem(key: string, value: string) {
+      if (blocked && [THEME_STORAGE_KEY, LOCALE_STORAGE_KEY, FONT_SCALE_STORAGE_KEY].includes(key))
+        throw new Error('write denied')
+      persisted.setItem(key, value)
+    },
+  })
   let current = roster
   const c = await controller(async () => current)
   const framework = [...document.adoptedStyleSheets]
@@ -98,6 +117,31 @@ it('paints only a daemon-selected application skin and clears it synchronously w
   await vi.waitFor(() => expect(painted()).toBe('#123456'))
   expect(css).toHaveBeenCalledWith(expect.stringContaining(`/skins/${bindingDigest}/acme/assets/paper.webp`))
   expect(css).toHaveBeenCalledWith(expect.stringContaining(`/skins/${bindingDigest}/acme/assets/old.webp`))
+  const publish = vi.fn()
+  stops.push(installFeedbackSink({ publish, resolve() {} }))
+  blocked = true
+  const choose = (value: string) => {
+    const input = document.querySelector<HTMLInputElement>(`input[value="${value}"]`)
+    if (!input) throw new Error(`missing appearance option ${value}`)
+    input.checked = true
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    return input
+  }
+  const choices = ['dark', 'zh-CN', 'large'].map(choose)
+  c.appearance.sync()
+  window.dispatchEvent(new Event('agnes:theme-changed'))
+  expect(painted()).toBe('#654321')
+  for (const input of choices) expect(input.checked, input.name).toBe(true)
+  expect(persisted.getItem(THEME_STORAGE_KEY)).toBe('light')
+  expect(persisted.getItem(LOCALE_STORAGE_KEY)).toBe('en')
+  expect(persisted.getItem(FONT_SCALE_STORAGE_KEY)).toBe('small')
+  expect(publish).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+  choose('light')
+  expect(painted()).toBe('#123456')
+  expect(publish).toHaveBeenCalledWith(
+    expect.objectContaining({ scope: 'settings:appearance', outcome: 'success' }),
+  )
   localStorage.setItem('agnes-theme', 'dark')
   window.dispatchEvent(new Event('agnes:theme-changed'))
   expect(painted()).toBe('#654321')

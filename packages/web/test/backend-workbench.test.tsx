@@ -27,7 +27,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { RemoteFrontendFailure } from '../src/backend-selector.js'
 import { CloudConnectionSettings } from '../src/backends/cloud-connection-settings.js'
 import { cloudFailureText } from '../src/backends/cloud-errors.js'
-import { applyCloudFrameAppearance } from '../src/backends/cloud-frame-appearance.js'
+import { applyCloudFrameAppearance, syncWorkbenchAppearance } from '../src/backends/cloud-frame-appearance.js'
 import { installCloudFrameAuthorization } from '../src/backends/cloud-frame-authorization.js'
 import {
   bindCloudCredential,
@@ -913,25 +913,32 @@ it('localizes cloud refusal codes without exposing backend details or obsolete m
     lang: root.lang,
     dark: root.classList.contains('dark'),
     style: root.getAttribute('style'),
+    palette: root.getAttribute('data-agnes-palette'),
   }
   const unavailable = blockStorageWrites(
     [LOCALE_STORAGE_KEY, THEME_STORAGE_KEY, FONT_SCALE_STORAGE_KEY],
     new Error('storage disabled'),
   )
+  const stop = syncWorkbenchAppearance()
   try {
     expect(() =>
       applyCloudFrameAppearance({ locale: 'zh-CN', theme: 'dark', fontScale: 'large' }),
     ).not.toThrow()
     expect(root.lang).toBe('zh-CN')
     expect(root.classList.contains('dark')).toBe(true)
+    expect(root.style.fontSize).toBe('112.5%')
     expect(unavailable.setItem).toHaveBeenCalledWith(LOCALE_STORAGE_KEY, 'zh-CN')
     expect(unavailable.setItem).toHaveBeenCalledWith(THEME_STORAGE_KEY, 'dark')
     expect(unavailable.setItem).toHaveBeenCalledWith(FONT_SCALE_STORAGE_KEY, 'large')
   } finally {
     unavailable.restore()
+    window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }))
+    stop()
     root.lang = previous.lang
     root.classList.toggle('dark', previous.dark)
-    if (previous.style) root.setAttribute('style', previous.style)
+    if (previous.palette === null) root.removeAttribute('data-agnes-palette')
+    else root.setAttribute('data-agnes-palette', previous.palette)
+    if (previous.style !== null) root.setAttribute('style', previous.style)
     else root.removeAttribute('style')
   }
 })

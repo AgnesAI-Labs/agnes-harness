@@ -18,21 +18,20 @@ import {
   readThemePalette,
   readThemePreference,
   resolveTheme,
-  safeThemeStorage,
   THEME_STORAGE_KEY,
   writeFontScale,
   writeThemePalette,
   writeThemePreference,
 } from '@agnes/web-foundation/theme'
+import { appearanceStorage, syncAppearanceStorage } from '../appearance-storage.js'
 
 /** Only presentation preferences cross the boundary; never copy either origin's storage. */
 export function cloudFrameAppearance() {
-  const storage = safeThemeStorage()
   return {
-    locale: readLocalePreference(storage),
-    theme: readThemePreference(storage),
-    palette: readThemePalette(storage),
-    fontScale: readFontScale(storage),
+    locale: readLocalePreference(appearanceStorage),
+    theme: readThemePreference(appearanceStorage),
+    palette: readThemePalette(appearanceStorage),
+    fontScale: readFontScale(appearanceStorage),
   }
 }
 
@@ -40,17 +39,16 @@ export function applyCloudFrameAppearance(value: unknown): void {
   if (!value || typeof value !== 'object') return
   const p = value as Record<string, unknown>
   if (!isUiLocale(p.locale) || !isFontScale(p.fontScale) || !isThemePreference(p.theme)) return
-  const storage = safeThemeStorage()
-  writeLocalePreference(storage, p.locale)
-  writeThemePreference(storage, p.theme)
-  writeFontScale(storage, p.fontScale)
+  writeLocalePreference(appearanceStorage, p.locale)
+  writeThemePreference(appearanceStorage, p.theme)
+  writeFontScale(appearanceStorage, p.fontScale)
   applyDocumentLocale(document.documentElement, p.locale)
   applyTheme(
     document.documentElement,
     resolveTheme(p.theme, matchMedia('(prefers-color-scheme: dark)').matches),
   )
   if (isThemePalette(p.palette)) {
-    writeThemePalette(storage, p.palette)
+    writeThemePalette(appearanceStorage, p.palette)
     applyThemePalette(document.documentElement, p.palette)
   }
   applyFontScale(document.documentElement, p.fontScale)
@@ -58,7 +56,7 @@ export function applyCloudFrameAppearance(value: unknown): void {
     window.dispatchEvent(new StorageEvent('storage', { key }))
 }
 
-export function applyWorkbenchAppearance(storage = safeThemeStorage()): void {
+export function applyWorkbenchAppearance(storage = appearanceStorage): void {
   applyDocumentLocale(document.documentElement, readLocalePreference(storage))
   applyTheme(
     document.documentElement,
@@ -69,8 +67,9 @@ export function applyWorkbenchAppearance(storage = safeThemeStorage()): void {
 }
 
 export function syncWorkbenchAppearance(): () => void {
-  const storage = safeThemeStorage()
-  const sync = () => applyWorkbenchAppearance(storage)
+  const sync = (event: StorageEvent) => {
+    if (syncAppearanceStorage(event)) applyWorkbenchAppearance()
+  }
   window.addEventListener('storage', sync)
   return () => window.removeEventListener('storage', sync)
 }
