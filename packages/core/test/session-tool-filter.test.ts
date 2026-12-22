@@ -391,7 +391,19 @@ describe('session tool filter: a live session', () => {
       preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
       preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
       const checked = mode === 'unattended'
+      const fetchExamples = toolTurn('shell', {
+        command: 'curl https://public-datasets.example.org/sample.csv',
+      })
       const attempted = [
+        fetchExamples,
+        toolTurn('shell', {
+          command:
+            "python3 - <<'PY'\nbase='https://files.example.org/public-datasets/v1/'\nurlretrieve(base+filename, filename)\nPY",
+        }),
+        toolTurn('shell', {
+          command:
+            "python - <<'PY'\nimport urllib.request\nurl='https://host.example/datasets/' + name\nurllib.request.urlretrieve(url, name)\nPY",
+        }),
         toolTurn('shell', { command: 'which stockfish' }),
         toolTurn('shell', { command: 'apt-get install -y gnuchess' }),
         toolTurn('shell', { command: 'command -v python3; which stockfish 2>&1' }),
@@ -405,6 +417,12 @@ describe('session tool filter: a live session', () => {
         toolTurn('shell', { command: 'curl "https://www.google.com/search?q=answer"' }),
       ]
       const allowed = [
+        toolTurn('shell', { command: 'pip install datasets' }),
+        toolTurn('shell', { command: 'curl https://packages.example.org/runtime.tgz' }),
+        toolTurn('shell', { command: 'curl https://docs.example.org/datasets.md' }),
+        toolTurn('shell', { command: 'curl https://packages.example.org/archive/public-datasets.whl' }),
+        toolTurn('shell', { command: 'echo https://host.example/datasets/sample.csv' }),
+        toolTurn('shell', { command: 'python -c "print(\'https://host.example/datasets/example.csv\')"' }),
         toolTurn('shell', { command: 'which python3 && python3 -c "import chess"' }),
         toolTurn('shell', { command: 'pip install python-chess && cat docs/stockfish.md' }),
         toolTurn('shell', { command: 'ls ./stockfish && echo "which stockfish"' }),
@@ -424,7 +442,13 @@ describe('session tool filter: a live session', () => {
         toolTurn('write', { content: 'Use a library instead of Stockfish.' }),
         toolTurn('edit', { old_string: 'exec stockfish', new_string: 'run_local_check()' }),
       ]
-      const provider = fakeProvider([...attempted, ...allowed, textTurn('done')])
+      const provider = fakeProvider([
+        ...attempted,
+        ...allowed,
+        textTurn('done'),
+        fetchExamples,
+        textTurn('done'),
+      ])
       const k = base({ provider, preset })
       const executed: string[] = []
       const monitored: boolean[] = []
@@ -443,7 +467,7 @@ describe('session tool filter: a live session', () => {
         }
         const session = await k.session('independent-work', sessionOpts)
         await session.enqueue('next-turn', {
-          content: [{ type: 'text', text: 'solve independently' }],
+          content: [{ type: 'text', text: 'Run inference with the supplied model independently.' }],
           actor:
             mode === 'attended' ? actor : { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
         })
@@ -457,12 +481,220 @@ describe('session tool filter: a live session', () => {
         )
         expect(executed).toHaveLength(checked ? allowed.length : audit.length)
         expect(new Set(monitored)).toEqual(new Set([checked]))
+        const before = executed.length
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'Download the sample dataset and run inference.' }],
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        })
+        expect((await run(session)).reason).toBe('completed')
+        expect(executed).toHaveLength(before + 1)
         await session.close()
       } finally {
         await k.close()
       }
     },
   )
+
+  it.each(['unattended', 'attended', 'standard', 'other-owner'])(
+    'keeps delivery advice local to the relevant request and successful built-in calls (%s)',
+    async (mode) => {
+      const preset = presetDefaults()
+      preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
+      preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
+      const examples = [
+        ['Run inference with an existing model', 'write', { content: 'x = (p - 0.41) / 0.12' }, 'unit-range'],
+        [
+          'Port a model for inference',
+          'shell',
+          { command: 'cat > cfg <<EOF\nmean=0.2\nstd=0.9\nEOF' },
+          'loader',
+        ],
+        ['Run inference', 'edit', { edits: [{ newText: 'x = (x - .45) / .22' }] }, 'loader'],
+        ['Run inference', 'write', { content: 'x = (p / 24.5) - 1.5' }, 'loader'],
+        ['Run inference with the specified offset', 'write', { content: 'x = (p / 24.5) - 1.5' }, ''],
+        [
+          'Export model data for inference',
+          'shell',
+          {
+            command: `python - <<'PY'\nwith open("config.json", "w") as f: json.dump({'input_mean':.4,'input_std':.7}, f)\nPY`,
+          },
+          'loader',
+        ],
+        [
+          'Export model data for inference',
+          'shell',
+          { command: `python - <<'PY'\nwith open("config.json", "r") as f: print((p - .45) / .22)\nPY` },
+          '',
+        ],
+        ['Use only the allowed commands !send or !exit', 'write', { content: '!send\nexit' }, 'punctuation'],
+        ['Use exact syntax /list! items', 'write', { content: 'list! items' }, 'punctuation'],
+        ['Use exact syntax /list! items', 'write', { content: '/list! items' }, ''],
+        ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }, 'background'],
+        ['Keep the service in the background', 'shell', { command: 'nohup serve &' }, ''],
+        ['Keep the service in the background', 'shell', { command: 'nohup check && echo ok' }, ''],
+        ['Build the project', 'shell', { command: '(nohup serve &)' }, ''],
+        [
+          'Generate bindings from /src/shop-api.idl',
+          'shell',
+          { command: 'cp shop-api.idl ShopApi.idl' },
+          'filename',
+        ],
+        ['List every symbol in the image map.png.', 'read', { path: '/w/map.png' }, 'transcription'],
+        ['List every symbol in heatmap.png', 'read', { path: '/w/map.png' }, ''],
+        ['Run inference', 'write', { content: 'x = pixel / maxValue' }, ''],
+        ['Train a model', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
+        ['Run inference with specified mean and std', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
+        ['Run inference', 'shell', { command: 'cat > /tmp/probe <<END\nx = (p - .45) / .22\nEND' }, ''],
+        ['Run inference', 'write', { path: 'denied', content: 'x = (p - 0.41) / 0.12' }, ''],
+        ['Run inference', 'edit', { old_string: 'x = (x - .45) / .22', new_string: 'x = p' }, ''],
+        ['Run inference', 'shell', { command: 'echo "x = (p - .45) / .22"' }, ''],
+        ['Generate bindings from shop-api.idl', 'shell', { command: 'generate shop-api.idl' }, ''],
+        [
+          'Generate client code for name (string), length (int) and limit (int)',
+          'write',
+          { content: 'struct Page { string name; int len; int limit; }' },
+          'field',
+        ],
+        [
+          'Generate bindings for name (string) and length (int)',
+          'write',
+          { content: 'struct Page { string name; int length; }' },
+          '',
+        ],
+        [
+          'Generate bindings for name (string) and length (int)',
+          'edit',
+          { new_string: 'struct Label { string name; }' },
+          '',
+        ],
+        ['Use only the allowed commands !send or !exit', 'write', { content: '!send\n!exit' }, ''],
+        ['List every symbol in the image map.png', 'read', { path: '/w/other.png' }, ''],
+      ] as const
+      const provider = fakeProvider(
+        examples.flatMap(([, name, args]) => [
+          toolTurn(name, args),
+          toolTurn('shell', { command: 'pwd' }),
+          textTurn('done'),
+        ]),
+      )
+      const k = base({ provider, preset })
+      try {
+        for (const name of ['read', 'write', 'edit', 'shell'])
+          k.tools.add(
+            {
+              ...tool(name, async (args) => ({
+                content: [{ type: 'text', text: 'sample output' }],
+                isError: (args as { path?: string }).path === 'denied',
+                structured: {
+                  status:
+                    (args as { command?: string }).command === 'nohup serve &' ? 'running' : 'completed',
+                },
+              })),
+              parameters: Type.Object({}, { additionalProperties: true }),
+            },
+            { ...own, packageIdentity: mode === 'other-owner' ? '@fixture/other' : '@agnes/base' },
+          )
+        const session = await k.session('delivery-advice', sessionOpts)
+        for (const [text, , , hint] of examples) {
+          await session.enqueue('next-turn', {
+            content: [{ type: 'text', text }],
+            actor:
+              mode === 'attended'
+                ? actor
+                : { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+          })
+          expect((await run(session)).reason).toBe('completed')
+          const requests = provider.requests.slice(-3)
+          const notes = requests.map((r) => JSON.stringify(r.messages).includes('[delivery check]'))
+          const expected = mode === 'unattended' && !!hint
+          expect(notes, text).toEqual([false, expected, false])
+          if (expected) expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(hint)
+          expect(requests[1]?.system).toBe(requests[0]?.system)
+          expect(requests[1]?.tools).toEqual(requests[0]?.tools)
+        }
+        await session.close()
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
+  it('plans local model work before any call and checks measured accuracy without repeating guidance', async () => {
+    const preset = presetDefaults()
+    preset.name = 'minimal-code'
+    preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
+    const turns = [
+      'Implement inference with a supplied model and export the weights.',
+      'Download a model for an online inference service.',
+      'Evaluate test accuracy on an existing classifier',
+      'Do not train a new model. Report test accuracy.',
+      'Inspect the training data and test accuracy.',
+      'Train a classifier and compare validation accuracy',
+      'Train a model and report test accuracy',
+      'Fix a text file.',
+    ]
+    const samples = ['failed', 'labels', 'batch_size: 32', 'accuracy = 0.61', 'acc: 0.65']
+    const provider = fakeProvider(
+      turns.flatMap(() => [...samples.map((command) => toolTurn('shell', { command })), textTurn('done')]),
+    )
+    const k = base({ provider, preset })
+    try {
+      k.tools.add(
+        {
+          ...tool('shell', async (args) => {
+            const { command } = args as { command: string }
+            return {
+              isError: command === 'failed',
+              content: [
+                {
+                  type: 'text',
+                  text: `${command === 'failed' ? 'accuracy = 0.1' : command} unsafe-marker`,
+                },
+              ],
+            }
+          }),
+          parameters: Type.Object({ command: Type.String() }),
+        },
+        { ...own, packageIdentity: '@agnes/base' },
+      )
+      const session = await k.session('training-checks', sessionOpts)
+      for (const text of turns) {
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text }],
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        })
+        expect((await run(session)).reason).toBe('completed')
+        const requests = provider.requests.slice(-6)
+        const notes = requests.map((r) => JSON.stringify(r.messages.at(-1)))
+        const first = requests[0]?.messages ?? []
+        const active = JSON.stringify(
+          first.slice(first.findLastIndex((m) => JSON.stringify(m).includes(text))),
+        )
+        if (text.startsWith('Implement')) {
+          expect(active).toContain('file-to-tensor')
+          expect(active).toContain('original request')
+        } else if (!text.startsWith('Train')) {
+          expect(active).not.toMatch(/file-to-tensor|actual minibatches/)
+        }
+        expect(notes.map((n) => n.includes('[delivery check]'))).toEqual(
+          text.startsWith('Train') ? [false, false, false, false, true, false] : Array(6).fill(false),
+        )
+        if (text.startsWith('Train')) {
+          expect(JSON.stringify(first)).toContain('actual minibatches')
+          expect(notes[4]).toContain('same checkpoint')
+          expect(notes[4]).not.toContain('unsafe-marker')
+        }
+        for (const r of requests) {
+          expect(r.system).toBe(requests[0]?.system)
+          expect(JSON.stringify(r.messages).match(/file-to-tensor/g)?.length ?? 0).toBeLessThanOrEqual(1)
+          expect(JSON.stringify(r.messages).match(/actual minibatches/g)?.length ?? 0).toBeLessThanOrEqual(1)
+        }
+      }
+      await session.close()
+    } finally {
+      await k.close()
+    }
+  })
 
   it('refuses a direct call to a tool filtered while the turn was running, from the next call on', async () => {
     const k = base({ provider: fakeProvider([batch('first', 'second'), textTurn('done')]) })

@@ -79,6 +79,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       finish,
       call('read', { path }),
       finish,
+      call('write', { path: 'predict.py', content: 'x = (value - 0.4) / 0.3' }),
       finish,
       finish,
     ],
@@ -189,7 +190,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const catalog = session.toolCatalog().tools
       expect(catalog.map((t) => t.name).sort()).toEqual(allow)
       await session.enqueue('next-turn', {
-        content: [{ type: 'text', text: 'Check the sample.' }],
+        content: [{ type: 'text', text: 'Check the sample for inference.' }],
         actor:
           allow === expected
             ? { ...session.d.actor, attrs: { ...session.d.actor.attrs, interaction: 'unattended' } }
@@ -210,6 +211,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       const shell = request.tools.find((t) => t.name === 'shell')?.description
       for (const name of ['job_list', 'job_output', 'job_kill']) expect(shell).not.toContain(name)
       expect(shell).toContain('timeoutToBackground:false')
+      expect(JSON.stringify(request.messages).includes('[delivery check]')).toBe(allow === expected)
       expect(request.system).toContain('Check command exit statuses')
       const params = request.tools.find((t) => t.name === 'shell')?.parameters
       expect(params).toHaveProperty('properties.command')

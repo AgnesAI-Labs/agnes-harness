@@ -52,7 +52,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { type OpStateObj, withPhase } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
-import { isNestedCall, type SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { isNestedCall } from '@agnes/core-ledger/project/surface'
 import type { BudgetState } from '@agnes/core-ledger/reduce/shapes'
 import type { InferenceEvent, ModelRecord, RequestBody as WireBody } from '@agnes/protocol'
 import { childReceiptNarrative } from '../../child/receipts.js'
@@ -100,6 +100,7 @@ import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
+import { deliveryChecks, modelWorkGuidance } from './delivery-checks.js'
 import {
   beforePrimaryStep,
   builtinBudgetPreflight,
@@ -319,7 +320,11 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t)),
+          text: unattendedNote(
+            language,
+            hasClarificationCallback(t),
+            modelWorkGuidance(s, triggerSeq, ctx.disclosed),
+          ),
           delivery: 'live-note',
         },
       ],
@@ -479,17 +484,6 @@ export async function surfaceToolCalls(
   return out
 }
 
-/**
- * What the ledger says about the history a request renders, beyond the rows themselves: which
- * assistant message asked for each tool use, and which model produced each signed message.
- */
-async function historyFacts(
-  s: SessionImpl,
-  surface: readonly SurfaceNode[],
-): Promise<Pick<DeriveInput, 'toolCalls' | 'producers'>> {
-  return { toolCalls: await surfaceToolCalls(s), producers: await surfaceProducers(s, surface) }
-}
-
 /** The options of the primary turn's own request, told apart from a loop's by identity. */
 const PRIMARY: import('@agnes/extension-api').LoopRequestOptions = Object.freeze({})
 
@@ -605,6 +599,7 @@ export async function prepareInferenceRequest(
           inlineImageModel,
         )
       : undefined
+  const calls = await surfaceToolCalls(s)
   const input: DeriveInput = {
     history,
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
@@ -623,7 +618,8 @@ export async function prepareInferenceRequest(
     merged,
     surface,
     disclosed: offeredDefs,
-    ...(await historyFacts(s, surface)),
+    toolCalls: calls,
+    producers: await surfaceProducers(s, surface),
     model,
     contract,
     nonce: t.nonce,
@@ -650,6 +646,7 @@ export async function prepareInferenceRequest(
       ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
       ...(planNote ? [planNote] : []),
       ...(location ? [location] : []),
+      ...(options === PRIMARY ? deliveryChecks(s, op.meta.triggerSeq, surface, calls, language) : []),
     ],
     ...(tailNote ? { tailNote } : {}),
   }

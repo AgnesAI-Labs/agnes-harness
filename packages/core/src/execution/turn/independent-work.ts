@@ -1,5 +1,7 @@
 import { looseSegments, unwrapShellCommand } from '@agnes/core-common/command-table/hard-block'
 import { splitShellCommand } from '@agnes/core-common/command-table/split'
+import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import type { UserMessage } from '@agnes/protocol'
 import type { SessionImpl } from '../../step/session.js'
 import { isUnattended } from '../../step/turn-restore.js'
 
@@ -10,6 +12,62 @@ export function unattendedMinimalCode(s: SessionImpl): boolean {
     !!s.turn &&
     isUnattended(s.turn)
   )
+}
+
+/** Restrict additional guidance to an unmodified recipe and one visible owner request. */
+export function minimalRequest(s: SessionImpl, surface: readonly SurfaceNode[], trigger?: number) {
+  const binding = s.d.systemPrompt
+  if (!unattendedMinimalCode(s) || binding?.config.fullOverride !== undefined) return
+  if (binding && binding.provider.id !== 'agnes.system-prompt') return
+  const owner = surface.findLast((n) => n.kind === 'user' && n.event.origin === 'principal')
+  if (
+    !owner ||
+    owner.seq !== trigger ||
+    owner.event.trust !== 'trusted' ||
+    owner.event.actor.role !== 'owner'
+  )
+    return
+  const message = owner.event.data as UserMessage
+  if (message.system || message.kind === 'runtime_context' || message.content.length !== 1) return
+  const block = message.content[0]
+  if (block?.type === 'text' && !('reference' in block) && block.text.length <= 16384) return block.text
+}
+
+export function inferenceOnly(request: string) {
+  return /\b(?:inference|predict(?:ion)?s?)\b/i.test(request) && !/\btrain(?:ing)?\b/i.test(request)
+}
+
+// Only explicit dataset endpoints during local inference. Leave library installation,
+// requested data access and general network policy to their existing handlers.
+function datasetUrl(value: string) {
+  if (!/^https?:\/\//i.test(value)) return false
+  const url = URL.parse(value)
+  if (!url) return false
+  // Match whole words in both hosts and directories, excluding the filename and query.
+  const directory = url.pathname.slice(0, url.pathname.lastIndexOf('/'))
+  return /(?:^|[./_-])(?:datasets?|corpus|corpora)(?=$|[./_-])/i.test(url.hostname + directory)
+}
+
+export function localInferenceTask(request: string) {
+  if (!inferenceOnly(request)) return false
+  if (/\b(?:offline|(?:do not|never|don't) (?:fetch|download|retrieve))\b/i.test(request)) return true
+  return !/\b(?:datasets?|corpus|corpora|download|fetch|retrieve|online|remote)\b|https?:\/\//i.test(request)
+}
+
+const sampleRefusal =
+  'Not executed. Do not download external examples to guess an input transform. Use the supplied files and the default loader conversion unless the original specification says otherwise.'
+
+function downloadsSamples(text: string) {
+  const urls = new Map<string, string>()
+  for (const [, key, url] of text.matchAll(
+    /^\s*(?:const |let |var )?(\w+)\s*=\s*["'](https?:\/\/[^\s"']+)/gm,
+  ))
+    if (key && url) urls.set(key, url)
+  for (const [, url, key] of text.matchAll(
+    /\b(?:urlretrieve|urlopen|fetch|requests\.get|httpx\.get)\s*\(\s*(?:["']([^"'\s]+)|(\w+))/g,
+  ))
+    if (datasetUrl(url ?? urls.get(key ?? '') ?? '')) return true
+  return false
 }
 
 // Adapted from the closed-book policy in bench_1214-fh-w3 (7a317804f).
@@ -59,7 +117,7 @@ function sourceRefusal(text: string) {
     if (target && lookup.test(target)) return searchRefusal
 }
 
-function shellRefusal(command: string, depth = 0): string | undefined {
+function shellRefusal(command: string, localInference: boolean, depth = 0): string | undefined {
   const text = commandText(command)
   let embeddedProgram = false
   for (const words of splitShellCommand(text) ?? looseSegments(text, true)) {
@@ -80,20 +138,22 @@ function shellRefusal(command: string, depth = 0): string | undefined {
     )
       return engineRefusal
     if (['curl', 'wget'].includes(cmd) && args.some((s) => lookup.test(s))) return searchRefusal
+    if (localInference && ['curl', 'wget'].includes(cmd) && args.some(datasetUrl)) return sampleRefusal
     if (/^(?:python[\d.]*|node|ruby|perl)$/.test(cmd)) embeddedProgram = true
     if (depth < 3 && /^(?:sh|bash|dash|zsh|ksh)$/.test(cmd)) {
       const i = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg))
       const programText = i < 0 ? undefined : args[i + 1]
       if (programText) {
-        const refusal = shellRefusal(programText, depth + 1)
+        const refusal = shellRefusal(programText, localInference, depth + 1)
         if (refusal) return refusal
       }
     }
   }
+  if (embeddedProgram && localInference && downloadsSamples(text)) return sampleRefusal
   return embeddedProgram ? sourceRefusal(text) : undefined
 }
 
-function proposedText(name: string, input: Record<string, unknown>): unknown[] {
+export function proposedText(name: string, input: Record<string, unknown>): unknown[] {
   if (name === 'shell') return [input.command]
   if (name === 'write') return [input.content]
   if (name !== 'edit') return []
@@ -101,16 +161,17 @@ function proposedText(name: string, input: Record<string, unknown>): unknown[] {
   return input.edits.map((edit) => edit?.newText ?? edit?.new_string)
 }
 
-export function independentWorkRefusal(name: string, args: unknown): string | undefined {
+export function independentWorkRefusal(name: string, args: unknown, request?: string): string | undefined {
   if (!args || typeof args !== 'object') return
   const input = args as Record<string, unknown>
   const path = typeof input.path === 'string' ? input.path : ''
+  const localInference = name === 'shell' && !!request && localInferenceTask(request)
   for (const text of proposedText(name, input)) {
     if (typeof text !== 'string') continue
     const script =
       name === 'shell' || /\.(?:sh|bash|zsh)$/i.test(path) || /^#![^\n]*\b(?:ba|z)?sh\b/.test(text)
     if (!script && documentPath.test(path)) continue
-    const refusal = script ? shellRefusal(text) : sourceRefusal(text)
+    const refusal = script ? shellRefusal(text, localInference) : sourceRefusal(text)
     if (refusal) return refusal
   }
 }

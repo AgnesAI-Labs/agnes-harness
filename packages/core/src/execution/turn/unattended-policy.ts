@@ -10,5 +10,5 @@ Do not take irreversible actions the user did not explicitly request, including 
 A target is clear when it is explicit or a unique source of truth identifies it. For a new artifact, the target is also clear if the user explicitly delegates the filename and you can choose an unused name in the authorized directory without overwriting an existing file or causing external side effects.
 When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result and summarize the actions you verified and any assumptions in your final reply.`
 
-export const unattendedNote = (language?: string, clarification = false): string =>
-  withNoteLanguage(policy(clarification), language)
+export const unattendedNote = (language?: string, clarification = false, guidance?: string): string =>
+  withNoteLanguage(guidance ? `${policy(clarification)}\n\n${guidance}` : policy(clarification), language)
