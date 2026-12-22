@@ -156,7 +156,9 @@ describe('supervisorLister', () => {
 
       const durable = new SessionWorkspaceIndex(t)
       const tied = '2026-11-20T00:00:00Z'
-      for (const key of ['a%_other', 'b%_One', 'e%_Two', 'z-empty']) {
+      const paired = 'key\u{1f600}'
+      const privateUse = 'key\ue000'
+      for (const key of ['a%_other', 'b%_One', 'e%_Two', 'z-empty', paired, privateUse]) {
         durable.put(key, key === 'a%_other' ? '/repo/sub' : '/repo')
         if (key !== 'z-empty') durable.observe(key, event(1, 'session/start', tied))
       }
@@ -168,7 +170,8 @@ describe('supervisorLister', () => {
         INSERT INTO session_workspaces(session_key, cwd, created_at) SELECT 'blocked-' || i, '/repo', ? FROM n`,
         [tied],
       )
-      const liveKeys = ['failed', 'foreign', 'a-live', 'a-live', 'zz-live', 'demo', 'z-empty']
+      const liveOnly = 'z-\u{1f600}'
+      const liveKeys = ['failed', 'foreign', 'a-live', 'a-live', 'zz-live', 'demo', 'z-empty', liveOnly]
       const status = vi.fn(async (key: string) => {
         if (key === 'failed') throw new Error('worker exited')
         return { lastSeq: 8, preset: 'live', permission: 'full-access' }
@@ -185,7 +188,19 @@ describe('supervisorLister', () => {
         get: (key) => durable.get(key),
         metadata: (key) => durable.metadata(key),
       })
-      const sessionIds = ['demo', 'a%_other', 'b%_One', 'e%_Two', 'failed', 'a-live', 'z-empty', 'zz-live']
+      const sessionIds = [
+        'demo',
+        'a%_other',
+        'b%_One',
+        'e%_Two',
+        'failed',
+        paired,
+        privateUse,
+        'a-live',
+        'z-empty',
+        liveOnly,
+        'zz-live',
+      ]
       const ownership = new SessionPrincipalOwnershipIndex(t)
       for (const key of [...sessionIds, 'foreign', 'renamed']) {
         const principal = key === 'foreign' ? 'other' : 'owner'
@@ -195,6 +210,8 @@ describe('supervisorLister', () => {
       const candidates = sessionPageCandidates(live, durable)
       expect(candidates('unknown', {})).toEqual([])
       expect(candidates('other', {})).toEqual(['foreign'])
+      expect(candidates('owner', { q: '\u{1f600}' })).toEqual([paired, liveOnly])
+      expect(candidates('owner', { q: '\u{1f600}', cwd: '/repo' })).toEqual([paired])
       expect(candidates('owner', { q: '%_', cwd: '/repo', limit: 1 })).toEqual(['b%_One', 'e%_Two'])
       expect(candidates('owner', { q: 'live', cwd: '/repo' })).toEqual([])
       expect(candidates('owner', { cursor: 'bad' })).toBeUndefined()
@@ -264,8 +281,15 @@ describe('supervisorLister', () => {
       expect(await listing.list({ q: '\ud800' })).toEqual(await reference.list({ q: '\ud800' }))
       liveKeys.pop()
       for (const key of ['\ue000', '\u{10000}']) durable.put(key, '/repo')
-      const unicode = { limit: 1, cursor: JSON.stringify(['', 'zz-live']) }
-      expect(await listing.list(unicode)).toEqual(await reference.list(unicode))
+      for (const boundary of [
+        [tied, 'blocked-99'],
+        [tied, paired],
+        ['', 'zz-live'],
+        ['', '\u{10000}'],
+      ]) {
+        const unicode = { limit: 1, cursor: JSON.stringify(boundary) }
+        expect(await listing.list(unicode)).toEqual(await reference.list(unicode))
+      }
     } finally {
       await storage.close()
       rmSync(root, { recursive: true, force: true })

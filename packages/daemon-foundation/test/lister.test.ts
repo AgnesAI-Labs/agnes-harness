@@ -428,6 +428,22 @@ describe('SessionWorkspaceIndex', () => {
       { key: 'live', at: '' },
     ])
     expect(() => sql.activityPage({ ...query, principalId: 'owner' })).toThrow()
+    const ordered = [
+      { key: 'time-high', at: 't\ue000' },
+      { key: 'time-pair', at: 't\u{10000}suffix' },
+      { key: 'time-low', at: 't\ud7ff' },
+      { key: 'time-\u{1f600}', at: 't' },
+      { key: 'time-\ue000', at: 't' },
+    ]
+    for (const { key, at } of ordered) {
+      sql.put(key, '/repo/\u{10000}')
+      sql.observe(key, ledgerEvent(1, 'session/start', at))
+    }
+    for (let i = 0; i <= ordered.length; i++) {
+      expect(sql.activityPage({ ...query, cwd: '/repo/\u{10000}', after: ordered[i - 1] })).toEqual(
+        ordered.slice(i, i + query.limit),
+      )
+    }
     await tables.close()
   })
 
@@ -510,8 +526,46 @@ describe('SessionWorkspaceIndex', () => {
     expect(get).not.toHaveBeenCalledWith('live-foreign')
     expect(get).not.toHaveBeenCalledWith('live-pending')
     expect(get).not.toHaveBeenCalledWith('live-missing')
-    expect(index.activityPage({ ...query, live: ['live\ud800'] })).toBeUndefined()
-    index.put('key\u{10000}', '/repo')
+    const foreign = 'key\u{10000}'
+    const paired = 'key\u{1f600}'
+    const privateUse = 'key\ue000'
+    const pending = 'key\u{10001}pending'
+    const elsewhere = 'key\u{10002}'
+    for (const key of [foreign, paired, privateUse, pending, elsewhere]) {
+      const owner = key === foreign ? 'other' : principalId
+      owners.bindNew(key, owner)
+      if (key !== pending) owners.activateNew(key, owner)
+      index.put(key, key === elsewhere ? '/other' : '/repo')
+      index.observe(key, ledgerEvent(1, 'session/start', tied))
+    }
+    expect(index.activityPage(query)).toEqual([second])
+    const unicode = { ...query, q: 'key' }
+    const pairRow = { key: paired, at: tied }
+    const privateRow = { key: privateUse, at: tied }
+    expect(index.activityPage({ ...unicode, principalId: 'other' })).toEqual([{ key: foreign, at: tied }])
+    expect(index.activityPage(unicode)).toEqual([pairRow])
+    expect(index.activityPage({ ...unicode, after: pairRow })).toEqual([privateRow])
+    expect(index.activityPage({ ...unicode, after: privateRow })).toEqual([])
+    expect(index.activityPage({ ...unicode, q: '\u{1f600}' })).toEqual([pairRow])
+    for (const keys of [new Set<string>(), largeScope]) {
+      for (const key of [foreign, pending, elsewhere, privateUse]) keys.add(key)
+      expect(index.activityPage({ ...unicode, scope: keys })).toEqual([privateRow])
+      keys.add(paired)
+      expect(index.activityPage({ ...unicode, scope: keys, limit: 3 })).toEqual([pairRow, privateRow])
+    }
+    for (const invalid of ['\0', '\ud800', '\udfff', '\u{10000}\ud800']) {
+      expect(index.activityPage({ ...query, live: [`live${invalid}`] })).toBeUndefined()
+      expect(index.activityPage({ ...query, after: { key: invalid, at: tied } })).toBeUndefined()
+    }
+    for (const value of ['bad\0', new Uint8Array([255])]) {
+      table.exec('UPDATE session_workspaces SET last_active_at = ? WHERE session_key = ?', [value, foreign])
+      expect(index.activityPage(query)).toBeUndefined()
+    }
+    table.exec('UPDATE session_workspaces SET last_active_at = NULL WHERE session_key = ?', [foreign])
+    table.exec(
+      `WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 502)
+       INSERT INTO session_workspaces(session_key, cwd) SELECT char(65536) || i, '/repo' FROM ids`,
+    )
     expect(index.activityPage(query)).toBeUndefined()
     await tables.close()
   })
