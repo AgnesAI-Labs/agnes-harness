@@ -3,7 +3,7 @@ import type { NodeClient } from '@agnes/sdk'
 import type { Page, Request } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { complete } from './sdk.js'
-import { homePage } from './ui.js'
+import { homePage, installPluginFromSource } from './ui.js'
 
 /** Installs an agent through the reviewed local-source flow and waits for its worker generation. */
 export async function installAgentSource(page: Page, client: NodeClient, directory: string, ref: string) {
@@ -11,8 +11,7 @@ export async function installAgentSource(page: Page, client: NodeClient, directo
   // Establish the resident worker generation before the UI captures its activation baseline.
   await client.call('_agnes/v1/channels.catalog', {}, { timeoutMs: 120_000 })
   await homePage(page, 'plugins')
-  await page.getByTestId('plugin-add-more').click()
-  await page.getByTestId('plugin-install-source').click()
+  await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
   const refValue = `file:${resolve(directory).split(sep).join('/')}`

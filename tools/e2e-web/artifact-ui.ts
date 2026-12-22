@@ -2,7 +2,7 @@ import type { NodeClient } from '@agnes/sdk'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { settled } from './quality.js'
-import { homePage, pluginTab } from './ui.js'
+import { homePage, installPluginFromSource, pluginTab } from './ui.js'
 
 export const posttrainId = '@agh/posttrain-plugin'
 export const posttrainClientId = 'posttrain-workbench'
@@ -15,7 +15,7 @@ export function applicationCard(page: Page, packageId: string) {
 }
 
 export async function reviewLocalArchive(page: Page, ref: string, mode: 'install' | 'update' = 'install') {
-  if (mode === 'install') await page.getByTestId('plugin-install-source').click()
+  if (mode === 'install') await installPluginFromSource(page)
   else {
     await page.locator(`.plugin-row[data-plugin-id="${posttrainId}"] .plugin-details-button`).click()
     await pluginTab(page, 'versions').click()

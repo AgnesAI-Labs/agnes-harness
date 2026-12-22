@@ -10,6 +10,7 @@ import {
   chooseWorkspace,
   closeSettings,
   expandActivityGroups,
+  installPluginFromSource,
   section,
   sectionSurface,
 } from './ui.js'
@@ -235,8 +236,7 @@ for (const locale of ['zh-CN', 'en'])
           page.getByRole('tab').filter({ hasText: locale === 'en' ? 'Triggers' : '触发器' }),
         ).toHaveCount(0)
         await section(page, 'plugins')
-        await page.getByTestId('plugin-add-more').click()
-        await page.getByTestId('plugin-install-source').click()
+        await installPluginFromSource(page)
         await screen('plugin-install')
         await page.locator('#source-cancel').click()
         await closeSettings(page, locale)
