@@ -73,7 +73,7 @@
   .brand-lockup {
     color: var(--agnes-brand-mark);
   }
-  /* 原 AgnesMark 以 alpha 蒙版着色，侧栏、空态与过程行头像复用同一资产。 */
+  /* 侧栏和空态复用 AgnesMark，以 alpha 蒙版着色。 */
   .agnes-mark {
     flex: 0 0 auto;
     background: currentColor;
