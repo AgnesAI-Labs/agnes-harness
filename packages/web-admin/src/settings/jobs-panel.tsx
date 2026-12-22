@@ -18,23 +18,50 @@ import {
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { captureRequest, useRequestScope } from './async-request.js'
-import { type JobsSessionSource, type JobsSnapshot, jobsSessions, sessionJobsApi } from './jobs-api.js'
+import type { JobsSessionSource, JobsSnapshot, sessionJobsApi } from './jobs-api.js'
 import { JOBS_NAMESPACE, jobsCatalog } from './jobs-locales.js'
+import { jobsBindings } from './jobs-source.js'
 import { useSettingsOverlay } from './overlay.js'
 
-const defaultApi = sessionJobsApi()
-const defaultSessions = jobsSessions()
 const SESSION_STORAGE_KEY = 'agnes.jobs.session'
-export function JobsPanel({
-  api = defaultApi,
-  sessions = defaultSessions,
-  onBackToDiagnostics,
-}: {
+type JobsPanelProps = {
   api?: ReturnType<typeof sessionJobsApi>
   sessions?: JobsSessionSource
   onBackToDiagnostics?: () => void
+}
+
+export function JobsPanel(props: JobsPanelProps) {
+  const { api, sessions } = props
+  if (api && sessions) return <JobsView {...props} api={api} sessions={sessions} />
+  return <BoundJobsPanel {...props} />
+}
+
+function BoundJobsPanel(props: JobsPanelProps) {
+  const binding = useSyncExternalStore(jobsBindings.subscribe, jobsBindings.getSnapshot)
+  return (
+    <JobsView
+      {...props}
+      key={binding.generation}
+      api={props.api ?? binding.api}
+      sessions={props.sessions ?? binding.sessions}
+      isCurrent={binding.isCurrent}
+    />
+  )
+}
+
+const alwaysCurrent = () => true
+
+function JobsView({
+  api,
+  sessions,
+  onBackToDiagnostics,
+  isCurrent = alwaysCurrent,
+}: JobsPanelProps & {
+  api: ReturnType<typeof sessionJobsApi>
+  sessions: JobsSessionSource
+  isCurrent?: () => boolean
 }) {
   const { t, locale } = useUiText(JOBS_NAMESPACE, jobsCatalog)
   const [choices, setChoices] = useState<SessionOption[]>()
@@ -56,11 +83,13 @@ export function JobsPanel({
   }, [api, sessionId, jobId])
   // biome-ignore lint/correctness/useExhaustiveDependencies: the retry counter explicitly starts a fresh read.
   useEffect(() => {
-    let active = true
+    if (!isCurrent()) return
+    let disposed = false
+    const active = () => !disposed && isCurrent()
     void sessions
       .list()
       .then(async (rows) => {
-        if (!active) return
+        if (!active()) return
         const sorted = [...rows].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
         setChoices(sorted)
         setSessionsError(false)
@@ -71,6 +100,7 @@ export function JobsPanel({
         if (!selected) {
           // A bounded recent scan favors sessions with actual work without loading every output.
           for (const row of sorted.slice(0, 7)) {
+            if (!active()) return
             try {
               if ((await api.read(row.id)).jobs.length) {
                 selected = row.id
@@ -79,44 +109,45 @@ export function JobsPanel({
             } catch {
               /* Try the next recent session. */
             }
-            if (!active) return
           }
         }
-        if (active) setSessionId(selected ?? sorted[0]?.id ?? '')
+        if (!active()) return
+        setSessionId(selected ?? sorted[0]?.id ?? '')
         if (saved && !sorted.some((row) => row.id === saved)) localStorage.removeItem(SESSION_STORAGE_KEY)
       })
       .catch(() => {
-        if (active) setSessionsError(true)
+        if (active()) setSessionsError(true)
       })
     return () => {
-      active = false
+      disposed = true
     }
-  }, [sessions, api, revision])
+  }, [sessions, api, revision, isCurrent])
   useEffect(() => {
     if (!sessionId) return
-    let active = true
+    let disposed = false
+    const active = () => !disposed && isCurrent()
     let timer: ReturnType<typeof setTimeout> | undefined
     let inFlight = false
     let attempts = 0
     let hasRunning = false
     const visible = () => document.visibilityState !== 'hidden'
     async function refresh() {
-      if (!active || inFlight || !visible()) return
+      if (!active() || inFlight || !visible()) return
       inFlight = true
       let running = hasRunning
       try {
         const value = await api.read(sessionId, jobId)
-        if (!active) return
+        if (!active()) return
         running = value.jobs.some((job) => job.status === 'running')
         hasRunning = running
         setSnapshot(value)
         setError(false)
         setUpdatedAt(new Date())
       } catch {
-        if (active) setError(true)
+        if (active()) setError(true)
       } finally {
         inFlight = false
-        if (active && running && visible())
+        if (active() && running && visible())
           timer = setTimeout(() => void refresh(), Math.min(30_000, 1000 * 2 ** Math.min(5, attempts++)))
       }
     }
@@ -130,13 +161,14 @@ export function JobsPanel({
     return () => {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('agnes:jobs-changed', wake)
-      active = false
+      disposed = true
       clearTimeout(timer)
     }
-  }, [sessionId, jobId, api])
+  }, [sessionId, jobId, api, isCurrent])
   async function stop() {
-    if (busy || !pending || !sessionId) return
+    if (busy || !pending || !sessionId || !isCurrent()) return
     const request = captureRequest(lifetime)
+    const active = () => isCurrent() && request.isCurrent()
     const scope = sessionId
     const id = pending
     if (!snapshot?.jobs.some((job) => job.id === id && job.owner === 'human' && job.status === 'running'))
@@ -146,16 +178,16 @@ export function JobsPanel({
       const result = await api.control(scope, { operation: 'kill', jobId: id })
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false)
         throw new Error('Stop refused')
-      if (!request.isCurrent()) return
+      if (!active()) return
       setPending(undefined)
       const value = await api.read(scope, jobId)
-      if (!request.isCurrent()) return
+      if (!active()) return
       setSnapshot(value)
       setError(false)
     } catch {
-      if (request.isCurrent()) setError(true)
+      if (active()) setError(true)
     } finally {
-      if (request.isCurrent()) setBusy(false)
+      if (active()) setBusy(false)
     }
   }
   const sessionChoice = (
@@ -166,6 +198,7 @@ export function JobsPanel({
         sessions={choices ?? []}
         value={sessionId}
         onChange={(id) => {
+          if (!isCurrent()) return
           setSessionId(id)
           setSnapshot(undefined)
           setJobId(undefined)

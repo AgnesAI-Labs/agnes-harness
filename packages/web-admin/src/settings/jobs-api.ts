@@ -1,5 +1,5 @@
-import { createExternalStore } from '@agnes/web-ui'
 import { useSyncExternalStore } from 'react'
+import { createJobsApi, createJobsBinding, createJobsSessions, jobsBindings } from './jobs-source.js'
 
 export interface SessionJob {
   id: string
@@ -19,42 +19,6 @@ export interface JobsSnapshot {
   completions: SessionJob[]
   job?: SessionJob
 }
-export function sessionJobsApi() {
-  async function call(sessionId: string, input: Record<string, unknown>, effect: boolean) {
-    const source = sessions.getSnapshot()
-    if (!source?.call) throw new Error('session jobs unavailable')
-    const result = await source.call(
-      effect ? '_agnes/v1/session.jobs.control' : '_agnes/v1/session.jobs.read',
-      {
-        ...input,
-        sessionId,
-        ...(effect ? { commandId: crypto.randomUUID() } : {}),
-      },
-    )
-    if (!effect) return result
-    if (!result || typeof result !== 'object' || !('output' in result))
-      throw new Error('invalid session jobs result')
-    return result.output
-  }
-  return {
-    async read(sessionId: string, jobId?: string): Promise<JobsSnapshot> {
-      const value = await call(sessionId, jobId ? { jobId } : {}, false)
-      if (
-        !value ||
-        typeof value !== 'object' ||
-        !('jobs' in value) ||
-        !Array.isArray(value.jobs) ||
-        !('completions' in value) ||
-        !Array.isArray(value.completions)
-      )
-        throw new Error('invalid jobs snapshot')
-      return value as JobsSnapshot
-    },
-    async control(sessionId: string, input: Record<string, unknown>): Promise<unknown> {
-      return call(sessionId, input, true)
-    },
-  }
-}
 
 export type JobsSessionSource = {
   list(): Promise<import('@agnes/web-ui').SessionOption[]>
@@ -62,27 +26,26 @@ export type JobsSessionSource = {
   call?(method: string, params: Record<string, unknown>): Promise<unknown>
 }
 
-const sessions = createExternalStore<JobsSessionSource | undefined>(undefined)
-const hasJobsSessions = () => sessions.getSnapshot() !== undefined
+const currentSource = () => jobsBindings.getSnapshot().source
+const hasJobsSessions = () => currentSource() !== undefined
+
+export function sessionJobsApi() {
+  return createJobsApi(currentSource)
+}
 
 /** Host injects its existing authorized session client, rather than opening a second connection. */
 export function bindJobsSessions(source: JobsSessionSource): () => void {
-  sessions.set(source)
+  const binding = createJobsBinding(jobsBindings.getSnapshot().generation + 1, source)
+  jobsBindings.set(binding)
   return () => {
-    if (sessions.getSnapshot() === source) sessions.set(undefined)
+    if (binding.isCurrent()) jobsBindings.set(createJobsBinding(binding.generation + 1))
   }
 }
 
 export function useJobsAvailable(): boolean {
-  return useSyncExternalStore(sessions.subscribe, hasJobsSessions)
+  return useSyncExternalStore(jobsBindings.subscribe, hasJobsSessions)
 }
 
 export function jobsSessions(): JobsSessionSource {
-  return {
-    list: () => {
-      const source = sessions.getSnapshot()
-      return source ? source.list() : Promise.reject(new Error('Sessions unavailable'))
-    },
-    current: () => sessions.getSnapshot()?.current(),
-  }
+  return createJobsSessions(currentSource)
 }
