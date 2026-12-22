@@ -63,33 +63,33 @@ async function abortable(promise: Promise<void>, signal?: AbortSignal): Promise<
   })
 }
 
-/** Split without dropping separators; paragraph and line boundaries are preferred. */
-export function chunkText(text: string, max: number): string[] {
+/** With text left, an empty chunk means the current payload must be flushed first. */
+export function nextTextChunk(text: string, offset: number, max: number, used = 0): string {
   if (!Number.isSafeInteger(max) || max < 1) throw new RangeError('max must be a positive integer')
-  if (text.length <= max) return [text]
+  if (used === max) return ''
+  const end = offset + (max - used)
+  let chunk = text.slice(offset, end)
+  if (end < text.length) {
+    const paragraph = chunk.lastIndexOf('\n\n')
+    const boundary = paragraph >= 0 ? paragraph + 2 : chunk.lastIndexOf('\n') + 1
+    if (boundary > 0) chunk = chunk.slice(0, boundary)
+    else if ((text.codePointAt(end - 1) ?? 0) > 0xffff) {
+      if (max === 1)
+        throw new RangeError('Channel text limit of 1 UTF-16 code unit cannot fit a surrogate pair')
+      chunk = chunk.slice(0, -1)
+    }
+  }
+  if (/[\uD800-\uDFFF]/u.test(chunk)) throw new RangeError('Channel text contains malformed UTF-16')
+  return chunk
+}
 
+export function chunkText(text: string, max: number): string[] {
   const chunks: string[] = []
   let offset = 0
-  while (text.length - offset > max) {
-    const windowEnd = offset + max
-    let cut = text.lastIndexOf('\n\n', windowEnd - 1)
-    cut = cut < offset ? -1 : cut + 2
-    if (cut <= offset || cut > windowEnd) {
-      const newline = text.lastIndexOf('\n', windowEnd - 1)
-      cut = newline < offset ? windowEnd : newline + 1
-    }
-    if (
-      cut > offset &&
-      cut < text.length &&
-      /[\uDC00-\uDFFF]/.test(text[cut] as string) &&
-      /[\uD800-\uDBFF]/.test(text[cut - 1] as string)
-    ) {
-      cut--
-    }
-    if (cut <= offset) cut = windowEnd
-    chunks.push(text.slice(offset, cut))
-    offset = cut
-  }
-  chunks.push(text.slice(offset))
+  do {
+    const chunk = nextTextChunk(text, offset, max)
+    chunks.push(chunk)
+    offset += chunk.length
+  } while (offset < text.length)
   return chunks
 }

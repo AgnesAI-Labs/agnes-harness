@@ -14,7 +14,7 @@ import { attachPendingArtifact, pendingArtifactOf } from '../artifact-delivery.j
 import { decisionKey } from '../decision.js'
 import { escapeReviewText } from '../degrade.js'
 import { surfaceBlock } from './surface.js'
-import { chunkText } from './throttle.js'
+import { nextTextChunk } from './throttle.js'
 
 // UINode's approval options are Agnes' own vocabulary (it has a 'allow_permanent' entry for the
 // durable-grant flow, core/src/project/ui.ts:1018-1023); the channel card only understands ACP's
@@ -319,18 +319,17 @@ export function splitChannelMessage(
       blocks.push(block)
       continue
     }
-    let remaining = block.markdown
-    while (remaining.length > 0) {
-      if (textChars === limit) {
+    let offset = 0
+    while (offset < block.markdown.length) {
+      const markdown = nextTextChunk(block.markdown, offset, limit, textChars)
+      if (markdown.length === 0) {
         flush()
         textChars = 0
+        continue
       }
-      const capacity = limit - textChars
-      const markdown = chunkText(remaining, capacity)[0]
-      if (markdown === undefined || markdown.length === 0) throw new Error('text chunker made no progress')
       blocks.push({ kind: 'text', markdown })
       textChars += markdown.length
-      remaining = remaining.slice(markdown.length)
+      offset += markdown.length
     }
   }
   flush()

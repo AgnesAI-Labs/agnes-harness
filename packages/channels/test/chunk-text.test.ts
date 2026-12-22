@@ -9,11 +9,18 @@ describe('chunkText', () => {
       ['x'.repeat(12), 5],
       ['\n\nleading and trailing\n\n', 7],
       ['🙂🙂🙂', 3],
+      ['中\nA', 1],
     ] as const) {
       const chunks = chunkText(text, max)
-      expect(chunks.every((chunk) => chunk.length <= max)).toBe(true)
+      for (const chunk of chunks) {
+        expect(chunk.length).toBeLessThanOrEqual(max)
+        expect(chunk).not.toMatch(/[\uD800-\uDFFF]/u)
+        expect(Buffer.from(chunk).toString('utf8')).toBe(chunk)
+      }
       expect(chunks.join('')).toBe(text)
     }
+    expect(chunkText('a\n\nb\ncde', 6)).toEqual(['a\n\n', 'b\ncde'])
+    expect(chunkText('ab\ncde', 4)).toEqual(['ab\n', 'cde'])
   })
 
   it('keeps short and empty text as one complete piece and rejects invalid limits', () => {
@@ -21,6 +28,8 @@ describe('chunkText', () => {
     expect(chunkText('', 5)).toEqual([''])
     expect(() => chunkText('x', 0)).toThrow(RangeError)
     expect(() => chunkText('x', 1.5)).toThrow(RangeError)
+    expect(() => chunkText('中😀结束', 1)).toThrow(RangeError)
+    expect(() => chunkText('中\uD800', 4)).toThrow(/UTF-16/)
   })
 })
 
