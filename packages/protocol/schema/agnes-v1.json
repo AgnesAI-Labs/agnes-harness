@@ -7128,7 +7128,7 @@
         },
         "cursor": {
           "type": "string",
-          "maxLength": 512
+          "maxLength": 4096
         },
         "limit": {
           "type": "integer",

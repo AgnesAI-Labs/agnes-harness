@@ -5513,7 +5513,7 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     invalid: [
       { limit: 0 }, // boundary: one below minimum:1
       { limit: 501 }, // boundary: one above maximum:500
-      { cursor: rep(513) }, // boundary: maxLength:512
+      { cursor: rep(4097) }, // boundary: maxLength:4096
       { sidebar: { groupId: 'unassigned' }, q: {} },
       { sidebar: { groupId: 'unassigned' }, limit: 6 },
       { includePromptTitles: 'true' },

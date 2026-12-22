@@ -1323,13 +1323,25 @@ describe('methods (I1 set)', () => {
     ])
       expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(false)
     const meta = {
-      sessionId: 's',
-      createdAt: '2026-09-10T00:00:00Z',
+      sessionId: 's'.repeat(512),
+      createdAt: '2026-09-10T00:00:00.000Z',
       lastSeq: 3,
       generation: 1,
       preset: 'code',
     }
     expect(validateMethod('_agnes/v1/session.list', 'result', { items: [meta] }).ok).toBe(true)
+    const cursor = JSON.stringify([meta.createdAt, meta.sessionId])
+    expect(cursor).toHaveLength(543)
+    for (const next of [cursor, 'c'.repeat(4096)]) {
+      const page = { items: [meta], next }
+      expect(validateMethod('_agnes/v1/session.list', 'result', page).ok).toBe(true)
+      expect(validateMethod('_agnes/v1/session.list', 'params', { cursor: page.next }).ok).toBe(true)
+    }
+    const oversized = 'c'.repeat(4097)
+    expect(validateMethod('_agnes/v1/session.list', 'params', { cursor: oversized }).ok).toBe(false)
+    expect(validateMethod('_agnes/v1/session.list', 'result', { items: [meta], next: oversized }).ok).toBe(
+      false,
+    )
     expect(
       errorsOf(validateMethod('_agnes/v1/session.list', 'result', { items: [{ sessionId: 's' }] })),
     ).toContainEqual(expect.objectContaining({ path: '/items/0', code: 'MISSING', key: 'createdAt' }))

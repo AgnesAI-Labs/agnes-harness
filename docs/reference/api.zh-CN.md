@@ -150,6 +150,10 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 `session` 是仍然有效的「本会话允许」；`always` 属于该会话的操作者及其策略，对这个操作者的其他会话同样生效。`client.approval.revokeSessionGrant(sessionId, grantId)`（`_agnes/v1/approvalGrants.revokeForSession`）按列表里的 id 撤销任一种授权，返回带 `revokedAt` 的授权；不在列表里的 id 以 `APPROVAL_REJECTED` 拒绝。撤销是持久的，会话授权在会话重新打开后也不会恢复；它对之后的调用生效，工具会再次询问。已经掌握工具、范围和策略版本的调用方仍可使用完整绑定的 `approvalGrants.list` 与 `approvalGrants.revoke`。
 
+## 会话列表分页
+
+当 `session.list` 返回 `next` 时，将其原样作为 `cursor` 传入即可获取下一页。无论是否指定 `sidebar`，这两个字段的长度上限都是 4096 个字符。
+
 ## 会话书签
 
 会话把书签过的用户提问和其他展示偏好存在一起，所以各台设备看到同一份列表。`client.session.setBookmarks(sessionId, bookmarks)`（`_agnes/v1/session.bookmarks.set`，参数 `{ sessionId, bookmarks: string[] }`）整体替换列表，返回 `SessionPreferences`：

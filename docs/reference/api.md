@@ -164,6 +164,10 @@ The default Host filesystem authorizes canonical names and executes reads, write
 
 A `session` grant is an "allow for this session" answer still in force; an `always` grant belongs to the session's actor under its policy and also applies to that actor's other sessions. `client.approval.revokeSessionGrant(sessionId, grantId)` (`_agnes/v1/approvalGrants.revokeForSession`) revokes either kind by the listed id and returns the grant with `revokedAt`; an id that is not listed is refused with `APPROVAL_REJECTED`. Revocation is durable, including for a session grant after the session is reopened, and applies to later calls: the tool asks again. The fully-bound `approvalGrants.list` and `approvalGrants.revoke` remain for callers that already hold a tool, scope and policy version.
 
+## Session list pagination
+
+When `session.list` returns `next`, pass it unchanged as `cursor` to fetch the next page. Both fields accept up to 4096 characters, with or without `sidebar`.
+
 ## Session bookmarks
 
 A session keeps a list of bookmarked user prompts with its other presentation preferences, so every device sees the same list. `client.session.setBookmarks(sessionId, bookmarks)` (`_agnes/v1/session.bookmarks.set`, params `{ sessionId, bookmarks: string[] }`) replaces the whole list and returns `SessionPreferences`:
