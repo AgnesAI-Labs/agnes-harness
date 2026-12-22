@@ -24,6 +24,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,7 @@ import {
 } from './dock-size.js'
 import { mentionPanelPath } from './mention-path.js'
 import { useTabOverflow } from './tab-fit.js'
+import { useDockResize } from './use-dock-resize.js'
 
 type Layout = { rightOpen: boolean; bottomOpen: boolean; rightWidth: number; bottomHeight: number }
 const sharedIcon = (name: string | undefined): name is IconName => !!name && Object.hasOwn(icons, name)
@@ -211,6 +213,25 @@ function DockHeading({
   )
 }
 export function Dock({ context }: { context: UiExtensionContext }) {
+  const sessionId = (context.data as WorkbenchContext)?.session?.id
+  const [initial, setInitial] = useState<{ sessionId: string | undefined; layout: Layout }>()
+  // A keyed replacement renders before the previous dock commits its last drag on unmount.
+  useLayoutEffect(() => {
+    setInitial({ sessionId, layout: readLayout(sessionId) })
+  }, [sessionId])
+  if (!initial || initial.sessionId !== sessionId) return null
+  return <SessionDock context={context} initialLayout={initial.layout} sessionId={sessionId} />
+}
+
+function SessionDock({
+  context,
+  initialLayout,
+  sessionId,
+}: {
+  context: UiExtensionContext
+  initialLayout: Layout
+  sessionId: string | undefined
+}) {
   const {
     active: declarative,
     entries: declarativeEntries,
@@ -246,14 +267,36 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   const bottomAvailable = workbenchPanels
     .entries()
     .some((panel) => panel.edge === 'bottom' && (panel.visibility !== 'contextual' || panel.when?.(context)))
-  const sessionId = (context.data as WorkbenchContext)?.session?.id
-  const [layout, setLayout] = useState(() => readLayout(sessionId))
+  const [layout, setLayout] = useState(initialLayout)
   const rightOpen = declarative?.edge === 'right' || (layout.rightOpen && !(narrow && declarative))
   const bottomOpen =
     declarative?.edge === 'bottom' || (layout.bottomOpen && bottomAvailable && !(narrow && declarative))
   const [expanded, setExpanded] = useState(false)
   const [rightMax, setRightMax] = useState(() => maxRightWidth(window.innerWidth))
-  const rightWidth = clampRightWidth(layout.rightWidth, rightMax)
+  const committed = useRef<Layout | undefined>(undefined)
+  const persist = useCallback(
+    (value: Layout) => {
+      if (committed.current === value) return
+      committed.current = value
+      try {
+        localStorage.setItem(key, JSON.stringify({ ...value, sessionId }))
+      } catch {
+        /* in-memory layout remains usable */
+      }
+    },
+    [sessionId],
+  )
+  useLayoutEffect(() => persist(layout), [layout, persist])
+  const { preview, beginDrag, resizeTo } = useDockResize(rightMax, (edge, size, unmount) => {
+    const current = committed.current ?? layout
+    const field = edge === 'right' ? 'rightWidth' : 'bottomHeight'
+    if (current[field] === size) return
+    const next = { ...current, [field]: size }
+    persist(next)
+    if (!unmount) setLayout(next)
+  })
+  const rightWidth = clampRightWidth(preview?.edge === 'right' ? preview.size : layout.rightWidth, rightMax)
+  const bottomHeight = preview?.edge === 'bottom' ? preview.size : layout.bottomHeight
   useEffect(() => {
     if (!bottomAvailable) setLayout((value) => (value.bottomOpen ? { ...value, bottomOpen: false } : value))
   }, [bottomAvailable])
@@ -376,12 +419,14 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   )
   useEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify({ ...layout, sessionId }))
-      localStorage.setItem('agnes.workbench.selection.v1', JSON.stringify(selected))
+      localStorage.setItem(
+        'agnes.workbench.selection.v1',
+        JSON.stringify({ right: selected.right, bottom: selected.bottom }),
+      )
     } catch {
-      /* in-memory layout remains usable */
+      /* in-memory selection remains usable */
     }
-  }, [layout, selected, sessionId])
+  }, [selected.right, selected.bottom])
   useEffect(() => {
     const split = surfaces.split
     if (!split) return
@@ -389,12 +434,12 @@ export function Dock({ context }: { context: UiExtensionContext }) {
     split.classList.toggle('workbench-bottom-open', bottomOpen)
     split.style.setProperty('--workbench-width', expanded ? '60vw' : `${rightWidth}px`)
     split.parentElement?.style.setProperty('--workbench-width', expanded ? '60vw' : `${rightWidth}px`)
-    split.style.setProperty('--workbench-height', `${layout.bottomHeight}px`)
+    split.style.setProperty('--workbench-height', `${bottomHeight}px`)
     for (const edge of edges) {
       const host = surfaces[edge]
       if (host) host.hidden = !(edge === 'right' ? rightOpen : bottomOpen)
     }
-  }, [rightOpen, bottomOpen, rightWidth, surfaces, expanded, layout.bottomHeight])
+  }, [rightOpen, bottomOpen, rightWidth, surfaces, expanded, bottomHeight])
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       const edge = edges.find(
@@ -469,16 +514,7 @@ export function Dock({ context }: { context: UiExtensionContext }) {
       flushSync(() => setLayout((value) => ({ ...value, [`${edge}Open`]: false })))
   }
   const size = (edge: 'right' | 'bottom') =>
-    edge === 'right'
-      ? rightWidth
-      : clampBottomHeight(layout.bottomHeight, maxBottomHeight(window.innerHeight))
-  const resizeTo = (edge: 'right' | 'bottom', next: number) =>
-    setLayout((value) => ({
-      ...value,
-      ...(edge === 'right'
-        ? { rightWidth: clampRightWidth(next, rightMax) }
-        : { bottomHeight: clampBottomHeight(next, maxBottomHeight(window.innerHeight)) }),
-    }))
+    edge === 'right' ? rightWidth : clampBottomHeight(bottomHeight, maxBottomHeight(window.innerHeight))
   const controlsView = (
     <div ref={controls} className="workbench-controls">
       {[...edges].reverse().map((edge) => {
@@ -566,27 +602,7 @@ export function Dock({ context }: { context: UiExtensionContext }) {
                         resizeTo(edge, size(edge) + (['ArrowLeft', 'ArrowUp'].includes(event.key) ? 16 : -16))
                       }
                     }}
-                    onPointerDown={(event) => {
-                      event.preventDefault()
-                      const element = event.currentTarget
-                      element.setPointerCapture(event.pointerId)
-                      // Measured from where the drag began, so the edge stays under the pointer
-                      // after it has been pushed past a limit and comes back.
-                      const origin = edge === 'right' ? event.clientX : event.clientY
-                      const start = size(edge)
-                      element.dataset.dragging = 'true'
-                      const move = (next: PointerEvent) =>
-                        resizeTo(edge, start + origin - (edge === 'right' ? next.clientX : next.clientY))
-                      const end = () => {
-                        delete element.dataset.dragging
-                        element.removeEventListener('pointermove', move)
-                        element.removeEventListener('pointerup', end)
-                        element.removeEventListener('pointercancel', end)
-                      }
-                      element.addEventListener('pointermove', move)
-                      element.addEventListener('pointerup', end)
-                      element.addEventListener('pointercancel', end)
-                    }}
+                    onPointerDown={(event) => beginDrag(event, edge, size(edge))}
                   />
                   <DockHeading
                     edge={edge}

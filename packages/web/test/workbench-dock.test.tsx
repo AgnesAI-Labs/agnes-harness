@@ -31,6 +31,145 @@ it.each([
   expect(mentionPanelPath(root, path)).toBe(expected)
 })
 
+const layoutKey = 'agnes.workbench.layout.v1'
+const selectionKey = 'agnes.workbench.selection.v1'
+const savedLayout = () => JSON.parse(localStorage.getItem(layoutKey) ?? '{}')
+
+function trackDockWrites() {
+  // Let happy-dom bind the storage method before spying on the instance.
+  void localStorage.setItem
+  const storage = vi.spyOn(localStorage, 'setItem')
+  return {
+    writes: () =>
+      storage.mock.calls.map(([key]) => key).filter((key) => key === layoutKey || key === selectionKey),
+    clear: () => storage.mockClear(),
+    restore: () => storage.mockRestore(),
+  }
+}
+
+function dispatchPointer(handle: HTMLElement, type: string, position = 0, pointerId = 1) {
+  const vertical = handle.getAttribute('aria-orientation') === 'vertical'
+  handle.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      pointerId,
+      clientX: vertical ? position : 0,
+      clientY: vertical ? 0 : position,
+    }),
+  )
+}
+
+function pointer(handle: HTMLElement, type: string, position = 0, pointerId = 1) {
+  flushSync(() => dispatchPointer(handle, type, position, pointerId))
+}
+
+function resizeHandle(dock: HTMLElement) {
+  const handle = dock.querySelector('hr')
+  if (!handle) throw new Error('Missing dock resize handle')
+  handle.setPointerCapture = vi.fn()
+  return handle
+}
+
+it.each([
+  ['right', 'rightWidth', '--workbench-width', 'pointerup'],
+  ['bottom', 'bottomHeight', '--workbench-height', 'pointercancel'],
+  ['right', 'rightWidth', '--workbench-width', 'lostpointercapture'],
+  ['bottom', 'bottomHeight', '--workbench-height', 'pagehide'],
+] as const)('previews %s at most once per frame and saves %s once (%s, %s)', (edge, field, property, end) => {
+  localStorage.clear()
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+  const host = document.getElementById('controls')
+  const split = document.querySelector<HTMLElement>('.workbench-split')
+  const dock = document.getElementById(`workbench-${edge}`)
+  if (!host || !split || !dock) throw new Error('Missing dock surfaces')
+  const remove = workbenchPanels.register({
+    id: 'test.resize',
+    edge,
+    order: 1,
+    titleKey: 'Resize',
+    component: () => null,
+  })
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  const frame = () => flushSync(() => vi.advanceTimersToNextFrame())
+  const storage = trackDockWrites()
+  const { writes } = storage
+  try {
+    renderRegion(host, <Dock context={{ t: (key) => key }} />)
+    flushSync(() => host.querySelector<HTMLButtonElement>(`[data-edge="${edge}"]`)?.click())
+    frame()
+    expect(dock.hidden).toBe(false)
+    const handle = resizeHandle(dock)
+    const start = Number(handle.getAttribute('aria-valuenow'))
+    const min = Number(handle.getAttribute('aria-valuemin'))
+    const expectSize = (size: number) => {
+      expect(handle.getAttribute('aria-valuenow')).toBe(String(size))
+      expect(split.style.getPropertyValue(property)).toBe(`${size}px`)
+    }
+    storage.clear()
+    pointer(handle, 'pointerdown', 100)
+    for (let i = 1; i <= 80; i++) pointer(handle, 'pointermove', 100 + i)
+    expectSize(start)
+    expect(writes()).toEqual([])
+    frame()
+    expectSize(start - 80)
+    pointer(handle, 'pointerdown', 300, 2)
+    for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'])
+      pointer(handle, type, 50, 2)
+    frame()
+    expectSize(start - 80)
+    expect(handle.dataset.dragging).toBe('true')
+    pointer(handle, 'pointermove', 2000)
+    frame()
+    expectSize(min)
+    pointer(handle, 'pointermove', 3000)
+    frame()
+    expectSize(min)
+    pointer(handle, 'pointermove', 130)
+    frame()
+    expectSize(start - 30)
+    expect(writes()).toEqual([])
+    pointer(handle, 'pointermove', 140)
+    if (end === 'pagehide') {
+      flushSync(() => {
+        window.dispatchEvent(new Event('pagehide'))
+        expect(savedLayout()[field]).toBe(start - 40)
+      })
+    } else pointer(handle, end)
+    expectSize(start - 40)
+    expect(handle.dataset.dragging).toBeUndefined()
+    expect(savedLayout()[field]).toBe(start - 40)
+    pointer(handle, 'pointermove', 300)
+    pointer(handle, 'pointerup')
+    pointer(handle, 'lostpointercapture')
+    frame()
+    expectSize(start - 40)
+    expect(writes()).toEqual([layoutKey])
+    pointer(handle, 'pointerdown', 100)
+    pointer(handle, 'pointermove', 110)
+    frame()
+    pointer(handle, 'pointermove', 100)
+    frame()
+    pointer(handle, 'pointerup')
+    expectSize(start - 40)
+    expect(writes()).toEqual([layoutKey])
+    flushSync(() => handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+    expectSize(start - 56)
+    expect(savedLayout()[field]).toBe(start - 56)
+    flushSync(() => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    expectSize(start)
+    expect(savedLayout()[field]).toBe(start)
+    expect(writes()).toEqual([layoutKey, layoutKey, layoutKey])
+  } finally {
+    unmountRegion(host)
+    storage.restore()
+    vi.useRealTimers()
+    remove()
+    document.body.replaceChildren()
+    localStorage.clear()
+  }
+})
+
 it('restores focus on Escape, resizes with keys, retires registrations and detaches on unmount', () => {
   const css = readWebStyleSource(resolve(__dirname, '../public/style.css'))
   // A short dock gives the emulator a bounded viewport so fit can resize the PTY.
@@ -76,6 +215,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
   })
   let replacement: (() => void) | undefined
   const plugins: Array<() => void> = []
+  const storage = trackDockWrites()
   try {
     renderRegion(host, <Dock context={{ t: (key) => key }} />)
     expect(document.getElementById('workbench-tab-test.second')).toBeNull()
@@ -92,6 +232,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(dock.textContent).toContain('Second panel actual.txt')
     flushSync(() => (dock.querySelector('[role="tab"]') as HTMLButtonElement).click())
     const resize = dock.querySelector('hr') as HTMLElement
+    storage.clear()
     expect(resize.getAttribute('aria-valuenow')).toBe(
       String(Math.min(RIGHT_DEFAULT, window.innerWidth - 420)),
     )
@@ -114,12 +255,20 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(width()).toBe(`${Math.min(RIGHT_DEFAULT, window.innerWidth - 420)}px`)
     flushSync(() => resize.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
     expect(width()).toBe(`${Math.min(RIGHT_DEFAULT, window.innerWidth - 420) - 16}px`)
+    expect(savedLayout().rightWidth).toBe(Math.min(RIGHT_DEFAULT, window.innerWidth - 420) - 16)
+    expect(storage.writes()).not.toContain(selectionKey)
+    storage.clear()
     const selected = dock.querySelector('[aria-selected="true"]') as HTMLButtonElement
     selected.focus()
     flushSync(() =>
       selected.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })),
     )
     expect(dock.textContent).toContain('Second panel')
+    const secondTab = document.getElementById('workbench-tab-test.second')
+    if (!secondTab) throw new Error('Missing second tab')
+    expect(secondTab.getAttribute('aria-selected')).toBe('true')
+    flushSync(() => secondTab.click())
+    expect(storage.writes()).toEqual([selectionKey])
     flushSync(second)
     expect(dock.textContent).toContain('First panel')
     expect(() =>
@@ -191,6 +340,7 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     expect(document.querySelector('.workbench-split')?.classList.contains('workbench-right-open')).toBe(false)
   } finally {
     unmountRegion(host)
+    storage.restore()
     first()
     second()
     replacement?.()
@@ -353,6 +503,30 @@ it('restores explicit dock visibility only for the same session, including new-c
       expect(workbenchNavigation.open('test.session-browser')).toBe(true)
     })
     expect(dock.hidden).toBe(false) // Explicit links and controls still open the panel.
+    const handle = resizeHandle(dock)
+    pointer(handle, 'pointerdown', 100)
+    pointer(handle, 'pointermove', 120)
+    unmountWorkbench(host)
+    expect.soft(handle.dataset.dragging).toBeUndefined()
+    expect(savedLayout()).toMatchObject({ sessionId: 'new-chat', rightWidth: 520, rightOpen: true })
+    pointer(handle, 'pointermove', 180)
+    flushSync(() => frame?.(0))
+    expect(savedLayout().rightWidth).toBe(520)
+    renderSession('new-chat')
+    expect(dock.hidden).toBe(false)
+    const previous = resizeHandle(dock)
+    expect(previous.getAttribute('aria-valuenow')).toBe('520')
+    pointer(previous, 'pointerdown', 100)
+    for (let i = 1; i <= 80; i++) dispatchPointer(previous, 'pointermove', 100 + i)
+    const pending = frame
+    renderSession('next')
+    expect(dock.hidden).toBe(true)
+    expect(savedLayout()).toMatchObject({ sessionId: 'next', rightOpen: false, rightWidth: 440 })
+    expect(previous.dataset.dragging).toBeUndefined()
+    flushSync(() => pending?.(0))
+    pointer(previous, 'pointerup')
+    expect(dock.querySelector('hr')?.getAttribute('aria-valuenow')).toBe('440')
+    expect(savedLayout()).toMatchObject({ sessionId: 'next', rightOpen: false, rightWidth: 440 })
   } finally {
     unmountWorkbench(host)
     remove()
