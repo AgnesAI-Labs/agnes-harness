@@ -1,5 +1,6 @@
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -95,19 +96,80 @@ it('serves the main Web while Surface paths are retryable, then distinguishes a 
   }
 })
 
-// Exercise the HTTP boundary, including the order of URL, origin and method refusals.
-it('characterizes every guarded route across origin, fetch-site, method and raw URL variants', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'agnes-web-security-'))
+async function reservePort() {
   const reservation = createServer()
   await new Promise<void>((resolve) => reservation.listen(0, '127.0.0.1', resolve))
   const address = reservation.address()
   if (!address || typeof address === 'string') throw new Error('missing synthetic port')
   await new Promise<void>((resolve) => reservation.close(() => resolve()))
+  return address.port
+}
+
+it('keeps a fully read history GET alive but cancels a disconnected response without writing back', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-web-history-'))
+  const browser = new AbortController()
+  const exchanges: { request: IncomingMessage; response: ServerResponse; closed: Promise<unknown> }[] = []
+  const signals: (AbortSignal | undefined)[] = []
+  const web = await createWebServer({
+    root,
+    wsUrl: 'ws://127.0.0.1:4312',
+    port: await reservePort(),
+    pluginStreams: {
+      async handleHttp(request, response) {
+        const closed = once(response, 'close')
+        exchanges.push({ request, response, closed })
+        if (request.url?.endsWith('early')) {
+          response.destroy()
+          await closed
+        }
+        return false
+      },
+      handleUpgrade: async () => false,
+      close() {},
+    },
+    async historySearch({ query }, signal) {
+      signals.push(signal)
+      const exchange = exchanges.at(-1)
+      if (!exchange) throw new Error('missing HTTP exchange')
+      const read = once(exchange.request, 'close')
+      exchange.request.resume()
+      await read
+      if (query === 'stop') {
+        browser.abort()
+        await exchange.closed
+      }
+      return { items: [], truncated: false }
+    },
+  })
+  try {
+    const url = `${web.url}/api/history-search?q=`
+    await expect(fetch(`${url}early`)).rejects.toThrow()
+    await expect(fetch(`${url}stop`, { signal: browser.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    const result = await fetch(`${url}normal`)
+    expect(await result.json()).toEqual({ items: [], truncated: false })
+    await Promise.all(exchanges.map(({ closed }) => closed))
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, false])
+    expect(exchanges.map(({ response }) => response.headersSent)).toEqual([false, false, true])
+    for (const { request, response } of exchanges) {
+      expect(request.listenerCount('aborted')).toBe(0)
+      expect(response.listenerCount('close')).toBe(0)
+    }
+  } finally {
+    await web.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// Exercise the HTTP boundary, including the order of URL, origin and method refusals.
+it('characterizes every guarded route across origin, fetch-site, method and raw URL variants', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-web-security-'))
   const reached: string[] = []
   const web = await createWebServer({
     root,
     wsUrl: 'ws://127.0.0.1:4312',
-    port: address.port,
+    port: await reservePort(),
     workspacePicker: {
       available: async () => {
         reached.push('picker')

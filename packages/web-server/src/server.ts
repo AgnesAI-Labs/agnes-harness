@@ -246,15 +246,28 @@ export async function createWebServer(options: WebServerOptions): Promise<WebSer
         return
       }
       if (requestUrl.pathname === HISTORY_SEARCH_PATH) {
-        const result = await handleHistorySearch({
-          method: request.method,
-          search: requestUrl.search,
-          origin: typeof request.headers.origin === 'string' ? request.headers.origin : undefined,
-          site: request.headers['sec-fetch-site'],
-          expectedOrigin: expectedOrigin.origin,
-          ...(options.historySearch ? { searchHistory: options.historySearch } : {}),
-        })
-        json(response, result.status, result.body)
+        const disconnected = () =>
+          request.aborted || request.socket.destroyed || response.destroyed || response.writableEnded
+        if (disconnected()) return
+        const controller = new AbortController()
+        const abort = () => controller.abort()
+        request.once('aborted', abort)
+        response.once('close', abort)
+        try {
+          const result = await handleHistorySearch({
+            method: request.method,
+            search: requestUrl.search,
+            origin: typeof request.headers.origin === 'string' ? request.headers.origin : undefined,
+            site: request.headers['sec-fetch-site'],
+            expectedOrigin: expectedOrigin.origin,
+            signal: controller.signal,
+            ...(options.historySearch ? { searchHistory: options.historySearch } : {}),
+          })
+          if (!controller.signal.aborted && !disconnected()) json(response, result.status, result.body)
+        } finally {
+          request.off('aborted', abort)
+          response.off('close', abort)
+        }
         return
       }
       if (requestUrl.pathname === WORKSPACE_PICKER_PATH) {

@@ -36,6 +36,8 @@ HTTP paths remain compatibility adapters: `/admin/plugins/api/*`, `/admin/resour
 
 ### Optional history search cancellation
 
+For each `GET /api/history-search`, the local Web launcher generates a `requestId`. If the browser disconnects before the response arrives, the launcher asks the daemon to cancel just that search on the same admin connection. Other requests keep running. On older daemons that only support `history.search`, the launcher stops waiting but the search may continue.
+
 Both optional methods require the same local admin read permission (`packages.read`) as `_agnes/v1/admin.history.search`. The daemon binds the audit grant to the authenticated connection. Callers cannot supply a grant.
 
 - `_agnes/v1/admin.history.searchCancelable` takes `{ requestId, input }`. The nested `input` is the original `AdminHistoryParams`. The result is still `AdminHistoryResult`. Use a fresh `requestId` of 1–128 characters matching `^[A-Za-z0-9._-]+$`. Reusing an in-flight ID on the same connection as the same principal returns `INVALID_PARAMS`. Each connection allows up to 8 cancelable searches in flight. Additional searches return `OVERLOADED`.

@@ -36,6 +36,8 @@ workspace 必须通过 `_agnes/v1/workspace.add` 登记，本地所有者也可�
 
 ### 可选的历史搜索取消方法
 
+本地 Web 启动器为每次 `GET /api/history-search` 生成一个 `requestId`。如果浏览器在收到响应前断开连接，启动器会通过原管理连接请求 daemon 取消这次搜索。其他请求不受影响。如果旧版 daemon 只支持 `history.search`，启动器会停止等待，但搜索可能继续运行。
+
 以下两个可选方法与 `_agnes/v1/admin.history.search` 要求相同的本地管理员读权限（`packages.read`）。daemon 根据已认证的连接绑定审计授权。调用方不能传入授权。
 
 - `_agnes/v1/admin.history.searchCancelable` 接收 `{ requestId, input }`。嵌套的 `input` 为原来的 `AdminHistoryParams`。返回类型仍为 `AdminHistoryResult`。每次请求应使用新的 `requestId`，长度为 1–128 个字符，须匹配 `^[A-Za-z0-9._-]+$`。同一主体在同一连接上重复使用在途 ID 会收到 `INVALID_PARAMS`。每条连接最多允许 8 个可取消的搜索同时在途。超出上限返回 `OVERLOADED`。

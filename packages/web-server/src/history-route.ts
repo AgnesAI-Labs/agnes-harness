@@ -1,16 +1,9 @@
 import { homedir } from 'node:os'
 import { isAbsolute, join, parse, sep } from 'node:path'
-import {
-  AGH_DIR,
-  type AppServerParams,
-  type AppServerResult,
-  httpRpcError,
-  normalizeRpcError,
-  type RpcError,
-  validateMethod,
-} from '@agnes/protocol'
+import { AGH_DIR, httpRpcError, normalizeRpcError, type RpcError, validateMethod } from '@agnes/protocol'
 
 import { acceptsWebRequest } from './server-security.js'
+import type { WebServerOptions } from './server-types.js'
 
 export const HISTORY_SEARCH_PATH = '/api/history-search'
 
@@ -47,9 +40,8 @@ export async function handleHistorySearch(input: {
   origin: string | undefined
   site: string | string[] | undefined
   expectedOrigin: string
-  searchHistory?: (
-    params: AppServerParams<'_agnes/v1/admin.history.search'>,
-  ) => Promise<AppServerResult<'_agnes/v1/admin.history.search'>>
+  signal?: AbortSignal
+  searchHistory?: WebServerOptions['historySearch']
 }): Promise<HistoryRouteResult> {
   const failure = (status: number, code: string) => ({ status, body: { error: httpRpcError(status, code) } })
   if (
@@ -61,17 +53,18 @@ export async function handleHistorySearch(input: {
   if (input.method !== 'GET') return failure(405, 'METHOD_NOT_ALLOWED')
   if (!input.searchHistory) return failure(503, 'UNAVAILABLE')
   const query = new URLSearchParams(input.search)
+  const cursor = query.get('cursor')
   const params = {
     query: query.get('q') ?? '',
     title: query.get('title') ?? '',
     workspace: query.get('workspace') ?? '',
     workspaceMatch: 'contains' as const,
-    ...(query.has('cursor') ? { cursor: query.get('cursor')! } : {}),
+    ...(cursor === null ? {} : { cursor }),
   }
   if (!validateMethod('_agnes/v1/admin.history.search', 'params', params).ok)
     return failure(400, 'INVALID_REQUEST')
   try {
-    return { status: 200, body: await input.searchHistory(params) }
+    return { status: 200, body: await input.searchHistory(params, input.signal) }
   } catch (error) {
     const rpc = (error as { rpc?: RpcError })?.rpc
     return rpc

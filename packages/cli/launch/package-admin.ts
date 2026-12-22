@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type AdminSurfaceAction, createAdminSurface } from '@agnes/daemon/packages'
 import type {
@@ -45,7 +46,7 @@ import type {
   ClientModuleEffectCallResult,
   ClientModuleServiceCallResult,
 } from '@agnes/protocol/gen/package-admin'
-import { createClient, memoryJournal } from '@agnes/sdk'
+import { createClient, JsonRpcError, memoryJournal } from '@agnes/sdk'
 import type { PluginRebuiltEvent } from '@agnes/web/server'
 import { localPipeFactories } from '../src/boot/pipe-factory.js'
 import type { LocalBackend } from './backend.js'
@@ -570,8 +571,30 @@ export function localPackageAdmin(
         input,
         input.operation === 'finish' ? { timeoutMs: null } : {},
       ),
-    historySearch: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>) =>
-      client.request('_agnes/v1/admin.history.search', input),
+    async historySearch(
+      input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.history.search'>,
+      signal?: AbortSignal,
+    ) {
+      if (!signal) return client.request('_agnes/v1/admin.history.search', input)
+      signal.throwIfAborted()
+      const requestId = randomUUID()
+      const cancel = () => {
+        void client.request('_agnes/v1/admin.history.cancel', { requestId }).catch(() => undefined)
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        return await client.request(
+          '_agnes/v1/admin.history.searchCancelable',
+          { requestId, input },
+          { signal },
+        )
+      } catch (error) {
+        if (signal.aborted || !(error instanceof JsonRpcError) || error.code !== -32601) throw error
+      } finally {
+        signal.removeEventListener('abort', cancel)
+      }
+      return client.request('_agnes/v1/admin.history.search', input, { signal })
+    },
     planCommand: (input: import('@agnes/protocol').AppServerParams<'_agnes/v1/admin.plan'>) =>
       client.request('_agnes/v1/admin.plan', input),
     handle: async (request: IncomingMessage, response: ServerResponse) =>
