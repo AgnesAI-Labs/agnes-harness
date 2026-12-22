@@ -70,11 +70,12 @@ function ledger(root: string) {
       transformed?: boolean
       existed?: boolean
       argument?: string
+      toolUseId?: string
     } = {},
   ) => {
     const turn = options.turn ?? 1,
       name = options.name ?? 'write',
-      toolUseId = `use-${rows.length}`
+      toolUseId = options.toolUseId ?? `use-${rows.length}`
     const call = add('tool/call', {
       toolUseId,
       name,
@@ -234,8 +235,18 @@ it('does not attribute an intervening external edit, failed call, forged receipt
   const root = temp(),
     fixture = ledger(root)
   fixture.effect('a', '', 'one\n')
-  fixture.effect('a', 'external\n', 'two\n', { name: 'edit' })
+  const edit = fixture.effect('a', 'external\n', 'two\n', { name: 'edit', toolUseId: 'shared' })
+  const editResult = fixture.rows.at(-1)
+  if (editResult?.type !== 'tool/result') throw new Error('Expected a tool/result for the edit')
   writeFileSync(join(root, 'a'), 'two\n')
+  const wrong = fixture.effect('mismatch', '', 'UNTRUSTED\n', {
+    toolUseId: 'shared',
+    argument: 'other',
+    result: false,
+  })
+  fixture.effect('mismatch', '', '', { toolUseId: 'shared', receipt: false, result: false })
+  fixture.add('tool/result', editResult.data, [wrong.seq])
+  writeFileSync(join(root, 'mismatch'), 'UNTRUSTED\n')
   for (const [path, options] of Object.entries({
     failed: { error: true },
     forged: { origin: 'ext:third-party' },
@@ -249,7 +260,7 @@ it('does not attribute an intervening external edit, failed call, forged receipt
   const result = await readWorkspaceChanges(fixture.reader, root, authority, { path: 'a' })
   expect(result.files.map((file) => file.path)).toEqual(['a'])
   expect(result.selected).toMatchObject({ basis: 'latest-effect', added: 1, removed: 1 })
-  expect(result.selected?.effects).toHaveLength(1)
+  expect(result.selected?.effects).toMatchObject([{ callSeq: edit.seq, resultSeq: edit.seq + 2 }])
   expect(result.selected?.diff).toContain('-external\n')
   expect(result.unrecorded).toBe(true)
 })
@@ -272,6 +283,13 @@ it('refuses symlinks, installation home, path escapes and old parent-session eff
   await expect(readWorkspaceChanges(fixture.reader, home, authority, {})).rejects.toBeDefined()
   fixture.add('session/start', { key: 'child' })
   fixture.add('turn/start', { turn: 3 })
+  await expect(readWorkspaceChanges(fixture.reader, root, authority, {})).resolves.toMatchObject({
+    fromSeq: fixture.reader.lastSeq + 1,
+    toSeq: fixture.reader.lastSeq,
+    truncated: false,
+    unrecorded: true,
+    files: [],
+  })
   expect(
     (await readWorkspaceChanges({ ...fixture.reader, key: 'child' }, root, authority, {})).files,
   ).toEqual([])
@@ -303,11 +321,35 @@ it('caps history, files and text, and marks unsupported successful mutations as 
   expect(capped.files).toHaveLength(50)
   expect(capped.truncated).toBe(true)
   expect(Buffer.byteLength(JSON.stringify(capped))).toBeLessThan(750 * 1024)
-  for (let i = 0; i < 510; i++)
+  const lastResult = fixture.reader.lastSeq
+  for (let i = 0; i < 498; i++)
     fixture.add('tool/call', { toolUseId: `irrelevant-${i}`, name: 'read', args: {}, ordinal: 0 })
   const window = await readWorkspaceChanges(fixture.reader, root, authority, {})
-  expect(window.truncated).toBe(true)
-  expect(window.files).toEqual([])
+  expect(window).toMatchObject({
+    fromSeq: lastResult - 1,
+    truncated: true,
+    unrecorded: false,
+    files: [{ path: 'f59', basis: 'latest-effect', effects: [{ callSeq: lastResult - 2 }] }],
+  })
+  fixture.add('tool/call', { toolUseId: 'extra', name: 'read', args: {}, ordinal: 0 })
+  await expect(readWorkspaceChanges(fixture.reader, root, authority, {})).resolves.toMatchObject({
+    fromSeq: lastResult,
+    truncated: true,
+    unrecorded: false,
+    files: [],
+  })
+
+  fixture.effect('outside', '', '', { name: 'shell', receipt: false })
+  const boundary = fixture.effect('f0', '', 'new\n')
+  for (let i = 0; i < 99; i++) fixture.effect('f1', 'new\n', 'new\n')
+  fixture.effect('failed', '', '', { error: true, receipt: false })
+  const limited = await readWorkspaceChanges(fixture.reader, root, authority, {})
+  expect(limited).toMatchObject({
+    fromSeq: boundary.seq + 1,
+    truncated: true,
+    unrecorded: false,
+    files: [{ path: 'f0', basis: 'latest-effect', effects: [{ callSeq: boundary.seq, laneId: 'main' }] }],
+  })
 })
 
 it.each([

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { relative, resolve, sep } from 'node:path'
-import type { HostSession } from '@agnes/host'
+import { type HostSession, scanPages } from '@agnes/host'
 import type { EventEnvelope, ToolCall, ToolResult } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
 import { reviewDiff } from './review-diff.js'
@@ -128,7 +128,19 @@ function receipt(row: EventEnvelope, sessionId: string): Receipt | undefined {
   return data as unknown as Receipt
 }
 
-/** Read a bounded ledger window one row at a time; large unrelated results are never retained. */
+function callFields(row: EventEnvelope) {
+  const call = row.data as ToolCall,
+    path = record(call?.args)?.path
+  return {
+    seq: row.seq,
+    lane: row.lane,
+    toolUseId: call?.toolUseId,
+    name: call?.name,
+    executionDomain: call?.executionDomain,
+    path: typeof path === 'string' ? path : undefined,
+  }
+}
+
 async function snapshot(session: Reader, scope: 'session' | 'turn', root: string): Promise<Snapshot> {
   const key = `${scope}:${session.lastSeq}:${root}`,
     previous = cached.get(session)?.get(key)
@@ -143,92 +155,108 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
   const floor = owned ? (scope === 'turn' && turnRow ? turnRow.seq : start.seq) : upto + 1
   const results = new Map<
     string,
-    { row: EventEnvelope; result: Pick<ToolResult, 'isError' | 'authz' | 'enforcement'>; callSeq: number }
+    {
+      seq: number
+      lane: EventEnvelope['lane']
+      callSeq: number
+      authz: ToolResult['authz']
+      enforcement: ToolResult['enforcement']
+    }
   >()
-  const calls = new Map<string, string>(),
+  const callsBySeq = new Map<number, ReturnType<typeof callFields>>(),
+    calls = new Set<string>(),
     successful = new Set<string>(),
     recorded = new Set<string>()
   const candidates: {
-    row: EventEnvelope
+    row: { seq: number; lane: EventEnvelope['lane']; ts: string }
     value: Receipt
     result: NonNullable<ReturnType<typeof results.get>>
   }[] = []
-  let cursor = upto,
-    count = 0,
+  let count = 0,
     truncated = false,
     fromSeq = floor,
     incomplete = false
-  while (cursor >= floor && count < MAX_ROWS) {
-    const [row] = await session.scan({
-      type: [RECEIPT_TYPE, 'tool/call', 'tool/result'],
-      fromSeq: floor,
-      toSeq: cursor,
-      order: 'desc',
-      limit: 1,
-    })
-    if (!row) break
-    count++
-    cursor = row.seq - 1
-    fromSeq = row.seq
-    if (row.type === 'tool/result') {
-      const result = row.data as ToolResult,
-        callSeq = row.sourceEventSeqs?.[0]
-      if (
-        typeof result.toolUseId === 'string' &&
-        callSeq &&
-        result.isError === false &&
-        !result.partial &&
-        !result.interrupted &&
-        !result.cancelledBy &&
-        !result.transformedBy
-      ) {
-        successful.add(result.toolUseId)
-        // Keep only coordinates and verified metadata, not the possibly large content field.
-        results.set(result.toolUseId, {
-          row: { ...row, data: null },
-          result: { isError: result.isError, authz: result.authz, enforcement: result.enforcement },
-          callSeq,
-        })
+  // Small pages bound large tool payloads and divide MAX_ROWS without reading past it.
+  const pages =
+    floor > upto
+      ? []
+      : scanPages(
+          (q) => session.scan(q),
+          { type: [RECEIPT_TYPE, 'tool/call', 'tool/result'], fromSeq: floor, toSeq: upto, order: 'desc' },
+          20,
+        )
+  scan: for await (const page of pages) {
+    for (const row of page) {
+      count++
+      fromSeq = row.seq
+      if (row.type === 'tool/result') {
+        const result = row.data as ToolResult,
+          callSeq = row.sourceEventSeqs?.[0]
+        if (
+          typeof result.toolUseId === 'string' &&
+          callSeq &&
+          result.isError === false &&
+          !result.partial &&
+          !result.interrupted &&
+          !result.cancelledBy &&
+          !result.transformedBy
+        ) {
+          successful.add(result.toolUseId)
+          results.set(result.toolUseId, {
+            seq: row.seq,
+            lane: row.lane,
+            callSeq,
+            authz: result.authz,
+            enforcement: result.enforcement,
+          })
+        }
+      } else if (row.type === 'tool/call') {
+        const call = row.data as ToolCall
+        callsBySeq.set(row.seq, callFields(row))
+        if (call.executionDomain === 'workspace' && call.resolvedPolicy?.isReadOnly !== true)
+          calls.add(call.toolUseId)
+      } else {
+        const value = receipt(row, session.key),
+          result = value && results.get(value.toolUseId)
+        if (value && !result) incomplete = true
+        if (
+          value &&
+          result &&
+          (scope !== 'turn' || value.turn === turn) &&
+          result.callSeq < row.seq &&
+          result.seq > row.seq
+        ) {
+          candidates.push({ row: { seq: row.seq, lane: row.lane, ts: row.ts }, value, result })
+        }
       }
-    } else if (row.type === 'tool/call') {
-      const call = row.data as ToolCall
-      if (call.executionDomain === 'workspace' && call.resolvedPolicy?.isReadOnly !== true)
-        calls.set(call.toolUseId, call.name)
-    } else {
-      const value = receipt(row, session.key),
-        result = value && results.get(value.toolUseId)
-      if (value && !result) incomplete = true
-      if (scope === 'turn' && value?.turn !== turn) continue
-      if (value && result && result.callSeq < row.seq && result.row.seq > row.seq) {
-        candidates.push({ row: { ...row, data: null }, value, result })
-      }
-      if (candidates.length >= MAX_EFFECTS) {
-        truncated = cursor >= floor
-        break
+      if (count >= MAX_ROWS || candidates.length >= MAX_EFFECTS) {
+        truncated = fromSeq > floor
+        break scan
       }
     }
   }
-  if (count >= MAX_ROWS && cursor >= floor) truncated = true
   const effects: Effect[] = []
   for (const item of candidates.reverse()) {
-    if (!owned || item.result.callSeq < start.seq) continue
-    const [row] = await session.scan({ fromSeq: item.result.callSeq, toSeq: item.result.callSeq, limit: 1 })
-    const call = row?.type === 'tool/call' ? (row.data as ToolCall) : undefined,
-      args = record(call?.args)
+    const { callSeq } = item.result
+    if (!owned || callSeq < start.seq) continue
+    let call = callsBySeq.get(callSeq)
+    if (!call) {
+      const [row] = await session.scan({ fromSeq: callSeq, toSeq: callSeq, limit: 1 })
+      if (row?.type !== 'tool/call') continue
+      call = callFields(row)
+    }
     if (
-      !row ||
-      !call ||
       call.toolUseId !== item.value.toolUseId ||
       call.name !== item.value.operation ||
       call.executionDomain !== 'workspace' ||
-      typeof args?.path !== 'string'
+      typeof call.path !== 'string'
     )
       continue
     try {
       if (
-        (args.path.includes('\\') &&
-          (sep !== '\\' || (!/^[A-Za-z]:[\\/]/.test(args.path) && /^[\\/]|^[A-Za-z]:/.test(args.path)))) ||
-        normalizeWorkspacePath(relative(root, resolve(root, args.path))) !== item.value.path
+        (call.path.includes('\\') &&
+          (sep !== '\\' || (!/^[A-Za-z]:[\\/]/.test(call.path) && /^[\\/]|^[A-Za-z]:/.test(call.path)))) ||
+        normalizeWorkspacePath(relative(root, resolve(root, call.path))) !== item.value.path
       )
         continue
     } catch {
@@ -236,8 +264,7 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
     }
     // Absolute spellings are admitted by tools; the receipt supplies a relative identity. The
     // verified current file read below is still required before that identity leaves the worker.
-    const authz = item.result.result.authz,
-      enforcement = item.result.result.enforcement
+    const { authz, enforcement } = item.result
     if (
       !authz ||
       typeof authz.decisionId !== 'string' ||
@@ -250,16 +277,16 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
     effects.push({
       receipt: item.value,
       evidence: {
-        callSeq: row.seq,
-        resultSeq: item.result.row.seq,
+        callSeq: call.seq,
+        resultSeq: item.result.seq,
         receiptSeq: item.row.seq,
         toolUseId: call.toolUseId,
-        ...(typeof row.lane === 'string' &&
-        row.lane.length > 0 &&
-        row.lane.length <= 64 &&
-        row.lane === item.row.lane &&
-        row.lane === item.result.row.lane
-          ? { laneId: row.lane }
+        ...(typeof call.lane === 'string' &&
+        call.lane.length > 0 &&
+        call.lane.length <= 64 &&
+        call.lane === item.row.lane &&
+        call.lane === item.result.lane
+          ? { laneId: call.lane }
           : {}),
         tool: item.value.operation,
         turn: item.value.turn,
