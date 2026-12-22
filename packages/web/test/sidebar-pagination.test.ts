@@ -89,7 +89,19 @@ it('opens only the latest group, pages 5/10/15/17 and collapses without fetching
   await s.ui.action('a', 'collapse')
   expect(s.list).toHaveBeenCalledTimes(calls)
   expect(s.ui.rows()).toHaveLength(5)
-  await s.ui.action('a', 'more')
+  const unchanged = await s.groups()
+  const summary = deferred<SessionGroupsResult>()
+  s.groups.mockImplementationOnce(() => summary.promise)
+  const refresh = s.ui.refresh()
+  expect(s.ui.snapshot().groups[0]).toMatchObject({ loading: true, refreshing: true })
+  const more = s.ui.action('a', 'more'),
+    duplicate = s.ui.action('a', 'more')
+  await Promise.resolve()
+  expect(s.list).toHaveBeenCalledTimes(calls)
+  summary.resolve(unchanged)
+  await Promise.all([refresh, more, duplicate])
+  expect(s.list).toHaveBeenCalledTimes(calls + 1)
+  expect(s.list).toHaveBeenLastCalledWith({ sidebar: { groupId: 'a' }, limit: 5, cursor: '5' })
   expect(s.ui.rows()).toHaveLength(10)
   await s.ui.action('b', 'toggle')
   expect(s.ui.snapshot().groups.map((g) => g.items.length)).toEqual([10, 5])
@@ -267,41 +279,52 @@ it('rereads metadata on focus even when the paging revision is unchanged', async
   expect(s.ui.snapshot().groups[0]).toMatchObject({ stale: false, loading: false, total: 0 })
 })
 
-it('queues more during shared focus refreshes and appends with the refreshed cursor', async () => {
+it.each([
+  [true, 5],
+  [false, 5],
+  [false, 10],
+] as const)('queues more during refresh(%s) with %i rows and uses fresh cursors', async (metadata, shown) => {
   const s = setup()
   await s.ui.refresh()
+  if (shown === 10) await s.ui.action('a', 'more')
+  expect(s.ui.rows()).toHaveLength(shown)
   const summary = deferred<SessionGroupsResult>(),
     page = deferred<PageSessionMeta>()
-  const initialSummary = await s.groups()
+  if (!metadata) s.revision('v2')
+  const updated = await s.groups()
   s.groups.mockClear()
+  s.list.mockClear()
   s.groups.mockImplementationOnce(() => summary.promise)
   s.list.mockImplementationOnce(() => page.promise)
-  const focus = s.ui.refresh(true)
-  const visible = s.ui.refresh(true)
-  expect(visible).toBe(focus)
-  expect(s.ui.snapshot().groups[0]?.loading).toBe(true)
-  expect(s.ui.snapshot().groups[0]?.refreshing).toBe(true)
+  const refresh = s.ui.refresh(metadata)
+  expect(s.ui.refresh(metadata)).toBe(refresh)
+  expect(s.ui.snapshot().groups[0]).toMatchObject({ loading: true, refreshing: true })
   const more = s.ui.action('a', 'more')
   await Promise.resolve()
-  expect(s.list).toHaveBeenCalledTimes(1)
-  summary.resolve(initialSummary)
-  await vi.waitFor(() => expect(s.list).toHaveBeenCalledTimes(2))
-  expect(s.ui.refresh(true)).toBe(focus)
+  expect(s.list).not.toHaveBeenCalled()
+  summary.resolve(updated)
+  await vi.waitFor(() => expect(s.list).toHaveBeenCalledTimes(1))
+  expect(s.ui.refresh(metadata)).toBe(refresh)
+  expect(s.ui.snapshot().groups[0]?.refreshing).toBe(true)
   const moreDuringRows = s.ui.action('a', 'more')
-  s.list.mockResolvedValueOnce({
-    items: Array.from({ length: 5 }, (_, i) => row(i + 5)),
-    total: 17,
-    revision: 'v2',
-    next: '10',
-  })
-  page.resolve({ items: s.ui.rows(), total: 17, revision: 'v2', next: 'fresh-cursor' })
-  await Promise.all([focus, visible, more, moreDuringRows])
+  const items = Array.from({ length: 11 }, (_, i) => row(100 + i))
+  const fresh = { total: 11, revision: 'v2' }
+  s.list.mockResolvedValueOnce({ ...fresh, items: items.slice(5, 10), next: 'fresh-10' })
+  if (shown === 10) s.list.mockResolvedValueOnce({ ...fresh, items: items.slice(10) })
+  page.resolve({ ...fresh, items: items.slice(0, 5), next: 'fresh-5' })
+  await Promise.all([refresh, more, moreDuringRows])
   expect(s.groups).toHaveBeenCalledTimes(1)
-  expect(s.list).toHaveBeenCalledTimes(3)
-  expect(s.list.mock.calls.slice(0, 2).every(([input]) => input.cursor === undefined)).toBe(true)
-  expect(s.list).toHaveBeenLastCalledWith({ sidebar: { groupId: 'a' }, limit: 5, cursor: 'fresh-cursor' })
-  expect(s.ui.rows()).toHaveLength(10)
-  expect(s.ui.snapshot().groups[0]).toMatchObject({ loading: false, next: '10' })
+  const request = { sidebar: { groupId: 'a' }, limit: 5 }
+  expect(s.list.mock.calls).toEqual([
+    [request],
+    [{ ...request, cursor: 'fresh-5' }],
+    ...(shown === 10 ? [[{ ...request, cursor: 'fresh-10' }]] : []),
+  ])
+  expect(s.ui.rows()).toEqual(items.slice(0, shown + 5))
+  expect(s.ui.snapshot().groups[0]).toMatchObject({
+    loading: false,
+    next: shown === 5 ? 'fresh-10' : undefined,
+  })
 })
 
 it('keeps an actual append busy when a focus refresh starts during its response', async () => {
@@ -459,7 +482,9 @@ it('waits for changes received during a summary read and preserves a queued meta
   s.groups.mockImplementationOnce(() => late.promise)
   const pending = s.ui.refresh()
   await Promise.resolve()
+  expect(s.ui.snapshot().groups[0]?.refreshing).toBe(true)
   s.ui.invalidateSession('a0')
+  expect(s.ui.snapshot().groups[0]).toMatchObject({ stale: true, loading: true, refreshing: false })
   const metadata = s.ui.refresh(true)
   s.list.mockResolvedValueOnce({ items: [row(99)], total: 1, revision: 'v2' })
   s.revision('v2')

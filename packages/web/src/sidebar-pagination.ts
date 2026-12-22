@@ -68,7 +68,7 @@ export function createSidebarPagination(
         ...view,
         // Waiting for the summary is part of an open group's background refresh too.
         loading: view.loading || (loading && view.opened),
-        refreshing: loading && refreshingMetadata && view.loaded && !appending,
+        refreshing: loading && view.refreshing === true && !appending,
       }),
     ),
     ready,
@@ -202,6 +202,8 @@ export function createSidebarPagination(
       readRows = refreshRows
     refreshRows = false
     refreshingMetadata = readRows
+    // A staged reread changes stale before it replaces the visible pages.
+    for (const group of groups) group.refreshing = group.loaded && !group.stale
     loading = true
     error = undefined
     changed()
@@ -356,6 +358,7 @@ export function createSidebarPagination(
           invalidate(group)
           group.items = []
           group.loaded = false
+          group.refreshing = false
           group.stale = false
           group.openPages = 1
           delete group.next
@@ -386,8 +389,7 @@ export function createSidebarPagination(
           mutation = mutations,
           pages = pagesOf(group.items.length) + 1
         group.openPages = pages
-        // Focusing the frame can start a metadata refresh between pointerdown and click.
-        // Keep the click's intent, then use the refreshed cursor rather than the old one.
+        // Opening a session or focusing the frame can refresh the cursor between pointerdown and click.
         while (refreshing) {
           await refreshing
           if (
@@ -440,6 +442,7 @@ export function createSidebarPagination(
       for (const group of groups)
         if (group.groupId === groupId || group.items.some((row) => row.sessionId === id)) {
           invalidate(group)
+          group.refreshing = false
           group.stale = true
         }
     },
