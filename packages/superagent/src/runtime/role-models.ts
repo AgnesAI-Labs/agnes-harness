@@ -6,7 +6,7 @@
  */
 import type { Store } from '../app/store.js'
 import type { RoleModel } from '../policy.js'
-import type { SessionClient, SessionHandle, SessionRegistry, SessionRole } from './sessions.js'
+import type { SessionClient, SessionHandle, SessionRegistry, Sessions } from './sessions.js'
 
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 type Thinking = (typeof THINKING)[number]
@@ -55,47 +55,118 @@ export async function modelCatalog(client: Pick<SessionClient, 'config'>) {
   }
 }
 
+interface Selection {
+  role: Role
+  handle: Promise<SessionHandle>
+  wanted: string
+  done: Promise<void>
+}
+
 /** Selects role models on Superagent's sessions and keeps them in step with the settings. */
 export class RoleModels {
-  /** The selection last applied to each session, so an unchanged setting is not applied again. */
-  private readonly applied = new Map<string, string>()
-  private sessions?: { handle(id: string): Promise<SessionHandle> }
+  private readonly applied = new WeakMap<Promise<SessionHandle>, string>()
+  private readonly pending = new Map<string, Selection>()
+  private readonly writes = new Map<string, Promise<unknown>>()
+  private sessions?: Pick<Sessions, 'handle' | 'currentHandle' | 'opening'>
   private registry?: Pick<SessionRegistry, 'ids' | 'role'>
+  private stopped = false
   constructor(
-    private readonly deps: { client: Pick<SessionClient, 'config'>; store: Pick<Store, 'settings'> },
+    private readonly deps: {
+      client: Pick<SessionClient, 'config'>
+      store: Pick<Store, 'settings'>
+      lifetime: AbortSignal
+    },
   ) {}
   bind(
-    sessions: { handle(id: string): Promise<SessionHandle> },
+    sessions: Pick<Sessions, 'handle' | 'currentHandle' | 'opening'>,
     registry: Pick<SessionRegistry, 'ids' | 'role'>,
   ) {
     this.sessions = sessions
     this.registry = registry
   }
+  stop() {
+    this.stopped = true
+    this.pending.clear()
+    this.writes.clear()
+  }
+  private current(id: string, handle: Promise<SessionHandle>) {
+    return !this.stopped && !this.deps.lifetime.aborted && this.sessions?.currentHandle(id) === handle
+  }
   private configured(role: Role): RoleModel | null {
     const settings = this.deps.store.settings()
     return role === 'orchestrator' ? settings.eval.model : settings.executor.model
   }
-  /** Selects the role's configured model on a session; a role without one keeps AGH's default. */
   async apply(role: Role, session: SessionHandle): Promise<void> {
+    const handle = this.sessions?.currentHandle(session.id)
+    if (!handle || !this.current(session.id, handle)) return
     const model = this.configured(role)
-    const wanted = JSON.stringify(model)
-    if (!model || this.applied.get(session.id) === wanted) return
-    await session.setModel(await resolveRoleModel(this.deps.client, model))
-    this.applied.set(session.id, wanted)
-  }
-  /** Applies changed role models to the open sessions of each role; one session that fails leaves the others. */
-  async sync(): Promise<void> {
-    const { sessions, registry } = this
-    if (!sessions || !registry) return
-    const failures: unknown[] = []
-    for (const id of registry.ids()) {
-      const role: SessionRole | undefined = registry.role(id)
-      if (!role) continue
-      await sessions
-        .handle(id)
-        .then((session) => this.apply(role.kind, session))
-        .catch((error: unknown) => failures.push(error))
+    if (model) await this.select(session.id, role, handle, model)
+    let latest = this.pending.get(session.id)
+    while (latest?.handle === handle) {
+      await latest.done
+      latest = this.pending.get(session.id)
     }
+  }
+  private select(id: string, role: Role, handle: Promise<SessionHandle>, model: RoleModel): Promise<void> {
+    const wanted = JSON.stringify(model)
+    const previous = this.pending.get(id)
+    if (previous?.handle === handle && previous.wanted === wanted) return previous.done
+    const latest = (): boolean => this.current(id, handle) && this.pending.get(id)?.done === done
+    const done = handle
+      .then(async (session) => {
+        // Only a dispatched write must finish; a newer selection can bypass a slow route lookup.
+        const writing = this.writes.get(id)
+        if (writing) await writing.catch(() => {})
+        if (!latest() || this.applied.get(handle) === wanted) return
+        const resolved = await resolveRoleModel(this.deps.client, model)
+        if (!latest()) return
+        const write = session.setModel(resolved)
+        this.writes.set(id, write)
+        try {
+          await write
+          if (this.current(id, handle)) this.applied.set(handle, wanted)
+        } finally {
+          this.writes.delete(id)
+        }
+      })
+      .finally(() => {
+        if (this.pending.get(id)?.done === done) this.pending.delete(id)
+      })
+    this.pending.set(id, { role, handle, wanted, done })
+    return done
+  }
+  async sync(only?: Role): Promise<void> {
+    const sessions = this.sessions
+    const registry = this.registry
+    if (!sessions || !registry || this.stopped || this.deps.lifetime.aborted) return
+    const ids: Record<Role, string[]> = { orchestrator: [], worker: [] }
+    for (const id of new Set([...sessions.opening.keys(), ...registry.ids()])) {
+      const role = sessions.opening.get(id) ?? registry.role(id)
+      if (role && (!only || role.kind === only)) ids[role.kind].push(id)
+    }
+    const failures: unknown[] = []
+    const syncRole = async (role: Role) => {
+      if (!ids[role].length) return
+      if (!this.configured(role)) {
+        for (const [id, selection] of this.pending) if (selection.role === role) this.pending.delete(id)
+        return
+      }
+      const queue = ids[role].values()
+      const run = async () => {
+        for (const id of queue) {
+          if (this.stopped || this.deps.lifetime.aborted) return
+          const model = this.configured(role)
+          if (!model) return
+          try {
+            await this.select(id, role, sessions.handle(id), model)
+          } catch (error) {
+            failures.push(error)
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, ids[role].length) }, run))
+    }
+    await Promise.all([syncRole('orchestrator'), syncRole('worker')])
     if (failures.length) throw new AggregateError(failures, 'Selecting role models failed')
   }
 }

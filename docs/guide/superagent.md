@@ -259,6 +259,10 @@ it waits in the session's queue, exactly as before. Limitation: only sessions Su
 marked, so a main session created earlier keeps showing its deliveries as messages, also after it is deleted and created
 again; the same text typed or pasted by a person always stays an ordinary message.
 
+The **Eval** model applies to the main session and the **Executor** model to ticket workers. If you save different
+models in quick succession, each session follows the latest selection, even while it is opening. A slow or failed
+switch does not block the other role. If a switch fails, check the log and save that role’s settings again to retry.
+
 ## Disable
 
 Disable the plugin under **Plugins**, or use **Pause processing** in the panel to stop new work while it keeps running.
