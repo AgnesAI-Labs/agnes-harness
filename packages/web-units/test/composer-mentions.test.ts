@@ -4,7 +4,7 @@ import { createElement, createRef, act as reactAct } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComposerProps } from '../src/composer/contracts.js'
 import { type DraftMention, mentionTokens } from '../src/composer/file-mentions.js'
-import { skillMentionTokens } from '../src/composer/skill-mentions.js'
+import { parseSkillMentions } from '../src/composer/skill-mentions.js'
 import {
   Composer,
   type ComposerDependencies,
@@ -145,7 +145,8 @@ describe('file chips in the draft', () => {
     const { host, handle, prompt } = mount()
     act(() => handle.mention(report))
     await vi.waitFor(() => expect(handle.getDraft()).toBe('@3-report.md  '))
-    const token = mentionTokens(handle.getDraft(), [{ ...report, label: report.name }])[0]!
+    const [token] = mentionTokens(handle.getDraft(), [{ ...report, label: report.name }])
+    if (!token) throw new Error('missing file mention token')
     prompt.setSelectionRange(token.start, token.start)
     press(prompt, 'ArrowRight')
     expect(prompt.selectionStart).toBe(token.end)
@@ -178,8 +179,10 @@ describe('file chips in the draft', () => {
 
   it('reports a newly inserted file reference before React has rendered it', () => {
     const { handle } = mount()
-    act(() => handle.mention(report))
-    expect(handle.getDraftReferences()).toEqual({ files: [report], skills: [] })
+    act(() => {
+      handle.mention(report)
+      expect(handle.getDraftReferences()).toEqual({ files: [report], skills: [] })
+    })
   })
 
   it('drops a chip whose text was deleted, keeps one link per file and clears after sending', async () => {
@@ -333,24 +336,55 @@ describe('file chips in the draft', () => {
 })
 
 describe('skill chips in the draft', () => {
-  it('renders saved file and skill references when a draft is restored', async () => {
+  it('renders restored references and reads replacements synchronously for the same text', async () => {
+    const skill = { name: 'review-notes', description: 'Review project notes' }
+    const initial = { files: [report], skills: [skill] }
     const { host, handle } = mount({
       initialDraft: '@3-report.md  $review-notes  ',
-      initialDraftReferences: {
-        files: [report],
-        skills: [{ name: 'review-notes', description: 'Review project notes' }],
-      },
+      initialDraftReferences: initial,
     })
     await vi.waitFor(() => expect(host.querySelector('[data-testid="composer-file-mention"]')).toBeTruthy())
     expect(host.querySelector('[data-testid="composer-skill-mention"]')).toBeTruthy()
-    expect(handle.getDraftReferences()).toEqual({
-      files: [report],
-      skills: [{ name: 'review-notes', description: 'Review project notes' }],
+    expect(handle.getDraftReferences()).toEqual(initial)
+
+    const otherReport = { ...report, path: `${ROOT}/other/3-report.md` }
+    const files = [otherReport]
+    const skills = [{ ...skill, description: 'Review other notes' }]
+    act(() => {
+      handle.restoreDraftReferences({ files, skills: initial.skills })
+      expect(handle.getDraftReferences()).toEqual({ files, skills: initial.skills })
+      handle.restoreDraftReferences({ files, skills })
+      expect(handle.getDraftReferences()).toEqual({ files, skills })
     })
+    expect(host.querySelector('[data-testid="composer-file-mention"]')?.getAttribute('title')).toBe(
+      otherReport.path,
+    )
+    expect(handle.getDraftReferences()).toEqual({ files, skills })
   })
 
+  it.each([
+    ['$foo $bar', ['foo', 'foo $bar', 'bar'], ['foo $bar']],
+    ['x$foo $bar.bak $foo-bar $bar/path', [], []],
+    ['x$foo\t$bar,\n$foo!', ['foo', 'bar'], ['bar', 'foo']],
+    ['plain text', [], []],
+  ] as const)(
+    'saves complete skills independently and displays non-overlapping chips in %s',
+    (text, saved, shown) => {
+      const skills = ['foo', 'foo $bar', 'bar'].map((name) => ({ name }))
+      const { host, handle } = mount({ initialDraftReferences: { files: [], skills } })
+      act(() => {
+        handle.setDraft(text)
+        expect(handle.getDraftReferences().skills.map((skill) => skill.name)).toEqual(saved)
+      })
+      const chips = host.querySelectorAll('[data-testid="composer-skill-mention"]')
+      expect(Array.from(chips, (chip) => chip.getAttribute('aria-label'))).toEqual(
+        shown.map((name) => `打开技能详情: ${name}`),
+      )
+    },
+  )
+
   it('only decorates complete selected skill names', () => {
-    expect(skillMentionTokens('用 $review-notes 和 $review-notes.bak', ['review-notes'])).toEqual([
+    expect(parseSkillMentions('用 $review-notes 和 $review-notes.bak', ['review-notes']).tokens).toEqual([
       { start: 2, end: 15, name: 'review-notes' },
     ])
   })
@@ -386,7 +420,8 @@ describe('skill chips in the draft', () => {
         'Review project notes',
       ),
     )
-    const token = skillMentionTokens(handle.getDraft(), ['review-notes'])[0]!
+    const [token] = parseSkillMentions(handle.getDraft(), ['review-notes']).tokens
+    if (!token) throw new Error('missing skill mention token')
     prompt.setSelectionRange(token.start, token.start)
     press(prompt, 'ArrowRight')
     expect(prompt.selectionStart).toBe(token.end)

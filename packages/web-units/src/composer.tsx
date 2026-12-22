@@ -11,6 +11,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -26,13 +27,14 @@ import {
   INITIAL_VIEW,
   pickerState,
 } from './composer/contracts.js'
+import { parseDraftReferences } from './composer/draft-references.js'
 import { ComposerExtras } from './composer/extras.js'
-import { FileMentionLayer, mentionTokens, useFileMentions } from './composer/file-mentions.js'
+import { type DraftMention, FileMentionLayer, useFileMentions } from './composer/file-mentions.js'
 import { useComposerHint } from './composer/hint.js'
 import type { ComposerAttachment } from './composer/image-files.js'
 import { renderComposerQueue } from './composer/queue.js'
 import { SideQuestionCard } from './composer/side-question.js'
-import { SkillMentionLayer, skillMentionTokens } from './composer/skill-mentions.js'
+import { SkillMentionLayer } from './composer/skill-mentions.js'
 import { SlashPicker } from './composer/slash-picker.js'
 import { ReferencePicker } from './reference-picker.js'
 import { type ComposerSkill, SkillPicker } from './skill-picker.js'
@@ -206,24 +208,28 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [example.visible])
   const mentions = useFileMentions({ prompt, draftRef, editDraft, initial: initialDraftReferences.files })
-  const mentionTokensInDraft = mentionTokens(draft, mentions.mentions)
   const [selectedSkills, setSelectedSkills] = useState<readonly ComposerSkill[]>(
     initialDraftReferences.skills,
   )
   const selectedSkillsRef = useRef(selectedSkills)
   selectedSkillsRef.current = selectedSkills
-  const skillTokensInDraft = skillMentionTokens(
-    draft,
-    selectedSkills.map((skill) => skill.name),
-  )
+  const parseReferences = useMemo(() => {
+    let last: ReturnType<typeof parseDraftReferences> | undefined
+    return (text: string, files: readonly DraftMention[], skills: readonly ComposerSkill[]) => {
+      if (last?.draft !== text || last.files !== files || last.skills !== skills) {
+        last = parseDraftReferences(text, files, skills)
+      }
+      return last
+    }
+  }, [])
+  const { fileTokens, skillTokens } = parseReferences(draft, mentions.mentions, selectedSkills)
+  const currentReferences = (text: string) =>
+    parseReferences(text, mentions.snapshot(), selectedSkillsRef.current)
   const skillKeydown = (event: { key: string; preventDefault(): void; isComposing?: boolean }): void => {
     const input = prompt.current
     if (!input || event.isComposing || input.selectionStart !== input.selectionEnd) return
     const caret = input.selectionStart
-    const token = skillMentionTokens(
-      draftRef.current,
-      selectedSkills.map((skill) => skill.name),
-    ).find((item) =>
+    const token = currentReferences(draftRef.current).skillTokens.find((item) =>
       event.key === 'ArrowLeft' || event.key === 'Backspace'
         ? caret > item.start && caret <= item.end
         : event.key === 'ArrowRight' || event.key === 'Delete'
@@ -303,20 +309,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         return prompt.current?.value ?? draftRef.current
       },
       getDraftReferences() {
-        const current = currentDraft()
-        const seenFiles = new Set<string>()
-        return {
-          files: mentionTokens(current, mentions.snapshot()).flatMap(
-            ({ mention: { path, name, directory, label } }) => {
-              if (seenFiles.has(path)) return []
-              seenFiles.add(path)
-              return [{ path, name, directory, ...(label !== name ? { label } : {}) }]
-            },
-          ),
-          skills: selectedSkillsRef.current.filter((skill) =>
-            skillMentionTokens(current, [skill.name]).some((token) => token.name === skill.name),
-          ),
-        }
+        return currentReferences(currentDraft()).references
       },
       getImageBlocks() {
         return attachmentsRef.current
@@ -324,7 +317,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           .map(({ type, data, mimeType }) => ({ type, data, mimeType }))
       },
       getAttachmentBlocks() {
-        const linked = mentions.blocks(currentDraft())
+        const linked = mentions.blocks(currentReferences(currentDraft()).fileTokens)
         return [
           ...attachmentsRef.current.map((block) =>
             block.type === 'resource_link'
@@ -511,7 +504,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           {...(references ? { adapter: references } : {})}
           chooseFile={(id, directory, range) => mentionRelative(id, directory, range)}
           isChip={(index) =>
-            mentionTokens(draftRef.current, mentions.mentions).some((token) => token.start === index)
+            currentReferences(draftRef.current).fileTokens.some((token) => token.start === index)
           }
           t={t}
           disabled={imageDisabled}
@@ -577,17 +570,20 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 return false
               }
               // File and skill references are atomic text: delete and arrow movement skip a whole token.
-              mentions.keydown({
-                key: event.key,
-                isComposing: native.isComposing,
-                preventDefault: () => event.preventDefault(),
-              })
-              if (event.defaultPrevented) return false
-              skillKeydown({
-                key: event.key,
-                isComposing: native.isComposing,
-                preventDefault: () => event.preventDefault(),
-              })
+              if (
+                event.key === 'ArrowLeft' ||
+                event.key === 'ArrowRight' ||
+                event.key === 'Backspace' ||
+                event.key === 'Delete'
+              ) {
+                const keydown = {
+                  key: event.key,
+                  isComposing: native.isComposing,
+                  preventDefault: () => event.preventDefault(),
+                }
+                mentions.keydown(keydown)
+                if (!event.defaultPrevented) skillKeydown(keydown)
+              }
               if (event.defaultPrevented) return false
               if (
                 dependencies.isSubmitShortcut({
@@ -739,20 +735,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             }
           />
         </XProvider>
-        <FileMentionLayer
-          prompt={prompt}
-          draft={draft}
-          tokens={mentionTokensInDraft}
-          remove={mentions.remove}
-          t={t}
-        />
-        <SkillMentionLayer
-          prompt={prompt}
-          draft={draft}
-          tokens={skillTokensInDraft}
-          skills={selectedSkills}
-          t={t}
-        />
+        <FileMentionLayer prompt={prompt} draft={draft} tokens={fileTokens} remove={mentions.remove} t={t} />
+        <SkillMentionLayer prompt={prompt} draft={draft} tokens={skillTokens} skills={selectedSkills} t={t} />
         <SettingsInput
           ref={fileInput}
           type="file"

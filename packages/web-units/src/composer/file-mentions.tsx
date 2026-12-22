@@ -148,9 +148,9 @@ export function useFileMentions({
 
   /** The links to send with the draft: one per mention still in the text, in text order. */
   const blocks = useCallback(
-    (draft: string) => {
+    (tokens: readonly MentionToken[]) => {
       const seen = new Set<string>()
-      return mentionTokens(draft, mentionsRef.current).flatMap(({ mention }) => {
+      return tokens.flatMap(({ mention }) => {
         if (seen.has(mention.path)) return []
         seen.add(mention.path)
         const block = fileMentionBlock(mention)
