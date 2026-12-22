@@ -184,10 +184,37 @@ it('persists the immutable principal across sqlite reopen', async () => {
   ).toBe(true)
   await first.close()
   const second = sqliteTables(file)
-  const reopened = new SessionPrincipalOwnershipIndex(second.table('session_principal_ownership'))
+  const reader = second.table('session_principal_ownership')
+  const reopened = new SessionPrincipalOwnershipIndex({
+    ...reader,
+    transaction: (fn) => {
+      reader.exec('BEGIN IMMEDIATE')
+      try {
+        const result = fn()
+        reader.exec('COMMIT')
+        return result
+      } catch (error) {
+        reader.exec('ROLLBACK')
+        throw error
+      }
+    },
+  })
   expect(reopened.resolve('session-a')).toEqual({ active: true, principalId: 'owner-a' })
   expect(reopened.bindNew('session-a', 'owner-b')).toBe(false)
-  await second.close()
+  const concurrent = sqliteTables(file)
+  const writer = concurrent.table('session_principal_ownership')
+  try {
+    writer.exec('BEGIN IMMEDIATE')
+    writer.exec(
+      "UPDATE session_principal_ownership SET reservation_state = 'pending' WHERE session_id = 'session-a'",
+    )
+    expect(reopened.activePageIds('owner-a', ['session-a'])).toEqual(['session-a'])
+    writer.exec('COMMIT')
+    expect(reopened.activePageIds('owner-a', ['session-a'])).toEqual([])
+  } finally {
+    await concurrent.close()
+    await second.close()
+  }
 })
 
 it('rejects proxy and accessor-bearing storage capabilities without invoking them', () => {
@@ -215,16 +242,102 @@ it('rejects proxy and accessor-bearing storage capabilities without invoking the
   expect(touched).toBe(false)
 })
 
-it('fails closed when an active ownership row is structurally corrupt', async () => {
+it('rechecks untrusted SQLite page candidates against current active ownership', async () => {
+  const tables = sqliteTables()
+  const table = tables.table('session_principal_ownership')
+  const ownership = new SessionPrincipalOwnershipIndex(table)
+  const parent = ' ~'.repeat(256)
+  const candidates = [
+    'child',
+    'other',
+    'pending',
+    'missing',
+    'child',
+    '',
+    'bad\0id',
+    'x'.repeat(513),
+    'e\u0301',
+  ]
+  expect(ownership.bindNew(parent, 'owner-a') && ownership.activateNew(parent, 'owner-a')).toBe(true)
+  expect(ownership.bindNew('other', 'owner-b') && ownership.activateNew('other', 'owner-b')).toBe(true)
+  expect(ownership.bindNew('pending', 'owner-a')).toBe(true)
+  expect(ownership.inherit(parent, 'child', 'owner-a', Number.MAX_SAFE_INTEGER)).toBe(true)
+  expect(ownership.activePageIds('owner-a', candidates)).toEqual([])
+  expect(ownership.activateFork(parent, 'child', 'owner-a', Number.MAX_SAFE_INTEGER)).toBe(true)
+  const page = ownership.activePageIds('owner-a', candidates)
+  expect(page).toEqual(['child'])
+  expect(Object.isFrozen(page)).toBe(true)
+  expect(ownership.withdraw('child', 'owner-a')).toBe(true)
+  expect(ownership.activePageIds('owner-a', candidates)).toEqual([])
+  expect(ownership.activateFork(parent, 'child', 'owner-a', Number.MAX_SAFE_INTEGER)).toBe(true)
+  expect(ownership.activePageIds('owner-a', candidates)).toEqual(['child'])
+  table.exec(
+    "UPDATE session_principal_ownership SET parent_session_id = 'invalid' WHERE session_id IN ('other', 'pending')",
+  )
+  expect(ownership.activePageIds('owner-a', ['other', 'child'])).toEqual(['child'])
+  expect(ownership.activePageIds('owner-a', ['pending', 'child'])).toEqual(['child'])
+  const missing = Array.from({ length: 500 }, (_, i) => `missing-${i}`)
+  expect(ownership.activePageIds('owner-a', [...missing, 'child'])).toEqual(['child'])
+  expect(ownership.activePageIds('owner-a', [...missing, ...candidates])).toEqual(['child'])
+
+  expect(ownership.bindNew('é', 'owner-a') && ownership.activateNew('é', 'owner-a')).toBe(true)
+  expect(ownership.bindNew('会话', '用户') && ownership.activateNew('会话', '用户')).toBe(true)
+  const unicode = ownership.activePageIds('owner-a', [...candidates, '会话', 'é', 'é'])
+  expect(new Set(unicode)).toEqual(new Set(['child', 'é']))
+  expect(unicode).toHaveLength(2)
+  expect(Object.isFrozen(unicode)).toBe(true)
+  expect(ownership.activePageIds('用户', ['é', '会话', '会话'])).toEqual(['会话'])
+  await tables.close()
+  for (const invalid of ['', 'bad\0id', 'x'.repeat(513), 'e\u0301']) {
+    expect(ownership.activePageIds(invalid, candidates)).toEqual(ownership.activeSessionIds(invalid))
+  }
+  for (const owner of ['owner-a', '用户']) {
+    expect(() => ownership.activePageIds(owner, [])).toThrow('session principal ownership unavailable')
+  }
+})
+
+it('fails closed even when a corrupt active ownership row is outside the SQLite page', async () => {
   const tables = sqliteTables()
   const table = tables.table('session_principal_ownership')
   const ownership = new SessionPrincipalOwnershipIndex(table)
   expect(ownership.bindNew('session-a', 'owner-a')).toBe(true)
   expect(ownership.activateNew('session-a', 'owner-a')).toBe(true)
-  table.exec('UPDATE session_principal_ownership SET parent_session_id = ? WHERE session_id = ?', [
-    'forged-parent',
-    'session-a',
-  ])
-  expect(() => ownership.activeSessionIds('owner-a')).toThrow('session principal ownership unavailable')
+  const unavailable = 'session principal ownership unavailable'
+  for (const [id, kind, parent, boundary] of [
+    ['bad', 'new', 'forged-parent', null],
+    ['bad', 'new', null, 1],
+    ['bad', 'unknown', null, null],
+    ['bad', 'fork', null, 1],
+    ['bad', 'fork', 'parent', null],
+    ['bad', 'fork', 'parent', 0],
+    ['bad', 'fork', 'parent', 1.5],
+    ['bad', 'fork', 'parent', 'invalid'],
+    ['bad', 'fork', 'parent', Number.MAX_SAFE_INTEGER + 1],
+    ...[
+      null,
+      '',
+      'x'.repeat(513),
+      'bad\0id',
+      'bad\nid',
+      'bad\u007f',
+      'e\u0301',
+      new Uint8Array([65]),
+    ].flatMap((value) => [
+      [value, 'new', null, null],
+      ['bad', 'fork', value, 1],
+    ]),
+  ]) {
+    table.exec("INSERT INTO session_principal_ownership VALUES (?, 'owner-a', ?, 'active', ?, ?)", [
+      id,
+      kind,
+      parent,
+      boundary,
+    ])
+    expect(() => ownership.activeSessionIds('owner-a')).toThrow(unavailable)
+    expect(() => ownership.activePageIds('owner-a', ['session-a'])).toThrow(unavailable)
+    expect(() => ownership.activePageIds('owner-a', [])).toThrow(unavailable)
+    expect(ownership.activePageIds('owner-b', ['session-a'])).toEqual([])
+    table.exec("DELETE FROM session_principal_ownership WHERE session_id IS NOT 'session-a'")
+  }
   await tables.close()
 })
