@@ -1,9 +1,10 @@
 import { canonicalJson } from '@agnes/core-common/request/hash'
 import { type ToolCallState, withPhase } from '@agnes/core-common/step/op-state'
 import type { PresetView } from '@agnes/core-common/step/preset'
-import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
+import { CoreError, type Event, type EventInput, type Seq } from '@agnes/core-common/types'
 import { isPending, normalizeApproval } from '@agnes/core-effects/effects/approval-answer'
 import { type NestedToolLease, NestedToolSchedulingError } from '@agnes/core-effects/effects/scheduler'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { ToolResult } from '@agnes/extension-api'
 import { type JsonValue, minimumContextBudget, type ThinkingLevel } from '@agnes/protocol'
 import { invocationHeader } from '../execution/turn/request-offer.js'
@@ -525,25 +526,56 @@ export async function setPreset(s: SessionImpl, view: PresetView): Promise<Seq> 
   return seq
 }
 
+type ModelSwitchRef = Pick<Event, 'seq' | 'id'>
+
+export type ModelSelection = {
+  slot: string
+  route: string
+  model: string
+  thinking?: ThinkingLevel | null
+  contextWindow?: number | null
+  ifModelSwitch?: ModelSwitchRef | null
+}
+
+async function matchesModelSwitch(
+  s: SessionImpl,
+  slot: string,
+  expected: ModelSwitchRef | null,
+): Promise<boolean> {
+  let fromSeq = (s.d.log.parent?.boundarySeq ?? 0) + 1
+  const toSeq = s.lastSeq
+  const sameSlot = (row: Event) => (row.data as { slot?: string } | null)?.slot === slot
+  if (expected !== null) {
+    const { seq, id } = expected
+    if (!Number.isSafeInteger(seq) || seq < fromSeq || seq > toSeq) return false
+    const [row] = await s.scan({ type: 'x/core/model-switch', fromSeq: seq, toSeq: seq, limit: 1 })
+    if (row?.origin !== 'system' || row.trust !== 'trusted' || row.id !== id || !sameSlot(row)) return false
+    fromSeq = seq + 1
+  }
+  if (fromSeq > toSeq) return true
+  for await (const page of scanPages(
+    (query) => s.scan(query),
+    { type: ['x/core/model-switch', 'x/core/preset-switch'], fromSeq, toSeq },
+    32,
+  )) {
+    if (page.some((row) => row.type === 'x/core/preset-switch' || sameSlot(row))) return false
+  }
+  return true
+}
+
 /**
  * Switches one model slot's resolved route/model id in place; `resolveModel` (inference.ts) and
  * `contextWindowFor` (gate.ts) read `s.preset.model` fresh every call, so the next request sees it.
  * Only checks catalogue membership — profile/policy checks (minimal-rl freezes, safety ceilings)
  * are host's layer, expected to validate a `setModel` request before routing it here.
  */
-export async function setModel(
-  s: SessionImpl,
-  sel: {
-    slot: string
-    route: string
-    model: string
-    thinking?: ThinkingLevel | null
-    contextWindow?: number | null
-  },
-): Promise<Seq> {
+export async function setModel(s: SessionImpl, sel: ModelSelection): Promise<Seq> {
   return s.locked(async () => {
+    const { slot, ifModelSwitch } = sel
+    if (ifModelSwitch !== undefined && !(await matchesModelSwitch(s, slot, ifModelSwitch)))
+      throw new CoreError('E_CAS', 'Model selection changed', { reason: 'model-switch-conflict' })
     const modelUnknown = (message: string, x?: Record<string, unknown>) =>
-      new CoreError('E_MODEL_UNKNOWN', message, { slot: sel.slot, route: sel.route, model: sel.model, ...x })
+      new CoreError('E_MODEL_UNKNOWN', message, { slot, route: sel.route, model: sel.model, ...x })
     const known = s.d.provider.models().find((m) => m.route === sel.route && m.id === sel.model)
     if (!known) throw modelUnknown(`${sel.route}/${sel.model} is not in the provider's sealed catalogue`)
     if (sel.thinking !== undefined && sel.thinking !== null) {
@@ -563,11 +595,11 @@ export async function setModel(
       throw modelUnknown(
         `context budget must be between ${minimumContextBudget(known.contextWindow)} and ${known.contextWindow} tokens`,
       )
-    const priorThinking = s.preset.model.thinking[sel.slot]
-    const priorWindow = s.preset.model.contextWindow?.[sel.slot]
+    const priorThinking = s.preset.model.thinking[slot]
+    const priorWindow = s.preset.model.contextWindow?.[slot]
     const from = {
-      route: s.preset.model.route[sel.slot] ?? 'default',
-      model: s.preset.model.id[sel.slot] ?? null,
+      route: s.preset.model.route[slot] ?? 'default',
+      model: s.preset.model.id[slot] ?? null,
       ...(priorThinking === undefined ? {} : { thinking: priorThinking }),
       ...(priorWindow === undefined ? {} : { contextWindow: priorWindow }),
     }
@@ -602,20 +634,18 @@ export async function setModel(
       ...(effectiveThinking === undefined ? {} : { thinking: effectiveThinking }),
       ...(contextWindow === undefined ? {} : { contextWindow }),
     }
-    const r = await s.d.log.append([
-      s.ev('x/core/model-switch', { slot: sel.slot, from, to }, { ignorable: true }),
-    ])
+    const r = await s.d.log.append([s.ev('x/core/model-switch', { slot, from, to }, { ignorable: true })])
     s.preset = {
       ...s.preset,
       model: {
         ...s.preset.model,
-        route: { ...s.preset.model.route, [sel.slot]: sel.route },
-        id: { ...s.preset.model.id, [sel.slot]: sel.model },
+        route: { ...s.preset.model.route, [slot]: sel.route },
+        id: { ...s.preset.model.id, [slot]: sel.model },
         // Unconditional, unlike route/id above: this is what actually clears a stale incompatible
         // value out of memory when the new model can't honor it — leaving the key alone on omission
         // (the old conditional-spread pattern) would never clear it, only ever add or overwrite it.
-        thinking: { ...s.preset.model.thinking, [sel.slot]: effectiveThinking },
-        contextWindow: { ...s.preset.model.contextWindow, [sel.slot]: contextWindow },
+        thinking: { ...s.preset.model.thinking, [slot]: effectiveThinking },
+        contextWindow: { ...s.preset.model.contextWindow, [slot]: contextWindow },
       },
     }
     return r.firstSeq

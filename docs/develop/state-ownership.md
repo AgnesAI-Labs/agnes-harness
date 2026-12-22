@@ -47,6 +47,7 @@ File references use `path:line` and were checked against commit `a6bf884c2`. A l
 
 The session ledger is the only authority for what happened in a session. Models propose; the ledger records. Core folds the ledger into state; no module keeps a competing record of an outcome.
 
+Core checks an optional `ifModelSwitch` under the same session lock as model and preset changes. Omitting it leaves the write unconditional. `null` requires no prior switch of that slot or preset in this session. Otherwise `{seq, id}` must identify this slot’s own `x/core/model-switch` event. Any later switch of that slot (even to the same model) or any preset change invalidates it; changes to other slots do not. A conflict leaves the ledger and active settings unchanged. To identify a successful write, read the event at the returned sequence on the same session, not the latest event.
 
 | State | Authority (location, format) | Mutation port | Readers | Copies (kind) | Disagreement rule | Recovery |
 | --- | --- | --- | --- | --- | --- | --- |

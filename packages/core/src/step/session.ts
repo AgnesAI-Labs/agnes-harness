@@ -94,7 +94,6 @@ import type {
   RequestBody,
   RequestMediaHeader,
   SessionStart,
-  ThinkingLevel,
   UISpan,
   UITurn,
 } from '@agnes/protocol'
@@ -201,7 +200,14 @@ import type { OperationCommon } from './operation-common.js'
 import { operationDecisionPort } from './operation-decisions.js'
 import { continueParked } from './parked.js'
 import { type PreviewDelta, PreviewHub, type PreviewSnapshot } from './preview.js'
-import { type CoreOpName, invokeTool, runCoreReplacement, setModel, setPreset } from './reentry.js'
+import {
+  type CoreOpName,
+  invokeTool,
+  type ModelSelection,
+  runCoreReplacement,
+  setModel,
+  setPreset,
+} from './reentry.js'
 import { type ResumeMode, type ResumeReport, resumeSession } from './resume.js'
 import { assertRetiredReviewSettled } from './retired-review.js'
 import {
@@ -2256,13 +2262,7 @@ export class SessionImpl {
     return this.listeners.settings.after(setPreset(this, view))
   }
 
-  setModel(sel: {
-    slot: string
-    route: string
-    model: string
-    thinking?: ThinkingLevel | null
-    contextWindow?: number | null
-  }): Promise<Seq> {
+  setModel(sel: ModelSelection): Promise<Seq> {
     return this.listeners.settings.after(setModel(this, sel))
   }
 
