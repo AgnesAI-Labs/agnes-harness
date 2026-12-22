@@ -34,6 +34,17 @@ workspace 必须通过 `_agnes/v1/workspace.add` 登记，本地所有者也可�
 
 `/admin/plugins/api/*`、`/admin/resources/api/*`、`/api/context`、`/api/history-search`、`/api/plan-mode` 与 client-module service/effect HTTP 路径保留为兼容适配器。原生 workspace picker 和浏览器 OAuth redirect 是客户端传输能力；最终的 workspace 登记和凭据操作由 daemon 管理。
 
+### 可选的历史搜索取消方法
+
+以下两个可选方法与 `_agnes/v1/admin.history.search` 要求相同的本地管理员读权限（`packages.read`）。daemon 根据已认证的连接绑定审计授权。调用方不能传入授权。
+
+- `_agnes/v1/admin.history.searchCancelable` 接收 `{ requestId, input }`。嵌套的 `input` 为原来的 `AdminHistoryParams`。返回类型仍为 `AdminHistoryResult`。每次请求应使用新的 `requestId`，长度为 1–128 个字符，须匹配 `^[A-Za-z0-9._-]+$`。同一主体在同一连接上重复使用在途 ID 会收到 `INVALID_PARAMS`。每条连接最多允许 8 个可取消的搜索同时在途。超出上限返回 `OVERLOADED`。
+- `_agnes/v1/admin.history.cancel` 接收 `{ requestId }`，返回 `{}`。只有同一连接上的原主体才能取消对应搜索。ID 未知、已失效、重复取消或属于其他调用方时，也统一返回 `{}`。其他调用不受影响。断开连接会取消该连接上的所有在途搜索。
+
+取消采用协作方式。取消在途搜索会抑制其结果返回，但无法打断正在执行的单条同步 SQLite 语句。取消无法撤回已完成的搜索结果。daemon 在返回结果前复核主体和读权限。
+
+原方法 `_agnes/v1/admin.history.search` 仍直接接收 `AdminHistoryParams`，不允许传入 `requestId`。仅当旧版 daemon 对 `searchCancelable` 明确返回 `METHOD_NOT_FOUND`（`-32601`）时，客户端才可回退到 `history.search` 重试一次。重试时只传嵌套的 `input`。请求被拒绝或已取消时不得重试。
+
 ## 错误
 
 公开拒绝码由 `packages/protocol/schema/app-server.json` 的 `AppServerErrorCause` 定义，注解生成共享的 RPC 分类及中英文原因和处理建议。错误 envelope 在 `diagnosticId` 旁新增 `data.publicReason`、`data.userAction`（固定英文文案）；多个拒绝共用 RPC 分类时，`data.cause.code` 仍保留具体拒绝码，SDK 原样传递。客户端可使用 `@agnes/protocol` 的 `publicErrorHelp(error, locale)`，Web 可使用 `@agnes/web-ui` 的 `appServerErrorMessage`。未知 domain 错误继续作为通用内部失败；不会从异常原文推断或翻译未知原因。`business.confirm` 等业务决策通过快照保留回答选项（包括 `reject`），业务回答被拒绝并不属于传输失败。

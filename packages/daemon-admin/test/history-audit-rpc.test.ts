@@ -142,6 +142,34 @@ it('binds a separate audit grant to the authenticated connection and checks it a
     expect(await call(auditor)).toMatchObject({ result: { items: [{ sessionId: 's' }] } })
     expect(openViews).toBe(0)
     expect(await call(local)).toMatchObject({ result: { items: [] } })
+
+    const requestId = 'audit.search-1'
+    const search = (endpoint: LocalEndpoint) =>
+      endpoint.handle({
+        jsonrpc: '2.0',
+        id: ++id,
+        method: '_agnes/v1/admin.history.searchCancelable',
+        params: { requestId, input: params },
+      })
+    expect(await search(ordinary)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    historyPaths.mockImplementationOnce(async (signal) => {
+      await auditor.handle({
+        jsonrpc: '2.0',
+        id: ++id,
+        method: '_agnes/v1/admin.history.cancel',
+        params: { requestId },
+      })
+      signal?.throwIfAborted()
+      return [workspace]
+    })
+    expect(await search(auditor)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(historyPaths).toHaveBeenLastCalledWith(expect.objectContaining({ aborted: true }))
+    expect(openViews).toBe(0)
+    historyPaths.mockRejectedValueOnce(unavailable)
+    expect(await search(auditor)).toHaveProperty('error.data.code', 'SEMANTIC_REJECTED')
+    expect(openViews).toBe(0)
+    expect(await search(auditor)).toMatchObject({ result: { items: [{ sessionId: 's' }] } })
+    expect(openViews).toBe(0)
     withdrawAtDelivery = true
     expect(await call(auditor)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
     expect(openViews).toBe(0)

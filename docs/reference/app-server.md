@@ -34,6 +34,17 @@ Daemon-owned settings and admin controls use `_agnes/v1/admin.*`, including `bun
 
 HTTP paths remain compatibility adapters: `/admin/plugins/api/*`, `/admin/resources/api/*`, `/api/context`, `/api/history-search`, `/api/plan-mode`, and client-module service/effect routes. Native workspace pickers and browser OAuth redirects remain client transport capabilities; the daemon owns their resulting workspace admission and credential operations.
 
+### Optional history search cancellation
+
+Both optional methods require the same local admin read permission (`packages.read`) as `_agnes/v1/admin.history.search`. The daemon binds the audit grant to the authenticated connection. Callers cannot supply a grant.
+
+- `_agnes/v1/admin.history.searchCancelable` takes `{ requestId, input }`. The nested `input` is the original `AdminHistoryParams`. The result is still `AdminHistoryResult`. Use a fresh `requestId` of 1–128 characters matching `^[A-Za-z0-9._-]+$`. Reusing an in-flight ID on the same connection as the same principal returns `INVALID_PARAMS`. Each connection allows up to 8 cancelable searches in flight. Additional searches return `OVERLOADED`.
+- `_agnes/v1/admin.history.cancel` takes `{ requestId }` and returns `{}`. Only the original principal on the same connection can cancel a search. Unknown, expired or already canceled IDs and IDs belonging to other callers also return `{}`. Other calls keep running. Disconnecting cancels all in-flight searches on that connection.
+
+Cancellation is cooperative. Canceling an in-flight search suppresses its result but cannot interrupt a synchronous SQLite statement already running. Cancellation cannot retract a completed result. The daemon rechecks identity and read permission before returning results.
+
+The original `_agnes/v1/admin.history.search` still takes `AdminHistoryParams` directly and rejects `requestId`. Older daemons may return `METHOD_NOT_FOUND` (`-32601`) for `searchCancelable`. Only this explicit error allows one retry with `history.search`. Pass just the nested `input`. Never retry a denied or canceled search.
+
 ## Errors
 
 An error has a JSON-RPC number, a fixed safe message, and `data`:
