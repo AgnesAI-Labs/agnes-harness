@@ -102,8 +102,6 @@
     margin: 0;
     overflow: hidden;
     color: var(--agnes-text-primary);
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-semibold);
     line-height: 1.25rem;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -118,7 +116,6 @@
   .agent-card-summary {
     margin: 0;
     color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
     -webkit-line-clamp: 3;
     line-clamp: 3;
   }

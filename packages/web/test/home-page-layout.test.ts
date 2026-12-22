@@ -132,6 +132,23 @@ describe('home page layout', () => {
     expect(ruleBody('.agent-feed > .agent-card')).toMatch(/break-inside: avoid;/)
   })
 
+  it('shares typography across content page headings and across agent and marketplace cards', () => {
+    expect(ruleBody('.home-page-heading h1')).toContain('font-size: var(--font-size-xl)')
+    const title = rules().find(
+      ({ selectors }) =>
+        selectors.includes('.agent-card-heading > h3') &&
+        selectors.includes('.plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3'),
+    )
+    expect(title?.body).toContain('font-size: var(--font-size-body)')
+    expect(title?.body).toContain('font-weight: var(--font-weight-medium)')
+    const summary = rules().find(
+      ({ selectors }) =>
+        selectors.includes('.agent-card-summary') &&
+        selectors.includes('.plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > p'),
+    )
+    expect(summary?.body).toContain('font-size: var(--font-size-xs)')
+  })
+
   it('lifts the brand mark onto the midline of the name and the collapse button', () => {
     // The mark's ink sits low in its square, so its box is raised to centre what the eye sees.
     expect(ruleBody('.sidebar-head .brand-mark-image')).toMatch(/translate: 0 -2px;/)

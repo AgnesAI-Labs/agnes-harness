@@ -39,11 +39,15 @@
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > header > div {
     gap: var(--s4);
   }
+  /* Agent and plugin marketplace cards use the same title and description sizes. */
+  .agent-card-heading > h3,
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 {
-    font-size: 0.875rem;
+    font-size: var(--font-size-body);
     font-weight: var(--font-weight-medium);
-    line-height: 1.5;
     letter-spacing: 0;
+  }
+  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card h3 {
+    line-height: 1.5;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card .plugins-page-card-title {
     min-height: 0;
@@ -53,8 +57,11 @@
     line-height: 1.5;
     color: var(--agnes-text-tertiary);
   }
+  .agent-card-summary,
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > p {
     font-size: var(--font-size-xs);
+  }
+  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > p {
     line-height: 1.5;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer {

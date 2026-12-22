@@ -179,6 +179,7 @@ Use `--font-sans` for interface copy. macOS uses San Francisco for English and P
 | 10px | Regular (400) | Account plan indicator and smallest badges |
 
 Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
+Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography.
 
 ## Documented native exceptions and acceptance
 

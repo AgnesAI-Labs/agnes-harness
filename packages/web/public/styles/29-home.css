@@ -211,10 +211,10 @@
   .home-page-heading h1 {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: 1.5rem;
+    font-size: var(--font-size-xl);
     font-weight: var(--font-weight-semibold);
-    letter-spacing: -0.025em;
-    line-height: 1.9rem;
+    letter-spacing: 0;
+    line-height: 1.5rem;
   }
   .home-page-heading p {
     margin: 0.375rem 0 0;
