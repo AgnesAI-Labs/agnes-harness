@@ -506,6 +506,36 @@ export class WorkspaceCatalog {
     return this.issueBinding(binding)
   }
 
+  async historyPaths(signal?: AbortSignal): Promise<string[]> {
+    signal?.throwIfAborted()
+    const rows = this.store.rows()
+    if (!rows.length) return []
+
+    const pending = rows.values()
+    const fresh = new Set<WorkspaceRow>()
+    const check = async () => {
+      for (const row of pending) {
+        signal?.throwIfAborted()
+        try {
+          await this.assertFresh(row)
+        } catch {
+          continue
+        }
+        fresh.add(row)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(16, rows.length) }, check))
+    signal?.throwIfAborted()
+
+    const listed = new Map(this.store.rows().map((row) => [row.path, row]))
+    return rows
+      .filter((row) => {
+        const current = listed.get(row.path)
+        return fresh.has(row) && current?.workspaceId === row.workspaceId && current.revision === row.revision
+      })
+      .map((row) => row.path)
+  }
+
   async list(): Promise<{ items: WorkspaceEntry[] }> {
     const aggregate = this.sessionAggregate()
     const items = await Promise.all(

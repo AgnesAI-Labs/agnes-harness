@@ -58,6 +58,7 @@ describe('WorkspaceCatalog', () => {
     )
 
     await expect(catalog.list()).resolves.toEqual({ items: [] })
+    await expect(catalog.historyPaths()).resolves.toEqual([])
     await expect(catalog.restoreBinding('s1')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_NOT_FOUND' },
     })
@@ -282,61 +283,102 @@ describe('WorkspaceCatalog', () => {
     const catalog = new WorkspaceCatalog(new MemoryWorkspaceStore(), new MemorySessionWorkspaces(), resolve)
     await catalog.add('/alias')
     await catalog.authorizeAndBind('session', '/alias')
+    await expect(catalog.historyPaths()).resolves.toEqual(['/real/a'])
     target = '/real/b'
 
+    await expect(catalog.historyPaths()).resolves.toEqual([])
     await expect(catalog.restoreBinding('session')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_STALE' },
     })
   })
 
-  it('rejects a binding after its registry revision changes', async () => {
+  it('rejects a binding and excludes pending history after a registry revision change', async () => {
     const base = new MemoryWorkspaceStore()
     let stale = false
+    let failure: Error | undefined
     const store: WorkspaceStore = {
       put: (directory, registeredAt) => base.put(directory, registeredAt),
       touch: (path, usedAt) => base.touch(path, usedAt),
       remove: (id, archive) => base.remove(id, archive),
-      rows: () => base.rows().map((row) => (stale ? { ...row, revision: row.revision + 1 } : row)),
+      rows: () => {
+        if (failure) throw failure
+        return base.rows().map((row) => (stale ? { ...row, revision: row.revision + 1 } : row))
+      },
     }
     const catalog = new WorkspaceCatalog(store, new MemorySessionWorkspaces(), resolver(new Set(['/repo'])))
     await catalog.add('/repo')
     await catalog.authorizeAndBind('session', '/repo')
+    const pending = catalog.historyPaths()
     stale = true
 
+    await expect(pending).resolves.toEqual([])
     await expect(catalog.restoreBinding('session')).rejects.toMatchObject({
       data: { code: 'WORKSPACE_STALE' },
     })
+    const retry = catalog.historyPaths()
+    failure = new Error('registry unavailable')
+    await expect(retry).rejects.toBe(failure)
+  })
+
+  it('stops dispatching history checks on cancellation and allows a fresh retry', async () => {
+    const paths = Array.from({ length: 64 }, (_, index) => `/repo/${index}`)
+    const store = new MemoryWorkspaceStore()
+    for (const path of paths) store.put({ path, name: path }, new Date(0).toISOString())
+    const controller = new AbortController()
+    const reason = new Error('disconnected')
+    const checked = new Set<string>()
+    const catalog = new WorkspaceCatalog(store, new MemorySessionWorkspaces(), async (path) => {
+      checked.add(path)
+      if (path === paths[0]) {
+        await Promise.resolve()
+        controller.abort(reason)
+      }
+      return { path, name: path }
+    })
+
+    await expect(catalog.historyPaths(AbortSignal.abort(reason))).rejects.toBe(reason)
+    expect(checked.size).toBe(0)
+    await expect(catalog.historyPaths(controller.signal)).rejects.toBe(reason)
+    expect(checked.size).toBeLessThan(paths.length)
+    await expect(catalog.historyPaths()).resolves.toEqual(paths)
   })
 })
 
-it.each(['admit', 'reveal'])(
-  'refuses a pending %s when the project is removed during directory validation',
+it.each(['admit', 'reveal', 'history'])(
+  'excludes a project from a pending %s when removed during directory validation',
   async (operation) => {
     const sessions = new MemorySessionWorkspaces()
     let release: (() => void) | undefined
-    let validations = 0
     let block = false
     const catalog = new WorkspaceCatalog(new MemoryWorkspaceStore(), sessions, async (path) => {
-      validations++
-      if (block && (operation === 'reveal' || validations === 3))
+      if (block && path === '/repo')
         await new Promise<void>((resolve) => {
           release = resolve
         })
-      return { path, name: 'project' }
+      return { path: path === '/alias' ? '/repo' : path, name: 'project' }
     })
     const workspace = await catalog.add('/repo')
+    await catalog.add('/kept')
     block = true
     const pending =
       operation === 'admit'
-        ? catalog.authorizeAndBind('new', '/repo')
-        : catalog.bind(workspace.workspaceId, '')
+        ? catalog.authorizeAndBind('new', '/alias')
+        : operation === 'reveal'
+          ? catalog.bind(workspace.workspaceId, '')
+          : catalog.historyPaths()
     // Reach the freshness check after the listed row was read.
     for (let step = 0; step < 5 && !release; step++) await Promise.resolve()
     expect(release).toBeTypeOf('function')
     catalog.remove(workspace.workspaceId ?? '', undefined, { running: () => false, archive: () => {} })
+    await catalog.add('/later')
     block = false
     release?.()
-    await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_NOT_FOUND' } })
+    if (operation === 'history') {
+      await expect(pending).resolves.toEqual(['/kept'])
+      await expect(catalog.historyPaths()).resolves.toEqual(['/kept', '/later'])
+    } else {
+      await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_NOT_FOUND' } })
+    }
     expect(sessions.keys()).toEqual([])
   },
 )
@@ -484,16 +526,23 @@ describe('WorkspaceCatalog extra directories', () => {
 })
 
 it('classifies current and legacy separately and refuses ordinary legacy creation', async () => {
+  const available = new Set(['/new', '/old', '/deleted'])
   const catalog = new WorkspaceCatalog(
     new MemoryWorkspaceStore(),
     new MemorySessionWorkspaces(),
-    resolver(new Set(['/new', '/old'])),
+    resolver(available),
     () => 0,
     new MemoryWorkspaceBindings(),
     { current: '/new', legacy: '/old' },
   )
   const current = await catalog.add('/new')
   const legacy = await catalog.add('/old')
+  await catalog.add('/deleted')
+  available.delete('/deleted')
+  const { items } = await catalog.list()
+  expect(new Set(await catalog.historyPaths())).toEqual(
+    new Set(items.filter((item) => item.available).map((item) => item.path)),
+  )
   expect(current).toMatchObject({ kind: 'chats', managedRole: 'current' })
   expect(legacy).toMatchObject({ kind: 'chats', managedRole: 'legacy' })
   await expect(catalog.authorizeAndBind('new-old', '/old')).rejects.toThrow()
