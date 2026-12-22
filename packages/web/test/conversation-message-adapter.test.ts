@@ -648,26 +648,56 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
     summary: protocol,
     resultPreview: protocol,
   }
-  const echo: UINode = {
-    kind: 'assistant',
-    id: 'echo',
-    seq: 3,
-    text: `[Demo model — local, deterministic, no API key] Tool result: ${protocol.replace('\n', ' ')}`,
-  }
+  const demo = '[Demo model — local, deterministic, no API key] Tool result: '
+  const singleLine = protocol.replace('\n', ' ')
+  const echo: UINode = { kind: 'assistant', id: 'echo', seq: 3, text: demo + singleLine }
   const prose: UINode = { kind: 'assistant', id: 'prose', seq: 4, text: `My own explanation: ${protocol}` }
   const store = createConversationProjectionStore({ sessionId: 'session', nodes: [question, echo, prose] })
+  const details = (id: string) => item(id)?.querySelector('[data-testid=tool-detail-text]')?.textContent
+  const body = (id: string) => item(id)?.querySelector('.conversation-markdown p')
   await mount(store)
   expect(item('tool')?.querySelector('.tool-name')?.textContent).toBe('提问')
   expect(item('tool')?.querySelector('.activity-target')?.textContent).toBe('向你提了问题')
   expect(item('echo')?.querySelector('[data-testid=interaction-result-details]')).toBeNull()
   expect(item('tool')?.querySelectorAll('[data-testid=tool-detail-toggle]')).toHaveLength(1)
-  expect(item('tool')?.querySelector('[data-testid=tool-detail-text]')?.textContent).toContain(
-    protocol.replace('\n', ' '),
-  )
+  expect(details('tool')).toContain(echo.text)
   expect(item('prose')?.querySelector('[data-testid=interaction-result-summary]')).toBeNull()
-  const paragraph = item('prose')?.querySelector('.conversation-markdown p')
+  const paragraph = body('prose')
   expect(paragraph?.textContent).toBe(`My own explanation: ${protocol.replace('\n', '')}`)
   expect(paragraph?.querySelectorAll('br')).toHaveLength(1)
+
+  const exact = { ...echo, id: 'exact', text: `  ${protocol}\t` }
+  const repeat = { ...echo, id: 'repeat', text: protocol }
+  const ordinary = { ...echo, id: 'ordinary', text: singleLine }
+  const plain = { ...tool('completed'), id: 'plain', resultPreview: singleLine }
+  const copy = { ...question, id: 'copy', resultPreview: `\n${protocol} ` }
+  await update(store, [exact, repeat, ordinary, plain, question, copy])
+  expect(body('exact')).toBeNull()
+  expect(body('repeat')).toBeNull()
+  expect(body('ordinary')?.textContent).toBe(singleLine)
+  expect(details('tool')).toContain(`${exact.text}\n\n${repeat.text}`)
+  expect(details('copy')).not.toContain(exact.text)
+  await update(store, [copy, exact, repeat, ordinary, plain, question])
+  expect(details('copy')).toContain(`${exact.text}\n\n${repeat.text}`)
+  expect(details('tool')).not.toContain(exact.text)
+
+  const nested = { ...echo, text: `${demo}outer Tool\tresult:  ${singleLine}` }
+  const outer = { ...question, id: 'outer', resultPreview: `outer Tool result: ${protocol}` }
+  const whole = { ...question, id: 'whole', resultPreview: nested.text }
+  await update(store, [nested, question, outer, whole])
+  expect(body('echo')).toBeNull()
+  expect(details('tool')).toContain(nested.text)
+  await update(store, [nested, outer, question, whole])
+  expect(details('outer')).toContain(nested.text)
+  expect(details('tool')).not.toContain(nested.text)
+  await update(store, [question, plain, nested, outer, whole])
+  expect(details('plain')).toContain(nested.text)
+  expect(details('outer')).not.toContain(nested.text)
+  await update(store, [nested, plain, repeat])
+  expect(body('echo')?.textContent).toContain('outer')
+  expect(body('repeat')?.textContent).toContain('Question remains open.')
+  expect(details('plain')).not.toContain(nested.text)
+
   const business: UINode = {
     ...tool('completed'),
     id: 'business',
