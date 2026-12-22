@@ -60,7 +60,7 @@ const expected = [
 ]
 
 describe('supervisorLister', () => {
-  it('restores unopened cloud titles from a reopened projection and preserves manual names', async () => {
+  it('restores cloud titles, preserves manual names and matches legacy pagination after reopening SQLite', async () => {
     const root = mkdtempSync(join(tmpdir(), 'cloud-title-'))
     let storage = createSqliteStorage({ file: join(root, 'sessions.db') })
     const table = () => {
@@ -149,6 +149,95 @@ describe('supervisorLister', () => {
       const reads = scan.mock.calls.length
       await lister.list({ includePromptTitles: true, sessionIds: ['demo', 'failed', 'renamed'] })
       expect(scan.mock.calls.length).toBe(reads)
+
+      const durable = new SessionWorkspaceIndex(t)
+      const tied = '2026-11-20T00:00:00Z'
+      for (const key of ['a%_other', 'b%_One', 'e%_Two', 'z-empty']) {
+        durable.put(key, key === 'a%_other' ? '/repo/sub' : '/repo')
+        if (key !== 'z-empty') durable.observe(key, event(1, 'session/start', tied))
+      }
+      durable.observe('demo', event(3, 'user/message', '2026-11-21T00:00:00Z'))
+      t.exec("UPDATE session_workspaces SET last_active_at = '' WHERE session_key = 'b%_One'")
+      t.exec(
+        `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<600)
+        INSERT INTO session_workspaces(session_key, cwd, created_at) SELECT 'blocked-' || i, '/repo', ? FROM n`,
+        [tied],
+      )
+      const liveKeys = ['failed', 'foreign', 'a-live', 'a-live', 'zz-live', 'demo', 'z-empty']
+      const status = vi.fn(async (key: string) => {
+        if (key === 'failed') throw new Error('worker exited')
+        return { lastSeq: 8, preset: 'live', permission: 'full-access' }
+      })
+      const live = {
+        keys: () => liveKeys,
+        get: (key: string) =>
+          liveKeys.includes(key) ? { generation: 2, session: { lastSeq: 7 } } : undefined,
+        status,
+      } as never
+      const listing = supervisorLister(live, durable)
+      const reference = supervisorLister(live, {
+        keys: () => durable.keys(),
+        get: (key) => durable.get(key),
+        metadata: (key) => durable.metadata(key),
+      })
+      const sessionIds = ['demo', 'a%_other', 'b%_One', 'e%_Two', 'failed', 'a-live', 'z-empty', 'zz-live']
+      const query = { sessionIds, limit: 2 }
+      const seen: string[] = []
+      let cursor: string | undefined
+      do {
+        const request = { ...query, ...(cursor ? { cursor } : {}) }
+        const expectedPage = await reference.list(request)
+        status.mockClear()
+        const page = await listing.list(request)
+        expect(page).toEqual(expectedPage)
+        const ids = page.items.map((row) => row.sessionId)
+        expect(new Set(status.mock.calls.map(([key]) => key))).toEqual(
+          new Set(ids.filter((key) => liveKeys.includes(key))),
+        )
+        seen.push(...ids)
+        expect(seen.length).toBeLessThanOrEqual(sessionIds.length)
+        cursor = page.cursor
+      } while (cursor)
+      expect(seen).toEqual(sessionIds)
+      expect(await listing.list({ sessionIds: [] })).toEqual({ items: [] })
+      expect(await listing.list({ sessionIds: ['missing', 'missing'] })).toEqual({ items: [] })
+      const sparse = {
+        sessionIds: [...sessionIds, ...Array.from({ length: 150 }, (_, i) => `absent-${i}`)],
+        limit: 2,
+      }
+      for (const cursor of [
+        undefined,
+        JSON.stringify([tied, 'a%_other']),
+        JSON.stringify([tied, 'failed']),
+        JSON.stringify(['', 'a-live']),
+      ]) {
+        const request = { ...sparse, ...(cursor ? { cursor } : {}) }
+        expect(await listing.list(request)).toEqual(await reference.list(request))
+      }
+      expect(
+        (await listing.list({ ...query, q: '%_', cwd: '/repo' })).items.map((row) => row.sessionId),
+      ).toEqual(['b%_One', 'e%_Two'])
+      expect(await listing.list({ ...query, q: 'one' })).toEqual({ items: [] })
+      expect((await listing.list({ sessionIds: ['failed'] })).items[0]).toMatchObject({
+        lastSeq: 2,
+        preset: 'standard',
+      })
+      for (const filter of [
+        { cursor: JSON.stringify([tied, 'b%_One\0']) },
+        { cursor: JSON.stringify([`${tied}\ud800`, '']) },
+        { q: 'demo\0' },
+        { cwd: '/repo\0' },
+        { cwd: '/repo', q: 'live' },
+      ]) {
+        const request = { ...query, ...filter }
+        expect(await listing.list(request)).toEqual(await reference.list(request))
+      }
+      liveKeys.push('live\ud800')
+      expect(await listing.list({ q: '\ud800' })).toEqual(await reference.list({ q: '\ud800' }))
+      liveKeys.pop()
+      for (const key of ['\ue000', '\u{10000}']) durable.put(key, '/repo')
+      const unicode = { limit: 1, cursor: JSON.stringify(['', 'zz-live']) }
+      expect(await listing.list(unicode)).toEqual(await reference.list(unicode))
     } finally {
       await storage.close()
       rmSync(root, { recursive: true, force: true })
@@ -203,5 +292,31 @@ describe('supervisorLister', () => {
       sessionIds: ['z-chatted-long-ago', 'a-new-silent'],
     })
     expect(page.items.map((row) => row.sessionId)).toEqual(['a-new-silent', 'z-chatted-long-ago'])
+
+    const workspaces = seeded()
+    const scope = ['a-tie', 'b-tie']
+    const custom = {
+      keys: () => workspaces.keys(),
+      metadata: (key: string) => {
+        expect(scope).toContain(key)
+        return workspaces.metadata(key)
+      },
+      activityPage: () => [
+        { key: 'foreign', at: 'newest' },
+        { key: 'a-tie', at: '' },
+      ],
+    }
+    const safe = await supervisorLister(idle, custom).list({ sessionIds: scope, limit: 1 })
+    expect(safe.items.map((row) => row.sessionId)).toEqual(['a-tie'])
+    expect(safe.cursor).toBe(JSON.stringify(['2026-09-20T00:00:00.000Z', 'a-tie']))
+    const valid = await supervisorLister(idle, {
+      ...custom,
+      activityPage: () => scope.map((key) => ({ key, at: '2026-09-20T00:00:00.000Z' })),
+      metadata: (key) => {
+        expect(key).toBe('a-tie')
+        return workspaces.metadata(key)
+      },
+    }).list({ sessionIds: scope, limit: 1 })
+    expect(valid).toEqual(safe)
   })
 })

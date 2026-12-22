@@ -887,6 +887,20 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "workspace_activity",
+        "sql": "CREATE INDEX workspace_activity ON session_workspaces (COALESCE(NULLIF(last_active_at, ''), created_at, '') DESC, session_key ASC)",
+        "tbl_name": "session_workspaces",
+        "type": "index",
+      },
+      {
+        "name": "workspace_activity_exceptions",
+        "sql": "CREATE INDEX workspace_activity_exceptions ON session_workspaces (session_key) WHERE (session_key GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*') OR COALESCE(NULLIF(last_active_at, ''), created_at, '') GLOB ('*[' || char(65536) || '-' || char(1114111) || ']*')
+  OR instr(session_key, char(0)) OR instr(COALESCE(NULLIF(last_active_at, ''), created_at, ''), char(0)) OR instr(cwd, char(0))
+  OR typeof(session_key) != 'text' OR typeof(COALESCE(NULLIF(last_active_at, ''), created_at, '')) != 'text') = 1",
+        "tbl_name": "session_workspaces",
+        "type": "index",
+      },
+      {
         "name": "approval_tickets",
         "sql": "CREATE TABLE approval_tickets (ticket TEXT PRIMARY KEY, session_key TEXT NOT NULL, expires_at INTEGER NOT NULL, cwd TEXT)",
         "tbl_name": "approval_tickets",

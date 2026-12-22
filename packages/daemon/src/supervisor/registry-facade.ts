@@ -307,30 +307,38 @@ const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0
 
 export function supervisorLister(
   registry: SupervisorRegistry,
-  workspaces: SessionWorkspacePort,
+  workspaces: Pick<SessionWorkspacePort, 'keys' | 'metadata' | 'activityPage'> &
+    Partial<Pick<SessionWorkspacePort, 'get'>>,
 ): SessionLister {
   return {
     async list(q) {
       const limit = Math.min(500, Math.max(1, q.limit ?? 50))
       const scope = q.sessionIds ? new Set(q.sessionIds) : undefined
       const after = recencyCursor(q.cursor)
-      // The package-owned workspace index is the durable session directory. Unioning live keys
-      // keeps a just-opened session visible even if its index write is being completed, while the
-      // (activity, key) keyset cursor makes a restart-independent page boundary possible.
-      const all = [...new Set([...workspaces.keys(), ...registry.keys()])]
-        .filter((k) => !scope || scope.has(k))
-        .filter((k) => !q.q || k.includes(q.q))
-        .filter((k) => q.cwd === undefined || workspaces.get(k) === q.cwd)
-        // ponytail: one metadata point read per candidate key; move to an indexed ORDER BY on
-        // session_workspaces if local session counts reach the thousands.
-        .map((key) => {
-          const projected = workspaces.metadata(key)
-          // Latest user message first; a session nobody has chatted in yet ranks by creation.
-          return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
-        })
-        .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
-        .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
-      const page = all.slice(0, limit)
+      if (scope?.size === 0) return { items: [] }
+      const live = registry.keys()
+      const indexed = workspaces.activityPage?.({ scope, q: q.q, cwd: q.cwd, after, limit: limit + 1, live })
+      let page: Array<{ key: string; at: string; projected: ReturnType<SessionWorkspacePort['metadata']> }>
+      let hasMore: boolean
+      if (indexed && (!scope || indexed.every(({ key }) => scope.has(key)))) {
+        page = indexed
+          .slice(0, limit)
+          .map(({ key, at }) => ({ key, at, projected: workspaces.metadata(key) }))
+        hasMore = indexed.length > limit
+      } else {
+        const all = [...new Set([...workspaces.keys(), ...live])]
+          .filter((k) => !scope || scope.has(k))
+          .filter((k) => !q.q || k.includes(q.q))
+          .filter((k) => q.cwd === undefined || workspaces.get?.(k) === q.cwd)
+          .map((key) => {
+            const projected = workspaces.metadata(key)
+            return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
+          })
+          .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
+          .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
+        page = all.slice(0, limit)
+        hasMore = all.length > limit
+      }
       const items: SessionMetaRow[] = []
       for (const { key, projected } of page) {
         const active = registry.get(key)
@@ -346,7 +354,7 @@ export function supervisorLister(
             // Keep the last durable projection if the worker exits during this read.
           }
         }
-        const cwd = workspaces.get(key)
+        const cwd = workspaces.get?.(key)
         items.push({
           sessionId: key,
           createdAt: projected?.createdAt ?? '',
@@ -362,7 +370,7 @@ export function supervisorLister(
         })
       }
       const last = page.at(-1)
-      const cursor = all.length > limit && last ? JSON.stringify([last.at, last.key]) : undefined
+      const cursor = hasMore && last ? JSON.stringify([last.at, last.key]) : undefined
       return { items, ...(cursor !== undefined ? { cursor } : {}) }
     },
   }
