@@ -1,4 +1,4 @@
-import { type BigIntStats, readdirSync, statSync } from 'node:fs'
+import { type BigIntStats, readdirSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { HistoryIndexError } from './errors.js'
@@ -140,6 +140,28 @@ export function sourceStamp(dataDir: string): string | undefined {
   return 'lineage/3|' + parts.join('|')
 }
 
+function sourceDatabases(dataDir: string): string[] {
+  const names = tableEntries(dataDir).filter((name) => name.endsWith('.db'))
+  return [join(dataDir, 'sessions.db'), ...names.map((name) => join(dataDir, 'tables', name))]
+}
+
+export function directoryIdentity(dataDir: string, indexPath: string): string | undefined {
+  try {
+    const files: { path: string; realpath: string; id: string }[] = []
+    for (const path of [indexPath, ...sourceDatabases(dataDir)]) {
+      const file = statSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!file?.isFile() || file.dev === 0n || file.ino === 0n) return undefined
+      const id = `${file.dev}:${file.ino}`
+      if (id === files[0]?.id) throw new HistoryIndexError('INDEX')
+      files.push({ path, realpath: realpathSync.native(path), id })
+    }
+    return JSON.stringify(files)
+  } catch (error) {
+    if (error instanceof HistoryIndexError) throw error
+    return undefined
+  }
+}
+
 type Watched = { db: DatabaseSync; serial: number }
 
 /**
@@ -161,8 +183,7 @@ export class SourceWatch {
   versions(dataDir: string): string | undefined {
     let paths: string[]
     try {
-      const names = tableEntries(dataDir).filter((name) => name.endsWith('.db'))
-      paths = [join(dataDir, 'sessions.db'), ...names.map((name) => join(dataDir, 'tables', name))]
+      paths = sourceDatabases(dataDir)
     } catch {
       return undefined
     }
