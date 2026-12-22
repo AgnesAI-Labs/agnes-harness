@@ -1,13 +1,13 @@
 /** @vitest-environment happy-dom */
 import type { Session } from '@agnes/sdk/browser'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
-import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
 import { ChangesPanel } from '../src/workbench/changes-panel.js'
 import { diffSide, foldDiff, parseDiff } from '../src/workbench/diff-lines.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
 import { changesCount } from '../src/workbench/tab-counts.js'
+import { act } from './workbench-act.js'
 
 const hash = (c: string) => c.repeat(64)
 const effect = {

@@ -1,12 +1,11 @@
 /** @vitest-environment happy-dom */
-/** @vitest-environment-options {"happyDOM":{"settings":{"disableIframePageLoading":true}}} */
 import { readFileSync } from 'node:fs'
 import { URL as NodeURL } from 'node:url'
 import type { Session } from '@agnes/sdk/browser'
 import { fileViewerActions, pluginSession } from '@agnes/web-client'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { HTML_PREVIEW_FRAME } from '@agnes/web-ui/conversation'
-import { act as reactAct } from 'react'
+import type { Window as HappyWindow } from 'happy-dom'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReviewFileAction } from '../src/workbench/changes-panel.js'
@@ -20,18 +19,7 @@ import {
   WRAP_KEY,
 } from '../src/workbench/files-panel.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
-
-async function act(callback: () => Promise<void>) {
-  const key = 'IS_REACT_ACT_ENVIRONMENT'
-  const previous = Object.getOwnPropertyDescriptor(globalThis, key)
-  Object.defineProperty(globalThis, key, { value: true, writable: true, configurable: true })
-  try {
-    await reactAct(callback)
-  } finally {
-    if (previous) Object.defineProperty(globalThis, key, previous)
-    else Reflect.deleteProperty(globalThis, key)
-  }
-}
+import { act } from './workbench-act.js'
 
 type Entry = { name: string; kind: 'file' | 'directory' | 'other'; git?: string }
 const TEXT: Record<string, string> = {
@@ -116,7 +104,18 @@ class FakeResizeObserver {
   disconnect() {}
 }
 
+const fetchSettings = (window as unknown as HappyWindow).happyDOM.settings.fetch
+let previousInterceptor: typeof fetchSettings.interceptor
 beforeEach(() => {
+  previousInterceptor = fetchSettings.interceptor
+  fetchSettings.interceptor = {
+    async beforeAsyncRequest({ request, window: frame }) {
+      if (request.url !== new URL(HTML_PREVIEW_FRAME, window.location.href).href) {
+        throw new Error(`Unexpected request: ${request.url}`)
+      }
+      return new frame.Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } })
+    },
+  }
   styles = document.createElement('style')
   styles.textContent = panelCss
   document.head.append(styles)
@@ -127,7 +126,11 @@ beforeEach(() => {
   document.body.append(host)
 })
 afterEach(() => {
-  unmountRegion(host)
+  try {
+    unmountRegion(host)
+  } finally {
+    fetchSettings.interceptor = previousInterceptor
+  }
   host.remove()
   styles.remove()
   vi.unstubAllGlobals()
@@ -513,7 +516,7 @@ describe('FilesPanel preview', () => {
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
     expect(q('[data-testid="file-preview"]')).toBeNull()
     click('[data-testid="file-view-source"]')
-    expect(q('[data-testid="file-preview"]')).not.toBeNull()
+    expect(q('[data-testid="file-preview"]')?.textContent).toBe(TEXT['portal.html'])
 
     await open('story.md')
     expect(q('[data-testid="file-preview"]')).not.toBeNull()

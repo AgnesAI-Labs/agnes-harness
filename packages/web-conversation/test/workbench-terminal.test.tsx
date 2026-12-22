@@ -4,7 +4,6 @@ import type { SessionJob } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { fireEvent, within } from '@testing-library/dom'
-import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { WorkbenchContext } from '../src/workbench/context.js'
@@ -17,6 +16,7 @@ import {
   terminalShellScope,
 } from '../src/workbench/terminal-preferences.js'
 import { TerminalView } from '../src/workbench/terminal-view.js'
+import { act } from './workbench-act.js'
 
 const job = (patch: Partial<SessionJob> = {}): SessionJob => ({
   id: 'job',
@@ -34,11 +34,13 @@ const job = (patch: Partial<SessionJob> = {}): SessionJob => ({
 })
 const hosts: HTMLElement[] = []
 function mount(jobs = [job()], selection?: unknown, terminalBackend?: WorkbenchContext['terminalBackend']) {
+  let nextHumanId = 1
   const jobsControl = vi.fn(
     async (input: { operation: string; shell?: 'zsh' | 'bash' | 'pwsh'; jobId?: string }) => {
       if (input.operation === 'open') {
+        while (jobs.some((row) => row.id === `human-${nextHumanId}`)) nextHumanId++
         const row = job({
-          id: `human-${jobs.length}`,
+          id: `human-${nextHumanId++}`,
           owner: 'human',
           shell: input.shell ?? 'bash',
           command: input.shell ?? 'bash',
@@ -236,6 +238,24 @@ it('opens no terminal until asked, lists Agent jobs read-only, retains completed
   expect(localStorage.getItem('agnes.workbench.terminal.shell')).toBe('bash')
   click(host.querySelector('[data-testid=terminal-new]'))
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(3))
+  const tabs = [...host.querySelectorAll('[data-testid=terminal-tab]')]
+  expect(new Set(tabs.map((tab) => tab.id)).size).toBe(3)
+  expect(new Set(listed.map((row) => row.id)).size).toBe(3)
+  for (const { id } of listed) {
+    const tab = host.querySelector(`#terminal-tab-${id}`)
+    click(tab)
+    expect(host.querySelectorAll('[data-testid=terminal-tab][aria-pressed=true]')).toHaveLength(1)
+    expect(tab?.getAttribute('aria-pressed')).toBe('true')
+    const resize = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>(
+        `#terminal-job-content[aria-labelledby="terminal-tab-${id}"] [data-testid=terminal-fixture-resize]`,
+      )
+      expect(button?.disabled).toBe(false)
+      return button
+    })
+    click(resize)
+    expect(jobsControl).toHaveBeenLastCalledWith({ operation: 'resize', jobId: id, columns: 80, rows: 24 })
+  }
 })
 
 it('names a built-in child agent as a subagent and keeps a provider name that means something', async () => {
