@@ -8,7 +8,6 @@ import {
   IconButton,
   ListRow,
   Menu,
-  type SessionOption,
   SessionPicker,
   SettingsCode,
   SettingsDetails,
@@ -24,8 +23,8 @@ import type { JobsSessionSource, JobsSnapshot, sessionJobsApi } from './jobs-api
 import { JOBS_NAMESPACE, jobsCatalog } from './jobs-locales.js'
 import { jobsBindings } from './jobs-source.js'
 import { useSettingsOverlay } from './overlay.js'
+import { useJobsSessions } from './use-jobs-sessions.js'
 
-const SESSION_STORAGE_KEY = 'agnes.jobs.session'
 type JobsPanelProps = {
   api?: ReturnType<typeof sessionJobsApi>
   sessions?: JobsSessionSource
@@ -34,8 +33,13 @@ type JobsPanelProps = {
 
 export function JobsPanel(props: JobsPanelProps) {
   const { api, sessions } = props
-  if (api && sessions) return <JobsView {...props} api={api} sessions={sessions} />
-  return <BoundJobsPanel {...props} />
+  const [pair, setPair] = useState({ api, sessions, generation: 0 })
+  // Retire the whole view before a replacement API can see the previous selection.
+  if (pair.api !== api || pair.sessions !== sessions) {
+    setPair({ api, sessions, generation: pair.generation + 1 })
+  }
+  if (api && sessions) return <JobsView key={pair.generation} {...props} api={api} sessions={sessions} />
+  return <BoundJobsPanel key={pair.generation} {...props} />
 }
 
 function BoundJobsPanel(props: JobsPanelProps) {
@@ -64,14 +68,12 @@ function JobsView({
   isCurrent?: () => boolean
 }) {
   const { t, locale } = useUiText(JOBS_NAMESPACE, jobsCatalog)
-  const [choices, setChoices] = useState<SessionOption[]>()
-  const [sessionId, setSessionId] = useState('')
+  const { choices, selected, failed, select, onOpenChange, retry } = useJobsSessions(sessions, api, isCurrent)
+  const sessionId = selected?.id ?? ''
   const [snapshot, setSnapshot] = useState<JobsSnapshot>()
   const [jobId, setJobId] = useState<string>()
   const [error, setError] = useState(false)
-  const [sessionsError, setSessionsError] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [revision, setRevision] = useState(0)
   const [pending, setPending] = useState<string>()
   const [updatedAt, setUpdatedAt] = useState<Date>()
   useSettingsOverlay(!!pending)
@@ -81,47 +83,6 @@ function JobsView({
     setBusy(false)
     setPending(undefined)
   }, [api, sessionId, jobId])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the retry counter explicitly starts a fresh read.
-  useEffect(() => {
-    if (!isCurrent()) return
-    let disposed = false
-    const active = () => !disposed && isCurrent()
-    void sessions
-      .list()
-      .then(async (rows) => {
-        if (!active()) return
-        const sorted = [...rows].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        setChoices(sorted)
-        setSessionsError(false)
-        const current = sessions.current()
-        const saved = localStorage.getItem(SESSION_STORAGE_KEY)
-        let selected =
-          sorted.find((row) => row.id === current)?.id ?? sorted.find((row) => row.id === saved)?.id
-        if (!selected) {
-          // A bounded recent scan favors sessions with actual work without loading every output.
-          for (const row of sorted.slice(0, 7)) {
-            if (!active()) return
-            try {
-              if ((await api.read(row.id)).jobs.length) {
-                selected = row.id
-                break
-              }
-            } catch {
-              /* Try the next recent session. */
-            }
-          }
-        }
-        if (!active()) return
-        setSessionId(selected ?? sorted[0]?.id ?? '')
-        if (saved && !sorted.some((row) => row.id === saved)) localStorage.removeItem(SESSION_STORAGE_KEY)
-      })
-      .catch(() => {
-        if (active()) setSessionsError(true)
-      })
-    return () => {
-      disposed = true
-    }
-  }, [sessions, api, revision, isCurrent])
   useEffect(() => {
     if (!sessionId) return
     let disposed = false
@@ -190,21 +151,27 @@ function JobsView({
       if (active()) setBusy(false)
     }
   }
-  const sessionChoice = (
+  const sessionChoice = failed ? (
+    <Banner tone="error" action={<Button onClick={retry}>{t('retry')}</Button>}>
+      {t('sessionsUnavailable')}
+    </Banner>
+  ) : !choices ? (
+    <SettingsState tone="loading">{t('loading')}</SettingsState>
+  ) : (
     <Field label={t('session')} htmlFor="jobs-session">
       <SessionPicker
         id="jobs-session"
         testId="jobs-session"
-        sessions={choices ?? []}
+        sessions={choices}
         value={sessionId}
         onChange={(id) => {
-          if (!isCurrent()) return
-          setSessionId(id)
+          if (busy || !isCurrent() || id === sessionId) return
+          select(id)
           setSnapshot(undefined)
           setJobId(undefined)
           setPending(undefined)
+          setUpdatedAt(undefined)
           setError(false)
-          localStorage.setItem(SESSION_STORAGE_KEY, id)
         }}
         label={t('session')}
         locale={locale}
@@ -217,20 +184,13 @@ function JobsView({
       {t('updated')} {new Intl.DateTimeFormat(locale, { timeStyle: 'short' }).format(updatedAt)}
     </time>
   ) : undefined
-  const currentSession = sessions.current() === sessionId
+  const showContext = selected && (!choices || sessions.current() === sessionId)
   return (
     <section className="agnes-settings-stack" data-testid="jobs-panel">
       <SettingsPageDescription>{t('jobsHelp')}</SettingsPageDescription>
-      {sessionsError ? (
-        <Banner
-          tone="error"
-          action={<Button onClick={() => setRevision((value) => value + 1)}>{t('retry')}</Button>}
-        >
-          {t('sessionsUnavailable')}
-        </Banner>
-      ) : !choices ? (
-        <SettingsState tone="loading">{t('loading')}</SettingsState>
-      ) : !choices.length ? (
+      {!selected && !choices ? (
+        sessionChoice
+      ) : choices?.length === 0 ? (
         <EmptyState
           data-testid="jobs-no-sessions"
           icon={<Icon name="clock" size={48} />}
@@ -264,14 +224,15 @@ function JobsView({
       ) : (
         <SettingsToolbar
           filters={
-            currentSession ? (
+            showContext ? (
               <SettingsDetails
                 compact
+                onOpenChange={onOpenChange}
                 // The stamp rides in the title's own line box: the toolbar aligns its cells by their
                 // bottom edge, which leaves the title and a smaller stamp off one baseline.
                 title={
                   <>
-                    {`${t('session')}: ${choices.find((row) => row.id === sessionId)?.title ?? ''}`}
+                    {`${t('session')}: ${selected.title}`}
                     {updatedLabel && <span className="jobs-session-updated">{updatedLabel}</span>}
                   </>
                 }
@@ -283,7 +244,7 @@ function JobsView({
               sessionChoice
             )
           }
-          controls={currentSession ? undefined : updatedLabel}
+          controls={showContext ? undefined : updatedLabel}
         />
       )}
       {error && (

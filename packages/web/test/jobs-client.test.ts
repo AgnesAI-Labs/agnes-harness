@@ -1,8 +1,11 @@
 /** @vitest-environment happy-dom */
 import type { Client } from '@agnes/sdk/browser'
 import { jobsSessions } from '@agnes/web-admin/settings/jobs-api'
+import { JobsPanel } from '@agnes/web-admin/settings/jobs-panel'
 import { workbenchPanels } from '@agnes/web-client'
-import { expect, it, onTestFinished } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { bindJobsClient, registerJobsClientContribution } from '../src/client-modules/jobs.js'
 
 const createdAt = '2026-10-20T00:00:00Z'
@@ -53,6 +56,33 @@ it.each(['', 'b', 'a'])('keeps the ordered picker rows and stops at final cursor
     { id: 'three', title: 'three', workspace: '', createdAt },
   ])
   expect(requests).toEqual([{ limit: 500 }, { limit: 500, cursor: 'a' }, { limit: 500, cursor: 'b' }])
+})
+
+it('follows archived-only pages and pauses at the current session until the switcher opens', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { requests } = bind(
+    'two',
+    { items: [{ ...row('hidden'), archived: true }], next: 'a' },
+    { items: [{ ...row('two'), title: '', cwd: 'C:\\projects\\second\\' }], next: 'b' },
+    { items: [row('three')] },
+  )
+  const api = { read: vi.fn(async () => ({ jobs: [], completions: [] })), control: vi.fn() }
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(JobsPanel, { api })))
+    expect(requests).toEqual([{ limit: 500 }, { limit: 500, cursor: 'a' }])
+    expect(api.read).toHaveBeenCalledWith('two', undefined)
+    const toggle = host.querySelector<HTMLElement>('[data-testid="jobs-session-context-toggle"]')
+    expect(toggle?.textContent).toContain(`two at ${createdAt}`)
+    await act(async () => toggle?.click())
+    expect(requests.at(-1)).toEqual({ limit: 500, cursor: 'b' })
+    expect(host.querySelector('[data-testid="jobs-session"]')?.textContent).toContain('second')
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
 })
 
 it('propagates page failures and retries from the beginning with fresh cursors', async () => {

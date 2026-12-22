@@ -31,36 +31,40 @@ export function bindJobsClient(input: {
   function assertActive() {
     if (activeBinding !== binding) throw new Error('Sessions unavailable')
   }
+  async function listPage(cursor?: string) {
+    assertActive()
+    const page = await input.client.session.list({ limit: 500, ...(cursor ? { cursor } : {}) })
+    assertActive()
+    const items = page.items
+      .filter((row) => !row.archived)
+      .map((row) => {
+        const title = row.title || input.untitled(row.sessionId, row.createdAt)
+        assertActive()
+        return {
+          id: row.sessionId,
+          title,
+          workspace: row.cwd?.split(/[\\/]/).filter(Boolean).at(-1) ?? '',
+          createdAt: row.createdAt,
+        }
+      })
+    assertActive()
+    return { items, ...(page.next ? { next: page.next } : {}) }
+  }
   const stopJobsSessions = bindJobsSessions({
     call: (method, params) => input.client.call(method, params),
     current: input.current,
+    listPage,
     async list() {
-      const rows: Awaited<ReturnType<Client['session']['list']>>['items'] = []
+      const options = []
       const seen = new Set<string>()
       let cursor: string | undefined
       do {
-        assertActive()
         if (cursor) seen.add(cursor)
-        const page = await input.client.session.list({ limit: 500, ...(cursor ? { cursor } : {}) })
+        const page = await listPage(cursor)
         assertActive()
-        rows.push(...page.items)
+        options.push(...page.items)
         cursor = page.next
       } while (cursor && !seen.has(cursor))
-      // The sidebar hides archived sessions and names untitled ones from their first message; the
-      // picker offers the same sessions under the same names.
-      const options = rows
-        .filter((row) => !row.archived)
-        .map((row) => {
-          const title = row.title || input.untitled(row.sessionId, row.createdAt)
-          assertActive()
-          return {
-            id: row.sessionId,
-            title,
-            workspace: row.cwd?.split(/[\\/]/).filter(Boolean).at(-1) ?? '',
-            createdAt: row.createdAt,
-          }
-        })
-      assertActive()
       return options
     },
   })

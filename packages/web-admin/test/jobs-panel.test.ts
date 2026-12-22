@@ -341,6 +341,53 @@ it.each(['replace', 'same object', 'release', 'injected api', 'injected sessions
   },
 )
 
+it.each(['same pair', 'api', 'sessions', 'both'])(
+  'keeps the hand-picked session and stop confirmation only for the same injected pair: %s',
+  async (change) => {
+    const first = jobSource('Original')
+    const next = jobSource('Replacement')
+    const sessions = { current: first.current, list: async () => [session('same-session'), session('hand')] }
+    const replacement = { current: () => 'new', list: async () => [session('new')] }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const pending = deferred()
+    try {
+      await act(async () => root.render(createElement(JobsPanel, { api: first, sessions })))
+      await act(async () => requiredElement('[data-testid="jobs-session-context-toggle"]').click())
+      const options = await pickerOptions()
+      await act(async () => options.find((option) => option.textContent?.startsWith('Title hand'))?.click())
+      expect(first.read).toHaveBeenLastCalledWith('hand', undefined)
+      await act(async () => requiredElement('[data-testid="session-job-human-job"] button', host).click())
+      expect(host.textContent).toContain(first.job.stdout)
+      const confirm = await openStop(host)
+      if (change === 'same pair') {
+        await act(async () => root.render(createElement(JobsPanel, { api: first, sessions })))
+        await act(async () => requiredElement('[data-testid="jobs-stop-confirm"]').click())
+        expect(first.control).toHaveBeenCalledWith('hand', { operation: 'kill', jobId: first.job.id })
+        return
+      }
+      const api = change === 'sessions' ? first : next
+      const target = change === 'api' ? sessions : replacement
+      api.read.mockClear().mockImplementation(async () => {
+        await pending.promise
+        return { jobs: [next.job], completions: [] }
+      })
+      await act(async () => root.render(createElement(JobsPanel, { api, sessions: target })))
+      await act(async () => confirm.click())
+      expect(first.control).not.toHaveBeenCalled()
+      expect(next.control).not.toHaveBeenCalled()
+      expect(document.querySelector('[data-testid="jobs-stop-confirm"]')).toBeNull()
+      expect(host.textContent).not.toContain(first.job.command)
+      expect(host.querySelector('time')).toBeNull()
+      expect(api.read.mock.calls).toEqual([[target.current(), undefined]])
+      await act(async () => pending.resolve())
+      expect(host.textContent).toContain(next.job.command)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  },
+)
+
 it.each(
   ['injected', 'default'].flatMap((source) => ['saved', 'failed'].map((outcome) => ({ source, outcome }))),
 )(
@@ -386,7 +433,217 @@ it.each(
   },
 )
 
-it.each(['list', 'selection', 'snapshot'])(
+function session(id: string, day = 1) {
+  return { id, title: `Title ${id}`, workspace: 'demo', createdAt: new Date(2026, 0, day).toISOString() }
+}
+
+async function pickerOptions() {
+  await act(async () =>
+    requiredElement('#jobs-session').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+  )
+  return [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')]
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>((finish) => {
+    resolve = finish
+  })
+  return { promise, resolve }
+}
+
+it.each(['getItem', 'removeItem', 'setItem'] as const)(
+  'keeps jobs usable and clears the previous snapshot when preference %s fails',
+  async (method) => {
+    const source = jobSource('First')
+    const pending = deferred()
+    const sessions = { current: () => 'first', list: async () => [session('first'), session('last')] }
+    source.read.mockImplementation(async (scope, id) => {
+      if (scope === 'last') await pending.promise
+      const job = { ...source.job, command: `run ${scope}` }
+      return { jobs: [job], completions: [], ...(id ? { job } : {}) }
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const key = 'agnes.jobs.session'
+    localStorage.setItem(key, 'deleted')
+    const storage = localStorage
+    const failure = vi.fn((name: string, ...args: string[]) => {
+      if (name === key)
+        throw new DOMException(
+          'Storage unavailable',
+          method === 'setItem' ? 'QuotaExceededError' : 'SecurityError',
+        )
+      return Reflect.apply(storage[method], storage, [name, ...args])
+    })
+    vi.stubGlobal('localStorage', {
+      getItem: storage.getItem.bind(storage),
+      removeItem: storage.removeItem.bind(storage),
+      setItem: storage.setItem.bind(storage),
+      [method]: failure,
+    })
+    try {
+      await act(async () => root.render(createElement(JobsPanel, { api: source, sessions })))
+      expect(host.textContent).toContain('run first')
+      await act(async () => requiredElement('[data-testid="session-job-human-job"] button', host).click())
+      expect(host.textContent).toContain(source.job.stdout)
+      await act(async () => requiredElement('[data-testid="jobs-session-context-toggle"]').click())
+      const options = await pickerOptions()
+      await act(async () => options.find((option) => option.textContent?.startsWith('Title last'))?.click())
+      expect(failure.mock.calls.some(([name]) => name === key)).toBe(true)
+      expect(requiredElement('[data-testid="jobs-session"]').textContent).toContain('Title last')
+      expect(host.textContent).not.toContain('run first')
+      expect(host.querySelector('[data-testid="job-output"]')).toBeNull()
+      expect(source.read).toHaveBeenLastCalledWith('last', undefined)
+      await act(async () => pending.resolve())
+      expect(host.textContent).toContain('run last')
+      const confirm = await openStop(host)
+      await act(async () => confirm.click())
+      expect(source.control).toHaveBeenCalledWith('last', { operation: 'kill', jobId: source.job.id })
+    } finally {
+      vi.unstubAllGlobals()
+      await act(async () => root.unmount())
+    }
+  },
+)
+
+it('loads the current jobs before the switcher and retires closed pages without losing the selection on retry', async () => {
+  const source = jobSource('Current')
+  const closed = deferred()
+  const retry = deferred()
+  const cursors: (string | undefined)[] = []
+  let attempts = 0
+  let currentId = 'same-session'
+  const release = bindJobsSessions({
+    ...source,
+    current: () => currentId,
+    async listPage(cursor) {
+      cursors.push(cursor)
+      if (!cursor) return { items: [session('previous')], next: 'more' }
+      if (cursor === 'more') return { items: [session('same-session', 2)], next: 'tail' }
+      if (cursor !== 'tail') throw new Error('Unexpected cursor')
+      switch (++attempts) {
+        case 1:
+          await closed.promise
+          return { items: [session('stale')], next: 'obsolete' }
+        case 2:
+          throw new Error('Unavailable')
+        default:
+          await retry.promise
+          return { items: [session('same-session'), session('last', 3)], next: 'more' }
+      }
+    },
+  })
+  localStorage.setItem('agnes.jobs.session', 'deleted')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const toggle = () => act(async () => requiredElement('[data-testid="jobs-session-context-toggle"]').click())
+  try {
+    await act(async () => root.render(createElement(JobsPanel)))
+    expect(cursors).toEqual([undefined, 'more'])
+    expect(source.read).toHaveBeenCalledWith('same-session', undefined)
+    expect(host.textContent).toContain('run Current')
+    expect(localStorage.getItem('agnes.jobs.session')).toBe('deleted')
+    currentId = 'previous'
+    await act(async () => root.render(createElement(JobsPanel)))
+    expect(requiredElement('[data-testid="jobs-session-context-toggle"]').textContent).toContain(
+      'Title same-session',
+    )
+    await toggle()
+    expect(cursors.at(-1)).toBe('tail')
+    expect(host.querySelector('#jobs-session')).toBeNull()
+    await toggle()
+    await act(async () => closed.resolve())
+    expect(cursors).toEqual([undefined, 'more', 'tail'])
+    await toggle()
+    const context = requiredElement('[data-testid="jobs-session-context"]')
+    expect(context.textContent).toContain('Title same-session')
+    expect(host.textContent).toContain('run Current')
+    expect(context.querySelector('#jobs-session')).toBeNull()
+    await act(async () => requiredElement('button:not([aria-expanded])', context).click())
+    expect(context.querySelector('#jobs-session')).toBeNull()
+    await act(async () => retry.resolve())
+    expect(cursors).toEqual([undefined, 'more', 'tail', 'tail', 'tail'])
+    expect(localStorage.getItem('agnes.jobs.session')).toBeNull()
+    expect(requiredElement('[data-testid="jobs-session"]').textContent).toContain('Title same-session')
+    expect(source.read).toHaveBeenLastCalledWith('same-session', undefined)
+    const options = await pickerOptions()
+    expect(options.map((option) => option.textContent?.split(' · ')[0])).toEqual([
+      'Title last',
+      'Title same-session',
+      'Title previous',
+    ])
+    await act(async () => options[0]?.click())
+    expect(source.read).toHaveBeenLastCalledWith('last', undefined)
+  } finally {
+    await act(async () => root.unmount())
+    release()
+  }
+})
+
+it.each(['saved', 'recent', 'latest', 'manual'])(
+  'waits for all pages before the %s fallback and respects a choice during the scan',
+  async (mode) => {
+    const page = deferred()
+    const scan = deferred()
+    const source = jobSource('Fallback')
+    const saved = mode === 'saved' ? '2' : mode === 'manual' ? null : 'missing'
+    if (saved) localStorage.setItem('agnes.jobs.session', saved)
+    const rows = Array.from({ length: 8 }, (_, index) => session(String(index + 1), index + 1))
+    const release = bindJobsSessions({
+      ...source,
+      current: () => (mode === 'saved' ? 'absent' : undefined),
+      async list() {
+        await page.promise
+        return rows
+      },
+      async listPage(cursor) {
+        if (!cursor) return { items: rows.slice(0, 4), next: 'rest' }
+        await page.promise
+        return { items: rows.slice(3) }
+      },
+    })
+    source.read.mockImplementation(async (scope) => {
+      if (mode === 'manual' && scope === '8') await scan.promise
+      const hasJob = scope === '1' || mode === 'manual' || (mode === 'recent' && scope === '3')
+      return { jobs: hasJob ? [{ ...source.job, command: `run ${scope}` }] : [], completions: [] }
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(createElement(JobsPanel)))
+      expect(source.read).not.toHaveBeenCalled()
+      expect(host.querySelector('#jobs-session')).toBeNull()
+      expect(localStorage.getItem('agnes.jobs.session')).toBe(saved)
+      await act(async () => page.resolve())
+      if (mode === 'manual') {
+        const options = await pickerOptions()
+        await act(async () => options.find((option) => option.textContent?.startsWith('Title 7'))?.click())
+        expect(host.textContent).toContain('run 7')
+        await act(async () => scan.resolve())
+        expect(host.textContent).toContain('run 7')
+        expect(localStorage.getItem('agnes.jobs.session')).toBe('7')
+        expect(source.read).toHaveBeenLastCalledWith('7', undefined)
+        const confirm = await openStop(host)
+        await act(async () => confirm.click())
+        expect(source.call).toHaveBeenCalledWith(
+          '_agnes/v1/session.jobs.control',
+          expect.objectContaining({ sessionId: '7' }),
+        )
+      } else {
+        const expected = mode === 'saved' ? '2' : mode === 'recent' ? '3' : '8'
+        expect(source.read).toHaveBeenLastCalledWith(expected, undefined)
+        expect(source.read).not.toHaveBeenCalledWith('1', undefined)
+        if (mode === 'saved') expect(source.read.mock.calls.map(([id]) => id)).toEqual(['2'])
+      }
+    } finally {
+      await act(async () => root.unmount())
+      release()
+    }
+  },
+)
+
+it.each(['list', 'selection', 'snapshot', 'page', 'unmount'])(
   'ignores late default %s and preserves the new preference',
   async (stage) => {
     let finish!: () => void
@@ -395,9 +652,16 @@ it.each(['list', 'selection', 'snapshot'])(
     })
     const first = jobSource('Original')
     const next = jobSource('Replacement')
+    const paged = stage === 'page' || stage === 'unmount'
+    const listPage = vi.fn(async (cursor?: string) => {
+      if (!cursor) return { items: [session('original')], next: 'rest' }
+      await pending
+      return { items: [session('stale')], next: 'obsolete' }
+    })
     const release = await act(async () =>
       bindJobsSessions({
-        current: () => (stage === 'snapshot' ? 'original' : undefined),
+        current: () => (stage === 'snapshot' || paged ? 'original' : undefined),
+        ...(paged ? { listPage } : {}),
         list: async () => {
           if (stage === 'list') await pending
           return [{ id: 'original', title: 'Original', workspace: 'test', createdAt: '2026-10-20T00:00:00Z' }]
@@ -414,16 +678,22 @@ it.each(['list', 'selection', 'snapshot'])(
     let dispose: (() => void) | undefined
     try {
       await act(async () => root.render(createElement(JobsPanel)))
+      if (paged) {
+        await act(async () => requiredElement('[data-testid="jobs-session-context-toggle"]').click())
+        expect(listPage).toHaveBeenCalledWith('rest')
+      }
       await act(async () => {
         localStorage.setItem('agnes.jobs.session', 'same-session')
-        dispose = bindJobsSessions(next)
+        if (stage === 'unmount') root.render(null)
+        else dispose = bindJobsSessions(next)
       })
       next.read.mockClear()
       await act(async () => finish())
+      expect(listPage).not.toHaveBeenCalledWith('obsolete')
       expect(next.read).not.toHaveBeenCalled()
       expect(localStorage.getItem('agnes.jobs.session')).toBe('same-session')
       expect(host.textContent).not.toContain('Original')
-      expect(host.textContent).toContain('run Replacement')
+      if (stage !== 'unmount') expect(host.textContent).toContain('run Replacement')
     } finally {
       await act(async () => root.unmount())
       dispose?.()

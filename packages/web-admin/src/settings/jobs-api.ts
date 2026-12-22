@@ -1,3 +1,4 @@
+import type { SessionOption } from '@agnes/web-ui'
 import { useSyncExternalStore } from 'react'
 import { createJobsApi, createJobsBinding, createJobsSessions, jobsBindings } from './jobs-source.js'
 
@@ -21,7 +22,8 @@ export interface JobsSnapshot {
 }
 
 export type JobsSessionSource = {
-  list(): Promise<import('@agnes/web-ui').SessionOption[]>
+  list(): Promise<SessionOption[]>
+  listPage?(cursor?: string): Promise<{ items: SessionOption[]; next?: string }>
   current(): string | undefined
   call?(method: string, params: Record<string, unknown>): Promise<unknown>
 }

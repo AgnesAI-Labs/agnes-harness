@@ -53,13 +53,18 @@ export function createJobsSessions(getSource: GetSource): JobsSessionSource {
 export function createJobsBinding(generation: number, source?: JobsSessionSource) {
   const isCurrent = (): boolean => jobsBindings.getSnapshot().generation === generation
   const getSource = () => (isCurrent() ? source : undefined)
-  return {
-    generation,
-    source,
-    isCurrent,
-    api: createJobsApi(getSource),
-    sessions: createJobsSessions(getSource),
+  const sessions = createJobsSessions(getSource)
+  // A continuation belongs to one binding, never to the dynamic jobsSessions() facade.
+  if (source?.listPage) {
+    sessions.listPage = async (cursor) => {
+      const current = getSource()
+      if (!current?.listPage) throw new Error('Sessions unavailable')
+      const page = await current.listPage(cursor)
+      if (!isCurrent()) throw new Error('Sessions unavailable')
+      return page
+    }
   }
+  return { generation, source, isCurrent, api: createJobsApi(getSource), sessions }
 }
 
 export const jobsBindings = createExternalStore(createJobsBinding(0))
