@@ -614,13 +614,7 @@
     /* 合并 Token 用量分区后内容变长（上下文 4 行 + Token 10 行），面板上限放到
      36rem 并让视口兜底；真放不下时在面板内滚动。 */
     max-height: min(36rem, calc(100vh - 6rem));
-    padding: var(--s12);
     overflow: auto;
-    border: 0;
-    border-radius: 0.75rem;
-    color: var(--agnes-text-secondary);
-    background: var(--agnes-bg-page);
-    box-shadow: var(--shadow-elevation-prominent);
     font-size: var(--font-size-xs);
     line-height: 1.25rem;
     cursor: default;

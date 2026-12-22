@@ -44,9 +44,9 @@ The remaining fine-spacing levels use existing tokens:
 | Sixth | 4px (`--s4`) | Tightly related micro-elements and fine inset clearance |
 | Seventh | 2px (`--s2`) | Adjacent navigation items and nested-control inner padding |
 
-Workspace/permission/agent chips and usage indicators use 8px internal gaps, as do model labels and workspace folder labels. The composer action edge has 8px right/bottom clearance; its text and left toolbar inset remain 16px. Metadata subgroups and footer top padding use 4px. Home navigation items and the backend segmented control use 2px gaps; the segment track also has 2px padding. Compact mobile controls retain their existing fit rules.
+Workspace/permission/agent chips and usage indicators use 8px internal gaps, as do model labels and workspace folder labels. The composer action edge has 8px right/bottom clearance; its text and left toolbar inset remain 16px. Metadata subgroups and footer top padding use 4px. Home navigation items and the backend segmented control use 2px gaps; the segment track also has 2px padding. Compact mobile controls retain their existing fit rules. The desktop send button is 40 × 40px. Context usage uses the shared tooltip above its trigger and the composer picker surface for the expanded panel.
 
-Conversation pages use the 28px first-level step at the transcript top and bottom, between message-list rows, and between a user bubble and the assistant identity. The 28px user-copy toolbar occupies that separation rather than adding to it. Empty loose-node rows do not consume a list gap. When the session metadata row is absent, the populated conversation composer keeps at least 28px clearance from the workspace bottom, increased for the safe-area inset when needed. New-conversation centring and its 44px welcome gap retain their own geometry.
+Conversation pages use the 28px first-level step at the transcript top and bottom, between message-list rows, and between a user bubble and the assistant identity. The 28px user-copy toolbar occupies that separation rather than adding to it. Empty loose-node rows do not consume a list gap. When the session metadata row is absent, the populated conversation composer keeps at least 28px clearance from the workspace bottom, increased for the safe-area inset when needed. New-conversation centring and its 44px welcome gap retain their own geometry. In a populated conversation, the light composer has a single 1px border and no outer frame. Resting voice controls use the secondary icon color on a transparent background, and the disabled send arrow uses the muted icon color.
 
 User message bubbles use 12px corners, with 8px vertical and 12px horizontal padding.
 
@@ -62,7 +62,7 @@ Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-di
 
 ## Composer workspace and permission pickers
 
-The workspace chip uses the 16px Agnes Code folder icon and the shared down chevron. Center both icons vertically with the label. Opening the picker highlights the chip while its dimensions and chevron stay fixed.
+The model, permission and workspace triggers use the shared 16px down chevron. The workspace chip uses the 16px Agnes Code folder icon. Center both icons vertically with the label. Opening the picker highlights the chip while its dimensions and chevron stay fixed.
 
 The workspace picker is nonmodal and aligns above the start of the trigger with viewport collision handling. Use a 242px outer width capped by the viewport, a 9px inset, a 16px surface radius and semantic border, surface and shadow tokens. Keep the search field 32px high and menu rows 40px high, with 4px row gaps. Let the list fit the visible results and scroll internally once it reaches its maximum height. Project actions belong below the list. Show the current choice with the shared brand check.
 
@@ -81,6 +81,8 @@ With the sidebar closed in the local macOS workbench, hide the sidebar and capti
 Use the shell’s single 2px page-read progress bar. It spans the window at `y = 0` when the local workbench reaches the top edge. Desktop caption overlays place it below the caption when the workbench starts below it. New pages can register page-level reads through the shared resource layer and reuse the shell indicator.
 
 The expanded global navigation defaults to 288px. Drag the sidebar divider on macOS to set a width between 240px and 420px. Drag left past half the starting width to collapse the sidebar. Arrow keys resize by 8px and Home and End select the bounds. The selected width is saved locally and the right workspace takes the remaining width. New conversations centre the welcome block and composer together in that workspace, with 44px between the welcome content and input card. The composer and message content share a 776px maximum (`--chat-content-width: 776px`); `--composer-card-max-width` aliases it. Apply gutters outside the capped message column so padding does not subtract from its usable width. Narrow windows shrink these columns to the available space.
+
+The built-in welcome lockup centers a 26px mark beside the 28px wordmark with a 12px gap. It plays one sweep on load and replays on pointer entry. The composer outline loops until three seconds after the draft first contains text, then returns to a solid border. Clearing the draft restarts the loop. Both effects respect reduced-motion preferences.
 
 The conversation top navigation is 56px high. The plugin marketplace uses a centred 776px content column with 60px top padding; its heading, tabs/filter row and card grid share the same left and right boundaries. Scope this sizing to the plugins page, preserving other administrative page widths and the mobile navigation mode.
 

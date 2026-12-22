@@ -252,7 +252,7 @@
       padding-inline: var(--s4);
       gap: var(--s4);
     }
-    .composer-controls:has(#model[data-fusion]) .session-usage > .agh-disclosure-summary {
+    .composer-controls:has(#model[data-fusion]) .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary {
       padding-inline: var(--s2);
       gap: var(--s2);
     }

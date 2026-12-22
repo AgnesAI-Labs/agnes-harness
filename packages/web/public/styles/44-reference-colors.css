@@ -3,6 +3,9 @@
   :root:not(.dark) .sidebar {
     --agnes-text-secondary: var(--agnes-text-sidebar);
   }
+  :root:not(.dark) .sidebar .session-list-empty > .agh-empty-state-icon {
+    color: var(--agnes-icon-muted);
+  }
   :root:not(.dark) .sidebar .session,
   :root:not(.dark) .sidebar .workspace-heading {
     color: var(--agnes-text-sidebar);
@@ -30,9 +33,6 @@
     --agnes-new-conversation-send-disabled: #f1f1f2;
     background: var(--agnes-new-conversation-canvas);
   }
-  :root:not(.dark) #main-content:has(#empty-state:not([hidden])) #composer:not(:focus-within) {
-    border-color: var(--agnes-new-conversation-input-line);
-  }
   #main-content:has(#empty-state:not([hidden])) .composer-example-hint,
   #main-content:has(#empty-state:not([hidden])) #composer:not([data-example-hint]) #prompt::placeholder {
     color: var(--agnes-new-conversation-placeholder, var(--agnes-text-tertiary));
@@ -49,6 +49,47 @@
     border-color: var(--agnes-input-border-focus);
     box-shadow: 0 0 0 var(--s4) var(--agnes-bg-composer-frame);
   }
+  :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state[hidden]) #composer {
+    box-shadow: none;
+
+    & #composer-permission:not([data-permission="full"]) [data-permission-label] {
+      color: var(--agnes-text-primary);
+    }
+    & .composer-voice-button:not([aria-pressed="true"]):not(:hover),
+    & .composer-voice-button[aria-disabled="true"] {
+      color: var(--agnes-icon-secondary);
+      background: transparent;
+      opacity: 1;
+    }
+    & .composer-voice-button .icon {
+      width: var(--s20);
+      height: var(--s20);
+    }
+  }
+  #main-content:has(#empty-state:not([hidden]) .empty-state-welcome) {
+    & #composer:not([data-has-draft]):not(:focus-within) {
+      border-color: var(--agnes-new-conversation-input-line, var(--agnes-input-border));
+    }
+    & #composer[data-has-draft] {
+      border-color: var(--agnes-input-border-focus);
+    }
+    & #composer [data-testid="voice-mic"]:not([aria-pressed="true"]) {
+      color: var(--agnes-icon-secondary);
+    }
+    & #composer [data-testid="voice-mic"][aria-disabled="true"] {
+      opacity: 1;
+    }
+    & .composer-meta #composer-workspace [data-workspace-label] {
+      color: var(--agnes-text-primary);
+    }
+    & #composer #send[data-mode="idle"]:not(:disabled) {
+      color: var(--agnes-text-inverse);
+      background: var(--agnes-brand-primary);
+    }
+    & #composer #send[data-mode="idle"]:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--agnes-brand-primary) 88%, var(--agnes-text-primary));
+    }
+  }
   @media (min-width: 541px) {
     :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) #composer {
       box-shadow: none;
@@ -63,7 +104,8 @@
       clip-path: inset(calc(-1 * var(--s4)) round var(--radius-composer));
       pointer-events: none;
     }
-    :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden]))
+    :root:not(.dark)
+      #main-content:not([data-home-page]):has(#empty-state:not([hidden]))
       .composer-meta::before {
       content: "";
       position: absolute;
@@ -71,6 +113,10 @@
       background: inherit;
       pointer-events: none;
     }
+  }
+  :root:not(.dark) :is(#composer-permission, #composer-workspace) .workspace-picker-chevron,
+  :root:not(.dark) :is(#model, #composer-workspace) .model-chevron {
+    color: var(--agnes-icon-muted);
   }
   :root:not(.dark) .composer-meta {
     background: var(--agnes-bg-composer-frame);
@@ -87,5 +133,4 @@
   :root:not(.dark) .composer-hint-slot {
     color: var(--agnes-text-auxiliary);
   }
-
 }

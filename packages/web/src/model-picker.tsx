@@ -103,7 +103,7 @@ export function ModelPickerControl(props: PickerProps): ReactElement {
               {badge}
             </span>
           ) : null}
-          <Icon name="chevron-down" className="model-chevron" />
+          <Icon name="agnes-picker-chevron" className="model-chevron" />
         </Button>
       </Tooltip>
       {open && trigger.current && (

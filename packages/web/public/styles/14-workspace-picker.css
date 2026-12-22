@@ -247,7 +247,8 @@
     filter: none;
   }
   /* Shared composer picker surface. Each picker supplies its own content width and scroll region. */
-  .composer-picker-popover :is(.ant-popover-container, .ant-popover-inner) {
+  .composer-picker-popover :is(.ant-popover-container, .ant-popover-inner),
+  .session-usage > .agh-disclosure-content > .usage-popover {
     box-sizing: border-box;
     padding: 9px;
     border: 1px solid var(--agnes-composer-picker-border);
@@ -267,7 +268,7 @@
     display: inline-flex;
     flex: none;
   }
-  /* Keep the painted hover surface 40px high for all three toolbar controls. */
+  /* Toolbar buttons share a 40px hover surface without growing their layout boxes. */
   :is(#composer-attach, #model, #composer-permission.composer-picker-trigger) {
     position: relative;
     isolation: isolate;
@@ -293,10 +294,24 @@
     font-weight: var(--font-weight-regular);
     letter-spacing: normal;
   }
-  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger)::before {
+  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary,
+  #composer .composer-voice-button {
+    position: relative;
+    isolation: isolate;
+  }
+  :is(
+    #composer-attach,
+    #model,
+    #composer-permission.composer-picker-trigger,
+    .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary,
+    #composer .composer-voice-button
+  )::before {
     content: "";
     position: absolute;
-    inset: calc(-1 * var(--s4)) calc(-1 * var(--s8));
+    inset-block-start: 50%;
+    inset-inline: calc(-1 * var(--s8));
+    block-size: 2.5rem;
+    translate: 0 -50%;
     z-index: -1;
     pointer-events: none;
     border-radius: var(--s12);
@@ -305,9 +320,16 @@
   .composer-controls #composer-attach::before {
     inset-inline: calc(-1 * var(--s4));
   }
-  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(
-      :hover:not(:disabled):not([aria-disabled="true"]), [aria-expanded="true"]
-    )::before {
+  #composer .composer-voice-button::before {
+    inset-inline: calc(50% - 1.25rem);
+  }
+  :is(
+    #composer-attach,
+    #model,
+    #composer-permission.composer-picker-trigger,
+    .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary
+  ):is(:hover:not(:disabled):not([aria-disabled="true"]), [aria-expanded="true"])::before,
+  #composer .composer-voice-button:hover:not([aria-pressed="true"])::before {
     background: var(--agnes-bg-hover);
   }
   #composer-permission.composer-picker-trigger:focus-visible {
@@ -436,7 +458,9 @@
   .composer-meta #composer-workspace {
     border-radius: var(--radius-control);
   }
-  #composer .composer-voice-button:hover:not(:disabled):not([aria-disabled="true"]),
+  #composer .composer-voice-button:hover:not([aria-pressed="true"]) {
+    background: transparent;
+  }
   .composer-meta #composer-workspace:is(:hover:not(:disabled), [aria-expanded="true"]) {
     background: var(--agnes-bg-hover);
   }

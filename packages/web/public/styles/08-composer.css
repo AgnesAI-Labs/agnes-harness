@@ -195,12 +195,6 @@
         width: 1.25rem;
         height: 1.25rem;
       }
-      & #send {
-        width: 2.5rem;
-        min-width: 2.5rem;
-        height: 2.5rem;
-        min-height: 2.5rem;
-      }
       & .composer-meta {
         min-height: 2.75rem;
         margin-block: calc(-1 * var(--s4)) 0;
@@ -212,9 +206,6 @@
       }
     }
     & .composer-meta .composer-agent[data-compact] {
-      display: none;
-    }
-    & .composer-voice-button[data-testid="voice-wave"]:not([aria-pressed="true"]) {
       display: none;
     }
   }
@@ -1233,8 +1224,12 @@
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-subtle);
   }
-  #composer-attach:hover {
-    color: var(--agnes-text-primary);
+  #composer-attach .composer-attach-icon {
+    width: var(--s16);
+    height: var(--s16);
+    color: var(--agnes-icon-secondary);
+    background: currentColor;
+    mask: url("/settings-add.svg") center / contain no-repeat;
   }
   #composer-attach[aria-disabled="true"] {
     opacity: 0.5;
@@ -1306,12 +1301,12 @@
     border-radius: var(--radius-full);
     box-shadow: none;
   }
-  /* Editorial 30×30px obsidian charcoal send button (alabaster in Dark); soft neutral fill when disabled. */
+  /* The desktop send action uses the 40px reference control. */
   #send {
-    width: 1.875rem;
-    min-width: 1.875rem;
-    height: 1.875rem;
-    min-height: 1.875rem;
+    width: 2.5rem;
+    min-width: 2.5rem;
+    height: 2.5rem;
+    min-height: 2.5rem;
     border-color: transparent;
     color: var(--agnes-text-inverse);
     background: var(--agnes-text-primary);
@@ -1329,7 +1324,7 @@
     color: var(--agnes-text-tertiary);
     background: var(--agnes-bg-fill);
   }
-  @media (max-width: 900px) {
+  @media (max-width: 540px) {
     #send {
       width: 2rem;
       min-width: 2rem;
@@ -1491,12 +1486,12 @@
   .session-usage {
     position: relative;
   }
-  .session-usage > .agh-disclosure-summary {
-    height: 1.75rem;
+  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary {
+    height: var(--s32);
     display: inline-flex;
     align-items: center;
     gap: var(--s8);
-    padding: 0 var(--s8);
+    padding: 0;
     border-radius: var(--radius-control);
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
@@ -1504,12 +1499,11 @@
     width: auto;
     cursor: pointer;
   }
-  .session-usage > .agh-disclosure-summary:hover,
-  .session-usage[data-open="true"] > .agh-disclosure-summary {
+  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary:hover,
+  .session-usage[data-open="true"] > .agh-tooltip-anchor > .agh-disclosure-summary {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-hover);
   }
-  .session-usage > .agh-disclosure-summary > .agh-disclosure-marker {
+  .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary > .agh-disclosure-marker {
     display: none;
   }
   /* The ring takes the status colour through currentColor; the percentage keeps the text colour. */

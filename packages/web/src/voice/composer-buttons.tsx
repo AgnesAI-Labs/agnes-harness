@@ -1,10 +1,16 @@
 import type { VoiceComposer, VoicePort, VoiceUnavailable } from '@agnes/web-client'
-import { Button, Icon, type IconName, Popover, Tooltip } from '@agnes/web-ui'
+import { Button, Icon, type IconName, Popover, Tooltip, type TooltipProps } from '@agnes/web-ui'
 import { type ReactElement, useEffect, useSyncExternalStore } from 'react'
 import { useVoiceText } from './voice-locale.js'
 
 /** Reasons the side-model settings can fix; the others (page, tab, connection) cannot. */
 const CONFIGURABLE = new Set<VoiceUnavailable>(['no-account', 'credential-missing', 'ambiguous', 'no-model'])
+// The painted hover surface extends 20px above the center, even when the hit box is shorter.
+const VOICE_HINT_ALIGN = {
+  targetOffset: [0, '-50%'],
+  offset: [0, -26],
+  overflow: { adjustX: true, adjustY: true, shiftX: true, shiftY: true },
+} satisfies NonNullable<TooltipProps['align']>
 
 function VoiceButton({
   testId,
@@ -51,7 +57,11 @@ function VoiceButton({
     />
   )
   if (!reason || !CONFIGURABLE.has(reason)) {
-    return <Tooltip title={reason ? t(`voice.reason.${reason}`) : label}>{button}</Tooltip>
+    return (
+      <Tooltip title={reason ? t(`voice.reason.${reason}`) : label} placement="top" align={VOICE_HINT_ALIGN}>
+        {button}
+      </Tooltip>
+    )
   }
   // A disabled control still explains itself on hover or click, with the way to fix it.
   return (
@@ -59,6 +69,7 @@ function VoiceButton({
       trigger={['hover', 'click']}
       rootClassName="composer-voice-hint"
       placement="top"
+      align={VOICE_HINT_ALIGN}
       content={
         <span className="voice-reason">
           <span>{t(`voice.reason.${reason}`)}</span>

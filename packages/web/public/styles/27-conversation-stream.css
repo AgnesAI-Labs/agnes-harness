@@ -573,7 +573,17 @@
     height: var(--empty-brand-mark-size);
     margin: 0;
     color: var(--agnes-brand-mark);
-    translate: 0 2px;
+    object-fit: contain;
+  }
+  .empty-state-lockup > [data-slot="conversation.hero.brand.mark"]:has(> .agnes-mark.empty-brand-mark) {
+    /* Keep the inline mark out of a line box with extra space below its baseline. */
+    display: flex;
+  }
+  .empty-state-lockup .agnes-mark.empty-brand-mark {
+    mask-image: url("/welcome-brand-mark.svg");
+  }
+  img.empty-brand-mark {
+    background: transparent;
   }
   .empty-state-heading {
     display: block;
@@ -582,6 +592,7 @@
     font-family: var(--font-sans);
     font-size: 1.75rem;
     font-weight: 590;
+    font-variation-settings: "wdth" 100;
     letter-spacing: 0.0625rem;
     line-height: 1.5;
     white-space: nowrap;
@@ -589,7 +600,8 @@
   /* One continuous colour band across the built-in mark and name. A supplied logo keeps its own colours. */
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     @supports (background-clip: text) {
-      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) :is(.empty-brand-mark, .empty-state-heading) {
+      .empty-state-lockup[data-brand-playing]:has(.agnes-mark.empty-brand-mark)
+        :is(.empty-brand-mark, .empty-state-heading) {
         /* One soft reflection per tile. Moving exactly one tile keeps the loop seamless. */
         background-image: linear-gradient(
           112deg,
@@ -604,19 +616,17 @@
           var(--agnes-brand-mark) 69%
         );
         background-size: 22rem 100%;
+        animation: home-brand-flow 3.8s linear;
       }
-      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) :is(.empty-brand-mark, .empty-state-heading),
-      body:has(:where(#empty-state:not([hidden]) .agnes-mark.empty-brand-mark)) #composer::before {
-        animation: home-brand-flow 3.8s linear infinite;
-      }
-      .empty-state-lockup:has(.agnes-mark.empty-brand-mark) .empty-state-heading {
+      .empty-state-lockup[data-brand-playing]:has(.agnes-mark.empty-brand-mark) .empty-state-heading {
         background-clip: text;
         color: transparent;
         /* Align the lettering with the mark across the gap. */
         --brand-flow-offset: calc(var(--empty-brand-mark-size) + var(--s12));
       }
       @supports (mask-composite: exclude) {
-        body:has(:where(#empty-state:not([hidden]) .agnes-mark.empty-brand-mark)) #composer::before {
+        #main-content:has(:where(#empty-state:not([hidden]) .empty-state-welcome))
+          #composer:not([data-outline-settled])::before {
           content: "";
           position: absolute;
           inset: -1px;
@@ -639,10 +649,11 @@
             color-mix(in srgb, var(--agnes-brand-flow-blue) 28%, transparent) 59%,
             transparent 66%
           );
-          /* One tile per cycle, crossing the centre with the wordmark at 34.5%. */
+          /* Move one full tile per cycle to keep the loop seamless. */
           background-size: 200% 100%;
           --brand-flow-start: 119%;
           --brand-flow-end: -81%;
+          animation: home-brand-flow 3.8s linear infinite;
         }
       }
       #empty-state[data-settings-paused] .empty-state-lockup :is(.empty-brand-mark, .empty-state-heading),
