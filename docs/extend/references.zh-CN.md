@@ -16,9 +16,9 @@
 
 ```ts
 import { referenceResolverKind, type ReferenceResolver } from '@agnes/extension-api'
-import { definePlugin, defineProvider } from '@agnes/plugin-runtime'
+import { defineAgnesPlugin, defineProvider } from '@agnes/plugin-runtime'
 
-const source = defineProvider('reference-resolver', {
+const source = defineProvider(referenceResolverKind, {
   id: 'kb',
   version: '1.0.0',
   async search(query, context) {
@@ -32,7 +32,7 @@ const source = defineProvider('reference-resolver', {
   },
 } satisfies ReferenceResolver)
 
-export const references = definePlugin({
+export const references = defineAgnesPlugin({
   apply(ctx) { ctx.providers.register(referenceResolverKind, source) },
 })
 ```

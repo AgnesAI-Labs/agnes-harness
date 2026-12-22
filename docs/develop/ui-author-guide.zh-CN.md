@@ -42,6 +42,12 @@ const dispose = ctx.workbenchPanels.register({
 
 每个界面给出有意义的 `title` 和一句话 `summary`（最多 1,024 个字符）。同时启用 `placement.inline` 与 `placement.workbench` 时，对话展示摘要与展开入口，工作台展示完整界面；对应工作台打开时收起内联摘要，避免内容重复。省略摘要会回退到文本内容或本地化动作计数，显式摘要更能说明用户正在做什么。复用受支持的预设，保留后台动作与审批合同。
 
+## 会话图表
+
+共享会话渲染器会将闭合的 `mermaid` Markdown 代码块显示为离线图表，工具栏复制原始源码，源码仍可展开查看。未闭合的流式代码块继续显示代码；语法错误、不支持的语法、超限和渲染超时会显示本地化提示与源码。渲染失败可重试；超限时需要先精简图表。消息原文不改写。
+
+图表运行于只有 `allow-scripts` 的不透明源 iframe，使用随应用打包的 Mermaid，不提供会话、凭据或任务执行接口。独立 CSP 禁止联网、外部图片与字体、嵌套框架、表单及同源访问；消息仅向当前图表传递有界源码与主题，并接收受限高度和状态。作者提供的初始化指令与配置前言不参与执行，资源限制和安全配置由查看器维护。普通代码、链接、原始 HTML 和静态插件文档沿用原有策略。
+
 ## Token 与无障碍
 
 颜色使用语义 `var(--agnes-*)`，间距用 `--s4/8/12/16/24/32/48`，圆角用 `--radius-control/card/surface/pill`，字重和动效用共享 token。原始色值仅进入色板或皮肤浅深成对覆盖。品牌色用于主动作、选择、链接和焦点；状态色同时配文字。不自写按钮样式，不用 `!important` 覆盖共享控件。保留 `data-agnes-region` 钩子。
@@ -51,3 +57,7 @@ const dispose = ctx.workbenchPanels.register({
 ## 提供标准界面角色
 
 profile client 在 descriptor 中声明 `presentationRoles: ["deliverables"]`（也可选择 `navigation`、`conversation`、`composer`、`goal`、`interaction`），使用稳定的 `client.id`，再通过 scoped client facade 注册对应角色。管理员在 **设置 → 应用 → 高级界面选择** 中预览并选择。安装或注册不会自动选中，无需声明应用；可以只替换单个角色并保留当前应用的品牌和其他默认值。详见[应用指南](../extend/applications.zh-CN.md)。
+
+### 操作审批摘要
+
+受控服务可在已固定的 `presentation.reviewFields` 中提供最多 16 项纯文本。每项 `label` 最多 80 字符，`value` 最多 512 字符，支持语言映射。只使用已核实的非敏感字段。原始修订标识保留在技术详情中，审批范围和校验不变。

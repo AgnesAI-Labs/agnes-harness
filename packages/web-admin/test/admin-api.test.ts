@@ -296,7 +296,7 @@ it('coalesces overlapping overview reads without caching authority and rejects i
   expect(fetcher).toHaveBeenCalledWith('/admin/plugins/api/overview', {
     method: 'GET',
     credentials: 'same-origin',
-    headers: { Accept: 'application/json', 'X-Agnes-Package-Docs': '1' },
+    headers: { Accept: 'application/json', 'X-Agnes-Package-Docs': '1', 'x-agnes-additive-ui': '1' },
   })
   await PluginAdminApi.overview(fetcher)
   expect(fetcher).toHaveBeenCalledTimes(2)

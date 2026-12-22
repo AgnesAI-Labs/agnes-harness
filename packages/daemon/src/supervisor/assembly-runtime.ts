@@ -75,6 +75,7 @@ export async function initializeRuntime(
     hostFacade,
     services,
     dispatchClientEffect,
+    taskHandoffs,
   } = state
   if (o.packageRuntime) {
     const packageRuntime = o.packageRuntime
@@ -103,6 +104,45 @@ export async function initializeRuntime(
     const { surfaceController, pinCoordinator, publishChildEngines } = surfaces
     const { compositeActivation, compositePins, revertFailedDesired, localPluginWatcher } = activation
     void revertFailedDesired?.()
+    async function activeProfileBackendRows(
+      profile: string,
+      digest: string,
+    ): Promise<ReadonlySet<string> | undefined> {
+      const worker = pool.businessWorker()
+      if (!worker || !runtimeStore || profile !== o.profile.name) return undefined
+      const { generation, link } = worker
+      const qualified = () => {
+        const ack = runtimeStore.acknowledged()
+        return (
+          pool.businessWorker()?.link === link &&
+          ack?.generation === generation &&
+          ack.digest === digest &&
+          runtimeStore.desired()?.digest === digest &&
+          runtimeStore.lastGood()?.digest === digest &&
+          runtimeStore.report()?.ok
+        )
+      }
+      if (!qualified()) return undefined
+      try {
+        const result = await link.command('profileAdditive.backendRows', { digest, generation })
+        if (
+          !qualified() ||
+          !result ||
+          typeof result !== 'object' ||
+          !('digest' in result) ||
+          result.digest !== digest ||
+          !('generation' in result) ||
+          result.generation !== generation ||
+          !('rows' in result) ||
+          !Array.isArray(result.rows) ||
+          !result.rows.every((id: unknown): id is string => typeof id === 'string')
+        )
+          return undefined
+        return new Set(result.rows)
+      } catch {
+        return undefined
+      }
+    }
     const readyPackageAdmin: NonNullable<AssemblyBase['o']['packageAdmin']> =
       o.packageAdmin && !packageRuntime.embeddedAdmin
         ? o.packageAdmin
@@ -130,12 +170,10 @@ export async function initializeRuntime(
               ...(pluginTreePublisher ? { pluginTreePublisher } : {}),
               ...(pinCoordinator ? { revokeRuntimePackage: pinCoordinator.revokePackage } : {}),
               workerGeneration: () => pool.businessWorker()?.generation,
-              clientServiceCall: async (input) => {
-                return await services.dispatchClientService(input)
-              },
-              clientEffectCall: async (input, authority) => {
-                return await dispatchClientEffect(input, authority)
-              },
+              activeProfileBackendRows,
+              clientServiceCall: services.dispatchClientService,
+              clientEffectCall: dispatchClientEffect,
+              ...(taskHandoffs ? { executeClientModuleHandoff: taskHandoffs.execute } : {}),
               clientModules: createClientModuleRegistry({
                 composition: () => composition,
                 snapshotDirectory: (profile) =>
@@ -145,6 +183,7 @@ export async function initializeRuntime(
                     profile,
                   ),
                 activationEpoch: () => pool.businessWorker()?.generation,
+                activeProfileBackendRows,
                 runtimeArtifacts: () =>
                   runtimeArtifactsFromStore(runtimeStore, pool.businessWorker()?.generation),
               }),

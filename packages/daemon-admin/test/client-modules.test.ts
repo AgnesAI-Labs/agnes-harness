@@ -37,6 +37,15 @@ const roots: string[] = []
 const fixtureIdentities = new Set<string>()
 const fixtureName = /^(?:acme\/(?:panel|second)|@agnes-examples\/client-panel|@acme\/panel)$/
 
+// Promise.withResolvers is ES2024; the repository compiles against ES2023.
+const deferred = () => {
+  let resolve = (): void => undefined
+  const promise = new Promise<void>((done) => {
+    resolve = () => done()
+  })
+  return { promise, resolve }
+}
+
 function createClientModuleRegistry(options: Parameters<typeof createRegistry>[0]) {
   const registry = createRegistry({
     releaseEvidence: (tree, archive) => {
@@ -366,6 +375,53 @@ describe('client module immutable snapshots', () => {
       registry.close()
     }
   })
+
+  it('never exposes current-installation session intelligentComponents rows to an unpinned legacy session', async () => {
+    const f = fixture()
+    const row = await archivedFixture(f, [
+      {
+        id: 'profile-ui',
+        entry: './dist/index.js',
+        lifetime: 'profile',
+        presentationRoles: ['navigation'],
+        homeEntries: [{ id: 'alpha', placement: 'primary' }],
+      },
+      {
+        id: 'session-components',
+        entry: './dist/index.js',
+        lifetime: 'session',
+        intelligentComponents: [
+          {
+            kind: '@acme/panel/diff@1',
+            propsSchema: { type: 'object' },
+            maxPropsBytes: 256,
+            fallback: 'Use the preset table.',
+            accessibility: { label: 'Differences', keyboard: true },
+          },
+        ],
+      },
+    ])
+    const current = inventory(row)
+    const registry = createClientModuleRegistry({ snapshotDirectory: () => f.snapshots })
+    try {
+      const base = {
+        profile: 'local-dev',
+        profileDirectory: f.root,
+        inventory: current,
+        actual: async () => undefined,
+        refreshInventory: async () => current,
+      }
+      const profileWide = await registry.list(base)
+      expect(profileWide.rows?.some((item) => item.intelligentComponents?.length)).toBe(true)
+
+      const unpinned = await registry.list({ ...base, sessionId: 'unpinned-legacy-session' })
+      expect(unpinned.rows?.map((item) => item.binding?.lifetime)).toEqual(['profile'])
+      expect(unpinned.rows?.some((item) => item.intelligentComponents?.length)).toBe(false)
+      expect(unpinned.modules.every((mod) => mod.rowId === unpinned.rows?.[0]?.rowId)).toBe(true)
+    } finally {
+      registry.close()
+    }
+  })
   it('uses current profile entries beside historical session renderers and revokes only the global entry', async () => {
     const f = fixture()
     const row = await archivedFixture(f, [
@@ -483,14 +539,6 @@ describe('client module immutable snapshots', () => {
       const sessionInput = { ...profileInput, sessionId: 'old-session' }
       const notices: ClientModulesChanged[] = []
       registry.subscribe((event) => notices.push(event))
-      // Promise.withResolvers is ES2024; the repository compiles against ES2023.
-      const deferred = () => {
-        let resolve = (): void => undefined
-        const promise = new Promise<void>((done) => {
-          resolve = () => done()
-        })
-        return { promise, resolve }
-      }
       const raceArchive = async (outcome: 'withdrawn' | 'unavailable') => {
         consent = 'current'
         const { promise: checked, resolve: signalCheck } = deferred()
@@ -746,9 +794,11 @@ describe('client module immutable snapshots', () => {
     expect(runtimeArtifactsFromStore(store)).toEqual({ desired, previous, lastGood })
     expect(runtimeArtifactsFromStore(undefined)).toBeUndefined()
     let acknowledged = { digest: lastGood.digest, generation: 7 }
+    let currentDesired = lastGood
     let ok = true
     const qualified = {
       ...store,
+      desired: () => currentDesired,
       acknowledged: () => acknowledged,
       report: () => ({
         hash: 'confirmed',
@@ -761,12 +811,15 @@ describe('client module immutable snapshots', () => {
       }),
     }
     expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set(['ext:host/feature']))
-    expect(runtimeArtifactsFromStore(qualified, 8)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 8)?.activeBackendRows).toBeUndefined()
     acknowledged = { digest: previous.digest, generation: 7 }
-    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
     acknowledged = { digest: lastGood.digest, generation: 7 }
+    currentDesired = desired
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
+    currentDesired = lastGood
     ok = false
-    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toEqual(new Set())
+    expect(runtimeArtifactsFromStore(qualified, 7)?.activeBackendRows).toBeUndefined()
   })
 
   it('revokes snapshots for an inventory-blocked package instead of serving stale bytes', async () => {
@@ -1922,6 +1975,65 @@ describe('client module immutable snapshots', () => {
     const style = { ...input, path: path('index.css') }
     return { registry, input, entry, style, files }
   }
+
+  it('shares only queued roster reads with the same inventory and authority mode', async () => {
+    const { registry, input } = batchFixture()
+    const started = deferred()
+    const release = deferred()
+    const observed = new Set<number>()
+    const list = (id: number, hash = input.inventory.hash) =>
+      registry.list({
+        ...input,
+        inventory: { ...input.inventory, hash },
+        actual: async () => {
+          observed.add(id)
+          started.resolve()
+          await release.promise
+          return undefined
+        },
+      })
+    try {
+      const first = list(1)
+      await started.promise
+      const same = [2, 3, 4, 5].map((id) => list(id))
+      const changed = list(6, 'changed')
+      release.resolve()
+      const results = await Promise.all(same)
+      expect(await first).not.toBe(results[0])
+      for (const result of results) expect(result).toBe(results[0])
+      expect(await changed).not.toBe(results[0])
+      expect(observed).toEqual(new Set([1, 2, 6]))
+      // Editable plugin failures are projected after computing the lock-derived hash.
+      const failed = {
+        ...input.inventory,
+        packages: input.inventory.packages.map((row) => ({
+          ...row,
+          localFailure: 'Plugin capability policy blocked activation.',
+          blockers: [{ code: 'incompatible' as const, references: ['reserved-row-id:web:'] }],
+        })),
+      }
+      const [before, blocked, restored] = await Promise.all([
+        registry.list(input),
+        registry.list({ ...input, inventory: failed, refreshInventory: async () => failed }),
+        registry.list(input),
+      ])
+      expect(before.modules).toHaveLength(1)
+      expect(blocked.modules).toHaveLength(0)
+      expect(restored.modules).toHaveLength(1)
+      const [legacy, additive] = await Promise.all([
+        registry.list(input),
+        registry.list({ ...input, additive: async () => ({ kind: 'unavailable' }) }),
+      ])
+      expect(legacy).not.toBe(additive)
+      const sessions = await Promise.all(
+        ['first', 'second'].map((sessionId) => registry.list({ ...input, sessionId })),
+      )
+      expect(sessions[0]).not.toBe(sessions[1])
+    } finally {
+      release.resolve()
+      registry.close()
+    }
+  })
 
   it.each([1, 2])('shares queued checks, not late arrivals (gate %i)', async (gate) => {
     const { registry, input, entry, style } = batchFixture()

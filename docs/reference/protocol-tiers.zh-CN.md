@@ -56,6 +56,7 @@
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -113,6 +114,7 @@
 - `_agnes/v1/session.integrity`
 - `_agnes/v1/session.readToolDetail`
 - `_agnes/v1/session.deliverables`
+- `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
@@ -229,6 +231,11 @@
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -245,17 +252,21 @@
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+追加界面的批准方法要求受信的管理通道。浏览器客户端模块连接不能更改批准。
+
 ### 客户端模块与皮肤
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### 资源控制
 

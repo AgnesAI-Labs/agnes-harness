@@ -224,7 +224,8 @@ describe('rendered topbar region', () => {
 
     const chat = document.getElementById('view-chat') as HTMLButtonElement
     const trace = document.getElementById('view-trace') as HTMLButtonElement
-    expect(chat.querySelector('.icon')).not.toBeNull()
+    expect(chat.querySelector('svg')).toBeNull()
+    expect(trace.querySelector('svg')).toBeNull()
     expect(trace.querySelector('.session-view-live')).not.toBeNull()
     expect(chat.getAttribute('aria-controls')).toBe('conversation-shell')
     expect(trace.getAttribute('aria-controls')).toBe('trace-panel')
@@ -305,7 +306,6 @@ describe('rendered topbar region', () => {
     const shared = readUiCss(resolve(__dirname, '../../web-ui/src/refinement.css'))
     expect(shared).toContain('.agh-segmented-thumb')
     expect(shared).toContain('var(--ease-fluid-spring)')
-    expect(css).toContain('.topbar-actions::before')
     expect(css).toContain('.session-view-live')
     expect(css).toContain('[data-view-enter="right"]')
     expect(css).toContain('[data-view-enter="left"]')

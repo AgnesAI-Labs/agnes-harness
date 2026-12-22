@@ -55,6 +55,7 @@ function normalizeBrowserOptions(opts: BrowserCreateClientOptions): CreateClient
 function browserControlPlaneMethod(method: string): boolean {
   return (
     method.startsWith('_agnes/v1/packages.') ||
+    method.startsWith('_agnes/v1/additiveUi.') ||
     method.startsWith('_agnes/v1/admin.credentials.') ||
     method === '_agnes/v1/admin.cloud.authorize' ||
     method.startsWith('_agnes/v1/sessionSelection.') ||
@@ -65,6 +66,7 @@ function browserControlPlaneMethod(method: string): boolean {
     method === '_agnes/v1/clientModules.frontendPublication' ||
     method === '_agnes/v1/clientModules.callService' ||
     method === '_agnes/v1/clientModules.callEffect' ||
+    method === '_agnes/v1/clientModules.handoff' ||
     isResourceControlMethod(method)
   )
 }

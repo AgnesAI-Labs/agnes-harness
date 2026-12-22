@@ -76,8 +76,11 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
                 <span class="agh-tooltip-anchor">
                   <button id="sidebar-toggle" class="sidebar-toggle" aria-expanded="true" aria-label="Open sidebar"></button>
                 </span>
+                <div class="task-heading"><h1>Conversation title</h1></div>
               </div>
+              <div class="session-tabs-bar"><button>Report a problem</button></div>
             </div>
+            <div class="workbench-split"><section id="conversation-shell">Conversation</section></div>
             <button id="workbench-action">Workbench action</button>
             <section id="empty-state"></section>
           </main>
@@ -96,6 +99,8 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   const caption = page.locator('#agh-desktop-chrome')
   const brand = page.locator('.sidebar-head')
   const action = page.locator('#workbench-action')
+  const title = page.getByRole('heading', { name: 'Conversation title' })
+  const report = page.getByRole('button', { name: 'Report a problem' })
   const captionBottom = await caption.evaluate((element) => element.getBoundingClientRect().bottom)
   expect(captionBottom).toBeGreaterThan(0)
 
@@ -150,10 +155,23 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
       expect((await action.boundingBox())?.y).toBeGreaterThanOrEqual(captionBottom)
       await expect(caption).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
 
+      const expectAlignedHeader = async () => {
+        for (const control of [title, report]) {
+          const box = await control.boundingBox()
+          expect(box && box.y + box.height / 2).toBe(31)
+        }
+        await report.click({ trial: true })
+      }
+      if (view === 'history') await expectAlignedHeader()
+
       await setWideCollapsed(true)
       expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
       expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
       await toggle.click({ trial: true })
+      if (view === 'history') {
+        await expectAlignedHeader()
+        expect((await title.boundingBox())?.x).toBeGreaterThan(116)
+      }
       await setWideCollapsed(false)
     })
   }

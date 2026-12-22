@@ -1,23 +1,29 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { PackageProfileDirectory } from '@agnes/daemon-admin/packages/index'
-import { BoundWakeService, deliverBoundWake } from '@agnes/daemon-foundation/jobs/bound-wakes'
+import type {
+  ClientModuleHandoffAdmission,
+  ClientModuleHandoffRequest,
+  PackageProfileDirectory,
+} from '@agnes/daemon-admin/packages/index'
+import { BoundWakeService } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
 import type { ManagedSessions } from '@agnes/extension-api'
-import { pluginRowSource } from '@agnes/host'
+import { pluginRowSource, readPackageUiComponentDeclarations } from '@agnes/host'
 import {
   isRuntimePackageEligible,
   type PackageManager,
   parseAgnesPluginEntries,
 } from '@agnes/package-manager'
 import { rpcError, type SessionBtwResult, validateCredential } from '@agnes/protocol'
+import { createBoundWakeDelivery } from './handoff-wakes.js'
 import type { HostInputResolution } from './managed-input-admission.js'
 import { parseResolution } from './managed-input-resolution.js'
 import type { ManagedSessionCaller } from './managed-sessions.js'
 import type { WorkerRegistry } from './registry.js'
 import { workerProfileServices, workerWakeBindings } from './service-worker.js'
+import type { TaskHandoffEngine } from './task-handoffs.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** The session key the worker's profile-scope producers send under (worker-runtime profile-*-producer.ts). */
@@ -206,7 +212,7 @@ function createChannelInteractionAdmission(
 }
 
 /** Current inventory admission and durable original-session notification delivery. */
-export function createSupervisorProfileServices(input: {
+export type SupervisorProfileServicesInput = {
   runtime: { manager: PackageManager; profileDirectory: PackageProfileDirectory } | undefined
   profile: string
   pool: WorkerPool
@@ -216,7 +222,14 @@ export function createSupervisorProfileServices(input: {
   ownership: Pick<SessionPrincipalOwnership, 'resolve'>
   workspaces: Pick<WorkspaceCatalog, 'restoreBinding'>
   registry: WorkerRegistry
-}) {
+  handoffs?: {
+    engine: TaskHandoffEngine
+    directory: string
+    authorize(request: ClientModuleHandoffRequest): Promise<ClientModuleHandoffAdmission>
+  }
+}
+
+export function createSupervisorProfileServices(input: SupervisorProfileServicesInput) {
   const profileAuthority = async (identity: { packageId: string; integrity: string }) => {
     if (!input.runtime) throw rpcError('CAPABILITY_DENIED')
     const directory = await input.runtime.profileDirectory(input.profile)
@@ -293,11 +306,17 @@ export function createSupervisorProfileServices(input: {
     )
   }
   const internalProducers = new WeakMap<object, { owner: string; integrity: string }>()
+  const handoffs = input.handoffs
   const boundWakes = input.repo
     ? new BoundWakeService({
         repo: input.repo,
         profileHash: input.profileHash,
         clock: input.clock,
+        uiComponentDeclarations: async (sessionId, packageId) => {
+          if (!input.runtime) return []
+          const directory = await input.runtime.profileDirectory(input.profile)
+          return readPackageUiComponentDeclarations(directory, sessionId, packageId)
+        },
         resolve: async (bindingId, credential) => {
           const producer =
             credential && typeof credential === 'object' ? internalProducers.get(credential) : undefined
@@ -314,47 +333,18 @@ export function createSupervisorProfileServices(input: {
           }
           return { binding, active }
         },
+        ...(handoffs
+          ? {
+              async enqueueHandoff(binding, wakeId, credential, insert) {
+                if (!credential || typeof credential !== 'object' || !internalProducers.has(credential))
+                  throw rpcError('CAPABILITY_DENIED')
+                await handoffs.engine.registerWake(binding, wakeId, handoffs.authorize, insert)
+              },
+            }
+          : {}),
       })
     : undefined
-  const boundWake = (job: Parameters<typeof deliverBoundWake>[0], signal: AbortSignal) =>
-    deliverBoundWake(job, signal, {
-      requireTarget: wakeBindings.require,
-      deliver: async (target, commandId, event, deliverySignal) => {
-        if (!input.ownership.resolve(target.sessionId)) throw rpcError('CAPABILITY_DENIED')
-        const binding = await input.workspaces.restoreBinding(target.sessionId)
-        await wakeBindings.require(target.bindingId)
-        const entry = await input.registry.open({
-          key: target.sessionId,
-          cwd: binding.canonicalRoot,
-          binding,
-          resume: true,
-        })
-        deliverySignal.throwIfAborted()
-        await wakeBindings.require(target.bindingId)
-        const seq = await entry.session.deliverSystemInput({
-          commandId,
-          laneId: target.laneId,
-          generationId: target.generationId,
-          targetActorId: target.actorId,
-          ...(target.actorOrg !== undefined ? { targetActorOrg: target.actorOrg } : {}),
-          actor: {
-            id: target.producerOwner,
-            org: 'local',
-            role: 'extension',
-            deptPath: [],
-            attrs: {},
-          },
-          system: {
-            source: target.producerOwner,
-            type: event.name,
-            data: event.data ?? null,
-            summary: event.summary,
-          },
-        })
-        if (!entry.inflight) await entry.session.run({ until: 'turn-end', signal: deliverySignal })
-        return seq
-      },
-    })
+  const { boundWake, handoffApprovalRevoked } = createBoundWakeDelivery(input, wakeBindings)
   const ownedWake = async (params: unknown) => {
     const p = params as {
       owner?: string
@@ -381,6 +371,18 @@ export function createSupervisorProfileServices(input: {
     channelInteraction,
     features: ['services.profile.v1', 'store.owned.v1', ...(boundWakes ? ['jobs.bound-wake.v1'] : [])],
     ownedWake,
+    handoffInputAdmission(sessionId: string, params: unknown) {
+      if (!params || typeof params !== 'object' || !('first' in params)) return false
+      if (!handoffs) return params.first === false
+      if (handoffs.engine.inputAdmission(sessionId, params)) return true
+      if (params.first !== false) return false
+      const pending = handoffs.engine.pending(sessionId)
+      if (!pending) return false
+      // Core holds the inbox lock here. First-wake delivery takes the package lock before Core.
+      if (!handoffApprovalRevoked(pending.proof)) return false
+      handoffs.engine.refuse(pending, 'HANDOFF_TARGET_REVOKED')
+      return true
+    },
     managedSessionAuthority,
     /** Whether a grant key's package is installed, enabled and trusted: held owner inputs wait while it is not. */
     managedSessionEnabled: async (owner: string): Promise<boolean> => {

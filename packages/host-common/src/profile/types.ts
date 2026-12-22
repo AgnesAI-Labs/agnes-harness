@@ -206,6 +206,7 @@ export type LockState = {
 export type ProfileInputs = {
   adminBundles?: readonly string[]
   bundleCatalog?: BundleCatalog
+  packageSharedTools?: Readonly<Record<string, readonly string[]>>
   builtin: string
   user?: RuntimeProfileManifest
   workspaceOverlay?: ProfileFragment
@@ -258,6 +259,7 @@ export type ResolvedProfile = Readonly<{
   composition?: CompositionPatch
   compositionSources?: Readonly<Record<string, CompositionSource>>
   bundleCatalog?: BundleCatalog
+  packageSharedTools?: Readonly<Record<string, readonly string[]>>
   bundlePresets?: Record<string, PresetDoc>
   name: string
   schemaVersion: number

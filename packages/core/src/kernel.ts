@@ -185,6 +185,9 @@ export type { RuntimePromptPreload } from './runtime/current.js'
 export type SessionOptions = {
   context?: ContextSessionOpen
   scopedPermission?: boolean
+  uiComponentDeclarations?: import('./execution/turn/navigation-card.js').UiComponentDeclarationsLookup
+  /** Trusted Host input gate, evaluated under the Core inbox writer lock. */
+  inputAdmission?: SessionDeps['inputAdmission']
   roleDelegation?: RoleDelegation
   /**
    * Hold calls whose shell text trips an outward command rule for a person, and refuse terminals and
@@ -239,12 +242,8 @@ export type SessionOptions = {
   delegation?: NonNullable<SessionStart['delegation']>
 }
 
-const NO_LOG: Logger = {
-  debug: () => undefined,
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-}
+const noop = () => undefined
+const NO_LOG: Logger = { debug: noop, info: noop, warn: noop, error: noop }
 // A far-future, unbounded grant. The `lease` field on HookContext exists for turn-scoped events
 // (tool_call, before_step, ...) where an extension's remaining execution budget is meaningful; the
 // three lifecycle events dispatched below (session_start / resources_discover / shutdown) share the
@@ -683,6 +682,8 @@ export class Kernel {
       memory = this.o.memoryFor?.({ key, workspaceRoot, child })
       session = new SessionImpl({
         ...contextSessionPorts(context, log),
+        ...(so.uiComponentDeclarations ? { uiComponentDeclarations: so.uiComponentDeclarations } : {}),
+        ...(so.inputAdmission ? { inputAdmission: so.inputAdmission } : {}),
         ...(this.o.commandPathScopeFor
           ? {
               commandPathScope: this.o.commandPathScopeFor({

@@ -10,6 +10,7 @@ export const VENDOR_ENTRY_NAMES = new Set([
   'antd-zh-cn',
   'conversation',
   'pdf-preview',
+  'mermaid-preview',
   'x',
   'cordis',
   'web-client',

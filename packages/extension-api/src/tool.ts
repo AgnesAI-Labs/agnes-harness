@@ -161,7 +161,12 @@ export type ToolResult = CommandReceipt & {
     | { type: 'ref'; ref: ArtifactRef; mime?: string }
   >
   isError?: boolean
-  details?: JsonValue // for the UI and slots only; never enters the model's view
+  /**
+   * For the UI and slots only; never enters the model's view.
+   * Tools may attach a read-only inline navigation card (built-in `detail-card` or a declared
+   * read-only custom component) under `details.navigationCard` matching `NavigationCardPayload`.
+   */
+  details?: JsonValue
   terminate?: boolean // end the turn after this call
   structured?: unknown // machine-readable payload alongside content; mirrors tool/result.data.structured on the wire
 }
@@ -428,6 +433,9 @@ export interface ToolContext {
     create?(path: string, data: Bytes): Promise<{ size: number; sha256: string }>
     list(path: string): Promise<FsEntry[]>
     stat(path: string): Promise<FsStat>
+    /** Lexical filter only. Pass listed only for a name just returned by fs.list on its parent.
+     * Actual stat, list and read independently enforce the canonical path policy. */
+    maySearch?(path: string, listed?: boolean): boolean
     /** Revision of a snapshot-backed read, when the filesystem supplies one. */
     resolveResource?(path: string): Promise<string | undefined>
     revision?(path: string): Promise<string | undefined>

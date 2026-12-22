@@ -33,32 +33,21 @@ const permissionPurposes = new Set([
 
 export const isPermissionPurpose = (purpose: string) => permissionPurposes.has(purpose)
 
-/** Business consent has one explicit approving option and a declared signature value.
- * Prefer English, otherwise the first locale by code point; never translate or invent a value. */
-function businessConfirmationResponse(options: readonly string[], presentation?: DecisionPresentation) {
-  if (options.length !== 2 || !options.includes('allowed-once') || !options.includes('rejected'))
-    return undefined
-  const locales = Object.keys(presentation ?? {}).sort()
-  if (!locales.length || locales.some((locale) => !presentation?.[locale]?.responseValue?.trim()))
-    return undefined
-  return presentation![locales.includes('en') ? 'en' : locales[0]!]!.responseValue
-}
-
-/** Only trusted permission entry points may supply category=permission. Content questions never auto-answer. */
+/**
+ * Only trusted permission entries can be answered automatically. A business signature is
+ * always a question, even when a plugin offers the same buttons as a permission request.
+ */
 export function automaticPermissionDecision(
   context: Pick<PermissionContext, 'policy' | 'actor'> | undefined,
   purpose = 'permission',
   options: readonly string[] = ['allowed-once', 'rejected'],
   category: 'permission' | 'question' = 'permission',
-  presentation?: DecisionPresentation,
+  _presentation?: DecisionPresentation,
 ) {
-  const business = purpose === 'business.confirm'
-  const value = business ? businessConfirmationResponse(options, presentation) : null
   if (
     context?.policy !== 'full-access' ||
-    (business
-      ? value === undefined || ['system', 'agent'].includes(context.actor.role)
-      : category !== 'permission' || !permissionPurposes.has(purpose)) ||
+    category !== 'permission' ||
+    !isPermissionPurpose(purpose) ||
     !options.includes('allowed-once')
   )
     return undefined
@@ -67,14 +56,9 @@ export function automaticPermissionDecision(
     reason: 'full-access' as const,
     answeredBy: {
       ...structuredClone(context.actor),
-      role: business ? context.actor.role : 'system',
-      attrs: {
-        ...structuredClone(context.actor.attrs),
-        permissionPolicy: 'full-access',
-        ...(business ? { confirmationMode: 'auto-confirmed under full access' } : {}),
-      },
+      role: 'system',
+      attrs: { ...structuredClone(context.actor.attrs), permissionPolicy: 'full-access' },
     },
-    ...(business ? { responseValue: value } : {}),
   }
 }
 

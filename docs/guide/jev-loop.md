@@ -20,7 +20,7 @@ The loop needs both a Jev route and an ordinary conversation model. The `state` 
 
 ## Configure the Jev route
 
-**In the settings page (recommended).** Add the Jev endpoint under Settings → Models & accounts → **Advanced: decision models and task models** → **Decision models**, as described in [Settings page](typesafe-jev.md#settings-page). The route that the page creates is named `account-<id>`; the entry's summary line shows the full name after the adapter name. Copy that name into the plugin's `jev.route` setting (next section). The plugin's default `jev.route` is `jev`, which does not match a page entry. Also check that `jev.model` is one of the model ids you saved on the entry; the default is `typesafe/jev-1.13-20260917`.
+**In the settings page (recommended).** Add the Jev endpoint under **Settings → Models & accounts → Specialized models → Decision models**, as described in [Settings page](typesafe-jev.md#settings-page). The route that the page creates is named `account-<id>`; the entry's summary line shows the full name after the adapter name. Copy that name into the plugin's `jev.route` setting (next section). The plugin's default `jev.route` is `jev`, which does not match a page entry. Also check that `jev.model` is one of the model ids you saved on the entry; the default is `typesafe/jev-1.13-20260917`.
 
 **In the user profile (headless or scripted use).** Declare the route in `AGH_HOME/profiles/<profile>/profile.yaml`, under `provider.routes`, using the route shown in [Profile route](typesafe-jev.md#profile-route). With the route name `jev`, the plugin's default `jev.route` matches it. This only works for a home where Settings does not manage any account: once an account is saved in Settings, the settings service supplies the whole `provider` block and the routes in `profile.yaml` are no longer used, so the plugin cannot find its route. In that case use the settings page.
 
@@ -36,9 +36,9 @@ Other places do not work:
 
 Jev is an optional package of the distribution, so it is not installed until you install it. Settings has no separate switch for it.
 
-1. Open **Plugins → Marketplace**, search for **Jev Agent Loop** (its card is tagged **Running modes**) and choose **Install**.
+1. Open **Plugins → Plugin marketplace**, search for **jev** (its card is tagged **Running modes**) and choose **Install**.
 2. AGH checks the package and opens a review page. Choose **Install and enable**: this installs, trusts and enables exactly the version you reviewed. **Install only** installs it without enabling. If the page offers only **Install**, your account cannot trust or enable plugins.
-3. The package now appears on the **Plugins** page. Open **Jev Agent Loop** and use its **Settings** tab to fill in `jev.route` and `jev.model` (table below), then choose **Save configuration**. Changes apply to new sessions.
+3. The package now appears on the **Plugins → Installed** page. Open **jev** and use its **Settings** tab to fill in `jev.route` and `jev.model` (table below), then choose **Save configuration**. Changes apply to new sessions.
 
 The loop appears in the loop lists described in [Choose the loop](#choose-the-loop) only after it is installed and enabled.
 
@@ -100,7 +100,7 @@ An explicit choice wins over the admin default, which wins over the profile, whi
 ## What you see
 
 - The admin loop list and the new-session loop picker show `agnes.jev@0.1.0` next to the default loop. The picker appears once two or more loops are available.
-- **Plugins** lists the installed package, and its **Settings** tab holds the configuration page. The providers panel lists `typesafe-systemone` as **Payload requests only, no chat**.
+- **Plugins** lists the installed package, and its **Settings** tab holds the configuration page. The providers panel lists `typesafe-systemone` as **TypeSafe Decision (workflow)** and **Background task model, not for chat**.
 - The conversation looks like one run by the default loop, with two differences: the notes the loop adds to a conversation-model request appear as runtime context, and a tool call that Jev chose directly follows an assistant message with no text. When the conversation model writes text before a call, the transcript keeps up to 8 KiB of it.
 - The cost breakdown shows one **Side model call** row for each Jev call. A call whose usage was not reported is marked as estimated.
 - The loop's own telemetry events (`jev.decide`, `jev.step`, `jev.metrics`) are kept in the session history and exports. The conversation view does not show them.

@@ -224,10 +224,12 @@ export function Dock({ context }: { context: UiExtensionContext }) {
   const remote = Boolean(selectedRemoteOrigin())
   const panels = useMemo(() => {
     void registryVersion
-    // Filter before selection and navigation so a saved browser tab cannot reopen in the cloud.
-    return [...workbenchPanels.entries(), ...applicationPanels]
-      .filter((panel) => !remote || panel.edge !== 'right' || panel.id !== 'browser')
-      .sort((a, b) => a.order - b.order)
+    const registered = workbenchPanels.entries()
+    const legacy = [...registered.filter((panel) => !workbenchPanels.isAdditive(panel)), ...applicationPanels]
+    return [
+      ...legacy.sort((a, b) => a.order - b.order),
+      ...registered.filter((panel) => workbenchPanels.isAdditive(panel)),
+    ].filter((panel) => !remote || panel.edge !== 'right' || panel.id !== 'browser')
   }, [registryVersion, applicationPanels, remote])
   const getPanel = useCallback((id: string) => panels.find((panel) => panel.id === id), [panels])
   // A tab count changes without the dock's context changing (a poll, a session client update).
@@ -518,6 +520,13 @@ export function Dock({ context }: { context: UiExtensionContext }) {
                 aria-expanded={showing}
                 aria-pressed={showing}
                 aria-label={t(`workbench.${edge}`)}
+                icon={
+                  edge === 'right' ? (
+                    <Icon name="workbench-monitor" size={20} />
+                  ) : (
+                    <Icon name="terminal" size={18} />
+                  )
+                }
                 onClick={() => {
                   if (extension) {
                     closeExtension()
@@ -537,12 +546,7 @@ export function Dock({ context }: { context: UiExtensionContext }) {
                       host?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus(),
                     )
                 }}
-              >
-                <span className="workbench-toggle-icon" aria-hidden="true">
-                  <Icon name={edge === 'right' ? 'panel-right' : 'terminal'} size={18} />
-                  {edge === 'right' && <span className="workbench-toggle-pane" />}
-                </span>
-              </Button>
+              />
             </Tooltip>
             {host &&
               createPortal(

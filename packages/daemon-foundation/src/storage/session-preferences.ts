@@ -39,7 +39,12 @@ export class SessionPreferencesStore {
     }
   }
 
-  rename(sessionId: string, title: string, incarnation?: string): SessionPreferences {
+  private writeTitle(
+    sessionId: string,
+    title: string,
+    initial: boolean,
+    incarnation?: string,
+  ): SessionPreferences {
     const normalized = title.trim()
     if (
       !normalized ||
@@ -53,6 +58,7 @@ export class SessionPreferencesStore {
     const table = this.table
     if (table)
       table.transaction(() => {
+        if (initial && this.get(sessionId).title) return
         table.exec(
           `INSERT INTO session_preferences (session_key, title) VALUES (?, ?)
        ON CONFLICT(session_key) DO UPDATE SET title = excluded.title`,
@@ -66,8 +72,17 @@ export class SessionPreferencesStore {
           ])
         else table.exec('DELETE FROM session_title_instances WHERE session_key=?', [sessionId])
       })
-    else this.memory.set(sessionId, { ...this.get(sessionId), title: normalized })
+    else if (!initial || !this.get(sessionId).title)
+      this.memory.set(sessionId, { ...this.get(sessionId), title: normalized })
     return this.get(sessionId)
+  }
+
+  rename(sessionId: string, title: string, incarnation?: string): SessionPreferences {
+    return this.writeTitle(sessionId, title, false, incarnation)
+  }
+
+  initializeTitle(sessionId: string, title: string): SessionPreferences {
+    return this.writeTitle(sessionId, title, true)
   }
 
   /** Archiving unpins in the same statement, so an archived session is never in the pinned group. */

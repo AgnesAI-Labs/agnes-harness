@@ -213,6 +213,7 @@ export type FsOps = {
   authorizeWrite?(path: string, createTarget?: string | null): Promise<void>
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   rm?(path: string, opts?: { recursive?: boolean }): Promise<void>
+  maySearch?(path: string, listed?: boolean): boolean
   resolveResource?(path: string): Promise<string | undefined>
   preflight?(path: string, mode: 'read' | 'write'): Promise<void>
   /**
@@ -347,7 +348,7 @@ export function buildToolContext(
   const publicFetch = d.publicFetch
   // Every call gets one: a memory write and a Host-owned port can both prove a refusal before effect.
   const effects = new ToolEffectScope()
-  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned } = checkpointedFiles(
+  const { checkpoints, checkpointWrite, workspaceFiles, writeVersioned, maySearch } = checkpointedFiles(
     d,
     effects,
     call.signal,
@@ -818,6 +819,7 @@ export function buildToolContext(
         : {}),
       list: (path) => files.list(resource(path)),
       stat: (path) => files.stat(resource(path)),
+      ...(maySearch ? { maySearch } : {}),
       ...(d.boundResources || files.resolveResource
         ? {
             resolveResource: async (path: string) =>

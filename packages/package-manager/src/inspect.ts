@@ -36,7 +36,8 @@ import {
   parseAgnesPluginEntries,
   parseAgnesPluginProvides,
 } from './plugin-manifest.js'
-import { checkCancelled } from './ports.js'
+import { checkCancelled, type OperationOptions } from './ports.js'
+import { parsePackageSharedTools } from './shared-tools-contract.js'
 import { readBundleMainSkill } from './skill-source.js'
 import { resolveSkins } from './skin-assets.js'
 import { type FetchedSource, hashDirectory, type PackageSource } from './sources.js'
@@ -194,6 +195,39 @@ export async function inspectStaged(
   return { preview: result.preview, treeIntegrity }
 }
 
+type VerifiedCandidate = {
+  directory: string
+  preview: PackagePreview
+  treeIntegrity: string
+}
+
+export type InspectOptions = OperationOptions & {
+  onVerifiedAdditiveCandidate?: (input: VerifiedCandidate) => Promise<void>
+}
+
+export function observeAdditiveCandidate(
+  options: InspectOptions,
+  directory: string,
+  preview: PackagePreview,
+  treeIntegrity: string,
+): Promise<void> | undefined {
+  if (
+    !options.onVerifiedAdditiveCandidate ||
+    preview.blockers.length ||
+    !preview.contributions.some(
+      (item) => item.kind === 'client' && 'client' in item && item.client.supportsAdditiveUi === true,
+    )
+  )
+    return
+  return options.onVerifiedAdditiveCandidate({ directory, preview, treeIntegrity }).then(() => {
+    if (
+      hashDirectory(directory, { exclude: [], ...(options.signal ? { signal: options.signal } : {}) }) !==
+      treeIntegrity
+    )
+      throw new PackageError('E_LOCK_MISMATCH', 'additive review staging tree changed')
+  })
+}
+
 /** Internal same-round reuse only: the caller must have just hashed this directory synchronously.
  * Never carry this digest across an await, import, copy or publication boundary. */
 export function inspectVerifiedTree(
@@ -246,6 +280,7 @@ export function inspectVerifiedTree(
           'provides',
           'application',
           'bundles',
+          'sharedTools',
           'hostProvidedExternals',
         ].includes(k),
     )
@@ -395,6 +430,7 @@ export function inspectVerifiedTree(
         rowId: item.rowId,
         path: item.path,
         ...(client ? { client: normalizeClientContribution(client) } : {}),
+        ...(client?.supportsAdditiveUi === true ? { authoredClientFields: Object.keys(client).sort() } : {}),
         ...(manifest.contributes?.skins ? { skins: manifest.contributes.skins } : {}),
       }),
     )
@@ -402,6 +438,14 @@ export function inspectVerifiedTree(
   for (const raw of array(metadata.contributions)) {
     const c = contribution(raw)
     if (c.kind === 'extension' || c.kind === 'surface') invalid('contribution-kind')
+    if (
+      c.kind === 'client' &&
+      'client' in c &&
+      (c.client.supportsAdditiveUi !== undefined ||
+        c.client.handoffs !== undefined ||
+        c.authoredClientFields !== undefined)
+    )
+      invalid('additive-client-descriptor-required')
     containedEntry(input.dir, c.path, 'file', 'package.json')
     contributions.push(c)
   }
@@ -466,6 +510,12 @@ export function inspectVerifiedTree(
   const agents = entries
     .flatMap((entry) => (entry.document.launch ? [{ ref: entry.id, launch: entry.document.launch }] : []))
     .sort((a, b) => compare(a.ref, b.ref))
+  for (const item of contributions) {
+    if (!('client' in item)) continue
+    for (const action of item.client?.handoffs ?? []) {
+      if (!agents.some((agent) => agent.ref === action.agent)) invalid('handoff-agent-not-declared')
+    }
+  }
 
   let application: import('@agnes/protocol').ApplicationTemplate | undefined
   try {
@@ -485,6 +535,15 @@ export function inspectVerifiedTree(
       }
   } catch (error) {
     invalid(error instanceof Error ? error.message : 'application')
+  }
+  let sharedTools: readonly string[] | undefined
+  try {
+    sharedTools = parsePackageSharedTools(String(pkg.name), metadata.sharedTools, {
+      plugins,
+      hasBundles: bundles !== undefined,
+    })
+  } catch {
+    invalid('shared-tools')
   }
   contributions.sort((a, b) => compare(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`))
   if (new Set(contributions.map((c) => `${c.kind}:${c.id}`)).size !== contributions.length)
@@ -508,8 +567,14 @@ export function inspectVerifiedTree(
   if (input.source.type === 'workspace')
     blockers.push({ code: 'policy', references: ['use-trust-workspace'] })
   const capabilityDiff = diff(contributions, input.previous, String(pkg.name), fetched.dependencies)
-  const currentAtoms = new Set(capabilityAtoms(declaredCapabilities)),
-    previousAtoms = new Set(capabilityAtoms(input.previous?.declaredCapabilities))
+  const currentAtoms = new Set([
+      ...capabilityAtoms(declaredCapabilities),
+      ...(sharedTools ?? []).map((name) => `sharedTools:${name}`),
+    ]),
+    previousAtoms = new Set([
+      ...capabilityAtoms(input.previous?.declaredCapabilities),
+      ...(input.previous?.sharedTools ?? []).map((name) => `sharedTools:${name}`),
+    ])
   capabilityDiff.added.push(...difference(currentAtoms, previousAtoms))
   capabilityDiff.removed.push(...difference(previousAtoms, currentAtoms))
   const warnings = previewWarnings(fetched, pkg.license, capabilityDiff, input.previous !== undefined)
@@ -534,6 +599,7 @@ export function inspectVerifiedTree(
     preflight,
     ...(application ? { application } : {}),
     ...(agents.length ? { agents } : {}),
+    ...(sharedTools ? { sharedTools: [...sharedTools] } : {}),
     contributions,
     presentation: presentPluginRows(plugins, {
       packageId: String(pkg.name),
@@ -552,6 +618,7 @@ export function inspectVerifiedTree(
       contributions,
       agents,
       ...(application ? { application } : {}),
+      ...(sharedTools ? { sharedTools } : {}),
       dependencies: fetched.dependencies,
       ...(declaredCapabilities === undefined ? {} : { declaredCapabilities }),
     }),

@@ -126,9 +126,11 @@ export async function openBoundWorkspace(
   })
   const authority = o.roleDelegation ? roleAuthority(o.roleDelegation) : undefined
   const runtimePreset = roleWorkspacePreset(resolvedPreset.doc, authority)
+  const ordinary = !o.parent && !o.roleDelegation && !o.delegation && !o.outwardCommandRules
   const origin = {
     chain: resolvedPreset.chain,
     ...(resolvedPreset.permission ? { permission: resolvedPreset.permission } : {}),
+    ordinaryFullAccess: ordinary && resolvedPreset.permission === 'full-access',
   }
   let ceiling = authority?.filesystem
   if (o.resumePermission && isPermission(originalPermission) && originalPermission !== o.permission) {
@@ -137,7 +139,10 @@ export async function openBoundWorkspace(
       permission: originalPermission,
     })
     const prior = await workspaceRuntimes.open(binding, (invocation) =>
-      openWorkspaceRuntime(binding, original.doc, invocation, undefined, original),
+      openWorkspaceRuntime(binding, original.doc, invocation, undefined, {
+        ...original,
+        ordinaryFullAccess: ordinary && original.permission === 'full-access',
+      }),
     )
     try {
       if (!prior.verifySession)

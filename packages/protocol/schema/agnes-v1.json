@@ -3692,6 +3692,12 @@
         "nextAfterSeq": { "type": "integer", "minimum": 0 }
       }
     },
+    "SessionNavigationCardsParams": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsParams"
+    },
+    "SessionNavigationCardsResult": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsResult"
+    },
     "SlotFillView": {
       "type": "object",
       "additionalProperties": false,
@@ -6642,6 +6648,14 @@
           "minLength": 1,
           "maxLength": 4096
         }
+      }
+    },
+    "WorkspaceEnsureParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$" }
       }
     },
     "WorkspaceAddResult": {

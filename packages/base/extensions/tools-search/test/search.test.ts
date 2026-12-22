@@ -411,14 +411,27 @@ describe('search access scope', () => {
     const args = { path, pattern: tool.name === 'grep' ? 'external match' : '**/*.ts' }
     const full = { ...ctx, session: { ...ctx.session, fullAccess: true } }
     const permitted = await tool.execute(args, full)
+    const granted = {
+      ...ctx,
+      fs: { ...ctx.fs, maySearch: (p: string) => p === path || p.startsWith(prefix) },
+    }
+    // A read-only grant outside the workspace must work through the file port even if the
+    // shell cannot reach it. The native and file walkers report different traversal notes.
+    const restricted = await tool.execute(args, {
+      ...granted,
+      exec: async () => {
+        throw new Error('external read grants cannot be passed to a process')
+      },
+    })
+    expect(restricted.isError).toBeUndefined()
+    const rows = (result: typeof permitted) =>
+      textOf(result)
+        .split('\n')
+        .filter((line) => !line.startsWith('['))
+    expect(rows(restricted)).toEqual(rows(permitted))
     expect.soft(permitted.isError).toBeUndefined()
     expect
-      .soft(
-        textOf(permitted)
-          .split('\n')
-          .filter((line) => !line.startsWith('['))
-          .join('\n'),
-      )
+      .soft(rows(permitted).join('\n'))
       .toBe(
         tool.name === 'grep'
           ? 'external.ts:1:external match\nnested/second.ts:1:external match'
@@ -487,6 +500,47 @@ describe('ls', () => {
     expect(r.isError).toBeUndefined()
   })
 
+  it.each([false, true])('searches the provider view of memory with full access %s', async (fullAccess) => {
+    const root = '/private/memory/workspace'
+    const file = `${root}/MEMORY.md`
+    const ctx = ctxOf({ files: { [file]: 'visible match' } })
+    const selected: ToolContext = {
+      ...ctx,
+      session: { ...ctx.session, fullAccess },
+      fs: { ...ctx.fs, [Symbol.for('agnes.fs.memoryRoot')]: root, maySearch: () => false },
+      exec: async (argv) => ({
+        code: 0,
+        truncated: false,
+        stderr: '',
+        stdout: argv.includes('--files')
+          ? `${file}\0`
+          : JSON.stringify({
+              type: 'match',
+              data: { path: { text: file }, lines: { text: 'hidden match' }, line_number: 1 },
+            }),
+      }),
+    }
+    const grep = TOOLS_SEARCH.find((tool) => tool.name === 'grep')!
+    for (const path of [root, file]) {
+      const result = await grep.execute({ path, pattern: 'match' }, selected)
+      expect(textOf(result)).toContain('MEMORY.md:1:visible match')
+      expect(textOf(result)).not.toContain('hidden match')
+    }
+    if (fullAccess) {
+      const broad = await grep.execute(
+        { path: '/private', pattern: 'match' },
+        {
+          ...selected,
+          fs: { ...selected.fs, maySearch: (path) => !path.startsWith(root) },
+        },
+      )
+      expect(textOf(broad)).not.toContain('hidden match')
+      expect(textOf(broad)).toContain('denied by policy')
+      const denied = await lsTool.execute({ path: '/private/locked' }, selected)
+      expect(denied.details).toMatchObject({ code: 'E_FS_DENIED' })
+      expect(textOf(denied)).not.toContain('完全权限')
+    }
+  })
   it.each([false, true])('refuses and hides denied entries with full access %s', async (fullAccess) => {
     const ctx = ctxOf({ files: { 'secrets/key.txt': '', 'src/a.ts': '', 'sessions.db': '' } })
     const selected = { ...ctx, session: { ...ctx.session, fullAccess } }
@@ -499,6 +553,10 @@ describe('ls', () => {
     expect(textOf(root)).not.toContain('secrets')
     expect(textOf(root)).not.toContain('sessions.db')
     expect(textOf(root)).toContain('2 entries not listed')
+    const business = { ...selected, fs: { ...ctx.fs, maySearch: (p: string) => !p.endsWith('/sessions.db') } }
+    expect(textOf(await lsTool.execute({}, business))).toContain('secrets/')
+    expect(textOf(await lsTool.execute({}, business))).not.toContain('sessions.db')
+    expect(textOf(await findTool.execute({ pattern: '**' }, business))).toContain('secrets/key.txt')
   })
 
   it('reports a listing failure rather than throwing', async () => {

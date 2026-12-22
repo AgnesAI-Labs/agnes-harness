@@ -1,6 +1,62 @@
 import { expect, test } from './fixtures.js'
 import { chooseWorkspace, homePage, preferences } from './ui.js'
 
+test('both plugin catalogs keep the toolbar visible and use the light reference colors', async ({
+  page,
+  runtime,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 640 })
+  await preferences(page, 'zh-CN')
+  await page.goto(new URL('/?page=plugins&tab=plugins', runtime.url).href)
+  const panel = page.locator('.plugins-page-panel[data-plugin-tab="plugins"]')
+  await expect(panel).toBeVisible()
+  await expect(page.getByTestId('plugins-tab-market')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  await expect(panel.getByTestId('plugin-filter')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  const sourceFilter = panel.locator('.plugin-source-filter')
+  await expect(sourceFilter.getByRole('combobox')).toHaveCSS('color', 'rgb(66, 70, 86)')
+  await expect(sourceFilter.locator('svg')).toHaveCSS('color', 'rgb(177, 177, 177)')
+  await expect(panel.getByRole('button', { name: '网页浏览', exact: true })).toHaveCSS(
+    'color',
+    'rgb(25, 28, 29)',
+  )
+
+  const scrollport = page.locator('#home-page')
+  const tabs = page.locator('.plugins-page-tabs')
+  const tablist = tabs.getByRole('tablist')
+  const scrollTo = (top: number) =>
+    scrollport.evaluate((element, position) => {
+      element.scrollTop = position
+    }, top)
+  for (const tab of ['plugins', 'market']) {
+    const catalog = page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)
+    if (tab === 'market') {
+      await page.getByTestId('plugins-tab-market').click()
+      const titles = catalog.locator('.plugins-page-card-title')
+      await expect(titles.nth(1)).toBeVisible()
+      for (const title of await titles.all()) {
+        await expect(title).toHaveCSS('color', 'rgb(25, 28, 29)')
+      }
+    }
+    const toolbar = catalog.getByTestId('plugin-toolbar')
+    const top = (await scrollport.boundingBox())?.y ?? 0
+    for (const offset of [160, 230]) {
+      // Catalog hydration can finish asynchronously after the active panel first becomes visible.
+      await expect
+        .poll(async () => {
+          await scrollTo(offset)
+          return (await toolbar.boundingBox())?.y
+        })
+        .toBeCloseTo(top, 0)
+      await expect.poll(() => scrollport.evaluate((element) => element.scrollTop)).toBe(offset)
+      expect((await tablist.boundingBox())?.y).toBeLessThan(top + 8)
+    }
+    await expect(catalog.getByTestId('plugin-filter')).toBeInViewport()
+    expect(await tabs.evaluate((element) => getComputedStyle(element, '::after').backgroundColor)).toBe(
+      'rgb(250, 250, 250)',
+    )
+  }
+})
+
 test('plugin tabs preserve search and the reading position across pointer and history navigation', async ({
   page,
   runtime,

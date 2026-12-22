@@ -529,6 +529,70 @@ it('carries only the verified installed annotation and leaves the lock-derived i
   })
 })
 
+it('shares fresh verification only while waiting for the lock and for the same purpose', async () => {
+  const f = await currentFixture()
+  const fresh = () => f.manager.inventory(f.profileDir, { fresh: true })
+  const queued = await withLock(f.profileDir, async () => [
+    ...Array.from({ length: 5 }, fresh),
+    f.manager.inventory(f.profileDir, { fresh: true, purpose: 'asset-delivery' }),
+  ])
+  const [first, ...rest] = await Promise.all(queued)
+  expect(rest.pop()).not.toBe(first)
+  for (const result of rest) expect(result).toBe(first)
+  expect(await fresh()).not.toBe(first)
+
+  // Finishing a scan must leave the next waiting batch available to join.
+  const running = fresh()
+  // Queue the barrier before the next scan so the FIFO lock still holds that scan when we join.
+  const barrier = withLock(f.profileDir, async () => {
+    await running
+    return [fresh()]
+  })
+  const waiting = fresh()
+  const [joining] = await barrier
+  const [next, joined] = await Promise.all([waiting, joining])
+  expect(joined).toBe(next)
+
+  const file = join(f.directory, 'index.mjs')
+  const original = readFileSync(file)
+  writeFileSync(file, 'invalid')
+  const failed = await withLock(f.profileDir, async () => [fresh(), fresh()])
+  const [one, two] = await Promise.allSettled(failed)
+  expect(one).toMatchObject({ status: 'rejected', reason: { code: 'E_PACKAGE_INTEGRITY' } })
+  if (one?.status !== 'rejected' || two?.status !== 'rejected') throw Error('expected both reads to fail')
+  expect(two.reason).toBe(one.reason)
+  writeFileSync(file, original)
+  expect(await fresh()).toEqual(first)
+})
+
+it.each([false, true])('rejects a late fresh reader after hashing old bytes (queued: %s)', async (queued) => {
+  const f = await currentFixture()
+  const hashed = deferred<void>()
+  const release = deferred<void>()
+  const hash = sources.hashDirectoryAsync
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (directory, options) => {
+    const digest = await hash(directory, options)
+    if (directory === f.directory) {
+      hashed.resolve()
+      await release.promise
+    }
+    return digest
+  })
+  const fresh = () => f.manager.inventory(f.profileDir, { fresh: true })
+  try {
+    const [first] = queued ? await withLock(f.profileDir, async () => [fresh()]) : [fresh()]
+    await hashed.promise
+    writeFileSync(join(f.directory, 'index.mjs'), 'changed after hashing')
+    const late = fresh()
+    release.resolve()
+    await first
+    await expect(late).rejects.toMatchObject({ code: 'E_PACKAGE_INTEGRITY' })
+  } finally {
+    release.resolve()
+    spy.mockRestore()
+  }
+})
+
 it('cuts read boundaries on mutations, fresh verification and administrator policy changes', async () => {
   const f = await currentFixture()
   expect((await f.manager.inventory(f.profileDir)).packages[0]?.enabled).toBe(true)
@@ -889,4 +953,91 @@ it('keeps the settled read across pin bookkeeping, which changes neither the loc
   await f.manager.collectRuntimeSnapshots(f.profileDir)
   await f.manager.listRuntimePins(f.profileDir)
   expect(await f.manager.inventory(f.profileDir, { settled: true })).toBe(first)
+})
+
+it('detects sharedTools drift between lock entry and installed manifest', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-inventory-shared-tools-'))
+  roots.push(root)
+  const profileDir = join(root, 'profiles', 'local-dev')
+  mkdirSync(profileDir, { recursive: true })
+  const id = '@acme/shared-drift'
+  const directory = packageDir(root, 'local-dev', id)
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(
+    join(directory, 'package.json'),
+    JSON.stringify({
+      name: id,
+      version: '1.0.0',
+      license: 'MIT',
+      exports: './index.mjs',
+      agnes: {
+        plugins: [
+          {
+            id: 'ext:acme/shared-drift',
+            export: 'main',
+            apiRange: '^5.0.0',
+            runtime: 'in-process',
+            inject: ['tools'],
+            capabilities: { tools: { prefix: 'drift_', names: ['drift_read', 'drift_write'] } },
+          },
+        ],
+        bundles: { base: { profile: { toolPolicy: { readOnly: true } } } },
+        sharedTools: ['drift_read'],
+      },
+    }),
+  )
+  writeFileSync(join(directory, 'index.mjs'), 'export const main = () => {}\n')
+  const tree = hashDirectory(directory, { exclude: [] })
+  const source = { type: 'file' as const, ref: 'file:./shared-drift' }
+  const checked = await inspectStaged({
+    dir: directory,
+    source,
+    ceiling: ['tools'],
+    fetched: { dir: directory, version: '1.0.0', integrity: tree, license: 'MIT', dependencies: {} },
+  })
+  expect(checked.preview.sharedTools).toEqual(['drift_read'])
+
+  const lock = emptyLock('local-dev', '0.1.0')
+  lock.policySnapshot.capabilityCeiling = ['tools']
+  lock.resolvedProfileHash = `sha256-${'0'.repeat(64)}`
+  lock.seams = Object.fromEntries(
+    ['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals'].map((name) => [
+      name,
+      { provider: 'local' },
+    ]),
+  )
+  const entry: LockEntry = {
+    version: '1.0.0',
+    source,
+    integrity: tree,
+    treeIntegrity: tree,
+    license: 'MIT',
+    trust: 'trusted',
+    state: { installed: '2026-01-01T00:00:00Z', trusted: '2026-01-01T00:00:00Z', enabled: true },
+    dependencies: {},
+    previous: null,
+    contributions: checked.preview.contributions,
+    sharedTools: ['drift_read'],
+    ...(checked.preview.declaredCapabilities
+      ? { declaredCapabilities: checked.preview.declaredCapabilities }
+      : {}),
+  }
+  entry.trustDecision = {
+    integrity: tree,
+    capabilityHash: capabilityHash(entry),
+    decidedAt: '2026-01-01T00:00:00Z',
+  }
+  lock.packages[id] = entry
+  writeLock(profileDir, lock)
+
+  const ok = readInventory(lock, { dataDir: root, profileDir })
+  expect(ok.packages[0]?.entry.sharedTools).toEqual(['drift_read'])
+
+  const driftedDifferent = structuredClone(lock)
+  driftedDifferent.packages[id]!.sharedTools = ['drift_write']
+  expect(() => readInventory(driftedDifferent, { dataDir: root, profileDir })).toThrow('metadata differs')
+
+  const driftedMissing = structuredClone(lock)
+  delete driftedMissing.packages[id]!.sharedTools
+  expect(() => readInventory(driftedMissing, { dataDir: root, profileDir })).toThrow('metadata differs')
 })

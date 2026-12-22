@@ -20,7 +20,7 @@ For startup diagnosis, the cloud frame writes `AGH_WEB_STARTUP` records to its b
 
 The local workbench document permits owner-info discovery and recovery requests to its exact isolated gateway origin. Management documents retain their separate policy; arbitrary remote origins are not added to the local document's connection allowlist.
 
-This guide applies to Harness deployments that provide **Settings → Advanced → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here uses Harness Extension API `5.23.0`.
+This guide applies to Harness deployments that provide **Settings → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here requires at least Harness Extension API `5.23.0` (current Extension API is `5.32.0`).
 
 The local workbench (A) serves the browser UI and manages local credentials. The remote Harness (B) owns cloud sessions, workspaces, models, tools and approvals. Only B needs the cloud plugin. The workbench supports one cloud connection at a time.
 
@@ -76,8 +76,8 @@ Create a new cloud session after upgrading B and the plugin. Eligible existing s
 ## Connect from the local workbench
 
 1. Start the matching build on A with `agh serve` and open the local URL it prints.
-2. Open **Settings → Permissions → Credentials** and create a generic credential using the Key issued for the existing LLMSG sandbox. Keep Keys out of URLs, command history and logs.
-3. Open **Settings → Advanced → Cloud connection**. Select the credential and choose **Save and connect**. **Manage local credentials** opens A's credentials page, and **Refresh credentials** reloads the list.
+2. Open **Settings → Permissions & credentials** and create a generic credential using the Key issued for the existing LLMSG sandbox. Keep Keys out of URLs, command history and logs.
+3. Open **Settings → Cloud connection**. Select the credential and choose **Save and connect**. **Manage local credentials** opens A's credentials page, and **Refresh credentials** reloads the list.
 4. Wait for **Ready**, then select **Cloud** below session search. A newly configured connection opens a new conversation draft automatically; check that its model and workspace belong to B. Use **+** for another new conversation. Switch to **Local** to return to A's sessions. A's sidebar management links open A's settings. Use B's own workbench to administer B.
 
 The connection screen discovers the sandbox from the selected credential. It has no manual address field. A legacy `?remote=` link selects an explicit backend origin and requires an existing credential binding for that exact origin in the same browser. A direct service origin looks like `https://harness.example.com:8443`. A fresh browser should use the credential discovery flow on a deployment that supports it. Keep Keys and temporary capabilities out of the link.

@@ -521,6 +521,9 @@
     --settings-header-height: 3.375rem;
     --settings-header-end: calc(var(--s16) + var(--control-height-sm) + var(--s12));
     --control-height-form: 2rem;
+    --home-entry-height: 1.875rem;
+    --home-group-spacing: 0px;
+    --home-visible-rows: 8;
     --row-min-height: 2.875rem;
     --switch-width: 2.375rem;
     --switch-height: 1.375rem;

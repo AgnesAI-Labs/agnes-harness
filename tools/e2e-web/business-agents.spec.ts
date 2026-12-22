@@ -1,6 +1,6 @@
 import { installAgentSource } from './developer-example.js'
 import { expect, test } from './fixtures.js'
-import { command, install, prompt, toolResult } from './sdk.js'
+import { command, install, toolResult } from './sdk.js'
 import { chooseWorkspace, expandActivityGroups, preferences, turn } from './ui.js'
 
 test('fresh gallery hides teaching examples until deliberately installed, then reviews their agent launch', async ({
@@ -118,14 +118,12 @@ test('application permission switch governs a package-fixed role launched by a q
     expect((await client.session.runtime(startedId)).preset?.bundles).toEqual([
       '@fixture/confirmation-app#desk',
     ])
-    if (mode === 'workspace') {
-      await page.getByTestId('approval-card').getByRole('button', { name: '仅允许这次', exact: true }).click()
-    }
+    await page.getByTestId('approval-card').getByRole('button', { name: '仅允许这次', exact: true }).click()
     await expect(page.getByTestId('conversation-turn').last()).toHaveAttribute('data-status', 'completed')
     const started = await client.session.load(startedId, { cwd: runtime.workspace })
     await started.attach()
     expect((await toolResult(started, 'acme_status'))?.structured).toMatchObject({
-      confirmationMode: mode === 'full' ? 'auto-confirmed under full access' : 'manual',
+      confirmationMode: 'manual',
     })
     await page.screenshot({
       path: info.outputPath(`app-first-send-${mode}.png`),
@@ -146,32 +144,25 @@ test('application permission switch governs a package-fixed role launched by a q
   await page.locator('#composer-permission').click()
   await page.locator('#permission-picker-popover [data-permission="full"]').click()
   await expect(page.locator('#composer-permission')).toContainText('完全访问')
-  await page.evaluate(() => {
-    const w = window as typeof window & { signaturePrompts?: number }
-    w.signaturePrompts = 0
-    new MutationObserver(() => {
-      if (document.querySelector('[data-testid="approval-card"]')) w.signaturePrompts!++
-    }).observe(document.body, { childList: true, subtree: true })
-  })
   const composer = page.getByRole('textbox', { name: '任务内容', exact: true })
-  const beforeAutomatic = await page.getByTestId('conversation-turn').count()
+  const beforeFull = await page.getByTestId('conversation-turn').count()
   await composer.fill('call acme_status synthetic')
   await expect(page.locator('#send')).toBeEnabled()
   await composer.press('Enter')
-  await expect(page.getByTestId('conversation-turn')).toHaveCount(beforeAutomatic + 1)
+  await expect(page.getByTestId('conversation-turn')).toHaveCount(beforeFull + 1)
+  const signature = page.getByTestId('approval-card')
+  await expect(signature).toContainText('Synthetic signature')
+  await signature.getByRole('button', { name: '仅允许这次', exact: true }).click()
   await expect(page.getByTestId('conversation-turn').last()).toHaveAttribute('data-status', 'completed', {
     timeout: 15_000,
   })
-  const automatic = await toolResult(session, 'acme_status')
-  expect(automatic?.structured).toMatchObject({
-    confirmationMode: 'auto-confirmed under full access',
+  const fullAccess = await toolResult(session, 'acme_status')
+  expect(fullAccess?.structured).toMatchObject({
+    confirmationMode: 'manual',
     signer: expect.any(String),
     signedMeaning: 'I confirm this synthetic record.',
   })
-  expect(
-    await page.evaluate(() => (window as typeof window & { signaturePrompts?: number }).signaturePrompts),
-  ).toBe(0)
-  const record = automatic?.structured
+  const record = fullAccess?.structured
   if (!record || typeof record !== 'object' || Array.isArray(record) || typeof record.signer !== 'string')
     throw new Error('Missing signature principal')
   const active = await client.session.runtime(id)
@@ -181,9 +172,7 @@ test('application permission switch governs a package-fixed role launched by a q
   if (!(await toggle.evaluate((el) => el.parentElement?.getAttribute('data-open') === 'true')))
     await toggle.click()
   await expandActivityGroups(current)
-  await expect(page.getByTestId('approval-step').filter({ hasText: '完全访问下自动确认' })).toContainText(
-    record.signer,
-  )
+  await expect(current.getByTestId('approval-step').filter({ hasText: '完全访问下自动确认' })).toHaveCount(0)
   await page.screenshot({
     path: info.outputPath('app-full-access.png'),
     fullPage: true,
@@ -208,9 +197,9 @@ test('application permission switch governs a package-fixed role launched by a q
   await expect(page.getByTestId('conversation-turn').last()).toHaveAttribute('data-status', 'completed')
   const manual = await toolResult(session, 'acme_status')
   expect(manual?.structured).toMatchObject({ confirmationMode: 'manual' })
-  expect(manual?.toolUseId).not.toBe(automatic?.toolUseId)
+  expect(manual?.toolUseId).not.toBe(fullAccess?.toolUseId)
   await info.attach('app-receipts.json', {
-    body: Buffer.from(JSON.stringify({ automatic, manual, descriptor, active }, null, 2)),
+    body: Buffer.from(JSON.stringify({ fullAccess, manual, descriptor, active }, null, 2)),
     contentType: 'application/json',
   })
 })

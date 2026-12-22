@@ -7,6 +7,27 @@ import { writePublicErrors } from './gen-public-errors.js'
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), '..')
 type ImportSpec = { from: string; defs: string[] }
+const UI_SURFACE_DEFS = [
+  'UiKey',
+  'UiRevision',
+  'UiJsonSchema',
+  'UiPlacement',
+  'UiColumn',
+  'UiChartSeries',
+  'UiCustomComponent',
+  'UiComponent',
+  'UiArgument',
+  'UiAction',
+  'UiSurface',
+]
+const NAVIGATION_CARD_PAYLOAD_DEFS = ['NavigationCardTarget', 'NavigationCardPayload']
+const NAVIGATION_CARD_ALL_DEFS = [
+  ...NAVIGATION_CARD_PAYLOAD_DEFS,
+  'NavigationCardSource',
+  'SessionNavigationCard',
+  'SessionNavigationCardsParams',
+  'SessionNavigationCardsResult',
+]
 const TARGETS: Array<{
   schema: string
   out: string
@@ -103,6 +124,12 @@ const TARGETS: Array<{
       {
         from: 'schema/package-admin.json',
         defs: [
+          'AdditiveUiIntentId',
+          'AdditiveUiApprovedAt',
+          'AdditiveUiPackageId',
+          'AdditiveUiRowId',
+          'AdditiveUiApproval',
+          'AdditiveUiOperationOutcome',
           'PackageAdminPermission',
           'PackageSource',
           'PackageContributionSummary',
@@ -271,6 +298,8 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/jobs.json', defs: ['Schedule', 'JobSpec', 'JobStatus'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_ALL_DEFS },
       // SessionSetModelParams.slot reuses the one closed SlotName enum (model.json) rather than
       // retyping the seven-value set a second time.
       {
@@ -383,6 +412,8 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/tooldef.json', defs: ['ParametersSchema'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_PAYLOAD_DEFS },
     ],
   },
   { schema: 'schema/slots.json', out: 'gen/ts/slots.ts', module: 'SlotsSchema' },
@@ -391,6 +422,15 @@ const TARGETS: Array<{
     out: 'gen/ts/intelligent-ui.ts',
     module: 'IntelligentUiSchema',
     imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue'] }],
+  },
+  {
+    schema: 'schema/navigation-card.json',
+    out: 'gen/ts/navigation-card.ts',
+    module: 'NavigationCardSchema',
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+    ],
   },
   {
     schema: 'schema/surface.json',
@@ -495,7 +535,11 @@ const TARGETS: Array<{
     schema: 'schema/jobs.json',
     out: 'gen/ts/jobs.ts',
     module: 'JobsSchema',
-    imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue', 'ContentBlock'] }],
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue', 'ContentBlock'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_PAYLOAD_DEFS },
+    ],
   },
   {
     schema: 'schema/authz.json',
@@ -556,6 +600,11 @@ for (const target of TARGETS) {
     target.imports?.some((entry) => entry.from === 'schema/extension-manifest.json')
   ) {
     target.imports ??= []
+    if (target.schema !== 'schema/extension-manifest.json')
+      target.imports.push({
+        from: 'schema/extension-manifest.json',
+        defs: ['ClientHandoffActionId', 'ClientHandoffDeclaration', 'ClientHandoffDeclarations'],
+      })
     target.imports.push(
       { from: 'schema/plugin-stream.json', defs: ['StreamDeclaration', 'StreamScope'] },
       { from: 'schema/managed-service.json', defs: ['ManagedServiceDescriptor'] },

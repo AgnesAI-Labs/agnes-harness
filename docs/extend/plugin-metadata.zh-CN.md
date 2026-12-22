@@ -19,7 +19,7 @@
 }
 ```
 
-`provides` 是可选的不重复标签集合，可用值为 `tool`、`loop`、`model-adapter`、`mcp`、`skills`、`ui`、`bundle`、`service`。仅提供 Loop 的插件不必声明 Bundle 或智能体。这组展示标签与扩展的 `provides` seam 声明、插件行的 `provide` 服务名独立。旧 `metadata.category` 和 `agnes.kinds` 均拒绝，不设兼容层。
+`provides` 是可选的不重复标签集合，可用值为 `tool`、`loop`、`model-adapter`、`mcp`、`skills`、`ui`、`bundle`、`service`、`channel`。仅提供 Loop 的插件不必声明 Bundle 或智能体。这组展示标签与扩展的 `provides` seam 声明、插件行的 `provide` 服务名独立。旧 `metadata.category` 和 `agnes.kinds` 均拒绝，不设兼容层。
 
 存在 metadata 时，`displayName`、`summary`、`description` 必填，分别不超过 80、240、1,200 个 Unicode 码点；文字须去首尾空格、可打印且为单行。可选 `docsUrl` 须为无凭据 HTTPS URL，最多 2,048 个码点。`locales.en`、`locales.zh-CN` 可逐字段覆盖，缺译文逐字段回落。整块元数据不超过 24 KiB UTF-8 JSON。可选 `samplePrompt` 必须提供英文回落，可提供中文，每种最多 600 码点；`experimental` 为布尔值。作者文字按纯文本显示，文档链接仅在主动点击后打开。
 
@@ -93,4 +93,4 @@ AGH 仅读取当前已校验的安装副本，不下载仓库文件，也不查�
 
 完整的身份、raster 资产、接管角色和显式采纳合同见[应用](applications.zh-CN.md)。安装只产生候选；展示选择在执行解析之外保存。
 
-固定作者主干为 29 槽：包封套 9、插件行 14、客户端绑定 2、Bundle 4。相对原 27 槽：移除 `agnes.kinds`，增加 `agnes.provides`、`agnes.application`、`bundles.*.launch`。嵌套 metadata 与 launch 子字段不在该分母内。首个工具与首个 Loop 不增加必填步骤。
+作者清单定义 11 个 `agnes` 包封套键（含 `sharedTools`）、15 个 `agnes.plugins[]` 键（含 `optionalInject` 和 `uiEntries`）、2 个客户端绑定键与 6 个 `agnes.bundles.*` 键（含 `mainSkills` 和 `lockPreset`）。嵌套 metadata 与 launch 子字段不在该分母内。首个工具与首个 Loop 不增加必填步骤。

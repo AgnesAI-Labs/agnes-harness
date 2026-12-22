@@ -12,15 +12,15 @@
 
 `options` 带父会话 `sessionKey`、`AbortSignal`，以及可选的 `cwd`、`model`、`isolation`、`budget`、`fork`、`toolFilter` 和 `generation`。`sendMessage` 在消息被接受时完成，不等子代理回答。`interrupt` 停止当前回合，可继续的子代理仍然开着。`result` 在子代理进入终态时完成。`dispose` 释放子代理。
 
-能力是 `continuable`、`interrupt`、`modelSelection`、`inheritsParentContext` 和 `worktree`，另有可选的 `budget`、`toolFilter`；省略可选标志表示不支持。`false` 的能力在 start 时被拒绝。不要收下选项再悄悄忽略。
+能力是 `continuable`、`interrupt`、`modelSelection`、`inheritsParentContext` 和 `worktree`，另有可选的 `pause`、`budget`、`toolFilter`；省略可选标志表示不支持。`false` 的能力在 start 时被拒绝。不要收下选项再悄悄忽略。
 
-| 提供者 | continuable | interrupt | modelSelection | inheritsParentContext | worktree | budget | toolFilter |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `in-process` | 是 | 是 | 是 | 是 | 否 | 是 | 是 |
-| `acp` | 是 | 是 | 否 | 否 | 否 | 否 | 否 |
-| `codex` | 否 | 是 | 否 | 否 | 否 | 否 | 否 |
-| `claude-code` | 否 | 是 | 否 | 否 | 否 | 否 | 否 |
-| `sdk` | 否 | 是 | 否 | 否 | 否 | 否 | 否 |
+| 提供者 | continuable | interrupt | pause | modelSelection | inheritsParentContext | worktree | budget | toolFilter |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `in-process` | 是 | 是 | 是 | 是 | 是 | 否 | 是 | 是 |
+| `acp` | 是 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| `codex` | 否 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| `claude-code` | 否 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| `sdk` | 否 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
 
 直接调用进程内提供者会拒绝 worktree 隔离，因为它不创建 git worktree。官方 fork/spawn 工具先准备 worktree，再恢复延迟启动的子代理；创建失败会取消子代理并返回错误。明确请求 `isolation: shared` 才共享工作目录。
 
@@ -174,7 +174,7 @@ acpChildAgentsPlugin({
 
 ## Codex、Claude Code 与通用引擎
 
-`@agnes/base` 声明三行普通插件，每一行都是 `default: false`、`apiRange: "^5.0.0"`、`inject: ["childAgents"]`、`runtime: "in-process"`：
+`@agnes/base` 声明三行普通插件，每一行都是 `default: false`、`apiRange: "^5.0.0"`、`inject: ["providers"]`、`runtime: "in-process"`：
 
 | 行 | 导出 |
 | --- | --- |

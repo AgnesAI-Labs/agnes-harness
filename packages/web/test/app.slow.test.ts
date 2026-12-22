@@ -607,7 +607,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
         providers: vi.fn(async () => ({ providers: [] })),
       },
       clientModules: {
-        list: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
+        listAdditive: vi.fn(async (_profile: string, _sessionId: string | undefined) => ({
           revision: 'r1',
           modules: [],
           statuses: [],
@@ -660,7 +660,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
       page,
       retry,
       groups: client.session.groups,
-      roster: client.clientModules.list,
+      roster: client.clientModules.listAdditive,
       request: client.request,
     }
   }
@@ -1158,7 +1158,13 @@ describe('web permission synchronization', () => {
             toolPolicy: 'default',
             toolRuntime: 'default',
             readOnly: false,
-            sandbox: { provider: 'local', onUnavailable: 'deny' },
+            sandbox: {
+              provider: 'local',
+              onUnavailable: 'deny',
+              enforcement: timeline.yolo
+                ? { level: 'partial', scope: ['file'] }
+                : { level: 'full', scope: ['file', 'network', 'process'] },
+            },
             permission: {
               policy: timeline.yolo ? 'full-access' : 'workspace-write',
               principal: 'core-parent',
@@ -1189,6 +1195,11 @@ describe('web permission synchronization', () => {
       publish(!before, 'x/core/permission-projection-invalidated', { to: before })
       await vi.waitFor(() => expect(label()).toBe(before ? '可修改工作区' : '完全访问'))
       await vi.waitFor(() => expect(summary()).toContain(before ? '可修改工作区' : '完全访问'))
+      const isolation = () =>
+        document.querySelector('#composer-permission [data-isolation-note]')?.textContent
+      await vi.waitFor(() => expect(isolation()).toBe(before ? undefined : '系统沙箱未启用'))
+      publish(before, 'x/core/permission-projection-invalidated', { to: !before })
+      await vi.waitFor(() => expect(isolation()).toBe(before ? '系统沙箱未启用' : undefined))
       expect(runtime).toHaveBeenLastCalledWith('old')
       expect(old.setYolo).not.toHaveBeenCalled()
     },
@@ -1335,6 +1346,17 @@ describe('web permission synchronization', () => {
       await expect(answer).resolves.toEqual({ optionId: 'reject_once' })
     })
   })
+
+  it('does not keep full access on screen when a downgrade succeeds but its projection read fails', async () => {
+    const { old } = await boot(true, { permission: 'workspace-write' })
+    old.setYolo.mockResolvedValueOnce({ effectiveFromSeq: 11 })
+    old.projectUI.mockRejectedValueOnce(new Error('permission projection unavailable'))
+    await choose('可修改工作区')
+    await vi.waitFor(() => expect(old.setYolo).toHaveBeenCalledWith(false))
+    await vi.waitFor(() => expect(label()).toBe('请选择权限'))
+    submit('wait for the applied permission')
+    expect(old.prompt).not.toHaveBeenCalled()
+  }, 40_000)
 
   it('requires a confirmed selection when an older backend omits its permission state', async () => {
     const { old, timeline, connect } = await boot(undefined)
@@ -2759,7 +2781,7 @@ describe('web session selection', () => {
           load: vi.fn(),
         },
         clientModules: {
-          list: vi.fn(async () => ({
+          listAdditive: vi.fn(async () => ({
             revision: 'cloud-r1',
             modules: [],
             statuses: [],
@@ -4962,7 +4984,9 @@ it.each([false, true])(
       request,
       apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
       config: { get: config, providers: vi.fn(async () => ({ providers: [] })) },
-      clientModules: { list: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })) },
+      clientModules: {
+        listAdditive: vi.fn(async () => ({ revision: 'r1', modules: [], statuses: [], rows: [] })),
+      },
       skins: { list: skins },
       workspace: { list: vi.fn(async () => ({ items: [] })) },
       session: {

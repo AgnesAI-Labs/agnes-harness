@@ -487,6 +487,12 @@ export class SessionWorkspaceRuntimeTable implements ChildWorkspaceRuntimePort {
                 withAccess(() => writeAuthority.rm!(path, opts)),
             }
           : {}),
+        ...(runtime.fs.maySearch
+          ? {
+              maySearch: (path: string, listed?: boolean) =>
+                withAccess(() => runtime.fs.maySearch!(path, listed)),
+            }
+          : {}),
         ...(runtime.fs.preflight
           ? {
               preflight: (path: string, mode: 'read' | 'write') =>

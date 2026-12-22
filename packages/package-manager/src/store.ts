@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } f
 import { basename, dirname, join, resolve } from 'node:path'
 import { type PermissionEffectAdmission, validateLockfile } from '@agnes/protocol'
 import { renameWriteThroughSync, syncTreeBatchedSync } from '@agnes/system-node'
+import { fencePackageUiEpoch } from './additive-ui-epoch.js'
 import { appendPackageAudit, type PackageAuditSink } from './audit.js'
 import { PackageError } from './errors.js'
 import { canonical, own, readStaticJson, snapshotHash, syncDirectory } from './integrity.js'
@@ -379,6 +380,7 @@ function* packageTransaction(
     try {
       yield
       s.admission?.assertActive()
+      for (const { id, old, next } of entries) fencePackageUiEpoch(s.profileDir, id, old, next)
       pending.publish()
       published = true
     } finally {
