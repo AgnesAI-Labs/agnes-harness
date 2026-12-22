@@ -454,6 +454,16 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     const favicon = await fetch(`${server.url}/favicon.png`)
     expect(favicon.status).toBe(200)
     expect(favicon.headers.get('content-type')).toBe('image/png; charset=utf-8')
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" />'
+    for (const name of ['settings-close.svg', 'settings-chevron.svg', 'settings-add.svg']) {
+      await writeFile(join(root, name), svg)
+      const response = await fetch(`${server.url}/${name}`)
+      expect(response.status, name).toBe(200)
+      expect(response.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')
+      expect(await response.text()).toBe(svg)
+    }
+    await writeFile(join(root, 'secret.svg'), svg)
+    expect((await fetch(`${server.url}/secret.svg`)).status).toBe(404)
     // 白名单仍逐文件生效：同样后缀但未登记的文件不放行。
     expect((await fetch(`${server.url}/secret.png`)).status).toBe(404)
     // URL separators must stay portable even when disk paths use Windows backslashes.

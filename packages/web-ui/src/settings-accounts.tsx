@@ -280,7 +280,7 @@ export function SettingsAccounts({
               {onDemo && (
                 <span className="config-accounts-demo">
                   <Button appearance="ghost" title={t('accounts.demoHelp')} onClick={onDemo}>
-                    <Icon name="play" />
+                    <Icon name="agnes-settings-demo" />
                     {t('accounts.demo')}
                   </Button>
                 </span>
