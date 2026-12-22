@@ -162,11 +162,7 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(byName.get('edit')).not.toContain('8 KiB')
       expect(request.system).toContain('Read files before editing.')
       expect(request.system).toContain('Prefer foreground commands.')
-      expect(request.system).toContain('use only the stated query interface')
-      expect(request.system).toContain('unless explicitly specified in the request or original files')
-      expect(request.system).toContain('When unspecified, decode only.')
-      expect(request.system).toContain('A test that repeats an assumption cannot validate it.')
-      expect(request.system).toContain('Investigate any mismatch within the stated constraints.')
+      expect(request.system).toContain('documented default of the relevant format and loader')
       expect(request.system).toContain('estimate full runtime from representative throughput')
       expect(request.system).toContain('literal syntax, names, units and limits')
       expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(
