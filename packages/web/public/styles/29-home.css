@@ -764,9 +764,9 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  /* Session recovery belongs to the conversation behind the page. If the connection dropped,
+  /* Session notices belong to the conversation behind the page. If the connection dropped,
    the connection bar already states that fact for every page. */
-  main[data-home-page] > #notice[data-kind="session-recovery"],
+  main[data-home-page] > #notice[data-scope="session"],
   main[data-home-page]:has(> .connection-bar:not([hidden])) > #notice {
     display: none;
   }

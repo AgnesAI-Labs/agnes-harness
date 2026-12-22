@@ -2441,7 +2441,7 @@ const startup = backendFrameStartup(async () => {
     } else {
       missingSession = true
       scheduleClientRosterRead(true)
-      notice.setText(() => t('app.session.notFound'))
+      notice.setText(() => t('app.session.notFound'), 'session')
       renderControls()
     }
   } else if (first && !startNew) await open(first.sessionId)

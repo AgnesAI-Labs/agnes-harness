@@ -65,6 +65,7 @@ type NoticeAction = { label: string; run(): void }
 type NoticeSnapshot = {
   text: NoticeText
   kind: string
+  scope?: 'session'
   recovery?: RecoveryNotice
   repair?: () => void
   action?: NoticeAction
@@ -108,14 +109,14 @@ export const appNotice = {
   error(message: NoticeText) {
     errors.set([...errors.getSnapshot(), { id: ++nextError, message }].slice(-5))
   },
-  setText(text: NoticeText) {
-    store.set({ text, kind: store.getSnapshot().kind })
+  setText(text: NoticeText, scope?: 'session') {
+    store.set({ text, kind: store.getSnapshot().kind, ...(scope ? { scope } : {}) })
   },
   setKind(kind: string) {
     store.set({ ...store.getSnapshot(), kind })
   },
   recover(recovery: RecoveryNotice) {
-    store.set({ text: '', kind: 'session-recovery', recovery })
+    store.set({ text: '', kind: 'session-recovery', scope: 'session', recovery })
   },
   repair(repair: () => void) {
     store.set({ ...store.getSnapshot(), repair })
@@ -241,7 +242,7 @@ export function AppNotice() {
         onDismiss={dismissError}
         closeLabel={t('app.notification.close')}
       />
-      <p id="notice" role="alert" data-kind={view.kind}>
+      <p id="notice" role="alert" data-kind={view.kind} data-scope={view.scope}>
         {view.recovery ? (
           <>
             <span data-recovery-message="">

@@ -66,15 +66,17 @@ it('offers the next step beside a notice and drops it when the next notice arriv
   await act(async () => root.render(createElement(AppNotice)))
   const use = vi.fn()
   await act(async () => {
-    appNotice.setText('Fixed when this session started.')
+    appNotice.setText('Fixed when this session started.', 'session')
     appNotice.offer({ label: 'Use it in a new session', run: use })
   })
   const action = host.querySelector<HTMLButtonElement>('[data-testid="notice-action"]')
   expect(host.querySelector('#notice')?.textContent).toContain('Fixed when this session started.')
+  expect(host.querySelector('#notice')?.getAttribute('data-scope')).toBe('session')
   expect(action?.textContent).toBe('Use it in a new session')
   await act(async () => action?.click())
   expect(use).toHaveBeenCalledTimes(1)
   await act(async () => appNotice.setText('Saved.'))
+  expect(host.querySelector('#notice')?.hasAttribute('data-scope')).toBe(false)
   expect(host.querySelector('[data-testid="notice-action"]')).toBeNull()
   await act(async () => {
     appNotice.offerMany([

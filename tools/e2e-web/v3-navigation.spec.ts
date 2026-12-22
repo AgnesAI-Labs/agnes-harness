@@ -182,6 +182,38 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await expect(local.getByTestId('settings-subpage-header')).toContainText('Voice models')
 })
 
+it('home pages leave a missing task notice in the conversation without reserving space', async ({
+  page,
+  runtime,
+}) => {
+  await preferences(page)
+  const missing = `handoff:${randomUUID()}`
+  await page.goto(runtime.url)
+  await page.getByTestId('first-run-skip').click()
+  await expect(page.getByTestId('first-run-guide')).toBeHidden()
+  await page.goto(`${runtime.url}/?session=${encodeURIComponent(missing)}`)
+  const notice = page.getByRole('alert').filter({ hasText: 'This task was not found' })
+  await expect(notice).toBeVisible()
+  await page.getByTestId('home-entry-plugins').click()
+  await expect(page.getByTestId('home-page-plugins')).toBeVisible()
+  expect(new URL(page.url()).searchParams.get('session')).toBe(missing)
+  const offset = await page.locator('#home-page').evaluate((host) => {
+    const shell = host.parentElement
+    if (!shell) throw new Error('Home page has no shell')
+    return host.getBoundingClientRect().top - shell.getBoundingClientRect().top - shell.clientTop
+  })
+  expect(offset).toBeCloseTo(0, 0)
+  await expect(notice).toBeHidden()
+  // History navigation retries the missing task and offers recovery in the conversation.
+  await page.goBack()
+  expect(new URL(page.url()).searchParams.get('session')).toBe(missing)
+  const retry = page.getByRole('button', { name: 'Retry open', exact: true })
+  await expect(retry).toBeVisible()
+  await page.goForward()
+  await expect(page.getByTestId('home-page-plugins')).toBeVisible()
+  await expect(retry).toBeHidden()
+})
+
 it('v3 home entries preserve local routes across cloud and session switches', async ({ page, runtime }) => {
   test.setTimeout(180_000)
   await preferences(page)
