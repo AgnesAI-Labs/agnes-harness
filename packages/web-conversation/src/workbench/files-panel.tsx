@@ -1,4 +1,4 @@
-import type { SessionWorkspaceListResult, SessionWorkspaceReadResult } from '@agnes/protocol'
+import type { SessionWorkspaceReadResult } from '@agnes/protocol'
 import { fileViewerActions, type UiExtensionContext } from '@agnes/web-client'
 import {
   appServerErrorMessage,
@@ -10,12 +10,13 @@ import {
   SearchBar,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { panelContext } from './context.js'
 import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
+import { useDirectoryListings } from './use-directory-listings.js'
 
 /** At this panel width the tree moves beside the preview instead of above it. */
 export const FILES_SPLIT_WIDTH = 640
@@ -151,8 +152,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const { session, timeline, mention, workspace } = panelContext(context)
   const { t } = context
   useSyncExternalStore(fileViewerActions.subscribe, fileViewerActions.getSnapshot)
-  const [directories, setDirectories] = useState<Record<string, SessionWorkspaceListResult>>({})
-  const [expanded, setExpanded] = useState<string[]>([''])
+  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState('')
   const [records, setRecords] = useState<Record<string, FileRecord>>({})
@@ -160,12 +160,13 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   // Session id whose saved tabs were loaded: persistence must not write the pre-restore empty list.
   const [restoredFor, setRestoredFor] = useState('')
   const [limit, setLimit] = useState(false)
-  const [changes, setChanges] = useState<ReadonlyMap<string, SessionChange>>(new Map())
-  // Folder listing and file reading fail separately: one succeeding never hides the other's failure.
-  const [error, setError] = useState('')
+  const [marks, setMarks] = useState<{
+    authority: typeof authority
+    files: ReadonlyMap<string, SessionChange>
+  }>()
+  const changes = marks?.authority === authority ? marks.files : new Map<string, SessionChange>()
   const [refresh, setRefresh] = useState(0)
   const [reread, setReread] = useState(0)
-  const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState('')
   const [rules, setRules] = useState(false)
   const [wrap, setWrap] = useState(() => stored(WRAP_KEY) === 'true')
@@ -185,14 +186,18 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     else panel?.style.removeProperty('--workbench-tree-width')
   }, [panel, split, shownWidth])
   const version = timeline?.upto
+  const { directories, expanded, setExpanded, loading, error, retry } = useDirectoryListings(
+    authority,
+    refresh,
+    version,
+  )
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new session resets the tree and restores its saved tabs.
   useEffect(() => {
     if (!session) return
     const saved = readStoredTabs(session.id)
     // The restored tab is highlighted only when its folders are open, so reveal its row as well.
     setExpanded(['', ...treeFolders(saved?.active ?? '')])
-    setDirectories({})
-    setChanges(new Map())
+    setMarks(undefined)
     setQuery('')
     setTabs(saved?.tabs ?? [])
     setActive(saved?.active ?? '')
@@ -228,39 +233,18 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setExpanded((paths) => [...new Set([...paths, ...ancestors])])
     if (requested.directory !== true) openPath(path)
   }, [session, requested])
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate workspace lists.
-  useEffect(() => {
-    let live = true
-    if (!session) return
-    setLoading(true)
-    void Promise.all(expanded.map((path) => session.workspaceList(path)))
-      .then((values) => {
-        if (!live) return
-        setDirectories(Object.fromEntries(values.map((value) => [value.path, value])))
-        setError('')
-      })
-      .catch((cause) => {
-        if (live)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
-      })
-      .finally(() => {
-        if (live) setLoading(false)
-      })
-    return () => {
-      live = false
-    }
-  }, [session, expanded, refresh, version, t])
   // The A / M marks reuse the review tab's session-scope change list; without it rows carry no mark.
   // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate the change list.
   useEffect(() => {
     let live = true
-    if (typeof session?.workspaceChanges !== 'function') return
-    session
+    if (typeof authority.session?.workspaceChanges !== 'function') return
+    authority.session
       .workspaceChanges({ scope: 'session' })
       .then((result) => {
         if (live)
-          setChanges(
-            new Map(
+          setMarks({
+            authority,
+            files: new Map(
               result.files.map(({ path, kind, added, removed }) => [
                 path,
                 {
@@ -270,15 +254,15 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
                 },
               ]),
             ),
-          )
+          })
       })
       .catch(() => {
-        if (live) setChanges(new Map())
+        if (live) setMarks(undefined)
       })
     return () => {
       live = false
     }
-  }, [session, refresh, version])
+  }, [authority, refresh, version])
   // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh, retry and ledger watermarks re-read the active tab.
   useEffect(() => {
@@ -437,10 +421,10 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
           </>,
           header,
         )}
-      {error && (
+      {error !== undefined && (
         <SettingsState tone="error">
-          {error}
-          <Button size="small" onClick={() => setRefresh((value) => value + 1)}>
+          {error || t('workbench.error')}
+          <Button size="small" onClick={retry}>
             {t('workbench.retry')}
           </Button>
         </SettingsState>

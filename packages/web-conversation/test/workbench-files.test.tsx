@@ -3,10 +3,10 @@
 import { readFileSync } from 'node:fs'
 import { URL as NodeURL } from 'node:url'
 import type { Session } from '@agnes/sdk/browser'
-import { fileViewerActions } from '@agnes/web-client'
+import { fileViewerActions, pluginSession } from '@agnes/web-client'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { HTML_PREVIEW_FRAME } from '@agnes/web-ui/conversation'
-import { act } from 'react'
+import { act as reactAct } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReviewFileAction } from '../src/workbench/changes-panel.js'
@@ -20,6 +20,18 @@ import {
   WRAP_KEY,
 } from '../src/workbench/files-panel.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
+
+async function act(callback: () => Promise<void>) {
+  const key = 'IS_REACT_ACT_ENVIRONMENT'
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+  Object.defineProperty(globalThis, key, { value: true, writable: true, configurable: true })
+  try {
+    await reactAct(callback)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous)
+    else Reflect.deleteProperty(globalThis, key)
+  }
+}
 
 type Entry = { name: string; kind: 'file' | 'directory' | 'other'; git?: string }
 const TEXT: Record<string, string> = {
@@ -556,14 +568,19 @@ describe('FilesPanel preview', () => {
 describe('opening a file chip and naming a folder', () => {
   it('opens a requested file with its folders expanded, and a requested folder', async () => {
     const session = fakeSession()
-    mount(session, { selection: { path: 'src/util.ts', directory: false } })
+    const view = pluginSession(session)
+    mount(view, { selection: { path: 'src/util.ts', directory: false } })
     await vi.waitFor(() => expect(q('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('true'))
     await vi.waitFor(() => expect(q('[data-path="src/util.ts"]')?.getAttribute('aria-pressed')).toBe('true'))
     await vi.waitFor(() => expect(session.workspaceRead).toHaveBeenCalledWith('src/util.ts'))
+    await act(async () => {
+      mount(view, { selection: { path: 'src', directory: true } })
+    })
+    expect(vi.mocked(session.workspaceList).mock.calls).toEqual([[''], ['src']])
     unmountRegion(host)
     // The file tab belongs to the session, so a fresh panel would restore it; start from an empty list.
     localStorage.clear()
-    mount(session, { selection: { path: 'src', directory: true } })
+    mount(view, { selection: { path: 'src', directory: true } })
     await vi.waitFor(() => expect(q('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('true'))
     expect(q('[data-testid="files-choose"]')).toBeNull()
     // A folder mention opens the folder only; it neither previews nor creates a file tab.
@@ -618,24 +635,206 @@ describe('separate folder and file read results', () => {
     expect((session.workspaceList as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(lists)
   })
 
-  it('keeps a failed folder listing on screen when a file read succeeds afterwards', async () => {
+  const folderError = '.workbench-files > .agnes-settings-state[data-tone="error"]'
+  const row = (path: string) => `[data-testid="workspace-file"][data-path="${path}"]`
+  const toggle = (path: string) => act(async () => click(row(path)))
+  const directories = (...names: string[]): Entry[] => names.map((name) => ({ name, kind: 'directory' }))
+  const file: Entry = { name: 'main.ts', kind: 'file', git: 'modified' }
+
+  it('lists only new paths and drops collapsed listings, even for prototype names', async () => {
+    const names = ['__proto__', 'constructor', 'toString', ...Array.from({ length: 16 }, (_, i) => `d${i}`)]
+    const entries = Object.fromEntries(names.map((name) => [name, [file]]))
+    const session = fakeSession({ entries: { '': directories(...names), ...entries } })
+    const list = vi.mocked(session.workspaceList)
+    await act(async () => {
+      mount(pluginSession(session))
+    })
+    expect(list.mock.calls).toEqual([['']])
+    for (const path of names) await toggle(path)
+    await toggle('d0/main.ts')
+    expect(list.mock.calls).toEqual(['', ...names].map((path) => [path]))
+    list.mockClear()
+    await toggle('__proto__')
+    type('[data-testid="files-filter"]', 'main')
+    expect(q(row('__proto__'))).toBeNull()
+    expect(q(row('constructor/main.ts'))).not.toBeNull()
+    type('[data-testid="files-filter"]', '')
+    for (const path of names.slice(1)) await toggle(path)
+    expect(list).not.toHaveBeenCalled()
+    await toggle('__proto__')
+    expect(list.mock.calls).toEqual([['__proto__']])
+    expect(q(row('__proto__/main.ts'))).not.toBeNull()
+  })
+
+  function holdLists(session: Session) {
+    const requests: { path: string; resolve?: (name?: string) => void }[] = []
+    let peak = 0
+    vi.mocked(session.workspaceList).mockImplementation(async (path = '') => {
+      const name = await new Promise<string | undefined>((resolve) => {
+        requests.push({ path, resolve })
+        peak = Math.max(peak, requests.filter((r) => r.resolve).length)
+      })
+      if (!name) throw new Error('Access denied')
+      return {
+        path,
+        entries: [{ name, kind: 'directory' }],
+        truncated: false,
+        gitStatus: 'available',
+        revision: 'r',
+        observedAt: '2026-10-14T00:00:00Z',
+      }
+    })
+    const finish = (path: string, name?: string, occurrence?: number) =>
+      act(async () => {
+        const matches = requests.filter((r) => r.path === path)
+        const request = occurrence ? matches[occurrence - 1] : matches.find((r) => r.resolve)
+        if (!request?.resolve)
+          throw new Error(`No pending listing for ${path || '/'} #${occurrence ?? 'next'}`)
+        request.resolve(name)
+        delete request.resolve
+      })
+    return { paths: () => requests.map((r) => r.path), finish, peak: () => peak }
+  }
+
+  const showTree = (session: Session, upto = 1, path = '/w', folder?: string) =>
+    act(async () => {
+      const view = pluginSession(session)
+      const data = { session: view, workspace: { path }, timeline: { upto } }
+      const selection = folder ? { path: folder, directory: true } : undefined
+      mount(view, { data, selection }, host.id)
+    })
+
+  it('prunes queued deep links and ignores late results after reopening', async () => {
     const session = fakeSession()
-    const list = session.workspaceList as unknown as ReturnType<typeof vi.fn>
-    const original = list.getMockImplementation() as (path: string) => Promise<object>
-    list.mockImplementation(async (path: string) => {
+    const { paths, finish, peak } = holdLists(session)
+    await showTree(session)
+    await finish('', 'a')
+    await toggle('a')
+    await showTree(session, 1, '/w', 'a/b/c/d/e/f')
+    const started = paths()
+    expect(new Set(started).size).toBe(5)
+    await toggle('a')
+    await toggle('a')
+    for (const path of started.filter((p) => p.startsWith('a/'))) await finish(path)
+    await finish('a', 'new', 2)
+    expect(q(row('a/new'))).not.toBeNull()
+    await finish('a', 'old')
+    expect(q(row('a/new'))).not.toBeNull()
+    expect(q(folderError)).toBeNull()
+    expect(paths().sort()).toEqual([...started, 'a'].sort())
+    expect(peak()).toBe(4)
+  })
+
+  it('shares four slots across refreshes and watermarks and stops dispatch on unmount', async () => {
+    host.id = 'files-header'
+    const session = fakeSession()
+    const { paths, finish, peak } = holdLists(session)
+    const batch = ['', 'a', 'a/b', 'a/b/c', 'a/b/c/d']
+    const refresh = '[aria-label="Refresh workspace files"]'
+    await showTree(session, 1, '/w', 'a/b/c/d')
+    const initial = paths()
+    expect(initial).toHaveLength(4)
+    await act(async () => click(refresh))
+    expect(paths()).toEqual(initial)
+    for (const path of initial) await finish(path, 'old')
+    const manual = paths().slice(initial.length)
+    expect(new Set(manual).size).toBe(4)
+    const before = paths().length
+    await showTree(session, 2)
+    for (const path of manual) await finish(path, 'stale')
+    const child = paths()
+      .slice(before)
+      .find((path) => path.includes('/'))
+    if (!child) throw new Error('No child listing started')
+    await finish(child, 'sub')
+    expect(paths().slice(before).sort()).toEqual(batch)
+    await finish('a', 'new')
+    await finish('', 'a')
+    expect(q(row('a/new'))).not.toBeNull()
+    expect(q(refresh)?.getAttribute('aria-busy')).toBe('true')
+    for (const path of batch.filter((p) => p.includes('/') && p !== child)) await finish(path, 'sub')
+    expect(q(refresh)?.getAttribute('aria-busy')).toBe('false')
+    const completed = paths().length
+    await act(async () => click(refresh))
+    const started = paths()
+    unmountRegion(host)
+    for (const path of started.slice(completed)) await finish(path, 'ignored')
+    expect(paths()).toEqual(started)
+    expect(peak()).toBe(4)
+  })
+
+  it('hides old listings and marks on same-id replacement and workspace moves', async () => {
+    const first = fakeSession({ truncated: true })
+    const next = fakeSession({ changes: false })
+    const badge = '[data-testid="file-change-badge"]'
+    await showTree(first)
+    expect(q(badge)).not.toBeNull()
+    vi.mocked(first.workspaceChanges).mockRejectedValueOnce(new Error('Changes unavailable'))
+    await showTree(first, 1, '/restricted')
+    expect(q(row('main.ts'))).not.toBeNull()
+    expect(q(badge)).toBeNull()
+    await showTree(first, 1, '/another')
+    expect(first.workspaceChanges).toHaveBeenCalledTimes(3)
+    expect(q(badge)).not.toBeNull()
+    const old = holdLists(first)
+    await showTree(first, 2, '/another')
+    const current = holdLists(next)
+    await showTree(next, 2, '/another')
+    expect(q(row('main.ts'))).toBeNull()
+    expect(q('[data-testid="files-truncated"]')).toBeNull()
+    await current.finish('', 'new')
+    await old.finish('', 'old')
+    expect(q(row('new'))).not.toBeNull()
+    await showTree(next, 2, '/other')
+    expect(q(row('new'))).toBeNull()
+    await current.finish('', undefined, 2)
+    expect(q(folderError)).not.toBeNull()
+    await act(async () => click(`${folderError} button`))
+    await current.finish('', 'restored', 3)
+    expect(q(row('restored'))).not.toBeNull()
+    expect(q(folderError)).toBeNull()
+  })
+
+  it('keeps a failed folder separate from successful files and siblings, and retries the branch', async () => {
+    const session = fakeSession({
+      truncated: true,
+      entries: { '': [...directories('src', 'test'), file], src: [file], test: [file] },
+    })
+    const list = vi.mocked(session.workspaceList)
+    const original = list.getMockImplementation()
+    if (!original) throw new Error('Missing listing')
+    await showTree(session)
+    await toggle('src')
+    await toggle('test')
+    expect(q(row('src/main.ts'))).not.toBeNull()
+    list.mockImplementation(async (path) => {
       if (path === 'src') throw new Error('Folder src is unavailable')
       return original(path)
     })
-    mount(session)
-    await vi.waitFor(() => expect(q('[data-path="src"]')).not.toBeNull())
-    click('[data-path="src"]')
-    const folderError = '.workbench-files > .agnes-settings-state[data-tone="error"]'
-    await vi.waitFor(() => expect(q(folderError)).not.toBeNull())
-    click('[data-path="main.ts"]')
-    await vi.waitFor(() => expect(q('[data-testid="file-preview"]')?.textContent).toContain('const a = 1'))
-    // A successful file read never clears the folder listing's failure.
+    await showTree(session, 2)
+    expect(q(row('src/main.ts'))).toBeNull()
+    expect(q(row('test/main.ts'))).not.toBeNull()
+    await open('main.ts')
+    expect(q('[data-testid="file-preview"]')?.textContent).toContain('const a = 1')
     expect(q(folderError)).not.toBeNull()
     expect(q('[data-testid="file-read-error"]')).toBeNull()
+    vi.mocked(session.workspaceRead).mockRejectedValueOnce(new Error('File unavailable'))
+    await toggle('test/main.ts')
+    list.mockClear().mockImplementation(original)
+    await act(async () => click(`${folderError} button`))
+    expect(list.mock.calls).toEqual([['src']])
+    expect(q(row('src/main.ts'))).not.toBeNull()
+    expect(q(folderError)).toBeNull()
+    expect(q('[data-testid="file-read-error"]')).not.toBeNull()
+    list.mockImplementation(async (path) => {
+      if (!path) throw new Error('Root access revoked')
+      return original(path)
+    })
+    await showTree(session, 3)
+    expect(q(folderError)).not.toBeNull()
+    expect(
+      q('[data-testid="workspace-file"], .workbench-git-mark, [data-testid="files-truncated"]'),
+    ).toBeNull()
   })
 
   it('says a file is being read instead of showing a blank preview', async () => {
