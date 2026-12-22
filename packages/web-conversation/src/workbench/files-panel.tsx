@@ -177,8 +177,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const shownWidth = Math.min(Math.max(treeWidth, TREE_MIN), maxTree)
   // Scroll offsets stay in memory only: a page reload changes the text height they would point into.
   const scroll = useRef<Record<string, number>>({})
-  // Per-path request ordinals discard a superseded read without letting one tab's response write another.
-  const reads = useRef(new Map<string, number>())
   const previousSession = useRef<typeof session>()
   // A tab click or close moves focus once its DOM update has committed; the tree is the fallback.
   const focusAfter = useRef<string | 'tree' | null>(null)
@@ -287,14 +285,12 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     let live = true
     if (!session || !active) return
     const path = active
-    const request = (reads.current.get(path) ?? 0) + 1
-    reads.current.set(path, request)
     // The previous text stays on screen during a reread; an error is stale the moment the read starts.
     setRecords((previous) => ({ ...previous, [path]: { file: previous[path]?.file, error: '' } }))
     void session
       .workspaceRead(path)
       .then((value) => {
-        if (!live || reads.current.get(path) !== request) return
+        if (!live) return
         setRecords((previous) => {
           const current = previous[path]?.file
           const same =
@@ -308,7 +304,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
       })
       .catch((cause) => {
         // A failed read cannot establish continuing visibility (including deletion/revocation).
-        if (!live || reads.current.get(path) !== request) return
+        if (!live) return
         setRecords((previous) => ({
           ...previous,
           [path]: {

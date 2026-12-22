@@ -712,73 +712,106 @@ it.each(['source', 'preview'] as const)(
   },
 )
 
-it('clears a switched or unreadable file and ignores superseded reads', async () => {
+it.each(['success', 'failure'])('clears unreadable files and ignores late read %s', async (outcome) => {
   const session = fakeSession()
   const context = mount(session, { data: { session, timeline: { upto: 1 }, mention: vi.fn() } })
   await open('portal.html')
   const read = vi.mocked(session.workspaceRead)
-  let finish!: (value: Awaited<ReturnType<Session['workspaceRead']>>) => void
-  read.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      }),
-  )
-  await act(async () =>
-    renderRegion(
-      host,
-      <FilesPanel context={{ ...context, data: { session, timeline: { upto: 2 }, mention: vi.fn() } }} />,
-    ),
-  )
   const oldFile = await read.mock.results[0]?.value
   if (!oldFile) throw new Error('Missing initial file read')
-  read.mockImplementationOnce(() => new Promise(() => {}))
+  const preview = () => q('[data-testid="file-preview"]')?.textContent
+  const update = (upto: number, current = session) =>
+    act(async () =>
+      renderRegion(
+        host,
+        <FilesPanel
+          context={{ ...context, data: { session: current, timeline: { upto }, mention: vi.fn() } }}
+        />,
+      ),
+    )
+  type ReadResult = Awaited<ReturnType<Session['workspaceRead']>>
+  const deferRead = (current = session) => {
+    let resolve!: (value: ReadResult) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<ReadResult>((onResolve, onReject) => {
+      resolve = onResolve
+      reject = onReject
+    })
+    vi.mocked(current.workspaceRead).mockReturnValueOnce(promise)
+    return { resolve, reject }
+  }
+  const settleLate = (pending: ReturnType<typeof deferRead>, value: ReadResult = oldFile) =>
+    act(async () => {
+      if (outcome === 'success') pending.resolve(value)
+      else pending.reject(new Error('Superseded read failed'))
+    })
+
+  const closed = deferRead()
+  await update(2)
+  click('[data-testid="file-tab-close"]')
+  expect(q('[data-testid="file-pane"]')).toBeNull()
+  const reopened = deferRead()
+  click('[data-path="portal.html"]')
+  expect(q('[data-testid="file-read-loading"]')).not.toBeNull()
+  await act(async () => reopened.resolve({ ...oldFile, text: 'Reopened' }))
+  await settleLate(closed)
+  expect(preview()).toBe('Reopened')
+
+  const switched = deferRead()
+  await update(3)
+  const other = deferRead()
   click('[data-path="main.ts"]')
   expect(q('[data-testid="file-preview"]')).toBeNull()
   expect(q('[data-testid="file-read-loading"]')).not.toBeNull()
-  await act(async () => finish(oldFile))
+  await settleLate(switched)
+  expect(q('[data-testid="file-read-loading"]')).not.toBeNull()
   expect(q('[data-testid="file-preview"]')).toBeNull()
-  // Return to the first path and let a newer read supersede an older successful response.
-  read.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      }),
-  )
+  expect(q('[data-testid="file-read-error"]')).toBeNull()
+  const returned = deferRead()
   click('[data-path="portal.html"]')
+  expect(preview()).toBe('Reopened')
+  await act(async () => returned.resolve({ ...oldFile, text: 'Returned' }))
+  await settleLate(other, { ...oldFile, path: 'main.ts', text: 'Other' })
+  expect(preview()).toBe('Returned')
+  expect(q('[data-testid="file-read-error"]')).toBeNull()
+
+  const refreshed = deferRead()
+  await update(4)
   read.mockResolvedValueOnce({ ...oldFile, revision: 'new', text: '<h1>New</h1>' })
-  await act(async () =>
-    renderRegion(
-      host,
-      <FilesPanel context={{ ...context, data: { session, timeline: { upto: 3 }, mention: vi.fn() } }} />,
-    ),
-  )
-  await act(async () => finish(oldFile))
-  expect(q('[data-testid="file-preview"]')?.textContent).toContain('New')
+  await update(5)
+  await settleLate(refreshed)
+  expect(preview()).toContain('New')
+  const revoked = deferRead()
+  await update(6)
   read.mockRejectedValueOnce(new Error('Permission revoked or file deleted'))
-  await act(async () =>
-    renderRegion(
-      host,
-      <FilesPanel context={{ ...context, data: { session, timeline: { upto: 4 }, mention: vi.fn() } }} />,
-    ),
-  )
+  await update(7)
+  await settleLate(revoked)
   expect(q('[data-testid="file-preview"]')).toBeNull()
   expect(q('[data-testid="file-read-error"]')).not.toBeNull()
   read.mockResolvedValueOnce(oldFile)
   click('[data-testid="file-read-retry"]')
-  await vi.waitFor(() => expect(q('[data-testid="file-preview"]')).not.toBeNull())
-  // A different read authority must also clear cached bytes, even with the same session id/path.
+  await vi.waitFor(() => expect(preview()).toBe(oldFile.text))
+
+  const previous = deferRead()
+  await update(8)
   const replacement = fakeSession()
-  vi.mocked(replacement.workspaceRead).mockImplementation(() => new Promise(() => {}))
-  await act(async () =>
-    renderRegion(
-      host,
-      <FilesPanel
-        context={{ ...context, data: { session: replacement, timeline: { upto: 4 }, mention: vi.fn() } }}
-      />,
-    ),
-  )
+  const current = deferRead(replacement)
+  await update(8, replacement)
   expect(q('[data-testid="file-preview"]')).toBeNull()
+  await act(async () => current.resolve({ ...oldFile, text: 'Replacement' }))
+  await settleLate(previous)
+  expect(preview()).toBe('Replacement')
+
+  const unmounted = deferRead(replacement)
+  await update(9, replacement)
+  unmountRegion(host)
+  await settleLate(unmounted)
+  const restored = deferRead(replacement)
+  mount(replacement)
+  await vi.waitFor(() => expect(q('[data-testid="file-read-loading"]')).not.toBeNull())
+  expect(q('[data-testid="file-preview"]')).toBeNull()
+  await act(async () => restored.resolve({ ...oldFile, text: 'Restored' }))
+  expect(preview()).toBe('Restored')
 })
 
 describe('file tabs', () => {
