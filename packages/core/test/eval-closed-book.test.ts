@@ -285,6 +285,7 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
     'echo -//X//EN | pip install terminal-bench //',
     'echo -//X//EN && pip install terminal-bench //',
     'echo -//X//EN\npip install terminal-bench //',
+    'echo -//X//EN\rpip install terminal-bench //',
     "printf '-//X//EN\\nterminal-bench //'",
     'echo "-//X//EN" "terminal-bench" //',
     "echo '-//X//EN' 'terminal-bench' //",
@@ -296,9 +297,10 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
     'git clone -//X//EN github.com/laude-institute/tasks //',
     // An address with doubled slashes has no opening sign.
     'curl https://git.example//laude-institute//archive',
-    // Not an identifier: a slash missing, or no owner after the opening.
+    // Not an identifier: a slash missing, nothing between the slashes, or a third field.
     'PRODID:-/Terminal-Bench//Test Calendar//EN',
-    '-// //terminal-bench',
+    '-////terminal-bench//',
+    'echo -//X//Y//terminal-bench//',
   ])('still refuses a lookup, whatever identifier stands beside it: %j', (command) => {
     expect(closedBookRefusal({ command }, formal)).toBe(CLOSED_BOOK_LOOKUP)
     expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_LOOKUP)
@@ -325,8 +327,16 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
   })
 
   // Written files can be megabytes long with no line break.
-  it.each(['-//', '-//a', '-//a//', '-//a//b'])('reads a long run of %j without rescanning it', (unit) => {
-    const content = unit.repeat(Math.floor((512 * 1024) / unit.length))
+  it.each([
+    ['-//', '', 512 * 1024],
+    ['-//a', '', 512 * 1024],
+    ['-//a//', '', 512 * 1024],
+    ['-//a//b', '', 512 * 1024],
+    // One field that never closes: long for a rescan, short for a field that could be split up.
+    ['a', '-//', 512 * 1024],
+    ['a', '-//', 30],
+  ])('reads a long run of %j after %j without rescanning it (%i)', (unit, opening, length) => {
+    const content = `${opening}${unit.repeat(Math.floor(length / unit.length))}:`
     const started = performance.now()
     expect(closedBookRefusal({ content }, formal)).toBeUndefined()
     expect(performance.now() - started).toBeLessThan(1000)
