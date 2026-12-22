@@ -123,6 +123,8 @@ export function createSessionController(
     // Clearing the previous session's references can immediately render the workspace controls.
     context.sessionPending = true
     const { binding: epoch, previous } = bindingOwner.begin(id)
+    if (context.streamFrame !== undefined) cancelAnimationFrame(context.streamFrame)
+    context.streamFrame = undefined
     context.approvalRuntime.render(undefined)
     // The old projection may stay visible, but its preview/refusal no longer describes this selection.
     context.readOnlyController.clear()
@@ -303,13 +305,11 @@ export function createSessionController(
           // Streamed text only changes the transcript; everything else waits for the next patch.
           if (context.streamFrame !== undefined) return
           context.streamFrame = requestAnimationFrame(() => {
+            if (!selected()) return
             context.streamFrame = undefined
-            if (context.projection && selected())
-              context.renderer.render(
-                context.projection.nodes,
-                context.projection.turns,
-                context.transcriptMeta(),
-              )
+            const projection = context.projection
+            if (projection)
+              context.renderer.render(projection.nodes, projection.turns, context.transcriptMeta())
           })
         },
         event(event) {

@@ -31,7 +31,7 @@ it.each(['before', 'after'])(
   'hands the preview to the formal opening when it finishes %s admission',
   async (timing) => {
     const binding = new SessionBindingOwner()
-    const session = { id: 'A' } as Session
+    const session = { id: 'A', async detach() {} } as Session
     let admit!: (session: Session) => void
     let showPreview!: (view: unknown) => void
     let finishOpening!: () => void
@@ -45,7 +45,7 @@ it.each(['before', 'after'])(
     })
     vi.mocked(createLiveProjection).mockImplementation((_session, _client, target) => {
       sink = target
-      return { start: () => opening } as ReturnType<typeof createLiveProjection>
+      return { start: () => opening, async stop() {} } as ReturnType<typeof createLiveProjection>
     })
     const context = {
       sessionBinding: binding,
@@ -59,10 +59,12 @@ it.each(['before', 'after'])(
       },
       client: {
         session: {
-          open: () =>
-            new Promise<Session>((resolve) => {
+          open: async (id: string) => {
+            if (id === 'B') return { id } as Session
+            return new Promise<Session>((resolve) => {
               admit = resolve
-            }),
+            })
+          },
           view: () =>
             new Promise((resolve) => {
               showPreview = resolve
@@ -167,12 +169,22 @@ it.each(['before', 'after'])(
       expect(context.renderer.render.mock.calls).toEqual([[latest.nodes, latest.turns, { sessionId: 'A' }]])
 
       context.renderer.render.mockClear()
-      sink?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
-      const next = binding.begin('B')
-      binding.attach(next.binding, { session: { id: 'B' } as Session })
-      context.projection = { ...formal, sessionId: 'B' }
-      vi.advanceTimersToNextFrame()
+      const previous = sink
+      previous?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
+      await controller.open('B')
+      const next = { ...formal, sessionId: 'B' }
+      sink?.timeline(next, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
+      expect(context.projection).toBe(next)
+      const first: UITimeline = {
+        ...latest,
+        sessionId: 'B',
+        nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'B-one' }],
+      }
+      sink?.stream(first)
+      previous?.stream(latest)
       expect(context.renderer.render).not.toHaveBeenCalled()
+      vi.advanceTimersToNextFrame()
+      expect(context.renderer.render.mock.calls).toEqual([[first.nodes, first.turns, { sessionId: 'B' }]])
     } finally {
       vi.useRealTimers()
     }
