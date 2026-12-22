@@ -278,10 +278,11 @@ export class Outbound {
       ...[...this.lanes.values()].flatMap((lane) => [lane.flushing, lane.pumping]),
     ]
     for (const key of this.keys()) this.detach(key)
+    const timer = new AbortController()
     await Promise.race([
       Promise.allSettled(pending),
-      new Promise<void>((resolve) => setTimeout(resolve, this.dependencies.stopSettleMs ?? 1_000)),
-    ])
+      delay(this.dependencies.stopSettleMs ?? 1_000, timer.signal),
+    ]).finally(() => timer.abort())
   }
 
   flush(

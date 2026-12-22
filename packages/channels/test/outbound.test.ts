@@ -95,6 +95,7 @@ async function setup(
     debounceMs?: number
     stopSettleMs?: number
     sessionPerSec?: number
+    perAccountPerSec?: number
     maxDetachedWork?: number
     reconcileMs?: number
     noticeRetry?: { attempts?: number; baseMs?: number; maxMs?: number; jitter?: () => number }
@@ -104,7 +105,13 @@ async function setup(
   const client = createFakeClient()
   const manifest = {
     ...FAKE_MANIFEST,
-    limits: { ...FAKE_MANIFEST.limits, textChars: options.textChars ?? FAKE_MANIFEST.limits.textChars },
+    limits: {
+      ...FAKE_MANIFEST.limits,
+      textChars: options.textChars ?? FAKE_MANIFEST.limits.textChars,
+      ...(options.perAccountPerSec === undefined
+        ? {}
+        : { rate: { perAccountPerSec: options.perAccountPerSec } }),
+    },
   }
   const adapter = new FakeChannel({
     manifest,
@@ -765,7 +772,7 @@ describe('Outbound', () => {
     expect(adapter.send).toHaveBeenCalledTimes(3)
   })
 
-  it('sends one direct message per call, degrades a card on a text-only channel and cancels a queued one on stop', async () => {
+  it('degrades direct cards and clears chat and account waits on stop', async ({ onTestFinished }) => {
     const card = {
       kind: 'card' as const,
       title: 'Pick',
@@ -782,7 +789,11 @@ describe('Outbound', () => {
     ])
     await plain.outbound.stop()
 
-    const { adapter, outbound } = await setup({ sessionPerSec: 1 })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const { adapter, outbound } = await setup({ sessionPerSec: 1, perAccountPerSec: 2 })
     await outbound.sendDirect({ chatId: 'card-chat' }, card, 'card-2')
     expect(adapter.sent.at(-1)?.msg.blocks, 'a card-capable channel keeps the card').toEqual([card])
     const ref = await outbound.sendDirect(
@@ -795,18 +806,21 @@ describe('Outbound', () => {
       msg: { blocks: [{ kind: 'text', markdown: 'reminder' }] },
       ref,
     })
-    // One message per second per chat, as on a session lane: the second waits and stop cancels it.
-    const queued = outbound.sendDirect(
-      { chatId: 'owner-chat' },
-      { kind: 'text', markdown: 'second' },
-      'direct-2',
+    const queued = ['owner-chat', 'owner-chat', 'other-chat', 'third-chat'].map((chatId, index) =>
+      outbound.sendDirect({ chatId }, { kind: 'text', markdown: 'queued' }, `direct-${index + 2}`),
     )
+    const results = Promise.allSettled(queued)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(2)
     await outbound.stop()
-    await expect(queued).rejects.toMatchObject({ name: 'AbortError' })
+    for (const result of await results) {
+      expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    }
+    expect(vi.getTimerCount()).toBe(0)
     await expect(
       outbound.sendDirect({ chatId: 'owner-chat' }, { kind: 'text', markdown: 'late' }, 'direct-3'),
     ).rejects.toThrow('stopped')
-    expect(adapter.sent.map((row) => row.target.deliveryKey)).not.toContain('direct-2')
+    expect(adapter.sent.map((row) => row.target.deliveryKey)).toEqual(['card-2', 'direct-1'])
   })
 
   it('cancels a notice retry backoff on stop', async () => {

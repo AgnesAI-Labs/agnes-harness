@@ -1,3 +1,5 @@
+/// <reference lib="es2024.promise" />
+
 export type TokenBucketOptions = {
   tokensPerSecond: number
   capacity: number
@@ -10,10 +12,10 @@ export class TokenBucket {
   private readonly tokensPerSecond: number
   private readonly capacity: number
   private readonly now: () => number
-  private readonly sleep: (delayMs: number) => Promise<void>
+  private readonly sleep: TokenBucketOptions['sleep']
   private tokens: number
   private refilledAt: number
-  private tail = Promise.resolve()
+  private readonly queue = new Set<() => void>()
 
   constructor(options: TokenBucketOptions) {
     if (!Number.isFinite(options.tokensPerSecond) || options.tokensPerSecond <= 0) {
@@ -25,42 +27,75 @@ export class TokenBucket {
     this.tokensPerSecond = options.tokensPerSecond
     this.capacity = options.capacity
     this.now = options.now ?? Date.now
-    this.sleep = options.sleep ?? ((delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)))
+    this.sleep = options.sleep
     this.tokens = options.capacity
     this.refilledAt = this.now()
   }
 
-  take(signal?: AbortSignal): Promise<void> {
-    const turn = this.tail.then(() => this.acquire(signal))
-    this.tail = turn.catch(() => undefined)
-    return turn
+  async take(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    const turn = Promise.withResolvers<void>()
+    let rejectWait = turn.reject
+    const unsubscribe = signal && onAbort(signal, () => rejectWait(signal.reason))
+    this.queue.add(turn.resolve)
+    if (this.queue.size === 1) turn.resolve()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await turn.promise
+      while (true) {
+        signal?.throwIfAborted()
+        const waitMs = this.takeOrDelay()
+        if (waitMs === 0) return
+        await new Promise<void>((resolve, reject) => {
+          rejectWait = reject
+          if (this.sleep) void this.sleep(waitMs).then(resolve, reject)
+          else timer = setTimeout(resolve, waitMs)
+        })
+      }
+    } finally {
+      clearTimeout(timer)
+      unsubscribe?.()
+      const head = this.queue.values().next().value
+      this.queue.delete(turn.resolve)
+      if (head === turn.resolve) this.queue.values().next().value?.()
+    }
   }
 
-  private async acquire(signal?: AbortSignal): Promise<void> {
-    while (true) {
-      signal?.throwIfAborted()
-      const now = this.now()
-      const elapsedSeconds = Math.max(0, now - this.refilledAt) / 1_000
-      this.tokens = Math.min(this.capacity, this.tokens + elapsedSeconds * this.tokensPerSecond)
-      this.refilledAt = now
-      if (this.tokens >= 1) {
-        this.tokens -= 1
-        return
-      }
-      const waitMs = Math.max(1, Math.ceil(((1 - this.tokens) / this.tokensPerSecond) * 1_000))
-      await abortable(this.sleep(waitMs), signal)
+  private takeOrDelay(): number {
+    const now = this.now()
+    const elapsedSeconds = Math.max(0, now - this.refilledAt) / 1_000
+    this.tokens = Math.min(this.capacity, this.tokens + elapsedSeconds * this.tokensPerSecond)
+    this.refilledAt = now
+    if (this.tokens >= 1) {
+      this.tokens -= 1
+      return 0
     }
+    return Math.max(1, Math.ceil(((1 - this.tokens) / this.tokensPerSecond) * 1_000))
   }
 }
 
-async function abortable(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
-  if (signal === undefined) return promise
-  signal.throwIfAborted()
-  return new Promise((resolve, reject) => {
-    const aborted = (): void => reject(signal.reason)
-    signal.addEventListener('abort', aborted, { once: true })
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted))
-  })
+// Direct sends across chat and account buckets share one stop signal.
+const cancellations = new WeakMap<AbortSignal, Set<() => void>>()
+
+function abortWaiters(this: AbortSignal): void {
+  for (const cancel of cancellations.get(this) ?? []) cancel()
+}
+
+function onAbort(signal: AbortSignal, cancel: () => void): () => void {
+  let waiters = cancellations.get(signal)
+  if (!waiters) {
+    waiters = new Set()
+    cancellations.set(signal, waiters)
+    signal.addEventListener('abort', abortWaiters, { once: true })
+  }
+  waiters.add(cancel)
+  return () => {
+    waiters.delete(cancel)
+    if (waiters.size === 0) {
+      signal.removeEventListener('abort', abortWaiters)
+      cancellations.delete(signal)
+    }
+  }
 }
 
 /** With text left, an empty chunk means the current payload must be flushed first. */
