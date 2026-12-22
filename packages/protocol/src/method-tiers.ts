@@ -36,6 +36,8 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/admin.search.test': 'admin',
   '_agnes/v1/admin.context': 'admin',
   '_agnes/v1/admin.history.search': 'admin',
+  '_agnes/v1/admin.history.searchCancelable': 'admin',
+  '_agnes/v1/admin.history.cancel': 'admin',
   '_agnes/v1/admin.plan': 'admin',
   '_agnes/v1/admin.mcp.oauth.get': 'admin',
   '_agnes/v1/admin.mcp.oauth.complete': 'admin',

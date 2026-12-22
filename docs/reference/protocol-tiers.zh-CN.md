@@ -184,6 +184,8 @@
 - `_agnes/v1/admin.search.test`
 - `_agnes/v1/admin.context`
 - `_agnes/v1/admin.history.search`
+- `_agnes/v1/admin.history.searchCancelable`
+- `_agnes/v1/admin.history.cancel`
 - `_agnes/v1/admin.plan`
 - `_agnes/v1/admin.mcp.oauth.get`
 - `_agnes/v1/admin.mcp.oauth.complete`

@@ -28,6 +28,8 @@ export interface AppServerMethods {
   "_agnes/v1/admin.search.test": { params: Static<typeof import("./app-server.js").AdminSearchTest>; result: Static<typeof import("./app-server.js").AdminSearchResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.context": { params: Static<typeof import("./app-server.js").AdminContextParams>; result: Static<typeof import("./app-server.js").AdminContextResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.history.search": { params: Static<typeof import("./app-server.js").AdminHistoryParams>; result: Static<typeof import("./app-server.js").AdminHistoryResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/admin.history.searchCancelable": { params: Static<typeof import("./app-server.js").AdminHistorySearchCancelableParams>; result: Static<typeof import("./app-server.js").AdminHistoryResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/admin.history.cancel": { params: Static<typeof import("./app-server.js").AdminHistoryCancelParams>; result: Static<typeof import("./app-server.js").AdminEmpty>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.plan": { params: Static<typeof import("./app-server.js").AdminPlanParams>; result: Static<typeof import("./app-server.js").AdminPlanResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.mcp.oauth.get": { params: Static<typeof import("./app-server.js").AdminMcpOAuthGet>; result: Static<typeof import("./app-server.js").AdminMcpOAuthSummary>; direction: "c2s"; kind: "request" }
   "_agnes/v1/admin.mcp.oauth.complete": { params: Static<typeof import("./app-server.js").AdminMcpOAuthComplete>; result: Static<typeof import("./app-server.js").AdminEmpty>; direction: "c2s"; kind: "request" }

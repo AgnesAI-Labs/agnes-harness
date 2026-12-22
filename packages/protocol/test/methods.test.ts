@@ -229,6 +229,8 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/admin.observability',
         '_agnes/v1/admin.telemetry',
         '_agnes/v1/admin.history.search',
+        '_agnes/v1/admin.history.searchCancelable',
+        '_agnes/v1/admin.history.cancel',
         '_agnes/v1/admin.plan',
         '_agnes/v1/admin.mcp.oauth.get',
         '_agnes/v1/admin.mcp.oauth.complete',
@@ -447,6 +449,11 @@ describe('methods (I1 set)', () => {
         'session/update',
       ].sort(),
     )
+    for (const name of [
+      '_agnes/v1/admin.history.searchCancelable',
+      '_agnes/v1/admin.history.cancel',
+    ] as const)
+      expect(METHODS[name]).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/packages.docs.get']).toMatchObject({
       kind: 'request',
       direction: 'c2s',

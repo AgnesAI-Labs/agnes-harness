@@ -8812,7 +8812,16 @@ const webhookRuleSample = {
   ratePerMinute: 10,
 }
 const webhookConfigSample = { enabled: false, path: '/hooks/events', maxPayloadBytes: 262144 }
-const AppSamples: Record<string, Sample> = {
+const historyInput = {
+  query: 'term',
+  title: '',
+  workspace: '/work',
+  workspaceMatch: 'exact',
+  cursor: 'page-2',
+}
+const historyRequestId = '550e8400-e29b-41d4-a716-446655440000'
+const invalidHistoryIds = ['', 'a'.repeat(129), 'a b', 'a/b', '请求', 'id\n', 1, null]
+const AppSamples = {
   RuntimeVersionEmpty: {
     valid: {},
     invalid: [null, { extra: true }],
@@ -9781,13 +9790,44 @@ const AppSamples: Record<string, Sample> = {
   },
   AdminHistoryParams: {
     valid: { query: '', title: '', workspace: '' },
-    invalid: [null],
-    note: 'App Server boundary shape',
+    invalid: [null, { ...historyInput, requestId: historyRequestId }],
+    note: 'Legacy history search does not accept cancellation identity',
+  },
+  AdminHistoryRequestId: {
+    valid: 'A0._-'.padEnd(128, 'x'),
+    invalid: invalidHistoryIds,
+    note: 'Bounded ASCII history request identity',
+  },
+  AdminHistorySearchCancelableParams: {
+    valid: { requestId: historyRequestId, input: historyInput },
+    invalid: [
+      ...invalidHistoryIds.map((requestId) => ({ requestId, input: historyInput })),
+      { input: historyInput },
+      { requestId: 'r' },
+      { requestId: 'r', ...historyInput },
+      { requestId: 'r', input: { query: 'term' } },
+      { requestId: 'r', input: { ...historyInput, cursor: 1 } },
+      { requestId: 'r', input: { ...historyInput, query: 'a'.repeat(257) } },
+      { requestId: 'r', input: { ...historyInput, readHistory: true } },
+      { requestId: 'r', input: historyInput, principal: 'admin' },
+      { requestId: 'r', input: historyInput, extra: true },
+    ],
+    note: 'Cancelable history search wraps the original query without accepting authority',
+  },
+  AdminHistoryCancelParams: {
+    valid: { requestId: 'r' },
+    invalid: [
+      ...invalidHistoryIds.map((requestId) => ({ requestId })),
+      {},
+      { requestId: 'r', input: historyInput },
+      { requestId: 'r', principal: 'admin' },
+    ],
+    note: 'Cancellation takes only a history request identity',
   },
   AdminHistoryResult: {
     valid: { items: [], truncated: false },
-    invalid: [null],
-    note: 'App Server boundary shape',
+    invalid: [null, {}, { items: [], truncated: false, requestId: historyRequestId }],
+    note: 'Both history searches return the same page without a request identity',
   },
   AdminPlanParams: {
     valid: { cwd: '/tmp', line: '/plan on' },
@@ -9799,7 +9839,7 @@ const AppSamples: Record<string, Sample> = {
     invalid: [null],
     note: 'App Server boundary shape',
   },
-}
+} satisfies Record<string, Sample>
 const TransportSamples = JSON.parse(readFileSync(`${pkgRoot}test/transport-samples.json`, 'utf8')) as {
   pluginStream: Record<string, Sample>
   managedService: Record<string, Sample>
@@ -10871,6 +10911,16 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'AdminHistoryParams',
     result: 'AdminHistoryResult',
+  },
+  '_agnes/v1/admin.history.searchCancelable': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'AdminHistorySearchCancelableParams',
+    result: 'AdminHistoryResult',
+  },
+  '_agnes/v1/admin.history.cancel': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'AdminHistoryCancelParams',
+    result: 'AdminEmpty',
   },
   '_agnes/v1/admin.plan': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
@@ -12389,11 +12439,9 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     invalid: [{ config: { maxBytes: 60001 } }],
     note: 'App Server boundary shape',
   },
-  '_agnes/v1/admin.history.search': {
-    valid: { query: '', title: '', workspace: '' },
-    invalid: [null],
-    note: 'App Server boundary shape',
-  },
+  '_agnes/v1/admin.history.search': AppSamples.AdminHistoryParams,
+  '_agnes/v1/admin.history.searchCancelable': AppSamples.AdminHistorySearchCancelableParams,
+  '_agnes/v1/admin.history.cancel': AppSamples.AdminHistoryCancelParams,
   '_agnes/v1/admin.plan': {
     valid: { cwd: '/tmp', line: '/plan on' },
     invalid: [null],
@@ -13246,11 +13294,9 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
     invalid: [null],
     note: 'App Server boundary shape',
   },
-  '_agnes/v1/admin.history.search': {
-    valid: { items: [], truncated: false },
-    invalid: [null],
-    note: 'App Server boundary shape',
-  },
+  '_agnes/v1/admin.history.search': AppSamples.AdminHistoryResult,
+  '_agnes/v1/admin.history.searchCancelable': AppSamples.AdminHistoryResult,
+  '_agnes/v1/admin.history.cancel': AppSamples.AdminEmpty,
   '_agnes/v1/admin.plan': {
     valid: { active: true, text: 'Plan mode is on' },
     invalid: [null],
