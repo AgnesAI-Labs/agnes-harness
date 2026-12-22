@@ -1,6 +1,9 @@
 import type { PageSessionMeta } from '@agnes/protocol'
+import type { NavigationHistory } from '@agnes/web-client'
 
 type Row = PageSessionMeta['items'][number]
+type PageMethods = Pick<NavigationHistory, 'ensurePage' | 'loadMore'>
+type Continuation = { cursor: string; cursors: Set<string>; ids: Set<string> }
 
 /** Which sessions the sidebar lists: everything live, everything, or only the archived ones. */
 export type SessionListMode = 'active' | 'all' | 'archived'
@@ -13,6 +16,7 @@ export type SessionInventoryView = Readonly<{
   rows: readonly Row[]
   /** Whether the whole session list has been read at least once. The default path never reads it. */
   loaded: boolean
+  hasMore?: boolean
   status: 'idle' | 'loading' | 'error'
   /** What went wrong reading the list, in the server's own words. */
   error?: string
@@ -47,6 +51,12 @@ export function supportsModes(history: { setMode?: unknown }): boolean {
   return typeof history.setMode === 'function'
 }
 
+export function supportsPaging(
+  history: NavigationHistory,
+): history is NavigationHistory & Required<PageMethods> {
+  return typeof history.ensurePage === 'function' && typeof history.loadMore === 'function'
+}
+
 function readMode(defaultMode: SessionListMode): SessionListMode {
   try {
     const saved = localStorage.getItem(MODE_KEY)
@@ -68,19 +78,14 @@ function saveMode(mode: SessionListMode): void {
 const shows = (mode: SessionListMode, row: Row): boolean =>
   mode === 'all' ? true : mode === 'archived' ? !!row.archived : !row.archived
 
-/**
- * The sidebar's session filter and, for the views that need it, the whole session list.
- *
- * The default view (hide archived, grouped by workspace) is served by the host's paged
- * projection and never reads this list. Flattening the list, mixing archived rows in, or showing
- * only archived rows needs the full order, so those modes read every page once and then keep the
- * result until something invalidates it.
- */
-export function createSessionInventory(initialMode?: SessionListMode) {
+/** Grouped active uses the host projection. Other views read the full inventory unless paging is enabled. */
+export function createSessionInventory(initialMode?: SessionListMode, { paged = false } = {}) {
   let mode: SessionListMode = initialMode ?? readMode('active')
   let rows: Row[] = []
+  let visible: Row[] = []
+  let continuation: Continuation | undefined
   let loaded = false
-  let pending = false
+  let pending: { full: boolean; waiters: (() => void)[] } | undefined
   let error: string | undefined
   let restoring: string[] = []
   let epoch = 0
@@ -93,10 +98,11 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     return Object.freeze({
       mode,
       filter: mode === 'archived' ? ('archived' as const) : ('unarchived' as const),
-      rows: rows.filter((row) => shows(mode, row)),
+      rows: visible,
       loaded,
-      status: pending ? 'loading' : error ? 'error' : 'idle',
-      ...(error ? { error } : {}),
+      ...(paged ? { hasMore: !!continuation } : {}),
+      status: pending ? 'loading' : error !== undefined ? 'error' : 'idle',
+      ...(error !== undefined ? { error } : {}),
       restoring,
     })
   }
@@ -106,9 +112,18 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     for (const listener of listeners) listener()
   }
 
+  function select(items: Row[]): Row[] {
+    return mode === 'all' ? items : items.filter((row) => shows(mode, row))
+  }
+
+  function finishRead(): void {
+    for (const resolve of pending?.waiters ?? []) resolve()
+    pending = undefined
+  }
+
   function cancelRead(): void {
     epoch += 1
-    pending = false
+    finishRead()
   }
 
   function clearInventory(): void {
@@ -116,42 +131,87 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     // Restores survive mode changes and read invalidations, but not a reset or source change.
     sourceEpoch += 1
     rows = []
+    visible = []
+    continuation = undefined
     loaded = false
     error = undefined
     restoring = []
   }
 
-  const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure))
-
-  async function reload(): Promise<void> {
+  async function read(kind: 'page' | 'full' | 'reload'): Promise<void> {
     if (!api) return
+    const current = pending
+    if (kind === 'reload') {
+      finishRead()
+      continuation = undefined
+    } else if (current) {
+      // Promote the same read rather than scheduling a continuation against a possibly different source.
+      current.full ||= kind === 'full'
+      return new Promise<void>((resolve) => current.waiters.push(resolve))
+    }
     const source = api
     const version = ++epoch
-    pending = true
+    const request = { full: kind !== 'page', waiters: [] }
+    pending = request
     error = undefined
     publish()
     if (version !== epoch) return
+
+    const prefix = continuation
+    const next: Row[] = []
+    const ids = new Set<string>()
+    const cursors = new Set<string>()
+    let cursor = prefix?.cursor
+    let scannedMode = mode
     try {
-      const next: Row[] = []
-      const seen = new Set<string>()
-      let cursor: string | undefined
       for (;;) {
         const page = await source.list({ limit: 500, ...(cursor ? { cursor } : {}) })
         if (version !== epoch) return
-        next.push(...page.items)
+        let matched = !request.full && scannedMode !== mode && next.some((row) => shows(mode, row))
+        scannedMode = mode
+        for (const row of page.items) {
+          if (paged) {
+            if (prefix?.ids.has(row.sessionId) || ids.has(row.sessionId)) continue
+            ids.add(row.sessionId)
+            matched ||= shows(mode, row)
+          }
+          next.push(row)
+        }
         cursor = page.next
-        if (!cursor || seen.has(cursor)) break
-        seen.add(cursor)
+        if (!cursor || prefix?.cursors.has(cursor) || cursors.has(cursor)) {
+          cursor = undefined
+          break
+        }
+        cursors.add(cursor)
+        if (!request.full && matched) break
       }
-      rows = next
-      loaded = true
-      pending = false
     } catch (failure) {
       if (version !== epoch) return
-      pending = false
-      error = message(failure)
+      error = failure instanceof Error ? failure.message : String(failure)
     }
+
+    if (error === undefined || (paged && kind !== 'reload' && cursors.size > 0)) {
+      rows = prefix ? rows.concat(next) : next
+      visible = prefix && mode !== 'all' ? visible.concat(select(next)) : select(rows)
+      loaded = !cursor
+      if (cursor && prefix) {
+        prefix.cursor = cursor
+        for (const id of ids) prefix.ids.add(id)
+        for (const value of cursors) prefix.cursors.add(value)
+      } else {
+        continuation = cursor ? { cursor, ids, cursors } : undefined
+      }
+    }
+    finishRead()
     publish()
+  }
+
+  function needsPage(): boolean {
+    return !loaded && error === undefined && (!continuation || visible.length === 0)
+  }
+
+  function shouldAutoRead(): boolean {
+    return mode !== 'active' && !pending && (paged ? needsPage() : !loaded)
   }
 
   function setMode(next: SessionListMode): void {
@@ -161,9 +221,10 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     if (mode === 'active') cancelRead()
     // A read error belongs to the list that was showing; the next one starts clean.
     error = undefined
+    visible = select(rows)
     const version = epoch
     publish()
-    if (version === epoch && mode !== 'active' && !loaded && !pending) void reload()
+    if (version === epoch && shouldAutoRead()) void read(paged ? 'page' : 'full')
   }
 
   return {
@@ -172,7 +233,7 @@ export function createSessionInventory(initialMode?: SessionListMode) {
       if (replacing) clearInventory()
       api = next
       // A remembered non-default mode needs its list before the first render shows anything.
-      if (api && mode !== 'active' && !loaded && !pending) void reload()
+      if (shouldAutoRead()) void read(paged ? 'page' : 'full')
       else if (replacing) publish()
     },
     getSnapshot: (): SessionInventoryView => view,
@@ -182,15 +243,29 @@ export function createSessionInventory(initialMode?: SessionListMode) {
         listeners.delete(listener)
       }
     },
-    /**
-     * Read the whole list once, on demand: the flat list and the non-default filters need it.
-     * A failed read waits for the retry button instead of looping through the render effect.
-     */
+    ...(paged
+      ? {
+          async ensurePage(): Promise<void> {
+            if (pending || needsPage()) await read('page')
+          },
+          async loadMore(): Promise<void> {
+            if (pending || (continuation && error === undefined)) await read('page')
+          },
+          async retryPage(): Promise<void> {
+            if (error !== undefined) await read(loaded ? 'reload' : 'page')
+          },
+          cancelPageRead(): void {
+            const reading = !!pending
+            cancelRead()
+            if (reading) publish()
+          },
+        }
+      : {}),
     async ensureLoaded(): Promise<void> {
-      if (loaded || pending || error || !api) return
-      await reload()
+      if (loaded || (!paged && pending) || error !== undefined) return
+      await read('full')
     },
-    reload,
+    reload: () => read('reload'),
     setMode,
     /** The old two-state entry point; kept for hosts and plugins that still call it. */
     show(filter: 'unarchived' | 'archived'): void {
@@ -198,15 +273,18 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     },
     /** Mark the cached list stale; whoever is showing it reads again. */
     invalidate(): void {
-      if (!loaded && !pending) return
+      if (!loaded && !pending && !continuation && !(paged && error !== undefined)) return
       cancelRead()
       loaded = false
+      continuation = undefined
+      if (paged) error = undefined
       publish()
     },
     /** Replace one row after a rename or another single-row change. */
     patch(row: Row): void {
       if (!rows.some((entry) => entry.sessionId === row.sessionId)) return
       rows = rows.map((entry) => (entry.sessionId === row.sessionId ? row : entry))
+      visible = select(rows)
       publish()
     },
     async restore(sessionId: string): Promise<void> {
@@ -222,6 +300,7 @@ export function createSessionInventory(initialMode?: SessionListMode) {
         // A read begun before the restore may still carry the row as archived.
         cancelRead()
         rows = rows.map((row) => (row.sessionId === sessionId ? { ...row, archived: false } : row))
+        visible = select(rows)
         error = undefined
         publish()
         if (version === sourceEpoch) await source.changed()
