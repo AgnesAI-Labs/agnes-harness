@@ -106,6 +106,43 @@ it('selects a valid session by title, reads output and confirms only human-owned
 it('renders terminal control bytes safely and maps interactive keys', () => {
   expect(terminalScreen('hello\rX\x1b[K')).toBe('X')
   expect(terminalScreen('\x1b[31m<unsafe>\x1b[0m')).toBe('<unsafe>')
+  for (const first of ['\x07', '\x1b\\']) {
+    for (const second of ['\x07', '\x1b\\']) {
+      expect.soft(terminalScreen(`A\x1b]0;one${first}MIDDLE\x1b]0;two${second}B`)).toBe('AMIDDLEB')
+    }
+  }
+  expect.soft(terminalScreen('A\x1b]0;unfinished\n<hidden>\x1b')).toBe('A')
+  for (const columns of [5, 8, 10, 38]) {
+    const full = 'abcde'.padEnd(columns, 'x')
+    const screen = (suffix: string) => terminalScreen(full + suffix, columns)
+    expect.soft(screen('')).toBe(full)
+    expect.soft(screen('\rZ')).toBe(`Z${full.slice(1)}`)
+    expect.soft(screen('\nZ')).toBe(`${full}\n${' '.repeat(columns - 1)}Z`)
+    expect.soft(screen('\r\nZ')).toBe(`${full}\nZ`)
+    expect.soft(screen('\bZ')).toBe(`${full.slice(0, -2)}Z${full.slice(-1)}`)
+    for (const suffix of ['\b\bZ', '\x1b[2DZ']) {
+      expect.soft(screen(suffix)).toBe(`${full.slice(0, -3)}Z${full.slice(-2)}`)
+    }
+    for (const control of ['', '\t', '\x1b[K', '\x1b[0K', '\x1b[31m', '\x1b]0;title\x07']) {
+      expect.soft(screen(`${control}Z`)).toBe(`${full}\nZ`)
+    }
+    expect.soft(screen('\x1b[2KZ')).toBe('\nZ')
+  }
+  expect(terminalScreen('abcde'.repeat(301), 5).split('\n')).toEqual(Array(300).fill('abcde'))
+  const long = 'x'.repeat(5200)
+  for (const [columns, width] of [
+    [0, 1],
+    [-1, 1],
+    [2.5, 3],
+    [NaN, 100],
+    [Infinity, 100],
+    [-Infinity, 100],
+  ] as const) {
+    const lines = terminalScreen(long, columns, 5200).split('\n')
+    expect.soft(lines.length, String(columns)).toBe(Math.min(4096, Math.ceil(long.length / width)))
+    expect.soft(lines[0]?.length, String(columns)).toBe(width)
+    expect.soft(lines.at(-1)?.length, String(columns)).toBe(long.length % width || width)
+  }
   expect(terminalKey({ key: 'ArrowUp', ctrlKey: false, altKey: false, metaKey: false })).toBe('\x1b[A')
   expect(terminalKey({ key: 'c', ctrlKey: true, altKey: false, metaKey: false })).toBe('\x03')
 })

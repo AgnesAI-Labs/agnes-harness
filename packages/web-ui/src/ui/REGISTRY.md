@@ -44,7 +44,7 @@ StateSwitch also renders Boolean schema/settings fields; optional id/testId and 
 | `SettingsCheckbox` | A | 原生 checkbox | 紧凑标签与共享字段尺寸；避免全局输入框样式撑大 |
 | `SettingsCode` | A | 原生 pre | 只读代码区域；可用键盘滚动，来源名称由调用方提供 |
 
-`terminalScreen` / `terminalKey` are shared pure-text VT and keyboard helpers for session and settings terminals; they do not create processes or render HTML. / 两者是会话与设置终端共用的纯文本 VT 和键盘辅助函数，不创建进程或渲染 HTML。
+`@agnes/web-ui` exports `terminalScreen` / `terminalKey` for plain-text VT output and key mapping; web-admin settings re-exports them. They do not create processes or render HTML. The interactive terminal uses `@xterm/xterm` instead. / `@agnes/web-ui` 导出纯文本 VT 输出和按键映射辅助函数 `terminalScreen` / `terminalKey`，由 web-admin 设置模块重导出。两者不创建进程，也不渲染 HTML。交互终端使用 `@xterm/xterm`，不依赖这两个函数。
 
 | `SettingsChoice` | A | 原生 radio/checkbox | 共享外观选择呈现；保留 name/value 与方向键、表单语义 / Shared choice presentation preserves native group and form semantics |
 
