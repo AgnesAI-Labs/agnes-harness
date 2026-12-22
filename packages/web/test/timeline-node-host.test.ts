@@ -548,7 +548,7 @@ describe('W4a opt-in transcript node host', () => {
   })
 
   it('refreshes global turn-tail contributions while an unrelated historical turn stays mounted', async () => {
-    const { registry, transcript, mount, locale } = await setup()
+    const { registry, transcript, mount } = await setup()
     let historyRenders = 0
     const removeProbe = conversationCards.register({
       id: 'history-render-probe',
@@ -708,14 +708,22 @@ describe('W4a opt-in transcript node host', () => {
   it('follows the bottom until a reader scrolls away, then offers and clears new content', async () => {
     const { transcript, button, mount } = await setup()
     measureTranscript(transcript)
-    await act(async () => mount.render([say('a', 1), say('b', 2)]))
+    const tail = [say('b', 2), say('c', 3)]
+    await act(async () => mount.render(tail))
     expect(transcript.scrollTop).toBe(100)
-    await act(async () => mount.render([say('a', 1), say('b', 2), say('c', 3)]))
+    transcript.scrollTop = 60
+    transcript.dispatchEvent(new Event('scroll'))
+    const history = [say('a', 1), ...tail]
+    await act(async () => mount.render(history))
     expect(transcript.scrollTop).toBe(200)
+    expect(button.hidden).toBe(true)
     transcript.scrollTop = 20
     transcript.dispatchEvent(new Event('scroll'))
     expect(button.hidden).toBe(false)
-    await act(async () => mount.render([say('a', 1), say('b', 2), say('c', 3), say('d', 4)]))
+    const live: UINode = { kind: 'assistant', id: 'd', seq: 4, text: 'one', streaming: true }
+    await act(async () => mount.render([...history, live]))
+    expect(transcript.scrollTop).toBe(20)
+    await act(async () => mount.render([...history, { ...live, text: 'one two' }]))
     expect(transcript.scrollTop).toBe(20)
     expect(button.hidden).toBe(false)
     button.click()
