@@ -22,7 +22,7 @@ import {
 import type { LoadArtifact, ReadFactChain } from './trace-provenance.js'
 import { TraceSplitter, useInspectorWidth } from './trace-splitter.js'
 import { TraceToolbar } from './trace-toolbar.js'
-import { createTraceViewMemory } from './trace-view-memory.js'
+import { createTraceViewMemory, defaultTraceStore } from './trace-view-memory.js'
 
 export { buildTraceRows, durationLabel, type TraceRow, traceRowBuilder } from './trace-model.js'
 
@@ -138,11 +138,19 @@ export const Trace = forwardRef<TraceHandle, TraceProps>(function Trace(
   { root, options }: TraceProps,
   ref: ForwardedRef<TraceHandle>,
 ) {
-  const store = options.store ?? sessionStorage
-  const open = useRef(store.getItem(TRACE_PANEL_STORAGE_KEY) === 'open')
+  const [{ store, legacy, memory }] = useState(() => {
+    const store = options.store ?? defaultTraceStore()
+    let legacy = false
+    try {
+      legacy = store?.getItem(TRACE_PANEL_STORAGE_KEY) === 'open'
+    } catch {
+      // The per-session choices may still be readable.
+    }
+    return { store, legacy, memory: createTraceViewMemory(store, legacy) }
+  })
+  const open = useRef(legacy)
   // The view is chosen per session; `decided` is the session (and whether it had records) it was
   // last chosen for, so a new session or one with nothing recorded opens on the conversation.
-  const memory = useRef(createTraceViewMemory(store, open.current)).current
   const decided = useRef<{ key: string | undefined; records: boolean } | undefined>(undefined)
   type Snapshot = {
     nodes: readonly UINode[]
@@ -331,7 +339,11 @@ export const Trace = forwardRef<TraceHandle, TraceProps>(function Trace(
     }
     if (options.conversation) options.conversation.hidden = next
     if (persist) {
-      store.setItem(TRACE_PANEL_STORAGE_KEY, next ? 'open' : 'closed')
+      try {
+        store?.setItem(TRACE_PANEL_STORAGE_KEY, next ? 'open' : 'closed')
+      } catch {
+        // A blocked legacy write must not discard the per-session choice.
+      }
       memory.remember(decided.current?.key, next)
     }
   }
