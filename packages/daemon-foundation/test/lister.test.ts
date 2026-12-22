@@ -5,13 +5,14 @@ import {
   createSqliteStorage,
   type TableHandle as HostTableHandle,
 } from '@agnes/host-infrastructure/adapters/storage-sqlite'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   MemorySessionWorkspaces,
   SessionWorkspaceIndex,
   StorageLister,
   TicketIndex,
 } from '../src/storage/lister.js'
+import { SessionPrincipalOwnershipIndex } from '../src/storage/session-ownership.js'
 import { ensure, type TableHandle } from '../src/storage/table.js'
 import { recordingTable, sqliteTables } from './sqlite-tables.js'
 
@@ -414,6 +415,104 @@ describe('SessionWorkspaceIndex', () => {
       index.observe('session-one', ledgerEvent(2, 'user/message', '2026-09-12T09:00:00.000Z'), 1)
       expect(index.metadata('session-one')?.lastActiveAt).toBe('2026-09-12T00:01:00.000Z')
     }
+    const query = {
+      scope: undefined,
+      q: undefined,
+      cwd: undefined,
+      after: undefined,
+      limit: 2,
+      live: ['live'],
+    }
+    expect(sql.activityPage(query)).toEqual([
+      { key: 'session-one', at: '2026-09-12T00:01:00.000Z' },
+      { key: 'live', at: '' },
+    ])
+    expect(() => sql.activityPage({ ...query, principalId: 'owner' })).toThrow()
+    await tables.close()
+  })
+
+  it('pages only active principal keys across sparse and dense ownership, including live workers', async () => {
+    const tables = sqliteTables()
+    const table = tables.table('session_workspaces')
+    const index = new SessionWorkspaceIndex(table)
+    const owners = new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+    const principalId = "owner's id"
+    const tied = '2026-09-12T00:01:00.000Z'
+    const older = '2026-09-11T00:01:00.000Z'
+    for (const [key, at, owner] of [
+      ['0%_foreign', tied, 'other'],
+      ['a%_one', tied, principalId],
+      ['b%_pending', tied, principalId],
+      ['c%_two', tied, principalId],
+      ['d%_foreign', older, 'other'],
+      ['e%_old', older, principalId],
+      ['f%_elsewhere', older, principalId],
+      ['g-mismatch', older, principalId],
+      ['live', '', principalId],
+      ['live-foreign', '', 'other'],
+      ['live-pending', '', principalId],
+    ] as const) {
+      owners.bindNew(key, owner)
+      if (!key.endsWith('pending')) owners.activateNew(key, owner)
+      if (at) {
+        index.put(key, key === 'f%_elsewhere' ? '/other' : '/repo')
+        index.observe(key, ledgerEvent(1, 'session/start', at))
+      }
+    }
+    const query = {
+      principalId,
+      scope: undefined,
+      q: '%_',
+      cwd: '/repo',
+      after: undefined,
+      limit: 1,
+      live: [],
+    }
+    const first = { key: 'a%_one', at: tied }
+    const second = { key: 'c%_two', at: tied }
+    const last = { key: 'e%_old', at: older }
+    const scope = new Set(['0%_foreign', 'b%_pending', 'c%_two', 'live-foreign', 'live'])
+    const largeScope = new Set([...scope, ...Array.from({ length: 502 }, (_, i) => `missing-${i}`)])
+    const live = ['live-foreign', 'live-pending', 'live-missing', 'live', 'live', '0%_foreign', 'a%_one']
+    const workers = { ...query, q: undefined, cwd: undefined, live, limit: 10 }
+    const get = vi.spyOn(index, 'get')
+    expect(index.activityPage({ ...workers, principalId: 'unknown' })).toEqual([])
+    expect(index.activityPage({ ...workers, principalId: '' })).toEqual([])
+    for (const dense of [false, true]) {
+      if (dense) {
+        table.exec(
+          `CREATE INDEX sidebar_owner ON session_principal_ownership (principal_id, reservation_state, session_id)`,
+        )
+        table.exec(
+          `WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 502)
+          INSERT INTO session_principal_ownership (session_id, principal_id, reservation_kind, reservation_state)
+          SELECT 'extra-' || i, ?, 'new', 'active' FROM ids`,
+          [principalId],
+        )
+      }
+      expect(index.activityPage(query)).toEqual([first])
+      expect(index.activityPage({ ...query, after: first, limit: 2 })).toEqual([second, last])
+      expect(index.activityPage({ ...query, after: second })).toEqual([last])
+      expect(index.activityPage({ ...query, after: last, limit: 10 })).toEqual([])
+      for (const keys of [scope, largeScope]) {
+        expect(index.activityPage({ ...query, scope: keys })).toEqual([second])
+        expect(index.activityPage({ ...workers, scope: keys })).toEqual([second, { key: 'live', at: '' }])
+      }
+      expect(index.activityPage({ ...workers, after: last, q: 'live' })).toEqual([{ key: 'live', at: '' }])
+      expect(index.activityPage({ ...workers, after: last, cwd: '/repo' })).toEqual([
+        { key: 'g-mismatch', at: older },
+      ])
+    }
+    owners.withdraw(first.key, principalId)
+    owners.withdraw('live', principalId)
+    expect(index.activityPage({ ...workers, q: 'live' })).toEqual([])
+    expect(index.activityPage(query)).toEqual([second])
+    expect(get).not.toHaveBeenCalledWith('live-foreign')
+    expect(get).not.toHaveBeenCalledWith('live-pending')
+    expect(get).not.toHaveBeenCalledWith('live-missing')
+    expect(index.activityPage({ ...query, live: ['live\ud800'] })).toBeUndefined()
+    index.put('key\u{10000}', '/repo')
+    expect(index.activityPage(query)).toBeUndefined()
     await tables.close()
   })
 

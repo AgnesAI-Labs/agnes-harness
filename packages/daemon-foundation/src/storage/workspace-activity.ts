@@ -2,6 +2,8 @@ import { ensure, type TableHandle } from './table.js'
 
 export type ActivityRow = { key: string; at: string }
 export type ActivityQuery = {
+  /** Shared database only. Candidates still require ownership validation. */
+  principalId?: string
   scope: ReadonlySet<string> | undefined
   q: string | undefined
   cwd: string | undefined
@@ -10,6 +12,8 @@ export type ActivityQuery = {
   live: readonly string[]
 }
 
+const directLimit = 501
+const activeOwner = "FROM session_principal_ownership WHERE principal_id = ? AND reservation_state = 'active'"
 const activity = "COALESCE(NULLIF(last_active_at, ''), created_at, '')"
 const order = `${activity} DESC, session_key ASC`
 const supplementary = "('*[' || char(65536) || '-' || char(1114111) || ']*')"
@@ -30,13 +34,17 @@ function needsCodeUnits(value: string): boolean {
   return value.includes('\0') || /[\ud800-\udfff]/.test(value)
 }
 
+export function activeLiveKey(t: TableHandle, principalId: string, key: string): boolean {
+  return !!t.get(`SELECT 1 ${activeOwner} AND session_id = ?`, [principalId, key])
+}
+
 export function durableActivityPage(t: TableHandle, query: ActivityQuery): ActivityRow[] | undefined {
-  const { scope, q, cwd, limit, live } = query
+  const { principalId, scope, q, cwd, limit, live } = query
   let { after } = query
   if (scope?.size === 0) return []
-  const keys = scope && scope.size <= 100 ? [...scope] : undefined
+  const keys = scope && scope.size <= directLimit ? [...scope] : undefined
   if (
-    [q, cwd, after?.key, after?.at].some((s) => s !== undefined && needsCodeUnits(s)) ||
+    [principalId, q, cwd, after?.key, after?.at].some((s) => s !== undefined && needsCodeUnits(s)) ||
     live.some(needsCodeUnits) ||
     keys?.some(needsCodeUnits) ||
     t.get(
@@ -46,15 +54,31 @@ export function durableActivityPage(t: TableHandle, query: ActivityQuery): Activ
     return undefined
 
   const select = `SELECT session_key AS key, ${activity} AS at FROM session_workspaces`
-  const filters = `${q ? ' AND instr(session_key, ?) > 0' : ''}${cwd === undefined ? '' : ' AND cwd = ?'}`
+  // IS TRUE keeps cwd a filter so SQLite seeks sparse keys instead of scanning the whole directory.
+  let filters = `${q ? ' AND instr(session_key, ?) > 0' : ''}${cwd === undefined ? '' : ' AND (cwd = ?) IS TRUE'}`
   const params = [...(q ? [q] : []), ...(cwd === undefined ? [] : [cwd])]
-  if (keys) {
-    const rows = t.all<ActivityRow>(
-      `${select} WHERE session_key IN (${keys.map(() => '?').join(',')})${filters} ORDER BY ${order}`,
-      [...keys, ...params],
-    )
+  // Seek by key for at most one page plus lookahead; otherwise walk the activity index.
+  const sparse =
+    principalId !== undefined &&
+    !keys &&
+    !t.get(`SELECT 1 ${activeOwner} LIMIT 1 OFFSET ?`, [principalId, directLimit])
+  if (principalId !== undefined) {
+    filters += sparse
+      ? ` AND session_key IN (SELECT session_id ${activeOwner})`
+      : ` AND EXISTS (SELECT 1 ${activeOwner} AND session_id = session_workspaces.session_key)`
+    params.push(principalId)
+  }
+  if (keys || sparse) {
+    const where = keys ? `session_key IN (${keys.map(() => '?').join(',')})` : '1'
+    const rows = t.all<ActivityRow>(`${select} WHERE ${where}${filters} ORDER BY ${order}`, [
+      ...(keys ?? []),
+      ...params,
+    ])
     return rows
-      .filter(({ key, at }) => !after || at < after.at || (at === after.at && key > after.key))
+      .filter(
+        ({ key, at }) =>
+          (!scope || scope.has(key)) && (!after || at < after.at || (at === after.at && key > after.key)),
+      )
       .slice(0, limit)
   }
 
