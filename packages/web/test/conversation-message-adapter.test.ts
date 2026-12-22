@@ -552,7 +552,7 @@ it('keeps each React action footer through replay and history prepend, then reti
   expect(host.querySelector('[data-turn-id="turn:1"] footer.turn-footer')).not.toBe(firstFooter)
 })
 
-it('keeps installed cards, jobs and children visible when settled process history collapses', async () => {
+it('keeps installed cards and jobs visible but collapses raw child receipts by default', async () => {
   const cardNodes: UINode[] = [
     user,
     tool('completed'),
