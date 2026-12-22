@@ -81,6 +81,7 @@ export function checkModelToolCall(
     ? closedBookRefusal(call.args, {
         rerunReply: s.preset.tools.evalTweaks.includes('engine-reply-rerun'),
         probeOk: s.preset.tools.evalTweaks.includes('engine-probe-ok'),
+        formalIdOk: s.preset.tools.evalTweaks.includes('formal-id-ok'),
       })
     : undefined
   if (closedBook) return { refusal: { code: 'TOOL_POLICY_INVALID', text: closedBook }, events: check.events }

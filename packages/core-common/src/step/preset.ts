@@ -29,6 +29,7 @@ export type EvalTweak =
   | 'spec-fidelity'
   | 'spec-fidelity-2'
   | 'delivery-check-2'
+  | 'formal-id-ok'
 
 /**
  * The knobs the step machine reads, as one already-resolved view. The preset document itself is

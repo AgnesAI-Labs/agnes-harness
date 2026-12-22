@@ -159,7 +159,8 @@
                   "engine-probe-ok",
                   "spec-fidelity",
                   "spec-fidelity-2",
-                  "delivery-check-2"
+                  "delivery-check-2",
+                  "formal-id-ok"
                 ]
               },
               "description": "Bench build only: named eval-harness changes to turn on. Default none preserves existing behaviour."

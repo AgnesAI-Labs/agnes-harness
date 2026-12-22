@@ -298,6 +298,15 @@ describe('standard.yaml', () => {
     }
   })
 
+  // The bench switch that lets a file header naming the benchmark past the closed-book rule is for
+  // the eval presets only.
+  it('ships no recipe that turns on the bench switch that sets formal identifiers aside', () => {
+    for (const name of PRESET_NAMES) {
+      const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
+      expect(tweaks, name).not.toContain('formal-id-ok')
+    }
+  })
+
   it('names only registered prompt sections, each supplied by a package that exists', () => {
     const registered = new Set(PROMPT_SECTIONS.map((s) => s.id))
     // Every recipe that names sections, not only this one: a typo names a section nobody registered

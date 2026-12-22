@@ -122,6 +122,15 @@ the bench branch only and is not part of a release.
   even where another spelling behaves the same. A preset whose section list also names
   `delivery-check` sends this wording once, in place of the first. This is text the model sees; a
   submission that uses it must say so.
+- `fh-std-l2-dc2-fi`: `fh-std-l2-dc2` plus `formal-id-ok`. A candidate under test, not a
+  leaderboard preset. Under `closed-book` the lookup list names the repositories that hold the
+  evaluation's tasks, and every string of a call is read, file content included. Runs copied the
+  header of their input files, a formal public identifier that names the benchmark
+  (`-//owner//description//EN`), into the file they had to write, and the write was refused. With
+  the switch those identifiers are set aside and the rest of the text is judged as before
+  (`packages/core/src/step/eval-closed-book.ts`). The list, the replies and the engine check are
+  unchanged. The switch adds no text the model sees; it changes which calls get the existing lookup
+  reply.
 
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default

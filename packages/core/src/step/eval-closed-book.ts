@@ -97,6 +97,18 @@ function withoutProbes(text: string): string {
   return kept.join('\n')
 }
 
+/**
+ * Bench build only (`tools.eval_tweaks` formal-id-ok): a formal public identifier,
+ * `-//owner//description//EN`. Calendar and document headers carry one to say which program wrote
+ * the file. Runs copied the header of their input files, which names the benchmark, into the file
+ * they were asked to write, and the write was refused as a lookup. An identifier cannot be fetched.
+ * Slashes may be escaped, as in a sed script. A field stops at a line break, a quote, `:` and the
+ * shell's separators, so a command beside an identifier is not read as part of it.
+ */
+const SLASHES = '(?:\\\\?/){2}'
+const FIELD = '[^/\\\\\\r\\n"\'`;|&<>:$]+'
+const FORMAL_ID = new RegExp(`[-+]${SLASHES}${FIELD}${SLASHES}(?:${FIELD}${SLASHES})?`, 'g')
+
 /** Every string in a call's arguments, at any depth. */
 function* strings(value: unknown): Generator<string> {
   if (typeof value === 'string') yield value
@@ -107,13 +119,14 @@ function* strings(value: unknown): Generator<string> {
 /** The reply for a call this switch does not run, or undefined to let it through. */
 export function closedBookRefusal(
   args: unknown,
-  opts: Readonly<{ rerunReply?: boolean; probeOk?: boolean }> = {},
+  opts: Readonly<{ rerunReply?: boolean; probeOk?: boolean; formalIdOk?: boolean }> = {},
 ): string | undefined {
   let lookup = false
   for (const text of strings(args)) {
     if (ENGINE.test(opts.probeOk ? withoutProbes(text) : text))
       return opts.rerunReply ? CLOSED_BOOK_ENGINE_RERUN : CLOSED_BOOK_ENGINE
-    if (LOOKUP.test(text)) lookup = true
+    // A line break in its place, so what stood on either side is not joined into a name.
+    if (LOOKUP.test(opts.formalIdOk ? text.replace(FORMAL_ID, '\n') : text)) lookup = true
   }
   return lookup ? CLOSED_BOOK_LOOKUP : undefined
 }

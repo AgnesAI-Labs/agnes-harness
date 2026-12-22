@@ -169,6 +169,22 @@ describe('fh-eval bundle: fh-mh', () => {
       from,
     )
   })
+  it('fh-std-l2-dc2-fi is fh-std-l2-dc2 with formal-id-ok, nothing else', () => {
+    const from = resolvePreset('fh-std-l2-dc2', { standard, ...presets }).view
+    const { view } = resolvePreset('fh-std-l2-dc2-fi', { standard, ...presets })
+    // Declared on the final preset, so the two differ by this switch alone.
+    expect(presets['fh-std-l2-dc2-fi']?.extends).toBe('fh-std-l2-dc2')
+    expect(view.tools.evalTweaks).toEqual([...from.tools.evalTweaks, 'formal-id-ok'])
+    expect({ ...view, name: from.name, tools: { ...view.tools, evalTweaks: from.tools.evalTweaks } }).toEqual(
+      from,
+    )
+    // A candidate under test: no other preset of the bundle names the switch.
+    for (const [name, doc] of Object.entries(presets)) {
+      if (name === 'fh-std-l2-dc2-fi') continue
+      const declared = (doc as { tools?: { eval_tweaks?: string[] } }).tools?.eval_tweaks ?? []
+      expect(declared, name).not.toContain('formal-id-ok')
+    }
+  })
   it('the thinking-level arms are fh-mh-t with one level changed and nothing else', () => {
     const base = resolvePreset('fh-mh-t', { standard, ...presets }).view
     expect(base.model.thinking.primary).toBe('max')

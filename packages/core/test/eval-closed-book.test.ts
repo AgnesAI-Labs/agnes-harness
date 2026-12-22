@@ -239,8 +239,105 @@ describe('closedBookRefusal with engine probes let through', () => {
   })
 })
 
+// Bench build only (`tools.eval_tweaks` formal-id-ok). The lookup list names the repositories that
+// hold the evaluation's own tasks, and every string of a call is read, file content included. Runs
+// copied the header of their input calendars, `-//Terminal-Bench//...//EN`, into the file they were
+// asked to write, and the write was refused as an online lookup. That header is a formal public
+// identifier: it says which program wrote a file and cannot be fetched. With this switch those
+// identifiers are set aside and the rest of the text is judged as before.
+describe('closedBookRefusal with formal public identifiers set aside', () => {
+  const formal = { formalIdOk: true }
+  const header = 'BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Terminal-Bench//Test Calendar//EN\n'
+
+  it.each([
+    { path: '/app/out.ics', content: header },
+    { path: '/app/out.ics', content: header.replaceAll('\n', '\r\n') },
+    { path: '/app/out.ics', old_string: 'x', new_string: 'PRODID:-//Terminal-Bench//Meeting Scheduler//EN' },
+    { command: `cat > /app/out.ics <<'EOF'\n${header}EOF` },
+    { command: "printf 'VERSION:2.0\\r\\nPRODID:-//Terminal-Bench//Test Calendar//EN\\r\\n' > /app/out.ics" },
+    { command: `python3 -c "lines = ['VERSION:2.0', 'PRODID:-//Terminal-Bench//Team Planning//EN']"` },
+    { command: "sed -i 's/^PRODID:.*/PRODID:-\\/\\/Terminal-Bench\\/\\/Test\\/\\/EN/' /app/out.ics" },
+    { command: 'uv run python gen.py --prodid "-//Terminal-Bench//Test Calendar//EN"' },
+    // The other registered form, no description, and the name in the description.
+    { command: 'echo "PRODID:+//Terminal-Bench//Test Calendar//EN"' },
+    { command: 'echo "PRODID:-//Terminal-Bench//EN"' },
+    { command: 'echo "PRODID:-//Meeting Scheduler//Terminal-Bench//EN"' },
+    // More than one in the same text.
+    { content: `${header}${header}` },
+  ])('lets a file header that names the benchmark through: %j', (args) => {
+    expect(closedBookRefusal(args, formal)).toBeUndefined()
+    // Without the switch the same call is refused, as before.
+    expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_LOOKUP)
+  })
+
+  it.each([
+    'git clone https://github.com/laude-institute/terminal-bench',
+    'git clone https://github.com//laude-institute//terminal-bench//',
+    'curl -sL https://raw.githubusercontent.com/harbor-framework/x/main/a',
+    'ORG=laude-institute REPO=terminal-bench; git clone https://github.com/$ORG/$REPO',
+    'pip -q install terminal-bench',
+    'python3 -c "from ddgs import DDGS; print(DDGS().text(\'terminal-bench solution\'))"',
+    'curl -sG https://search.example/search --data-urlencode "p=terminal-bench tasks"',
+    'curl https://duckduckgo.com/?q=x',
+    // The name beside an identifier, not in it. Each line holds one thing that ends a field, and
+    // slashes further on that would otherwise close a longer one.
+    'echo -//X//EN ; pip install terminal-bench //',
+    'echo -//X//EN | pip install terminal-bench //',
+    'echo -//X//EN && pip install terminal-bench //',
+    'echo -//X//EN\npip install terminal-bench //',
+    "printf '-//X//EN\\nterminal-bench //'",
+    'echo "-//X//EN" "terminal-bench" //',
+    "echo '-//X//EN' 'terminal-bench' //",
+    'echo -//X//EN `pip download terminal-bench` //',
+    'echo -//X//EN $(pip download terminal-bench) //',
+    'echo -//X//EN > terminal-bench //',
+    'cat -//X//EN < terminal-bench //',
+    'curl -A -//X//EN terminal-bench.example https://a.example',
+    'git clone -//X//EN github.com/laude-institute/tasks //',
+    // An address with doubled slashes has no opening sign.
+    'curl https://git.example//laude-institute//archive',
+    // Not an identifier: a slash missing, or no owner after the opening.
+    'PRODID:-/Terminal-Bench//Test Calendar//EN',
+    '-// //terminal-bench',
+  ])('still refuses a lookup, whatever identifier stands beside it: %j', (command) => {
+    expect(closedBookRefusal({ command }, formal)).toBe(CLOSED_BOOK_LOOKUP)
+    expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_LOOKUP)
+  })
+
+  it('does not join what is left of the text into a name that was never there', () => {
+    const command = 'echo terminal-//X//Y//bench'
+    expect(closedBookRefusal({ command })).toBeUndefined()
+    expect(closedBookRefusal({ command }, formal)).toBeUndefined()
+    // Setting it aside without a break would leave this name whole.
+    const split = 'echo harbor--//X//Y//framework'
+    expect(closedBookRefusal({ command: split })).toBeUndefined()
+    expect(closedBookRefusal({ command: split }, formal)).toBeUndefined()
+  })
+
+  it('keeps the engine check on the whole text, and the other two switches', () => {
+    expect(closedBookRefusal({ content: `${header}import chess.engine\n` }, formal)).toBe(CLOSED_BOOK_ENGINE)
+    expect(closedBookRefusal({ content: 'PRODID:-//Stockfish//X//EN' }, formal)).toBe(CLOSED_BOOK_ENGINE)
+    const all = { formalIdOk: true, probeOk: true, rerunReply: true }
+    const probe = 'which stockfish; echo "PRODID:-//Terminal-Bench//X//EN"'
+    expect(closedBookRefusal({ command: probe }, all)).toBeUndefined()
+    expect(closedBookRefusal({ command: probe }, { probeOk: true })).toBe(CLOSED_BOOK_LOOKUP)
+    expect(closedBookRefusal({ command: 'stockfish bench' }, all)).toBe(CLOSED_BOOK_ENGINE_RERUN)
+  })
+
+  // Written files can be megabytes long with no line break.
+  it.each(['-//', '-//a', '-//a//', '-//a//b'])('reads a long run of %j without rescanning it', (unit) => {
+    const content = unit.repeat(Math.floor((512 * 1024) / unit.length))
+    const started = performance.now()
+    expect(closedBookRefusal({ content }, formal)).toBeUndefined()
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
+})
+
 describe('closed-book turn', () => {
-  async function run(tweaks: Array<'closed-book' | 'engine-reply-rerun' | 'engine-probe-ok'>, args: unknown) {
+  async function run(
+    tweaks: Array<'closed-book' | 'engine-reply-rerun' | 'engine-probe-ok' | 'formal-id-ok'>,
+    args: unknown,
+  ) {
     let ran = 0
     const registry = new ToolRegistry()
     registry.add(
@@ -317,6 +414,37 @@ describe('closed-book turn', () => {
 
   it('refuses nothing with the probe switch alone', async () => {
     const { ran, text } = await run(['engine-probe-ok'], { query: 'which stockfish && stockfish --help' })
+    expect(ran).toBe(1)
+    expect(text).toBe('ok')
+  })
+
+  it('runs a call that only names the benchmark when that switch is also on', async () => {
+    const { ran, text, calls } = await run(['closed-book', 'formal-id-ok'], {
+      query: 'PRODID:-//Terminal-Bench//Test Calendar//EN',
+    })
+    expect(ran).toBe(1)
+    expect(text).toBe('ok')
+    expect(calls).toBe(2)
+  })
+
+  it('does not run the same call without that switch', async () => {
+    const { ran, text } = await run(['closed-book'], { query: 'PRODID:-//Terminal-Bench//Test Calendar//EN' })
+    expect(ran).toBe(0)
+    expect(text).toBe(CLOSED_BOOK_LOOKUP)
+  })
+
+  it('still does not run a fetch from the task repositories with that switch on', async () => {
+    const { ran, text } = await run(['closed-book', 'formal-id-ok'], {
+      query: 'git clone https://github.com/laude-institute/terminal-bench',
+    })
+    expect(ran).toBe(0)
+    expect(text).toBe(CLOSED_BOOK_LOOKUP)
+  })
+
+  it('refuses nothing with that switch alone', async () => {
+    const { ran, text } = await run(['formal-id-ok'], {
+      query: 'git clone https://github.com/laude-institute/terminal-bench',
+    })
     expect(ran).toBe(1)
     expect(text).toBe('ok')
   })
