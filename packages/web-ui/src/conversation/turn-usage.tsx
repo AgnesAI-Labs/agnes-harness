@@ -1,7 +1,7 @@
 import type { UITurn } from '@agnes/protocol'
-import { Fragment, forwardRef } from 'react'
+import { Fragment, forwardRef, useState } from 'react'
 import type { Translate } from '../locales/index.js'
-import { Disclosure } from '../ui/disclosure.js'
+import { Disclosure, type DisclosureProps } from '../ui/disclosure.js'
 import { Icon } from '../ui/icon.js'
 import { compact, costDetails, isJudgmentCall } from './cost-format.js'
 
@@ -78,8 +78,6 @@ export const TurnUsagePanel = forwardRef<HTMLDivElement, TurnUsagePanelProps>(fu
       ? `${creditText(credits.amount)}${credits.source === cost.source ? '' : ` · ${source(credits.source)}`}${credits.complete ? '' : t('turnactions.creditsPartial')}`
       : undefined
   const cached = totals.cacheRead > 0 || totals.cacheWrite > 0
-  const shares = callShares(calls)
-  const chevron = <Icon name="chevron-right" className="turn-usage-chevron" />
   return (
     <div ref={ref} className="turn-usage-grid turn-usage-panel" data-testid="turn-usage-panel">
       {settled && (
@@ -114,7 +112,8 @@ export const TurnUsagePanel = forwardRef<HTMLDivElement, TurnUsagePanelProps>(fu
           </dl>
           {calls.length === 1 && calls[0] && (
             // One call needs no table; its own details stay one click away.
-            <Disclosure
+            <UsageDisclosure
+              key={calls[0].id}
               className="turn-usage-calls call-usage"
               summary={
                 <span className="turn-usage-calls-title">
@@ -133,10 +132,10 @@ export const TurnUsagePanel = forwardRef<HTMLDivElement, TurnUsagePanelProps>(fu
               <div className="turn-usage-calls-body">
                 <CallDetails call={calls[0]} t={t} />
               </div>
-            </Disclosure>
+            </UsageDisclosure>
           )}
           {calls.length > 1 && (
-            <Disclosure
+            <UsageDisclosure
               className="turn-usage-calls"
               summary={
                 <span className="turn-usage-calls-title">
@@ -155,71 +154,86 @@ export const TurnUsagePanel = forwardRef<HTMLDivElement, TurnUsagePanelProps>(fu
               }
               summaryProps={{ 'data-testid': 'turn-usage-calls' }}
             >
-              <div className="turn-usage-calls-body">
-                <div className="turn-call-row turn-call-head" aria-hidden="true">
-                  <span>{'#'}</span>
-                  <span>{t('turnactions.usage.input')}</span>
-                  <span>{t('turnactions.usage.output')}</span>
-                  <span>{t('turnactions.usage.cost')}</span>
-                  <span />
-                </div>
-                {calls.map((call, index) => (
-                  <Disclosure
-                    key={call.id}
-                    className="turn-call"
-                    data-testid={`turn-call-${index + 1}`}
-                    summary={
-                      <span className="turn-call-row">
-                        <span className="turn-call-n">
-                          {chevron}
-                          {isJudgmentCall(call)
-                            ? t('cost.purpose.judgment')
-                            : call.purpose === 'title'
-                              ? t('turnactions.usage.backgroundTitle')
-                              : calls.slice(0, index + 1).filter((entry) => entry.purpose !== 'title').length}
-                        </span>
-                        <span>{call.tokens ? compact(call.tokens.input) : '—'}</span>
-                        <span>{call.tokens ? compact(call.tokens.output) : '—'}</span>
-                        <span>
-                          {call.billing
-                            ? money(call.billing.usdMicros)
-                            : call.credits !== undefined
-                              ? creditText(call.credits)
-                              : '—'}
-                        </span>
-                        <span
-                          className="turn-call-share"
-                          role="img"
-                          aria-label={t('turnactions.usage.share', {
-                            percent: shares[index]?.percent ?? 0,
-                          })}
-                        >
-                          <i style={{ width: `${shares[index]?.width ?? 0}%` }} />
-                        </span>
-                      </span>
-                    }
-                    summaryProps={{
-                      'aria-label': isJudgmentCall(call)
-                        ? t('cost.purpose.judgment')
-                        : call.purpose === 'title'
-                          ? t('turnactions.usage.backgroundTitleAria')
-                          : t('turnactions.usage.callAria', {
-                              index: calls.slice(0, index + 1).filter((entry) => entry.purpose !== 'title')
-                                .length,
-                            }),
-                    }}
-                  >
-                    <CallDetails call={call} t={t} />
-                  </Disclosure>
-                ))}
-              </div>
-            </Disclosure>
+              <CallTable calls={calls} t={t} />
+            </UsageDisclosure>
           )}
         </>
       )}
     </div>
   )
 })
+
+const chevron = <Icon name="chevron-right" className="turn-usage-chevron" />
+
+function UsageDisclosure({ children, ...props }: DisclosureProps) {
+  const [open, setOpen] = useState<boolean>()
+  return (
+    <Disclosure {...props} open={open ?? false} onOpenChange={setOpen}>
+      {open !== undefined && children}
+    </Disclosure>
+  )
+}
+
+function CallTable({ calls, t }: { calls: Call[]; t: Translate }) {
+  const shares = callShares(calls)
+  let ordinal = 0
+  return (
+    <div className="turn-usage-calls-body">
+      <div className="turn-call-row turn-call-head" aria-hidden="true">
+        <span>{'#'}</span>
+        <span>{t('turnactions.usage.input')}</span>
+        <span>{t('turnactions.usage.output')}</span>
+        <span>{t('turnactions.usage.cost')}</span>
+        <span />
+      </div>
+      {calls.map((call, index) => {
+        const title = call.purpose === 'title'
+        if (!title) ordinal++
+        const judgment = isJudgmentCall(call) ? t('cost.purpose.judgment') : undefined
+        return (
+          <UsageDisclosure
+            key={call.id}
+            className="turn-call"
+            data-testid={`turn-call-${index + 1}`}
+            summary={
+              <span className="turn-call-row">
+                <span className="turn-call-n">
+                  {chevron}
+                  {judgment ?? (title ? t('turnactions.usage.backgroundTitle') : ordinal)}
+                </span>
+                <span>{call.tokens ? compact(call.tokens.input) : '—'}</span>
+                <span>{call.tokens ? compact(call.tokens.output) : '—'}</span>
+                <span>
+                  {call.billing
+                    ? money(call.billing.usdMicros)
+                    : call.credits !== undefined
+                      ? creditText(call.credits)
+                      : '—'}
+                </span>
+                <span
+                  className="turn-call-share"
+                  role="img"
+                  aria-label={t('turnactions.usage.share', { percent: shares[index]?.percent ?? 0 })}
+                >
+                  <i style={{ width: `${shares[index]?.width ?? 0}%` }} />
+                </span>
+              </span>
+            }
+            summaryProps={{
+              'aria-label':
+                judgment ??
+                (title
+                  ? t('turnactions.usage.backgroundTitleAria')
+                  : t('turnactions.usage.callAria', { index: ordinal })),
+            }}
+          >
+            <CallDetails call={call} t={t} />
+          </UsageDisclosure>
+        )
+      })}
+    </div>
+  )
+}
 
 function CallDetails({ call, t }: { call: Call; t: Translate }) {
   return (
