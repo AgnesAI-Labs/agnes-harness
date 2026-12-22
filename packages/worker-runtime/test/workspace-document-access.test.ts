@@ -1,12 +1,13 @@
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import {
   authorizeWorkspaceReferenceCandidates,
   listWorkspace,
   readWorkspace,
 } from '../src/workspace-files.js'
+import * as workspaceGit from '../src/workspace-git.js'
 
 it('admits only the bound legacy root for document reads and hides the managed marker', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-scope-')))
@@ -50,6 +51,21 @@ it('admits only the bound legacy root for document reads and hides the managed m
     await symlink(join(home, 'secret'), join(root, 'link'))
     await writeFile(join(home, 'secret'), 'secret')
     await expect(readWorkspace(root, 'link', authority)).rejects.toBeDefined()
+    const deniedFile = await listWorkspace(
+      root,
+      '',
+      {
+        ...authority,
+        stat: async (path) => {
+          if (path === join(root, 'binary.bin')) throw new Error('revoked')
+        },
+      },
+      false,
+    )
+    expect(deniedFile.entries).toEqual([
+      { name: 'binary.bin', kind: 'other' },
+      { name: 'note.txt', kind: 'file' },
+    ])
     await expect(
       readWorkspace(root, 'note.txt', {
         ...authority,
@@ -59,6 +75,118 @@ it('admits only the bound legacy root for document reads and hides the managed m
   } finally {
     vi.unstubAllEnvs()
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('groups visible Git marks by direct child in a nested directory', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-marks-')))
+  const status = vi.spyOn(workspaceGit, 'readGitStatus').mockResolvedValue({
+    status: 'available',
+    marks: new Map<string, workspaceGit.GitMark>([
+      ['src/dir10/deep/gone', 'deleted'],
+      ['src/dir2/a/b', 'untracked'],
+      ['src/dir2/c', 'untracked'],
+      ['src/dir2/private/tracked', 'modified'],
+      ['src/dir2/hidden.tmp', 'added'],
+      ['src/dir', 'untracked'],
+      ['src/exact', 'deleted'],
+      ['src/mixed/deep/new', 'renamed'],
+      ['src/mixed/another', 'untracked'],
+      ['src2/quiet/changed', 'modified'],
+      ['src/quiet/private/changed', 'modified'],
+      ['src/file2', 'deleted'],
+      ['src/file10', 'renamed'],
+    ]),
+  })
+  try {
+    const src = join(root, 'src')
+    for (const name of ['dir10', 'dir2', 'dir', 'exact', 'mixed', 'quiet']) {
+      await mkdir(join(src, name), { recursive: true })
+    }
+    await writeFile(join(root, '.aghignore'), 'private/\n')
+    await writeFile(join(src, '.gitignore'), '*.tmp\n')
+    for (const name of ['file10', 'file2', 'hidden.tmp']) await writeFile(join(src, name), '')
+    const authority = { stat: async () => {} }
+    expect((await listWorkspace(root, 'src', authority)).entries).toEqual([
+      { name: 'dir', kind: 'directory', git: 'untracked' },
+      { name: 'dir2', kind: 'directory', git: 'untracked' },
+      { name: 'dir10', kind: 'directory', git: 'modified' },
+      { name: 'exact', kind: 'directory', git: 'modified' },
+      { name: 'mixed', kind: 'directory', git: 'modified' },
+      { name: 'quiet', kind: 'directory' },
+      { name: '.gitignore', kind: 'file' },
+      { name: 'file2', kind: 'file' },
+      { name: 'file10', kind: 'file', git: 'renamed' },
+    ])
+    expect((await listWorkspace(root, '', authority)).entries[0]).toEqual({
+      name: 'src',
+      kind: 'directory',
+      git: 'modified',
+    })
+  } finally {
+    status.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('bounds overlapping entry checks and preserves natural order and revision', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-order-')))
+  try {
+    for (const n of ['01', '1', '2', '3', '4', '5', '6', '7', '8', '10']) {
+      await writeFile(join(root, `file${n}`), '')
+    }
+    const baseline = await listWorkspace(root, '', { stat: async () => {} }, false)
+    function gate() {
+      let resolve!: () => void
+      const promise = new Promise<void>((release) => {
+        resolve = release
+      })
+      return { promise, resolve }
+    }
+    const first = gate()
+    const later = gate()
+    const active = new Set<string>()
+    const finished: string[] = []
+    let earliest: string | undefined
+    let peak = 0
+    const listing = listWorkspace(
+      root,
+      '',
+      {
+        stat: async (path) => {
+          if (path === root) return
+          const name = basename(path)
+          earliest ??= name
+          active.add(name)
+          peak = Math.max(peak, active.size)
+          try {
+            await (name === earliest ? first : later).promise
+            finished.push(name)
+          } finally {
+            active.delete(name)
+          }
+        },
+      },
+      false,
+    )
+    try {
+      await vi.waitFor(() => expect(active.size).toBeGreaterThan(1))
+      later.resolve()
+      await vi.waitFor(() => expect(finished).toHaveLength(baseline.entries.length - 1))
+      first.resolve()
+      const result = await listing
+      expect(active.size).toBe(0)
+      expect(peak).toBeLessThanOrEqual(4)
+      expect(finished.at(-1)).toBe(earliest)
+      expect(result.entries).toEqual(baseline.entries)
+      expect(result.revision).toBe(baseline.revision)
+    } finally {
+      later.resolve()
+      first.resolve()
+      await listing
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
 

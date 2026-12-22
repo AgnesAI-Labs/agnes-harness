@@ -22,6 +22,8 @@ The built-in file panel lazily lists the admitted session workspace, honoring th
 
 Expanding a folder loads only that folder. Collapsing it discards its subtree; reopening it reads it again. Refresh and session ledger updates reload the root and all expanded folders. Up to four folders load at once, and results appear as they arrive. If a folder cannot be read, its contents disappear. Other branches remain available, and **Retry** in the folder error reloads only failed listings.
 
+For each folder, the panel checks up to 5,000 entries and shows up to 500, with folders first. Names sort naturally within each group (`file2` before `file10`). A folder’s Git badge shows **untracked** only if all visible changes are untracked. Other visible changes, including deletions and renames, mark the folder as **modified**.
+
 Previews are capped at 1 MiB. Binary/oversized files, symlinks and the installation home are refused or labelled without pretending to show their contents. A revision describes the bytes that were read, not a guarantee that a later edit has not changed them. The panel offers no arbitrary filesystem or restore authority.
 
 In **Source**, larger files and files with many lines appear as plain text without syntax highlighting. You can still select, copy and search the full text with the browser’s Find command. Line numbers are separate from the text. Long lines scroll horizontally by default. Choose **… → Wrap long lines** to fit them to the panel.

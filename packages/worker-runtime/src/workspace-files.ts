@@ -17,6 +17,8 @@ export const MAX_READ_BYTES = 1024 * 1024
 export const BINARY_SCAN_BYTES = 8192
 export const MAX_LIST_ENTRIES = 500
 const MAX_SCAN_ENTRIES = 5000
+const CLASSIFY_CONCURRENCY = 4
+const nameCollator = new Intl.Collator('en', { numeric: true })
 const MAX_IGNORE_BYTES = 256 * 1024
 
 export type WorkspaceKind = 'file' | 'directory' | 'other'
@@ -280,28 +282,27 @@ async function gitStatus(root: string, authority: WorkspaceAuthority): Promise<G
   }
 }
 
-function directoryBadge(
+function applyDirectoryBadges(
   rel: string,
-  marks: Map<string, GitMark>,
+  directories: ReadonlyMap<string, WorkspaceEntry>,
+  marks: ReadonlyMap<string, GitMark>,
   files: readonly IgnoreFile[],
-): GitMark | undefined {
+): void {
+  if (!directories.size) return
   const prefix = rel === '' ? '' : `${rel}/`
-  let saw = false
-  let allUntracked = true
   for (const [path, mark] of marks) {
-    if (prefix !== '' && path !== rel && !path.startsWith(prefix)) continue
-    if (hiddenFromTree(path, files)) continue
-    saw = true
-    if (mark !== 'untracked') allUntracked = false
+    if (!path.startsWith(prefix)) continue
+    const slash = path.indexOf('/', prefix.length)
+    const directory = directories.get(slash === -1 ? path : path.slice(0, slash))
+    if (!directory || directory.git === 'modified' || hiddenFromTree(path, files)) continue
+    directory.git = mark === 'untracked' ? 'untracked' : 'modified'
   }
-  if (!saw) return undefined
-  return allUntracked ? 'untracked' : 'modified'
 }
 
 function compareEntries(left: WorkspaceEntry, right: WorkspaceEntry): number {
   if (left.kind === 'directory' && right.kind !== 'directory') return -1
   if (right.kind === 'directory' && left.kind !== 'directory') return 1
-  return left.name.localeCompare(right.name, 'en', { numeric: true })
+  return nameCollator.compare(left.name, right.name)
 }
 
 async function classify(dirAbs: string, name: string, authority: WorkspaceAuthority): Promise<WorkspaceKind> {
@@ -317,6 +318,26 @@ async function classify(dirAbs: string, name: string, authority: WorkspaceAuthor
   } catch {
     return 'other'
   }
+}
+
+async function classifyEntries(dirAbs: string, names: readonly string[], authority: WorkspaceAuthority) {
+  const pending = names.entries()
+  const kinds: (WorkspaceKind | undefined)[] = []
+  const worker = async () => {
+    for (const [index, name] of pending) {
+      try {
+        await assertDocumentPath(authority.readScope, join(dirAbs, name))
+      } catch {
+        continue
+      }
+      kinds[index] = await classify(dirAbs, name, authority)
+    }
+  }
+  const workers = Array.from({ length: Math.min(CLASSIFY_CONCURRENCY, names.length) }, worker)
+  for (const result of await Promise.allSettled(workers)) {
+    if (result.status === 'rejected') throw result.reason
+  }
+  return kinds
 }
 
 export async function listWorkspace(
@@ -336,31 +357,29 @@ export async function listWorkspace(
     ? await gitStatus(root, authority)
     : { marks: new Map(), status: 'unavailable' }
   const marks = gitState.marks
-  const listed = listCanonicalDirectorySync(dirAbs)
-  const names = listed
-    .map((entry) => entry)
+  const names = listCanonicalDirectorySync(dirAbs)
     .filter((name) => name !== '.' && name !== '..' && name.length <= 255 && !name.includes('\0'))
-    .sort((left, right) => left.localeCompare(right, 'en', { numeric: true }))
+    .sort(nameCollator.compare)
   const scanned = names.length > MAX_SCAN_ENTRIES
+  if (scanned) names.length = MAX_SCAN_ENTRIES
+  const kinds = await classifyEntries(dirAbs, names, authority)
   const entries: WorkspaceEntry[] = []
-  for (const name of names.slice(0, MAX_SCAN_ENTRIES)) {
+  const directories = new Map<string, WorkspaceEntry>()
+  for (const [index, name] of names.entries()) {
+    const kind = kinds[index]
+    if (!kind) continue
     const child = rel === '' ? name : `${rel}/${name}`
-    try {
-      await assertDocumentPath(authority.readScope, join(dirAbs, name))
-    } catch {
-      continue
-    }
-    const kind = await classify(dirAbs, name, authority)
     if (ignoredBy(child, kind === 'directory', files)) continue
-    const exact = marks.get(child)
-    const git =
-      kind === 'directory'
-        ? directoryBadge(child, marks, files)
-        : exact && exact !== 'deleted'
-          ? exact
-          : undefined
-    entries.push(git ? { name, kind, git } : { name, kind })
+    const entry: WorkspaceEntry = { name, kind }
+    if (kind === 'directory') {
+      if (marks.size) directories.set(child, entry)
+    } else {
+      const exact = marks.get(child)
+      if (exact && exact !== 'deleted') entry.git = exact
+    }
+    entries.push(entry)
   }
+  applyDirectoryBadges(rel, directories, marks, files)
   entries.sort(compareEntries)
   return {
     path: rel,
