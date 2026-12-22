@@ -134,29 +134,29 @@ function retained(timeline: UITimeline): UITimeline {
   }
 }
 
+class RefreshBaseline {
+  readonly controller = new AbortController()
+  running = false
+  requested = false
+  timeline?: UITimeline
+  source?: 'query' | 'projection'
+}
+
 /** Authorized SDK reads only. No attach/filter mutation, filesystem reads or retained file content. */
 export class DeliverablesStore {
   private snapshot: DeliverablesSnapshot = { files: [], loading: true }
   private readonly listeners = new Set<() => void>()
   private readonly stops: (() => void)[] = []
   private detach: (() => void) | undefined
-  private generation = 0
-  private disposed = false
-  private running = false
-  private requested = false
-  // This connection's projection baseline. Durable present results are immutable per ledger
-  // generation and are kept for the readiness epoch that read them.
-  private timeline: UITimeline | undefined
-  private baseline = 0
-  // Per baseline: whether present results come from session.deliverables or from the projection.
-  private source: 'query' | 'projection' | undefined
+  private baseline = new RefreshBaseline()
+  // Settled results are immutable per ledger generation across connection baselines.
   private presents = new Map<string, PresentResult>()
   constructor(
     private readonly client: Client,
     private readonly session: SessionService,
   ) {
     const switchSession = () => {
-      this.generation++
+      if (this.baseline.controller.signal.aborted) return
       this.dropBaseline()
       this.presents = new Map()
       this.detach?.()
@@ -167,8 +167,19 @@ export class DeliverablesStore {
         files: [],
         loading: !!id && (readiness.status === 'connecting' || readiness.status === 'ready'),
       })
+      const isBound = () => {
+        const current = session.readiness.getSnapshot()
+        return (
+          !this.baseline.controller.signal.aborted &&
+          session.sessionId === id &&
+          current.epoch === readiness.epoch &&
+          current.status === readiness.status
+        )
+      }
+      if (!isBound()) return
       const handle = id && readiness.status === 'ready' ? client.sessions.get(id) : undefined
-      const listener: Parameters<Session['listeners']['add']>[0] = () => {
+      const listener: Parameters<Session['listeners']['add']>[0] = (method) => {
+        if (method === '_agnes/v1/session.preview' || !isBound()) return
         void this.refresh()
       }
       handle?.listeners.add(listener)
@@ -183,7 +194,17 @@ export class DeliverablesStore {
     // Daemon baselines belong to one connection and generation: start over with a full projection.
     for (const name of ['reconnected', 'gap', 'generationChanged'] as const)
       this.stops.push(
-        client.on(name, () => {
+        client.on(name, (payload) => {
+          if (this.baseline.controller.signal.aborted) return
+          if (
+            name !== 'reconnected' &&
+            payload &&
+            typeof payload === 'object' &&
+            'sessionId' in payload &&
+            typeof payload.sessionId === 'string' &&
+            payload.sessionId !== session.sessionId
+          )
+            return
           this.dropBaseline()
           void this.refresh()
         }),
@@ -202,34 +223,33 @@ export class DeliverablesStore {
     for (const listener of this.listeners) listener()
   }
   refresh = async (): Promise<void> => {
-    this.requested = true
-    if (this.running || this.disposed) return
-    this.running = true
+    const baseline = this.baseline
+    const { signal } = baseline.controller
+    const sessionId = this.session.sessionId
+    if (signal.aborted || !sessionId || this.session.readiness.getSnapshot().status !== 'ready') return
+    baseline.requested = true
+    if (baseline.running) return
+    baseline.running = true
     try {
-      while (this.requested && !this.disposed) {
-        this.requested = false
-        const generation = this.generation,
-          sessionId = this.session.sessionId,
-          presents = this.presents
-        if (!sessionId || this.session.readiness.getSnapshot().status !== 'ready') continue
+      while (baseline.requested && !signal.aborted) {
+        baseline.requested = false
         try {
           const session = this.client.sessions.get(sessionId)
           if (!session) throw new Error('Session unavailable')
-          const files = await this.read(session, presents)
-          if (!this.disposed && generation === this.generation) this.set({ sessionId, files, loading: false })
+          const files = await this.read(session, baseline)
+          if (!signal.aborted) this.set({ sessionId, files, loading: false })
         } catch {
-          if (!this.disposed && generation === this.generation)
+          if (!signal.aborted)
             this.set({ ...this.snapshot, loading: false, error: 'Deliverables unavailable' })
         }
       }
     } finally {
-      this.running = false
+      baseline.running = false
     }
   }
   private dropBaseline() {
-    this.baseline++
-    this.timeline = undefined
-    this.source = undefined
+    this.baseline.controller.abort()
+    this.baseline = new RefreshBaseline()
   }
   /** Announced in apis.list, as optional methods are; an older daemon or a failed listing is not. */
   private async offered(): Promise<boolean> {
@@ -241,31 +261,29 @@ export class DeliverablesStore {
     }
   }
   /** A daemon that announces session.deliverables answers without a projection; otherwise project. */
-  private async read(session: Session, presents: Map<string, PresentResult>): Promise<DeliverableRecord[]> {
-    for (;;) {
-      const baseline = this.baseline
-      if (this.source === undefined) {
-        const offered = await this.offered()
-        // A baseline dropped meanwhile (a reconnect drops it more than once) is detected again: what
-        // this listing saw no longer decides, and a full projection here would be the costly guess.
-        if (baseline !== this.baseline) continue
-        this.source = offered ? 'query' : 'projection'
-      }
-      if (this.source === 'query')
-        try {
-          return await readQueried(session)
-        } catch {
-          if (baseline !== this.baseline) continue
-          // A refused or oversized page, or a surface only the projection can file: stay on the projection.
-          this.source = 'projection'
-        }
-      return readDeliverables(session, await this.project(session), presents)
+  private async read(session: Session, baseline: RefreshBaseline): Promise<DeliverableRecord[]> {
+    const { signal } = baseline.controller
+    if (baseline.source === undefined) {
+      const offered = await this.offered()
+      signal.throwIfAborted()
+      baseline.source = offered ? 'query' : 'projection'
     }
+    if (baseline.source === 'query')
+      try {
+        return await readQueried(session, signal)
+      } catch {
+        signal.throwIfAborted()
+        // A refused or oversized page, or a surface only the projection can file: stay on the projection.
+        baseline.source = 'projection'
+      }
+    const timeline = await this.project(session, baseline)
+    signal.throwIfAborted()
+    return readDeliverables(session, timeline, this.presents, signal)
   }
   /** The first read per baseline is a full projection; later reads patch it. */
-  private async project(session: Session): Promise<UITimeline> {
-    const baseline = this.baseline,
-      current = this.timeline
+  private async project(session: Session, baseline: RefreshBaseline): Promise<UITimeline> {
+    const current = baseline.timeline
+    const { signal } = baseline.controller
     let next: UITimeline | undefined
     if (current)
       try {
@@ -274,13 +292,14 @@ export class DeliverablesStore {
       } catch {
         /* Resync required, cursor mismatch or no patch support: fall back to a full projection. */
       }
-    next = retained(next ?? (await session.projectUI()))
-    if (baseline === this.baseline) this.timeline = next
-    return next
+    signal.throwIfAborted()
+    next ??= await session.projectUI()
+    signal.throwIfAborted()
+    baseline.timeline = retained(next)
+    return baseline.timeline
   }
   dispose = () => {
-    this.disposed = true
-    this.generation++
+    this.baseline.controller.abort()
     this.detach?.()
     for (const stop of this.stops) stop()
     this.listeners.clear()
@@ -291,8 +310,10 @@ async function readPresent(
   session: Session,
   node: Extract<UINode, { kind: 'tool' }>,
   resultSeq: number,
+  signal: AbortSignal,
 ): Promise<PresentResult> {
-  const detail = await session.readToolDetail(node.seq, resultSeq)
+  const detail = await session.readToolDetail(node.seq, resultSeq, { signal })
+  signal.throwIfAborted()
   const name = node.name
   const structured =
     name === 'present'
@@ -330,6 +351,7 @@ async function readDeliverables(
   session: Session,
   timeline: UITimeline,
   presents: Map<string, PresentResult>,
+  signal: AbortSignal,
 ): Promise<DeliverableRecord[]> {
   const sources = timeline.nodes.flatMap((node): PresentSource[] => {
     if (node.kind !== 'tool' || !isSessionDeliverableTool(node.name) || !node.resultSeq) return []
@@ -337,23 +359,27 @@ async function readDeliverables(
     const resultSeq = node.resultSeq
     const turnId = turnOf(timeline.turns, node.seq)
     const read = async () => {
-      const present = presents.get(key) ?? (await readPresent(session, node, resultSeq))
+      const cached = presents.get(key)
+      if (cached) return cached
+      const present = await readPresent(session, node, resultSeq, signal)
+      signal.throwIfAborted()
       presents.set(key, present)
       return present
     }
     return [{ callSeq: node.seq, resultSeq, toolUseId: node.toolUseId, ...(turnId ? { turnId } : {}), read }]
   })
-  return assemble(session, sources, () => timeline.turns)
+  return assemble(session, signal, sources, () => timeline.turns)
 }
 
 /**
  * Every page of session.deliverables from the start. A present call's own surface is rendered while
  * the call runs, so it is filed under the call's turn; any other file surface needs the projection.
  */
-async function readQueried(session: Session): Promise<DeliverableRecord[]> {
+async function readQueried(session: Session, signal: AbortSignal): Promise<DeliverableRecord[]> {
   const items = new Map<number, SessionDeliverableSource>()
   for (let afterSeq: number | undefined = 0; afterSeq !== undefined; ) {
     const page = await session.deliverables({ afterSeq })
+    signal.throwIfAborted()
     for (const item of page.items) items.set(item.callSeq, item)
     afterSeq = page.nextAfterSeq
   }
@@ -361,6 +387,7 @@ async function readQueried(session: Session): Promise<DeliverableRecord[]> {
   const surfaceTurns = new Map<string, string | undefined>()
   for (const item of [...items.values()].sort((a, b) => a.callSeq - b.callSeq)) {
     const present = await presentResult(item.structured, item.toolUseId)
+    signal.throwIfAborted()
     const known = surfaceTurns.has(present.surfaceId)
     surfaceTurns.set(
       present.surfaceId,
@@ -374,7 +401,7 @@ async function readQueried(session: Session): Promise<DeliverableRecord[]> {
       read: async () => present,
     })
   }
-  return assemble(session, sources, (record) => {
+  return assemble(session, signal, sources, (record) => {
     const turnId = surfaceTurns.get(record.surface.id)
     // A turn spanning only the record's seq files it under the call's turn.
     return turnId === undefined
@@ -386,6 +413,7 @@ async function readQueried(session: Session): Promise<DeliverableRecord[]> {
 /** Surface copies first, then each present result in call order, merged into its enhanced copy. */
 async function assemble(
   session: Session,
+  signal: AbortSignal,
   sources: readonly PresentSource[],
   surfaceTurns: (record: UiSurfaceRecord) => readonly UITurn[] | undefined,
 ): Promise<DeliverableRecord[]> {
@@ -402,6 +430,7 @@ async function assemble(
     const seen = new Set<string>()
     do {
       const page = await session.uiRead(cursor ? { cursor } : {})
+      signal.throwIfAborted()
       for (const record of page.surfaces) files.push(...fromSurface(record))
       cursor = page.nextCursor
       if (cursor && seen.has(cursor)) throw new Error('Repeated UI cursor')
@@ -412,7 +441,9 @@ async function assemble(
     /* Optional UI provider unavailable: use the durable present result below. */
   }
   for (const source of sources) {
+    signal.throwIfAborted()
     const { surfaceId, rows, laneId, owner } = await source.read()
+    signal.throwIfAborted()
     // Older present results kept display metadata only in the durable UI surface. Read closed ones by id too.
     if (!files.some((file) => file.source.surfaceId === surfaceId)) {
       try {
