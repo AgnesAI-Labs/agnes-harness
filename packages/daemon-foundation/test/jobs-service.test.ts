@@ -95,6 +95,20 @@ describe('JobsService', () => {
         { local: true },
       ),
     ).rejects.toMatchObject({ code: -32011 })
+    for (const expr of ['*-90 * * * *', '1,*-5 * * * *', '*/9007199254740992 * * * *']) {
+      await expect(
+        service.enqueue(
+          {
+            idempotencyKey: 'bad',
+            sessionKey: 'k',
+            payload: { prompt: 'x' },
+            schedule: { kind: 'cron', expr },
+          },
+          { local: true },
+        ),
+      ).rejects.toMatchObject({ code: -32011, data: { reason: expect.stringMatching(/^E_CRON:/) } })
+      expect(repo.get('bad')).toBeUndefined()
+    }
     await expect(service.poll('missing')).rejects.toMatchObject({ code: -32003 })
     await expect(service.cancel('missing')).rejects.toMatchObject({ code: -32003 })
   })

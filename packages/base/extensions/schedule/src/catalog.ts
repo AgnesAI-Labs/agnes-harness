@@ -11,6 +11,7 @@ import {
   compile,
   compileTarget,
   delayFor,
+  forcedRunError,
   MAX_PROMPT,
   type NewSessionTarget,
   reject,
@@ -302,8 +303,8 @@ export function openScheduleCatalog(
   const idOf = (key: string) => SCHEDULE_KEY.exec(key)?.[1]
   /** The run a job started and has not closed: the one its settlement or failure finishes. */
   const openRun = (id: string, key: string) =>
-    db.get<{ rid: number }>(
-      `SELECT rowid AS rid FROM schedule_runs INDEXED BY schedule_runs_open_job WHERE schedule_id = ? AND job_key = ? AND outcome IN ('running', 'waiting_approval', 'needs_attention')
+    db.get<{ rid: number; outcome: ScheduleRunOutcome }>(
+      `SELECT rowid AS rid, outcome FROM schedule_runs INDEXED BY schedule_runs_open_job WHERE schedule_id = ? AND job_key = ? AND outcome IN ('running', 'waiting_approval', 'needs_attention')
        ORDER BY at DESC, rowid DESC LIMIT 1`,
       [id, key],
     )
@@ -526,6 +527,8 @@ export function openScheduleCatalog(
         if (row.status !== 'active') return { updated: false, code: 'schedule_ended' }
         if (status === 'active') return { updated: false, code: 'schedule_running' }
         if (status !== 'waiting' && status !== 'delayed') return { updated: false, code: 'schedule_ended' }
+        const code = forcedRunError(JSON.parse(row.selector) as ScheduleSelector, now)
+        if (code) return { updated: false, code }
         // The next scheduler tick claims it. A repeating rule continues from this run as usual.
         db.transaction(() => {
           if (row.job_key) jobs.runNow(row.job_key, now)
@@ -670,6 +673,14 @@ export function openScheduleCatalog(
       const id = idOf(key)
       if (!id) return
       const now = clock()
+      if (info.reason === 'invalid_rule' && info.nextRunAt === null) {
+        db.exec(
+          `UPDATE schedules SET status = 'paused', next_run_at = NULL, updated_at = ?
+           WHERE id = ? AND job_key = ? AND status = 'active'`,
+          [now, id, key],
+        )
+        return
+      }
       const open = openRun(id, key)
       if (open) {
         const stored = db.get<{ state: string | null }>(
@@ -704,8 +715,14 @@ export function openScheduleCatalog(
       if (!id || !load(id)) return
       const reason = info.reason.slice(0, 64)
       const detail = clipDetail(info.detail)
-      const open = info.reason === 'approval_pending_previous_run' ? undefined : openRun(id, key)
-      if (open) {
+      // An identified interruption belongs to its receipt, not another open run of the same job.
+      const open =
+        reason === 'approval_pending_previous_run' ||
+        reason === 'invalid_rule' ||
+        (reason === 'interrupted' && info.runId)
+          ? undefined
+          : openRun(id, key)
+      if (open && (reason !== 'interrupted' || open.outcome === 'running')) {
         db.exec(
           `UPDATE schedule_runs SET outcome = 'failed', ended_at = ?, reason = ?, detail = ? WHERE rowid = ?`,
           [info.at, reason, detail ?? null, open.rid],
