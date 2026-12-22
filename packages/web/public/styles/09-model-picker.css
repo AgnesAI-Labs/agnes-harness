@@ -707,13 +707,13 @@
     display: none;
   }
 
-  /* In a short window the session controls share the list's space on demand. */
+  /* Only in compact mode, expanding the session footer hides all preceding catalog siblings. */
   .model-picker .model-picker-toggle,
   .model-picker[data-compact="true"] .model-picker-section-head,
   .model-picker[data-compact="true"] .model-picker-toggle[aria-expanded="false"] ~ .model-picker-nav,
   .model-picker[data-compact="true"]
-    .model-picker-body:has(.model-picker-toggle[aria-expanded="true"])
-    > :not(.model-picker-session) {
+    .model-picker-body
+    > :has(~ .model-picker-session .model-picker-toggle[aria-expanded="true"]) {
     display: none;
   }
   .model-picker[data-compact="true"] .model-picker-toggle {
