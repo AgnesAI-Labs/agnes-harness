@@ -15,8 +15,10 @@ import { Disclosure } from '../ui/disclosure.js'
 import {
   decodeMarkdownEntities,
   escapeMarkdownHtml,
+  type MarkdownTagSnapshot,
   protectEscapedMarkdownTags,
   safeMarkdownHref,
+  scanEscapedMarkdownTags,
 } from './markdown-policy.js'
 import {
   MarkdownRevealOwner,
@@ -213,7 +215,17 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
       reveal.current = { source: '', value: '', ranges: [], serial: reveal.current?.serial ?? 0 }
   }, [shown.source])
   const revealOwner = useMemo(() => ({ source: shown.source, committed: reveal }), [shown.source])
-  const protectedSource = useMemo(() => protectEscapedMarkdownTags(shown.source), [shown.source])
+  const committedTags = useRef<MarkdownTagSnapshot | undefined>(undefined)
+  const protectedSource = useMemo(
+    () =>
+      shown.streaming && shown.source
+        ? scanEscapedMarkdownTags(shown.source, committedTags.current)
+        : { ...protectEscapedMarkdownTags(shown.source), snapshot: undefined },
+    [shown.source, shown.streaming],
+  )
+  useLayoutEffect(() => {
+    committedTags.current = protectedSource.snapshot
+  }, [protectedSource])
   // The installed cache buffers a trailing reference definition until its line ends.
   const content =
     shown.streaming && /(?:^|\n)\[[^\]\n]+\]:\s+\S+[^\n]$/.test(protectedSource.content)
@@ -278,7 +290,7 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
           const text = token as Tokens.Text
           const value = text.tokens ? this.parser.parseInline(text.tokens) : text.text
           if (!protectedSource.literals.size || !value.includes('\uE000')) return value
-          return value.replace(/\uE000AGH_LITERAL_+\d+\uE001/g, (key) => {
+          return value.replace(/\uE000AGHLITERAL(?:\d+Z)?\d+\uE001/g, (key) => {
             const literal = protectedSource.literals.get(key)
             if (literal === undefined) return key
             return `<span data-agnes-literal="${escapeMarkdownHtml(decodeMarkdownEntities(literal))}"></span>`
