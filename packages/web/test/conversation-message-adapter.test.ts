@@ -681,6 +681,53 @@ it('summarizes interaction protocol and exact demo echoes while preserving raw d
   expect(details('copy')).toContain(`${exact.text}\n\n${repeat.text}`)
   expect(details('tool')).not.toContain(exact.text)
 
+  const history = { ...exact }
+  const current = { ...question }
+  const tail = { ...ordinary, streaming: true }
+  await update(store, [history, current])
+  await update(store, [history, current, tail])
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+  tail.text = `\t${protocol}  `
+  await update(store, [history, current, tail])
+  expect(body(tail.id)).toBeNull()
+  expect(details('tool')).toContain(`${history.text}\n\n${tail.text}`)
+  tail.text = singleLine
+  tail.streaming = false
+  await update(store, [history, current, tail])
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+  expect(details('tool')).toContain(history.text)
+  expect(details('tool')).not.toContain(singleLine)
+
+  current.resultPreview = singleLine
+  await update(store, [history, current, tail])
+  expect(body(history.id)?.textContent).toContain('Question remains open.')
+  expect(body(tail.id)).toBeNull()
+  history.text = `  ${singleLine}\t`
+  await update(store, [history, current, tail])
+  expect(details('tool')).toContain(`${history.text}\n\n${tail.text}`)
+  current.name = 'read_file'
+  await update(store, [history, current, tail])
+  expect(body(history.id)?.textContent).toBe(history.text)
+  expect(body(tail.id)?.textContent).toBe(singleLine)
+
+  current.name = question.name
+  current.resultPreview = protocol
+  history.text = exact.text
+  tail.text = repeat.text
+  await update(store, [copy, history, current, tail])
+  expect(details('copy')).toContain(`${history.text}\n\n${tail.text}`)
+  tail.text = echo.text
+  await update(store, [copy, history, current, tail])
+  expect(details('copy')).toContain(history.text)
+  expect(details('copy')).not.toContain(tail.text)
+  expect(details('tool')).toContain(tail.text)
+  const nextEcho = { ...echo, text: `${demo}next` }
+  await update(store, [copy, history, current, tail, nextEcho])
+  expect(details('tool')).toContain(`${tail.text}\n\n${nextEcho.text}`)
+  await update(store, [history, current])
+  expect(details('tool')).toContain(history.text)
+  expect(details('tool')).not.toContain(tail.text)
+
   const nested = { ...echo, text: `${demo}outer Tool\tresult:  ${singleLine}` }
   const outer = { ...question, id: 'outer', resultPreview: `outer Tool result: ${protocol}` }
   const whole = { ...question, id: 'whole', resultPreview: nested.text }

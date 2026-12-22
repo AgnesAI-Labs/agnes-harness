@@ -33,7 +33,16 @@ import {
   type TurnErrorActions,
 } from '@agnes/web-ui/conversation'
 import { MessageFeedback } from '@agnes/web-units/message-feedback'
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
 import type { ClaimResolver } from './client-modules/boot.js'
 import { indexConversationMessages } from './conversation-message-index.js'
 import { openPlugins } from './pages/plugins/route.js'
@@ -329,7 +338,16 @@ function ScopedConversationMessages({
   const shownNodeIds = folded.size
     ? (visibleNodeIds ?? (nodes ?? []).map((node) => node.id)).filter((id) => !folded.has(id))
     : visibleNodeIds
-  const { answers, echoIds: echoedIds, rawEchoes } = indexConversationMessages(nodes ?? [], turns ?? [])
+  const committed = useRef<ReturnType<typeof indexConversationMessages>['snapshot'] | undefined>(undefined)
+  const {
+    answers,
+    echoIds: echoedIds,
+    rawEchoes,
+    snapshot,
+  } = indexConversationMessages(nodes ?? [], turns ?? [], committed.current)
+  useLayoutEffect(() => {
+    committed.current = snapshot
+  }, [snapshot])
   const answerKey = JSON.stringify([...answers.keys()])
   const answerIds = useMemo(() => new Set<string>(JSON.parse(answerKey)), [answerKey])
   const echoKey = JSON.stringify([...echoedIds])
