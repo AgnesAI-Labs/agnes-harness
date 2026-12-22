@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export type Package = { name: string; dir: string; json: Record<string, unknown> }
@@ -55,6 +55,10 @@ export const LITERAL_SCAN_EXCLUDE_DIRS = [...DEFAULT_EXCLUDE_DIRS, 'fixtures']
 // a corresponding `.test.<ext>`.
 export function isTestFile(file: string): boolean {
   return SOURCE_EXTENSIONS.some((ext) => file.endsWith(`.test${ext}`))
+}
+
+export function productSourceFiles(root: string, files = listSourceFiles(join(root, 'packages'))): string[] {
+  return files.filter((file) => !isTestFile(file) && relative(root, file).split(sep).includes('src'))
 }
 
 export function listSourceFiles(
