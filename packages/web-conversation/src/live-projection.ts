@@ -38,6 +38,24 @@ export type LiveProjection = {
   atStart(): boolean
 }
 
+type Assistant = Extract<UITimeline['nodes'][number], { kind: 'assistant' }>
+
+// Most previews are superseded before paint. Snapshot only the overlays until a reader needs the array.
+function previewSnapshot(value: UITimeline, overlays: [number, Assistant][]): UITimeline {
+  const source = value.nodes
+  let nodes: UITimeline['nodes'] | undefined
+  return {
+    ...value,
+    get nodes() {
+      if (!nodes) {
+        nodes = source.slice()
+        for (const [index, node] of overlays) nodes[index] = node
+      }
+      return nodes
+    },
+  }
+}
+
 /**
  * Drives one Web session from a bounded opening and incremental patches. Streamed text is never in
  * those: a streaming node arrives empty, tagged with its inference, and the text comes from the
@@ -53,29 +71,42 @@ export function createLiveProjection(
   let shown: UITimeline | undefined
   let window: UIProjectionWindow | undefined
   const continuity = new Map<string, { text: string; thinking?: string }>()
+  const positions = new Map<string, 'finished' | { index: number; node: Assistant }[]>()
+  const overlays = new Map<number, Assistant>()
 
   // The SDK resets offset accounting after reconnect. Keep only the last displayed text while
   // the new authoritative opening is empty; the first fresh preview or committed result replaces it.
   const display = (value: UITimeline): UITimeline => {
     const projected = merger.apply(value)
-    if (continuity.size === 0) {
-      shown = projected
-      return projected
-    }
+    positions.clear()
+    overlays.clear()
     let nodes: UITimeline['nodes'] | undefined
     const retained = new Set<string>()
-    for (const [index, node] of projected.nodes.entries()) {
-      if (node.kind !== 'assistant' || !node.streaming || !node.effectId) continue
+    for (const [index, original] of value.nodes.entries()) {
+      if (original.kind !== 'assistant' || original.effectId === undefined) continue
+      if (!original.streaming) {
+        positions.set(original.effectId, 'finished')
+        continue
+      }
+      const matches = positions.get(original.effectId)
+      if (matches !== 'finished') {
+        const position = { index, node: original }
+        if (matches) matches.push(position)
+        else positions.set(original.effectId, [position])
+      }
+
+      const node = projected.nodes[index]
+      if (node?.kind !== 'assistant') continue
+      // A later terminal row with the same ID may already have retired this overlay.
+      if (node !== original && merger.text(original.effectId)) overlays.set(index, node)
+      if (!node.effectId || node.text || node.thinking) continue
       const previous = continuity.get(node.effectId)
       if (!previous) continue
-      if (node.text || node.thinking) continue
       retained.add(node.effectId)
       nodes ??= [...projected.nodes]
-      nodes[index] = {
-        ...node,
-        text: previous.text,
-        ...(previous.thinking ? { thinking: previous.thinking } : {}),
-      }
+      const carried = { ...node, ...previous }
+      nodes[index] = carried
+      overlays.set(index, carried)
     }
     for (const effectId of continuity.keys()) if (!retained.has(effectId)) continuity.delete(effectId)
     shown = nodes ? { ...projected, nodes } : projected
@@ -93,10 +124,24 @@ export function createLiveProjection(
       preview(p) {
         if (!merger.add(p) || !authoritative) return
         continuity.delete(p.effectId)
-        // Only a node already on screen repaints; one still on its way gets the text when it lands.
-        if (!authoritative.nodes.some((node) => node.kind === 'assistant' && node.effectId === p.effectId))
+        const matches = positions.get(p.effectId)
+        if (!matches) return
+        // The SDK remembers only a bounded set of finished IDs; let apply retire stale previews again.
+        if (matches === 'finished') {
+          sink.stream(display(authoritative))
           return
-        sink.stream(display(authoritative))
+        }
+        const stream = merger.text(p.effectId)
+        if (!stream) return
+        for (const { index, node } of matches) {
+          overlays.set(index, {
+            ...node,
+            text: stream.text,
+            ...(stream.thinking ? { thinking: stream.thinking } : {}),
+          })
+        }
+        shown = previewSnapshot(authoritative, [...overlays])
+        sink.stream(shown)
       },
       event: (event) => sink.event(event),
       error: (error) => sink.error(error),
@@ -122,13 +167,26 @@ export function createLiveProjection(
         })
     }
     merger.reset()
+    overlays.clear()
+    // A preview may precede the new opening, and finished IDs can also have streaming placeholders.
+    if (!authoritative || !continuity.size) return
+    for (const [index, node] of authoritative.nodes.entries()) {
+      if (node.kind !== 'assistant' || !node.streaming || !node.effectId || node.text || node.thinking)
+        continue
+      const previous = continuity.get(node.effectId)
+      if (previous) overlays.set(index, { ...node, ...previous })
+    }
   })
 
   return {
     start: () => sync.start(),
     stop: () => {
       offReconnected()
+      merger.reset()
       continuity.clear()
+      positions.clear()
+      overlays.clear()
+      authoritative = undefined
       shown = undefined
       return sync.stop()
     },

@@ -165,14 +165,28 @@ const started = (effectId: string) => ({
   estimatedTokens: 0,
 })
 
+function opening(nodes: UINode[]): UIOpeningResult {
+  return {
+    timeline: {
+      sessionId: 's',
+      generation: 1,
+      upto: nodes.at(-1)?.seq ?? 0,
+      opState: null,
+      nodes,
+      turns: [],
+    },
+    history: { hasEarlier: false, startIndex: 0, totalNodes: nodes.length },
+  }
+}
+
 function sink() {
   const timelines: UITimeline[] = []
+  const streams: UITimeline[] = []
   let shown: UITimeline | undefined
-  let streamed = 0
   return {
     timelines,
+    streams,
     shown: () => shown,
-    streamed: () => streamed,
     text: (id: string) => {
       const node = shown?.nodes.find((candidate) => candidate.id === id)
       return node?.kind === 'assistant' ? node.text : undefined
@@ -183,7 +197,7 @@ function sink() {
         shown = value
       },
       stream(value: UITimeline) {
-        streamed++
+        streams.push(value)
         shown = value
       },
       event: vi.fn(),
@@ -260,10 +274,67 @@ describe('Web live projection', () => {
     await vi.advanceTimersByTimeAsync(60)
     d.preview('e1', 0, 'one ')
     d.preview('e2', 0, 'two ')
+    d.preview('e1', 6, 're')
+    d.preview('e2', 0, 'two ')
     d.preview('e1', 4, 'more')
     expect(s.text('ev-1')).toBe('one more')
     expect(s.text('ev-2')).toBe('two ')
     await live.stop()
+    expect(structuredClone(s.streams).map((value) => value.nodes)).toMatchObject([
+      [{ text: 'one ' }, { text: '' }],
+      [{ text: 'one ' }, { text: 'two ' }],
+      [{ text: 'one more' }, { text: 'two ' }],
+    ])
+  })
+
+  it('retains each stream until its first fresh preview, including duplicate effect IDs across reopening', async () => {
+    vi.useFakeTimers()
+    const d = daemon()
+    const s = sink()
+    const events = new EventTarget()
+    const connection = {
+      connectionState: 'connected',
+      on(event: string, handler: () => void) {
+        events.addEventListener(event, handler)
+        return () => events.removeEventListener(event, handler)
+      },
+    }
+    const rows = ['e1', 'e2', 'e1'].map(
+      (effectId, i): UINode =>
+        Object.freeze({ kind: 'assistant', id: `a${i}`, seq: i + 2, effectId, text: '', streaming: true }),
+    )
+    d.projectUIOpening
+      .mockResolvedValueOnce(opening(rows))
+      .mockResolvedValueOnce(opening([{ kind: 'user', id: 'old', seq: 1, content: [] }, ...rows]))
+    const live = createLiveProjection(d.session as never, connection as never, s.sink)
+    await live.start()
+    d.preview('e1', 0, 'plan', 'thinking')
+    d.preview('e2', 0, 'two')
+    connection.connectionState = 'reconnecting'
+    events.dispatchEvent(new Event('reconnecting'))
+    connection.connectionState = 'connected'
+    events.dispatchEvent(new Event('reconnected'))
+    d.preview('e2', 0, 'new')
+    expect(s.streams).toHaveLength(3)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.timelines.at(-1)?.nodes).toMatchObject([
+      { id: 'old' },
+      { thinking: 'plan' },
+      { text: 'new' },
+      { thinking: 'plan' },
+    ])
+    d.preview('e1', 0, 'fresh')
+    await live.stop()
+
+    const snapshots: UITimeline[] = JSON.parse(JSON.stringify(s.streams))
+    expect(snapshots.map((value) => value.nodes)).toMatchObject([
+      [{ thinking: 'plan' }, { text: '' }, { thinking: 'plan' }],
+      [{ thinking: 'plan' }, { text: 'two' }, { thinking: 'plan' }],
+      [{ thinking: 'plan' }, { text: 'new' }, { thinking: 'plan' }],
+      [{ id: 'old' }, { text: 'fresh' }, { text: 'new' }, { text: 'fresh' }],
+    ])
+    expect(snapshots.at(-1)?.nodes[1]).not.toHaveProperty('thinking')
+    expect(snapshots.at(-1)?.nodes[3]).not.toHaveProperty('thinking')
   })
 
   it('keeps previews that arrive before their node, and shows them once the node lands', async () => {
@@ -277,7 +348,7 @@ describe('Web live projection', () => {
     await vi.advanceTimersByTimeAsync(60)
     d.preview('e1', 0, 'early ')
     d.preview('e1', 6, 'text')
-    expect(s.streamed()).toBe(0)
+    expect(s.streams).toHaveLength(0)
     release()
     await vi.advanceTimersByTimeAsync(60)
     expect(s.text('ev-1')).toBe('early text')
