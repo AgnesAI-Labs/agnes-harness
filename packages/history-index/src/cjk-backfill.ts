@@ -46,9 +46,10 @@ export function cjkWriter(db: DatabaseSync) {
   }
 }
 
-export function backfillCjk(db: DatabaseSync): void {
+export function backfillCjk(db: DatabaseSync, check?: () => void): void {
   ensureCjk(db)
   if (!cjkPartial(db)) return
+  check?.()
   transaction(db, () => {
     const deadline = performance.now() + 200
     let cursor = Number(read(db, cursorKey))
@@ -59,6 +60,7 @@ export function backfillCjk(db: DatabaseSync): void {
       'SELECT rowid,text FROM docs WHERE seq>=1 AND rowid>? AND rowid<=? ORDER BY rowid LIMIT 2000',
     )
     for (const row of rows.iterate(cursor, end)) {
+      check?.()
       cursor = Number(row.rowid)
       insert(cursor, String(row.text))
       if (performance.now() >= deadline) break
@@ -66,5 +68,6 @@ export function backfillCjk(db: DatabaseSync): void {
     if (!db.prepare('SELECT 1 FROM docs WHERE seq>=1 AND rowid>? AND rowid<=? LIMIT 1').get(cursor, end))
       cursor = end
     put(db, cursorKey, cursor)
+    check?.()
   })
 }

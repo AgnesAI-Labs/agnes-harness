@@ -273,7 +273,7 @@ function sourcesOf(raw: string | null): number[] {
 }
 
 /** Daemon side tables: workspace, owner and user title per session. */
-export function readSideTables(dataDir: string): SideTables {
+export function readSideTables(dataDir: string, check?: () => void): SideTables {
   const workspaces = new Map<string, WorkspaceRow>()
   const principals = new Map<string, string>()
   const titles: SideTables['titles'] = new Map()
@@ -281,12 +281,15 @@ export function readSideTables(dataDir: string): SideTables {
   try {
     for (const name of tableEntries(dataDir)) {
       if (!name.endsWith('.db')) continue
+      check?.()
       const db = new DatabaseSync(join(dir, name), { readOnly: true })
       try {
         db.exec('PRAGMA query_only = ON')
         const tables = tableNames(db)
         if (tables.has('session_workspaces')) readWorkspaces(db, workspaces)
+        check?.()
         if (tables.has('session_principal_ownership')) readPrincipals(db, principals)
+        check?.()
         if (tables.has('session_preferences') && tables.has('session_title_instances')) readTitles(db, titles)
       } finally {
         db.close()
@@ -455,7 +458,7 @@ function legacyLineage(db: DatabaseSync, tables: Set<string>, columns: Set<strin
   }
 }
 
-function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, LedgerSession> {
+function readSessions(db: DatabaseSync, tables: Set<string>, check?: () => void): Map<string, LedgerSession> {
   const sessions = new Map<string, LedgerSession>()
   if (!tables.has('sessions')) return sessions
   const columns = columnNames(db, 'sessions')
@@ -489,6 +492,7 @@ function readSessions(db: DatabaseSync, tables: Set<string>): Map<string, Ledger
     head_seq: number | null
   }>
   for (const row of rows) {
+    check?.()
     const parent = row.parent_key && row.parent_key !== row.session_key ? row.parent_key : null
     const watermark =
       row.head_version === 1 && Number.isSafeInteger(row.head_seq) ? { head: row.head_seq as number } : {}
@@ -703,7 +707,7 @@ function appendedSince(db: DatabaseSync, rowid: number): { keys: string[]; rowid
 }
 
 /** Open the ledger read-only, never migrated. Undefined when the data directory has no ledger yet. */
-export function openLedger(dataDir: string): LedgerReader | undefined {
+export function openLedger(dataDir: string, check?: () => void): LedgerReader | undefined {
   const path = join(dataDir, 'sessions.db')
   try {
     statSync(path)
@@ -737,7 +741,7 @@ export function openLedger(dataDir: string): LedgerReader | undefined {
       )
       const newest = newestReader(path, id)
       return {
-        sessions: readSessions(db, tables),
+        sessions: readSessions(db, tables, check),
         appended: (rowid) => guard(() => appendedSince(db, rowid)),
         tail: (sessionId) =>
           guard(() => {

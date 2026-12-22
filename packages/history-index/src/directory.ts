@@ -108,10 +108,12 @@ function readLocalDirectory(
   index: HistoryIndex,
   request: DirectoryQuery,
   authority?: LocalAuthority,
+  check?: () => void,
 ): HistoryPage {
   return index.readSnapshot(() => {
     const principals = index.principals()
     if (principals.length > 1) throw new HistoryIndexError('DENIED')
+    check?.()
     return queryDirectory(index, request, authority, principals[0] ?? '')
   })
 }
@@ -127,18 +129,21 @@ export function createHistoryDirectoryReader(dataDir: string) {
   }
 
   return {
-    search(request: DirectoryQuery, authority?: LocalAuthority): HistoryPage {
+    search(request: DirectoryQuery, authority?: LocalAuthority, check?: () => void): HistoryPage {
       if (closed) throw new HistoryIndexError('INDEX')
       try {
+        check?.()
         if ('view' in request || (authority && 'view' in authority)) throw new HistoryIndexError('DENIED')
         validateDirectoryQuery(dataDir, request)
         const path = historyIndexPath(dataDir)
         let identity = directoryIdentity(dataDir, path)
+        check?.()
         if (handle && handle.identity !== identity) retire()
         if (!handle) {
           // Create without syncing, then reopen so we can verify the same files across open and read.
           if (identity === undefined && !existsSync(path)) {
             HistoryIndex.openV2(dataDir).close()
+            check?.()
             identity = directoryIdentity(dataDir, path)
           }
           handle = { index: HistoryIndex.openV2(dataDir), identity }
@@ -146,10 +151,13 @@ export function createHistoryDirectoryReader(dataDir: string) {
             throw new HistoryIndexError('DENIED')
         }
         const { index } = handle
-        index.sync(dataDir)
-        const page = readLocalDirectory(index, request, authority)
+        index.sync(dataDir, check)
+        check?.()
+        const page = readLocalDirectory(index, request, authority, check)
+        check?.()
         if (identity === undefined) retire()
         else if (directoryIdentity(dataDir, path) !== identity) throw new HistoryIndexError('DENIED')
+        check?.()
         return page
       } catch (error) {
         retire()

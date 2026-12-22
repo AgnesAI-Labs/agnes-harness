@@ -993,10 +993,38 @@ describe('history index pagination and ownership', () => {
     expect(() => reader.search({ ...list, workspace: 'relative' })).toThrowError(
       new HistoryIndexError('INVALID_REQUEST'),
     )
+    const cancel = () => {
+      throw new HistoryIndexError('DENIED')
+    }
+    expect(() => reader.search(list, scope, cancel)).toThrowError(new HistoryIndexError('DENIED'))
     expect(existsSync(HistoryIndex.v2Path(dir))).toBe(false)
     const search = { ...list, query: 'alpha bridge', title: 'Bridge notes' }
     const page = searchHistoryDirectory(dir, search)
     expect(page.items.map((item) => item.sessionId)).toEqual(['mine'])
+    expect(reader.search(search, scope)).toEqual(page)
+    const query = HistoryIndex.prototype.query
+    let completed = false
+    const read = vi.spyOn(HistoryIndex.prototype, 'query').mockImplementationOnce(function (
+      this: HistoryIndex,
+      request,
+    ) {
+      const result = query.call(this, request)
+      completed = true
+      return result
+    })
+    try {
+      expect(() =>
+        reader.search(search, scope, () => {
+          if (completed) cancel()
+        }),
+      ).toThrowError(new HistoryIndexError('DENIED'))
+    } finally {
+      read.mockRestore()
+    }
+    {
+      using released = new DatabaseSync(HistoryIndex.v2Path(dir))
+      expect(released.prepare('PRAGMA journal_mode=DELETE').get()?.journal_mode).toBe('delete')
+    }
     expect(reader.search(search, scope)).toEqual(page)
     const listed = searchHistoryDirectory(dir, list)
     expect(listed.items.map((item) => item.sessionId).sort()).toEqual(['mine', 'open'])
@@ -1101,6 +1129,26 @@ describe('history index synchronization', () => {
       // A reader writes its read mark to -shm; counting it would make every sync see a change.
       expect(sourceStamp(dir)).not.toContain('-shm')
       const query = { ...list, query: 'wal only marker' }
+      const open = ledger.openLedger
+      let syncing = false
+      const snapshot = vi.spyOn(ledger, 'openLedger').mockImplementationOnce((...args) => {
+        const source = open(...args)
+        syncing = true
+        return source
+      })
+      try {
+        expect(() =>
+          reader.search(query, undefined, () => {
+            if (syncing) throw new HistoryIndexError('DENIED')
+          }),
+        ).toThrowError(new HistoryIndexError('DENIED'))
+      } finally {
+        snapshot.mockRestore()
+      }
+      {
+        using persisted = new DatabaseSync(HistoryIndex.v2Path(dir), { readOnly: true })
+        expect(persisted.prepare('SELECT session_id FROM sessions').all()).toEqual([{ session_id: 'before' }])
+      }
       const page = reader.search(query)
       expect(page.items.map((item) => item.sessionId)).toEqual(['after'])
       const stamp = sourceStamp(dir)
