@@ -9,13 +9,10 @@ import { contextTokens, contextWindowFor } from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
 
 const continuation = 'x/core/output-continuation'
-const TIMED_DV_SHORT_TURN_MS = 1_200_000
-const TIMED_DV_SHORT_STEP_OUTPUT_TOKENS = 16_384
 const TIMED_DV_MAX_STEP_OUTPUT_TOKENS = 32_768
 const TIMED_DV_MAX_TIME_LIMIT_MS = 3_600_000
 const TIMED_DV_MAX_CONTINUATIONS = 3
 const DEFAULT_FIRST_TOKEN_MS = 120_000
-const MIN_TIMED_DV_STEP_TIMEOUT_MS = 120_000
 
 const isTimedUnattendedDv = (s: SessionImpl, t = s.turn) =>
   s.preset.name === 'minimal-code-dv' && t !== null && isUnattended(t) && turnTimeLimit(t) !== undefined
@@ -31,27 +28,19 @@ export function timedDvStepOutputLimit(
   if (slot !== 'primary' || !isTimedUnattendedDv(s, t)) return resolved
   const limit = turnTimeLimit(t)
   if (!limit || limit.timeLimitMs > TIMED_DV_MAX_TIME_LIMIT_MS) return resolved
-  const cap =
-    limit.timeLimitMs <= TIMED_DV_SHORT_TURN_MS
-      ? TIMED_DV_SHORT_STEP_OUTPUT_TOKENS
-      : TIMED_DV_MAX_STEP_OUTPUT_TOKENS
+  const cap = TIMED_DV_MAX_STEP_OUTPUT_TOKENS
   if (resolved !== undefined) return Math.min(resolved, cap)
   return record && record.api !== 'bedrock-converse-stream' && record.maxTokens > cap ? cap : undefined
 }
 
-/** Bound one primary inference request's wall-clock window in timed unattended DV turns without prematurely cutting active streaming before max_tokens. */
+/** Bound one primary inference request by preset timeout and remaining turn time so stalled streams recover without cutting active reasoning prematurely. */
 export function timedDvRequestTimeout(s: SessionImpl, slot: string): WireBody['timeoutMs'] | undefined {
   if (slot !== 'primary' || !isTimedUnattendedDv(s)) return undefined
   const limit = turnTimeLimit(s.turn)
   if (!limit) return undefined
   const remaining = limit.deadlineAt - s.d.clock()
   if (remaining < 100) return undefined
-  const bound = Math.min(
-    s.preset.model.timeoutMs,
-    Math.max(MIN_TIMED_DV_STEP_TIMEOUT_MS, Math.floor(limit.timeLimitMs * 0.65)),
-    remaining,
-  )
-  const total = Math.max(100, Math.floor(bound))
+  const total = Math.max(100, Math.floor(Math.min(s.preset.model.timeoutMs, remaining)))
   return { firstToken: Math.max(100, Math.min(DEFAULT_FIRST_TOKEN_MS, total)), total }
 }
 

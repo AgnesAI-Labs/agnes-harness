@@ -32,21 +32,21 @@ const readRegistry = () => {
 }
 
 describe('timed unattended minimal-code-dv output and step timeout bounds', () => {
-  it('caps per-step maxTokens (16384 on short turns, 32768 on long turns) and bounds request timeoutMs only for timed unattended minimal-code-dv turns', async () => {
+  it('caps per-step maxTokens to 32768 and bounds request timeoutMs by preset and remaining time only for timed unattended minimal-code-dv turns', async () => {
     for (const cfg of [
       {
         presetName: 'minimal-code-dv',
         unattended: true,
         timeLimitMs: 840_000,
-        expectMax: 16_384,
-        expectTimeout: { firstToken: 120_000, total: 546_000 },
+        expectMax: 32_768,
+        expectTimeout: { firstToken: 120_000, total: 600_000 },
       },
       {
         presetName: 'minimal-code-dv',
         unattended: true,
-        timeLimitMs: 3_540_000,
+        timeLimitMs: 300_000,
         expectMax: 32_768,
-        expectTimeout: { firstToken: 120_000, total: 600_000 },
+        expectTimeout: { firstToken: 120_000, total: 300_000 },
       },
       {
         presetName: 'minimal-code-dv',
@@ -94,12 +94,12 @@ describe('timed unattended minimal-code-dv output and step timeout bounds', () =
     }
   })
 
-  it('caps explicit preset maxTokens above the tier ceiling while preserving smaller values in timed unattended minimal-code-dv', async () => {
+  it('caps explicit preset maxTokens above 32768 while preserving smaller values in timed unattended minimal-code-dv', async () => {
     for (const [timeLimitMs, configured, expected] of [
-      [840_000, 65_536, 16_384],
-      [840_000, 8_192, 8_192],
+      [840_000, 65_536, 32_768],
+      [840_000, 16_384, 16_384],
       [3_540_000, 65_536, 32_768],
-      [3_540_000, 16_384, 16_384],
+      [3_540_000, 8_192, 8_192],
     ] as const) {
       const preset = presetDefaults()
       preset.name = 'minimal-code-dv'
