@@ -84,9 +84,17 @@ export class ComposerDrafts {
   readReferences(): ComposerDraftReferences {
     return readReferences(this.readStored(referencesKey(this.selected)))
   }
+  private lastSavedReferences?: { key: string; value: string }
   /** Stores reference locators separately so ordinary drafts remain plain text. */
   setReferences(references: ComposerDraftReferences): void {
-    this.persist(referencesKey(this.selected), JSON.stringify(references))
+    const key = referencesKey(this.selected)
+    const value = JSON.stringify(references)
+    if (this.lastSavedReferences?.key === key && this.lastSavedReferences.value === value) {
+      // A failed edit may have left a different value in memory.
+      this.memory.set(key, value)
+      return
+    }
+    if (this.persist(key, value)) this.lastSavedReferences = { key, value }
   }
   /**
    * `preserve` keeps the typed text after a send creates its session. `carry` moves the same text
@@ -139,12 +147,13 @@ export class ComposerDrafts {
   clear(): void {
     this.persist(this.selected, '')
   }
-  private persist(key: string, text: string): void {
+  private persist(key: string, text: string): boolean {
     this.memory.set(key, text)
     try {
       this.storage.setItem(key, text)
+      return true
     } catch {
-      /* Private storage may be unavailable. */
+      return false
     }
   }
 }
