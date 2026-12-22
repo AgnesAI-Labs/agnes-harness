@@ -19,7 +19,12 @@ cannot reach (plugin off, connection dropped) is reported as the service not ans
 
 Look and feel: the controls are the AGH ones from `@agnes/web-ui` (button, switch, segmented control, tabs, fields,
 dialog, help tooltip, banner, empty state); `src/controls.tsx` adapts them to the props the views use. The views' own
-layout is `src/superagent.css`, written with the AGH theme tokens only. The descriptor lists it under `styles`, and the
+layout is `src/superagent.css` and follows the [AGH UI consistency guide](../../docs/develop/ui-consistency.md).
+The shared 776px column contains the panel navigation and all views. Settings use a desktop rail and a narrow picker.
+On phones, fields stack and the admission matrix scrolls inside a labeled keyboard-accessible region.
+Text actions use standard AGH buttons, with primary Save and secondary Discard and retry actions.
+Source settings use the shared error banner and group independent cards with the page's 28px spacing.
+The descriptor lists the stylesheet under `styles`, and the
 payload build copies it next to `src/client.js`: the page loads a plugin stylesheet as a file in its `app` layer, and its
 CSP refuses an inline `<style>`, so a stylesheet rendered by the panel itself would never apply.
 
@@ -28,3 +33,6 @@ each call as the route it replaces. The tests need a DOM, so each file declares 
 `test/panel-styles.spec.ts` runs in Chromium with the shared component checks (`tools/e2e-web/playwright.components.config.mjs`):
 `test/helpers/browser.ts` serves the panel with the page's stylesheets, the descriptor's stylesheets and the page's CSP,
 and the spec checks that the stylesheet applies and the AGH controls render.
+The layout checks cover all five landing views, five settings groups and both detail views in English and Simplified
+Chinese, light and dark themes, and at 1280px and 390px. Set `AGH_SUPERAGENT_SCREENSHOTS=1` to save a screenshot
+of each layout case in the Playwright output directory.

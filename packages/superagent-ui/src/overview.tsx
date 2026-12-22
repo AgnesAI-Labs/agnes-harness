@@ -36,12 +36,7 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
     </li>
   )
   const go = (label: string, route: Route) => (
-    <Button
-      variant="outline"
-      size="sm"
-      icon={<Icon name="settings" size={14} />}
-      onClick={() => navigate(route)}
-    >
+    <Button variant="outline" icon={<Icon name="settings" size={14} />} onClick={() => navigate(route)}>
       {label}
     </Button>
   )
@@ -122,7 +117,6 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
         <>
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" size={14} />}
             disabled={post.busy}
             onClick={() => {
@@ -133,7 +127,6 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
           </Button>
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="dismiss" size={14} />}
             disabled={post.busy}
             onClick={() => {

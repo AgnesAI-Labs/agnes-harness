@@ -1,4 +1,5 @@
 /** Shared settings context, block draft hook, form controls, Source schema field renderer, and configuration history. */
+import { IconButton } from '@agnes/web-ui'
 import {
   cloneElement,
   createContext,
@@ -468,7 +469,6 @@ function RowsField({
           {key.type === 'text' && key.refresh && refreshLabels && (
             <Button
               variant="ghost"
-              size="sm"
               className={refresh.busy ? 'dt-btn-busy' : undefined}
               icon={<Icon name="refresh" />}
               disabled={refresh.busy}
@@ -482,7 +482,6 @@ function RowsField({
           )}
           <Button
             variant="ghost"
-            size="sm"
             icon={<Icon name="plus" />}
             onClick={() => {
               setOpen(true)
@@ -508,11 +507,10 @@ function RowsField({
           {rows.map((row, index) => (
             <li key={index} className="dt-rows-item">
               {field.columns.map((column) => cell(row, index, column))}
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<Icon name="trash" />}
-                aria-label={t('removeRow', { name: labels[row[key.key] ?? ''] || row[key.key] || label })}
+              <IconButton
+                name="trash-2"
+                className="dt-btn"
+                label={t('removeRow', { name: labels[row[key.key] ?? ''] || row[key.key] || label })}
                 onClick={() => onChange(rows.filter((_, position) => position !== index))}
               />
             </li>

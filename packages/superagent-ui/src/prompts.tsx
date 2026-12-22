@@ -275,7 +275,7 @@ function PromptSections({
               {t('promptSkillNameInvalid')}
             </p>
           )}
-          <Button variant="ghost" size="sm" type="submit" icon={<Icon name="plus" />}>
+          <Button variant="ghost" type="submit" icon={<Icon name="plus" />}>
             {t('promptAddSkillAction')}
           </Button>
         </form>
@@ -317,7 +317,6 @@ function TeamEditor({
           {isSkill(selected) ? (
             <Button
               variant="outline"
-              size="sm"
               icon={<Icon name="trash" />}
               onClick={() => {
                 onEdit(withoutSkill(config, selected), { selection: 'communication' })
@@ -329,7 +328,6 @@ function TeamEditor({
           ) : (
             <Button
               variant="outline"
-              size="sm"
               icon={<Icon name="refresh" />}
               disabled={fallback === text}
               onClick={() =>
@@ -385,7 +383,6 @@ function BuiltInEditor({
         <span className="dt-actions">
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" />}
             disabled={!config.overrides?.[part.key]}
             onClick={reset}
@@ -416,12 +413,11 @@ function BuiltInEditor({
           <span className="dt-actions">
             <Button
               variant="outline"
-              size="sm"
               onClick={() => onEdit(withOverride(config, part, partText(config, part), true))}
             >
               {t('promptKeepMine')}
             </Button>
-            <Button variant="outline" size="sm" onClick={reset}>
+            <Button variant="outline" onClick={reset}>
               {t('promptTakeDefault')}
             </Button>
           </span>
@@ -545,7 +541,6 @@ function FullPrompt({
         )}
         <Button
           variant="outline"
-          size="sm"
           icon={<Icon name="copy" />}
           onClick={() => {
             void navigator.clipboard
@@ -682,7 +677,6 @@ function PromptHistory({
             <div className="dt-row-actions">
               <Button
                 variant="outline"
-                size="sm"
                 icon={<Icon name="history" />}
                 disabled={
                   load.busy ||
@@ -702,7 +696,6 @@ function PromptHistory({
         {next !== null && (
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="chevron-down" />}
             disabled={more.busy}
             onClick={() => {
@@ -714,7 +707,6 @@ function PromptHistory({
         )}
         <Button
           variant="outline"
-          size="sm"
           icon={<Icon name="refresh" />}
           onClick={() => onLoad(view.defaults, 'defaults')}
         >

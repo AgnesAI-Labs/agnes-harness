@@ -157,10 +157,10 @@ function RuleRow({
             />
           </Field>
           <div className="dt-actions">
-            <Button variant="ghost" size="sm" icon={<Icon name="copy" />} onClick={onDuplicate}>
+            <Button variant="ghost" icon={<Icon name="copy" />} onClick={onDuplicate}>
               {t('duplicate')}
             </Button>
-            <Button variant="ghost" size="sm" icon={<Icon name="trash" />} onClick={onRemove}>
+            <Button variant="ghost" icon={<Icon name="trash" />} onClick={onRemove}>
               {t('remove')}
             </Button>
           </div>
@@ -234,7 +234,6 @@ function SourcePart({
         <div className="dt-row-buttons">
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" />}
             disabled={run.busy || !sync.ready}
             onClick={syncNow}
@@ -313,39 +312,46 @@ function AdmissionTable({
   return (
     <Section title={t('admission')} hint={t('admissionHint')}>
       <Hint>{explicit}</Hint>
-      <table className="dt-table dt-admission">
-        <thead>
-          <tr>
-            <th rowSpan={2}>{t('admissionScope')}</th>
-            <th>{t('admissionListed')}</th>
-            <th colSpan={2}>{t('admissionUnlisted')}</th>
-          </tr>
-          <tr>
-            <th>{t('admissionUnaddressed')}</th>
-            <th>{t('admissionAddressed')}</th>
-            <th>{t('admissionUnaddressed')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <td className="dt-admission-scope">
-                {name(row)}
-                <small>{localized(t, row.note)}</small>
-              </td>
-              {CELLS.map((cell) =>
-                row.cells[cell] ? (
-                  select(row, cell)
-                ) : (
-                  <td key={cell} className="dt-admission-na" aria-label={t('admissionNotReceived')}>
-                    —
-                  </td>
-                ),
-              )}
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need to scroll the wide table. */}
+      <section className="dt-table-scroll" aria-label={t('admission')} tabIndex={0}>
+        <table className="dt-table dt-admission">
+          <thead>
+            <tr>
+              <th scope="col" rowSpan={2}>
+                {t('admissionScope')}
+              </th>
+              <th scope="col">{t('admissionListed')}</th>
+              <th scope="colgroup" colSpan={2}>
+                {t('admissionUnlisted')}
+              </th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+            <tr>
+              <th scope="col">{t('admissionUnaddressed')}</th>
+              <th scope="col">{t('admissionAddressed')}</th>
+              <th scope="col">{t('admissionUnaddressed')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <th scope="row" className="dt-admission-scope">
+                  {name(row)}
+                  <small>{localized(t, row.note)}</small>
+                </th>
+                {CELLS.map((cell) =>
+                  row.cells[cell] ? (
+                    select(row, cell)
+                  ) : (
+                    <td key={cell} className="dt-admission-na" aria-label={t('admissionNotReceived')}>
+                      —
+                    </td>
+                  ),
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
       <Hint>{t('admissionFootnote')}</Hint>
     </Section>
   )
@@ -406,7 +412,7 @@ function PolicyBlock() {
           title={t('rules')}
           hint={t('rulesHint')}
           action={
-            <Button variant="ghost" size="sm" icon={<Icon name="plus" />} onClick={add}>
+            <Button variant="ghost" icon={<Icon name="plus" />} onClick={add}>
               {t('addRule')}
             </Button>
           }

@@ -9,23 +9,31 @@
   .dt-page {
     box-sizing: border-box;
     width: 100%;
-    max-width: 60rem;
-    margin: 0 auto;
-    padding: 2.25rem var(--s24) var(--s48);
+    padding: var(--s32) var(--s16) var(--s48);
     container-type: inline-size;
     color: var(--agnes-text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-page > .dt-column {
     display: flex;
     flex-direction: column;
-    gap: var(--s20);
+    gap: var(--s28);
     min-width: 0;
+    max-width: var(--chat-content-width);
+    margin-inline: auto;
   }
   .dt-page .dt-head {
     position: relative;
     z-index: 3;
     margin-bottom: 0;
     padding-top: 0;
+  }
+  .dt-head .agh-page-title {
+    font-size: var(--font-size-xl);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--line-lg);
   }
   .dt-page .dt-head > .agh-page-header-actions {
     flex: 1 1 auto;
@@ -36,13 +44,10 @@
     display: flex;
     flex: 1 1 auto;
     align-items: center;
-    gap: var(--s8);
+    gap: var(--s16);
     flex-wrap: wrap;
     justify-content: flex-end;
     min-width: 0;
-  }
-  .dt-page .dt-tabs {
-    margin-top: calc(-1 * var(--s8));
   }
   .dt-page .dt-tabs > .ant-tabs-nav {
     margin-bottom: 0;
@@ -53,7 +58,7 @@
   .dt-main {
     display: flex;
     flex-direction: column;
-    gap: var(--s24);
+    gap: var(--s28);
     min-width: 0;
   }
   .dt-load-banner {
@@ -107,9 +112,6 @@
   .dt-info-warn {
     color: var(--agnes-status-warning-text);
   }
-  .dt-modal.dt-glossary-modal {
-    width: min(680px, 100%);
-  }
   .dt-modal-description {
     margin: 0 0 var(--s12);
     color: var(--agnes-text-secondary);
@@ -124,7 +126,7 @@
     flex-direction: column;
     gap: var(--s16);
     min-width: 0;
-    padding: var(--s16) var(--s20);
+    padding: var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
@@ -137,8 +139,8 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-sm);
     font-size: var(--font-size-xs);
-    line-height: 1.125rem;
-    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
+    font-weight: var(--font-weight-regular);
     white-space: nowrap;
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-subtle);
@@ -176,8 +178,8 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s4);
-    height: 1.75rem;
-    padding: 0 var(--s10);
+    min-height: var(--control-height);
+    padding: 0 var(--s12);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-pill);
     font: inherit;
@@ -201,7 +203,7 @@
     font-weight: var(--font-weight-medium);
   }
   .dt-pill:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: 2px;
   }
 
@@ -210,6 +212,9 @@
   .dt-embedded {
     container-type: inline-size;
     color: var(--agnes-text-primary);
+    font-family: var(--font-sans);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-search {
     position: relative;
@@ -218,39 +223,42 @@
   }
   .dt-search-results {
     position: absolute;
-    top: calc(100% + 6px);
-    right: 0;
-    width: min(560px, 90cqw);
+    inset-block-start: calc(100% + var(--s4));
+    inset-inline-end: 0;
+    width: min(560px, 100cqw);
     max-height: 60vh;
     overflow: auto;
-    padding: 8px 16px;
-    border: 0.5px solid var(--agnes-line-primary);
-    border-radius: 12px;
-    background: var(--agnes-bg-subtle);
-    box-shadow: 0 8px 24px color-mix(in srgb, var(--agnes-text-primary) 18%, transparent);
+    padding: var(--s8);
+    border: 1px solid var(--agnes-line-primary);
+    border-radius: var(--s16);
+    background: var(--agnes-bg-popover);
+    box-shadow: var(--shadow-text-menu);
     z-index: 5;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--s2);
+  }
+  .dt-search-results .dt-list {
+    margin: 0;
   }
   .dt-mark {
     background: color-mix(in srgb, var(--agnes-status-warning-text) 25%, transparent);
     color: inherit;
-    border-radius: 2px;
+    border-radius: var(--s2);
   }
   .dt-block-title {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--s4);
     margin: 0;
-    font-size: 16px;
-    line-height: 24px;
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    font-weight: var(--font-weight-medium);
   }
   .dt-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--s8);
     min-width: 0;
   }
   .dt-section-title {
@@ -258,61 +266,61 @@
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
-    font-size: 13px;
-    line-height: 20px;
-    font-weight: 600;
+    gap: var(--s8);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
+    font-weight: var(--font-weight-regular);
     color: var(--agnes-text-secondary);
   }
   .dt-section-name {
     white-space: nowrap;
   }
   .dt-count {
-    font-size: 14px;
+    font-size: var(--font-size-body);
     color: var(--agnes-text-tertiary);
     font-variant-numeric: tabular-nums;
-    font-weight: 400;
+    font-weight: var(--font-weight-regular);
   }
   .dt-hint {
     margin: 0;
-    font-size: 13px;
-    line-height: 20px;
-    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    color: var(--agnes-text-secondary);
   }
   .dt-error {
     margin: 0;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     color: var(--agnes-status-danger-text);
   }
   .dt-banner {
     margin: 0;
-    padding: 8px 12px;
-    border-radius: 10px;
-    font-size: 13px;
-    line-height: 20px;
-    background: color-mix(in srgb, var(--agnes-status-warning-text) 10%, transparent);
+    padding: var(--s8) var(--s12);
+    border-radius: var(--radius-card);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
+    background: var(--agnes-status-warning-bg);
     overflow-wrap: anywhere;
   }
   .dt-banner.dt-danger {
-    background: color-mix(in srgb, var(--agnes-status-danger-text) 10%, transparent);
+    background: var(--agnes-status-danger-bg);
   }
   .dt-list {
     list-style: none;
-    margin: 0 -8px;
+    margin: 0 calc(-1 * var(--s8));
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
   }
   .dt-row {
     position: relative;
     min-width: 0;
-    border-radius: 12px;
-    padding: 10px 8px;
+    border-radius: var(--radius-menu-item);
+    padding: var(--s8);
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 12px;
+    gap: var(--s4) var(--s12);
     align-items: flex-start;
   }
   .dt-row.dt-link:hover {
@@ -323,7 +331,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--s4);
   }
   .dt-disclosure-body .dt-row-main {
     flex-basis: 0;
@@ -331,11 +339,11 @@
   .dt-row-title {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s8);
     min-width: 0;
-    font-size: 14px;
-    line-height: 20px;
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    line-height: var(--line-sm);
+    font-weight: var(--font-weight-medium);
   }
   .dt-open {
     max-width: 100%;
@@ -344,9 +352,9 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 14px;
-    line-height: 20px;
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    line-height: var(--line-sm);
+    font-weight: var(--font-weight-medium);
     text-align: left;
     cursor: pointer;
     overflow: hidden;
@@ -357,7 +365,7 @@
     content: "";
     position: absolute;
     inset: 0;
-    border-radius: 12px;
+    border-radius: var(--radius-menu-item);
   }
   .dt-open:focus-visible {
     outline: none;
@@ -366,22 +374,22 @@
     white-space: normal;
   }
   .dt-open:focus-visible::after {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: 2px;
   }
   .dt-row-meta {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 10px;
-    font-size: 12px;
-    line-height: 18px;
+    gap: var(--s4) var(--s12);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
     color: var(--agnes-text-tertiary);
     overflow-wrap: anywhere;
   }
   .dt-row-quote {
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     color: var(--agnes-text-secondary);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -399,28 +407,30 @@
     border-block: 8px solid transparent;
   }
   .dt-banner-label {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .dt-row-buttons {
     position: relative;
     z-index: 1;
-    gap: 8px;
-    margin-top: 4px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--s8);
   }
   .dt-row-actions {
     position: relative;
     z-index: 1;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--s4);
     flex: none;
     margin-left: auto;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-dot {
     flex: none;
-    margin-top: 5px;
+    margin-top: var(--s4);
   }
   .dt-inline-link {
     position: relative;
@@ -446,18 +456,18 @@
   .dt-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s12);
     flex-wrap: wrap;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-kv {
     display: grid;
     grid-template-columns: max-content 1fr;
-    gap: 6px 16px;
+    gap: var(--s8) var(--s16);
     margin: 0;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-kv dt {
     color: var(--agnes-text-tertiary);
@@ -475,11 +485,11 @@
     flex-direction: column;
   }
   .dt-event {
-    padding: 12px 0;
+    padding: var(--s12) 0;
     border-bottom: 0.5px solid var(--agnes-line-hairline);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--s8);
     min-width: 0;
   }
   .dt-event:last-child {
@@ -487,19 +497,19 @@
   }
   .dt-event.dt-highlight {
     background: var(--agnes-bg-hover);
-    border-radius: 8px;
-    padding-inline: 8px;
-    margin-inline: -8px;
+    border-radius: var(--radius-menu-item);
+    padding-inline: var(--s8);
+    margin-inline: calc(-1 * var(--s8));
   }
   .dt-event-text {
     margin: 0;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .dt-event-actor {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
     color: var(--agnes-text-secondary);
   }
   .dt-event-quiet .dt-event-text {
@@ -507,8 +517,8 @@
   }
   .dt-flow {
     margin: 0;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     color: var(--agnes-text-secondary);
   }
   .dt-clamp-8 {
@@ -519,7 +529,7 @@
   }
   .dt-more {
     align-self: flex-start;
-    font-size: 12px;
+    font-size: var(--font-size-xs);
   }
   .dt-reveal {
     opacity: 0;
@@ -536,16 +546,16 @@
   .dt-event-foot {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s8);
     flex-wrap: wrap;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
     color: var(--agnes-text-tertiary);
   }
   .dt-filters {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s8);
     flex-wrap: wrap;
   }
   .dt-filters .dt-search {
@@ -554,7 +564,10 @@
   .dt-form {
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: var(--s24);
+  }
+  .dt-source-settings {
+    gap: var(--s28);
   }
   .dt-fieldset {
     display: flex;
@@ -568,66 +581,64 @@
   .dt-field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    font-size: 13px;
-    line-height: 20px;
+    gap: var(--s8);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     min-width: 0;
   }
   .dt-field small {
     color: var(--agnes-text-tertiary);
-    font-size: 12px;
+    font-size: var(--font-size-xs);
   }
   .dt-textarea {
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
     border: 1px solid var(--agnes-input-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-control);
     padding: var(--s8) var(--s12);
     font: inherit;
     font-size: var(--font-size-sm);
-    line-height: 1.25rem;
+    line-height: var(--line-sm);
     color: var(--agnes-text-primary);
     background: var(--agnes-input-surface);
     resize: vertical;
   }
   .dt-textarea:focus-visible {
-    outline: none;
+    outline: var(--focus-outline);
     border-color: var(--agnes-input-border-focus);
   }
   .dt-mono {
-    font-family: var(--ds-font-family-code, Menlo, monospace);
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
     overflow-wrap: anywhere;
   }
   .dt-detail {
-    margin-top: 2px;
+    margin-top: var(--s2);
     color: var(--agnes-text-secondary);
-  }
-  .dt-savebar .dt-error {
-    white-space: pre-line;
   }
   .dt-switch-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    min-height: 36px;
-    font-size: 13px;
+    gap: var(--s16);
+    min-height: var(--control-height-form);
+    font-size: var(--font-size-sm);
   }
   .dt-subhead-actions {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: var(--s8);
   }
   .dt-subhead {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--s8);
     flex-wrap: wrap;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     color: var(--agnes-text-secondary);
   }
   .dt-rules,
@@ -639,7 +650,7 @@
   .dt-field-head {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--s4);
     color: var(--agnes-text-secondary);
   }
   .dt-rules {
@@ -648,8 +659,8 @@
   .dt-rule {
     display: flex;
     align-items: flex-start;
-    gap: 12px;
-    padding: 6px 0;
+    gap: var(--s12);
+    padding: var(--s8) 0;
     border-bottom: 0.5px solid var(--agnes-line-hairline);
   }
   .dt-rule > :first-child {
@@ -659,15 +670,15 @@
   .dt-rule-preview {
     flex: 1;
     min-width: 0;
-    margin-left: 8px;
+    margin-left: var(--s8);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: var(--font-size-xs);
     color: var(--agnes-text-tertiary);
   }
   .dt-rule-switch {
-    margin-top: 2px;
+    margin-top: var(--s2);
     flex: none;
   }
   .dt-rule-dot {
@@ -683,51 +694,45 @@
   .dt-rule-body {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 8px 0 8px 28px;
+    gap: var(--s12);
+    padding: var(--s8) 0 var(--s8) var(--s28);
   }
   .dt-model {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--s8);
   }
   .dt-grid3 {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--s12);
   }
   .dt-changes {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    font-size: 13px;
-    line-height: 20px;
+    gap: var(--s2);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-changes li::before {
     content: "· ";
     color: var(--agnes-text-tertiary);
   }
-  .dt-main {
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
-    min-width: 0;
-  }
   .dt-nav-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--s8);
     width: 100%;
-    min-height: 32px;
-    padding: 6px 10px;
+    min-height: var(--control-height-form);
+    padding: var(--s4) var(--s12);
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-menu-item);
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     text-align: left;
     cursor: pointer;
   }
@@ -735,12 +740,12 @@
     background: var(--agnes-bg-hover);
   }
   .dt-nav-item[aria-current="true"] {
-    background: var(--agnes-bg-hover);
+    background: var(--agnes-bg-selected);
     color: var(--agnes-text-primary);
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .dt-nav-item:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: -2px;
   }
   .dt-changed-dot {
@@ -753,15 +758,15 @@
   .dt-add-skill {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 8px;
-    padding-top: 8px;
+    gap: var(--s8);
+    margin-top: var(--s8);
+    padding-top: var(--s8);
     border-top: 0.5px solid var(--agnes-line-hairline);
   }
   .dt-prompt-main {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--s12);
     min-width: 0;
   }
   .dt-editor {
@@ -773,16 +778,16 @@
   .dt-preview-part {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 2px 0 2px 12px;
+    gap: var(--s8);
+    padding: var(--s2) 0 var(--s2) var(--s12);
     border-left: 2px solid var(--agnes-line-primary);
   }
   .dt-preview-head {
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    gap: var(--s8);
   }
   div.dt-preview-head {
     color: var(--agnes-text-secondary);
@@ -790,8 +795,9 @@
   .dt-card-head {
     display: flex;
     align-items: center;
-    gap: 12px;
-    min-height: 28px;
+    flex-wrap: wrap;
+    gap: var(--s12);
+    min-height: var(--control-height);
   }
   .dt-card-head .dt-row-main {
     flex: 1 1 0;
@@ -808,8 +814,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
   }
   .dt-rows {
     list-style: none;
@@ -817,12 +823,12 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--s8);
   }
   .dt-rows-item {
     display: grid;
     grid-template-columns: repeat(var(--dt-columns), minmax(0, 1fr)) auto;
-    gap: 8px;
+    gap: var(--s8);
     align-items: center;
   }
   .dt-filter-gap {
@@ -832,15 +838,15 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 4px;
+    gap: var(--s4);
   }
   .dt-page-head > .dt-btn {
-    margin-left: -10px;
+    margin-left: calc(-1 * var(--s12));
   }
   .dt-page-title {
     display: flex;
     align-items: center;
-    gap: 8px 16px;
+    gap: var(--s8) var(--s16);
     flex-wrap: wrap;
     width: 100%;
   }
@@ -848,9 +854,9 @@
     margin: 0;
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 20px;
-    line-height: 28px;
-    font-weight: 500;
+    font-size: var(--font-size-xl);
+    line-height: var(--line-lg);
+    font-weight: var(--font-weight-semibold);
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -858,7 +864,7 @@
     overflow: hidden;
   }
   .dt-status-line {
-    margin-top: -16px;
+    margin-top: calc(var(--s8) - var(--s28));
   }
   .dt-plain-list {
     list-style: none;
@@ -866,24 +872,24 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 13px;
-    line-height: 20px;
+    gap: var(--s4);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-details {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
     border-top: 0.5px solid var(--agnes-line-hairline);
-    padding-top: 8px;
+    padding-top: var(--s8);
   }
   .dt-danger-zone {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--s12);
     flex-wrap: wrap;
-    padding-top: 16px;
+    padding-top: var(--s16);
     border-top: 0.5px solid var(--agnes-line-hairline);
   }
   .dt-danger-zone .dt-btn {
@@ -892,9 +898,9 @@
   .dt-md {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    font-size: 13px;
-    line-height: 20px;
+    gap: var(--s12);
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
     overflow-wrap: anywhere;
   }
   .dt-md p,
@@ -904,19 +910,19 @@
   }
   .dt-md ul,
   .dt-md ol {
-    padding-left: 20px;
+    padding-left: var(--s20);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
   }
   .dt-md-heading {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .dt-code {
-    font-family: var(--ds-font-family-code, Menlo, monospace);
-    font-size: 12px;
-    padding: 0 4px;
-    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    padding: 0 var(--s4);
+    border-radius: var(--radius-xs);
     background: var(--agnes-bg-subtle);
   }
   .dt-dot-wrap {
@@ -927,7 +933,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--s8);
   }
   .dt-ellipsis {
     min-width: 0;
@@ -937,8 +943,8 @@
     max-width: 280px;
   }
   .dt-legend-title {
-    margin: 16px 0 6px;
-    font-size: 13px;
+    margin: var(--s16) 0 var(--s8);
+    font-size: var(--font-size-sm);
     color: var(--agnes-text-tertiary);
   }
   .dt-legend {
@@ -947,13 +953,13 @@
     padding: 0;
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 16px;
-    font-size: 13px;
+    gap: var(--s8) var(--s16);
+    font-size: var(--font-size-sm);
   }
   .dt-legend li {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--s8);
   }
   .dt-legend .dt-dot {
     margin-top: 0;
@@ -964,43 +970,72 @@
     z-index: 2;
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
+    justify-content: space-between;
+    gap: var(--s16);
     flex-wrap: wrap;
-    padding: 12px 0;
+    padding: var(--s12) 0;
     background: var(--agnes-bg-page);
-    border-top: 0.5px solid var(--agnes-line-hairline);
+    border-top: 1px solid var(--agnes-line-primary);
   }
-  .dt-savebar .dt-hint {
-    margin-right: auto;
+  .dt-savebar > :is(.dt-hint, .dt-error) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dt-savebar > .dt-hint {
+    flex: 1 1 12rem;
+  }
+  .dt-savebar > .dt-error {
+    flex: 1 1 100%;
+    white-space: pre-line;
+  }
+  .dt-savebar:has(> .dt-error) {
+    position: static;
+  }
+  .dt-savebar-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--s12);
+    margin-inline-start: auto;
   }
   .dt-card > .dt-savebar,
   .dt-block > .dt-savebar {
-    margin: 0 -16px -16px;
-    padding: 12px 16px;
-    border-radius: 0 0 16px 16px;
+    margin: 0 calc(-1 * var(--s16)) calc(-1 * var(--s16));
+    padding: var(--s16);
+    background: var(--agnes-bg-group);
+    border-radius: 0 0 calc(var(--radius-card) - 1px) calc(var(--radius-card) - 1px);
+  }
+  .dt-glossary-body,
+  .dt-table-scroll {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .dt-table-scroll:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: calc(-1 * var(--s2));
   }
   .dt-glossary {
     width: 100%;
     border-collapse: collapse;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
   }
   .dt-glossary th,
   .dt-glossary td {
     text-align: left;
-    padding: 6px 8px;
+    padding: var(--s8) var(--s8);
     border-bottom: 0.5px solid var(--agnes-line-hairline);
     vertical-align: top;
   }
   .dt-glossary th {
     color: var(--agnes-text-tertiary);
-    font-weight: 400;
+    font-weight: var(--font-weight-regular);
   }
   .dt-glossary th.dt-glossary-group {
     color: var(--agnes-text-secondary);
-    font-weight: 600;
-    padding-top: 14px;
+    font-weight: var(--font-weight-semibold);
+    padding-top: var(--s12);
   }
   .dt-glossary th:nth-child(-n + 2),
   .dt-glossary td:nth-child(-n + 2) {
@@ -1009,9 +1044,9 @@
   .dt-values {
     display: grid;
     grid-template-columns: max-content 1fr;
-    gap: 6px 16px;
-    margin: 16px 0 0;
-    font-size: 13px;
+    gap: var(--s8) var(--s16);
+    margin: var(--s16) 0 0;
+    font-size: var(--font-size-sm);
   }
   .dt-values dt {
     color: var(--agnes-text-tertiary);
@@ -1021,12 +1056,12 @@
   }
   .dt-pre {
     margin: 0;
-    padding: 12px;
-    border-radius: 10px;
+    padding: var(--s12);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-subtle);
-    font-family: var(--ds-font-family-code, Menlo, monospace);
-    font-size: 12px;
-    line-height: 18px;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     max-height: 480px;
@@ -1042,23 +1077,23 @@
   }
   .dt-prompt {
     display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
-    gap: 20px;
+    grid-template-columns: 180px minmax(0, 1fr);
+    gap: var(--s16);
     align-items: start;
   }
   .dt-prompt-nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
   }
   .dt-prompt-nav button {
     justify-content: flex-start;
   }
   .dt-disclosure-body {
-    padding: 8px 0 8px 28px;
+    padding: var(--s8) 0 var(--s8) var(--s28);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--s8);
   }
   @container (max-width: 640px) {
     .dt-search-results {
@@ -1066,16 +1101,9 @@
       left: 0;
       width: 100%;
     }
-    .dt-page-title h2 {
-      font-size: 17px;
-      line-height: 24px;
-    }
-    .dt-status-line {
-      margin-top: -12px;
-    }
     .dt-kv {
       grid-template-columns: 1fr;
-      gap: 2px;
+      gap: var(--s2);
     }
     .dt-grid3,
     .dt-prompt {
@@ -1152,20 +1180,21 @@
     text-align: start;
     display: flex;
     align-items: center;
-    gap: 4px;
-    min-height: 28px;
+    gap: var(--s4);
+    min-height: var(--control-height);
     min-width: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-menu-item);
     cursor: pointer;
-    font-size: 13px;
-    line-height: 20px;
+    font-size: var(--font-size-sm);
+    line-height: var(--line-sm);
     color: var(--agnes-text-secondary);
   }
   .dt-disclosure-row:hover {
     color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
   }
   .dt-disclosure-row:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: 2px;
   }
   .dt-disclosure-lead {
@@ -1218,7 +1247,7 @@
     background: var(--agnes-bg-popover);
     color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
-    line-height: 1.25rem;
+    line-height: var(--line-sm);
     box-shadow: var(--shadow-elevation-prominent);
     transform: translateX(-50%);
     animation:
@@ -1249,23 +1278,23 @@
   .dt-status-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--s8);
   }
   .dt-status-title {
     margin: 0;
     flex: 1;
     display: flex;
     align-items: center;
-    gap: 4px;
-    font-size: 15px;
-    line-height: 22px;
-    font-weight: 600;
+    gap: var(--s4);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    font-weight: var(--font-weight-semibold);
   }
   .dt-status-text {
     margin-left: auto;
     flex: none;
-    font-size: 12px;
-    font-weight: 400;
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
     color: var(--agnes-text-secondary);
   }
   .dt-status-line .dt-status-text {
@@ -1297,24 +1326,24 @@
     flex-wrap: wrap;
     max-width: 100%;
     border: 0.5px solid var(--agnes-line-primary);
-    border-radius: 6px;
+    border-radius: var(--radius-chip);
     overflow: hidden;
-    font-size: 11px;
-    line-height: 18px;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
     color: var(--agnes-text-secondary);
   }
   .dt-chip-source {
-    padding: 0 6px;
+    padding: 0 var(--s8);
     color: var(--agnes-text-tertiary);
     background: var(--agnes-bg-subtle);
   }
   .dt-chip-fact {
-    padding: 0 6px;
+    padding: 0 var(--s8);
     border-left: 0.5px solid var(--agnes-line-primary);
     white-space: nowrap;
   }
   .dt-chip-label {
-    margin-right: 4px;
+    margin-right: var(--s4);
     color: var(--agnes-text-tertiary);
   }
   .dt-chip-link {
@@ -1328,13 +1357,13 @@
     border-color: var(--agnes-brand-primary);
   }
   .dt-chip-link:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: 1px;
   }
   .dt-chip-open {
     display: inline-flex;
     align-items: center;
-    padding: 0 5px;
+    padding: 0 var(--s4);
     border-left: 0.5px solid var(--agnes-line-primary);
     color: var(--agnes-brand-primary);
   }
@@ -1343,14 +1372,14 @@
     color: var(--agnes-status-danger-text);
   }
   .dt-cards {
-    gap: 8px;
+    gap: var(--s8);
   }
   .dt-att .dt-inline-link {
-    font-size: 13px;
-    font-weight: 500;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
   }
   .dt-att {
-    padding: 10px 12px 10px 16px;
+    padding: var(--s12) var(--s12) var(--s12) var(--s16);
     border: 0;
     border-radius: 0;
     border-bottom: 0.5px solid var(--agnes-line-primary);
@@ -1370,9 +1399,9 @@
     background: var(--agnes-status-danger-text);
   }
   .dt-att-what {
-    font-size: 12px;
-    line-height: 18px;
-    font-weight: 500;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    font-weight: var(--font-weight-medium);
     color: var(--agnes-status-warning-text);
   }
   .dt-att-error .dt-att-what,
@@ -1382,29 +1411,29 @@
   .dt-stats {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 20px;
+    gap: var(--s8) var(--s20);
   }
   .dt-stat {
     display: inline-flex;
     align-items: baseline;
-    gap: 6px;
-    font-size: 12px;
+    gap: var(--s8);
+    font-size: var(--font-size-xs);
     color: var(--agnes-text-tertiary);
   }
   .dt-stat-value {
-    font-size: 14px;
-    font-weight: 500;
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-medium);
     color: var(--agnes-text-primary);
     font-variant-numeric: tabular-nums;
   }
   .dt-more-link {
-    font-size: 12px;
-    font-weight: 400;
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
   }
   .dt-settings {
     display: grid;
-    grid-template-columns: 10rem minmax(0, 1fr);
-    gap: var(--s24);
+    grid-template-columns: 180px minmax(0, 1fr);
+    gap: var(--s20);
     align-items: start;
   }
   .dt-settings-nav {
@@ -1412,52 +1441,53 @@
     top: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
   }
   .dt-settings-link {
     display: flex;
     align-items: center;
     justify-content: flex-start;
     width: 100%;
-    min-height: 2rem;
-    padding: 0 var(--s10);
+    min-height: var(--control-height);
+    padding: var(--s4) var(--s16);
     border: 0;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-menu-item);
     background: none;
     color: var(--agnes-text-secondary);
     font: inherit;
-    font-size: var(--font-size-sm);
+    font-size: var(--font-size-body);
     text-align: start;
     cursor: pointer;
   }
-  .dt-settings-link:hover {
-    background: var(--agnes-bg-hover);
-  }
   .dt-settings-link:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: -2px;
   }
   .dt-settings-link:hover {
     color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
   }
   .dt-settings-link[aria-current="page"] {
     background: var(--agnes-bg-selected);
     color: var(--agnes-text-primary);
     font-weight: var(--font-weight-medium);
   }
+  .dt-settings-link[aria-current="page"]:hover {
+    background: var(--agnes-bg-selected);
+  }
   .dt-settings-link[data-stage] + .dt-settings-link:not([data-stage]) {
-    margin-top: 10px;
+    margin-top: var(--s12);
   }
   .dt-settings-body {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--s20);
     min-width: 0;
   }
   .dt-settings-title {
     margin: 0;
-    font-size: 1.0625rem;
-    line-height: 1.5rem;
+    font-size: var(--font-size-xl);
+    line-height: var(--line-lg);
     font-weight: var(--font-weight-semibold);
   }
   .dt-settings-picker {
@@ -1471,9 +1501,8 @@
   }
   .dt-subtab {
     flex: none;
-    min-inline-size: 40px;
-    min-block-size: 54px;
-    padding: var(--s16);
+    min-block-size: var(--control-height-form);
+    padding: var(--s8) var(--s12);
     border: 0;
     background: transparent;
     color: var(--agnes-text-secondary);
@@ -1499,7 +1528,7 @@
   .dt-part {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--s12);
   }
   .dt-rows-summary {
     text-align: left;
@@ -1512,17 +1541,17 @@
   .dt-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
   .dt-table th {
     text-align: left;
-    font-weight: 400;
+    font-weight: var(--font-weight-regular);
     color: var(--agnes-text-tertiary);
-    padding: 2px 8px 2px 0;
+    padding: var(--s2) var(--s8) var(--s2) 0;
   }
-  .dt-table td {
-    padding: 4px 8px 4px 0;
+  .dt-table :is(td, th[scope="row"]) {
+    padding: var(--s4) var(--s8) var(--s4) 0;
     border-top: 0.5px solid var(--agnes-line-primary);
     vertical-align: top;
     color: var(--agnes-text-secondary);
@@ -1531,7 +1560,7 @@
   @container (max-width: 640px) {
     .dt-settings {
       grid-template-columns: 1fr;
-      gap: 12px;
+      gap: var(--s12);
     }
     .dt-settings-nav {
       display: none;
@@ -1546,10 +1575,10 @@
   .dt-list > .dt-ticket {
     display: grid;
     grid-template-columns: 112px minmax(0, 1fr);
-    column-gap: 12px;
+    column-gap: var(--s12);
     align-items: start;
     margin: 0;
-    padding: 12px 8px 12px 18px;
+    padding: var(--s12) var(--s8) var(--s12) var(--s16);
     border-radius: 0;
     border-bottom: 0.5px solid var(--agnes-line-primary);
   }
@@ -1575,7 +1604,7 @@
   .dt-ticket-body {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--s4);
     min-width: 0;
   }
   .dt-ticket-body .dt-row-title .dt-open {
@@ -1605,18 +1634,17 @@
     z-index: 1;
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    min-height: 30px;
-    margin-top: 2px;
+    gap: var(--s8);
+    margin-top: var(--s4);
   }
   /* Pass pointer events through action containers to the row link, keeping only child controls interactive. */
   .dt-ticket-actions,
-  .dt-row-buttons,
+  .dt-link .dt-row-buttons,
   .dt-row-actions {
     pointer-events: none;
   }
   .dt-ticket-actions > *,
-  .dt-row-buttons > *,
+  .dt-link .dt-row-buttons > *,
   .dt-row-actions > * {
     pointer-events: auto;
   }
@@ -1641,15 +1669,15 @@
   .dt-stage {
     display: inline-flex;
     align-items: flex-start;
-    gap: 5px;
-    font-size: 12px;
-    line-height: 18px;
-    font-weight: 500;
+    gap: var(--s4);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    font-weight: var(--font-weight-medium);
     color: var(--agnes-text-secondary);
   }
   .dt-stage svg {
     flex: none;
-    margin-top: 2px;
+    margin-top: var(--s2);
   }
   .dt-stage[data-state="warning"] {
     color: var(--agnes-status-warning-text);
@@ -1663,7 +1691,7 @@
   .dt-icon-link {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--s4);
   }
   a.dt-btn,
   a.dt-btn:hover {
@@ -1677,12 +1705,12 @@
   .dt-trigger-link {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
     width: 100%;
-    margin: -4px 0 -4px -8px;
-    padding: 4px 8px;
+    margin: calc(-1 * var(--s4)) 0 calc(-1 * var(--s4)) calc(-1 * var(--s8));
+    padding: var(--s4) var(--s8);
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-menu-item);
     background: none;
     font: inherit;
     color: inherit;
@@ -1693,7 +1721,7 @@
     background: var(--agnes-bg-hover);
   }
   .dt-trigger-link:focus-visible {
-    outline: 2px solid var(--agnes-brand-primary);
+    outline: var(--focus-outline);
     outline-offset: 1px;
   }
   .dt-trigger-text {
@@ -1705,25 +1733,25 @@
   .dt-kv-stack {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--s2);
     min-width: 0;
   }
   .dt-banner-actions {
-    margin-top: 6px;
+    margin-top: var(--s8);
   }
   @container (max-width: 640px) {
     .dt-list > .dt-ticket {
       grid-template-columns: 1fr;
-      row-gap: 4px;
+      row-gap: var(--s4);
     }
     .dt-ticket-stage {
       border-right: 0;
     }
   }
   .dt-nav-group {
-    margin: 10px 10px 2px;
-    font-size: 12px;
-    font-weight: 600;
+    margin: var(--s12) var(--s12) var(--s2);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
     color: var(--agnes-text-secondary);
   }
   .dt-nav-group:first-child {
@@ -1732,38 +1760,38 @@
   .dt-prompt-nav .dt-nav-item {
     flex-direction: column;
     align-items: flex-start;
-    gap: 2px;
+    gap: var(--s2);
     text-align: left;
   }
   .dt-nav-item > span {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--s8);
   }
   .dt-nav-item small {
-    font-size: 12px;
-    line-height: 18px;
-    font-weight: 400;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    font-weight: var(--font-weight-regular);
     color: var(--agnes-text-tertiary);
   }
   .dt-preview-part[data-editable] {
     border-left-color: var(--agnes-brand-primary);
   }
   .dt-preview-head b {
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .dt-preview-head > span {
-    font-size: 12px;
+    font-size: var(--font-size-xs);
     color: var(--agnes-text-tertiary);
   }
   .dt-changed-tag {
-    margin-left: 6px;
-    padding: 0 5px;
+    margin-left: var(--s8);
+    padding: 0 var(--s4);
     border: 0.5px solid var(--agnes-line-primary);
-    border-radius: 4px;
-    font-size: 11px;
-    line-height: 16px;
-    font-weight: 400;
+    border-radius: var(--radius-xs);
+    font-size: var(--font-size-xs);
+    line-height: var(--line-xs);
+    font-weight: var(--font-weight-regular);
     color: var(--agnes-text-secondary);
   }
   .dt-updated-tag {
@@ -1773,8 +1801,8 @@
   .dt-default-updated {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 2px 0 2px 12px;
+    gap: var(--s8);
+    padding: var(--s2) 0 var(--s2) var(--s12);
     border-left: 2px solid var(--agnes-status-warning-text);
   }
   .dt-diff-fold {
@@ -1784,23 +1812,26 @@
   .dt-compare {
     margin-left: auto;
   }
+  .dt-admission {
+    min-width: 28rem;
+  }
   .dt-admission th {
     white-space: nowrap;
   }
   .dt-admission thead tr:first-child th:not(:first-child) {
     color: var(--agnes-text-secondary);
-    font-weight: 500;
+    font-weight: var(--font-weight-medium);
   }
   .dt-admission td {
     vertical-align: middle;
   }
   .dt-admission-scope {
     color: var(--agnes-text-primary);
-    font-size: 13px;
+    font-size: var(--font-size-sm);
   }
   .dt-admission-scope small {
     display: block;
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     color: var(--agnes-text-tertiary);
   }
   .dt-admission-na {
@@ -1809,7 +1840,7 @@
   .dt-admission-cell {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--s4);
   }
   .dt-admission-cell .dt-select {
     flex: 1;
@@ -1855,6 +1886,37 @@
     display: inline;
   }
   .dt-list > .dt-att {
-    margin: 2px 8px;
+    margin: var(--s2) var(--s8);
+  }
+  @media (max-width: 767px) {
+    .dt-page {
+      padding-block-start: var(--s24);
+    }
+    .dt-page :is(.dt-pill, .dt-subtab, .dt-nav-item, .dt-disclosure-row, .dt-trigger-link) {
+      min-height: var(--control-height-touch);
+    }
+    .dt-page .dt-row.dt-link {
+      min-height: var(--control-height-touch);
+    }
+    .dt-textarea {
+      font-size: var(--font-size-md);
+    }
+    .dt-rows-item {
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding-block: var(--s8);
+    }
+    .dt-rows-item + .dt-rows-item {
+      border-top: 1px solid var(--agnes-line-primary);
+    }
+    .dt-rows-item > * {
+      grid-column: 1 / -1;
+    }
+    /* Stack the fields, keeping the remove action beside the final field. */
+    .dt-rows-item > :nth-last-child(2) {
+      grid-column: 1;
+    }
+    .dt-rows-item > :last-child {
+      grid-column: 2;
+    }
   }
 }
