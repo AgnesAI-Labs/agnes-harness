@@ -43,16 +43,17 @@ it('renders catalogue groups and selection without changing provider/auth values
   h.trigger.click()
   expect(h.select.hidden).toBe(true)
   expect(h.doc.querySelector('label')?.htmlFor).toBe(h.trigger.id)
-  expect(h.doc.querySelectorAll('[role="group"]')).toHaveLength(2)
-  expect(h.doc.querySelectorAll('[role="option"]')).toHaveLength(3)
-  expect(h.doc.querySelector('[aria-selected="true"]')?.textContent).toBe('DeepSeek✓')
-  h.doc.querySelectorAll<HappyElement>('[role="option"]')[2]?.click()
+  expect(h.doc.querySelectorAll('[role="group"]')).toHaveLength(3)
+  expect(h.doc.querySelectorAll('[role="option"]')).toHaveLength(5)
+  expect(h.doc.querySelectorAll('[role="option"][aria-disabled="true"]')).toHaveLength(2)
+  expect(h.doc.querySelector('[aria-selected="true"]')?.textContent).toBe('DeepSeek')
+  h.doc.querySelectorAll<HappyElement>('[role="option"]:not([aria-disabled="true"])')[2]?.click()
   expect(h.select.value).toBe('openai:oauth')
   expect(changed).toHaveBeenCalledOnce()
   expect(h.trigger.textContent).toBe('OpenAI')
   expect(h.doc.querySelector('[role="listbox"]')).toBeNull()
   h.trigger.click()
-  h.doc.querySelectorAll<HappyElement>('[role="option"]')[2]?.click()
+  h.doc.querySelectorAll<HappyElement>('[role="option"]:not([aria-disabled="true"])')[2]?.click()
   expect(changed).toHaveBeenCalledOnce()
 })
 
@@ -74,7 +75,14 @@ it('supports arrows, Home/End, typeahead and Enter; Escape cancels without closi
   h.trigger.focus()
   h.key('ArrowDown')
   h.key('End')
-  expect(h.trigger.getAttribute('aria-activedescendant')).toBe('config-provider-listbox-2')
+  expect(h.doc.getElementById(h.trigger.getAttribute('aria-activedescendant') ?? '')?.textContent).toContain(
+    'OpenAI',
+  )
+  expect(
+    h.doc
+      .getElementById(h.trigger.getAttribute('aria-activedescendant') ?? '')
+      ?.parentElement?.getAttribute('role'),
+  ).toBe('group')
   h.key('Home')
   h.key('o')
   expect(h.trigger.getAttribute('aria-activedescendant')).toBe('config-provider-listbox-1')

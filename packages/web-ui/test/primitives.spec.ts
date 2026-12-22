@@ -57,7 +57,7 @@ test.beforeAll(async () => {
     import { Field } from './src/ui/field.js'
     import { Tabs } from './src/ui/tabs.js'
     import { Toast } from './src/overlay-toast.js'
-    import { createSelectPicker } from './src/select-picker.js'
+    import { createSelectPicker } from './src/ui/select-picker.js'
     function Fixture() {
       const [drawer, setDrawer] = useState(false), [dialog, setDialog] = useState(false)
       const [selected, select] = useState('')
@@ -216,6 +216,12 @@ test('native and React buttons converge; keyboard menu restores focus', async ({
   await page.getByRole('menuitem', { name: 'Copy row', exact: true }).click()
   await expect(page.getByRole('status')).toHaveText('Row copied')
   await expect(page.getByRole('dialog', { name: 'Details', exact: true })).toBeHidden()
+  await settled(page)
+  const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
+  expect(scan.violations).toEqual([])
+})
+
+test('the text picker tolerates queued scroll and dismisses when its anchor moves', async ({ page }) => {
   // Deliver a real pre-open scroll after a layout shift, then select through the live popup.
   await page.evaluate(async () => {
     const frame = document.getElementById('picker-scroll-frame')!
@@ -246,9 +252,6 @@ test('native and React buttons converge; keyboard menu restores focus', async ({
     frame.scrollTop = 0
   })
   await expect(page.locator('#synthetic-choice-trigger')).toHaveAttribute('aria-expanded', 'false')
-  await settled(page)
-  const scan = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
-  expect(scan.violations).toEqual([])
 })
 test('native drawer is modal, closes on Escape and restores focus', async ({ page }) => {
   const errors: string[] = []

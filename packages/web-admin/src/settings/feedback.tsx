@@ -7,7 +7,7 @@ import {
   IconButton,
   SearchBar,
   SettingsPageDescription,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsState,
   SettingsToolbar,
   useAdvancedSettings,
@@ -62,7 +62,7 @@ export function FeedbackAdminPanel() {
           inputProps={{ 'data-testid': 'feedback-session-filter', maxLength: 512 }}
           filters={
             <>
-              <SettingsSelect
+              <SettingsPickerSelect
                 aria-label={t('category')}
                 data-testid="feedback-category-filter"
                 value={category}
@@ -76,8 +76,8 @@ export function FeedbackAdminPanel() {
                     {t(`category.${value}`)}
                   </option>
                 ))}
-              </SettingsSelect>
-              <SettingsSelect
+              </SettingsPickerSelect>
+              <SettingsPickerSelect
                 aria-label={t('ratingFilter')}
                 data-testid="feedback-rating-filter"
                 value={rating}
@@ -88,8 +88,8 @@ export function FeedbackAdminPanel() {
                 </option>
                 <option value="up">{t('up')}</option>
                 <option value="down">{t('down')}</option>
-              </SettingsSelect>
-              <SettingsSelect
+              </SettingsPickerSelect>
+              <SettingsPickerSelect
                 aria-label={t('candidateFilter')}
                 data-testid="feedback-candidate-filter"
                 value={hasCandidate}
@@ -100,7 +100,7 @@ export function FeedbackAdminPanel() {
                     {t('candidateFilter')} · {t(value)}
                   </option>
                 ))}
-              </SettingsSelect>
+              </SettingsPickerSelect>
             </>
           }
           actions={

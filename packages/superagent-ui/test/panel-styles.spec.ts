@@ -69,6 +69,23 @@ for (const theme of ['light', 'dark'] as const)
     expect(help.tag).not.toBe('BUTTON')
     expect(help.borderWidth).toBe('0px')
     expect(help.width).toBeLessThanOrEqual(20)
+    const feishu = page.locator('#dt-source-feishu')
+    const receive = feishu.getByRole('combobox', { name: '接收', exact: true }).first()
+    if (!(await receive.isVisible())) await feishu.getByRole('button', { name: '添加', exact: true }).click()
+    await receive.click()
+    const list = page.locator(`[id="${await receive.getAttribute('aria-controls')}"]`)
+    const selected = list.getByRole('option', { name: '仅 @', selected: true })
+    await expect(list).toHaveCSS('padding', '8px')
+    await expect(list).toHaveCSS('min-width', '170px')
+    await expect(list).toHaveCSS('max-width', '320px')
+    await expect(selected).toHaveCSS('height', '36px')
+    if (theme === 'light') {
+      await expect(list).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+      await expect(selected).toHaveCSS('background-color', 'rgb(241, 241, 242)')
+    }
+    await list.getByRole('option', { name: '全部消息', exact: true }).click()
+    await expect(receive).toHaveText('全部消息')
+    expect(opened.violations).toEqual([])
   })
 
 /** The size AGH's own settings switch takes from its tokens: track width and height, and the knob. */

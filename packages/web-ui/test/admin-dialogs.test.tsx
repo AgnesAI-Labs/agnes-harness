@@ -47,7 +47,7 @@ describe('admin dialogs', () => {
     expect(text).toContain('Cancel')
     expect(host.querySelector<HTMLInputElement>('#source-ref')?.value).toBe('npm:acme/demo@1.0.0')
     expect(host.querySelector('label[for="source-ref"]')?.textContent).toContain('Source reference')
-    expect(host.querySelector('label[for="source-type"]')?.textContent).toContain('Source type')
+    expect(host.querySelector('label[for="source-type-trigger"]')?.textContent).toContain('Source type')
     host
       .querySelector('#source-ref')
       ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))

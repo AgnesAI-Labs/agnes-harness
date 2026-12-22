@@ -11,6 +11,7 @@ import {
   fresh,
   preferences,
   section,
+  selectValue,
   settings,
   turn,
 } from './ui.js'
@@ -156,7 +157,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await expect(address.locator('option')).toHaveText([...gateways])
   await expect(address).toHaveValue(gateways[0])
   for (const baseUrl of gateways.slice(1)) {
-    await address.selectOption(baseUrl)
+    await selectValue(local, 'refinement-endpoint', baseUrl)
     await expect
       .poll(async () => (await client.refinement.get()).settings)
       .toEqual({ baseUrl, enabled: false, mode: 'manual' })

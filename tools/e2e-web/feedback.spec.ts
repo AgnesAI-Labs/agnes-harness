@@ -1,7 +1,7 @@
 import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, translated } from './quality.js'
-import { advanced, chooseWorkspace, fresh, preferences, section, settings, turn } from './ui.js'
+import { advanced, chooseWorkspace, fresh, preferences, section, selectValue, settings, turn } from './ui.js'
 
 test('message feedback drafts a Skill with a scripted local model and publishes only after review', async ({
   page,
@@ -131,9 +131,9 @@ test('message feedback drafts a Skill with a scripted local model and publishes 
     await expect(page.getByTestId('feedback-admin-item')).toContainText('Cite observed evidence')
     await advanced(page)
     await section(page, 'feedback')
-    await page.getByTestId('feedback-candidate-filter').selectOption('yes')
+    await selectValue(page, 'feedback-candidate-filter', 'yes')
     await expect(page.getByTestId('feedback-counts')).toContainText('1 negative')
-    await page.getByTestId('feedback-rating-filter').selectOption('up')
+    await selectValue(page, 'feedback-rating-filter', 'up')
     await expect(page.getByTestId('feedback-admin-item')).toHaveCount(0)
     await expect(page.getByTestId('feedback-counts')).toContainText('0 negative')
     await preferences(page, 'zh-CN', 'dark')

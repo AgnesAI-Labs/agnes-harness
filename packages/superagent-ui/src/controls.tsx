@@ -5,7 +5,7 @@
  */
 import {
   SettingsInput,
-  SettingsSelect,
+  SettingsPickerSelect,
   Tabs,
   Tooltip,
   Button as UiButton,
@@ -211,12 +211,12 @@ export function Input({
   )
 }
 
-/** The shared AGH select (a native select, so forms keep their semantics). */
+/** The shared AGH menu, backed by the native form field. */
 export function Select({
   className,
   ...rest
 }: { className?: string | undefined } & SelectHTMLAttributes<HTMLSelectElement>) {
-  return <SettingsSelect {...rest} className={cx('dt-select', className)} />
+  return <SettingsPickerSelect {...rest} className={cx('dt-select', className)} />
 }
 
 /**

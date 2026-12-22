@@ -71,14 +71,6 @@
     gap: var(--s4);
     flex-wrap: nowrap;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-version-chip > .agh-disclosure-summary {
-    gap: var(--s4);
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--agnes-brand-mark);
-    font-weight: 400;
-  }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-install-pill {
     padding-inline: var(--s12);
     border: 0;
@@ -105,11 +97,6 @@
   .plugins-page-panel[data-plugin-tab="market"] [data-testid="plugin-toolbar"] .agh-search-bar-field {
     min-width: 0;
   }
-  .plugins-page-panel[data-plugin-tab="market"] [data-testid="plugin-toolbar"] :is(.plugin-source-filter > select, [data-testid="plugin-filter"]) {
-    border-radius: var(--radius-pill);
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-regular);
-  }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card-footer-meta > .agh-meta {
     display: block;
     flex: 0 1 auto;
@@ -124,11 +111,25 @@
     font-size: var(--font-size-xs);
     white-space: nowrap;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer:has(.plugins-page-version-chip[data-open="true"]) {
-    grid-template-columns: minmax(0, 1fr);
+  .plugins-page-version-chip.agnes-ui-select.ant-select {
+    gap: var(--s4);
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    outline: none;
+    cursor: pointer;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer:has(.plugins-page-version-chip[data-open="true"]) .plugins-page-card-footer-meta {
-    flex-wrap: wrap;
+  .plugins-page-version-chip .agh-popup-chevrons {
+    width: var(--s12);
+  }
+  .plugins-page-version-chip .ant-select-suffix,
+  .plugins-page-version-chip .agh-popup-chevrons {
+    color: inherit;
+  }
+  :root:not([data-agnes-input="pointer"]) .plugins-page-version-chip.agnes-ui-select:has(input:focus-visible) {
+    outline: 2px solid var(--agnes-brand-focus-ring);
+    outline-offset: 2px;
   }
   .plugins-page-panel[data-plugin-tab="market"] .community-market-card {
     height: auto;

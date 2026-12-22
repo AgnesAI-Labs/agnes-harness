@@ -36,8 +36,8 @@ import {
   PluginPrimaryStatus,
   PushPage,
   SearchBar,
-  Select,
   scopedResourceKey,
+  TextSelect,
   usePushStack,
   useResource,
   useUiText,
@@ -229,7 +229,7 @@ function AgentList({
                 onRetry={loops.reload}
               >
                 <Field label={t('runningMode')}>
-                  <Select
+                  <TextSelect
                     size="large"
                     value={chosenLoop ? `${chosenLoop.id}@${chosenLoop.version}` : undefined}
                     aria-label={t('runningMode')}

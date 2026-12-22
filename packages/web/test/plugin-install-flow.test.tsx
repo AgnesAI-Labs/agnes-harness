@@ -486,7 +486,8 @@ it('checks the exact selected community pin without submitting an install', asyn
   const picker = details?.querySelector('[aria-label="版本"]')
   expect(picker).toBeTruthy()
   await act(async () => picker?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
-  const option = [...(details?.querySelectorAll<HTMLElement>('.ant-select-item-option') ?? [])].find(
+  const list = document.getElementById(picker?.getAttribute('aria-controls') ?? '')
+  const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
     (entry) => entry.textContent === '2.0.0',
   )
   expect(option).toBeDefined()

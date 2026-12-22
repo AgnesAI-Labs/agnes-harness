@@ -14,7 +14,7 @@
     color: var(--agnes-text-sidebar);
   }
   :root:not(.dark) .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
-    :is([data-testid="plugin-filter"], .plugin-source-filter > select):not(:disabled, :hover, :focus-visible, [aria-expanded="true"], [data-filtered="true"]) {
+    .plugin-toolbar-select:not(.ant-select-disabled, :hover, :has(input:focus-visible), .ant-select-open, [data-filtered="true"]) {
     color: var(--agnes-text-sidebar);
   }
   :root:not(.dark) .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-heading

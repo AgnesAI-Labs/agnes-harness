@@ -12,10 +12,9 @@ import {
   pluginIconName,
   pluginIconTone,
   pluginPresentationCatalog,
-  Select,
-  SettingsDetails,
   SettingsState,
   Tag,
+  TextSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -60,12 +59,12 @@ function MarketCard({
   t: Text
 }) {
   const [version, setVersion] = useState<string>()
-  const [versionsMounted, setVersionsMounted] = useState(() => !hasNativeRaf())
   const item = group.find((row) => row.version === version) ?? group[0]!
   const alternatives = group.filter(
     (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
   )
   const { t: listText } = useUiText(ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog)
+  const versionLabel = (value: string) => `${listText('row.version')} ${value}`
   const { t: purposeText, locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
   const purpose = resolvePluginMetadata(item.metadata, locale)
   const name = purpose?.displayName ?? item.id
@@ -113,36 +112,21 @@ function MarketCard({
             </MetaText>
           ) : null}
           {alternatives.length > 1 ? (
-            <SettingsDetails
-              compact
+            <TextSelect<string>
+              data-testid="plugin-version-picker"
               className="plugins-page-version-chip"
-              title={listText('row.versions', { version: item.version })}
-              data-testid="plugin-other-versions"
-              onOpenChange={(open) => {
-                if (open) setVersionsMounted(true)
-              }}
-            >
-              {versionsMounted && (
-                <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
-                  {listText('row.version')}
-                  <Select<string>
-                    id={`market-version-${encodeURIComponent(item.id)}`}
-                    data-testid="plugin-version-picker"
-                    className="plugin-version-picker"
-                    virtual={false}
-                    aria-label={listText('row.version')}
-                    value={item.version}
-                    options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
-                    getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
-                    onChange={setVersion}
-                  />
-                </label>
-              )}
-            </SettingsDetails>
+              variant="borderless"
+              size="small"
+              aria-label={listText('row.version')}
+              value={item.version}
+              options={alternatives.map((entry) => ({
+                value: entry.version,
+                label: versionLabel(entry.version),
+              }))}
+              onChange={setVersion}
+            />
           ) : (
-            <span className="plugins-page-card-version">
-              {listText('row.version')} {item.version}
-            </span>
+            <span className="plugins-page-card-version">{versionLabel(item.version)}</span>
           )}
         </div>
         {installed && installed.version === item.version ? (

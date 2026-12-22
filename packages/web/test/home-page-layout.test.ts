@@ -54,7 +54,11 @@ describe('home page layout', () => {
   })
 
   it('uses 12px inside sidebar navigation controls', () => {
-    for (const selector of ['.sidebar-actions :where(#new)', '.sidebar-search :where(#session-search)', '.home-entry']) {
+    for (const selector of [
+      '.sidebar-actions :where(#new)',
+      '.sidebar-search :where(#session-search)',
+      '.home-entry',
+    ]) {
       expect(ruleBody(selector)).toContain('gap: var(--s12)')
       expect(ruleBody(selector)).toContain('padding: 0 var(--s12)')
     }
@@ -62,18 +66,24 @@ describe('home page layout', () => {
 
   it('keeps navigation and nested controls on the 2px micro-spacing step', () => {
     expect(ruleBody('.home-entries')).toContain('gap: var(--s2)')
-    expect(ruleBody('.backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list')).toContain('padding: var(--s2)')
+    expect(ruleBody('.backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list')).toContain(
+      'padding: var(--s2)',
+    )
     expect(ruleBody('.sidebar-section-heading')).toContain('gap: var(--s4)')
   })
 
   it('keeps the plugin search icon 12px inside the trailing edge', () => {
-    expect(ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > svg')).toContain('inset-inline-end: var(--s12)')
-    expect(ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > input')).toContain('padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16))')
+    expect(
+      ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > svg'),
+    ).toContain('inset-inline-end: var(--s12)')
+    expect(
+      ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > input'),
+    ).toContain('padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16))')
   })
 
   it('uses 4px gaps around marketplace version metadata', () => {
     expect(ruleBody('.plugins-page-card-footer-meta')).toContain('gap: var(--s4)')
-    const version = ruleBody('.plugins-page-version-chip > .agh-disclosure-summary')
+    const version = ruleBody('.plugins-page-version-chip.agnes-ui-select.ant-select')
     expect(version).toContain('gap: var(--s4)')
     expect(version).toContain('padding: 0;')
     expect(ruleBody('.home-entries')).toContain('gap: var(--s2)')
@@ -84,7 +94,9 @@ describe('home page layout', () => {
     expect(css).toContain('--settings-column: var(--chat-content-width)')
     expect(ruleBody('.home-page')).toContain('max-width: var(--chat-content-width)')
     expect(ruleBody('#empty-state')).toContain('max-width: var(--chat-content-width)')
-    expect(css).toMatch(/#composer,\s*\.application-work-actions \{[^}]*max-width: var\(--chat-content-width\)/)
+    expect(css).toMatch(
+      /#composer,\s*\.application-work-actions \{[^}]*max-width: var\(--chat-content-width\)/,
+    )
     expect(ruleBody('.composer-meta')).toContain('max-width: var(--chat-content-width)')
   })
 

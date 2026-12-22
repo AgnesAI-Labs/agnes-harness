@@ -19,8 +19,8 @@ import {
   SettingsList,
   SettingsPageActions,
   SettingsPageDescription,
+  SettingsPickerSelect,
   SettingsSection,
-  SettingsSelect,
   SettingsState,
   SettingsTextArea,
   StateSwitch,
@@ -527,7 +527,7 @@ export function TriggersPanel({
             <div className="automation-fields">
               {input('id', 'id')}
               <Field htmlFor="trigger-provider" label={t('provider')}>
-                <SettingsSelect
+                <SettingsPickerSelect
                   id="trigger-provider"
                   data-testid="trigger-provider"
                   value={rule.provider}
@@ -539,10 +539,10 @@ export function TriggersPanel({
                 >
                   <option value="github">{t('github')}</option>
                   <option value="generic">{t('generic')}</option>
-                </SettingsSelect>
+                </SettingsPickerSelect>
               </Field>
               <Field htmlFor="trigger-auth" label={t('auth')}>
-                <SettingsSelect
+                <SettingsPickerSelect
                   id="trigger-auth"
                   data-testid="trigger-auth"
                   value={rule.auth}
@@ -551,10 +551,10 @@ export function TriggersPanel({
                 >
                   <option value="hmac">{t('hmac')}</option>
                   <option value="bearer">{t('bearer')}</option>
-                </SettingsSelect>
+                </SettingsPickerSelect>
               </Field>
               <Field htmlFor="trigger-secret-picker" label={t('secretLabel')} hint={t('secretHelp')}>
-                <SettingsSelect
+                <SettingsPickerSelect
                   id="trigger-secret-picker"
                   data-testid="trigger-secret-picker"
                   value={rule.secretRef}
@@ -574,10 +574,10 @@ export function TriggersPanel({
                         ref.replace(/^secret:\/\//, '').replace(/\//g, ' · ')}
                     </option>
                   ))}
-                </SettingsSelect>
+                </SettingsPickerSelect>
               </Field>
               <Field htmlFor="trigger-workspace" label={t('workspace')}>
-                <SettingsSelect
+                <SettingsPickerSelect
                   id="trigger-workspace"
                   data-testid="trigger-workspace"
                   required
@@ -590,11 +590,11 @@ export function TriggersPanel({
                       {path}
                     </option>
                   ))}
-                </SettingsSelect>
+                </SettingsPickerSelect>
               </Field>
               {input('event', 'event')}
               <Field label={t('approvalBehavior')}>
-                <SettingsSelect
+                <SettingsPickerSelect
                   data-testid="trigger-approval-behavior"
                   disabled={busy}
                   value={rule.unattendedApproval ?? 'notify'}
@@ -604,7 +604,7 @@ export function TriggersPanel({
                 >
                   <option value="notify">{t('approvalNotify')}</option>
                   <option value="refuse">{t('approvalRefuse')}</option>
-                </SettingsSelect>
+                </SettingsPickerSelect>
               </Field>
             </div>
             <Field htmlFor="trigger-template" label={t('template')} hint={t('templateHelp')}>

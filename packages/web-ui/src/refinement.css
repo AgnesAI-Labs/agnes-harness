@@ -448,7 +448,7 @@
    the text contrast is that of the solid popover; the pointed or keyboard-current row takes the
    accent fill with its own content colour. */
   .agh-menu-popup .agh-menu,
-  .ant-select-dropdown {
+  .ant-select-dropdown:not(.agnes-ui-text-select) {
     padding: var(--s4);
     border: 0;
     background: var(--agnes-bg-popover-material);
@@ -564,6 +564,93 @@
     .ant-select-item-option-active:not(.ant-select-item-option-disabled)
     .ant-select-item-option-state {
     color: inherit;
+  }
+  .agnes-ui-text-select.ant-select-open .ant-select-content-has-value {
+    opacity: 1;
+  }
+  .select-picker-panel {
+    pointer-events: auto;
+    position: fixed;
+    inset: auto;
+    z-index: var(--agh-z-dropdown);
+    box-sizing: border-box;
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--agnes-line-emphasis) transparent;
+    border: 0;
+  }
+  .select-picker-group + .select-picker-group {
+    margin-top: var(--s8);
+  }
+  .select-picker-heading {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.625rem 0.625rem var(--s8);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.25rem;
+    text-transform: none;
+    cursor: default;
+    user-select: none;
+  }
+  .select-picker-heading::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .select-picker-option {
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .select-picker-option[aria-disabled="true"] {
+    color: var(--agnes-text-disabled);
+    cursor: default;
+  }
+  :is(.agnes-ui-text-select.ant-select-dropdown, .select-picker-panel.agnes-ui-text-menu) {
+    --agnes-text-select-min-width: min(10.625rem, calc(100dvw - var(--s16)));
+    width: max-content;
+    min-width: var(--agnes-text-select-min-width);
+    max-width: min(20rem, calc(100dvw - var(--s16)));
+    padding: var(--s8);
+    border-radius: var(--s16);
+    background: var(--agnes-bg-popover);
+    box-shadow: var(--shadow-text-menu);
+    font-family: "PingFang SC", var(--font-sans);
+  }
+  :is(.agnes-ui-text-select .ant-select-item-option, .select-picker-panel .select-picker-option) {
+    min-height: 2.25rem;
+    padding: var(--s8);
+    align-items: center;
+    border-radius: var(--s12);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
+    letter-spacing: 0;
+  }
+  .agnes-ui-text-select .ant-select-item-option + .ant-select-item-option,
+  .select-picker-panel .select-picker-option + .select-picker-option {
+    margin-top: var(--s2);
+  }
+  .agnes-ui-text-select .ant-select-item-option:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option:not([aria-disabled="true"]) {
+    color: var(--agnes-text-primary);
+  }
+  .agnes-ui-text-select .ant-select-item-option-active:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option:hover:not([aria-disabled="true"]),
+  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
+    background: var(--agnes-bg-hover);
+  }
+  .agnes-ui-text-select .ant-select-item-option-selected:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option[aria-selected="true"] {
+    background: var(--agnes-bg-fill);
   }
   @media (max-width: 767px) {
     .agh-menu-popup .agh-menu-item {

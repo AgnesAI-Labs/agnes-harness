@@ -91,19 +91,6 @@
     font-size: var(--font-size-sm);
     font-weight: normal;
   }
-  .plugin-source-filter {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-    display: flex;
-    align-items: center;
-  }
-  .plugin-source-filter > select {
-    width: auto;
-    min-width: 7.5rem;
-    max-width: 100%;
-    padding-inline-end: 2rem;
-  }
   .plugins-page-resources[data-resource-tab="skills"] {
     align-content: start;
     overflow-x: clip;
@@ -501,10 +488,6 @@
     gap: var(--s8);
     padding-top: var(--s2);
   }
-  .plugins-page-card > footer:has(.plugins-page-version-chip[data-open="true"]) {
-    flex-wrap: wrap;
-    align-items: flex-end;
-  }
   .plugins-page-card-footer-meta {
     display: flex;
     flex-wrap: wrap;
@@ -512,50 +495,6 @@
     gap: var(--s4);
     min-width: 0;
     flex: 1 1 auto;
-  }
-  .plugins-page-version-chip {
-    display: inline-flex;
-    flex-direction: column;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .plugins-page-version-chip[data-open="true"] {
-    width: 100%;
-  }
-  .plugins-page-version-chip > .agh-disclosure-summary {
-    width: fit-content;
-    max-width: 100%;
-    min-height: 1.5rem;
-    padding: 0;
-    gap: var(--s4);
-    border: 1px solid var(--agnes-line-subtle);
-    border-radius: var(--radius-pill);
-    background: var(--agnes-bg-subtle);
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
-    font-variant-numeric: tabular-nums;
-    transition:
-      background-color var(--transition-fast),
-      color var(--transition-fast);
-  }
-  .plugins-page-version-chip > .agh-disclosure-summary:hover {
-    background: var(--agnes-bg-hover);
-    color: var(--agnes-text-primary);
-  }
-  .plugins-page-version-chip > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
-    padding-top: var(--s8);
-  }
-  .plugins-page-version-chip label {
-    display: flex;
-    align-items: center;
-    gap: var(--s8);
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-xs);
-  }
-  .plugins-page-version-chip .plugin-version-picker {
-    flex: 1 1 auto;
-    min-width: 6.5rem;
   }
   .plugins-page-install-pill.agh-btn {
     flex: 0 0 auto;
