@@ -145,8 +145,17 @@ export async function observeLegacyNavigation(page: Page) {
   return { buttons, moreItems }
 }
 
+export async function assertLegacyPluginDetails(page: Page, packageId: string) {
+  await homePage(page, 'plugins')
+  const details = page.locator(`.plugin-row[data-plugin-id="${packageId}"] .plugin-details-button`)
+  await details.click()
+  await expect(pluginTab(page, 'details')).toBeVisible()
+  await expect(page.getByTestId('additive-ui-opt-in')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Review and add interface', exact: true })).toHaveCount(0)
+}
+
 export async function installedPackage(client: NodeClient, id: string) {
-  return (await client.packages.list({ profile })).packages.find((pkg) => pkg.id === id)
+  return (await client.packages.list({ profile: 'local-dev' })).packages.find((pkg) => pkg.id === id)
 }
 
 export async function adoptInstalledApplicationFromAgents(page: Page, packageId: string) {
