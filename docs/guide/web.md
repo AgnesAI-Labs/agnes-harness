@@ -172,9 +172,11 @@ With no saved language choice, the interface follows the browser’s preferred l
 
 Failed turns show the recorded error code and message below their status, even when the process is collapsed. These details remain available after reopening the session. Older records without error details are labeled explicitly.
 
-### Inspect the trajectory
+### Inspect the Trace view
 
-Switch from Chat to Trajectory to review a session by turn and step. Select a record for its status, duration, error, and available token usage. The timeline offers four order and duration modes: drag to filter, scroll to zoom, right-drag to pan, and press Escape to clear the range.
+This browser tab remembers your view choice for up to 50 regular sessions, keeping the ones where you most recently chose Conversation or Trace. When you return to a session with records, it opens in the remembered view. Empty sessions open in Conversation with the composer visible. If your browser blocks storage, you can still switch views, but refreshing the page may reset your choices.
+
+Switch from Conversation to Trace to review a session by turn and step. Select a record for its status, duration, error, and available token usage. The timeline offers four order and duration modes: drag to filter, scroll to zoom, right-drag to pan, and press Escape to clear the range.
 
 Fold turns or tool calls, search the records, or load earlier history as needed. Tool arguments and results in **Projected content** are previews; choose **Full input** or **Full output** to read the recorded detail on demand. **Timing** shows recorded time fields. Missing timing, usage, or history is labeled rather than estimated.
 

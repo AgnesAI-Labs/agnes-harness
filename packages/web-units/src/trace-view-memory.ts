@@ -1,15 +1,38 @@
 /** Which view (conversation or trace) each session was last left in, kept for this tab only. */
 export const TRACE_VIEWS_STORAGE_KEY = 'agnes.web.traceViews'
+export const TRACE_PANEL_STORAGE_KEY = 'agnes.web.tracePanel'
 const LIMIT = 50
 
 type Store = Pick<Storage, 'getItem' | 'setItem'>
 
-export function defaultTraceStore(): Store | undefined {
+function defaultTraceStore(): Store | undefined {
   try {
     return sessionStorage
   } catch {
     // Browser policy can block the storage getter itself.
     return undefined
+  }
+}
+
+/** Create once per region registration to retain only view choices across slot remounts. */
+export function createTraceViewPreferences(store = defaultTraceStore()) {
+  let legacy = false
+  try {
+    legacy = store?.getItem(TRACE_PANEL_STORAGE_KEY) === 'open'
+  } catch {
+    // The per-session choices may still be readable.
+  }
+  const memory = createTraceViewMemory(store, legacy)
+  return {
+    ...memory,
+    remember(sessionId: string | undefined, trace: boolean): void {
+      try {
+        store?.setItem(TRACE_PANEL_STORAGE_KEY, trace ? 'open' : 'closed')
+      } catch {
+        // A blocked legacy write must not discard the per-session choice.
+      }
+      memory.remember(sessionId, trace)
+    },
   }
 }
 
@@ -34,6 +57,7 @@ export function createTraceViewMemory(store: Store | undefined, legacy: boolean 
   let fallback = legacy
   const keyOf = (sessionId: string | undefined) => sessionId ?? ''
   return {
+    initialOpen: () => fallback ?? false,
     /** Whether the trace should show for this session, given whether it has any records. */
     viewFor(sessionId: string | undefined, hasRecords: boolean): boolean {
       // The pre-reload choice only answers the very first decision in this tab.

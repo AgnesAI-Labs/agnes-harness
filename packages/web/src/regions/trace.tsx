@@ -1,7 +1,11 @@
 import { SlotOutlet, type SlotRegistry, SlotsProvider } from '@agnes/web-client'
 import { createRegionRenderer } from '@agnes/web-ui'
-import type { TracePanelOptions } from '@agnes/web-units/shell'
-import { Trace, type TraceHandle } from '@agnes/web-units/shell'
+import {
+  createTraceViewPreferences,
+  Trace,
+  type TraceHandle,
+  type TracePanelOptions,
+} from '@agnes/web-units/shell'
 import { flushSync } from 'react-dom'
 import type { EmptyStateRegionMount } from './contracts.js'
 import { TRACE_SLOT } from './contracts.js'
@@ -13,9 +17,10 @@ export function mountTraceRegion(
 ): TraceRegionMount {
   registry.declare(TRACE_SLOT as string, { kind: 'single', scope: 'session-maybe' }, 'web-shell')
   const handle = { current: null as TraceHandle | null }
+  const preferences = createTraceViewPreferences(options.store)
   const removeBuiltin = registry.register(
     { name: TRACE_SLOT as string, id: 'builtin-trace', owner: '@agnes/web-trace', priority: 0 },
-    () => <Trace ref={handle} root={container} options={options} />,
+    () => <Trace ref={handle} root={container} options={options} preferences={preferences} />,
   )
   const root = createRegionRenderer(container)
   flushSync(() => {

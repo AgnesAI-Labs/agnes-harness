@@ -22,7 +22,7 @@ import {
 import type { LoadArtifact, ReadFactChain } from './trace-provenance.js'
 import { TraceSplitter, useInspectorWidth } from './trace-splitter.js'
 import { TraceToolbar } from './trace-toolbar.js'
-import { createTraceViewMemory, defaultTraceStore } from './trace-view-memory.js'
+import { createTraceViewPreferences } from './trace-view-memory.js'
 
 export { buildTraceRows, durationLabel, type TraceRow, traceRowBuilder } from './trace-model.js'
 
@@ -52,7 +52,8 @@ import {
   type TraceVirtualAnchor,
   type TraceVirtualLayout,
 } from './trace-virtual-window.js'
-export const TRACE_PANEL_STORAGE_KEY = 'agnes.web.tracePanel'
+
+export { TRACE_PANEL_STORAGE_KEY } from './trace-view-memory.js'
 /** What the host knows beyond the loaded snapshot: whether older records exist, and how to load them. */
 export type TraceMeta = {
   controlFacts?: readonly SessionControlFact[]
@@ -128,27 +129,15 @@ const TRACE_VIRTUAL_THRESHOLD = 100
 export interface TraceProps {
   root: HTMLElement
   options: Omit<TracePanelOptions, 'root'>
+  /** Only view preferences outlive a session-scoped slot mount. */
+  preferences?: ReturnType<typeof createTraceViewPreferences>
 }
-/**
- * The built-in trace unit owns all of its markup and state in React.  The host
- * only supplies the outer visibility surface and the imperative data/view
- * contract, so a slot replacement can mount without inheriting this DOM.
- */
 export const Trace = forwardRef<TraceHandle, TraceProps>(function Trace(
-  { root, options }: TraceProps,
+  { root, options, preferences }: TraceProps,
   ref: ForwardedRef<TraceHandle>,
 ) {
-  const [{ store, legacy, memory }] = useState(() => {
-    const store = options.store ?? defaultTraceStore()
-    let legacy = false
-    try {
-      legacy = store?.getItem(TRACE_PANEL_STORAGE_KEY) === 'open'
-    } catch {
-      // The per-session choices may still be readable.
-    }
-    return { store, legacy, memory: createTraceViewMemory(store, legacy) }
-  })
-  const open = useRef(legacy)
+  const [memory] = useState(() => preferences ?? createTraceViewPreferences(options.store))
+  const open = useRef(memory.initialOpen())
   // The view is chosen per session; `decided` is the session (and whether it had records) it was
   // last chosen for, so a new session or one with nothing recorded opens on the conversation.
   const decided = useRef<{ key: string | undefined; records: boolean } | undefined>(undefined)
@@ -338,14 +327,7 @@ export const Trace = forwardRef<TraceHandle, TraceProps>(function Trace(
       else options.chatToggle.setAttribute('aria-pressed', next ? 'false' : 'true')
     }
     if (options.conversation) options.conversation.hidden = next
-    if (persist) {
-      try {
-        store?.setItem(TRACE_PANEL_STORAGE_KEY, next ? 'open' : 'closed')
-      } catch {
-        // A blocked legacy write must not discard the per-session choice.
-      }
-      memory.remember(decided.current?.key, next)
-    }
+    if (persist) memory.remember(decided.current?.key, next)
   }
   const applyOpenRef = useRef(applyOpen)
   applyOpenRef.current = applyOpen
