@@ -153,10 +153,15 @@ export function limitNoteText(
       language,
     )
   const threshold = LIMIT_THRESHOLDS[notice.level - 1] as number
+  const timedUnattendedDv = dv && unattended && limits.time !== undefined
   const advice =
-    dv && notice.level === 1
-      ? 'Prioritize delivery and reserve time for an independent boundary check against the original requirements.'
-      : ADVICE[notice.level - 1]
+    timedUnattendedDv && notice.level === 1
+      ? 'Write and verify a working deliverable at the requested path now before any slow optimization, keep exploratory shell commands short, and reserve time for an independent boundary check against the original requirements.'
+      : timedUnattendedDv && notice.level === 2
+        ? 'Save and verify your best working deliverable at the requested path immediately; stop slow optimization and keep any remaining shell checks short so you finish before the limit.'
+        : dv && notice.level === 1
+          ? 'Prioritize delivery and reserve time for an independent boundary check against the original requirements.'
+          : ADVICE[notice.level - 1]
   return withNoteLanguage(
     `${TITLE}\n${Math.round(threshold * 100)}% of this turn's ${KIND_NAME[notice.kind]} is used: ${remaining(limits, notice.kind, threshold)}. ${advice}\nLimits for this turn: ${all}.`,
     language,

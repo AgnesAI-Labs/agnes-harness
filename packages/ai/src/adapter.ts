@@ -37,6 +37,8 @@ export type AdapterStreamOptions = Pick<
   retry?: false
   sessionKey: string
   timeoutMs: { firstToken: number; total: number }
+  /** Enforce `timeoutMs.total` as the request's overall wall-clock cap even after content starts streaming. */
+  enforceTotalTimeout?: boolean
 }
 
 /**

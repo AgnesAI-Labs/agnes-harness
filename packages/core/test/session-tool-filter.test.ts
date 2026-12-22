@@ -243,6 +243,11 @@ describe('session tool filter: a live session', () => {
           expect(item?.description.includes('Do not query web/code search engines')).toBe(
             dv && unattended && name === 'shell',
           )
+          expect(
+            item?.description.includes(
+              'For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never install or invoke an unrequested specialized external solver or engine.',
+            ),
+          ).toBe(dv && unattended && name === 'shell')
           expect(item?.description.includes('one compact JPEG labeled grid')).toBe(dv && name === 'read')
           expect(item?.parameters).toEqual(
             JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),

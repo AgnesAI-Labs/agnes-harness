@@ -458,6 +458,8 @@ describe('the command isolation fact', () => {
 
   const POSIX_FULL =
     'Full access: the harness does not confine commands; installing software needs no approval.'
+  const POSIX_FULL_SELF_CONTAINED =
+    'Full access: commands run directly in the local environment; keep solutions self-contained with local libraries and your own code instead of installing unrequested external solvers or engines.'
 
   it('says off Windows that a full-access session without a boundary runs commands unconfined', () => {
     // What such a session reports: no backend at all, or the unconfined file-only fallback.
@@ -468,6 +470,23 @@ describe('the command isolation fact', () => {
         expect(Object.keys(env).at(-1)).toBe('commandIsolation')
         expect(system).not.toContain('Full access:')
       }
+  })
+
+  it('uses neutral self-contained full-access wording only for unattended minimal-code-dv sessions', () => {
+    const isolationFor = (presetName: string, unattended: boolean) => {
+      const ctx = ctxFor({ presetName, enforcement: unconfined, toolPolicy: 'full-access' })
+      const turn = { snapshot: ctx.snapshot } as Parameters<typeof attend>[0]
+      Object.assign(ctx.session, {
+        turn: unattended ? attend(turn, { attrs: { interaction: 'unattended' } }) : turn,
+      })
+      const c = createPromptOperation(host('linux')).contribute?.(ctx)
+      return (c?.runtimeContext?.environment as Record<string, unknown> | undefined)?.commandIsolation
+    }
+    expect(isolationFor('minimal-code-dv', true)).toBe(POSIX_FULL_SELF_CONTAINED)
+    expect(isolationFor('minimal-code-dv', true)).not.toContain('installing software needs no approval')
+    expect(isolationFor('minimal-code-dv', false)).toBe(POSIX_FULL)
+    expect(isolationFor('minimal-code', true)).toBe(POSIX_FULL)
+    expect(isolationFor('standard', true)).toBe(POSIX_FULL)
   })
 
   it('says nothing off Windows for any other permission, or where a boundary confines the commands', () => {

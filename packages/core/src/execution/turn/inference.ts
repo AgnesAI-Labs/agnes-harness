@@ -119,7 +119,12 @@ import {
 import { settleInferenceFailure } from './inference-failure.js'
 import { planModelToolCalls } from './inference-tools.js'
 import { surfaceProducers } from './message-producers.js'
-import { appendContinuation, continuationThinking } from './output-limit.js'
+import {
+  appendContinuation,
+  continuationThinking,
+  timedDvRequestTimeout,
+  timedDvStepOutputLimit,
+} from './output-limit.js'
 import { progressCheckNote } from './progress-check.js'
 import { bindToolAvailability, disclosureRestriction, prepareToolAvailability } from './tool-availability.js'
 import { restoreToolDisclosure } from './tool-disclosure.js'
@@ -658,20 +663,25 @@ export async function prepareInferenceRequest(
       out.header.attachmentImagesOmittedThrough ?? 0,
       omittedThrough,
     )
-  const outputLimit =
-    identity && identity.metadata.contextPipeline.summary !== 'legacy'
-      ? primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel)
-      : s.preset.model.maxTokens
+  const structuredPipeline = !!identity && identity.metadata.contextPipeline.summary !== 'legacy'
+  const baseOutputLimit = structuredPipeline
+    ? primaryOutputLimit(s.preset.model.maxTokens, inlineImageModel)
+    : s.preset.model.maxTokens
+  const outputLimit = timedDvStepOutputLimit(s, t, slot, baseOutputLimit, inlineImageModel)
   if (slot === 'primary' && outputLimit !== undefined) {
     const { request, derivedHash } = remintRequestWithMaxTokens(out.request, out.media, outputLimit)
     out = { ...out, request, header: { ...out.header, derived_hash: derivedHash } }
   }
   const sampled = withLoopSampling(out, options)
   out = await beforeLoopModelRequest(s, sampled, slot, attempt)
+  const explicitOutput =
+    options.sampling?.maxTokens ?? (structuredPipeline ? s.preset.model.maxTokens : outputLimit)
   rememberOutputLimit(
     out.request,
     out.request.maxTokens === sampled.request.maxTokens
-      ? (options.sampling?.maxTokens ?? s.preset.model.maxTokens)
+      ? explicitOutput !== undefined && outputLimit !== undefined
+        ? Math.min(explicitOutput, outputLimit)
+        : explicitOutput
       : out.request.maxTokens,
   )
   const prepared = attachAssembly({ ...out, stamp }, assembly)
@@ -687,12 +697,14 @@ export async function prepareInferenceRequest(
 }
 
 function composeAdmissionWire(s: SessionImpl, out: DeriveOutput, initial: DeriveOutput) {
+  const timeoutMs = timedDvRequestTimeout(s, out.request.model.slot)
   const wire = toProviderRequest(out.request, {
     sessionKey: s.key,
     derivedHash: out.header.derived_hash,
     compactionBoundary: s.d.surface
       .nodes()
       .findLast((n) => n.masked && out.request.messages.some((m) => m.seq === n.seq))?.masked?.end,
+    ...(timeoutMs ? { timeoutMs } : {}),
   })
   bindPreparedWire(wire, initial)
   return wire
@@ -1260,7 +1272,7 @@ export async function runInference(s: SessionImpl): Promise<StepOutcome> {
         error,
         attempt,
         stepEnd(),
-        outputStarted || calls.length > 0,
+        outputStarted || partialTool || calls.length > 0,
       )
     }
 

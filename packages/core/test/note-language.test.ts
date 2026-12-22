@@ -21,12 +21,24 @@ it('keeps DV deadlines and boundary checks without changing generic guidance', (
   expect(note(0, false)).toContain('Finishing early is expected')
   expect(note(0, true)).toContain('unseen inputs')
   expect(note(1, true)).toContain('50%')
-  for (const level of [1, 2, 3])
-    expect(limitNoteText({ time }, { level, kind: 'time' }, 'English', true, true)).toBe(note(level, true))
+  const unattended50 = limitNoteText({ time }, { level: 1, kind: 'time' }, 'English', true, true)
+  const unattended75 = limitNoteText({ time }, { level: 2, kind: 'time' }, 'English', true, true)
+  expect(unattended50).toContain('working deliverable at the requested path now before any slow optimization')
+  expect(unattended50).toContain('keep exploratory shell commands short')
+  expect(unattended75).toContain('best working deliverable at the requested path immediately')
+  expect(unattended75).toContain('keep any remaining shell checks short')
+  expect(note(1, true)).not.toContain('slow optimization')
+  expect(note(2, true)).not.toContain('slow optimization')
+  expect(limitNoteText({ time }, { level: 3, kind: 'time' }, 'English', true, true)).toBe(note(3, true))
   expect(turnTimeText(time, T0 + 100_000, 'English', true, true)).toBe(
     turnTimeText(time, T0 + 100_000, 'English'),
   )
-  for (const level of [0, 1, 2, 3]) expect(note(level, true)).not.toMatch(/Finishing early|not a budget/)
+  for (const level of [0, 1, 2, 3]) {
+    expect(note(level, true)).not.toMatch(/Finishing early|not a budget/)
+    expect(limitNoteText({ time }, { level, kind: 'time' }, 'English', true, true)).not.toMatch(
+      /Finishing early|not a budget/,
+    )
+  }
   const near = turnTimeText(time, T0 + 95_000, 'English', true)
   expect(near).toContain('less than 10s')
   expect(near).not.toContain('not a budget')

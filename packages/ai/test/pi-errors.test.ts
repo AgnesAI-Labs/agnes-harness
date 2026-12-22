@@ -5,6 +5,7 @@ import { classifyPiError, quotaNote } from '../src/adapters/pi/errors.js'
 import { PiAdapter, toPiModel } from '../src/adapters/pi/index.js'
 import { networkEvent, networkFailure, watchResponse } from '../src/adapters/pi/network.js'
 import { AGNES_AI_BASE_URL, buffersToolCalls } from '../src/adapters/pi/providers/agnes-ai.js'
+import { resolvePiStreamTimeouts } from '../src/adapters/pi/stream-watchdog.js'
 import { translateEvent } from '../src/adapters/pi/translate.js'
 import { AMBIENT_CREDENTIAL_APIS } from '../src/adapters/pi/wire.js'
 import type { WireEvent } from '../src/index.js'
@@ -1326,3 +1327,106 @@ it.each([-1, 0.5, Number.NaN, 6])(
     expect(out[0]?.type === 'usage' && out[0].tokens.reasoning).toBeUndefined()
   },
 )
+
+describe('mid-stream hang recovery and enforced total timeouts', () => {
+  it('rewrites local idle-timeout aborts caught by the stream library after partial thinking and text into retryable TIMEOUT', async () => {
+    vi.useFakeTimers()
+    try {
+      const abortEmittingStream: StreamImpl = (_model, _context, options) =>
+        (async function* () {
+          yield {
+            type: 'thinking_delta',
+            contentIndex: 0,
+            delta: 'analyzing step',
+            partial: msg(''),
+          } as never
+          yield { type: 'text_delta', contentIndex: 1, delta: 'partial reply', partial: msg('') } as never
+          await new Promise<void>((resolve) => {
+            options?.signal?.addEventListener('abort', () => resolve(), { once: true })
+          })
+          // Simulate a wire library that catches AbortError on our local watchdog signal and emits reason: "aborted".
+          yield { type: 'error', reason: 'aborted', error: msg('Request was aborted', 'aborted') } as never
+        })()
+      const a = adapter({
+        manualRoutes: [{ ...route, networkTimeouts: { streamIdleMs: 50 } }],
+        streamImpl: abortEmittingStream,
+      })
+      a.bindCredential('gw', 'k')
+      const pending = drain(a, { timeoutMs: { firstToken: 1000, total: 5000 } })
+      await vi.advanceTimersByTimeAsync(55)
+      expect(await pending).toEqual([
+        { type: 'thinking_delta', delta: 'analyzing step' },
+        { type: 'text_delta', delta: 'partial reply' },
+        { type: 'error', reason: 'error', code: 'TIMEOUT', message: 'stream idle timeout', retryable: true },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('enforces timeoutMs.total after partial output for silent buffered hangs and continuous streaming when enforceTotalTimeout is set', async () => {
+    vi.useFakeTimers()
+    try {
+      // 1) Buffered route with large networkTimeouts.requestMs goes silent after thinking+text.
+      const bufferedHang: StreamImpl = () =>
+        (async function* () {
+          yield { type: 'thinking_delta', contentIndex: 0, delta: 'thinking', partial: msg('') } as never
+          yield { type: 'text_delta', contentIndex: 1, delta: 'started', partial: msg('') } as never
+          await new Promise<never>(() => {})
+        })()
+      const buffered = adapter({
+        manualRoutes: [{ ...route, baseUrl: AGNES_AI_BASE_URL, networkTimeouts: { requestMs: 900_000 } }],
+        streamImpl: bufferedHang,
+      })
+      buffered.bindCredential('gw', 'k')
+      const first = drain(buffered, { timeoutMs: { firstToken: 100, total: 250 }, enforceTotalTimeout: true })
+      await vi.advanceTimersByTimeAsync(255)
+      expect(await first).toEqual([
+        { type: 'thinking_delta', delta: 'thinking' },
+        { type: 'text_delta', delta: 'started' },
+        expect.objectContaining({ type: 'error', reason: 'error', code: 'TIMEOUT', retryable: true }),
+      ])
+
+      // 2) Continuous toolcall_delta stream that never finishes is bounded by timeoutMs.total with retryable TIMEOUT.
+      const loopingToolCall: StreamImpl = () =>
+        (async function* () {
+          yield { type: 'thinking_delta', contentIndex: 0, delta: 'plan', partial: msg('') } as never
+          yield { type: 'text_delta', contentIndex: 1, delta: 'calling tool', partial: msg('') } as never
+          yield { type: 'toolcall_start', contentIndex: 2, partial: msg('') } as never
+          for (;;) {
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            yield { type: 'toolcall_delta', contentIndex: 2, delta: '{"x":1}', partial: msg('') } as never
+          }
+        })()
+      const continuous = adapter({ manualRoutes: [route], streamImpl: loopingToolCall })
+      continuous.bindCredential('gw', 'k')
+      const second = drain(continuous, {
+        timeoutMs: { firstToken: 100, total: 200 },
+        enforceTotalTimeout: true,
+      })
+      await vi.advanceTimersByTimeAsync(205)
+      const events = await second
+      expect(events.at(-1)).toEqual({
+        type: 'error',
+        reason: 'error',
+        code: 'TIMEOUT',
+        message: 'total timeout',
+        retryable: true,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('caps post-finish_reason grace window even on buffered routes with large idle timeouts', () => {
+    const resolved = resolvePiStreamTimeouts({
+      buffered: true,
+      isOpenAIStream: true,
+      streamLifetimeMs: 30 * 60_000,
+      timeoutMs: { firstToken: 120_000, total: 600_000 },
+      networkTimeouts: { requestMs: 900_000 },
+    })
+    expect(resolved.idleMs).toBe(900_000)
+    expect(resolved.finishGraceMs).toBe(15_000)
+  })
+})

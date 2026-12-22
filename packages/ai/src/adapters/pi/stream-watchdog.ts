@@ -1,5 +1,59 @@
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
+import type { InferenceEvent, RouteDecl } from '@agnes/protocol'
 import { observeBounded } from '../../passive-observer.js'
+
+const BUFFERED_STREAM_IDLE_MS = 600_000
+const MAX_FINISH_GRACE_MS = 15_000
+
+/** Resolve effective watchdog/idle/grace windows for one Pi stream call. */
+export function resolvePiStreamTimeouts(input: {
+  buffered: boolean
+  isOpenAIStream: boolean
+  streamLifetimeMs: number
+  timeoutMs: { firstToken: number; total: number }
+  enforceTotalTimeout?: boolean
+  networkTimeouts?: RouteDecl['networkTimeouts']
+}) {
+  const { buffered, isOpenAIStream, streamLifetimeMs, timeoutMs, enforceTotalTimeout, networkTimeouts } =
+    input
+  const lifetimeMs = enforceTotalTimeout
+    ? Math.max(1, Math.min(streamLifetimeMs, Math.floor(timeoutMs.total)))
+    : streamLifetimeMs
+  const firstContentMs = Math.max(1, Math.min(timeoutMs.total, networkTimeouts?.requestMs ?? 300_000))
+  const firstTokenMs = buffered ? undefined : Math.max(1, Math.min(timeoutMs.firstToken, lifetimeMs))
+  const rawIdleMs = buffered
+    ? Math.max(BUFFERED_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
+    : (networkTimeouts?.streamIdleMs ?? 60_000)
+  const idleMs = enforceTotalTimeout ? Math.max(1, Math.min(rawIdleMs, lifetimeMs)) : rawIdleMs
+  const finishGraceMs = isOpenAIStream ? Math.max(1, Math.min(idleMs, MAX_FINISH_GRACE_MS)) : undefined
+  const requestMs = enforceTotalTimeout
+    ? Math.max(1, Math.min(networkTimeouts?.requestMs ?? 300_000, lifetimeMs))
+    : networkTimeouts?.requestMs
+  return { lifetimeMs, firstContentMs, firstTokenMs, idleMs, finishGraceMs, requestMs }
+}
+
+/** Build the wire error event for an aborted or locally timed-out attempt. */
+export function streamTimeoutError(
+  callerAborted: boolean,
+  idleExpired: boolean,
+  firstSeen: boolean,
+  firstTokenMs: number | undefined,
+  retryable: boolean,
+): Extract<InferenceEvent, { type: 'error' }> {
+  return {
+    type: 'error',
+    reason: callerAborted ? 'aborted' : 'error',
+    code: callerAborted ? 'ABORTED' : 'TIMEOUT',
+    message: callerAborted
+      ? 'aborted'
+      : idleExpired
+        ? 'stream idle timeout'
+        : firstSeen || firstTokenMs === undefined
+          ? 'total timeout'
+          : 'first token timeout',
+    retryable,
+  }
+}
 
 export async function observeAttempt(
   report: ((event: ModelAdapterAttemptObservation) => Promise<void>) | undefined,
@@ -120,6 +174,7 @@ export class StreamAttempt {
         this.reject = () => reject(this.signal.reason)
         this.signal.addEventListener('abort', this.reject, { once: true })
       })
+      this.cancelled.catch(() => {})
     }
     return Promise.race([this.cancelled, Promise.resolve().then(read)])
   }

@@ -68,6 +68,7 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
     access:
       policy === 'read-only' ? 'read-only' : policy === 'full-access' ? 'full-access' : 'workspace-write',
     os: platform.snapshot().os,
+    selfContained: ctx.preset.name === 'minimal-code-dv' && sessionUnattended(ctx.session),
   })
   return {
     // Use the session clock so replay and a fixed-clock test retain their original UTC date.

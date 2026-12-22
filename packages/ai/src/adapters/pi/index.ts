@@ -42,8 +42,10 @@ import {
   abortableSleep,
   abortPromise,
   observeAttempt,
+  resolvePiStreamTimeouts,
   StreamAttempt,
   StreamWatchdog,
+  streamTimeoutError,
 } from './stream-watchdog.js'
 import { measuredWireTokens, PiTerminalEvidence, translateEvent, withResponse } from './translate.js'
 import { compatiblePayload, geminiToolSignatures, streamOverApi } from './wire.js'
@@ -341,14 +343,18 @@ export class PiAdapter extends WireAdapter {
     // metadata of the attempt that replaced it.
     const isOpenAIStream = decl.api === 'openai-completions' || decl.api === 'openai-responses'
     const buffered = buffersToolCalls(decl.baseUrl, this.providerId)
-    const BUFFERED_STREAM_IDLE_MS = 600_000
-    const firstContentMs = Math.min(opts.timeoutMs.total, networkTimeouts?.requestMs ?? 300_000)
-    const firstTokenMs = buffered ? undefined : opts.timeoutMs.firstToken
-    const idleMs = buffered
-      ? Math.max(BUFFERED_STREAM_IDLE_MS, networkTimeouts?.requestMs ?? 0)
-      : (networkTimeouts?.streamIdleMs ?? 60_000)
+    const { lifetimeMs, firstContentMs, firstTokenMs, idleMs, finishGraceMs, requestMs } =
+      resolvePiStreamTimeouts({
+        buffered,
+        isOpenAIStream,
+        streamLifetimeMs: this.streamLifetimeMs,
+        timeoutMs: opts.timeoutMs,
+        ...(opts.enforceTotalTimeout ? { enforceTotalTimeout: true } : {}),
+        ...(networkTimeouts ? { networkTimeouts } : {}),
+      })
     const network = createDeploymentFetch({
       ...networkTimeouts,
+      ...(requestMs === undefined ? {} : { requestMs }),
       streamIdleMs: idleMs,
       firstByteMs: Math.min(firstTokenMs ?? firstContentMs, firstContentMs),
     })
@@ -356,7 +362,7 @@ export class PiAdapter extends WireAdapter {
     const drained = new Promise<void>((resolve) => {
       markDrained = resolve
     })
-    const watchdog = new StreamWatchdog(opts.signal, firstContentMs, this.streamLifetimeMs, firstTokenMs)
+    const watchdog = new StreamWatchdog(opts.signal, firstContentMs, lifetimeMs, firstTokenMs)
     const inner = watchdog.controller
     const deadline = watchdog.deadline
     let emptyFailures = 0
@@ -392,7 +398,7 @@ export class PiAdapter extends WireAdapter {
           }
         },
         network.fetch,
-        isOpenAIStream ? idleMs : undefined,
+        finishGraceMs,
         captureMinimum,
         { api: decl.api, route, req, localLimit, prefix, drained, signal: inner.signal },
       )
@@ -531,6 +537,14 @@ export class PiAdapter extends WireAdapter {
           return
         }
         const attemptWatch = new StreamAttempt(inner.signal, idleMs)
+        const timeoutEvent = (retryable: boolean) =>
+          streamTimeoutError(
+            opts.signal.aborted,
+            attemptWatch.idleExpired,
+            firstSeen,
+            firstTokenMs,
+            retryable,
+          )
         finishing.set(wire, () => {
           watchdog.content()
           attemptWatch.finishing()
@@ -578,7 +592,7 @@ export class PiAdapter extends WireAdapter {
             ...(requestAuth?.headers === undefined ? {} : { headers: requestAuth.headers }),
             ...(decl.api === 'openai-codex-responses' ? { transport: 'sse' as const } : {}),
             ...(guardedApis.has(decl.api) ? { fetch: fetchBody(wire, observed, attempt, requestModel) } : {}),
-            timeoutMs: networkTimeouts?.requestMs ?? 300_000,
+            timeoutMs: requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
           })[Symbol.asyncIterator](),
@@ -658,11 +672,16 @@ export class PiAdapter extends WireAdapter {
               const failure = failures.get(wire)
               let w =
                 translated.type === 'error' &&
-                translated.reason !== 'aborted' &&
-                failure &&
-                (!permanentClientError(wire.status) || wire.status === 400)
-                  ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
-                  : translated
+                translated.reason === 'aborted' &&
+                attemptWatch.signal.aborted &&
+                !opts.signal.aborted
+                  ? { ...timeoutEvent(true), ...withResponse(wire) }
+                  : translated.type === 'error' &&
+                      translated.reason !== 'aborted' &&
+                      failure &&
+                      (!permanentClientError(wire.status) || wire.status === 400)
+                    ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
+                    : translated
               if (
                 w.type === 'usage' &&
                 missingUsage.has(wire) &&
@@ -767,7 +786,7 @@ export class PiAdapter extends WireAdapter {
                 // separately, including output billed by the SDK without a corresponding delta.
                 const billedIncomplete =
                   event.type === 'error' && event.error.usage?.output > 0 && w.code === 'TRANSPORT'
-                if (billedIncomplete || provisional.length) emptyFailures++
+                if (billedIncomplete || attemptWatch.idleExpired || provisional.length) emptyFailures++
                 if (emptyFailures >= DISCARDED_ATTEMPTS[failure ? 'dropped' : 'ended']) {
                   yield { ...w, retryable: false }
                   return
@@ -803,19 +822,7 @@ export class PiAdapter extends WireAdapter {
           }
           const failure = failures.get(wire) ?? networkFailure(error, 'stream')
           const event: Extract<InferenceEvent, { type: 'error' }> = attemptWatch.signal.aborted
-            ? {
-                type: 'error',
-                reason: opts.signal.aborted ? 'aborted' : 'error',
-                code: opts.signal.aborted ? 'ABORTED' : 'TIMEOUT',
-                message: opts.signal.aborted
-                  ? 'aborted'
-                  : attemptWatch.idleExpired
-                    ? 'stream idle timeout'
-                    : firstSeen || firstTokenMs === undefined
-                      ? 'total timeout'
-                      : 'first token timeout',
-                retryable: !opts.signal.aborted,
-              }
+            ? timeoutEvent(!opts.signal.aborted)
             : failure && !permanentClientError(wire.status)
               ? networkEvent(failure)
               : { type: 'error', reason: 'error', ...classifyPiException(error, wire.status, contentSeen) }
@@ -855,24 +862,14 @@ export class PiAdapter extends WireAdapter {
           if (!delivered) observer?.flush()
           if (opts.reportAttempt) await reportAttempt()
         }
-        if (inner.signal.aborted) {
+        if (inner.signal.aborted || attemptWatch.idleExpired) {
           // Whose cancellation it was decides what the caller is told, and the two are not the same
           // outcome: an abort is the caller's own decision and is never retried, a deadline is the
           // route's failure and may be.
           const aborted = opts.signal.aborted
-          yield {
-            type: 'error',
-            reason: aborted ? 'aborted' : 'error',
-            code: aborted ? 'ABORTED' : 'TIMEOUT',
-            message: aborted
-              ? 'aborted'
-              : firstSeen || firstTokenMs === undefined
-                ? 'total timeout'
-                : 'first token timeout',
-            retryable:
-              !aborted && !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0),
-            ...withResponse(wire),
-          }
+          const retryable =
+            !aborted && !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0)
+          yield { ...timeoutEvent(retryable), ...withResponse(wire) }
           return
         }
         if (retryAfter === undefined) {

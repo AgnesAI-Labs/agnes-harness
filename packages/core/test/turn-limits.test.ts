@@ -7,7 +7,7 @@ import { NOTE_LANGUAGE, noteLanguageLine } from '../src/request/note-language.js
 import { requestTimeout, turnTimeLimit } from '../src/step/time-limit.js'
 import { turnRefusesApproval } from '../src/step/turn-restore.js'
 import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
-import { actor, openSession, readTool } from './helpers/open-session.js'
+import { actor, openSession, readTool, shellTool } from './helpers/open-session.js'
 
 const T0 = 1_757_203_200_000 // 2025-09-07 00:00:00 UTC
 const NOTE = /^\[live context [a-f0-9]{64}\]\ncore:turn-limits\n/
@@ -770,5 +770,64 @@ describe('turn limits the model is told about', () => {
     await expect(
       session.enqueue('next-step', { content: [{ type: 'text', text: 'x' }], actor, timeLimitMs: 1000 }),
     ).rejects.toThrow(/time limit/)
+  })
+
+  it('tightens shell default and cap timeouts when remaining time is low in timed unattended minimal-code-dv turns', async () => {
+    const runShellSequence = async (name: string, unattended: boolean) => {
+      let now = T0
+      const deltas = [550_000, 190_000, 80_000]
+      const observed: Array<{ timeoutMs: number; defaultTimeoutMs: number | undefined }> = []
+      const registry = new ToolRegistry()
+      registry.add(
+        shellTool(async (_args, ctx) => {
+          observed.push({ timeoutMs: ctx.timeoutMs, defaultTimeoutMs: ctx.defaultTimeoutMs })
+          now += deltas.shift() ?? 0
+          return { content: [{ type: 'text' as const, text: 'ok' }] }
+        }),
+        { source: 'agnes/tools-core', trust: 'builtin', packageIdentity: '@agnes/base' },
+      )
+      const preset = presetDefaults()
+      preset.name = name
+      preset.tools.timeoutMs = 120_000
+      preset.tools.timeouts = { shell: 600_000 }
+      const provider = fakeProvider([
+        toolTurn('shell', {}),
+        toolTurn('shell', {}),
+        toolTurn('shell', {}),
+        textTurn('done'),
+      ])
+      const { session } = await openSession({ provider, registry, preset, clock: () => now })
+      try {
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'do work' }],
+          actor: unattended ? { ...actor, attrs: { interaction: 'unattended' } } : actor,
+          timeLimitMs: 840_000,
+        })
+        await session.acceptInput()
+        expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+        return observed
+      } finally {
+        await session.close()
+      }
+    }
+
+    // Remaining time at each shell call in an 840s turn: 840s (>35%), 290s (<=35%), 100s (<=35%).
+    const unattendedDv = await runShellSequence('minimal-code-dv', true)
+    expect(unattendedDv).toEqual([
+      { timeoutMs: 598_000, defaultTimeoutMs: 120_000 },
+      { timeoutMs: 90_000, defaultTimeoutMs: 45_000 },
+      { timeoutMs: 50_000, defaultTimeoutMs: 35_000 },
+    ])
+    // Attended DV and non-DV presets keep their normal shell timeouts.
+    for (const other of [
+      await runShellSequence('minimal-code-dv', false),
+      await runShellSequence('minimal-code', true),
+    ]) {
+      expect(other).toEqual([
+        { timeoutMs: 598_000, defaultTimeoutMs: 120_000 },
+        { timeoutMs: 285_000, defaultTimeoutMs: 120_000 },
+        { timeoutMs: 95_000, defaultTimeoutMs: 120_000 },
+      ])
+    }
   })
 })

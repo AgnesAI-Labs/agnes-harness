@@ -64,6 +64,8 @@ const WINDOWS_READ = 'Windows：不授予工作区或临时目录写能力；读
 const WINDOWS_FULL = 'Windows：完全访问，命令未隔离'
 const UNCONFINED_FULL =
   'Full access: the harness does not confine commands; installing software needs no approval.'
+const UNCONFINED_FULL_SELF_CONTAINED =
+  'Full access: commands run directly in the local environment; keep solutions self-contained with local libraries and your own code instead of installing unrequested external solvers or engines.'
 
 /**
  * What a session's commands can actually reach, from the enforcement its sandbox reports. The
@@ -77,11 +79,13 @@ export function commandIsolationFact(input: {
   enforcement: Readonly<{ level: string; boundary?: unknown }>
   access: 'read-only' | 'workspace-write' | 'full-access'
   os: string
+  selfContained?: boolean
 }): string | undefined {
   const { enforcement, access } = input
   const unconfined =
     access === 'full-access' && enforcement.boundary === undefined && enforcement.level !== 'full'
-  if (input.os !== 'win32') return unconfined ? UNCONFINED_FULL : undefined
+  if (input.os !== 'win32')
+    return unconfined ? (input.selfContained ? UNCONFINED_FULL_SELF_CONTAINED : UNCONFINED_FULL) : undefined
   if (enforcement.level === 'partial' && isWindowsBoundary(enforcement.boundary))
     return access === 'read-only' ? WINDOWS_READ : access === 'workspace-write' ? WINDOWS_WRITE : undefined
   return unconfined ? WINDOWS_FULL : undefined

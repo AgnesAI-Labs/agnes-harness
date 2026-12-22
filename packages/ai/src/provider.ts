@@ -255,6 +255,7 @@ export async function* runInference(
     ...(opts.retry === false ? { retry: false as const } : {}),
     sessionKey: req.sessionKey,
     timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT,
+    ...(req.timeoutMs ? { enforceTotalTimeout: true as const } : {}),
   }
   // The decode chain sits between the adapter and the caller, so the same recovery rules apply to
   // every wire protocol instead of being reimplemented per vendor. Its ordinals and the native

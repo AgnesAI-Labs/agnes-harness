@@ -97,7 +97,10 @@ describe('automatic verifier recovery', () => {
           ).toBe(mode === 'disk review')
           const text = JSON.stringify(provider.requests[2]?.messages)
           for (const part of [
+            'execute delivered commands/scripts end-to-end',
+            'option/flag values',
             'command prefixes, exit statements',
+            'output content type/wrapper format (e.g. plain text vs markup)',
             'never drop required syntax',
             'for model/pipeline numeric inputs remove any undeclared extra normalization, centering, or magic rescaling constants',
             'not present in the request, code, or artifact metadata',

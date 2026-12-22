@@ -36,7 +36,12 @@ type ProviderMediaBlock =
  */
 export function toProviderRequest(
   req: LedgerRequest,
-  o: { sessionKey: string; derivedHash: string; compactionBoundary?: number | undefined },
+  o: {
+    sessionKey: string
+    derivedHash: string
+    compactionBoundary?: number | undefined
+    timeoutMs?: WireBody['timeoutMs'] | undefined
+  },
 ): WireBody {
   if (!isLedgerRequest(req)) throw new CoreError('E_ENVELOPE', 'provider request was not minted by Core')
   const requestMedia = requestMediaForProvider(req, o.sessionKey, o.derivedHash)
@@ -108,6 +113,7 @@ export function toProviderRequest(
     })),
     ...(req.requestOnlyMessages ? { requestOnlyMessages: req.requestOnlyMessages } : {}),
     ...(Object.keys(sampling).length ? { sampling } : {}),
+    ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}),
   }
   if (mediaBySeq.size > 0)
     throw new CoreError('E_ENVELOPE', 'request media has no matching tool-result message')
