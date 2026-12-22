@@ -311,6 +311,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'admin.html',
       'resources.html',
       'brand-mark.png',
+      'welcome-brand-mark.svg',
       'favicon.png',
       'settings-close.svg',
       'settings-chevron.svg',

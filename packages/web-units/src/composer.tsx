@@ -31,6 +31,7 @@ import { FileMentionLayer, mentionTokens, useFileMentions } from './composer/fil
 import { useComposerHint } from './composer/hint.js'
 import type { ComposerAttachment } from './composer/image-files.js'
 import { renderComposerQueue } from './composer/queue.js'
+import { ComposerSendControls } from './composer/send-controls.js'
 import { SideQuestionCard } from './composer/side-question.js'
 import { SkillMentionLayer, skillMentionTokens } from './composer/skill-mentions.js'
 import { SlashPicker } from './composer/slash-picker.js'
@@ -140,6 +141,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onAttachmentsChange,
     onError,
   })
+
+  const hasDraft = draft.length > 0
+  const [outlineSettled, setOutlineSettled] = useState(false)
+  useEffect(() => {
+    if (!hasDraft) {
+      setOutlineSettled(false)
+      return
+    }
+    const timeout = window.setTimeout(() => setOutlineSettled(true), 3000)
+    return () => window.clearTimeout(timeout)
+  }, [hasDraft])
 
   const hasAttachments = attachments.length + pendingCount + uploads.chips.length > 0
   const slashCommands = !view.readOnly && !view.input.disabled && !view.loading && view.input.commands
@@ -433,7 +445,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         aria-disabled={imageDisabled || attachmentsFull}
         onClick={chooseFiles}
       >
-        <Icon name="plus" size={18} />
+        <span className="icon composer-attach-icon" aria-hidden="true" />
       </Button>
     </Tooltip>
   )
@@ -487,6 +499,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         data-agnes-region-owner="builtin"
         data-agnes-region-unit="composer"
         data-example-hint={example.visible || undefined}
+        data-has-draft={hasDraft || undefined}
+        data-outline-settled={(hasDraft && outlineSettled) || undefined}
         data-busy={view.send.mode === 'busy'}
         onDragOver={(event: DragEvent<HTMLFormElement>) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault()
@@ -715,37 +729,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     />
                   </Tooltip>
                 ) : null}
-                <Button
-                  data-testid="composer-cancel"
-                  id="cancel"
-                  appearance="secondary"
-                  htmlType="button"
-                  hidden={view.cancel.hidden}
-                  disabled={view.cancel.disabled}
-                  aria-label={view.cancel.label}
-                  title={view.cancel.label}
-                  onClick={onCancel}
-                >
-                  <span className="visually-hidden">{view.cancel.label}</span>
-                </Button>
-                {!view.readOnly && slots?.beforeSend}
-                <Tooltip
-                  title={view.hint.kind === 'shortcut' ? view.hint.text : view.send.title}
-                  disabled={view.send.disabled && !view.readOnly}
-                >
-                  <Button
-                    id="send"
-                    hidden={view.readOnly}
-                    appearance="primary"
-                    htmlType="submit"
-                    disabled={view.send.disabled}
-                    data-mode={view.send.mode}
-                    aria-label={view.send.label}
-                  >
-                    <span className="visually-hidden">{view.send.label}</span>
-                    <Icon name="arrow-up" size={18} />
-                  </Button>
-                </Tooltip>
+                <ComposerSendControls view={view} onCancel={onCancel} beforeSend={slots?.beforeSend} />
               </div>
             }
           />
@@ -820,7 +804,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               >
                 <Icon name="folder" />
                 <span data-workspace-label={true}>{view.workspace.label}</span>
-                <Icon name="chevron-down" className="model-chevron" />
+                <Icon name="agnes-picker-chevron" className="model-chevron" />
               </Button>
             </Tooltip>
           )}

@@ -68,7 +68,7 @@ If nothing was recognized, the message "Didn't catch that, please say it again" 
 
 ## Voice conversation
 
-Click the wave button. The button shows it is active and a status word beside it follows the loop:
+In the browser, open an existing conversation and click the wave button. The desktop composer shows the dictation microphone. The button shows it is active and a status word beside it follows the loop:
 
 1. **Listening.** Recording starts by itself and the wave follows your volume. When you start speaking and then pause for the configured time (1.2 seconds by default), the utterance is finished.
 2. **Transcribing.** The text is sent at once, whatever **Send when done speaking** says. If nothing was recognized, it goes back to listening.
