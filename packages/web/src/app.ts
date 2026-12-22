@@ -691,8 +691,8 @@ const readOnlyController = createReadOnlyController(appSessionContext, {
 })
 
 const composerDrafts = new ComposerDrafts(sessionStorage, frontendBackendIdentity())
-// Keep image submissions below the daemon's WebSocket frame cap, including their JSON-RPC envelope.
-const savedComposerDraft = { text: composerDrafts.read(), references: composerDrafts.readReferences() }
+// Restore references only when the saved draft has nonblank text.
+const savedComposerDraft = composerDrafts.readWithReferences()
 const notice = appNotice
 const conversation = hosts.conversation
 const goalHost = hosts.goal
@@ -2106,7 +2106,7 @@ function readSessionControls(session: Session): Promise<ApplySessionControls> {
   return commandController.readSessionControls(session)
 }
 function handleComposerDraftChange(value: string): void {
-  composerDrafts.setReferences(composerRuntime.getDraftReferences())
+  composerDrafts.setReferences(composerRuntime.getDraftReferences(), value)
   composerController.handleComposerDraftChange(value)
 }
 function prepareComposerSession(options?: { carryDraft?: boolean }): Promise<Session> {

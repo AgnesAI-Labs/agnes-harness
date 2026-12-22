@@ -158,11 +158,12 @@ it('restores saved file and skill references with their draft', () => {
       },
     ],
   }
-  drafts.setReferences(references)
+  const text = '@brief.md @b/brief.md $review-brief'
+  drafts.setReferences(references, text)
   expect(openDraft().readReferences()).toEqual(references)
 
   storage.set(`${drafts.key}:references`, JSON.stringify({ files: [{ ...brief, label: 42 }] }))
-  drafts.setReferences(structuredClone(references))
+  drafts.setReferences(structuredClone(references), `${text} edited`)
   expect(openDraft().readReferences()).toEqual({ files: [brief], skills: [] })
   expect(drafts.readReferences()).toEqual(references)
 
@@ -172,6 +173,35 @@ it('restores saved file and skill references with their draft', () => {
   openDraft().setReferences(references)
   drafts.setReferences({ files: [], skills: [] })
   expect(openDraft().readReferences()).toEqual(references)
+
+  const editing = openDraft()
+  editing.setReferences(references, ` /btw ${text}`)
+  expect(openDraft().readReferences()).toEqual(empty)
+  editing.setReferences(references, text)
+  expect(openDraft().readWithReferences()).toEqual({ text: '', references: empty })
+  for (const [stored, restored] of [
+    ['', ''],
+    ['  ', '  '],
+    [`/btw ${text}`, ''],
+  ] as const) {
+    storage.set(drafts.key, stored)
+    expect(openDraft().readWithReferences()).toEqual({ text: restored, references: empty })
+  }
+  storage.set(drafts.key, text)
+  expect(openDraft().readWithReferences()).toEqual({ text, references })
+  const denied = new ComposerDrafts(
+    {
+      ...persistent,
+      getItem(key) {
+        if (key === drafts.key) throw new Error('read denied')
+        return persistent.getItem(key)
+      },
+    },
+    'http://synthetic',
+  )
+  denied.select('profile', 'session', '')
+  expect(denied.readReferences()).toEqual(references)
+  expect(denied.readWithReferences()).toEqual({ text: '', references: empty })
 })
 
 it('keeps failed reference edits in memory and retries them when storage recovers', () => {
@@ -218,11 +248,21 @@ it('switches drafts with their references, carries them on request and drops a l
     skills: [{ name: 'review-brief' }],
   }
   const current = { text: '@b/brief.md @brief.md $review-brief', references: brief }
+  const empty = { text: '', references: { files: [], skills: [] } }
+  const target = new ComposerDrafts(persistent, 'http://synthetic')
+  target.select('profile', 'two', '')
+  target.setReferences(brief)
   drafts.select('profile', 'one', '')
-  expect(drafts.selectWithReferences('profile', 'two', current)).toEqual({
-    text: '',
-    references: { files: [], skills: [] },
-  })
+  expect.soft(drafts.selectWithReferences('profile', 'two', current)).toEqual(empty)
+  const source = {
+    text: '@brief.md',
+    references: {
+      files: [{ path: '/synthetic/a/brief.md', name: 'brief.md', directory: false }],
+      skills: [],
+    },
+  }
+  expect.soft(target.selectWithReferences('profile', 'one', source, { preserve: true })).toEqual(source)
+  expect(target.readReferences()).toEqual(brief)
   const restored = drafts.selectWithReferences('profile', 'one', { text: '', references: brief })
   expect(restored).toEqual(current)
   expect(drafts.selectWithReferences('profile', 'three', restored, { carry: true, preserve: true })).toEqual(
@@ -232,15 +272,9 @@ it('switches drafts with their references, carries them on request and drops a l
   expect(reloaded.select('profile', 'three', '')).toBe(current.text)
   expect(reloaded.readReferences()).toEqual(brief)
 
-  const empty = { text: '', references: { files: [], skills: [] } }
-  expect(
-    drafts.selectWithReferences(
-      'profile',
-      'four',
-      { text: '/btw question', references: brief },
-      { carry: true },
-    ),
-  ).toEqual(empty)
+  const aside = { text: '/btw question', references: source.references }
+  expect(drafts.selectWithReferences('profile', 'one', aside, { preserve: true })).toEqual(current)
+  expect(drafts.selectWithReferences('profile', 'four', aside, { carry: true })).toEqual(empty)
   expect(reloaded.read()).toBe('')
   expect(reloaded.readReferences()).toEqual(empty.references)
   expect(

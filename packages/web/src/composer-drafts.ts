@@ -84,11 +84,19 @@ export class ComposerDrafts {
   readReferences(): ComposerDraftReferences {
     return readReferences(this.readStored(referencesKey(this.selected)))
   }
+  readWithReferences() {
+    return this.withReferences(this.read())
+  }
+  private withReferences(text: string, preserved?: ComposerDraftReferences) {
+    return { text, references: text.trim() ? (preserved ?? this.readReferences()) : EMPTY_REFERENCES }
+  }
   private lastSavedReferences?: { key: string; value: string }
   /** Stores reference locators separately so ordinary drafts remain plain text. */
-  setReferences(references: ComposerDraftReferences): void {
+  setReferences(references: ComposerDraftReferences, text?: string): void {
     const key = referencesKey(this.selected)
-    const value = JSON.stringify(references)
+    const value = JSON.stringify(
+      text && parseSideQuestion(text) !== undefined ? EMPTY_REFERENCES : references,
+    )
     if (this.lastSavedReferences?.key === key && this.lastSavedReferences.value === value) {
       // A failed edit may have left a different value in memory.
       this.memory.set(key, value)
@@ -141,7 +149,8 @@ export class ComposerDrafts {
       this.clear()
       this.setReferences(EMPTY_REFERENCES)
     }
-    return { text: text === '@' ? '' : text, references: this.readReferences() }
+    const preserved = options.preserve && !options.carry && !aside ? current.references : undefined
+    return this.withReferences(text === '@' ? '' : text, preserved)
   }
   /** Replace the currently selected draft without changing which session it belongs to. */
   clear(): void {
