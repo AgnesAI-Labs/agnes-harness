@@ -71,15 +71,26 @@ describe('JobsRepo', () => {
   })
 
   it('promotes delayed rows and marks repeatedly stalled work dead', () => {
-    let now = 0
+    let now = 1
     const repo = new JobsRepo(sqliteTables().table('jobs'), () => now)
-    repo.insert(row('delayed', { status: 'delayed', delayUntil: 10 }))
-    expect(repo.promoteDelayed(9)).toBe(0)
-    expect(repo.promoteDelayed(10)).toBe(1)
-    expect(repo.get('delayed')?.status).toBe('waiting')
-
     repo.insert(row('stalled', { stalledCounter: 5 }))
-    repo.claimDue(now, 'o', 10, 10)
+    const [active] = repo.claimDue(now, 'o', 10, 1)
+    repo.insert(row('oldest', { status: 'delayed', delayUntil: 10 }))
+    for (const key of ['b', 'a']) repo.insert(row(key, { status: 'delayed', delayUntil: 10, createdAt: 2 }))
+    const future = row('future', { status: 'delayed', delayUntil: 11 })
+    const cancelled = row('cancelled', { status: 'cancelled', delayUntil: 10 })
+    repo.insert(future)
+    repo.insert(cancelled)
+
+    expect(repo.promoteDelayed(9)).toBe(0)
+    expect(repo.promoteDelayed(10)).toBe(3)
+    expect(repo.promoteDelayed(10)).toBe(0)
+    expect(repo.get('oldest')).toMatchObject({ status: 'waiting', updatedAt: 10 })
+    expect(repo.get('future')).toEqual(future)
+    expect(repo.get('cancelled')).toEqual(cancelled)
+    expect(repo.get('stalled')).toEqual(active)
+    expect(repo.claimDue(10, 'next', 100, 10).map((job) => job.idempotencyKey)).toEqual(['oldest', 'a', 'b'])
+
     now = 100
     expect(repo.reclaimStalled(now, 5)).toEqual({ requeued: [], dead: ['stalled'], interrupted: [] })
     expect(repo.get('stalled')).toMatchObject({ status: 'dead', error: 'stalled', stalledCounter: 6 })
