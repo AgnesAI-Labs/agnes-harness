@@ -43,7 +43,7 @@ export function ChangesPanel({ context, headerId }: { context: UiExtensionContex
 type Version = 'before' | 'after' | 'current'
 
 function SessionChangesPanel({ context }: { context: UiExtensionContext; headerId?: string }) {
-  const { session, mention } = panelContext(context),
+  const { session, mention, panelVisible = true } = panelContext(context),
     { t } = context
   const incoming = fileSelection(context.selection, session?.id)
   const [scope, setScope] = useState<'session' | 'turn'>('session')
@@ -69,7 +69,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     setOutsideHistory(false)
   }, [path])
   useEffect(() => {
-    if (!session) return
+    if (!session || !panelVisible) return
     let alive = true
     const read = async () => {
       try {
@@ -98,7 +98,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
       alive = false
       stop()
     }
-  }, [session, scope, path, expectedRevision, refresh, t])
+  }, [session, panelVisible, scope, path, expectedRevision, refresh, t])
   if (!session)
     return (
       <section

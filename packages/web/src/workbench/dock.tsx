@@ -684,6 +684,7 @@ function SessionDock({
                                     },
                                   }
                                 : {}),
+                              panelVisible: showing && !extension,
                             },
                           }}
                           headerId={`workbench-header-actions-${edge}`}

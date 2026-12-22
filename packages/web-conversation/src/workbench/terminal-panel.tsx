@@ -60,7 +60,7 @@ function attachments(id: string): string[] | undefined {
 }
 /** A panel owns only subscriptions and attached tabs. The session owns every process. */
 export function TerminalPanel({ context }: { context: UiExtensionContext }) {
-  const { session, terminalBackend } = panelContext(context),
+  const { session, terminalBackend, panelVisible = true } = panelContext(context),
     { t } = context
   const sessionId = session?.id
   const [snapshot, setSnapshot] = useState<SessionJobsReadResult>({ jobs: [], completions: [] })
@@ -148,7 +148,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   }, [context.selection])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a completed control receipt restarts polling immediately.
   useEffect(() => {
-    if (!session) return
+    if (!session || !panelVisible) return
     let alive = true
     const poll = async () => {
       try {
@@ -162,17 +162,16 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
           if (!alive || document.visibilityState === 'hidden') return
           if (!wantDetail) throw cause
           value = await session.jobsRead()
+          if (!alive) return
           if (value.jobs.some((job) => job.id === targetId)) throw cause
           const cached = snapshotRef.current.jobs.find(
             (row) => row.id === targetId && row.owner === 'agent' && row.status !== 'running',
           )
           if (cached) value = { ...value, job: cached }
           else if (targetId.startsWith(CHILD_JOB_PREFIX)) {
-            if (alive) {
-              setActive(targetId)
-              setMissingChild(targetId)
-            }
-          } else if (alive) setActive('') // Only a human terminal without cached output is detached on eviction.
+            setActive(targetId)
+            setMissingChild(targetId)
+          } else setActive('') // Only a human terminal without cached output is detached on eviction.
         }
         if (!alive) return
         setSnapshot((previous) => ({
@@ -279,7 +278,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       alive = false
       stop()
     }
-  }, [session, active, refresh, t])
+  }, [session, panelVisible, active, refresh, t])
   useEffect(() => {
     if (sessionId && restored.current)
       try {

@@ -67,13 +67,14 @@ function mount(jobs = [job()], selection?: unknown, terminalBackend?: WorkbenchC
   const host = document.createElement('div')
   document.body.append(host)
   hosts.push(host)
-  const render = (next: unknown, environment = terminalBackend) =>
+  const t = createCatalogTranslator(workbenchLocaleCatalog, 'zh-CN')
+  const render = (next: unknown, environment = terminalBackend, panelVisible?: boolean) =>
     renderRegion(
       host,
       <TerminalPanel
         context={{
-          t: createCatalogTranslator(workbenchLocaleCatalog, 'zh-CN'),
-          data: { session, disabled: false, terminalBackend: environment },
+          t,
+          data: { session, disabled: false, terminalBackend: environment, panelVisible },
           selection: next,
         }}
       />,
@@ -571,8 +572,9 @@ it('pauses terminal reads while hidden and catches up output once on return', as
     .spyOn(document, 'visibilityState', 'get')
     .mockImplementation(() => (hidden ? 'hidden' : 'visible'))
   const terminal = job({ owner: 'human', stdout: 'before hidden' })
-  const { session, host, jobsControl } = mount([terminal])
+  const { session, host, jobsControl, render } = mount([terminal])
   const reads = vi.spyOn(session, 'jobsRead')
+  const show = (visible: boolean) => act(async () => render(undefined, undefined, visible))
   try {
     await act(async () => vi.advanceTimersByTimeAsync(0))
     const before = reads.mock.calls.length
@@ -587,13 +589,67 @@ it('pauses terminal reads while hidden and catches up output once on return', as
     await act(async () => vi.advanceTimersByTimeAsync(0))
     expect(reads.mock.calls.length - before).toBe(1)
     expect(host.textContent).toContain('output while hidden')
-    expect(jobsControl).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'kill' }))
     await act(async () => vi.advanceTimersByTimeAsync(1000))
     expect(reads.mock.calls.length - before).toBe(2)
+
+    const tab = host.querySelector('#terminal-tab-job')
+    const stale = { ...terminal, stdout: 'obsolete output' }
+    let finish!: () => void
+    reads.mockClear().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ jobs: [stale], completions: [], job: stale })
+        }),
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledWith(terminal.id)
+    await show(false)
+    await act(async () => finish())
+    expect(host.textContent).toContain('output while hidden')
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads).toHaveBeenCalledOnce()
+    terminal.stdout = 'latest output'
+    await show(true)
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toContain('latest output')
+
+    reads
+      .mockClear()
+      .mockRejectedValueOnce(new Error('missing detail'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve({ jobs: [], completions: [] })
+          }),
+      )
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledTimes(2)
+    expect(reads).toHaveBeenLastCalledWith()
+    await show(false)
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+    await show(true)
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(reads).toHaveBeenCalledTimes(2)
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(reads).toHaveBeenCalledTimes(3)
+    expect(reads).toHaveBeenLastCalledWith(terminal.id)
+    await act(async () => finish())
+    expect(host.querySelector('#terminal-tab-job')).toBe(tab)
+    expect(tab?.getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('latest output')
+    expect(jobsControl).not.toHaveBeenCalledWith(expect.objectContaining({ operation: 'kill' }))
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    expect(reads).toHaveBeenCalledTimes(4)
     unmountRegion(host)
     window.dispatchEvent(new Event('focus'))
     await vi.advanceTimersByTimeAsync(3000)
-    expect(reads.mock.calls.length - before).toBe(2)
+    expect(reads).toHaveBeenCalledTimes(4)
   } finally {
     unmountRegion(host)
     visibility.mockRestore()

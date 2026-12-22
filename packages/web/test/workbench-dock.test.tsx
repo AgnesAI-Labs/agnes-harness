@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
 import { workbenchNavigation, workbenchPanels } from '@agnes/web-client'
+import type { WorkbenchContext } from '@agnes/web-conversation/workbench'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
@@ -899,68 +900,88 @@ it('opens a panel at the selection a link carries', () => {
   }
 })
 
-it('opens a bottom declaration on its own and restores the native dock without saving the transient layout', async () => {
-  localStorage.clear()
-  document.body.innerHTML =
-    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
-  const host = document.getElementById('controls')!
-  const right = document.getElementById('workbench-right')!
-  const bottom = document.getElementById('workbench-bottom')!
-  const remove = workbenchPanels.register({
-    id: 'test.native',
-    order: 1,
-    edge: 'right',
-    titleKey: 'Native tab',
-    component: () => <p>Native tab body</p>,
-  })
-  const click = (element: Element | null | undefined) => flushSync(() => (element as HTMLElement).click())
-  vi.stubGlobal('innerWidth', 390)
-  pluginUiEntries.setScope(true, 'local')
-  try {
-    await pluginUiEntries.refresh(async () => ({
-      entries: [
-        {
-          id: 'notes',
-          placement: 'workbench.bottom',
-          packageId: 'my-plugin',
-          rowId: 'my-plugin',
-          integrity: `sha256-${'a'.repeat(64)}`,
-          title: { en: 'Extension notes' },
-          markdown: { en: '**Owned by the host**' },
-        },
-      ],
-    }))
-    renderRegion(host, <Dock context={{ t: (key) => key }} />)
-    expect(bottom.hidden).toBe(true)
-    expect(host.querySelector('[data-edge="bottom"]')).toBeNull()
-    click(host.querySelector('[data-edge="right"]'))
-    const tab = right.querySelector('[aria-selected="true"]')
-    expect(tab?.textContent).toBe('Native tab')
-    const layout = localStorage.getItem('agnes.workbench.layout.v1')
-    const selection = localStorage.getItem('agnes.workbench.selection.v1')
-    click(right.querySelector('button[aria-label="Bottom extensions"]'))
-    const choice = await vi.waitFor(() => {
-      const item = document.querySelector('[data-testid="declarative-ui-workbench-bottom-notes"]')
-      expect(item).not.toBeNull()
-      return item
-    })
-    click(choice)
-    expect(right.hidden).toBe(true)
-    expect(bottom.hidden).toBe(false)
-    expect(bottom.querySelector('h2')?.textContent).toBe('Extension notes')
-    expect(bottom.querySelector('[role="tab"]')).toBeNull()
-    flushSync(() => pluginUiEntries.packageChanged('my-plugin'))
-    expect(bottom.hidden).toBe(true)
-    expect(right.hidden).toBe(false)
-    expect(right.querySelector('[aria-selected="true"]')).toBe(tab)
-    expect(localStorage.getItem('agnes.workbench.layout.v1')).toBe(layout)
-    expect(localStorage.getItem('agnes.workbench.selection.v1')).toBe(selection)
-  } finally {
-    unmountRegion(host)
-    remove()
-    pluginUiEntries.setScope(false, '')
-    document.body.replaceChildren()
+it.each([
+  ['right', 'bottom', 390],
+  ['right', 'right', 1440],
+  ['bottom', 'bottom', 1440],
+] as const)(
+  'keeps the %s panel mounted but inactive under a %s extension at %i px',
+  async (edge, extension, width) => {
     localStorage.clear()
-    vi.unstubAllGlobals()
-  }
-})
+    document.body.innerHTML =
+      '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+    const host = document.getElementById('controls')
+    const native = document.getElementById(`workbench-${edge}`)
+    const overlay = document.getElementById(`workbench-${extension}`)
+    if (!host || !native || !overlay) throw new Error('Missing dock surface')
+    const separate = edge !== extension
+    const remove = workbenchPanels.register({
+      id: 'test.native',
+      order: 1,
+      edge,
+      titleKey: 'Native tab',
+      component: ({ context }) => (
+        <input aria-label="Draft" data-visible={(context.data as WorkbenchContext).panelVisible} />
+      ),
+    })
+    const click = (element: Element | null | undefined) => flushSync(() => (element as HTMLElement).click())
+    vi.stubGlobal('innerWidth', width)
+    pluginUiEntries.setScope(true, 'local')
+    try {
+      await pluginUiEntries.refresh(async () => ({
+        entries: [
+          {
+            id: 'notes',
+            placement: `workbench.${extension}`,
+            packageId: 'my-plugin',
+            rowId: 'my-plugin',
+            integrity: `sha256-${'a'.repeat(64)}`,
+            title: { en: 'Extension notes' },
+            markdown: { en: '**Owned by the host**' },
+          },
+        ],
+      }))
+      renderRegion(host, <Dock context={{ t: (key) => key, data: { panelVisible: true } }} />)
+      expect(overlay.hidden).toBe(true)
+      if (separate) expect(host.querySelector('[data-edge="bottom"]')).toBeNull()
+      click(host.querySelector(`[data-edge="${edge}"]`))
+      const tab = native.querySelector('[aria-selected="true"]')
+      expect(tab?.textContent).toBe('Native tab')
+      const draft = native.querySelector('input')
+      if (!draft) throw new Error('Missing draft input')
+      draft.value = 'unfinished'
+      expect(draft.dataset.visible).toBe('true')
+      const layout = localStorage.getItem(layoutKey)
+      const selection = localStorage.getItem(selectionKey)
+      click(native.querySelector(`button[aria-label="${separate ? 'Bottom extensions' : 'Extensions'}"]`))
+      const choice = await vi.waitFor(() => {
+        const item = document.querySelector(`[data-testid="declarative-ui-workbench-${extension}-notes"]`)
+        expect(item).not.toBeNull()
+        return item
+      })
+      click(choice)
+      expect(native.hidden).toBe(separate)
+      expect(overlay.hidden).toBe(false)
+      expect(overlay.querySelector('h2')?.textContent).toBe('Extension notes')
+      if (separate) expect(overlay.querySelector('[role="tab"]')).toBeNull()
+      expect(draft.dataset.visible).toBe('false')
+      if (separate) flushSync(() => pluginUiEntries.packageChanged('my-plugin'))
+      else click(overlay.querySelector('.declarative-ui-content button'))
+      expect(overlay.hidden).toBe(separate)
+      expect(native.hidden).toBe(false)
+      expect(native.querySelector('[aria-selected="true"]')).toBe(tab)
+      expect(native.querySelector('input')).toBe(draft)
+      expect(draft.value).toBe('unfinished')
+      expect(draft.dataset.visible).toBe('true')
+      expect(localStorage.getItem(layoutKey)).toBe(layout)
+      expect(localStorage.getItem(selectionKey)).toBe(selection)
+    } finally {
+      unmountRegion(host)
+      remove()
+      pluginUiEntries.setScope(false, '')
+      document.body.replaceChildren()
+      localStorage.clear()
+      vi.unstubAllGlobals()
+    }
+  },
+)

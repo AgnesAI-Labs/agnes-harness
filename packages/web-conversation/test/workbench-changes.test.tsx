@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import type { Session } from '@agnes/sdk/browser'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
+import { act } from 'react'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
 import { ChangesPanel } from '../src/workbench/changes-panel.js'
@@ -306,17 +307,26 @@ it.each([false, true])(
       .spyOn(document, 'visibilityState', 'get')
       .mockImplementation(() => (hidden ? 'hidden' : 'visible'))
     let finish: (() => void) | undefined
+    const snapshot = {
+      scope: 'session',
+      files: [change({})],
+      revision: 'r',
+      observedAt: '2026-10-18T00:00:00Z',
+    }
     const workspaceChanges = vi.fn(async () => {
       if (inFlight && !finish)
         await new Promise<void>((resolve) => {
           finish = resolve
         })
-      return { scope: 'session', files: [], revision: 'r', observedAt: '2026-10-18T00:00:00Z' }
+      return snapshot
     })
     const session = { id: 'synthetic', workspaceChanges } as unknown as Session
     const host = document.body.appendChild(document.createElement('div'))
+    const t = (key: string) => key
+    const render = (panelVisible: boolean) =>
+      renderRegion(host, <ChangesPanel context={{ t, data: { session, panelVisible } }} />)
     try {
-      renderRegion(host, <ChangesPanel context={{ t: (key) => key, data: { session, mention: vi.fn() } }} />)
+      render(true)
       await vi.advanceTimersByTimeAsync(0)
       expect(workspaceChanges).toHaveBeenCalledTimes(1)
       hidden = true
@@ -335,11 +345,45 @@ it.each([false, true])(
       expect(workspaceChanges).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(3000)
       expect(workspaceChanges).toHaveBeenCalledTimes(3)
+
+      let settle!: () => void
+      workspaceChanges.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settle = () => (inFlight ? reject(new Error('stale')) : resolve({ ...snapshot, files: [] }))
+          }),
+      )
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(workspaceChanges).toHaveBeenCalledTimes(4)
+      render(false)
+      if (!inFlight) await act(async () => settle())
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(workspaceChanges).toHaveBeenCalledTimes(4)
+      expect(host.textContent).toContain('boot-portal.html')
+      if (!inFlight) {
+        hidden = true
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      await act(async () => render(true))
+      if (hidden) {
+        expect(workspaceChanges).toHaveBeenCalledTimes(4)
+        hidden = false
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+        await act(async () => vi.advanceTimersByTimeAsync(0))
+      }
+      expect(workspaceChanges).toHaveBeenCalledTimes(5)
+      if (inFlight) await act(async () => settle())
+      expect(host.textContent).toContain('boot-portal.html')
+      expect(host.textContent).not.toContain('workbench.error')
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(workspaceChanges).toHaveBeenCalledTimes(6)
       unmountRegion(host)
       document.dispatchEvent(new Event('visibilitychange'))
       window.dispatchEvent(new Event('focus'))
       await vi.advanceTimersByTimeAsync(9000)
-      expect(workspaceChanges).toHaveBeenCalledTimes(3)
+      expect(workspaceChanges).toHaveBeenCalledTimes(6)
     } finally {
       unmountRegion(host)
       host.remove()
