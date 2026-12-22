@@ -139,9 +139,12 @@ export function OwnerInputListPage({ call, changed }: { call: OwnerInputCall; ch
     } catch {
       failed = true
     }
-    if ((await load()) && live.current && failed) setNotice('failed')
+    const reloaded = live.current && (await load())
+    if (live.current) {
+      if (reloaded && failed) setNotice('failed')
+      setPending(false)
+    }
     changed?.()
-    if (live.current) setPending(false)
   }
   return (
     <HomePageFrame id={OWNER_INPUT_ENTRY} title={text.heading} description={text.description}>
@@ -218,30 +221,58 @@ export function OwnerInputListPage({ call, changed }: { call: OwnerInputCall; ch
 
 /** The count beside the entry: listed inputs and parked messages. A refused or failed read shows none. */
 export function ownerInputCount(call: OwnerInputCall): HomeEntryBadge & { refresh(): Promise<number> } {
+  return createOwnerInputCount(call)
+}
+
+function createOwnerInputCount(call: OwnerInputCall, visible = () => true, onRead?: (count: number) => void) {
   let count = 0
-  // Reads run one after another, so a read asked for while one is under way still sees what came since.
-  let reading: Promise<unknown> = Promise.resolve()
+  let active = true
+  let reading: Promise<number> | undefined
+  let queued: Promise<number> | undefined
   const listeners = new Set<() => void>()
-  const read = () =>
-    call<ManagedInputListResult>('_agnes/v1/managedInput.list', {})
-      .then((list) => list.inputs.length + list.parkedReceipts.length)
-      .catch(() => 0)
-      .then((next) => {
-        if (next !== count) {
-          count = next
-          for (const listener of listeners) listener()
-        }
-        return next
-      })
+  const read = async () => {
+    if (!active || !visible()) return count
+    let next: number
+    try {
+      const list = await call<ManagedInputListResult>('_agnes/v1/managedInput.list', {})
+      next = list.inputs.length + list.parkedReceipts.length
+    } catch {
+      next = 0
+    }
+    if (active && next !== count) {
+      count = next
+      for (const listener of listeners) listener()
+    }
+    if (active) onRead?.(count)
+    return count
+  }
+  const run = () =>
+    read().finally(() => {
+      reading = queued
+      queued = undefined
+    })
   const refresh = () => {
-    const next = reading.then(read)
-    reading = next
-    return next
+    if (!active || !visible()) return Promise.resolve(count)
+    if (reading) {
+      queued ??= reading.then(run)
+      return queued
+    }
+    // The caller can navigate synchronously, so publish the batch before invoking it.
+    reading = Promise.resolve().then(run)
+    return reading
   }
   return {
     refresh,
+    get active() {
+      return active
+    },
+    dispose() {
+      active = false
+      queued = undefined
+      listeners.clear()
+    },
     getSnapshot: () => count,
-    subscribe(listener) {
+    subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -252,36 +283,37 @@ export function ownerInputCount(call: OwnerInputCall): HomeEntryBadge & { refres
 
 /**
  * Adds the owner input entry to the home sidebar the first time something waits on the owner, and keeps
- * it from then on with its count; a page whose owner never had anything waiting shows no entry. The count
- * is read on load, on every home navigation, when the page becomes visible, and every two minutes. `call`
- * is the page's own owner-only caller.
+ * it from then on with its count. Only the visible page refreshes through its own owner-only caller.
  */
 export function registerOwnerInputEntry(call: OwnerInputCall): () => void {
-  const badge = ownerInputCount(call)
   let removeEntry: (() => void) | undefined
-  const refresh = async () => {
-    if ((await badge.refresh()) > 0 && !removeEntry && !homeEntries.get(OWNER_INPUT_ENTRY))
-      removeEntry = homeEntries.register({
-        id: OWNER_INPUT_ENTRY,
-        order: 50,
-        placement: 'primary',
-        icon: 'message-square',
-        titleKey: 'home.entry.ownerInputs',
-        badge,
-        component: () => <OwnerInputListPage call={call} changed={() => void badge.refresh()} />,
-      })
+  const badge = createOwnerInputCount(call, () => document.visibilityState === 'visible', ensureEntry)
+  const refresh = () => void badge.refresh()
+  function ensureEntry(count: number) {
+    if (!count || removeEntry || homeEntries.get(OWNER_INPUT_ENTRY)) return
+    const remove = homeEntries.register({
+      id: OWNER_INPUT_ENTRY,
+      order: 50,
+      placement: 'primary',
+      icon: 'message-square',
+      titleKey: 'home.entry.ownerInputs',
+      badge,
+      component: () => <OwnerInputListPage call={call} changed={refresh} />,
+    })
+    // Registry listeners can dispose this instance before register returns.
+    if (badge.active) removeEntry = remove
+    else remove()
   }
-  const onVisible = () => {
-    if (document.visibilityState === 'visible') void refresh()
-  }
-  const offNavigation = homeNavigation.subscribe(() => void refresh())
-  document.addEventListener('visibilitychange', onVisible)
-  const timer = setInterval(() => void refresh(), REFRESH_MS)
-  void refresh()
+  const offNavigation = homeNavigation.subscribe(refresh)
+  document.addEventListener('visibilitychange', refresh)
+  const timer = setInterval(refresh, REFRESH_MS)
+  refresh()
   return () => {
+    if (!badge.active) return
+    badge.dispose()
     clearInterval(timer)
     offNavigation()
-    document.removeEventListener('visibilitychange', onVisible)
+    document.removeEventListener('visibilitychange', refresh)
     removeEntry?.()
   }
 }
