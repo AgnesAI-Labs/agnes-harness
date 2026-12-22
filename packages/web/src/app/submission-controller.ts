@@ -29,6 +29,23 @@ import { FUSION_BUNDLE, FUSION_PRESET, plannerModel } from './fusion-selection.j
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
 import { parseSideQuestion } from './side-question.js'
 
+function updateDraftStorage(key: string, value: string | null): void {
+  try {
+    const storage = sessionStorage
+    if (value !== null) {
+      storage.setItem(key, value)
+      return
+    }
+    try {
+      storage.removeItem(key)
+    } catch {
+      storage.setItem(key, '')
+    }
+  } catch {
+    // Local draft bookkeeping must not change the SDK submission outcome.
+  }
+}
+
 export function createSubmissionController(
   context: Pick<
     AppSessionContext,
@@ -269,7 +286,7 @@ export function createSubmissionController(
         })
         if (!route) continue
         context.composerRuntime.setDraft('')
-        sessionStorage.removeItem(context.composerDraftKey)
+        updateDraftStorage(context.composerDraftKey, null)
         if (route === 'steer' && context.current) void context.current.steer(input).catch(context.showError)
         return
       }
@@ -280,7 +297,7 @@ export function createSubmissionController(
       isRefineCommand(input)
     ) {
       context.composerRuntime.setDraft('')
-      sessionStorage.removeItem(context.composerDraftKey)
+      updateDraftStorage(context.composerDraftKey, null)
       void runRefineCommand(context, input)
       return
     }
@@ -293,7 +310,7 @@ export function createSubmissionController(
       const clearPlan = () => {
         if (context.composerRuntime.getDraft() !== originalDraft) return
         context.composerRuntime.setDraft('')
-        sessionStorage.removeItem(context.composerDraftKey)
+        updateDraftStorage(context.composerDraftKey, null)
       }
       const defer = !context.current && context.fusion?.active
       if (!defer) clearPlan()
@@ -486,9 +503,10 @@ export function createSubmissionController(
       return
     context.notice.setText('')
     context.notice.setKind('')
-    const submittedReturns = [...context.recoveredReturns].filter((key) =>
-      key.startsWith(`agnes-return:${session?.id}:`),
-    )
+    const returnPrefix = composer && session ? `agnes-return:${session.id}:` : undefined
+    const submittedReturns = returnPrefix
+      ? [...context.recoveredReturns].filter((key) => key.startsWith(returnPrefix))
+      : []
     const submission = context.submissions.beginComposer(!busy)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
@@ -498,7 +516,7 @@ export function createSubmissionController(
       context.composerRuntime.setDraft('')
       context.composerRuntime.clearImageBlocks()
       context.references.clear()
-      sessionStorage.removeItem(context.composerDraftKey)
+      updateDraftStorage(context.composerDraftKey, null)
     }
     const deferClear = composer && !session && context.fusion?.active
     if (composer && !deferClear) clearComposer()
@@ -573,7 +591,7 @@ export function createSubmissionController(
         !context.sessionTitles.has(submittedId)
       )
         context.titleRefresh.start(submittedId)
-      for (const key of submittedReturns) sessionStorage.setItem(key, 'sent')
+      for (const key of submittedReturns) updateDraftStorage(key, 'sent')
       context.pendingSessionKey = undefined
       if (busy && context.submissions.isCurrent(submission)) context.live?.refresh()
     })
@@ -591,11 +609,11 @@ export function createSubmissionController(
             const laterDraft = context.composerRuntime.getDraft()
             if (parseSideQuestion(laterDraft) !== undefined) {
               // Keep the failed main prompt retrievable without appending a private question to it.
-              sessionStorage.setItem(context.composerDraftKey, composer.draft)
+              updateDraftStorage(context.composerDraftKey, composer.draft)
             } else if (composer.draft) {
               const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
               context.composerRuntime.setDraft(restoredDraft)
-              sessionStorage.setItem(context.composerDraftKey, restoredDraft)
+              updateDraftStorage(context.composerDraftKey, restoredDraft)
             }
             if (
               !context.composerRuntime.getAttachmentBlocks().length &&

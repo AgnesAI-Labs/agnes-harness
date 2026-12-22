@@ -526,6 +526,7 @@ describe('retry of a failed turn', () => {
     const prompt = vi.fn(async () => ({ reason: 'completed' }))
     const shown: unknown[] = []
     const binding = new SessionBindingOwner()
+    let draft = 'returned draft'
     const session = { id: 'fixture-session', prompt, pendingCommands: async () => [] }
     binding.attach(binding.capture(), {
       session: session as unknown as import('@agnes/sdk/browser').Session,
@@ -559,23 +560,52 @@ describe('retry of a failed turn', () => {
       render: vi.fn(),
       live: undefined,
       intentionalClose: false,
-      composerRuntime: { getDraft: () => '', getAttachmentBlocks: () => [], hasPendingImages: () => false },
+      composerRuntime: {
+        getDraft: () => draft,
+        setDraft(value: string) {
+          draft = value
+        },
+        getAttachmentBlocks: () => [],
+        hasPendingImages: () => false,
+      },
       references: { getSnapshot: () => [], restore: vi.fn() },
       clientModules: { locale: { getSnapshot: () => 'en' } },
       selectedModelAvailable: () => true,
       t: (key: string) => key,
       showError: (error: unknown) => shown.push(error),
     } as unknown as Parameters<typeof createSubmissionController>[0]
-    return { controller: createSubmissionController(context), prompt, shown }
+    return { controller: createSubmissionController(context), context, prompt, shown }
   }
 
-  it('sends the turn user content again through the shared submission path', async () => {
-    const { controller, prompt, shown } = retryContext()
-    await controller.retryTurn(failedTurn)
-    expect(shown).toEqual([])
-    expect(prompt).toHaveBeenCalledTimes(1)
-    expect(prompt).toHaveBeenCalledWith(userContent, { references: [], titleLocale: 'en' })
-  })
+  it.each(['retryTurn', 'submitImageEdit'] as const)(
+    'sends only the requested content through %s and leaves returned drafts pending',
+    async (method) => {
+      const { controller, context, prompt, shown } = retryContext()
+      const keys = ['agnes-return:fixture-session:1', 'agnes-return:other:2']
+      vi.stubGlobal('sessionStorage', new Storage())
+      try {
+        for (const key of keys) {
+          context.recoveredReturns.add(key)
+          sessionStorage.setItem(key, 'pending')
+        }
+        if (method === 'retryTurn') await controller.retryTurn(failedTurn)
+        else {
+          expect(controller.submitImageEdit({ prompt: 'edit image' })).toBe(true)
+          await vi.waitFor(() => expect(context.submissions.sending).toBe(false))
+        }
+        expect(shown).toEqual([])
+        expect(prompt).toHaveBeenCalledTimes(1)
+        expect(prompt).toHaveBeenCalledWith(
+          method === 'retryTurn' ? userContent : [{ type: 'text', text: 'edit image' }],
+          { references: [], titleLocale: 'en' },
+        )
+        expect(context.composerRuntime.getDraft()).toBe('returned draft')
+        for (const key of keys) expect(sessionStorage.getItem(key)).toBe('pending')
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    },
+  )
 
   it('refuses while the connection is down', async () => {
     const { controller, prompt } = retryContext({ connected: false })
