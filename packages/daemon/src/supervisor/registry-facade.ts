@@ -358,6 +358,7 @@ export function supervisorLister(
         items.push({
           sessionId: key,
           createdAt: projected?.createdAt ?? '',
+          ...(projected?.lastMessageAt ? { lastMessageAt: projected.lastMessageAt } : {}),
           lastSeq: state.lastSeq,
           generation: active?.generation ?? projected?.generation ?? 0,
           // PageSessionMeta requires a string. `default` is the profile's unconfigured sentinel and

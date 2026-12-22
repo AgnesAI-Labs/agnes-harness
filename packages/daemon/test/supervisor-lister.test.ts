@@ -20,14 +20,17 @@ const idle = {
   status: async () => ({ lastSeq: 0, preset: null }),
 } as never
 
-const event = (seq: number, type: string, ts: string) =>
+const event = (seq: number, type: string, ts: string, text = '你好') =>
   ({
     seq,
     ts,
     id: `id-${seq}`,
     type,
+    lane: 'main',
     data:
-      type === 'session/start' ? { preset: 'standard', loop: { id: 'example.dag', version: '1.0.0' } } : {},
+      type === 'session/start'
+        ? { preset: 'standard', loop: { id: 'example.dag', version: '1.0.0' } }
+        : { content: [{ type: 'text', text }] },
     actor: { id: 'local', org: 'local', role: 'owner', deptPath: [], attrs: {} },
     origin: 'system',
     trust: 'trusted',
@@ -45,6 +48,7 @@ function seeded(): MemorySessionWorkspaces {
   add('b-tie', '2026-09-20T00:00:00.000Z')
   add('a-tie', '2026-09-20T00:00:00.000Z')
   add('z-chatted-long-ago', '2026-09-02T00:00:00.000Z', '2026-09-03T00:00:00.000Z')
+  workspaces.observe('z-chatted-long-ago', event(3, 'assistant/message', '2026-09-22T00:00:00.000Z'))
   // Bound but not yet projected: no creation time to rank by.
   workspaces.put('no-projection', '/w')
   return workspaces
@@ -85,11 +89,7 @@ describe('supervisorLister', () => {
         index.put(key, '/repo')
         const history: EventEnvelope[] = [
           event(1, 'session/start', '2026-11-20T00:00:00Z'),
-          {
-            ...(event(2, 'user/message', '2026-11-20T00:00:00Z') as EventEnvelope),
-            data: { content: [{ type: 'text', text: key === 'demo' ? 'ooo' : '你好' }] },
-            lane: 'main',
-          },
+          event(2, 'user/message', '2026-11-20T00:00:00Z', key === 'demo' ? 'ooo' : '你好'),
         ]
         for (const row of history) {
           index.observe(key, row)
@@ -119,7 +119,9 @@ describe('supervisorLister', () => {
         scan,
       )
       const ordinary = await lister.list({ sessionIds: ['demo', 'failed', 'renamed'] })
-      expect(ordinary.items.find((row) => row.sessionId === 'demo')?.title).toBeUndefined()
+      expect(ordinary.items.map((row) => row.sessionId)).toEqual(['demo', 'failed', 'renamed'])
+      expect(ordinary.items[0]?.title).toBeUndefined()
+      expect.soft(ordinary.items[0]?.lastMessageAt).toBe('2026-11-20T00:00:00.000Z')
       expect(scan).not.toHaveBeenCalled()
       const first = await lister.list({
         includePromptTitles: true,
@@ -157,6 +159,7 @@ describe('supervisorLister', () => {
         if (key !== 'z-empty') durable.observe(key, event(1, 'session/start', tied))
       }
       durable.observe('demo', event(3, 'user/message', '2026-11-21T00:00:00Z'))
+      durable.observe('demo', event(4, 'assistant/message', '2026-11-22T00:00:00Z'))
       t.exec("UPDATE session_workspaces SET last_active_at = '' WHERE session_key = 'b%_One'")
       t.exec(
         `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<600)
@@ -218,10 +221,16 @@ describe('supervisorLister', () => {
         (await listing.list({ ...query, q: '%_', cwd: '/repo' })).items.map((row) => row.sessionId),
       ).toEqual(['b%_One', 'e%_Two'])
       expect(await listing.list({ ...query, q: 'one' })).toEqual({ items: [] })
-      expect((await listing.list({ sessionIds: ['failed'] })).items[0]).toMatchObject({
-        lastSeq: 2,
-        preset: 'standard',
-      })
+      expect((await listing.list({ sessionIds: ['demo', 'failed'] })).items).toMatchObject([
+        {
+          sessionId: 'demo',
+          lastSeq: 8,
+          preset: 'live',
+          permission: 'full-access',
+          lastMessageAt: '2026-11-22T00:00:00.000Z',
+        },
+        { sessionId: 'failed', lastSeq: 2, preset: 'standard', lastMessageAt: '2026-11-20T00:00:00.000Z' },
+      ])
       for (const filter of [
         { cursor: JSON.stringify([tied, 'b%_One\0']) },
         { cursor: JSON.stringify([`${tied}\ud800`, '']) },
@@ -292,6 +301,8 @@ describe('supervisorLister', () => {
       sessionIds: ['z-chatted-long-ago', 'a-new-silent'],
     })
     expect(page.items.map((row) => row.sessionId)).toEqual(['a-new-silent', 'z-chatted-long-ago'])
+    expect(page.items[0]).not.toHaveProperty('lastMessageAt')
+    expect(page.items[1]?.lastMessageAt).toBe('2026-09-22T00:00:00.000Z')
 
     const workspaces = seeded()
     const scope = ['a-tie', 'b-tie']
