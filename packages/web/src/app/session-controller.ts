@@ -10,7 +10,7 @@ import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
 import { sessionPermissionLevel } from '../session-permission.js'
-import { receiptFromTurns, recordRunEvent, webView } from '../view.js'
+import { receiptFromTurns, recordRunEvent } from '../view.js'
 import { broadcast } from './global-events.js'
 import { sessionIsolationOf } from './isolation-note.js'
 import type { SessionBindingOwner } from './session-owner.js'
@@ -306,7 +306,7 @@ export function createSessionController(
             context.streamFrame = undefined
             if (context.projection && selected())
               context.renderer.render(
-                webView(context.projection, undefined, context.t).nodes,
+                context.projection.nodes,
                 context.projection.turns,
                 context.transcriptMeta(),
               )

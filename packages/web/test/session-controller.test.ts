@@ -82,7 +82,8 @@ it.each(['before', 'after'])(
       approvalRuntime: { render: vi.fn() },
       render: vi.fn(),
       renderControls() {},
-      renderer: { reset() {} },
+      renderer: { reset() {}, render: vi.fn() },
+      transcriptMeta: () => ({ sessionId: binding.session?.id }),
       refreshSessionControls: () => controls,
       readSessionControls: () => controls.then(() => async () => {}),
       clearSessionRecovery() {},
@@ -133,6 +134,48 @@ it.each(['before', 'after'])(
     finishControls()
     await work
     expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
+
+    const latest: UITimeline = {
+      ...formal,
+      opState: { turn: 1, step: 1, phase: 'inference' },
+      nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer' }],
+      turns: [
+        {
+          id: 'turn:1',
+          turn: 1,
+          startSeq: 1,
+          startedAt: '2026-10-01T00:00:00Z',
+          status: 'running',
+          nodeIds: ['a'],
+          inherited: false,
+          forkable: false,
+          usage: {
+            totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+            calls: [],
+            reasoningComplete: true,
+            billingComplete: true,
+          },
+        },
+      ],
+    }
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    try {
+      sink?.stream({ ...formal, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'an' }] })
+      sink?.stream(latest)
+      expect(context.renderer.render).not.toHaveBeenCalled()
+      vi.advanceTimersToNextFrame()
+      expect(context.renderer.render.mock.calls).toEqual([[latest.nodes, latest.turns, { sessionId: 'A' }]])
+
+      context.renderer.render.mockClear()
+      sink?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
+      const next = binding.begin('B')
+      binding.attach(next.binding, { session: { id: 'B' } as Session })
+      context.projection = { ...formal, sessionId: 'B' }
+      vi.advanceTimersToNextFrame()
+      expect(context.renderer.render).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   },
 )
 

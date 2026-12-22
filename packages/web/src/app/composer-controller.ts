@@ -23,7 +23,7 @@ import type { AppSessionContext } from '../app.js'
 import { loopIdentity, updateLoopPicker } from '../loop-picker.js'
 import { frontendBackendIdentity, selectedRemoteOrigin } from '../remote-frontend.js'
 import { defaultPermissionLevel, defaultRecipe, permissionModeOf } from '../session-permission.js'
-import { webView } from '../view.js'
+import { isTimelineBusy } from '../view.js'
 import { renderWorkbench, unmountWorkbenchSoon } from '../workbench/dock.js'
 import { currentChats } from '../workspace-picker.js'
 import { FUSION_BUNDLE, FUSION_PRESET } from './fusion-selection.js'
@@ -247,7 +247,7 @@ export function createComposerController(
     }
     const available = context.connected
     const lastTurn = context.projection?.turns.at(-1)
-    const busy = context.projection ? webView(context.projection, undefined, context.t).busy : false
+    const busy = isTimelineBusy(context.projection)
     const images = context.composerRuntime.getAttachmentBlocks()
     const hasInput =
       context.composerRuntime.getDraft().trim().length > 0 ||
