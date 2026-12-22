@@ -17,6 +17,8 @@ export interface Job {
   capture: OutputCapture
   position: OutputPosition
   cleanupPending?: boolean
+  /** The foreground wait returned early, but its original execution deadline still applies. */
+  deadlinePending?: boolean
   done: Promise<ShellJobView>
   /** Settles when the command itself has ended, even while processes it backgrounded still run. */
   foreground: Promise<void>
@@ -50,6 +52,62 @@ export const copy = (job: Job) => {
   view.incompleteStreams = incompleteStreams(job.view, view)
   return view
 }
+/** How long a command's shell may take to exit after reporting its own code. */
+const FOREGROUND_SETTLE_MS = 100
+/** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
+const EXITING_SETTLE_MS = 1_500
+
+/** A wake returns a snapshot without cancelling the command. Aborting the call rejects. */
+export function waitForJob(
+  job: Job,
+  ms: number,
+  signal: AbortSignal,
+  opts: { foreground?: boolean; wake?: AbortSignal },
+) {
+  if (job.view.status !== 'running' || ms <= 0) return Promise.resolve(copy(job))
+  return new Promise<ShellJobView>((resolve, reject) => {
+    let waiting = true
+    const cleanup = () => {
+      waiting = false
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+      opts.wake?.removeEventListener('abort', finish)
+    }
+    const finish = () => {
+      if (!waiting) return
+      cleanup()
+      // Establish the stream boundary before resolving, even if the job ends in the next microtask.
+      if (opts.wake?.aborted && job.view.status === 'running' && job.view.foregroundCode === undefined)
+        job.capture.markYield()
+      resolve(copy(job))
+    }
+    const abort = () => {
+      if (!waiting) return
+      cleanup()
+      reject(signal.reason ?? new Error('cancelled'))
+    }
+    const timer = setTimeout(finish, ms)
+    signal.addEventListener('abort', abort, { once: true })
+    opts.wake?.addEventListener('abort', finish, { once: true })
+    if (signal.aborted) abort()
+    else if (opts.wake?.aborted) finish()
+    // bash also runs the exit trap when a signal ends the shell, then dies of that signal; the
+    // brief settle lets that exit, or a plain one with nothing in the background, win the report.
+    // A shell that has said it is exiting is waited for: when a detached process still holds the
+    // output, the Host stops capturing it about a second later and the job ends then. A provider
+    // that never lets go of such output is waited for only briefly, and the job left running.
+    const settled = () =>
+      new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
+        job.shellExiting
+          ? Promise.race([job.done, new Promise((r) => setTimeout(r, EXITING_SETTLE_MS))])
+          : undefined,
+      )
+    void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
+      finish,
+    )
+  })
+}
+
 export const copySummary = (outputLimit?: number) => (job: Job) => {
   const view = job.capture.summary(job.view, outputLimit)
   const capture = captureBounds(job)

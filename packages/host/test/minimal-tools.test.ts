@@ -163,6 +163,9 @@ it('limits minimal-code at discovery, dispatch and every model request without g
       expect(request.system).toContain('Read files before editing.')
       expect(request.system).toContain('Prefer foreground commands.')
       expect(request.system).toContain('documented default of the relevant format and loader')
+      expect(request.system).toContain('Never add unstated centering, normalization, offsets or calibration')
+      expect(request.system).toContain('compare the relevant saved lines directly with the original request')
+      expect(request.system).toContain('Never look for, install or run a specialized solver')
       expect(request.system).toContain('estimate full runtime from representative throughput')
       expect(request.system).toContain('literal syntax, names, units and limits')
       expect(request.tools.find((t) => t.name === 'shell')?.parameters).toHaveProperty(

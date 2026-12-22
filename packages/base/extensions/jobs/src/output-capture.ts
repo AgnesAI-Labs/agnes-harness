@@ -69,6 +69,15 @@ class StreamWindow {
     return this.bytes().toString()
   }
 
+  /** A short UTF-8 tail of just the bytes produced after the last foreground preview. */
+  sinceYield(count: number) {
+    if (!count) return ''
+    const bytes = this.bytes()
+    let start = Math.max(0, bytes.length - Math.min(count, 1024))
+    while (start < bytes.length && (bytes.readUInt8(start) & 0xc0) === 0x80) start++
+    return (bytes.length - start < count ? OUTPUT_OMITTED : '') + bytes.subarray(start).toString()
+  }
+
   exceedsCodeUnits(limit: number): boolean {
     if (this.prefix === undefined) return this.codeUnits > limit
     if (this.prefix.length + 18 > limit) return true
@@ -79,6 +88,19 @@ class StreamWindow {
 /** Retain the first diagnostic prefix and an independently pageable UTF-8 tail per stream. */
 export class OutputCapture {
   private windows = { stdout: new StreamWindow(3 * 1024 * 1024), stderr: new StreamWindow(1024 * 1024) }
+  private afterYield?: Record<Stream, number>
+
+  markYield() {
+    this.afterYield = { stdout: 0, stderr: 0 }
+  }
+
+  completion(view: ShellJobView): ShellJobView {
+    return {
+      ...view,
+      stdout: this.windows.stdout.sinceYield(this.afterYield?.stdout ?? 0),
+      stderr: this.windows.stderr.sinceYield(this.afterYield?.stderr ?? 0),
+    }
+  }
 
   bounds(): CaptureBounds | undefined {
     const { stdout, stderr } = this.windows
@@ -91,13 +113,15 @@ export class OutputCapture {
   }
 
   append(view: ShellJobView, position: OutputPosition, { stream, text }: ProcessOutput, elapsedMs = 0) {
+    const bytes = Buffer.byteLength(text)
+    if (this.afterYield) this.afterYield[stream] += bytes
     if (text)
       view.progressSamples = [
         ...(view.progressSamples ?? []).slice(-7),
         {
           elapsedMs: Math.max(0, elapsedMs),
           stream,
-          bytes: Buffer.byteLength(text),
+          bytes,
         },
       ]
     const lost = this.windows[stream].append(text)

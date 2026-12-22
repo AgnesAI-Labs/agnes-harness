@@ -43,7 +43,7 @@ export class KeptJobs {
     const byHolder = new Map<Job, Job[]>()
     for (const id of this.owners.get(ownerKey) ?? []) {
       const job = jobs?.get(id)
-      if (!job || job.view.status !== 'running' || job.cleanupPending) continue
+      if (job?.view.status !== 'running' || job.cleanupPending || job.deadlinePending) continue
       // A command run in a persistent shell is let go through that shell's own process.
       const holder = job.view.sessionId ? jobs?.get(job.view.sessionId) : job
       if (!holder?.release || holder.view.status !== 'running' || holder.cleanupPending) continue

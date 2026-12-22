@@ -142,7 +142,7 @@ const optionWithValue: Record<string, readonly string[]> = {
 }
 
 /** Drop `sudo`, `env`, `command`, `exec`, `nohup`, `timeout` and `nice` in front of the real command. */
-function unwrap(words: readonly string[]): readonly string[] {
+export function unwrapShellCommand(words: readonly string[]): readonly string[] {
   let rest = words
   while (rest.length > 0) {
     if (/^[A-Za-z_]\w*\+?=/.test(rest[0] as string)) {
@@ -225,7 +225,7 @@ export function looseSegments(text: string, honourQuotes: boolean): string[][] {
 }
 
 function blockedCommand(words: readonly string[], depth: number): string | undefined {
-  const real = unwrap(words)
+  const real = unwrapShellCommand(words)
   if (real.length === 0) return undefined
   for (const rule of HARD_BLOCK_RULES) if (rule.command?.(real)) return rule.id
   if (SHELLS.has(basename(real[0] as string)) && depth < MAX_DEPTH) {

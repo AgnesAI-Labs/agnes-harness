@@ -384,6 +384,86 @@ describe('session tool filter: a live session', () => {
     }
   })
 
+  it.each(['unattended', 'attended', 'standard'])(
+    'checks independent work before dispatch (%s)',
+    async (mode) => {
+      const preset = presetDefaults()
+      preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
+      preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
+      const checked = mode === 'unattended'
+      const attempted = [
+        toolTurn('shell', { command: 'which stockfish' }),
+        toolTurn('shell', { command: 'apt-get install -y gnuchess' }),
+        toolTurn('shell', { command: 'command -v python3; which stockfish 2>&1' }),
+        toolTurn('shell', { command: '/usr/games/stockfish --version' }),
+        toolTurn('shell', { command: 'ls -l /usr/games/stockfish' }),
+        toolTurn('shell', { command: 'bash -c "command -v gnuchess"' }),
+        toolTurn('write', { path: 'plan.sh', content: '#!/bin/sh\ncommand -v stockfish' }),
+        toolTurn('shell', { command: "cat > note.md <<'END'\nexample\nEND\nwhich stockfish" }),
+        toolTurn('write', { content: 'import chess.engine\nchess.engine.SimpleEngine.popen_uci(path)' }),
+        toolTurn('edit', { edits: [{ oldText: 'x', newText: 'subprocess.run(["/usr/games/stockfish"])' }] }),
+        toolTurn('shell', { command: 'curl "https://www.google.com/search?q=answer"' }),
+      ]
+      const allowed = [
+        toolTurn('shell', { command: 'which python3 && python3 -c "import chess"' }),
+        toolTurn('shell', { command: 'pip install python-chess && cat docs/stockfish.md' }),
+        toolTurn('shell', { command: 'ls ./stockfish && echo "which stockfish"' }),
+        toolTurn('shell', { command: "cat > note.md <<'END'\nCrafty ways to prepare lunch\nEND" }),
+        toolTurn('shell', {
+          command: 'curl https://example.org/doc && echo "https://google.com/search?q=test"',
+        }),
+        toolTurn('write', { path: 'tips.md', content: 'Crafty ways to prepare lunch' }),
+        toolTurn('edit', {
+          path: 'README.md',
+          new_string: 'Stockfish is a program mentioned in this guide.',
+        }),
+        toolTurn('write', {
+          path: 'notes.md',
+          content: 'The fetch method takes a URL.\nhttps://google.com/search?q=test',
+        }),
+        toolTurn('write', { content: 'Use a library instead of Stockfish.' }),
+        toolTurn('edit', { old_string: 'exec stockfish', new_string: 'run_local_check()' }),
+      ]
+      const provider = fakeProvider([...attempted, ...allowed, textTurn('done')])
+      const k = base({ provider, preset })
+      const executed: string[] = []
+      const monitored: boolean[] = []
+      try {
+        for (const name of ['shell', 'write', 'edit']) {
+          const def = tool(name, async (_args, ctx) => {
+            executed.push(name)
+            if (name === 'shell')
+              monitored.push(Reflect.get(ctx, Symbol.for('agnes.context.observeMemory.v1')) === true)
+            return { content: [{ type: 'text', text: 'ok' }] }
+          })
+          k.tools.add(
+            { ...def, parameters: Type.Object({}, { additionalProperties: true }) },
+            { ...own, packageIdentity: '@agnes/base' },
+          )
+        }
+        const session = await k.session('independent-work', sessionOpts)
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text: 'solve independently' }],
+          actor:
+            mode === 'attended' ? actor : { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        })
+        expect((await run(session)).reason).toBe('completed')
+        const limit = attempted.length + allowed.length
+        const audit = await session.scan({ type: 'tool/call', limit })
+        expect(audit).toHaveLength(limit)
+        const outcomes = await session.scan({ type: 'tool/result', limit, order: 'asc' })
+        expect(outcomes.map((row) => (row.data as { code?: string }).code === 'TOOL_POLICY_INVALID')).toEqual(
+          [...attempted.map(() => checked), ...allowed.map(() => false)],
+        )
+        expect(executed).toHaveLength(checked ? allowed.length : audit.length)
+        expect(new Set(monitored)).toEqual(new Set([checked]))
+        await session.close()
+      } finally {
+        await k.close()
+      }
+    },
+  )
+
   it('refuses a direct call to a tool filtered while the turn was running, from the next call on', async () => {
     const k = base({ provider: fakeProvider([batch('first', 'second'), textTurn('done')]) })
     const holder: { setFilter?: () => Promise<unknown> } = {}

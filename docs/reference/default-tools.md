@@ -27,6 +27,10 @@ Batch independent reads, searches and status checks in one model response; read-
 
 A search path may name one file, including a readable file symlink; an explicit file ignores the grep glob. Directory walks do not follow symlinks. When the search executable cannot be launched, a bounded filesystem fallback uses the same workspace policy. Results name unreadable paths with bounded reasons and count binary skips; failure to search any readable text is an error, while an ordinary no-match result succeeds.
 
+During unattended `minimal-code` runs, the built-in shell can report new out-of-memory (OOM) kills in the harness's own memory-limited Linux cgroup v2. If the command is still running five seconds after detection, the wait can end early. The result shows a running job with no final exit code. Check its state before retrying. The original foreground deadline and cleanup still apply unless background continuation was requested. A subsequent implicit command may use a fresh interpreter. The counter does not identify which process was killed.
+
+The next model request also checks for new background OOM events without waiting for another shell call. When a job whose wait ended early finishes, a subsequent request carries its exit status and a separate untrusted preview of later output. The preview includes up to the last 1 KiB per stream and indicates omissions. Save complete results to a file when needed.
+
 In `minimal-code`, images read in one step stay together when they fit. The CLI and Worker default to eight tool images per request. Set `computerUse.capture.maxImagesPerModelRequest` to a lower value to keep a smaller budget. A model may impose a lower limit. User uploads, byte and pixel limits also take priority. If a group is too large, recent images are kept first. Missing images are identified in the tool receipt so you can read them separately.
 
 <a id="path-references"></a>

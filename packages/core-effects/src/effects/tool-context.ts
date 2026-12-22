@@ -341,6 +341,7 @@ export function buildToolContext(
     defaultTimeoutMs?: number
     outputMaxBytes: number
     collapseRepeatedOutput?: boolean
+    observeMemory?: boolean
     turnTimeLimit?: { timeLimitMs: number; deadlineAt: number }
   },
 ): ToolContext {
@@ -789,6 +790,10 @@ export function buildToolContext(
   const remove = files.remove?.bind(files)
   const replaceExact = files.replaceExact?.bind(files)
   const bound = effects.bind({
+    // A private observation hint for the built-in shell. It grants no process or filesystem rights.
+    ...(call.name === 'shell' && call.observeMemory
+      ? { [Symbol.for('agnes.context.observeMemory.v1')]: true }
+      : {}),
     ...(call.sideCall ? { sideCall: effects.guard(call.sideCall, ['invoke']) } : {}),
     ...effects.guard(context, ['exec', 'requestCompaction']),
     ...(files.recall ? { memory: Object.freeze({ recall: (query) => files.recall!(query) }) } : {}),

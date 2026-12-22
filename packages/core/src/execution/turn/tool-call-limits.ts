@@ -1,5 +1,6 @@
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnTimeLimit } from '../../step/time-limit.js'
+import { unattendedMinimalCode } from './independent-work.js'
 
 /** What a call's timeout leaves before the turn's deadline, so a result can still reach the model. */
 const DEADLINE_MARGIN_MS = 5_000
@@ -24,6 +25,7 @@ export function toolCallLimits(s: SessionImpl, t: TurnMemory | null, timeoutMs: 
     defaultTimeoutMs: s.preset.tools.timeoutMs,
     outputMaxBytes: s.preset.tools.outputMaxBytes,
     collapseRepeatedOutput: s.preset.tools.collapseRepeatedOutput,
+    ...(unattendedMinimalCode(s) ? { observeMemory: true } : {}),
     ...(limit ? { turnTimeLimit: limit } : {}),
   }
 }

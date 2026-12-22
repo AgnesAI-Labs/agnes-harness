@@ -33,7 +33,8 @@
           "hooks": [
             "shutdown",
             "context",
-            "turn_stopping"
+            "turn_stopping",
+            "turn_end"
           ],
           "artifacts": true
         },

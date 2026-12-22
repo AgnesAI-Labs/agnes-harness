@@ -6,6 +6,7 @@ import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createJobTools, jobHooks } from '../src/index.js'
+import * as pressure from '../src/memory-pressure.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { SHELL_IDLE_MS, ShellJobs, TERMINAL_IDLE_MS } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
@@ -552,13 +553,13 @@ it('runs a human one-shot command with output, exit codes, a timeout kill and no
 })
 
 function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
-  const opened: { argv: readonly string[]; script: string; closed: boolean }[] = []
+  const opened: { argv: readonly string[]; script: string; closed: boolean; released: boolean }[] = []
   tool.sandbox.openProcess = async (request) => {
     let end!: () => void
     const exited = new Promise<{ code: number }>((resolve) => {
       end = () => resolve({ code: 0 })
     })
-    const record = { argv: request.argv, script: '', closed: false }
+    const record = { argv: request.argv, script: '', closed: false, released: false }
     opened.push(record)
     return {
       enforcement: { level: 'none', scope: [] },
@@ -566,6 +567,10 @@ function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
       onOutput: () => () => {},
       write: async (script) => {
         record.script += script
+      },
+      release: async () => {
+        record.released = true
+        end()
       },
       resize: async () => {},
       signal: async () => {},
@@ -577,6 +582,146 @@ function fakeProcesses(tool: ReturnType<typeof fakeToolContext>) {
   }
   return opened
 }
+
+it('reads memory events only for the current finite v2 cgroup', () => {
+  const sample = (path: string, events: string, max = '134217728') =>
+    pressure.memorySource((file) => {
+      if (file === '/proc/self/cgroup') return path
+      if (file === '/sys/fs/cgroup/scope/memory.max') return max
+      if (file === '/sys/fs/cgroup/scope/memory.events') return events
+      if (file === '/sys/fs/cgroup/memory.max') return '1024'
+      if (file === '/sys/fs/cgroup/memory.events') return 'oom_kill 91'
+    })
+  expect(sample('0::/', '')?.read()).toBe(91)
+  expect(sample('4:cpu:/x\n0::/scope', 'oom 5\noom_kill 3\noom_group_kill 1')?.read()).toBe(3)
+  expect(sample('0::/scope', 'oom_kill 1', 'max')).toBeUndefined()
+  expect(sample('0::/scope', 'oom_kill 4x')?.read()).toBeUndefined()
+  expect(sample('0::/../scope', 'oom_kill 1')).toBeUndefined()
+  expect(sample('0::/scope/child', 'oom_kill 1')).toBeUndefined()
+  expect(sample('1:memory:/scope', 'oom_kill 1')).toBeUndefined()
+})
+
+it('ignores historical kills, handles counter resets and reports each new increase once', () => {
+  let count: number | undefined = 7
+  const tracker = new pressure.MemoryPressure(1, { limit: 1024 ** 3, read: () => count })
+  expect(tracker.notice()).toBeUndefined()
+  count = 9
+  expect(tracker.notice()).toContain('2 new OOM')
+  expect(tracker.notice()).toBeUndefined()
+  count = undefined
+  expect(tracker.notice()).toBeUndefined()
+  count = 0
+  expect(tracker.notice()).toBeUndefined()
+  count = 1
+  expect(tracker.notice()).toContain('1 new OOM')
+})
+
+it('keeps pending memory events within the running turn and lane', async () => {
+  const jobs = new ShellJobs()
+  const hooks = jobHooks(jobs)
+  let count = 0
+  const source = vi.spyOn(pressure, 'memorySource').mockReturnValue({ limit: 1024 ** 3, read: () => count })
+  const ctx = {
+    ...fakeToolContext(),
+    replayed: false,
+    unattended: true,
+    [Symbol.for('agnes.context.observeMemory.v1')]: true,
+  }
+  const payload = { sections: [], surfaceDigest: { nodes: 0, tokensEstimate: 0 }, getSurface: () => [] }
+  try {
+    jobs.monitorMemory(ctx)
+    count++
+    expect(await hooks.context(payload, { ...ctx, session: { ...ctx.session, lane: 'other' } })).toEqual({
+      refreshOnRequest: true,
+    })
+    expect(await hooks.context(payload, { ...ctx, unattended: false })).toEqual({ refreshOnRequest: true })
+    expect(JSON.stringify(await hooks.context(payload, ctx))).toContain('1 new OOM')
+    await hooks.turn_end({ turn: 1, endSeq: 10, reason: 'completed' }, ctx)
+    count++
+    expect(await hooks.context(payload, ctx)).toEqual({ refreshOnRequest: true })
+  } finally {
+    source.mockRestore()
+    await jobs.dispose()
+  }
+})
+
+it.each(['deadline', 'close', 'cancel', 'ordinary', 'persistent'])(
+  'observes memory pressure without losing shell ownership: %s',
+  async (scenario) => {
+    vi.useFakeTimers()
+    const jobs = new ShellJobs()
+    const tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'memory' })
+    const controller = new AbortController()
+    const opened = fakeProcesses(tool)
+    const ctx = {
+      ...tool,
+      signal: controller.signal,
+      [Symbol.for('agnes.context.observeMemory.v1')]: scenario !== 'ordinary',
+    }
+    let count = 4
+    const source = vi.spyOn(pressure, 'memorySource').mockReturnValue({ limit: 134217728, read: () => count })
+    try {
+      const promise = runShellJob(
+        jobs,
+        { command: 'compute', persistent: scenario === 'persistent', timeoutMs: 20000 },
+        ctx,
+      )
+      let settled = false
+      void promise.then(() => {
+        settled = true
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      count++
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(settled).toBe(false)
+      if (scenario === 'cancel') {
+        controller.abort()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(opened[0]?.closed).toBe(true)
+        await promise
+        return
+      }
+      await vi.advanceTimersByTimeAsync(1000)
+      if (scenario === 'ordinary') {
+        expect(settled).toBe(false)
+        await vi.advanceTimersByTimeAsync(12000)
+        expect(await promise).toMatchObject({ timedOut: true, exitCode: 124 })
+        return
+      }
+      expect(settled).toBe(true)
+      const result = await promise
+      expect(JSON.stringify(result.content)).toContain('OOM')
+      expect(result).toMatchObject({ exitCode: null, timedOut: false })
+      const running = jobs.list(ctx).find((j) => j.kind === 'shell')
+      expect(running?.status).toBe('running')
+      expect(opened[0]?.closed).toBe(false)
+      if (scenario === 'close') {
+        await jobHooks(jobs).turn_stopping(
+          { turn: 1, step: 1, proposedReason: 'completed' },
+          { ...ctx, replayed: false, unattended: true },
+        )
+        await jobs.closeSession(ctx.session.key, ctx.session.lane, { releaseKept: true })
+        expect(opened[0]?.released).toBe(false)
+      } else {
+        if (scenario === 'persistent') {
+          const next = { ...ctx, session: { ...ctx.session, toolUseId: 'next' } }
+          const status = await jobs.startPersistent('check progress', undefined, next)
+          expect(status.sessionId).not.toBe(running?.sessionId)
+        }
+        await vi.advanceTimersByTimeAsync(11999)
+        expect(opened[0]?.closed).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(jobs.list(ctx).find((j) => j.id === running?.id)?.status).toBe('killed')
+        if (scenario === 'persistent') expect(opened[1]?.closed).toBe(false)
+      }
+      expect(opened[0]?.closed).toBe(true)
+    } finally {
+      await jobs.dispose()
+      source.mockRestore()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('closes an idle persistent shell and an idle terminal, but not a busy shell or a read terminal', async () => {
   const jobs = new ShellJobs(),

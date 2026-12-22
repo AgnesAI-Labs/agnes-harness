@@ -5,6 +5,7 @@ import {
   resolveValidatedToolCallPolicy,
 } from '../../registry/tool-policy.js'
 import { usesLayeredAssembly } from '../../request/context-layers.js'
+import { isBuiltinBaseTool } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
 import { toolArgumentError } from '../../step/tool-args.js'
 import {
@@ -13,6 +14,7 @@ import {
   toolArgumentsDisabled,
 } from '../../step/tool-argument-recovery.js'
 import { checkAction } from './action-evidence.js'
+import { independentWorkRefusal, unattendedMinimalCode } from './independent-work.js'
 import { currentCatalogTool, missingToolMessage } from './mcp-catalog.js'
 import { minimalShellParameters } from './request-tools.js'
 import { toolAvailability } from './tool-availability.js'
@@ -79,6 +81,10 @@ export function checkModelToolCall(
   const hint = shown ? (toolArgumentError(shown, call.args) ?? error) : error
   const check = recordToolArgumentCheck(s, def, hint, toolUseId)
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
+  if (unattendedMinimalCode(s) && isBuiltinBaseTool(def, 'agnes/tools-core')) {
+    const text = independentWorkRefusal(call.name, call.args)
+    if (text) return { refusal: { code: 'TOOL_POLICY_INVALID', text }, events: check.events }
+  }
   try {
     const policy = resolveValidatedToolCallPolicy(def, call.args as JsonValue)
     const rejected = checkAction(s, def, call.args, offered)

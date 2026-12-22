@@ -111,6 +111,10 @@ Without job controls, prefer foreground commands with `timeoutToBackground: fals
 
 `minimal-code` reports effective CPU and memory limits. Its working guidance asks the model to follow supplied specifications, use documented defaults for necessary conversions, estimate the runtime of long operations, and verify both the behavior and the required format of the final artifact. It also asks the model to test persistent services through a client after the last change. The optional `delivery-check` section remains off by default. Appending it to `model.prompt_sections` in a custom preset adds a reminder when tools are available and grants no permissions.
 
+When reproducing a pipeline, use the loader's necessary conversions and omit extra processing that the request and supplied files do not specify. Compare required spellings in the saved result with the original request.
+
+In unattended `minimal-code` with its working guidance enabled, a preflight checks built-in shell commands, new file content and replacement text for explicit attempts to locate, install or use known game engines or query external search services. The check distinguishes commands and script calls from names mentioned in ordinary documentation. A refusal keeps the proposed call and its reason in the session log. Continue with ordinary libraries and the supplied materials. This text check can miss indirect actions or flag legitimate examples. Existing permissions, sandbox rules and approvals still apply.
+
 For unattended `minimal-code` runs with effective `full-access`, no clarification callback, and no command rules or role restrictions, the model sees the built-in `shell` schema without the optional `description`. The tool catalog and execution schema still support it. This leaves approvals and sandbox checks intact.
 
 Recipe and permission grants are independent: narrowing `presets` does not change `permissions`. Without a configured permissions block the built-in default is `workspace-write`. An omitted permission, `--permission default` and `permission: 'default'` all follow the deployment default, including requests that name a recipe.

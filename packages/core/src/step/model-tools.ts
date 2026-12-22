@@ -94,7 +94,7 @@ const DIRECT_JOB_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
   ['job_kill', 'Stop a background shell job and its process group by jobId.'],
 ])
 
-function isBuiltinBaseTool(tool: RegisteredTool | undefined, source: string): tool is RegisteredTool {
+export function isBuiltinBaseTool(tool: RegisteredTool | undefined, source: string): tool is RegisteredTool {
   return (
     tool?.source.trust === 'builtin' &&
     tool.source.source === source &&

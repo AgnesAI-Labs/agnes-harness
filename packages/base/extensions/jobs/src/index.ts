@@ -161,6 +161,26 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
   session: { ...ctx.session, toolUseId: '', depth: 0, generationDepth: 0 },
 })
 
+// Only pressure handoffs carry output. Keep the bytes in the untrusted hook channel,
+// separate from status and resource facts. Leave room for other context providers.
+function deferredOutput(ended: ShellJobView[]): string {
+  let output = ''
+  for (const { id, stdout, stderr } of ended) {
+    if (!stdout && !stderr) continue
+    const text = [
+      `Job ${id} after early return`,
+      stdout && `[stdout]\n${stdout}`,
+      stderr && `[stderr]\n${stderr}`,
+    ]
+      .filter(Boolean)
+      .join('\n')
+    if (Buffer.byteLength(output) + Buffer.byteLength(text) > 6144)
+      return `${output}[additional output omitted]`
+    output += `${text}\n`
+  }
+  return output
+}
+
 /**
  * The session's job hooks.
  *
@@ -178,7 +198,7 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * still-running job once and decides; nothing is stopped behind its back.
  */
 export function jobHooks(jobs: ShellJobs) {
-  const notices = new Map<string, string>()
+  const notices = new Map<string, { status: string; output: string }>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
   const keyOf = (ctx: Pick<HookContext, 'session'>) => ctx.session.key + '\0' + ctx.session.lane
@@ -190,19 +210,26 @@ export function jobHooks(jobs: ShellJobs) {
       if (payload.sections?.some((s) => s.id === 'shell-foreground' && s.source === '@agnes/code'))
         foreground.add(key)
       else foreground.delete(key)
-      const ended = jobs.announceCompletions(ownerOf(ctx))
-      if (ended.length)
-        notices.set(
-          key,
-          `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
-        )
+      const owner = ownerOf(ctx)
+      const ended = jobs.announceCompletions(owner)
+      const memory = ctx.unattended ? jobs.memoryNotice(owner) : undefined
+      if (ended.length || memory) {
+        const status = ended.length
+          ? `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`
+          : ''
+        notices.set(key, {
+          status: [status, memory].filter(Boolean).join('\n'),
+          output: deferredOutput(ended),
+        })
+      }
       const notice = notices.get(key)
       return {
         refreshOnRequest: true,
+        ...(notice?.output && ctx.unattended ? { untrustedContext: notice.output } : {}),
         ...(notice
           ? {
               sections: [
-                { id: 'jobs:completed', order: 117, content: notice, delivery: 'live-note' as const },
+                { id: 'jobs:completed', order: 117, content: notice.status, delivery: 'live-note' as const },
               ],
             }
           : {}),
@@ -243,6 +270,10 @@ export function jobHooks(jobs: ShellJobs) {
         note: `Before you finish: ${running.length === 1 ? 'this background job is' : 'these background jobs are'} still running, and nobody will stop ${running.length === 1 ? 'it' : 'them'} after your answer: ${items}. Stop with job_kill each one the task does not need; leave running only what the task asks to stay up, such as a server it serves from. Then give your final answer.`,
       }
     },
+    async turn_end(_payload: HookPayloadMap['turn_end'], ctx: HookContext): Promise<void> {
+      const key = keyOf(ctx)
+      if (jobs.endMemoryObservation(ownerOf(ctx)) || notices.get(key)?.output) notices.delete(key)
+    },
     async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
       await jobs.closeSession(ctx.session.key, ctx.session.lane, { releaseKept: payload.reason === 'close' })
       notices.delete(keyOf(ctx))
@@ -262,6 +293,7 @@ export function createJobsExtension(jobs: ShellJobs) {
       const hooks = jobHooks(jobs)
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
+      disposers.push(plugin.hooks.register('turn_end', hooks.turn_end))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))
       return async () => {
         for (const dispose of disposers) dispose()

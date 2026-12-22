@@ -21,6 +21,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
+import type { MemoryPressure } from './memory-pressure.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
@@ -80,20 +81,35 @@ export function commandOutput(job: CapturedStreams, markOpen = true) {
   )
 }
 
+type ShellArgs = {
+  command: string
+  cwd?: string
+  background?: boolean
+  timeoutMs?: number
+  timeoutToBackground?: boolean
+  persistent?: boolean
+  shell?: import('./persistent-shell.js').ShellName
+  sessionId?: string
+}
+
 export async function runShellJob(
   jobs: ShellJobs,
-  args: {
-    command: string
-    cwd?: string
-    background?: boolean
-    timeoutMs?: number
-    timeoutToBackground?: boolean
-    persistent?: boolean
-    shell?: import('./persistent-shell.js').ShellName
-    sessionId?: string
-  },
+  args: ShellArgs,
   ctx: ToolContext,
   observationMs?: number,
+): Promise<ToolResult> {
+  const memory = jobs.monitorMemory(ctx)
+  const result = await executeShellJob(jobs, args, ctx, observationMs, memory)
+  const notice = memory?.notice()
+  return notice ? { ...result, content: [...result.content, { type: 'text', text: `\n${notice}` }] } : result
+}
+
+async function executeShellJob(
+  jobs: ShellJobs,
+  args: ShellArgs,
+  ctx: ToolContext,
+  observationMs: number | undefined,
+  memory: MemoryPressure | undefined,
 ): Promise<ToolResult> {
   let id: string | undefined
   try {
@@ -143,10 +159,35 @@ export async function runShellJob(
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
-    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    const until = Date.now() + waitMs
+    const watch = args.background ? undefined : memory?.watch(waitMs)
+    let job = started
+    try {
+      if (!args.background)
+        job = await jobs.wait(ctx, id, waitMs, { foreground: true, ...(watch && { wake: watch.signal }) })
+    } finally {
+      watch?.stop()
+    }
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
+      const early = watch?.signal.aborted && Date.now() < until
+      if (early) {
+        ctx.signal.throwIfAborted()
+        jobs.yieldAfterPressure({ session: ctx.session }, id, continues ? undefined : until - Date.now())
+        const pid = job.pid ? ` (supervisor PID ${job.pid})` : ''
+        const bound = continues ? '' : ' The original foreground timeout still applies.'
+        return await guardedCommandResult(
+          ctx,
+          `${commandOutput(job)}\n[Memory pressure ended the wait. Job ${id}${pid} is still running.${bound} Check its state before restarting.]`,
+          {
+            stderr: capturedStream(job, 'stderr'),
+            fields: { ...shellFields(ctx, job, null, false), jobId: id, status: 'running' },
+            capture: job.capture,
+            ...captured(job),
+          },
+        )
+      }
       if (!args.background && !continues) {
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)

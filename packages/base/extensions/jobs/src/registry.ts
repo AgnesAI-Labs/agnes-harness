@@ -13,9 +13,10 @@ import {
   stopChildJob,
   upsertChildProjection,
 } from './child-jobs.js'
-import { copy, copySummary, type Job, JobCapacity, jobView, outputPage } from './job-record.js'
+import { copy, copySummary, type Job, JobCapacity, jobView, outputPage, waitForJob } from './job-record.js'
 import { KeptJobs, stopJob } from './kept-jobs.js'
 import { legacyProcess } from './legacy-process.js'
+import { MemoryPressure, memorySource } from './memory-pressure.js'
 import { OutputCapture } from './output-capture.js'
 import { OutputCursors, outputPosition } from './output-cursor.js'
 import {
@@ -42,10 +43,6 @@ const MAX_JOBS = 128
 export const SHELL_IDLE_MS = 30 * 60_000
 export const TERMINAL_IDLE_MS = 2 * 60 * 60_000
 const IDLE_SWEEP_MS = 60_000
-/** How long a command's shell may take to exit after reporting its own code. */
-const FOREGROUND_SETTLE_MS = 100
-/** How long a shell that said it is exiting is waited for: the Host lets go of held output after 1 s. */
-const EXITING_SETTLE_MS = 1_500
 const owner = (ctx: JobOwner) => `${ctx.session.key}\0${ctx.session.lane}`
 /** One owner-scoped registry for every executable kind. Handles live until session/provider shutdown. */
 export class ShellJobs {
@@ -68,6 +65,7 @@ export class ShellJobs {
   private readonly closes = new Map<string, Promise<void>>()
   /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
   readonly kept = new KeptJobs()
+  private readonly pressure = new Map<string, MemoryPressure>()
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false
   private disposal: Promise<void> | undefined
@@ -123,7 +121,7 @@ export class ShellJobs {
         if (view.status !== 'killed') view.status = code === 0 ? 'completed' : 'failed'
         if (!quiet) {
           const queue = this.notifications.get(owner(ctx)) ?? []
-          queue.push({ ...view, stdout: '', stderr: '' })
+          queue.push(job.capture.completion(view))
           this.notifications.set(owner(ctx), queue.slice(-128))
         }
         resolve(copy(job))
@@ -521,7 +519,7 @@ export class ShellJobs {
     return Boolean(job && !job.readOnly && job.view.ownerSessionId === ctx.session.key)
   }
   completions(ctx: JobOwner): ShellJobView[] {
-    return [...(this.notifications.get(owner(ctx)) ?? [])]
+    return (this.notifications.get(owner(ctx)) ?? []).map((job) => ({ ...job, stdout: '', stderr: '' }))
   }
   /**
    * A tool result has shown the model how this job ended (a foreground command's exit, a read of a
@@ -535,7 +533,7 @@ export class ShellJobs {
   /** The completions the model has not been told about yet, each returned once. */
   announceCompletions(ctx: JobOwner): ShellJobView[] {
     const told = this.told.get(owner(ctx))
-    const fresh = this.completions(ctx).filter((job) => !told?.has(job.id))
+    const fresh = (this.notifications.get(owner(ctx)) ?? []).filter((job) => !told?.has(job.id))
     if (fresh.length)
       this.markTold(
         owner(ctx),
@@ -629,12 +627,32 @@ export class ShellJobs {
     job.activeAt = Date.now()
     return outputPage(job, this.cursors, owner(ctx), cursor)
   }
+  memoryNotice(ctx: JobOwner) {
+    return this.pressure.get(owner(ctx))?.notice()
+  }
+  endMemoryObservation(ctx: JobOwner) {
+    return this.pressure.delete(owner(ctx))
+  }
+  monitorMemory(ctx: ToolContext) {
+    if (
+      ctx.platform.shell !== 'posix' ||
+      Reflect.get(ctx, Symbol.for('agnes.context.observeMemory.v1')) !== true
+    )
+      return
+    const key = owner(ctx)
+    let tracker = this.pressure.get(key)
+    if (!tracker || tracker.turn !== ctx.session.turn) {
+      tracker = new MemoryPressure(ctx.session.turn, memorySource())
+      this.pressure.set(key, tracker)
+    } else tracker.sample()
+    return tracker
+  }
   async wait(
     ctx: JobOwner & Pick<ToolContext, 'signal'> & Partial<Pick<ToolContext, 'cwd' | 'subagent'>>,
     id: string,
     ms: number,
     /** Return once the command itself has ended, though processes it backgrounded still run. */
-    opts: { foreground?: boolean } = {},
+    opts: { foreground?: boolean; wake?: AbortSignal } = {},
   ): Promise<ShellJobView> {
     ctx.signal.throwIfAborted()
     const job = this.get(ctx, id)
@@ -652,37 +670,29 @@ export class ShellJobs {
       } while (Date.now() < deadline)
       return copy(job)
     }
-    if (job.view.status !== 'running' || ms <= 0) return copy(job)
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timer)
-        ctx.signal.removeEventListener('abort', abort)
-      }
-      const finish = () => {
-        cleanup()
-        resolve(copy(job))
-      }
-      const abort = () => {
-        cleanup()
-        reject(ctx.signal.reason ?? new Error('cancelled'))
-      }
-      const timer = setTimeout(finish, ms)
-      ctx.signal.addEventListener('abort', abort, { once: true })
-      if (ctx.signal.aborted) abort()
-      // bash also runs the exit trap when a signal ends the shell, then dies of that signal; the
-      // brief settle lets that exit, or a plain one with nothing in the background, win the report.
-      // A shell that has said it is exiting is waited for: when a detached process still holds the
-      // output, the Host stops capturing it about a second later and the job ends then. A provider
-      // that never lets go of such output is waited for only briefly, and the job left running.
-      const settled = () =>
-        new Promise((r) => setTimeout(r, FOREGROUND_SETTLE_MS)).then(() =>
-          job.shellExiting
-            ? Promise.race([job.done, new Promise((r) => setTimeout(r, EXITING_SETTLE_MS))])
-            : undefined,
-        )
-      void (opts.foreground ? job.foreground.then(() => Promise.race([job.done, settled()])) : job.done).then(
-        finish,
-      )
+    return waitForJob(job, ms, ctx.signal, opts)
+  }
+  /** Leave the command supervised, and let the next implicit call select a fresh interpreter. */
+  yieldAfterPressure(ctx: JobOwner, id: string, remainingMs: number | undefined) {
+    const job = this.get(ctx, id)
+    const shell = job.view.sessionId ? this.shells.get(job.view.sessionId) : undefined
+    if (shell?.busy) shell.background = true
+    if (remainingMs === undefined || job.view.status !== 'running' || job.view.foregroundCode !== undefined)
+      return
+    job.deadlinePending = true
+    const timer = setTimeout(
+      () => {
+        if (job.view.status !== 'running' || job.view.foregroundCode !== undefined) return
+        void this.kill(ctx, id).catch(() => {
+          job.cleanupPending = true
+        })
+      },
+      Math.max(0, remainingMs),
+    )
+    timer.unref?.()
+    void job.foreground.then(() => {
+      clearTimeout(timer)
+      delete job.deadlinePending
     })
   }
   async kill(ctx: JobOwner, id: string): Promise<ShellJobView> {
@@ -750,6 +760,7 @@ export class ShellJobs {
     this.notifications.delete(ownerKey)
     this.told.delete(ownerKey)
     this.kept.delete(ownerKey)
+    this.pressure.delete(ownerKey)
     this.starting.delete(ownerKey)
     for (const key of this.preferred.keys()) if (key.startsWith(ownerKey + '\0')) this.preferred.delete(key)
     for (const call of this.calls.keys()) if (call.startsWith(`${ownerKey}\0`)) this.calls.delete(call)
