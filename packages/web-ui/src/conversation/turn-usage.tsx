@@ -1,5 +1,5 @@
 import type { UITurn } from '@agnes/protocol'
-import { Fragment, forwardRef, useState } from 'react'
+import { createElement, Fragment, forwardRef, useState } from 'react'
 import type { Translate } from '../locales/index.js'
 import { Disclosure, type DisclosureProps } from '../ui/disclosure.js'
 import { Icon } from '../ui/icon.js'
@@ -163,7 +163,7 @@ export const TurnUsagePanel = forwardRef<HTMLDivElement, TurnUsagePanelProps>(fu
   )
 })
 
-const chevron = <Icon name="chevron-right" className="turn-usage-chevron" />
+const chevron = createElement(Icon, { name: 'chevron-right', className: 'turn-usage-chevron' })
 
 function UsageDisclosure({ children, ...props }: DisclosureProps) {
   const [open, setOpen] = useState<boolean>()
