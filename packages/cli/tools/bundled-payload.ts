@@ -9,17 +9,11 @@ import {
   OPTIONAL_BUNDLED_PACKAGES,
 } from '@agnes/package-manager'
 import { buildPresentations, verifyPresentation } from '../../../tools/presentation-build.mjs'
-import {
-  buildFusionXPayload,
-  FUSION_X_RESOURCE_FOLDERS,
-} from '../../package-manager/tools/build-fusion-x-payload.mjs'
+import { buildFusionXPayload } from '../../package-manager/tools/build-fusion-x-payload.mjs'
 import { buildJevPayload } from '../../package-manager/tools/build-jev-payload.mjs'
 import { buildJudgmentPayload } from '../../package-manager/tools/build-judgment-payload.mjs'
 import { buildKnowledgePayload } from '../../package-manager/tools/build-knowledge-payload.mjs'
-import {
-  buildSuperagentPayload,
-  SUPERAGENT_RESOURCE_FOLDERS,
-} from '../../package-manager/tools/build-superagent-payload.mjs'
+import { buildSuperagentPayload } from '../../package-manager/tools/build-superagent-payload.mjs'
 import { prepareBrowser } from './browser.js'
 import { bundledPackageVersion, stampBundledPackageVersion } from './bundled-version.js'
 import { checkPackagedClientModules } from './client-module-check.js'
@@ -31,25 +25,28 @@ const repoPackages = join(import.meta.dirname, '../..')
 /** Copy only runtime payload, never repository tests or personal working files. */
 export async function copyBundledPlugins(outputDirectory: string, version = '0.0.0'): Promise<void> {
   const presentations = await buildPresentations()
+  const builders = new Map([
+    ['jev-loop', buildJevPayload],
+    ['judgment', buildJudgmentPayload],
+    ['knowledge', buildKnowledgePayload],
+    ['superagent', buildSuperagentPayload],
+    ['fusion-x', buildFusionXPayload],
+  ])
+  const plugins = join(outputDirectory, 'bundled-plugins')
+  await mkdir(outputDirectory, { recursive: true })
+  await mkdir(plugins)
   for (const { name: helper } of [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES]) {
-    const destination = join(outputDirectory, 'bundled-plugins', helper)
+    const destination = join(plugins, helper)
     const source = join(repoPackages, 'package-manager', 'bundled-plugins', helper)
-    await mkdir(destination, { recursive: true })
-    // The Jev payload entry is generated from packages/loop-jev and is not committed.
-    if (helper === 'jev-loop') await buildJevPayload(source)
-    if (helper === 'judgment') await buildJudgmentPayload(source)
-    // The knowledge entry is generated from packages/knowledge and is not committed.
-    if (helper === 'knowledge') await buildKnowledgePayload(source)
-    // The Superagent entry reads its generated prompts, skills and locale folders next to it.
-    if (helper === 'superagent') await buildSuperagentPayload(source)
-    // The Fusion-X payload entry is generated from packages/fusion-x and is not committed.
-    if (helper === 'fusion-x') await buildFusionXPayload(source)
+    // Builders replace whole resource folders, so never reuse a package directory.
+    await mkdir(destination)
+    const buildPayload = builders.get(helper)
+    const hasPresentation = presentations.some((record) => record.name === helper)
+    const buildsPresentation = helper === 'judgment' || helper === 'superagent'
     for (const name of [
       'package.json',
-      'index.mjs',
-      ...(existsSync(join(source, 'src')) ? ['src'] : []),
-      ...(helper === 'superagent' ? SUPERAGENT_RESOURCE_FOLDERS : []),
-      ...(helper === 'fusion-x' ? FUSION_X_RESOURCE_FOLDERS : []),
+      ...(buildPayload ? [] : ['index.mjs']),
+      ...(!buildsPresentation && existsSync(join(source, 'src')) ? ['src'] : []),
       'README.md',
       'LICENSE',
     ])
@@ -60,15 +57,16 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
       })
     if (existsSync(join(source, 'README.zh-CN.md')))
       await cp(join(source, 'README.zh-CN.md'), join(destination, 'README.zh-CN.md'))
-    if (existsSync(join(source, 'NOTICE'))) await cp(join(source, 'NOTICE'), join(destination, 'NOTICE'))
+    if (!buildsPresentation && existsSync(join(source, 'NOTICE')))
+      await cp(join(source, 'NOTICE'), join(destination, 'NOTICE'))
     // Licenses of adapted third-party code (THIRD-PARTY-NOTICES, LICENSE.<name>) travel with the code they cover.
     for (const name of await readdir(source))
       if (/^(THIRD-PARTY-NOTICES|LICENSE\..+)$/.test(name))
         await cp(join(source, name), join(destination, name))
-    if (presentations.some((record) => record.name === helper)) {
+    if (hasPresentation && !buildsPresentation)
       await cp(join(source, 'client-build.json'), join(destination, 'client-build.json'))
-      await verifyPresentation(destination)
-    }
+    if (buildPayload) await buildPayload(destination)
+    if (hasPresentation) await verifyPresentation(destination)
     if (helper === 'document-reader') await prepareDocumentReader(destination)
     if (helper === 'browser') await prepareBrowser(destination)
     await stampBundledPackageVersion(destination, version)
@@ -81,7 +79,9 @@ export async function copyBundledPlugins(outputDirectory: string, version = '0.0
       hashDirectory(join(outputDirectory, 'bundled-plugins', name)),
     ]),
   )
-  await writeFile(join(outputDirectory, BUNDLED_PLUGIN_DIGESTS), `${JSON.stringify(digests, null, 2)}\n`)
+  await writeFile(join(outputDirectory, BUNDLED_PLUGIN_DIGESTS), `${JSON.stringify(digests, null, 2)}\n`, {
+    flag: 'wx',
+  })
 }
 
 /** Ship the curated example payload independently of the user's workspace. */
