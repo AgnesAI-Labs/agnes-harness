@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import type { UINode, UITurn } from '@agnes/protocol'
+import type { UINode, UISpan, UITurn } from '@agnes/protocol'
 import {
   ConversationMessages,
   type ConversationProjectionStore,
@@ -8,9 +8,10 @@ import {
   createConversationProjectionStore,
   useConversationProjection,
 } from '@agnes/web-ui/conversation'
-import { act, createElement } from 'react'
+import { act, createElement, useContext } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Subtasks, type SubtaskView } from '../src/conversation/messages/subtask-details.js'
 import { zhT } from './locale.js'
 
 let host: HTMLDivElement
@@ -199,6 +200,134 @@ describe('conversation projection store', () => {
     expect(host.querySelector('[data-testid="delegation-subtask"]')?.textContent).toContain('核查偏差证据')
     expect(host.querySelector('[data-testid="subtask-tool"]')?.textContent).toContain('child_read')
     expect(host.querySelectorAll('[data-testid="delegation-subtask"]')).toHaveLength(1)
+    expect(host.querySelector('.delegation-subtask pre')?.textContent).toBe(node.resultPreview)
+  })
+
+  it('keeps ordered subtask views across overlapping traces and changes to the loaded window', async () => {
+    const delegate = (id: string, childKey: string) =>
+      ({
+        kind: 'tool',
+        id,
+        seq: 1,
+        name: 'subagent_spawn',
+        toolUseId: id,
+        status: 'completed',
+        summary: id,
+        delegatedTask: { childKey, task: `${id}\nfull task`, status: 'running' },
+        resultPreview: id,
+        argsPreview: 'arguments',
+      }) satisfies UINode
+    const notice = (id: string, childKey: string | number, status: 'completed' | 'failed'): UINode => ({
+      kind: 'user',
+      id,
+      seq: 2,
+      origin: 'system',
+      content: [],
+      system: {
+        source: 'agnes/child',
+        type: 'child-completed',
+        summary: id,
+        data: { childKey, id },
+        presentation: { kind: 'child-completed', status, label: id },
+      },
+    })
+    const span = (id: string, kind: UISpan['kind'], children: UISpan[] = []): UISpan => ({
+      id,
+      kind,
+      name: id,
+      children,
+      status: 'completed',
+      startSeq: 1,
+      startedAt: '2026-10-21T00:00:00.000Z',
+    })
+    const match = (id: string, childSessionKey: string, ...children: UISpan[]) => ({
+      ...span(id, 'subagent', children),
+      childSessionKey,
+    })
+    const latest: UISpan = { ...span('latest', 'turn'), status: 'waiting' }
+    const childTurn: UISpan = { ...span('b-turn', 'turn'), status: 'cancelled' }
+    const nested = match('nested', 'b', childTurn)
+    const first = match(
+      'first',
+      'a',
+      span('early', 'turn'),
+      latest,
+      match('shadowed', 'a', span('ignored', 'turn'), nested),
+    )
+    const last = match('last', 'a', span('detail', 'tool'))
+    const turns = [{ ...turn([]), trace: span('root', 'turn', [first, last]) }]
+    const role = { ref: '@fixture/roles#reader', title: { en: 'Reader', 'zh-CN': '读者' } }
+    const a = { ...delegate('new', 'a'), delegatedRole: role }
+    const b = { ...delegate('second', 'b'), delegatedRole: role }
+    const old = delegate('old', 'a')
+    const done = notice('done', 'a', 'completed')
+    const failed = notice('failed', 'a', 'failed')
+    const orphan = notice('orphan', 'c', 'completed')
+    const stream = { kind: 'assistant', id: 'stream', seq: 3, text: 'one', streaming: true } satisfies UINode
+    let views: ReadonlyMap<string, SubtaskView> = new Map()
+    function Capture() {
+      views = useContext(Subtasks)
+      return null
+    }
+    const render = async (nodes: UINode[], history: UITurn[] = turns) => {
+      await act(async () =>
+        root.render(
+          createElement(ConversationMessages, {
+            t: zhT,
+            nodes: [...nodes, stream],
+            turns: history,
+            visibleNodeIds: [stream.id],
+            renderNode: () => createElement(Capture),
+          }),
+        ),
+      )
+      return views
+    }
+    const nodes = [orphan, old, b, a, done, failed, notice('invalid', 1, 'completed')]
+    const initial = await render(nodes)
+    expect([...initial.keys()]).toEqual(['a', 'b', 'c'])
+    expect(initial.get('a')).toEqual({
+      status: 'running',
+      task: 'new\nfull task',
+      role,
+      trace: last.children,
+      technical: 'new\n\narguments',
+    })
+    expect(initial.get('b')).toMatchObject({ status: 'cancelled', trace: nested.children })
+    stream.text += ' two'
+    expect(await render(nodes)).toBe(initial)
+    latest.status = 'failed'
+    a.delegatedTask.task = 'changed'
+    last.children.push(span('more', 'tool'))
+    const changed = await render(nodes)
+    expect(changed.get('b')).toBe(initial.get('b'))
+    expect(changed.get('a')).toMatchObject({ status: 'failed', task: 'changed', trace: last.children })
+    expect(initial.get('a')?.trace).toHaveLength(1)
+    expect(await render([orphan, a, b, done, failed])).toBe(changed)
+    const moved = await render([orphan, b, a, done, failed])
+    expect([...moved.keys()]).toEqual(['b', 'a', 'c'])
+    expect(moved.get('a')).toBe(changed.get('a'))
+    expect((await render([b, a, done, failed], [])).get('a')?.status).toBe('failed')
+    const reordered = await render([old, b, a, failed, done], [])
+    expect([...reordered.keys()]).toEqual(['a', 'b'])
+    expect(reordered.get('a')?.status).toBe('completed')
+    const fallback = await render([a, b, old, done, failed])
+    expect(fallback.get('a')).toEqual({
+      status: 'failed',
+      task: 'failed',
+      trace: [],
+      technical: JSON.stringify({ childKey: 'a', id: 'failed' }, null, 2),
+    })
+    const history = [{ ...turn([]), trace: match('parent', 'a', nested) }]
+    const pair = await render([a, b], history)
+    childTurn.status = 'completed'
+    const updated = await render([a, b], history)
+    expect(updated.get('a')?.trace).toEqual([nested])
+    expect(updated.get('b')).toMatchObject({ status: 'completed', trace: [childTurn] })
+    expect(pair.get('a')?.trace).toMatchObject([{ children: [{ status: 'cancelled' }] }])
+    expect(pair.get('b')).toMatchObject({ status: 'cancelled', trace: [{ status: 'cancelled' }] })
+    expect([...(await render([orphan])).keys()]).toEqual(['c'])
+    expect((await render([])).size).toBe(0)
   })
 
   it('replaces same-ID stream and business states in place, one article per source ID', async () => {
