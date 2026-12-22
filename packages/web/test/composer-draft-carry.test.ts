@@ -381,7 +381,7 @@ it('shares attachment and composer session creation and carries the draft', asyn
     t: (key: string) => key,
     settingsText: (key: string) => key,
   } as unknown as Parameters<typeof createSubmissionController>[0]
-  const controller = createSubmissionController(context)
+  const controller = createSubmissionController(context, () => ({ setReferences: vi.fn() }))
   const attachment = controller.prepareAttachmentSession()
   const composer = controller.prepareComposerSession()
   await expect(attachment).resolves.toBe('created')
@@ -423,6 +423,7 @@ it('ignores a stale session opening after a different draft creates its session'
   }
   const controller = createSubmissionController(
     context as unknown as Parameters<typeof createSubmissionController>[0],
+    () => ({ setReferences: vi.fn() }),
   )
   const previous = controller.prepareComposerSession()
   binding.begin()

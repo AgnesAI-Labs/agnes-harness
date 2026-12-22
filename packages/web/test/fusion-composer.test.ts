@@ -92,6 +92,7 @@ function fixture(options?: { persist?: boolean; draftPreset?: string | undefined
     settingsText: (key: string) => key,
     composerRuntime: {
       getDraft: () => draft,
+      getDraftReferences: () => ({ files: [], skills: [] }),
       setDraft: (text: string) => {
         draft = text
       },
@@ -127,7 +128,7 @@ function fixture(options?: { persist?: boolean; draftPreset?: string | undefined
     draftView,
     binding,
     view: () => view,
-    controller: createSubmissionController(context),
+    controller: createSubmissionController(context, () => ({ setReferences: vi.fn() })),
   }
 }
 

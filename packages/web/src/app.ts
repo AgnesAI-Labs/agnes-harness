@@ -682,7 +682,7 @@ const composerController = createComposerController(
   commandController.resumeDeferredReturns,
   () => runtimePlatform,
 )
-const submissionController = createSubmissionController(appSessionContext)
+const submissionController = createSubmissionController(appSessionContext, () => composerDrafts)
 const sessionController = createSessionController(appSessionContext, sessionBinding)
 const turnController = createTurnController(appSessionContext)
 const readOnlyController = createReadOnlyController(appSessionContext, {

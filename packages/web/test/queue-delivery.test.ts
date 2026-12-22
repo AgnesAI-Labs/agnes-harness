@@ -5,11 +5,13 @@ import { SubmissionOwner } from '../src/app/submission-owner.js'
 
 import type { ContentBlock } from '@agnes/protocol'
 import { createClient, type JsonRpcMessage, memoryJournal, type PendingCommand } from '@agnes/sdk'
-import { localStorageJournal } from '@agnes/sdk/browser'
+import { JsonRpcError, localStorageJournal } from '@agnes/sdk/browser'
+import { fileMentionBlock, fileMentionOf } from '@agnes/web-ui'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createCommandController } from '../src/app/command-controller.js'
 import { showCommandFeedback } from '../src/app/command-feedback.js'
 import { createSubmissionController } from '../src/app/submission-controller.js'
+import { type ComposerDraftReferences, ComposerDrafts } from '../src/composer-drafts.js'
 import { enT, zhT } from './helpers/locale.js'
 
 // While the agent runs, Enter queues a follow-up (sent when the turn ends) and ⌘/Ctrl+Enter sends
@@ -48,12 +50,24 @@ function runningSession(facts: unknown[] = []) {
   }
 }
 
+const openDrafts = () => new ComposerDrafts(sessionStorage, 'synthetic')
+const empty = { files: [], skills: [] }
+const report = { path: '/synthetic/a/report.md', name: 'report.md', directory: false }
+const original = '@b/report.md @report.md $review'
+const selected = {
+  files: [{ ...report, path: '/synthetic/b/report.md', label: 'b/report.md' }, report],
+  skills: [{ name: 'review', source: { scope: 'workspace', rootKey: 'original' } }],
+}
+
 function submission(
   session: ReturnType<typeof runningSession>,
   draft = '补充一条',
   references: readonly { source: string; id: string; label: string }[] = [],
   attachments: ContentBlock[] = [],
+  inline: ComposerDraftReferences = empty,
 ) {
+  let owner: ComposerDrafts
+  const drafts = () => (owner ??= openDrafts())
   const sessionBinding = new SessionBindingOwner()
   const context = {
     current: session,
@@ -71,10 +85,15 @@ function submission(
       setDraft: vi.fn((value: string) => {
         draft = value
       }),
-      restoreAttachmentBlocks(value: ContentBlock[]) {
-        attachments = value
+      getDraftReferences: () => inline,
+      restoreDraftReferences(value: ComposerDraftReferences) {
+        inline = value
       },
-      getAttachmentBlocks: () => attachments,
+      restoreAttachmentBlocks(value: ContentBlock[]) {
+        // After a remount only the draft snapshot supplies inline file links.
+        attachments = value.filter((block) => !fileMentionOf(block))
+      },
+      getAttachmentBlocks: () => [...attachments, ...inline.files.map(fileMentionBlock)],
       clearImageBlocks() {
         attachments = []
       },
@@ -91,6 +110,7 @@ function submission(
     },
     configured: true,
     connected: true,
+    intentionalClose: false,
     selectedModelAvailable: () => true,
     permissionChangePending: false,
     permissionRefreshPending: false,
@@ -115,13 +135,19 @@ function submission(
     titleRefresh: { start: vi.fn() },
     live: { refresh: vi.fn() },
     clientModules: { locale: { getSnapshot: () => 'zh-CN' } },
-    composerDraftKey: 'draft',
+    get composerDraftKey() {
+      return drafts().key
+    },
     t: enT,
   }
   context.sessionBinding.attach(context.sessionBinding.capture(), { session: session as unknown as Session })
   return {
-    ...createSubmissionController(context as unknown as Parameters<typeof createSubmissionController>[0]),
+    ...createSubmissionController(
+      context as unknown as Parameters<typeof createSubmissionController>[0],
+      drafts,
+    ),
     context,
+    drafts,
   }
 }
 
@@ -336,49 +362,140 @@ it.each([
   ['followUp', 'remove'],
   ['followUp', 'sent'],
   ['steer', undefined],
-] as const)('sends once via %s with storage failure %s', async (method, failure) => {
+  ['prompt', 'pending'],
+  ['followUp', 'pending'],
+  ['steer', 'pending'],
+  ['prompt', 'rpc refusal'],
+  ['prompt', 'unknown error'],
+] as const)('sends once via %s unless blocked before dispatch: %s', async (method, scenario) => {
   const session = runningSession()
-  const { context, submitComposer } = submission(session)
+  const blocked = scenario === 'pending'
+  if (blocked)
+    session.pendingCommands.mockResolvedValue([
+      { commandId: 'prior', method: '_agnes/v1/submit', params: {} },
+    ])
+  if (scenario === 'rpc refusal') {
+    const reply = { code: -32603, message: 'Synthetic refusal' }
+    session.prompt.mockRejectedValueOnce(
+      new JsonRpcError(reply as ConstructorParameters<typeof JsonRpcError>[0]),
+    )
+  }
+  if (scenario === 'unknown error') session.prompt.mockRejectedValueOnce(new Error('unknown outcome'))
+  const failure = scenario === 'remove' || scenario === 'sent' ? scenario : undefined
+  const text = failure ? '补充一条' : original
+  const inline = failure ? empty : selected
+  const { context, submitComposer, drafts } = submission(session, text, [], [], inline)
   if (method === 'prompt') context.projection.opState = null
   const storage = draftStorage(context, failure)
-  storage.setItem(context.composerDraftKey, context.composerRuntime.getDraft())
+  storage.setItem(context.composerDraftKey, text)
+  drafts().setReferences(inline, text)
   const second = 'agnes-return:session:2'
   context.recoveredReturns.add(second)
   storage.setItem(second, 'pending')
   submitComposer({ steer: method === 'steer' })
+  const composer = context.composerRuntime
+  expect(composer.getDraft()).toBe('')
+  expect(storage.getItem(context.composerDraftKey)).toBe(failure === 'remove' ? '' : null)
+  if (!scenario) composer.setDraft(original)
+  expect(composer.getDraftReferences()).toEqual(empty)
+  expect(composer.getAttachmentBlocks()).toEqual([])
   await vi.waitFor(() => expect(context.submissions.sending).toBe(false))
-  expect(session[method]).toHaveBeenCalledWith([{ type: 'text', text: '补充一条' }], {
-    references: [],
-    ...(method === 'prompt' ? { titleLocale: 'zh-CN' } : {}),
-  })
   for (const route of ['prompt', 'followUp', 'steer'] as const)
-    expect(session[route]).toHaveBeenCalledTimes(route === method ? 1 : 0)
+    expect(session[route]).toHaveBeenCalledTimes(!blocked && route === method ? 1 : 0)
+  if (blocked || scenario === 'rpc refusal' || scenario === 'unknown error') {
+    const references = scenario === 'unknown error' ? empty : selected
+    expect(context.submissions.currentComposer?.snapshot.phase).toBe('failed')
+    expect(composer.getDraft()).toBe(original)
+    expect(composer.getDraftReferences()).toEqual(references)
+    expect(composer.getAttachmentBlocks()).toEqual(references.files.map(fileMentionBlock))
+    expect(drafts().readReferences()).toEqual(references)
+    expect(openDrafts().readWithReferences()).toEqual({ text: original, references })
+    expect(storage.getItem(second)).toBe('pending')
+    return
+  }
+  expect(session[method]).toHaveBeenCalledWith(
+    [{ type: 'text', text }, ...inline.files.map(fileMentionBlock)],
+    {
+      references: [],
+      ...(method === 'prompt' ? { titleLocale: 'zh-CN' } : {}),
+    },
+  )
   expect(storage.getItem(second)).toBe('sent')
   expect(context.submissions.currentComposer?.snapshot.phase).toBe('accepted')
-  expect(context.composerRuntime.getDraft()).toBe('')
-  expect(storage.getItem(context.composerDraftKey)).toBe(failure === 'remove' ? '' : null)
+  expect(composer.getDraft()).toBe(failure ? '' : original)
+  expect(composer.getDraftReferences()).toEqual(empty)
+  expect(drafts().readReferences()).toEqual(empty)
+  expect(openDrafts().readReferences()).toEqual(empty)
   expect(context.showError).not.toHaveBeenCalled()
   expect(storage.getItem(returned)).toBe(failure === 'sent' ? 'pending' : 'sent')
   expect(storage.getItem(other)).toBe('pending')
 })
 
-it.each(['new edit', '/btw private'])(
-  'restores a refused follow-up alongside %s even when draft storage fails',
-  async (later) => {
+const nextFile = { path: '/synthetic/next.md', name: 'next.md', directory: false }
+const nextSkill = { name: 'review', source: { scope: 'workspace', rootKey: 'new' } }
+
+it.each([
+  ['new edit', undefined],
+  ['new edit', 'draft'],
+  ['/btw private', undefined],
+  ['/btw private', 'draft'],
+  ['new attachment', undefined],
+  ['uploading', undefined],
+  ['@next.md', undefined],
+  ['$review', undefined],
+  ['disconnect', undefined],
+  ['switch', undefined],
+] as const)(
+  'keeps the right draft references after a refused follow-up alongside %s (storage failure: %s)',
+  async (later, failure) => {
     const session = runningSession()
     const refusal = Object.assign(new Error('follow-up refused'), { data: { code: 'SESSION_NOT_RUNNING' } })
-    session.followUp.mockRejectedValueOnce(refusal)
     const file = { type: 'file', name: 'test.txt', mimeType: 'text/plain', data: 'eA==' } as const
     const reference = { source: 'session', id: 'prior', label: 'Earlier discussion' }
-    const { context, submitComposer } = submission(session, 'original', [reference], [file])
-    const storage = draftStorage(context, 'draft')
+    const { context, submitComposer, drafts } = submission(session, original, [reference], [file], selected)
+    const storage = draftStorage(context, failure)
+    const composer = context.composerRuntime
+    drafts().setReferences(selected, original)
+    session.followUp.mockImplementationOnce(async () => {
+      if (later === 'disconnect') context.intentionalClose = true
+      if (later === 'switch') context.sessionBinding.begin('other')
+      throw refusal
+    })
     submitComposer()
-    context.composerRuntime.setDraft(later)
-    await vi.waitFor(() => expect(context.submissions.sending).toBe(false))
+    const sending = context.submissions.currentComposer
+    composer.setDraft(later)
+    const next = {
+      files: later === '@next.md' ? [nextFile] : [],
+      skills: later === '$review' ? [nextSkill] : [],
+    }
+    composer.restoreDraftReferences(next)
+    drafts().setReferences(next, later)
+    if (later === 'new attachment') composer.restoreAttachmentBlocks([returnedFile(2)])
+    if (later === 'uploading') composer.hasPendingImages = () => true
+    await vi.waitFor(() => expect(sending?.snapshot).toEqual({ phase: 'refused', error: refusal }))
     expect(session.followUp).toHaveBeenCalledTimes(1)
-    expect(context.submissions.currentComposer?.snapshot).toEqual({ phase: 'refused', error: refusal })
-    expect(context.composerRuntime.getDraft()).toBe(later.startsWith('/btw') ? later : `original\n${later}`)
-    expect(context.composerRuntime.getAttachmentBlocks()).toEqual([file])
+    if (later === 'disconnect' || later === 'switch') {
+      expect(composer.getDraft()).toBe(later)
+      expect(composer.getDraftReferences()).toEqual(empty)
+      expect(drafts().readReferences()).toEqual(empty)
+      expect(openDrafts().readReferences()).toEqual(empty)
+      return
+    }
+    const aside = later === '/btw private'
+    const text = aside ? original : `${original}\n${later}`
+    const keepNew = later === 'new attachment' || later === 'uploading' || later === '@next.md'
+    const references = {
+      files: keepNew ? next.files : selected.files,
+      skills: later === '$review' ? next.skills : selected.skills,
+    }
+    expect(composer.getDraft()).toBe(aside ? later : text)
+    expect(composer.getDraftReferences()).toEqual(aside ? empty : references)
+    expect(composer.getAttachmentBlocks()).toEqual([
+      ...(later === 'new attachment' ? [returnedFile(2)] : keepNew ? [] : [file]),
+      ...(aside ? [] : references.files.map(fileMentionBlock)),
+    ])
+    expect(drafts().readReferences()).toEqual(references)
+    if (!failure) expect(openDrafts().readWithReferences()).toEqual({ text, references })
     expect(context.references.getSnapshot()).toEqual([reference])
     expect(context.showError).toHaveBeenCalledWith(refusal)
     expect(storage.getItem(returned)).toBe('pending')
@@ -548,11 +665,22 @@ it.each(['overloaded', 'uncertain'] as const)(
   async (outcome) => {
     const s = await auditSession(outcome)
     try {
-      const controller = submission(s.session as unknown as ReturnType<typeof runningSession>, 'run once')
+      const controller = submission(
+        s.session as unknown as ReturnType<typeof runningSession>,
+        original,
+        [],
+        [],
+        selected,
+      )
       const storage = draftStorage(controller.context, 'unavailable')
+      controller.drafts().setReferences(selected, original)
       controller.submitComposer()
       await vi.waitFor(() => expect(controller.context.submissions.sending).toBe(false))
-      expect(controller.context.composerRuntime.getDraft()).toBe('')
+      const composer = controller.context.composerRuntime
+      expect(composer.getDraft()).toBe('')
+      expect(composer.getDraftReferences()).toEqual(empty)
+      expect(controller.drafts().readReferences()).toEqual(empty)
+      expect(openDrafts().readReferences()).toEqual(empty)
       expect(controller.context.showError).not.toHaveBeenCalled()
       expect(storage.getItem(returned)).toBe('pending')
       expect(s.attempts).toHaveLength(1)
@@ -561,7 +689,8 @@ it.each(['overloaded', 'uncertain'] as const)(
         enT(outcome === 'uncertain' ? 'app.command.unconfirmed' : 'app.command.pending'),
       )
       // Even explicitly retyping cannot create a second command while the SDK owns the first.
-      controller.context.composerRuntime.setDraft('run once')
+      composer.setDraft(original)
+      expect(composer.getAttachmentBlocks()).toEqual([])
       controller.submitComposer()
       await vi.waitFor(() => expect(controller.context.submissions.sending).toBe(false))
       expect(s.attempts).toHaveLength(1)

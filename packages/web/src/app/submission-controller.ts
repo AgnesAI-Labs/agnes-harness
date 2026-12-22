@@ -13,7 +13,7 @@ import {
   userImagePolicy,
   validateUserAttachments,
 } from '@agnes/protocol'
-import { type Session, unresolvedSubmission } from '@agnes/sdk/browser'
+import { JsonRpcError, type Session, unresolvedSubmission } from '@agnes/sdk/browser'
 import { yoloEnabled } from '@agnes/web-admin/permission-picker'
 import {
   applicationWorkDraft,
@@ -24,6 +24,7 @@ import {
 import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation/plan-mode'
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
+import type { ComposerDraftReferences, ComposerDrafts } from '../composer-drafts.js'
 import { showCommandFeedback } from './command-feedback.js'
 import { FUSION_BUNDLE, FUSION_PRESET, plannerModel } from './fusion-selection.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
@@ -99,6 +100,7 @@ export function createSubmissionController(
     | 't'
     | 'titleRefresh'
   >,
+  drafts: () => Pick<ComposerDrafts, 'setReferences'>,
 ) {
   let openingSession:
     | {
@@ -398,7 +400,12 @@ export function createSubmissionController(
     ]
     submitBlocks(content, referenceSelections, {
       ...(options.steer ? { steer: true } : {}),
-      composer: { draft: originalDraft, attachments, references: selectedReferences },
+      composer: {
+        draft: originalDraft,
+        inline: context.composerRuntime.getDraftReferences(),
+        attachments,
+        references: selectedReferences,
+      },
     })
   }
 
@@ -475,6 +482,7 @@ export function createSubmissionController(
       /** Composer sends own the draft and attachments; a retry leaves them alone. */
       composer?: {
         draft: string
+        inline: ComposerDraftReferences
         attachments: ReturnType<typeof context.composerRuntime.getAttachmentBlocks>
         references: readonly ReferenceCandidate[]
       }
@@ -510,11 +518,16 @@ export function createSubmissionController(
     const submission = context.submissions.beginComposer(!busy)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
+    const runtime = context.composerRuntime
     let cleared = false
+    let sendAttempted = false
     const clearComposer = () => {
       cleared = true
-      context.composerRuntime.setDraft('')
-      context.composerRuntime.clearImageBlocks()
+      const empty = { files: [], skills: [] }
+      runtime.setDraft('')
+      runtime.clearImageBlocks()
+      runtime.restoreDraftReferences(empty)
+      drafts().setReferences(empty)
       context.references.clear()
       updateDraftStorage(context.composerDraftKey, null)
     }
@@ -576,6 +589,7 @@ export function createSubmissionController(
       }
       if (!context.submissions.isCurrent(submission, session))
         throw new Error(context.t('app.error.sessionChanged'))
+      sendAttempted = true
       const result = await (busy
         ? steer
           ? session.steer(content, { references: referenceSelections })
@@ -606,20 +620,32 @@ export function createSubmissionController(
           // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
           // already accepted. That is not a failed send, so the sent text must not come back as a draft.
           if (composer && cleared && !context.intentionalClose && !unresolvedSubmission(error)) {
-            const laterDraft = context.composerRuntime.getDraft()
-            if (parseSideQuestion(laterDraft) !== undefined) {
-              // Keep the failed main prompt retrievable without appending a private question to it.
-              updateDraftStorage(context.composerDraftKey, composer.draft)
-            } else if (composer.draft) {
-              const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
-              context.composerRuntime.setDraft(restoredDraft)
-              updateDraftStorage(context.composerDraftKey, restoredDraft)
+            const laterDraft = runtime.getDraft()
+            const later = runtime.getDraftReferences()
+            const restoreAttachments =
+              !later.files.length && !runtime.getAttachmentBlocks().length && !runtime.hasPendingImages()
+            const aside = parseSideQuestion(laterDraft) !== undefined
+            const text = aside ? composer.draft : [composer.draft, laterDraft].filter(Boolean).join('\n')
+            if (!aside && composer.draft) runtime.setDraft(text)
+            if (aside || composer.draft) updateDraftStorage(context.composerDraftKey, text)
+            if (restoreAttachments) runtime.restoreAttachmentBlocks(composer.attachments)
+            let visible = later
+            if (!sendAttempted || submission.snapshot.phase === 'refused' || error instanceof JsonRpcError) {
+              if (!aside) {
+                visible = {
+                  files: restoreAttachments ? composer.inline.files : later.files,
+                  skills: [
+                    ...composer.inline.skills.filter(
+                      (skill) => !later.skills.some((next) => next.name === skill.name),
+                    ),
+                    ...later.skills,
+                  ],
+                }
+              }
+              // A private question stays visible, but only the main draft belongs in storage.
+              drafts().setReferences(aside ? composer.inline : visible, text)
             }
-            if (
-              !context.composerRuntime.getAttachmentBlocks().length &&
-              !context.composerRuntime.hasPendingImages()
-            )
-              context.composerRuntime.restoreAttachmentBlocks(composer.attachments)
+            runtime.restoreDraftReferences(visible)
             context.references.restore([...composer.references, ...context.references.getSnapshot()])
           }
           if (!unresolvedSubmission(error)) context.showError(error)
