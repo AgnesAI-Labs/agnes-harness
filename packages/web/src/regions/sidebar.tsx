@@ -25,6 +25,7 @@ import { BackendSessionGroups } from '../backends/workbench-groups.js'
 import { workbenchCatalog } from '../backends/workbench-locale.js'
 import { SessionNavigation } from '../navigation.js'
 import { sidebarGrouping } from '../sidebar-grouping.js'
+import { ArchiveSearchProvider } from '../sidebar-session-list.js'
 import { ApplicationSwitch } from './application-switch.js'
 import {
   type EmptyStateRegionMount,
@@ -220,15 +221,17 @@ export function mountSidebarRegion(
       children: DSH_SIDEBAR_CHILDREN,
     },
     () => (
-      <SidebarDshFrame
-        handle={handle}
-        state={state}
-        running={running}
-        marks={marks}
-        {...(options.actions === undefined ? {} : { actions: options.actions })}
-        dependencies={sidebarDependencies}
-        profileApprovals={options.profileApprovals}
-      />
+      <ArchiveSearchProvider>
+        <SidebarDshFrame
+          handle={handle}
+          state={state}
+          running={running}
+          marks={marks}
+          {...(options.actions === undefined ? {} : { actions: options.actions })}
+          dependencies={sidebarDependencies}
+          profileApprovals={options.profileApprovals}
+        />
+      </ArchiveSearchProvider>
     ),
   )
   const removeBuiltin = registry.register(

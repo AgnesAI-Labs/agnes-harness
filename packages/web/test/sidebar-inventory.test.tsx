@@ -1,9 +1,11 @@
 /** @vitest-environment happy-dom */
 
+import { Context } from '@agnes/cordis'
 import type { PageSessionMeta, WorkspaceEntry } from '@agnes/protocol'
+import { SlotRegistry } from '@agnes/web-client'
 import { mountRegion } from '@agnes/web-ui'
 import type { ReactElement } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   type ChannelCaller,
   registerChannelCaller,
@@ -17,13 +19,14 @@ import {
   SessionListTools,
   SessionSearchButton,
 } from '../src/regions/session-tools.js'
+import { mountSidebarRegion } from '../src/regions/sidebar.js'
 import { type SessionInventoryApi, sessionInventory } from '../src/session-inventory.js'
 import { resetCollapsedGroups, resetExpandedGroups } from '../src/sidebar-collapse.js'
 import { sidebarGrouping } from '../src/sidebar-grouping.js'
 import { groupInventoryRows, sortSessionsByActivity } from '../src/sidebar-groups.js'
 import { sidebarOrder } from '../src/sidebar-order.js'
 import { relativeTime } from '../src/sidebar-rendering.js'
-import { zhT } from './helpers/locale.js'
+import { zhLocaleService, zhT } from './helpers/locale.js'
 
 type Row = PageSessionMeta['items'][number]
 
@@ -631,37 +634,87 @@ describe('session navigation', () => {
     },
   )
 
-  it('searches the remaining archive once before declaring no matches', async () => {
+  it('searches both sidebar slots and reads the remaining archive once before declaring no matches', async () => {
     const pending = deferredPage()
-    const { list } = bind([row('beta', { archived: true, title: '预算' })], 'more')
-    list
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce({ items: [row('alpha', { archived: true, title: '季度复盘' })] })
+    const chat = (id: string) => row(id, { archived: true, cwd: '/chats' })
+    const { list } = bind([chat('OldChat'), row('Proj', { archived: true })], 'more')
+    list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [chat('NewChat')] })
+    sidebarGrouping.setGrouping('list')
     sessionInventory.setMode('archived')
-    const host = mount(
-      <SessionNavigation options={options([], [workspace('/workspace', '主工作区')])} t={zhT} />,
-    )
-    await vi.waitFor(() => expect(host.querySelector('[data-session="beta"]')).not.toBeNull())
-    const search = host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
-    if (!search) throw new Error('the archived search did not render')
-    type(search, '季')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const slots = new SlotRegistry(ctx)
+    const locale = zhLocaleService(ctx)
+    const host = document.createElement('aside')
+    document.body.append(host)
+    const chats: WorkspaceEntry = { ...workspace('/chats', 'chats'), kind: 'chats' }
+    const state = {
+      sessions: [],
+      workspaces: [workspace('/workspace', '主工作区'), chats],
+      labels: new Map(),
+      sessionPending: false,
+      newDisabled: false,
+    }
+    const mountSidebar = () => mountSidebarRegion(slots, host, { state }, locale)
+    const sidebar = mountSidebar()
+    cleanups.push(sidebar.dispose)
+    const search = () => host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
+    const visible = (...ids: string[]) =>
+      vi.waitFor(() => {
+        const rows = host.querySelectorAll<HTMLElement>('[data-session]')
+        expect([...rows].map((node) => node.dataset.session).sort()).toEqual(ids.sort())
+      })
+    const filter = (query: string, ...ids: string[]) => {
+      const input = search()
+      if (!input) throw new Error('the archived search did not render')
+      type(input, query)
+      return visible(...ids)
+    }
+    await visible('OldChat', 'Proj')
+    await filter('Proj', 'Proj')
     await vi.waitFor(() => expect(host.querySelector('[aria-busy="true"]')).not.toBeNull())
-    type(search, '季度')
-    await vi.waitFor(() => expect(search.value).toBe('季度'))
+    await filter('NewChat')
     expect(host.querySelector('.agh-empty-state')).toBeNull()
     pending.resolve({ items: [row('other', { archived: true })], next: 'last' })
-    await vi.waitFor(() => expect(host.querySelector('[data-session="alpha"]')).not.toBeNull())
-    expect(host.querySelector('[data-session="beta"]')).toBeNull()
+    await visible('NewChat')
+    expect(host.querySelector('.sidebar-leading [data-session="NewChat"]')).not.toBeNull()
+    expect(host.querySelector('.agh-empty-state')).toBeNull()
     expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'more', 'last'])
-
-    type(search, '不存在')
-    await vi.waitFor(() =>
-      expect(host.querySelector('.agh-empty-state')?.textContent).toContain('没有匹配的已归档会话。'),
-    )
-    // 搜索无匹配时不提供「查看其他会话」：搜索框才是退路。
+    sidebarGrouping.setGrouping('workspace')
+    await vi.waitFor(() => expect(host.querySelector('[data-section="chats"]')).not.toBeNull())
+    await visible('NewChat')
+    sidebarGrouping.setGrouping('list')
+    await vi.waitFor(() => expect(host.querySelector('.sidebar-leading')).not.toBeNull())
+    await visible('NewChat')
+    await filter('主工作区', 'Proj', 'other')
+    await filter('不存在')
+    expect(host.querySelector('.agh-empty-state')?.textContent).toContain('没有匹配的已归档会话。')
     expect([...host.querySelectorAll('button')].map((button) => button.textContent)).not.toContain(
       '查看其他会话',
     )
+    const all = ['OldChat', 'Proj', 'other', 'NewChat']
+    const expectUnfiltered = async () => {
+      await visible(...all)
+      expect(search()?.value).toBe('')
+    }
+    await filter('', ...all)
+    await filter('Proj', 'Proj')
+    sessionInventory.setMode('all')
+    await vi.waitFor(() => expect(search()).toBeNull())
+    sessionInventory.setMode('archived')
+    await expectUnfiltered()
+    await filter('Proj', 'Proj')
+    const unbind = bindNavigationHistory({ ...sessionInventory })
+    cleanups.push(unbind)
+    sidebar.update({ ...state, currentId: 'Proj' })
+    await expectUnfiltered()
+    unbind()
+    sidebar.update(state)
+    await expectUnfiltered()
+    await filter('Proj', 'Proj')
+    sidebar.dispose()
+    cleanups.push(mountSidebar().dispose)
+    await expectUnfiltered()
   })
 
   it('remembers the grouping and the filter across a remount', async () => {

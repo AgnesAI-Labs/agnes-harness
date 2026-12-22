@@ -8,8 +8,11 @@ import {
   sortSessionsByRecency,
 } from '@agnes/web-units/shell'
 import {
+  createContext,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -560,6 +563,28 @@ export function WorkspaceSessions({ options, t }: { options: SidebarNavigationOp
   )
 }
 
+function useArchiveSearchState() {
+  return useState<{ history: typeof navigationHistory; query: string }>()
+}
+
+const ArchiveSearchContext = createContext<ReturnType<typeof useArchiveSearchState> | null>(null)
+
+export function ArchiveSearchProvider({ children }: { children: ReactNode }) {
+  const state = useArchiveSearchState()
+  return <ArchiveSearchContext.Provider value={state}>{children}</ArchiveSearchContext.Provider>
+}
+
+function useArchiveSearch(history: typeof navigationHistory, leading: boolean, searching: boolean) {
+  const localSearch = useArchiveSearchState()
+  const [search, setSearch] = useContext(ArchiveSearchContext) ?? localSearch
+  const query = searching && search?.history === history ? search.query : ''
+  useLayoutEffect(() => {
+    if (leading || !searching) return
+    return () => setSearch((current) => (current?.history === history ? undefined : current))
+  }, [history, leading, searching, setSearch])
+  return [query, (value: string) => setSearch({ history, query: value })] as const
+}
+
 /** Flat and archive-inclusive views order the currently available rows by activity. */
 export function InventorySessions({
   options,
@@ -582,11 +607,11 @@ export function InventorySessions({
     channelBindingsStore.getSnapshot,
   )
   const channelBadges = channelBindings.available ? channelBindings.bySession : undefined
-  const [query, setQuery] = useState('')
   const [, redraw] = useState(0)
   const { nameOf } = workspaceNames(options, t)
   const searching = mode === 'archived'
-  const needle = searching ? query.trim().toLocaleLowerCase() : ''
+  const [query, setQuery] = useArchiveSearch(history, leading, searching)
+  const needle = query.trim().toLocaleLowerCase()
   const { section, failed, more, loadMore, retry, complete } = useInventoryPaging(
     history,
     view,
