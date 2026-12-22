@@ -141,6 +141,7 @@ const ACTIVE_METHODS = new Set([
   'setPreset',
   'setToolFilter',
   'setModel',
+  'setModelIfCurrent',
   'setYolo',
   'manualCompact',
   'decideApproval',

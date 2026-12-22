@@ -39,6 +39,8 @@ import {
   type SessionProjectUIOpeningParams,
   type SessionProjectUIParams,
   type SessionProjectUIPatchParams,
+  type SessionSetModelParams,
+  type SessionSetModelResult,
   type SessionSetToolFilterResult,
   type SessionToolFilterRequest,
   type SessionUndoPreviewResult,
@@ -47,8 +49,6 @@ import {
   type SessionWorkspaceChangesResult,
   type SessionWorkspaceListResult,
   type SessionWorkspaceReadResult,
-  type SlotName,
-  type ThinkingLevel,
   type TurnEndReason,
   toAcpPrompt,
   toAcpStopReason,
@@ -637,18 +637,16 @@ export class Session {
     })
   }
 
-  setModel(sel: {
-    slot: SlotName
-    route: string
-    model: string
-    thinking?: ThinkingLevel | null
-    contextWindow?: number | null
-  }): Promise<EffectiveFromResult> {
-    return this.client.call<EffectiveFromResult>('_agnes/v1/session.setModel', {
+  async setModel(sel: Omit<SessionSetModelParams, 'sessionId' | 'permissionReceipt'>) {
+    const conditional = sel.ifModelSwitch !== undefined
+    const result = await this.client.call<SessionSetModelResult>('_agnes/v1/session.setModel', {
       sessionId: this.id,
       ...sel,
       ...scoped.configurationReceipt(this),
     })
+    if (conditional && result.modelSwitch?.seq !== result.effectiveFromSeq)
+      throw new ProtocolViolation('Missing or mismatched model switch reference')
+    return result
   }
 
   setYolo(enabled: boolean): Promise<EffectiveFromResult> {

@@ -837,7 +837,9 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionLegacyListParams: AgnesGen.SessionLegacyListParams,
   PageSessionMeta: AgnesGen.PageSessionMeta,
   SessionSetPresetParams: AgnesGen.SessionSetPresetParams,
+  ModelSwitchRef: AgnesGen.ModelSwitchRef,
   SessionSetModelParams: AgnesGen.SessionSetModelParams,
+  SessionSetModelResult: AgnesGen.SessionSetModelResult,
   SessionSetYoloParams: AgnesGen.SessionSetYoloParams,
   SessionToolFilterName: AgnesGen.SessionToolFilterName,
   SessionToolFilterNames: AgnesGen.SessionToolFilterNames,
@@ -5541,9 +5543,31 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'setPreset params: sessionId + the preset name to switch to',
   },
-  SessionSetModelParams: {
-    valid: { sessionId: 's', slot: 'primary', route: 'r1', model: 'claude-sonnet-5', thinking: 'high' },
+  ModelSwitchRef: {
+    valid: { seq: 1, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' },
+    invalid: [{ seq: 0, id: 'id' }, { seq: 1, id: '' }, { seq: 1 }, { seq: 1, id: 'id', slot: 'primary' }],
+    note: 'A positive ledger sequence and its event id identify a switch.',
+  },
+  SessionSetModelResult: {
+    valid: { effectiveFromSeq: 1, modelSwitch: { seq: 1, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' } },
     invalid: [
+      { effectiveFromSeq: 0 },
+      { effectiveFromSeq: 1, modelSwitch: null },
+      { effectiveFromSeq: 1, modelSwitch: { seq: 1 } },
+    ],
+    note: 'Only conditional switches include a non-null event reference.',
+  },
+  SessionSetModelParams: {
+    valid: {
+      sessionId: 's',
+      slot: 'primary',
+      route: 'r1',
+      model: 'claude-sonnet-5',
+      thinking: 'high',
+      ifModelSwitch: null,
+    },
+    invalid: [
+      { sessionId: 's', slot: 'primary', route: 'r1', model: 'm', ifModelSwitch: { seq: 1 } },
       { sessionId: 's', slot: 'primary2', route: 'r1', model: 'claude-sonnet-5' }, // not in SlotName
       { sessionId: 's', slot: 'primary', model: 'claude-sonnet-5' }, // missing required route
       { sessionId: 's', slot: 'primary', route: 'r1', model: 'claude-sonnet-5', thinking: 'extreme' }, // not in ThinkingLevel
@@ -5605,7 +5629,7 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       {}, // missing required effectiveFromSeq
       { effectiveFromSeq: 0 }, // boundary: one below minimum:1
     ],
-    note: 'the common result of setPreset/setModel: the seq the switch takes effect from',
+    note: 'the common result of setPreset/setYolo: the seq the switch takes effect from',
   },
   SeqResult: {
     valid: { seq: 1 },
@@ -11577,7 +11601,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/session.setModel': {
     fileId: AGNES_ID,
     params: 'SessionSetModelParams',
-    result: 'EffectiveFromResult',
+    result: 'SessionSetModelResult',
   },
   '_agnes/v1/session.setYolo': {
     fileId: AGNES_ID,
@@ -13531,7 +13555,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/pluginStreams.endpoint': AGNES_SAMPLES.PluginStreamsEndpointResult as Sample,
   '_agnes/v1/surfaces.mounts': AGNES_SAMPLES.SurfacesMountsResult as Sample,
   '_agnes/v1/session.setPreset': AGNES_SAMPLES.EffectiveFromResult as Sample,
-  '_agnes/v1/session.setModel': AGNES_SAMPLES.EffectiveFromResult as Sample,
+  '_agnes/v1/session.setModel': AGNES_SAMPLES.SessionSetModelResult as Sample,
   '_agnes/v1/session.setYolo': AGNES_SAMPLES.EffectiveFromResult as Sample,
   '_agnes/v1/session.setToolFilter': AGNES_SAMPLES.SessionSetToolFilterResult as Sample,
   initialize: ACP_SAMPLES.InitializeResponse as Sample,

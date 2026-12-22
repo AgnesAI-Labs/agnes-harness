@@ -2,9 +2,17 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeModel, ScriptedProvider } from '@agnes/ai/testkit'
+import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import { type HostSession, hostInspectionSource } from '@agnes/host'
-import { MAX_FRAME_BYTES, toAcpPrompt, UI_PROJECTION_MAX_BYTES, type UITimeline } from '@agnes/protocol'
-import { describe, expect, it, vi } from 'vitest'
+import {
+  MAX_FRAME_BYTES,
+  type SessionSetModelResult,
+  toAcpPrompt,
+  UI_PROJECTION_MAX_BYTES,
+  type UITimeline,
+} from '@agnes/protocol'
+import { assert, describe, expect, it, vi } from 'vitest'
+import { CommandQueue } from '../src/local/command-queue.js'
 import { diffUITimeline } from '../src/local/methods/agnes.js'
 import { RegistryLister, SessionRegistry } from '../src/local/sessions.js'
 import { openTestHost, say } from './host.js'
@@ -912,7 +920,12 @@ describe('session extras: list, preset/model switching and durable fork', () => 
       models: [fakeModel({ id: 'm1', route: 'gw' })],
     })
     const h = await openTestHost({ provider })
-    const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5 })
+    const sessionOwnership = new MemorySessionPrincipalOwnership()
+    let onQueued: (() => void) | undefined
+    const commandQueue = new CommandQueue(undefined, (depth) => {
+      if (depth > 0) onQueued?.()
+    })
+    const ep = h.endpoint({ clock: () => Date.now(), pollMs: 5, sessionOwnership, commandQueue })
     await ep.handle(init)
     // The fixture profile declares gw/m1 and this provider publishes that same pair. Do not open a
     // private Host session merely to rediscover it: doing so creates an authoritative session fact
@@ -927,22 +940,67 @@ describe('session extras: list, preset/model switching and durable fork', () => 
       method: 'session/new',
       params: { cwd: h.dataDir, mcpServers: [] },
     })) as { result: { sessionId: string } }
-    const ok = await ep.handle({
-      jsonrpc: '2.0',
-      id: 3,
-      method: '_agnes/v1/session.setModel',
-      params: { sessionId, slot: 'primary', route, model },
+    const live = h.host.kernel.sessions.get(sessionId)
+    if (!live) throw new Error('session not opened')
+    let id = 2
+    const select = async (extra: Record<string, unknown>) =>
+      (await ep.handle({
+        jsonrpc: '2.0',
+        id: ++id,
+        method: '_agnes/v1/session.setModel',
+        params: { sessionId, slot: 'primary', route, model, ...extra },
+      })) as { result?: SessionSetModelResult; error?: { code: number; data: unknown } }
+    const owner = sessionOwnership.resolve(sessionId)
+    assert.isDefined(owner)
+    onQueued = () => sessionOwnership.withdraw(sessionId, owner.principalId)
+    expect((await select({ ifModelSwitch: null })).error?.code).toBe(-32006)
+    onQueued = undefined
+    expect(sessionOwnership.activateNew(sessionId, owner.principalId)).toBe(true)
+    const first = (await select({ ifModelSwitch: null })).result
+    assert.isDefined(first)
+    const ifModelSwitch = first.modelSwitch
+    assert.isDefined(ifModelSwitch)
+    expect(ifModelSwitch).toEqual({ seq: first.effectiveFromSeq, id: expect.any(String) })
+    const conflict = { code: -32011, data: { code: 'MODEL_SWITCH_CONFLICT' } }
+    expect((await select({ ifModelSwitch: null, model: 'ghost' })).error?.code).toBe(-32008)
+    expect(
+      (await select({ ifModelSwitch: null, model: 'ghost', permissionReceipt: 'x'.repeat(36) })).error?.code,
+    ).toBe(-32006)
+    const race = await Promise.all([select({ ifModelSwitch }), select({ ifModelSwitch })])
+    const winner = race.find((r) => r.result)?.result
+    assert.isDefined(winner)
+    assert.isDefined(winner.modelSwitch)
+    expect(race.find((r) => r.error)?.error).toMatchObject(conflict)
+    const rows = await live.scan({ type: 'x/core/model-switch', order: 'asc', limit: 10 })
+    expect(rows.map(({ seq, id }) => ({ seq, id }))).toEqual([ifModelSwitch, winner.modelSwitch])
+    const write = live.setModel.bind(live)
+    vi.spyOn(live, 'setModel').mockImplementationOnce(async (sel) => {
+      const seq = await write(sel)
+      await write({ slot: 'primary', route, model })
+      return seq
     })
-    expect(ok).toMatchObject({ result: { effectiveFromSeq: expect.any(Number) } })
-    // Same route, a model id the provider never published under it - validateModelSwitch throws
-    // E_MODEL_UNSUPPORTED, collapsed by mapCore to the same -32008.
-    const rejected = await ep.handle({
-      jsonrpc: '2.0',
-      id: 4,
-      method: '_agnes/v1/session.setModel',
-      params: { sessionId, slot: 'primary', route, model: 'ghost' },
+    const own = (await select({ ifModelSwitch: winner.modelSwitch })).result
+    assert.isDefined(own)
+    assert.isDefined(own.modelSwitch)
+    const [event] = await live.scan({
+      type: 'x/core/model-switch',
+      fromSeq: own.effectiveFromSeq,
+      order: 'asc',
+      limit: 1,
     })
-    expect(rejected).toMatchObject({ error: { code: -32008 } })
+    assert.isDefined(event)
+    expect(own.modelSwitch).toEqual({ seq: own.effectiveFromSeq, id: event.id })
+    expect((await select({ ifModelSwitch: own.modelSwitch })).error).toMatchObject(conflict)
+    const scan = live.scan.bind(live)
+    const missing = vi
+      .spyOn(live, 'scan')
+      .mockImplementation((q) => (q.type === 'x/core/model-switch' ? Promise.resolve([]) : scan(q)))
+    expect((await select({ slot: 'escalation', ifModelSwitch: null })).error?.code).toBe(-32603)
+    missing.mockRestore()
+    expect((await select({ slot: 'escalation', ifModelSwitch: null })).error).toMatchObject(conflict)
+    const ok = await select({})
+    expect(ok.result).toEqual({ effectiveFromSeq: expect.any(Number) })
+    expect((await select({ model: 'ghost' })).error?.code).toBe(-32008)
     await ep.close()
     await h.close()
   })

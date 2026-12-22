@@ -86,6 +86,12 @@ Web 账户设置可为所选模型保存 `defaultSettings`：`thinking` 只能�
 
 API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`、`contextWindow`。同一模型下省略字段会保留会话当前值；`thinking: null` 恢复 Provider 自动思考，`contextWindow: null` 恢复目录容量。`_agnes/v1/config.save` 和 OAuth `commit` 接收 `defaultSettings`，省略时保留已保存默认值，传 `{}` 清除。配置与模型列表接口返回能力和默认值，会话用量投影返回当前生效配置。
 
+如果多个客户端都能切换模型，可以在调用 `Session.setModel` 或 `_agnes/v1/session.setModel` 时传入 `ifModelSwitch`，避免覆盖别人的选择。传入 `null` 时，系统会检查当前会话自身的历史。只有目标槽位的模型和会话预设都未切换过，才会执行这次切换。要在上次选择的基础上继续调整，请传入该槽位上次返回的 `modelSwitch`（`{ seq, id }`）。再次切换同一槽位或更换预设都会使这个标识失效。切换其他槽位不会影响它。
+
+条件切换成功后，接口会返回 `effectiveFromSeq` 和本次切换事件的标识 `modelSwitch`。省略 `ifModelSwitch` 时，接口仍按原方式直接切换，只返回 `effectiveFromSeq`。
+
+只有错误为 `SEMANTIC_REJECTED`（`-32011`）且 `data.code` 为 `MODEL_SWITCH_CONFLICT` 时，才表示发生了切换冲突。请先刷新会话，再决定是否重试。旧版 daemon 或 worker 可能不支持条件切换。如果请求失败或响应缺少事件标识，请勿去掉条件重试。
+
 凭据形式为 `secret://namespace/name`；文件/env/vault adapter 是不同部署面。不要将演示配置里的假 token 复制到真实服务，也不要在 browser `publicConfig`、工具输出或环境 dump 中暴露真实值。
 
 包导出的 [preset 定义](../../packages/protocol/schema/preset.json) 可用正安全整数配置 `model.max_tokens`，例如 `model: { max_tokens: 32768 }`。它设置主模型单次请求的输出额度，与模型目录容量分开。省略时，DeepSeek 直连使用受目录容量约束的 32768，Agnes 路由使用目录额度，其他路由沿用 Provider 默认值。请求 hook 可覆盖它，任务树预算仍可压低额度，应使用所选 Provider 支持的值。该字段属于 preset 定义，不属于 profile 的 `presets` 选择字段或 profile 顶层 `model` 字段。现有会话保留创建时解析的 preset。

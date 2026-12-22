@@ -60,6 +60,7 @@ export type SessionMethod =
   | 'setPreset'
   | 'setToolFilter'
   | 'setModel'
+  | 'setModelIfCurrent'
   | 'setYolo'
   | 'manualCompact'
   | 'decideApproval'

@@ -7170,6 +7170,15 @@
         }
       }
     },
+    "ModelSwitchRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "id"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
     "SessionSetModelParams": {
       "type": "object",
       "additionalProperties": false,
@@ -7195,7 +7204,19 @@
           "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 9007199254740991
+        },
+        "ifModelSwitch": {
+          "anyOf": [{ "$ref": "#/$defs/ModelSwitchRef" }, { "type": "null" }]
         }
+      }
+    },
+    "SessionSetModelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effectiveFromSeq"],
+      "properties": {
+        "effectiveFromSeq": { "type": "integer", "minimum": 1 },
+        "modelSwitch": { "$ref": "#/$defs/ModelSwitchRef" }
       }
     },
     "SessionSetYoloParams": {

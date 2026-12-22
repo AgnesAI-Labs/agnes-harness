@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { assert, describe, expect, it } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
-import { fakeEndpoint } from './helpers/fake-endpoint.js'
+import { fakeEndpoint, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 
@@ -10,13 +10,13 @@ const providers = { local: () => localAuth() }
 // (additionalProperties: false throughout _agnes/v1) - a kitchen-sink echo object would
 // fail checkResult() now that these four methods carry real schemas (protocol 67348f1),
 // unlike when Task 11 was drafted against an unvalidated method table.
-function harness() {
+function harness(setModel: Handler = () => ({ effectiveFromSeq: 2 })) {
   const f = fakeEndpoint({
     initialize: fakeEndpoint({}).initialize,
     'session/new': () => ({ sessionId: 'new-session' }),
     '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
     '_agnes/v1/session.setPreset': () => ({ effectiveFromSeq: 2 }),
-    '_agnes/v1/session.setModel': () => ({ effectiveFromSeq: 2 }),
+    '_agnes/v1/session.setModel': setModel,
     '_agnes/v1/session.setYolo': () => ({ effectiveFromSeq: 2 }),
     '_agnes/v1/session.setToolFilter': () => ({ effectiveFromSeq: 2, filter: { deny: ['bash'] } }),
     '_agnes/v1/session.list': () => ({ items: [] }),
@@ -187,6 +187,38 @@ describe('method surface: setPreset / setModel / session.list / session.fork', (
   ] as const)('%s sends the right method and params', async (_n, run, method, params) => {
     await run()
     expect(f.calls.at(-1)).toEqual({ method, params })
+  })
+
+  it('round-trips model switch references and never retries without the condition on an old daemon', async () => {
+    const method = '_agnes/v1/session.setModel'
+    const modelSwitch = { seq: 2, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' }
+    const selection = { slot: 'primary', route: 'gw', model: 'm' } as const
+    const {
+      f: peer,
+      c: client,
+      s: attach,
+    } = harness((params) => {
+      const { ifModelSwitch, model } = params as Record<string, unknown>
+      if (model === 'old' && ifModelSwitch !== undefined)
+        throw { code: -32602, message: 'INVALID_PARAMS', data: { code: 'INVALID_PARAMS' } }
+      if (ifModelSwitch === null) return { effectiveFromSeq: 2, modelSwitch }
+      return { effectiveFromSeq: 3 }
+    })
+    const session = await attach()
+    const first = await session.setModel({ ...selection, ifModelSwitch: null })
+    assert.isDefined(first.modelSwitch)
+    expect(first.modelSwitch).toEqual(modelSwitch)
+    await expect(session.setModel({ ...selection, ifModelSwitch: first.modelSwitch })).rejects.toMatchObject({
+      kind: 'protocol-violation',
+    })
+    const old = { ...selection, model: 'old', ifModelSwitch: modelSwitch }
+    await expect(session.setModel(old)).rejects.toMatchObject({ code: -32602 })
+    expect(peer.calls.filter((call) => call.method === method).map((call) => call.params)).toEqual([
+      { sessionId: 's', ...selection, ifModelSwitch: null },
+      { sessionId: 's', ...selection, ifModelSwitch: modelSwitch },
+      { sessionId: 's', ...old },
+    ])
+    await client.close()
   })
 
   it('fork returns a fresh Session handle with the child id', async () => {

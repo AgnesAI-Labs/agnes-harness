@@ -521,7 +521,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     kind: 'request',
     direction: 'c2s',
     params: A.SessionSetModelParams,
-    result: A.EffectiveFromResult,
+    result: A.SessionSetModelResult,
   },
   '_agnes/v1/session.setYolo': clientRequest(A.SessionSetYoloParams, A.EffectiveFromResult),
   '_agnes/v1/session.setToolFilter': clientRequest(

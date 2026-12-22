@@ -583,6 +583,25 @@ describe('handleCommand dispatch against the real Host/HostSession shapes', () =
       ['validate', sel],
       ['set', sel],
     ])
+    const guarded = { ...cmd, method: 'setModelIfCurrent' } as const
+    const send = () => handleCommand(session, guarded, { host, aborts: new Map() })
+    await expect(send()).rejects.toMatchObject({ code: -32602 })
+    const selection = { ...sel, ifModelSwitch: null }
+    guarded.params.sel = selection
+    await expect(send()).resolves.toEqual({ effectiveFromSeq: 7 })
+    expect(calls.slice(2)).toEqual([
+      ['validate', selection],
+      ['set', selection],
+    ])
+    for (const failure of [
+      { code: 'E_CAS', detail: { reason: 'unrelated' } },
+      { code: 'E_MODEL_UNKNOWN', detail: { reason: 'model-switch-conflict' } },
+    ]) {
+      session.setModel = async () => {
+        throw failure
+      }
+      await expect(send()).rejects.toBe(failure)
+    }
   })
 
   it('setYolo passes the supervisor-minted operator through to the session ledger boundary', async () => {

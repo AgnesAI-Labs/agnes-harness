@@ -1368,7 +1368,27 @@ describe('methods (I1 set)', () => {
     ).toContainEqual(expect.objectContaining({ code: 'ENUM', key: 'slot' }))
     expect(validateMethod('_agnes/v1/session.setModel', 'result', { effectiveFromSeq: 1 }).ok).toBe(true)
     const selection = { sessionId: 's', slot: 'primary', route: 'r1', model: 'm' }
+    const modelSwitch = { seq: 2, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' }
+    const result = { effectiveFromSeq: 2, modelSwitch }
+    expect(validateMethod('_agnes/v1/session.setModel', 'result', result).ok).toBe(true)
+    for (const method of ['_agnes/v1/session.setPreset', '_agnes/v1/session.setYolo'] as const)
+      expect(validateMethod(method, 'result', result).ok).toBe(false)
+    for (const invalid of [
+      { seq: 2 },
+      { ...modelSwitch, id: '' },
+      { ...modelSwitch, extra: 1 },
+      ...[0, 1.5, Number.MAX_SAFE_INTEGER + 1].map((seq) => ({ ...modelSwitch, seq })),
+    ]) {
+      expect(
+        validateMethod('_agnes/v1/session.setModel', 'params', { ...selection, ifModelSwitch: invalid }).ok,
+      ).toBe(false)
+      expect(
+        validateMethod('_agnes/v1/session.setModel', 'result', { ...result, modelSwitch: invalid }).ok,
+      ).toBe(false)
+    }
     for (const settings of [
+      { ifModelSwitch: null },
+      { ifModelSwitch: modelSwitch },
       { thinking: 'high', contextWindow: 32000 },
       { thinking: null, contextWindow: null },
     ])

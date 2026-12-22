@@ -564,7 +564,8 @@ export async function handleCommand(
       }
     }
     case 'setModel':
-      return selectSessionModel(o.host, session, p.sel as Parameters<typeof selectSessionModel>[2])
+    case 'setModelIfCurrent':
+      return selectSessionModel(o.host, session, cmd.method, p.sel)
     case 'refine':
     case 'refineRollback':
     case 'refineSave':

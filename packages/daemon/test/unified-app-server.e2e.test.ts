@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createConfigurationService, createPlatform, resolveProfile } from '@agnes/host'
 import { createClient, memoryJournal, wsTransport } from '@agnes/sdk'
 import { createPrivateDirectorySync, windowsEnsurePrivateDirectorySync } from '@agnes/system-node'
-import { afterEach, expect, it, onTestFailed, vi } from 'vitest'
+import { afterEach, assert, expect, it, onTestFailed, vi } from 'vitest'
 import { buildConfig } from '../src/supervisor/config.js'
 import { startProductionSupervisor } from '../src/supervisor/supervisor.js'
 import { localSdkTransport } from './local-socket-path.js'
@@ -311,7 +311,19 @@ it(
       // slots a preset leaves at `default` still land on the saved account (the prompts above ran).
       expect(listedModels?.some((model) => model.route === 'jev')).toBe(false)
       stage('hot-model.set')
-      await same.setModel({ slot: 'primary', route: 'account-hot-added', model: 'deepseek-v4-pro' })
+      const hot = { slot: 'primary', route: 'account-hot-added', model: 'deepseek-v4-pro' } as const
+      const first = await same.setModel({ ...hot, ifModelSwitch: null })
+      const ifModelSwitch = first.modelSwitch
+      assert.isDefined(ifModelSwitch)
+      expect(ifModelSwitch).toEqual({ seq: first.effectiveFromSeq, id: expect.any(String) })
+      const contenders = await Promise.allSettled(
+        [session, same].map((handle) => handle.setModel({ ...hot, ifModelSwitch })),
+      )
+      expect(contenders.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+      expect(contenders.find((r) => r.status === 'rejected')?.reason).toMatchObject({
+        code: -32011,
+        data: { code: 'MODEL_SWITCH_CONFLICT' },
+      })
       expect((await same.prompt('Use the hot-added model.')).reason).toBe('completed')
       expect(requests.at(-1)).toMatchObject({
         model: 'deepseek-v4-pro',
@@ -349,9 +361,7 @@ it(
       expect((await cli.apis()).profile.models?.some((model) => model.route === 'account-hot-added')).toBe(
         false,
       )
-      await expect(
-        same.setModel({ slot: 'primary', route: 'account-hot-added', model: 'deepseek-v4-pro' }),
-      ).rejects.toBeDefined()
+      await expect(same.setModel({ ...hot, ifModelSwitch })).rejects.toMatchObject({ code: -32008 })
       await same.setModel({ slot: 'primary', route: saved.provider.route, model: 'deepseek-flash' })
       stage('replacement-session.new')
       const fresh = await cli.session.new({

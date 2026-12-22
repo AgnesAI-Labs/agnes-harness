@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PreviewSnapshotEntry } from '@agnes/daemon-foundation/registry'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
-import { FEEDBACK_PROVIDER_ID } from '@agnes/host'
+import { FEEDBACK_PROVIDER_ID, type HostSession } from '@agnes/host'
 import {
   type Actor,
   type EventEnvelope,
@@ -615,8 +615,10 @@ export class RemoteSession {
     return { seq: result.effectiveFromSeq, filter: result.filter }
   }
 
-  async setModel(sel: unknown): Promise<number> {
-    const result = (await this.link.command('setModel', { sel })) as { effectiveFromSeq: number }
+  async setModel(sel: Parameters<HostSession['setModel']>[0]): Promise<number> {
+    // Older workers accept setModel but ignore its condition.
+    const method = sel.ifModelSwitch === undefined ? 'setModel' : 'setModelIfCurrent'
+    const result = (await this.link.command(method, { sel })) as { effectiveFromSeq: number }
     this.lastSeq = Math.max(this.lastSeq, result.effectiveFromSeq)
     return result.effectiveFromSeq
   }

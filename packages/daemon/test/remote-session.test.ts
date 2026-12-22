@@ -125,6 +125,24 @@ describe('RemoteSession switch result bridge', () => {
     ])
   })
 
+  it('never sends a conditional selection to an old worker as an unconditional switch', async () => {
+    const unsupported = new Error('unknown worker command')
+    const calls: unknown[] = []
+    const link = {
+      async command(method: string, params: unknown) {
+        calls.push([method, params])
+        if (method === 'setModel') return { effectiveFromSeq: 12 }
+        throw unsupported
+      },
+    }
+    const session = new RemoteSession('s', 'run', 1, link as never, '/workspace')
+    for (const ifModelSwitch of [null, { seq: 1, id: '01JABCDEFGHJKMNPQRSTVWXYZ0' }]) {
+      const sel = { slot: 'primary', route: 'gw', model: 'm', ifModelSwitch }
+      await expect(session.setModel(sel)).rejects.toBe(unsupported)
+      expect(calls.splice(0)).toEqual([['setModelIfCurrent', { sel }]])
+    }
+  })
+
   it('runs a turn and reports a worker crash without a turn-revision lease', async () => {
     let crashes = false
     const link = {
