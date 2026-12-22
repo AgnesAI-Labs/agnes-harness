@@ -293,12 +293,13 @@ export function createRuntimeParts(input: {
     ...(input.verify ? { verify: input.verify } : {}),
     ...(input.workerPrompt ? { workerPrompt: input.workerPrompt } : {}),
     ...(input.instructions ? { instructions: input.instructions } : {}),
-    applyModel: (role, session) => roleModels.apply(role, session),
-    lifetime: input.lifetime,
+    modelWrite: (id) => roleModels.modelWrite(id),
+    applyModel: (role, session, created) => roleModels.apply(role, session, created),
+    lifetime: roleModels.lifetime,
     ...(input.log ? { log: input.log } : {}),
   })
   roleModels.bind(sessions, registry)
-  const delivery = new SessionDelivery({ sessions, store })
+  const delivery = new SessionDelivery({ sessions, store, roleModels })
   return { machine, registry, sessions, delivery, roleModels }
 }
 

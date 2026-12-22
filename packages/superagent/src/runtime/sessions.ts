@@ -204,8 +204,8 @@ export interface SessionsDeps {
   workerPrompt?(ticket: Ticket, dir: string): string | undefined
   /** Writes what the worker is told about its ticket into its directory; runs before each open. */
   instructions?(ticket: Ticket, dir: string): Promise<void>
-  /** Selects the role's model on a session: once when it is created. */
-  applyModel?(role: 'orchestrator' | 'worker', session: SessionHandle): Promise<void>
+  modelWrite?(id: string): Promise<void> | undefined
+  applyModel?(role: 'orchestrator' | 'worker', session: SessionHandle, created: boolean): Promise<void>
   readonly lifetime: AbortSignal
   /** Where a moved-aside ticket directory is reported. */
   readonly log?: { warn(message: string): void }
@@ -308,36 +308,53 @@ export class Sessions implements SessionAdapter {
    * `SessionRegistry.intend`); any other is the owner's, and is refused.
    */
   private async ensure(role: SessionRole, dir: string, title: string, ticket?: Ticket): Promise<string> {
-    const { client, registry } = this.deps
+    const { client, registry, lifetime } = this.deps
+    lifetime.throwIfAborted()
     const key = role.kind === 'orchestrator' ? ORCHESTRATOR_KEY : workerKey(role.ticketId)
-    if (role.kind === 'worker') await client.workspace.add(dir)
+    if (role.kind === 'worker') {
+      await client.workspace.add(dir)
+      lifetime.throwIfAborted()
+    }
     const known = registry.id(role)
-    if (known) this.forget(known)
-    const found = await (known ? this.handle(known) : client.session.load(key, this.openOptions())).catch(
-      (error: unknown) => {
-        if (sessionMissing(error)) return undefined
-        throw error
-      },
-    )
+    if (known) {
+      // Keep the handle current until every dispatched switch has saved its receipt, not during route lookups.
+      for (;;) {
+        const writing = this.deps.modelWrite?.(known)
+        if (!writing) break
+        await writing
+      }
+      this.forget(known)
+    }
+    const loading = known ? this.handle(known) : client.session.load(key, this.openOptions())
+    const found = await loading.catch((error: unknown) => {
+      if (sessionMissing(error)) return undefined
+      throw error
+    })
+    lifetime.throwIfAborted()
+    if (found && known && this.currentHandle(known) !== loading)
+      throw new Error(`Session ${key} changed while opening`)
     if (found && !known && !registry.intended(role, key)) throw new SessionTaken(key)
     // Register the main workspace only when creating its session; loading one needs no new project.
     if (!found && role.kind === 'orchestrator') {
       await mkdir(dir, { recursive: true })
+      lifetime.throwIfAborted()
       await client.workspace.add(dir)
+      lifetime.throwIfAborted()
     }
     const session = found ?? (await this.create(role, key, dir, ticket, !!known))
-    if (!known || !found || registry.intended(role, key)) {
-      const handle = Promise.resolve(session)
+    const opening = !known || !found || registry.intended(role, key)
+    const handle = found ? loading : Promise.resolve(session)
+    if (opening) {
       this.handles.set(session.id, handle)
       this.openingRoles.set(session.id, role)
-      try {
-        await this.deps.applyModel?.(role.kind, session)
-        this.deps.lifetime.throwIfAborted()
-        if (this.handles.get(session.id) !== handle) throw new Error(`Session ${key} changed while opening`)
-        registry.record(role, session.id)
-      } finally {
-        if (this.openingRoles.get(session.id) === role) this.openingRoles.delete(session.id)
-      }
+    }
+    try {
+      await this.deps.applyModel?.(role.kind, session, !found)
+      this.deps.lifetime.throwIfAborted()
+      if (this.handles.get(session.id) !== handle) throw new Error(`Session ${key} changed while opening`)
+      if (opening) registry.record(role, session.id)
+    } finally {
+      if (this.openingRoles.get(session.id) === role) this.openingRoles.delete(session.id)
     }
     const preferences = (await client.session.rename(session.id, titleOf(title, key))) as
       | { archived?: boolean }

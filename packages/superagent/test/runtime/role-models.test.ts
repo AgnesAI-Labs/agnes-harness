@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
+import { openStore } from '../../src/app/store.js'
 import { SettingsSchema } from '../../src/policy.js'
 import { createRuntimeParts, createSuperagentApp } from '../../src/runtime/app.js'
 import { modelCatalog, resolveRoleModel } from '../../src/runtime/role-models.js'
@@ -56,11 +57,29 @@ function setup() {
       .calls.filter((call) => call.method === 'setModel')
       .map((call) => call.args[0])
   const get = fake.client.config.get
+  let snapshot: Awaited<ReturnType<typeof get>> | undefined
+  const config = vi.spyOn(fake.client.config, 'get').mockImplementation(async () => snapshot ?? get())
+  async function useDefault(index: number, model?: string) {
+    snapshot = await get()
+    const account = snapshot.accounts?.[index]
+    assert.isDefined(account)
+    account.model = model ?? account.model
+    snapshot.defaultAccountId = account.accountId
+    snapshot.provider = {
+      id: account.providerId,
+      route: account.route,
+      model: account.model,
+      credentialConfigured: true,
+      baseUrl: account.baseUrl,
+    }
+    return account
+  }
   function holdRead() {
     const gate = barrier()
-    vi.spyOn(fake.client.config, 'get').mockImplementationOnce(async () => {
+    config.mockImplementationOnce(async () => {
+      const result = snapshot ?? (await get())
       await gate.wait()
-      return get()
+      return result
     })
     return gate
   }
@@ -75,7 +94,19 @@ function setup() {
     })
     return gate
   }
-  return { fake, sessions, models, setModels, lifetime, holdRead, holdWrite, grant, runtime }
+  return {
+    fake,
+    sessions,
+    models,
+    setModels,
+    lifetime,
+    holdRead,
+    holdWrite,
+    grant,
+    runtime,
+    config,
+    useDefault,
+  }
 }
 
 describe('role models', () => {
@@ -108,27 +139,78 @@ describe('role models', () => {
 
   it('selects each role model when its session is created, and none when the role has none', async () => {
     roles({ provider: 'deepseek', model: 'deepseek-chat' }, null)
-    const { sessions, setModels } = setup()
+    const { sessions, setModels, models, fake, config, runtime } = setup()
     const main = await sessions.ensureOrchestrator()
     const worker = await sessions.ensureWorker(ticket('t1'), `${temp.dir}/w1`)
-    expect(setModels(main)).toEqual([{ slot: 'primary', route: 'deepseek', model: 'deepseek-chat' }])
+    sessions.forget(worker)
+    fake.loads.length = 0
+    config.mockClear()
+    await models.sync('worker')
+    expect(fake.loads).toEqual([])
+    await runtime.delivery.deliver(worker, { id: 'first', content: 'start', mode: 'followUp' })
+    expect(config).not.toHaveBeenCalled()
+    expect(setModels(main)).toEqual([
+      { slot: 'primary', route: 'deepseek', model: 'deepseek-chat', ifModelSwitch: null },
+    ])
     expect(setModels(worker)).toEqual([])
   })
 
   it("applies a changed setting to the role's open sessions with setModel", async () => {
     roles(null, { provider: 'openai', model: 'gpt-5' })
-    const { sessions, models, setModels } = setup()
+    const { sessions, models, setModels, fake, useDefault, runtime } = setup()
     const main = await sessions.ensureOrchestrator()
     const worker = await sessions.ensureWorker(ticket('t1'), `${temp.dir}/w1`)
+    const session = getFakeSession(fake, worker)
+    const first = session.modelSwitch
     await models.sync()
-    expect(setModels(worker)).toEqual([{ slot: 'primary', route: 'openai', model: 'gpt-5' }])
-    roles(null, { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'max' })
+    expect(setModels(worker)).toEqual([
+      { slot: 'primary', route: 'openai', model: 'gpt-5', ifModelSwitch: null },
+    ])
+    roles(null, { ...reasoner, reasoningEffort: 'max' })
     await models.sync()
+    const second = session.modelSwitch
+    roles(null, null)
+    const account = await useDefault(0, reasoner.model)
+    const [other, selected] = account.models
+    assert.isDefined(other)
+    assert.isDefined(selected)
+    other.defaultSettings = { thinking: 'minimal' }
+    selected.defaultSettings = { thinking: 'low', contextWindow: 65536 }
+    await models.sync()
+    const third = session.modelSwitch
     expect(setModels(main)).toEqual([])
     expect(setModels(worker)).toEqual([
-      { slot: 'primary', route: 'openai', model: 'gpt-5' },
-      { slot: 'primary', route: 'deepseek', model: 'deepseek-reasoner', thinking: 'max' },
+      { slot: 'primary', route: 'openai', model: 'gpt-5', ifModelSwitch: null },
+      {
+        slot: 'primary',
+        route: 'deepseek',
+        model: 'deepseek-reasoner',
+        thinking: 'max',
+        ifModelSwitch: first,
+      },
+      {
+        slot: 'primary',
+        route: 'deepseek',
+        model: reasoner.model,
+        thinking: 'low',
+        contextWindow: 65536,
+        ifModelSwitch: second,
+      },
     ])
+    delete selected.defaultSettings
+    await runtime.delivery.deliver(worker, { id: 'start', content: 'go', mode: 'followUp' })
+    expect(session.calls.slice(-2)).toMatchObject([
+      {
+        method: 'setModel',
+        args: [{ model: reasoner.model, thinking: null, contextWindow: null, ifModelSwitch: third }],
+      },
+      { method: 'followUp' },
+    ])
+    const fourth = session.modelSwitch
+    roles(null, chat)
+    await models.sync('worker')
+    expect(setModels(worker).at(-1)).toMatchObject({ model: chat.model, ifModelSwitch: fourth })
+    expect(session.reads.full).toBe(0)
   })
 
   it.each(['opening', 'sync'])('ignores a late route read during %s after a newer save', async (phase) => {
@@ -327,7 +409,7 @@ describe('role models', () => {
   })
 
   it('starts no late or queued writes after shutdown', async () => {
-    const { sessions, models, setModels, lifetime, holdRead, holdWrite } = setup()
+    const { sessions, models, setModels, lifetime, holdRead, holdWrite, fake, grant, config } = setup()
     const main = await sessions.ensureOrchestrator()
     const worker = await sessions.ensureWorker(ticket('t1'), `${temp.dir}/w1`)
     roles(chat, null)
@@ -338,18 +420,249 @@ describe('role models', () => {
     const read = holdRead()
     const next = models.sync()
     await read.entered
+    const reopening = sessions.ensureOrchestrator()
+    fake.loads.length = 0
     lifetime.abort()
-    read.release()
-    write.release()
+    try {
+      await expect(reopening).rejects.toBe(lifetime.signal.reason)
+    } finally {
+      read.release()
+      write.release()
+    }
     await Promise.all([first, next])
     await models.sync()
     expect(setModels(main)).toMatchObject([{ model: chat.model }])
     expect(setModels(worker)).toEqual([])
+    roles(null, null)
+    config.mockClear()
+    const fresh = createRuntimeParts({ store: temp.store, grant, lifetime: new AbortController().signal })
+    await fresh.roleModels.sync()
+    expect(fake.loads).toEqual([])
+    expect(config).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])(
+    'waits for the first write on clear (concurrent reopen: %s), then follows defaults without rewriting',
+    async (reopen) => {
+      const { sessions, models, setModels, fake, runtime, holdWrite, useDefault } = setup()
+      const id = await sessions.ensureOrchestrator()
+      await useDefault(1)
+      const write = holdWrite(id)
+      roles({ ...chat, reasoningEffort: 'high' }, null)
+      const setting = models.sync()
+      await write.entered
+      roles(null, null)
+      const opening = reopen ? sessions.ensureOrchestrator() : undefined
+      const clear = models.sync()
+      const waiting = await Promise.race([
+        clear.then(() => false),
+        new Promise<true>((resolve) => setImmediate(() => resolve(true))),
+      ])
+      write.release()
+      await Promise.all([setting, opening, clear])
+      await models.sync()
+      expect(waiting).toBe(true)
+      expect(setModels(id)).toMatchObject([
+        { model: chat.model, ifModelSwitch: null },
+        {
+          route: 'openai',
+          model: gpt.model,
+          thinking: null,
+          contextWindow: null,
+          ifModelSwitch: expect.objectContaining({ seq: 1 }),
+        },
+      ])
+      const receipt = getFakeSession(fake, id).modelSwitch
+      await useDefault(0, reasoner.model)
+      await sessions.ensureOrchestrator()
+      expect(setModels(id).at(-1)).toMatchObject({ model: reasoner.model, ifModelSwitch: receipt })
+      await models.sync()
+      await runtime.delivery.deliver(id, { id: 'next', content: 'work', mode: 'steer' })
+      expect(setModels(id)).toHaveLength(3)
+    },
+  )
+
+  it('hands opening over to a clear and ignores a late inherited lookup after a new selection', async () => {
+    const { sessions, models, setModels, fake, holdRead, useDefault } = setup()
+    roles(chat, null)
+    await useDefault(1)
+    const read = holdRead()
+    const opening = sessions.ensureOrchestrator()
+    await read.entered
+    roles(null, null)
+    await models.sync()
+    read.release()
+    const id = await opening
+    expect(setModels(id)).toEqual([])
+    roles(chat, null)
+    await models.sync()
+    roles(null, null)
+    const stale = holdRead()
+    const clearing = models.sync()
+    await stale.entered
+    await useDefault(0, reasoner.model)
+    await models.sync()
+    stale.release()
+    await clearing
+    expect(setModels(id)).toMatchObject([{ model: chat.model }, { model: reasoner.model }])
+    expect(getFakeSession(fake, id).reads.full).toBe(0)
+  })
+
+  it.each(['manual', 'preset', 'replacement', 'before first write'])(
+    'protects a %s selection across sync, delivery and restart',
+    async (change) => {
+      const { fake, sessions, models, setModels, useDefault, grant, lifetime } = setup()
+      await useDefault(1)
+      if (change !== 'before first write') roles(chat, null)
+      const id = await sessions.ensureOrchestrator()
+      if (change === 'replacement') {
+        fake.remove(id)
+        fake.make(id)
+        sessions.forget(id)
+      }
+      const session = getFakeSession(fake, id)
+      if (change === 'preset') session.modelSwitch = null
+      else
+        expect(
+          await session.handle.setModel({ slot: 'primary', route: chat.provider, model: chat.model }),
+        ).toEqual({ effectiveFromSeq: expect.any(Number) })
+      const selected = session.modelSwitch
+      roles(change === 'before first write' ? gpt : null, null)
+      await models.sync()
+      expect(session.modelSwitch).toEqual(selected)
+      const attempts = setModels(id).length
+      lifetime.abort()
+      const store = openStore(`${temp.dir}/superagent.sqlite`)
+      try {
+        const next = createRuntimeParts({ store, grant, lifetime: new AbortController().signal })
+        roles(reasoner, null)
+        await next.sessions.ensureOrchestrator()
+        await next.roleModels.sync()
+        await next.delivery.deliver(id, { id: 'continue', content: 'go', mode: 'followUp' })
+        expect(session.pending).toHaveLength(1)
+        expect(session.modelSwitch).toEqual(selected)
+        expect(setModels(id)).toHaveLength(attempts)
+        fake.remove(id)
+        await next.sessions.ensureOrchestrator()
+        expect(setModels(id)).toMatchObject([{ model: reasoner.model, ifModelSwitch: null }])
+      } finally {
+        store.close()
+      }
+    },
+  )
+
+  it('retries missing defaults, denied writes and unsupported conditional responses from the last receipt', async () => {
+    const { sessions, models, fake, runtime, useDefault, setModels } = setup()
+    roles(chat, null)
+    const id = await sessions.ensureOrchestrator()
+    const session = getFakeSession(fake, id)
+    const expected = session.modelSwitch
+    roles(null, null)
+    await expect(models.sync()).rejects.toThrow(/default/i)
+    const account = await useDefault(1)
+    account.credentialConfigured = false
+    await expect(models.sync()).rejects.toThrow(/default/i)
+    account.credentialConfigured = true
+    const denied = Object.assign(new Error('not allowed'), {
+      code: -32003,
+      data: { code: 'MODEL_SWITCH_CONFLICT' },
+    })
+    const set = vi
+      .spyOn(session.handle, 'setModel')
+      .mockRejectedValueOnce(denied)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code: -32011, data: { code: 'CAPABILITY_DENIED' } }),
+      )
+      .mockResolvedValueOnce({ effectiveFromSeq: 10 })
+    await expect(models.sync()).rejects.toMatchObject({ errors: [denied] })
+    const msg = { id: 'try', content: 'go', mode: 'steer' } as const
+    await expect(runtime.delivery.deliver(id, msg)).rejects.toThrow('denied')
+    await expect(runtime.delivery.deliver(id, msg)).rejects.toThrow(/switch/i)
+    expect(session.pending).toEqual([])
+    await runtime.delivery.deliver(id, msg)
+    for (const [selection] of set.mock.calls) expect(selection.ifModelSwitch).toEqual(expected)
+    expect(setModels(id)).toMatchObject([{ model: chat.model }, { model: gpt.model }])
+    expect(session.pending[0]?.commandId).toBe('superagent:try')
+    expect(session.reads.full).toBe(0)
+  })
+
+  it('does not claim failed writes and surfaces a failed receipt save before retrying', async () => {
+    const { sessions, models, setModels, fake, useDefault, config } = setup()
+    const id = await sessions.ensureOrchestrator()
+    roles(chat, null)
+    vi.spyOn(getFakeSession(fake, id).handle, 'setModel').mockRejectedValueOnce(new Error('failed'))
+    await expect(models.sync()).rejects.toThrow()
+    roles(null, null)
+    sessions.forget(id)
+    config.mockClear()
+    fake.loads.length = 0
+    await models.sync()
+    expect(config).not.toHaveBeenCalled()
+    expect(fake.loads).toEqual([])
+    await useDefault(1)
+    roles(chat, null)
+    vi.spyOn(temp.store, 'set').mockImplementationOnce(() => {
+      throw new Error('disk full')
+    })
+    await expect(models.sync()).rejects.toThrow(/disk full/)
+    roles(null, null)
+    await models.sync()
+    expect(setModels(id)).toMatchObject([{ model: chat.model }, { model: gpt.model }])
+  })
+
+  it('refreshes inherited settings after restart, but skips held or cancelled deliveries', async () => {
+    const { sessions, models, grant, fake, useDefault, lifetime, holdRead, setModels } = setup()
+    roles(chat, null)
+    const id = await sessions.ensureOrchestrator()
+    roles(null, null)
+    await useDefault(1)
+    await models.sync()
+    lifetime.abort()
+    const next = createRuntimeParts({ store: temp.store, grant, lifetime: new AbortController().signal })
+    const session = getFakeSession(fake, id)
+    await useDefault(0)
+    const msg = { id: 'held', content: 'go', mode: 'followUp' } as const
+    await next.delivery.deliver(id, msg)
+    expect(setModels(id)).toMatchObject([{ model: chat.model }, { model: gpt.model }, { model: chat.model }])
+    await useDefault(1)
+    await next.delivery.renew(id, msg.id)
+    await next.delivery.deliver(id, msg)
+    expect(setModels(id)).toHaveLength(3)
+    let allowed = true
+    const authorize = () => {
+      if (!allowed) throw new Error('Assignment withdrawn')
+    }
+    const checking = holdRead()
+    const retry = { ...msg, id: 'retry' }
+    const attempted = next.delivery.deliver(id, retry, authorize)
+    await checking.entered
+    allowed = false
+    checking.release()
+    await expect(attempted).rejects.toThrow('Assignment withdrawn')
+    expect(session.pending).toHaveLength(1)
+    allowed = true
+    await next.delivery.deliver(id, retry, authorize)
+    expect(session.pending.map((item) => item.commandId)).toEqual(['superagent:held', 'superagent:retry'])
+    await useDefault(0)
+    const read = holdRead()
+    const pending = next.delivery.deliver(id, { ...msg, id: 'cancelled' })
+    await read.entered
+    next.roleModels.stop()
+    try {
+      await expect(pending).rejects.toThrow()
+    } finally {
+      read.release()
+    }
+    expect(session.pending).toHaveLength(2)
+    expect(setModels(id)).toHaveLength(4)
   })
 
   it('lists the models AGH has configured, by route', async () => {
-    expect(await modelCatalog(fakeClient({ routes }).client)).toEqual({
-      default: { route: 'deepseek', model: 'deepseek-chat' },
+    const { fake, useDefault } = setup()
+    expect((await modelCatalog(fake.client)).default).toBeNull()
+    await useDefault(1)
+    expect(await modelCatalog(fake.client)).toEqual({
+      default: { route: 'openai', model: 'gpt-5' },
       groups: [
         {
           id: 'deepseek',

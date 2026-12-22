@@ -1,11 +1,9 @@
 // Adapted from dsh-superagent (MIT)
-/**
- * Each role's model: Superagent's settings name a provider, model and reasoning effort; on AGH they are a configured
- * route, its model and a thinking level. A role's model is selected when its session is created and again when the
- * setting changes; AGH's own default stays as it is.
- */
+import type { ConfigSnapshot, ModelSwitchRef } from '@agnes/protocol'
 import type { Store } from '../app/store.js'
+import { family } from '../kv.js'
 import type { RoleModel } from '../policy.js'
+import { until } from './executor.js'
 import type { SessionClient, SessionHandle, SessionRegistry, Sessions } from './sessions.js'
 
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -14,7 +12,8 @@ export interface AghModel {
   slot: 'primary'
   route: string
   model: string
-  thinking?: Thinking
+  thinking?: Thinking | null
+  contextWindow?: number | null
 }
 type Role = 'orchestrator' | 'worker'
 
@@ -40,12 +39,31 @@ export async function resolveRoleModel(
   }
 }
 
+function defaultModel({ configured, provider, accounts, defaultAccountId }: ConfigSnapshot): AghModel | null {
+  if (!configured || !provider?.route || !provider.model || !provider.credentialConfigured) return null
+  const account = accounts?.find((row) => row.accountId === defaultAccountId)
+  if (
+    defaultAccountId &&
+    (!account?.enabled || !account.credentialConfigured || account.route !== provider.route)
+  )
+    return null
+  const settings = account?.models.find((item) => item.id === provider.model)?.defaultSettings
+  return {
+    slot: 'primary',
+    route: provider.route,
+    model: provider.model,
+    thinking: settings?.thinking ?? null,
+    contextWindow: settings?.contextWindow ?? null,
+  }
+}
+
 /** The models AGH has configured, by route, in the shape the panel and `orchestrator_read models` show. */
 export async function modelCatalog(client: Pick<SessionClient, 'config'>) {
-  const accounts = ((await client.config.get()).accounts ?? []).filter((account) => account.enabled)
-  const first = accounts[0]
+  const config = await client.config.get()
+  const accounts = (config.accounts ?? []).filter((account) => account.enabled)
+  const selected = defaultModel(config)
   return {
-    default: first ? { route: first.route, model: first.model } : null,
+    default: selected ? { route: selected.route, model: selected.model } : null,
     groups: accounts.map((account) => ({
       id: account.route,
       name: account.label,
@@ -54,6 +72,11 @@ export async function modelCatalog(client: Pick<SessionClient, 'config'>) {
     failures: [] as string[],
   }
 }
+
+type ModelState =
+  | { role: Role; mode: 'external' }
+  | { role: Role; mode: 'override' | 'inherit'; modelSwitch: ModelSwitchRef; selection: AghModel }
+const MODEL = family<ModelState, [session: string]>('superagent-role-model:')
 
 interface Selection {
   role: Role
@@ -64,19 +87,22 @@ interface Selection {
 
 /** Selects role models on Superagent's sessions and keeps them in step with the settings. */
 export class RoleModels {
-  private readonly applied = new WeakMap<Promise<SessionHandle>, string>()
   private readonly pending = new Map<string, Selection>()
-  private readonly writes = new Map<string, Promise<unknown>>()
+  private readonly writes = new Map<string, Promise<void>>()
+  private readonly unsaved = new Map<string, ModelState>()
   private sessions?: Pick<Sessions, 'handle' | 'currentHandle' | 'opening'>
   private registry?: Pick<SessionRegistry, 'ids' | 'role'>
-  private stopped = false
+  private readonly stopped = new AbortController()
+  readonly lifetime: AbortSignal
   constructor(
     private readonly deps: {
       client: Pick<SessionClient, 'config'>
-      store: Pick<Store, 'settings'>
+      store: Pick<Store, 'settings' | 'get' | 'set' | 'delete'>
       lifetime: AbortSignal
     },
-  ) {}
+  ) {
+    this.lifetime = AbortSignal.any([deps.lifetime, this.stopped.signal])
+  }
   bind(
     sessions: Pick<Sessions, 'handle' | 'currentHandle' | 'opening'>,
     registry: Pick<SessionRegistry, 'ids' | 'role'>,
@@ -85,46 +111,144 @@ export class RoleModels {
     this.registry = registry
   }
   stop() {
-    this.stopped = true
+    this.stopped.abort()
     this.pending.clear()
     this.writes.clear()
+    this.unsaved.clear()
   }
   private current(id: string, handle: Promise<SessionHandle>) {
-    return !this.stopped && !this.deps.lifetime.aborted && this.sessions?.currentHandle(id) === handle
+    return !this.lifetime.aborted && this.sessions?.currentHandle(id) === handle
   }
   private configured(role: Role): RoleModel | null {
     const settings = this.deps.store.settings()
     return role === 'orchestrator' ? settings.eval.model : settings.executor.model
   }
-  async apply(role: Role, session: SessionHandle): Promise<void> {
-    const handle = this.sessions?.currentHandle(session.id)
-    if (!handle || !this.current(session.id, handle)) return
-    const model = this.configured(role)
-    if (model) await this.select(session.id, role, handle, model)
-    let latest = this.pending.get(session.id)
-    while (latest?.handle === handle) {
-      await latest.done
-      latest = this.pending.get(session.id)
+  modelWrite(id: string): Promise<void> | undefined {
+    this.lifetime.throwIfAborted()
+    const writing = this.writes.get(id)
+    if (writing)
+      return until(
+        writing.catch(() => {}),
+        this.lifetime,
+      ).then(() => this.lifetime.throwIfAborted())
+  }
+  async apply(role: Role, session: SessionHandle, created: boolean): Promise<void> {
+    const id = session.id
+    const handle = this.sessions?.currentHandle(id)
+    this.lifetime.throwIfAborted()
+    if (!handle) throw new Error(`Session ${id} changed while opening`)
+    if (created) {
+      this.deps.store.delete(MODEL(id))
+      this.unsaved.delete(id)
+    }
+    await this.refresh(id, role, handle)
+  }
+  async beforeDelivery(id: string, handle: Promise<SessionHandle>) {
+    this.checkCurrent(id, handle)
+    const role = this.registry?.role(id)
+    if (role) await this.refresh(id, role.kind, handle)
+  }
+  checkCurrent(id: string, handle: Promise<SessionHandle>) {
+    this.lifetime.throwIfAborted()
+    if (!this.current(id, handle)) throw new Error(`Session ${id} changed during model selection`)
+  }
+  private async refresh(id: string, role: Role, handle: Promise<SessionHandle>) {
+    let work = this.select(id, role, this.configured(role), this.sessions?.opening.has(id) ?? false)
+    for (;;) {
+      await until(work, this.lifetime)
+      this.checkCurrent(id, handle)
+      const latest = this.pending.get(id)
+      if (latest?.handle !== handle) return
+      work = latest.done
     }
   }
-  private select(id: string, role: Role, handle: Promise<SessionHandle>, model: RoleModel): Promise<void> {
-    const wanted = JSON.stringify(model)
+  private remember(id: string, state: ModelState) {
+    // Keep the actual switch reference for retry if SQLite fails after the daemon committed.
+    this.unsaved.set(id, state)
+    this.deps.store.set(MODEL(id), state)
+    this.unsaved.delete(id)
+  }
+  private state(id: string) {
+    const retry = this.unsaved.get(id)
+    if (retry) this.remember(id, retry)
+    return retry ?? this.deps.store.get(MODEL(id))
+  }
+  private async write(
+    handle: Promise<SessionHandle>,
+    session: SessionHandle,
+    target: { role: Role; mode: 'override' | 'inherit'; selection: AghModel },
+    expected: ModelSwitchRef | null,
+  ) {
+    const { id } = session
+    const { role, selection } = target
+    let result: Awaited<ReturnType<SessionHandle['setModel']>>
+    try {
+      result = await session.setModel({ ...selection, ifModelSwitch: expected })
+    } catch (error) {
+      const rpc = error as { code?: unknown; data?: { code?: unknown } } | undefined
+      if (rpc?.code !== -32011 || rpc.data?.code !== 'MODEL_SWITCH_CONFLICT') throw error
+      if (this.current(id, handle)) this.remember(id, { role, mode: 'external' })
+      return
+    }
+    if (!this.current(id, handle)) return
+    const { modelSwitch } = result
+    if (!modelSwitch?.id || modelSwitch.seq !== result.effectiveFromSeq)
+      throw new Error('Missing or mismatched model switch reference')
+    // A superseding selection must use this receipt even if this request is no longer the latest.
+    this.remember(id, { ...target, modelSwitch })
+  }
+  private async select(id: string, role: Role, model: RoleModel | null, allowFirst: boolean): Promise<void> {
+    const sessions = this.sessions
+    if (!sessions || this.lifetime.aborted) return
     const previous = this.pending.get(id)
-    if (previous?.handle === handle && previous.wanted === wanted) return previous.done
+    const saved = this.state(id)
+    if (saved && (saved.role !== role || saved.mode === 'external')) return
+    if (!saved && !this.writes.has(id)) {
+      if (!model) {
+        if (previous?.role === role) this.pending.delete(id)
+        return
+      }
+      if (!allowFirst) return
+    }
+    const handle = sessions.handle(id)
+    const wanted = JSON.stringify(model)
+    // Two clears may refer to different AGH defaults, even with the same saved settings.
+    if (model && previous?.role === role && previous.handle === handle && previous.wanted === wanted)
+      return previous.done
     const latest = (): boolean => this.current(id, handle) && this.pending.get(id)?.done === done
     const done = handle
       .then(async (session) => {
-        // Only a dispatched write must finish; a newer selection can bypass a slow route lookup.
         const writing = this.writes.get(id)
         if (writing) await writing.catch(() => {})
-        if (!latest() || this.applied.get(handle) === wanted) return
-        const resolved = await resolveRoleModel(this.deps.client, model)
         if (!latest()) return
-        const write = session.setModel(resolved)
+        const state = this.state(id)
+        if (state && (state.role !== role || state.mode === 'external' || !state.modelSwitch?.id)) return
+        if (!state && !model) return
+        const applied = state?.selection
+        if (
+          model &&
+          state?.mode === 'override' &&
+          applied?.route === model.provider &&
+          applied.model === model.model &&
+          applied.thinking === model.reasoningEffort
+        )
+          return
+        const selection = model
+          ? await resolveRoleModel(this.deps.client, model)
+          : defaultModel(await this.deps.client.config.get())
+        if (!latest()) return
+        if (!selection) throw new Error('AGH has no usable default model')
+        if (!model && state?.mode === 'inherit' && JSON.stringify(applied) === JSON.stringify(selection))
+          return
+        const write = this.write(
+          handle,
+          session,
+          { role, mode: model ? 'override' : 'inherit', selection },
+          state?.modelSwitch ?? null,
+        )
         this.writes.set(id, write)
         try {
           await write
-          if (this.current(id, handle)) this.applied.set(handle, wanted)
         } finally {
           this.writes.delete(id)
         }
@@ -138,7 +262,7 @@ export class RoleModels {
   async sync(only?: Role): Promise<void> {
     const sessions = this.sessions
     const registry = this.registry
-    if (!sessions || !registry || this.stopped || this.deps.lifetime.aborted) return
+    if (!sessions || !registry || this.lifetime.aborted) return
     const ids: Record<Role, string[]> = { orchestrator: [], worker: [] }
     for (const id of new Set([...sessions.opening.keys(), ...registry.ids()])) {
       const role = sessions.opening.get(id) ?? registry.role(id)
@@ -146,19 +270,12 @@ export class RoleModels {
     }
     const failures: unknown[] = []
     const syncRole = async (role: Role) => {
-      if (!ids[role].length) return
-      if (!this.configured(role)) {
-        for (const [id, selection] of this.pending) if (selection.role === role) this.pending.delete(id)
-        return
-      }
       const queue = ids[role].values()
       const run = async () => {
         for (const id of queue) {
-          if (this.stopped || this.deps.lifetime.aborted) return
-          const model = this.configured(role)
-          if (!model) return
+          if (this.lifetime.aborted) return
           try {
-            await this.select(id, role, sessions.handle(id), model)
+            await this.select(id, role, this.configured(role), true)
           } catch (error) {
             failures.push(error)
           }
@@ -167,6 +284,7 @@ export class RoleModels {
       await Promise.all(Array.from({ length: Math.min(4, ids[role].length) }, run))
     }
     await Promise.all([syncRole('orchestrator'), syncRole('worker')])
-    if (failures.length) throw new AggregateError(failures, 'Selecting role models failed')
+    if (failures.length)
+      throw new AggregateError(failures, `Selecting role models failed: ${String(failures[0])}`)
   }
 }

@@ -6,6 +6,7 @@
  */
 import type { Store } from '../app/store.js'
 import { family } from '../kv.js'
+import type { RoleModels } from './role-models.js'
 import { type SessionHandle, sessionHead } from './sessions.js'
 
 /** The frozen interface. */
@@ -43,6 +44,11 @@ const ATTEMPTS = family<Attempt, [session: string, message: string]>('superagent
 
 /** Delivery as the executor uses it: the frozen interface, plus a fresh attempt for a message delivered anew. */
 export interface Redelivery extends Delivery {
+  deliver(
+    sessionId: string,
+    msg: Parameters<Delivery['deliver']>[1],
+    authorize?: () => void,
+  ): Promise<{ seq: number }>
   /**
    * The next delivery of the message goes under a fresh command id, as its earlier copy is dropped or lost. A submission
    * of it that has no confirmed answer is settled first, under its own id: the daemon answers from its receipt when it
@@ -58,6 +64,7 @@ export class SessionDelivery implements Redelivery {
   constructor(
     private readonly deps: {
       sessions: { handle(id: string): Promise<SessionHandle> }
+      roleModels?: Pick<RoleModels, 'beforeDelivery' | 'checkCurrent' | 'lifetime'>
       store: Pick<Store, 'get' | 'set' | 'delete'>
     },
   ) {}
@@ -71,10 +78,15 @@ export class SessionDelivery implements Redelivery {
    * back to the model and the turn goes on instead of waiting for a person forever.
    * @throws when whether the session holds the message cannot be read; the caller tries again later.
    */
-  async deliver(sessionId: string, msg: { id: string; content: string; mode: 'steer' | 'followUp' }) {
-    const session = await this.deps.sessions.handle(sessionId)
+  async deliver(sessionId: string, msg: Parameters<Delivery['deliver']>[1], authorize?: () => void) {
+    const { roleModels } = this.deps
+    roleModels?.lifetime.throwIfAborted()
+    const handle = this.deps.sessions.handle(sessionId)
+    const session = await handle
+    roleModels?.checkCurrent(sessionId, handle)
     const name = ATTEMPTS(sessionId, msg.id)
-    let attempt = this.deps.store.get(name) ?? { n: 0 }
+    const original = this.deps.store.get(name)
+    let attempt = original ?? { n: 0 }
     if (attempt.open !== undefined || attempt.n > 0) {
       const held = await this.held(session, msg.id, attempt.open)
       if (held !== undefined) {
@@ -83,9 +95,15 @@ export class SessionDelivery implements Redelivery {
       }
       if (attempt.open !== undefined) attempt = { n: attempt.n + 1 }
     }
+    if (roleModels) await roleModels.beforeDelivery(sessionId, handle)
+    const busy = msg.mode === 'steer' && (await sessionHead(session)).opState !== null
+    roleModels?.checkCurrent(sessionId, handle)
+    authorize?.()
+    const current = this.deps.store.get(name)
+    if (current?.n !== original?.n || current?.open !== original?.open)
+      throw new Error('Delivery attempt changed')
     const commandId = commandIdOf(msg.id, attempt.n)
     this.deps.store.set(name, { n: attempt.n, open: commandId })
-    const busy = msg.mode === 'steer' && (await sessionHead(session)).opState !== null
     const seq = busy
       ? await session.steer(msg.content, { commandId, unattended: true })
       : await session.followUp(msg.content, { commandId, unattended: true })

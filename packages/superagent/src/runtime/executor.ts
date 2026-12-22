@@ -342,9 +342,12 @@ export class SuperagentExecutor implements Executor {
     mode: 'steer' | 'followUp',
     authorize?: () => void,
   ): Promise<void> {
-    this.host.lifetime.throwIfAborted()
-    authorize?.()
-    await this.host.delivery.deliver(sessionId, { id: messageIdOf(requestId), content: text, mode })
+    const check = () => {
+      this.host.lifetime.throwIfAborted()
+      authorize?.()
+    }
+    check()
+    await this.host.delivery.deliver(sessionId, { id: messageIdOf(requestId), content: text, mode }, check)
   }
   private async holds(sessionId: string, requestId: string): Promise<boolean> {
     const status = await this.host.delivery.status(sessionId, messageIdOf(requestId))
