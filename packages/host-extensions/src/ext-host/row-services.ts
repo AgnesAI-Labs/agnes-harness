@@ -1,6 +1,7 @@
 import { type Context, type Fiber, FiberState, symbols } from '@agnes/cordis'
 import {
   checkServiceDef,
+  createWebServerPort,
   ExtensionError,
   type PluginProjectionDef,
   type PluginProjectionsPort,
@@ -13,6 +14,8 @@ import {
   type SlotFill,
   type SlotName,
   type SlotPayloadMap,
+  type WebServerPort,
+  type WebServerPortHandle,
 } from '@agnes/extension-api'
 import type { RowOrigin, RowOriginLookup } from '@agnes/plugin-runtime/host'
 import {
@@ -36,8 +39,16 @@ export type RowResourceContribution = PluginResourcesPort
 export type RowSlotContribution = PluginSlotsPort
 export type RowProjectionDef<S extends JsonValue = JsonValue> = PluginProjectionDef<S> & ProjectionCapability
 export type RowProjectionContribution = PluginProjectionsPort
+export type RowWebServerContribution = WebServerPort
 
 type BoundRow = Readonly<{ fiber: Fiber; origin: Readonly<RowOrigin> }>
+
+/** One loopback listener per process; it stops itself once the last route is released. */
+let webServerPort: WebServerPortHandle | null = null
+function sharedWebServerPort(): WebServerPortHandle {
+  webServerPort ??= createWebServerPort({ log: { warn: (message) => process.emitWarning(message) } })
+  return webServerPort
+}
 
 function assertBoundRow(fiber: Fiber, origin: Readonly<RowOrigin>, origins: RowOriginLookup): void {
   if (
@@ -269,6 +280,12 @@ export function createRowServiceHost(
       }
       Object.defineProperty(slots, symbols.tracker, { value: { property: 'ctx' } })
       root.provide('slots', slots)
+
+      // A plugin serves inbound HTTP routes from the harness process; the listener is loopback-only,
+      // so only a forwarding tunnel (the plugin's own admission check) can reach it.
+      const webServer: RowWebServerContribution = sharedWebServerPort()
+      Object.defineProperty(webServer, symbols.tracker, { value: { property: 'ctx' } })
+      root.provide('webServer', webServer)
 
       const projections: RowProjectionContribution = {
         register(this: { ctx: Context }, def) {

@@ -3,6 +3,8 @@ import {
   ExtensionError,
   PLUGIN_FACET_NAMES,
   type PluginContextFacets,
+  createWebServerPort,
+  type WebServerPortHandle,
 } from '@agnes/extension-api'
 import type { ExtensionAPI, ExtensionFactory } from '@agnes/extension-api/host'
 
@@ -31,6 +33,8 @@ function injected(plugin: BundledPlugin): readonly string[] {
 }
 
 function facetsOver(api: ExtensionAPI): PluginContextFacets {
+  // One port per bundled plugin: routes outlive individual calls but share one listener.
+  const webServerPorts = new WeakMap<ExtensionAPI, WebServerPortHandle>()
   const refuse = (what: string): never => {
     throw new ExtensionError('E_CAPABILITY_UNDECLARED', `${what} is not open to bundled plugins`, {
       extId: api.ctx.extId,
@@ -45,6 +49,14 @@ function facetsOver(api: ExtensionAPI): PluginContextFacets {
     slots: () => ({ register: (slot, fill) => api.registerSlot(slot, fill) }),
     resources: () => ({ register: (entry) => api.registerResource(entry) }),
     eventLog: () => ({ append: (name, data) => api.events.append(name, data) }),
+    webServer: () => {
+      let port = webServerPorts.get(api)
+      if (!port) {
+        port = createWebServerPort({ log: { warn: (message) => process.emitWarning(message) } })
+        webServerPorts.set(api, port)
+      }
+      return port
+    },
     providers: () => ({
       register: (kind, provider) => api.providers.register(kind as never, provider as never) as never,
       bindOwn: (kind) => api.providers.bindOwn(kind),
