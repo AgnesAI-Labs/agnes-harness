@@ -84,6 +84,7 @@ export function createSessionInventory(initialMode?: SessionListMode) {
   let error: string | undefined
   let restoring: string[] = []
   let epoch = 0
+  let sourceEpoch = 0
   let api: SessionInventoryApi | undefined
   const listeners = new Set<() => void>()
   let view: SessionInventoryView = build()
@@ -105,10 +106,19 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     for (const listener of listeners) listener()
   }
 
-  /** Drop an in-flight read without letting it write back: its rows predate the mutation. */
   function cancelRead(): void {
     epoch += 1
     pending = false
+  }
+
+  function clearInventory(): void {
+    cancelRead()
+    // Restores survive mode changes and read invalidations, but not a reset or source change.
+    sourceEpoch += 1
+    rows = []
+    loaded = false
+    error = undefined
+    restoring = []
   }
 
   const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure))
@@ -120,17 +130,19 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     pending = true
     error = undefined
     publish()
+    if (version !== epoch) return
     try {
       const next: Row[] = []
+      const seen = new Set<string>()
       let cursor: string | undefined
-      do {
+      for (;;) {
         const page = await source.list({ limit: 500, ...(cursor ? { cursor } : {}) })
         if (version !== epoch) return
         next.push(...page.items)
-        // A cursor that does not advance would read the same page forever.
-        if (page.next !== undefined && page.next === cursor) break
         cursor = page.next
-      } while (cursor !== undefined)
+        if (!cursor || seen.has(cursor)) break
+        seen.add(cursor)
+      }
       rows = next
       loaded = true
       pending = false
@@ -146,17 +158,22 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     if (next === mode) return
     mode = next
     saveMode(next)
+    if (mode === 'active') cancelRead()
     // A read error belongs to the list that was showing; the next one starts clean.
     error = undefined
+    const version = epoch
     publish()
-    if (next !== 'active' && !loaded) void reload()
+    if (version === epoch && mode !== 'active' && !loaded && !pending) void reload()
   }
 
   return {
     bind(next: SessionInventoryApi): void {
+      const replacing = api !== undefined && api !== next
+      if (replacing) clearInventory()
       api = next
       // A remembered non-default mode needs its list before the first render shows anything.
-      if (mode !== 'active' && !loaded) void reload()
+      if (api && mode !== 'active' && !loaded && !pending) void reload()
+      else if (replacing) publish()
     },
     getSnapshot: (): SessionInventoryView => view,
     subscribe(listener: () => void): () => void {
@@ -195,32 +212,33 @@ export function createSessionInventory(initialMode?: SessionListMode) {
     async restore(sessionId: string): Promise<void> {
       if (!api || restoring.includes(sessionId)) return
       const source = api
+      const version = sourceEpoch
       restoring = [...restoring, sessionId]
       publish()
+      if (version !== sourceEpoch) return
       try {
         await source.restore(sessionId)
+        if (version !== sourceEpoch) return
         // A read begun before the restore may still carry the row as archived.
         cancelRead()
         rows = rows.map((row) => (row.sessionId === sessionId ? { ...row, archived: false } : row))
         error = undefined
         publish()
-        await source.changed()
+        if (version === sourceEpoch) await source.changed()
       } catch (failure) {
         // The failure belongs to the row's own action: the row stays and the app notice says why.
-        source.error?.(failure)
+        if (version === sourceEpoch) source.error?.(failure)
       } finally {
-        restoring = restoring.filter((id) => id !== sessionId)
-        publish()
+        if (version === sourceEpoch) {
+          restoring = restoring.filter((id) => id !== sessionId)
+          publish()
+        }
       }
     },
     /** Test cleanup: default mode, no cache, and no stored choice. */
     reset(): void {
-      cancelRead()
+      clearInventory()
       mode = 'active'
-      rows = []
-      loaded = false
-      error = undefined
-      restoring = []
       try {
         localStorage.removeItem(MODE_KEY)
       } catch {
