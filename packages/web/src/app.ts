@@ -14,7 +14,7 @@ import {
 } from '@agnes/web-ui'
 import { settingsRoute, sortSessionsByRecency, untitledSessionLabel } from '@agnes/web-units/shell'
 import { createAppearanceController } from './app/appearance-controller.js'
-import { createBackendConnection } from './app/backend-connection.js'
+import { createBackendConnection, tabStorage } from './app/backend-connection.js'
 import { createBrowserClientRoster } from './app/client-roster.js'
 import { type ApplySessionControls, createCommandController } from './app/command-controller.js'
 import { createComposerController } from './app/composer-controller.js'
@@ -690,7 +690,7 @@ const readOnlyController = createReadOnlyController(appSessionContext, {
   beginNewDraft: () => beginExplicitNewDraft(),
 })
 
-const composerDrafts = new ComposerDrafts(sessionStorage, frontendBackendIdentity())
+const composerDrafts = new ComposerDrafts(tabStorage, frontendBackendIdentity())
 // Restore references only when the saved draft has nonblank text.
 const savedComposerDraft = composerDrafts.readWithReferences()
 const notice = appNotice
