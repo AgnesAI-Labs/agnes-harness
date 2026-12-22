@@ -52,21 +52,30 @@ it('pages the directory inside the available workspace domain, including session
       }),
     }
     const admin = createAppServerAdmin(options)
+    const historyPaths = vi.fn(async (): Promise<readonly string[]> => [available])
     const paged = createAppServerAdmin({
       ...options,
+      historyPaths,
       ownHistoryReader: (close) => {
         closeReader = close
       },
     })
+    const workspaces = vi.fn(options.workspaces)
     const withdrawn = createAppServerAdmin({
       ...options,
+      workspaces,
       historyAuditView: async () => {
         throw new Error('withdrawn audit authority')
       },
     })
-    await expect(withdrawn.history({ query: 'needle', title: '', workspace: '' })).rejects.toMatchObject({
-      data: { code: 'CAPABILITY_DENIED' },
-    })
+    const search = { query: 'needle', title: '', workspace: '' }
+    await expect(withdrawn.history(search)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(workspaces).not.toHaveBeenCalled()
+    historyPaths.mockResolvedValueOnce([])
+    expect((await paged.history(search)).items).toEqual([])
+    const unavailable = new Error('directory unavailable')
+    historyPaths.mockRejectedValueOnce(unavailable)
+    await expect(paged.history(search)).rejects.toBe(unavailable)
     for (const query of ['needle', '']) {
       const q = { query, title: '', workspace: '', limit: 1 }
       const first = await admin.history(q)

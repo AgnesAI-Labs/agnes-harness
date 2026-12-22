@@ -72,6 +72,7 @@ type AdminOptions = {
   onCredentialDeleted?(id: string): void | Promise<void>
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
   ownHistoryReader?(close: () => void): void
+  historyPaths?(signal?: AbortSignal): Promise<readonly string[]>
   historyAuditView?(caller: CallContext): Promise<(HistoryView & { close?(): void }) | undefined>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
   /** One MCP server definition of a profile, or undefined when there is none. */
@@ -307,41 +308,54 @@ async function webhookSecrets(options: AdminOptions) {
 function historyMethods(options: AdminOptions) {
   const reader = options.ownHistoryReader ? createHistoryDirectoryReader(options.dataDir) : undefined
   if (reader) options.ownHistoryReader?.(reader.close)
-  const auditCalls = new WeakMap<object, { view?: HistoryView & { close?(): void }; live(): boolean }>()
+  const auditCalls = new WeakMap<
+    object,
+    { view?: HistoryView & { close?(): void }; signal: AbortSignal; live(): boolean }
+  >()
   return {
     async bindHistoryAudit(caller: CallContext) {
       if (!options.historyAuditView) return undefined
       const principal = caller.conn.principalId
+      const { signal } = caller
       const view = await options.historyAuditView(caller).catch(() => {
         throw rpcError('CAPABILITY_DENIED')
       })
-      const live = () => !caller.signal.aborted && principal === caller.conn.principalId
-      if (
-        !live() ||
-        (view && (view.purpose !== 'audit' || view.principal !== principal || !view.current()))
-      ) {
+      const live = () => {
+        if (signal.aborted || principal !== caller.conn.principalId) return false
+        try {
+          return !view || view.current()
+        } catch {
+          return false
+        }
+      }
+      if ((view && (view.purpose !== 'audit' || view.principal !== principal)) || !live()) {
         view?.close?.()
         throw rpcError('CAPABILITY_DENIED')
       }
       const handle = Object.freeze({})
-      auditCalls.set(handle, { ...(view ? { view } : {}), live })
+      auditCalls.set(handle, { ...(view ? { view } : {}), signal, live })
       return handle
     },
     async history(input: AdminHistoryParams, handle?: object) {
       const grant = handle && auditCalls.get(handle)
+      if (handle) auditCalls.delete(handle)
+      const requireCurrent = () => {
+        if (options.historyAuditView && !grant?.live()) throw new HistoryIndexError('DENIED')
+      }
       try {
-        if (handle) auditCalls.delete(handle)
-        const { items } = await options.workspaces()
-        if (options.historyAuditView && (!grant || !grant.live() || grant.view?.current() === false))
-          throw new HistoryIndexError('DENIED')
+        requireCurrent()
+        const workspaces = options.historyPaths
+          ? await options.historyPaths(grant?.signal)
+          : (await options.workspaces()).items.filter((item) => item.available).map((item) => item.path)
+        requireCurrent()
         const view = grant?.view
-        const workspaces = items.filter((item) => item.available).map((item) => item.path)
         const page = await (reader && !view
           ? reader.search(input, { workspaces })
           : searchHistoryDirectory(options.dataDir, input, { workspaces, view }))
-        if (grant && (grant.view?.current() === false || !grant.live())) throw new HistoryIndexError('DENIED')
+        requireCurrent()
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
+        if (grant?.signal.aborted) throw rpcError('CAPABILITY_DENIED')
         if (error instanceof HistoryIndexError)
           throw error.code === 'DENIED' || error.code === 'MULTIPLE_OWNERS'
             ? rpcError('CAPABILITY_DENIED')
