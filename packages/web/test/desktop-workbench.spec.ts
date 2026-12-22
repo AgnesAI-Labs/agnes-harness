@@ -83,6 +83,14 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
             <div class="workbench-split"><section id="conversation-shell">Conversation</section></div>
             <button id="workbench-action">Workbench action</button>
             <section id="empty-state"></section>
+            <div class="home-page-host" hidden>
+              <article class="home-page">
+                <header class="home-page-header"><h1>Content page</h1></header>
+              </article>
+              <div class="dt-page" hidden>
+                <div class="dt-column"><header class="dt-head">Superagent</header></div>
+              </div>
+            </div>
           </main>
         </div>
       </body>
@@ -92,6 +100,9 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.goto('https://workbench.test/')
   await page.addStyleTag({ content: readWebStyleSource(resolve(web, 'public/style.css')) })
   await page.addStyleTag({ content: readWebUiStyleSource(resolve(web, '../web-ui/src/tokens.css')) })
+  await page.addStyleTag({
+    content: readFileSync(resolve(web, '../superagent-ui/src/superagent.css'), 'utf8'),
+  })
   await page.addStyleTag({ content: readFileSync(resolve(web, '../desktop/src/titlebar.css'), 'utf8') })
 
   const sheet = page.locator('#main-content')
@@ -141,18 +152,36 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   expect(await progress.boundingBox()).toMatchObject({ y: 0 })
   await caption.evaluate((element) => element.removeAttribute('hidden'))
 
-  for (const view of ['new conversation', 'history', 'plugins', 'agents', 'schedules']) {
+  for (const view of [
+    'new conversation',
+    'history',
+    'plugins',
+    'agents',
+    'automation',
+    'superagent',
+    'rsi',
+  ]) {
     await test.step(view, async () => {
-      await sheet.evaluate((element, name) => {
-        const homePage = name !== 'new conversation' && name !== 'history'
-        element.querySelector('#empty-state')?.toggleAttribute('hidden', name !== 'new conversation')
-        if (homePage) element.setAttribute('data-home-page', name)
-        else element.removeAttribute('data-home-page')
-      }, view)
+      const homePage = view !== 'new conversation' && view !== 'history'
+      await sheet.evaluate(
+        (element, { name, homePage }) => {
+          element.querySelector('#empty-state')?.toggleAttribute('hidden', name !== 'new conversation')
+          element.querySelector('#workbench-action')?.toggleAttribute('hidden', homePage)
+          element.querySelector('.home-page-host')?.toggleAttribute('hidden', !homePage)
+          element.querySelector('.home-page')?.toggleAttribute('hidden', name === 'superagent')
+          element.querySelector('.dt-page')?.toggleAttribute('hidden', name !== 'superagent')
+          element.querySelector('.home-page')?.setAttribute('data-testid', `home-page-${name}`)
+          if (homePage) element.setAttribute('data-home-page', name)
+          else element.removeAttribute('data-home-page')
+        },
+        { name: view, homePage },
+      )
       expect(await sheet.boundingBox()).toMatchObject({ y: 0, height: 800 })
       expect(await progress.boundingBox()).toMatchObject({ x: 0, y: 0, width: 1280, height: 2 })
       expect((await brand.boundingBox())?.y).toBe(captionBottom + 20)
-      expect((await action.boundingBox())?.y).toBeGreaterThanOrEqual(captionBottom)
+      const pageHeader = page.locator(view === 'superagent' ? '.dt-page .dt-head' : '.home-page-header')
+      if (homePage) await expect.poll(async () => (await pageHeader.boundingBox())?.y).toBe(60)
+      else expect((await action.boundingBox())?.y).toBeGreaterThanOrEqual(captionBottom)
       await expect(caption).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
 
       const expectAlignedHeader = async () => {
@@ -167,6 +196,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
       await setWideCollapsed(true)
       expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
       expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+      if (homePage) await expect.poll(async () => (await pageHeader.boundingBox())?.y).toBe(60)
       await toggle.click({ trial: true })
       if (view === 'history') {
         await expectAlignedHeader()
@@ -183,10 +213,11 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
       [1680, 1050],
       [900, 880],
       [1280, 800],
-    ]) {
+    ] as const) {
       await page.setViewportSize({ width, height })
       const x = collapsed ? 0 : 288
       expect(await sheet.boundingBox()).toEqual({ x, y: 0, width: width - x, height })
+      await expect.poll(async () => (await page.locator('.home-page-header').boundingBox())?.y).toBe(60)
       await expect(page.locator('.sidebar-backdrop')).toBeHidden()
       if (collapsed) {
         await expect(page.locator('.sidebar')).toBeHidden()
@@ -284,7 +315,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     [720, 760],
     [900, 800],
     [1280, 800],
-  ]) {
+  ] as const) {
     await page.setViewportSize({ width, height })
     expect(await sidebarAppearance()).toEqual(expandedAppearance)
     expect(await resizeGeometry()).toEqual(steadyGeometry)

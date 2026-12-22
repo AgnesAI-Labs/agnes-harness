@@ -9,7 +9,7 @@
   .dt-page {
     box-sizing: border-box;
     width: 100%;
-    padding: var(--s32) var(--s16) var(--s48);
+    padding: var(--home-page-top-inset, var(--home-page-top)) var(--s16) var(--s48);
     container-type: inline-size;
     color: var(--agnes-text-primary);
     font-family: var(--font-sans);
@@ -1860,9 +1860,6 @@
     margin: var(--s2) var(--s8);
   }
   @media (max-width: 767px) {
-    .dt-page {
-      padding-block-start: var(--s24);
-    }
     .dt-page :is(.dt-pill, .dt-nav-item, .dt-disclosure-row, .dt-trigger-link) {
       min-height: var(--control-height-touch);
     }

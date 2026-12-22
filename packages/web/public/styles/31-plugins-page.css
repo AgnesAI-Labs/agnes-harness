@@ -1,18 +1,8 @@
 @layer app {
-  main[data-home-page="plugins"] {
-    position: relative;
-  }
-  main[data-home-page="plugins"] > .topbar-row,
-  body:has(#empty-state:not([hidden])) main[data-home-page="plugins"] > .topbar-row {
-    position: absolute;
-    inset: 0 0 auto;
-    z-index: 6;
-  }
-
   .home-page[data-testid="home-page-plugins"] {
     width: min(calc(100% - 2rem), var(--chat-content-width));
     max-width: none;
-    padding: 3.75rem 0 var(--s48);
+    padding-inline: 0;
     gap: var(--s28);
   }
 

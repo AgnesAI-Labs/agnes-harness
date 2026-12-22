@@ -23,7 +23,9 @@ describe('home page layout', () => {
     expect(ruleBody('.home-page[data-testid="home-page-plugins"]')).toMatch(
       /width: min\(calc\(100% - 2rem\), var\(--chat-content-width\)\)/,
     )
-    expect(ruleBody('.home-page[data-testid="home-page-plugins"]')).toMatch(/padding: 3.75rem 0 var\(--s48\)/)
+    expect(css).toContain('--home-page-top: 60px;')
+    expect(ruleBody('.home-page')).toContain('padding: var(--home-page-top-inset, var(--home-page-top))')
+    expect(ruleBody('.home-page[data-testid="home-page-plugins"]')).toContain('padding-inline: 0;')
     expect(ruleBody('#empty-state')).toMatch(/padding: 0 var\(--s16\) 2.75rem/)
     expect(ruleBody('.topbar-row')).toMatch(/min-height: 3.5rem/)
     expect(css).not.toContain('grid-template-columns: 260px minmax(0, 1fr)')

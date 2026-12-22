@@ -84,7 +84,7 @@ The expanded global navigation defaults to 288px. Drag the sidebar divider on ma
 
 The built-in welcome lockup centers a 26px mark beside the 28px wordmark with a 12px gap. It plays one sweep on load and replays on pointer entry. The composer outline loops until three seconds after the draft first contains text, then returns to a solid border. Clearing the draft restarts the loop. Both effects respect reduced-motion preferences.
 
-The conversation top navigation is 56px high. The plugin marketplace uses a centred 776px content column with 60px top padding; its heading, tabs/filter row and card grid share the same left and right boundaries. Scope this sizing to the plugins page, preserving other administrative page widths and the mobile navigation mode.
+The conversation top navigation is 56px high. Titled sidebar pages put the top of their page header 60px below the content surface. The local macOS shell counts its reserved caption area toward those 60px. The plugin marketplace uses a centred 776px content column; its heading, tabs/filter row and card grid share the same left and right boundaries. Full-bleed pages such as MHS use their own viewport geometry.
 
 Layered settings, complex configuration and composed interactions use a 640 × 560px dialog frame. The settings hub (`#config`) centres this frame in the viewport, caps it to the viewport minus 48px in each dimension, and scrolls its content internally. Narrow navigation keeps its existing adaptive layout; it must not override the frame with full-screen dimensions. Simple confirmations retain their existing Dialog sizes.
 

@@ -511,6 +511,7 @@
     --sidebar-icon-size: 1.25rem;
     --sidebar-row-height: 1.75rem;
     --chat-content-width: 776px;
+    --home-page-top: 60px;
     --composer-card-max-width: var(--chat-content-width);
     --admin-content-width: var(--chat-content-width);
     /* Settings pages share one content column and one gutter. */
