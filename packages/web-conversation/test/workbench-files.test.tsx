@@ -369,6 +369,54 @@ describe('FilesPanel preview', () => {
     expect(q('[data-testid="file-mention"]')?.getAttribute('aria-label')).toBe('Mention in prompt')
   })
 
+  it('keeps large sources searchable as complete text with a bounded, non-text gutter', async () => {
+    observedWidth = 320
+    const sources = {
+      'rows.ts': '1234567890123456789\n'.repeat(20_000).slice(0, -1),
+      'short.ts': 'x\n'.repeat(200_000).slice(0, -1),
+      'single.ts': '<img src=x>'.padEnd(399_999, 'x'),
+      'empty.ts': '\n'.repeat(500_000),
+      'dense.ts': 'x\n'.repeat(10_000),
+      'boundary.ts': `${'x\r\n'.repeat(3071)}before\u{1F600}\r\n\u{1F642}after\r\nlast`,
+      'trailing.ts': '\r\n'.repeat(6144),
+    }
+    mount(
+      fakeSession({
+        entries: { '': Object.keys(sources).map((name) => ({ name, kind: 'file' })) },
+        read: (path) => {
+          const text = sources[path as keyof typeof sources]
+          return { text, size: new TextEncoder().encode(text).length }
+        },
+      }),
+    )
+    for (const [path, text] of Object.entries(sources)) {
+      await open(path)
+      const pre = q('[data-testid="file-preview"]') as HTMLElement
+      expect(pre.querySelectorAll('*').length, path).toBeLessThan(256)
+      expect(pre.textContent === text, path).toBe(true)
+      const blocks = qa('.workbench-code-text > span').map((span) => span.textContent)
+      expect(blocks.join('') === text, path).toBe(true)
+      expect(
+        blocks.every((block) => block && block.replace(/\n$/, '').split('\n').length <= 3072),
+        path,
+      ).toBe(true)
+      expect(
+        blocks.slice(0, -1).every((block) => block?.endsWith('\n')),
+        path,
+      ).toBe(true)
+      expect(pre.querySelector('img')).toBeNull()
+      expect(pre.querySelector('[data-line="1"]')?.closest('[aria-hidden="true"]')?.textContent).toBe('')
+      expect(pre.tabIndex).toBe(0)
+      expect(pre.getAttribute('aria-label')).toBe('Read-only file preview')
+      expect(pre.style.getPropertyValue('--workbench-gutter')).toBe(
+        `${String(text.split('\n').length).length + 1}ch`,
+      )
+      const range = document.createRange()
+      range.selectNodeContents(pre)
+      expect(range.toString() === text, path).toBe(true)
+    }
+  })
+
   it('shows the breadcrumb of a nested file and wraps lines when the stored preference says so', async () => {
     localStorage.setItem(WRAP_KEY, 'true')
     mount(fakeSession())
@@ -379,29 +427,30 @@ describe('FilesPanel preview', () => {
     expect(q('[data-testid="file-preview"]')?.dataset.wrap).toBe('true')
   })
 
-  it('toggles line wrapping from the panel menu and remembers it', async () => {
+  it.each(['small', 'large'])('toggles wrapping for a %s source and remembers it', async (size) => {
+    const text = size === 'large' ? `const x = '${'a'.repeat(399_980)}'\r\n\r\nend\r\n` : TEXT['main.ts']
     const header = document.createElement('div')
     header.id = 'files-test-header'
     document.body.append(header)
     try {
-      renderRegion(
-        host,
-        <FilesPanel
-          headerId="files-test-header"
-          context={{
-            t: createCatalogTranslator(workbenchLocaleCatalog, 'en'),
-            data: { session: fakeSession(), disabled: false, mention: vi.fn() },
-          }}
-        />,
-      )
+      mount(fakeSession({ read: () => ({ text, size: text?.length }) }), {}, header.id)
       await open('main.ts')
-      expect(q('[data-testid="file-preview"]')?.dataset.wrap).toBeUndefined()
+      const pre = q('[data-testid="file-preview"]') as HTMLElement
+      expect(pre.dataset.wrap).toBeUndefined()
+      expect(getComputedStyle(pre.querySelector('.workbench-code-text') as HTMLElement).whiteSpace).toBe(
+        'pre',
+      )
       flushSync(() => (header.querySelector('[data-testid="files-more"]') as HTMLElement).click())
       await vi.waitFor(() => expect(document.querySelector('[data-testid="files-wrap"]')).not.toBeNull())
       expect(document.querySelector('[data-testid="files-wrap"]')?.textContent).toBe('Wrap long lines')
       flushSync(() => (document.querySelector('[data-testid="files-wrap"]') as HTMLElement).click())
       await vi.waitFor(() => expect(q('[data-testid="file-preview"]')?.dataset.wrap).toBe('true'))
       expect(localStorage.getItem(WRAP_KEY)).toBe('true')
+      expect(getComputedStyle(pre.querySelector('.workbench-code-text') as HTMLElement).whiteSpace).toBe(
+        'pre-wrap',
+      )
+      expect(pre.textContent === text).toBe(true)
+      if (size === 'large') expect(pre.querySelector('[data-line="4"]')).not.toBeNull()
     } finally {
       unmountRegion(host)
       header.remove()
@@ -792,8 +841,9 @@ describe('file tabs', () => {
     expect(document.activeElement?.getAttribute('data-testid')).toBe('workspace-file')
   })
 
-  it('keeps each tab view mode and source scroll position', async () => {
-    mount(fakeSession())
+  it.each(['small', 'large'])('keeps each tab view mode and %s source scroll position', async (size) => {
+    const text = size === 'large' ? 'a\n'.repeat(10_000) : TEXT['main.ts']
+    mount(fakeSession({ read: (path) => (path === 'main.ts' ? { text, size: text?.length } : {}) }))
     await open('portal.html')
     click('[data-testid="file-view-preview"]')
     expect(q('[data-testid="file-rendered"]')).not.toBeNull()
@@ -810,6 +860,11 @@ describe('file tabs', () => {
     expect((q('[data-testid="file-preview"]') as HTMLElement).scrollTop).toBe(120)
     const saved = JSON.parse(localStorage.getItem(FILE_TABS_KEY('s')) ?? '{}')
     expect(saved.modes['portal.html']).toBe('preview')
+    expect(q('[data-testid="file-preview"]')?.textContent).toBe(text)
+    click('[data-testid="file-tab"][data-path="main.ts"] [data-testid="file-tab-close"]')
+    await open('main.ts')
+    expect(q('[data-testid="file-preview"]')?.scrollTop).toBe(0)
+    expect(q('[data-testid="file-preview"]')?.textContent).toBe(text)
   })
 
   it('restores the open tabs per session and ignores damaged storage', async () => {

@@ -2,7 +2,7 @@ import type { SessionWorkspaceReadResult } from '@agnes/protocol'
 import { fileViewerActions, type UiExtensionContext } from '@agnes/web-client'
 import { Button, Segmented, SettingsState } from '@agnes/web-ui'
 import { DocumentPreview, HtmlPreviewFrame } from '@agnes/web-ui/conversation'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { formatSize, type RenderedKind, renderedKind } from './file-types.js'
 import type { SessionChange } from './files-tree.js'
 import { Highlight } from './highlight.js'
@@ -73,7 +73,13 @@ export function FilePreview({
   const text = file?.text
   const lang = document.documentElement.lang || undefined
   const Review = fileViewerActions.get('review')?.component
-  const lines = text === undefined ? 0 : text.split('\n').length
+  const starts = useMemo(() => {
+    const offsets = [0]
+    if (text !== undefined) {
+      for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) offsets.push(i + 1)
+    }
+    return offsets
+  }, [text])
   return (
     <>
       <header className="workbench-file-header" data-testid="file-header">
@@ -176,7 +182,7 @@ export function FilePreview({
             data-wrap={wrap || undefined}
             ref={(element) => {
               if (!element) return
-              element.style.setProperty('--workbench-gutter', `${String(lines).length + 1}ch`)
+              element.style.setProperty('--workbench-gutter', `${String(starts.length).length + 1}ch`)
               // The panel remembers each unsaved scroll offset, so a switched tab returns where it was.
               element.scrollTop = scrollTop
             }}
@@ -186,7 +192,7 @@ export function FilePreview({
             role="region"
             aria-label={t('workbench.files.preview')}
           >
-            <Highlight path={path} text={text} />
+            <Highlight path={path} text={text} starts={starts} size={file?.size ?? text.length} wrap={wrap} />
           </pre>
         ))}
     </>
