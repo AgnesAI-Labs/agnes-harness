@@ -1,4 +1,4 @@
-import type { RequestBody } from '@agnes/protocol'
+import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import type { WireEvent } from '../../adapter.js'
 import {
   appendPath,
@@ -14,7 +14,14 @@ import {
   type PayloadRequest,
   PayloadWireAdapter,
 } from '../payload-wire-adapter.js'
-import { MAX_GENERATED_IMAGE_BYTES, MEDIA_IMAGE_ADAPTER_VERSION, MEDIA_IMAGE_WIRE_API } from './wire-image.js'
+import { buildNativeOpenRouterImageRequest, NATIVE_OPENROUTER_IMAGE_URL } from './openrouter-image-request.js'
+import {
+  MAX_GENERATED_IMAGE_BYTES,
+  MEDIA_IMAGE_ADAPTER_VERSION,
+  MEDIA_IMAGE_WIRE_API,
+  MediaImageWireError,
+  readNativeOpenRouterImageResponse,
+} from './wire-image.js'
 
 type MediaImageSidePayload = Readonly<{
   op: 'image'
@@ -57,9 +64,14 @@ export class MediaImageSideAdapter extends PayloadWireAdapter<MediaImageSidePayl
     return readMediaPayload(req)
   }
 
-  protected prepare(base: URL, req: RequestBody, p: MediaImageSidePayload): PayloadRequest {
-    const useOpenAi = p.wire === 'openai-images'
-    if (useOpenAi) {
+  protected prepare(
+    base: URL,
+    req: RequestBody,
+    p: MediaImageSidePayload,
+    models: readonly ModelRecord[],
+  ): PayloadRequest {
+    const wire = p.wire ?? models.find((model) => model.id === req.model)?.mediaWire
+    if (wire === 'openai-images') {
       return {
         url: appendPath(base, '/images/generations').href,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -73,6 +85,16 @@ export class MediaImageSideAdapter extends PayloadWireAdapter<MediaImageSidePayl
         report: { model: req.model, op: 'image', wire: 'openai-images' },
       }
     }
+    if (wire === undefined || wire === 'openrouter-images') {
+      const native = buildNativeOpenRouterImageRequest(base, { ...p, model: req.model })
+      if (native) {
+        return {
+          ...native,
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          report: { model: req.model, op: 'image', wire: 'openrouter-images' },
+        }
+      }
+    }
     return {
       url: appendPath(base, '/chat/completions').href,
       headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -83,7 +105,11 @@ export class MediaImageSideAdapter extends PayloadWireAdapter<MediaImageSidePayl
         modalities: ['image', 'text'],
         ...(p.aspectRatio ? { image_config: { aspect_ratio: p.aspectRatio } } : {}),
       }),
-      report: { model: req.model, op: 'image', wire: p.wire ?? 'openrouter-images' },
+      report: {
+        model: req.model,
+        op: 'image',
+        wire: wire === 'chat-modalities' ? wire : 'openrouter-images',
+      },
     }
   }
 
@@ -99,9 +125,14 @@ export class MediaImageSideAdapter extends PayloadWireAdapter<MediaImageSidePayl
   protected async read(
     response: Response,
     _payload: MediaImageSidePayload,
-    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined },
+    { requestUrl, signal }: { requestUrl: string; signal: AbortSignal },
   ): Promise<WireEvent[]> {
-    const raw = await readCapped(response, MAX_GENERATED_IMAGE_BYTES * 2, ctx.signal)
+    const raw = await (requestUrl === NATIVE_OPENROUTER_IMAGE_URL
+      ? readNativeOpenRouterImageResponse(response, signal).catch((error: unknown) => {
+          if (error instanceof MediaImageWireError) throw new WireFailure(error.code)
+          throw error
+        })
+      : readCapped(response, MAX_GENERATED_IMAGE_BYTES * 2, signal))
     if (!raw) throw new WireFailure('FORMAT')
     return [{ type: 'text_delta', delta: raw }]
   }

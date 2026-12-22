@@ -67,6 +67,8 @@ export type EffectTree = EffectNode[]
 export type LedgerState = {
   lastSeq: Seq
   session: SessionStart | null
+  /** True only when the latest `session/start` was followed by a system-trusted `x/core/human-fork`. */
+  humanFork: boolean
   registers: {
     decisionStates: ReadonlyMap<string, RegisterCell<DecisionSnapshot>>
     planItems: ReadonlyMap<string, RegisterCell<PlanItems>>
@@ -90,8 +92,12 @@ export type LedgerState = {
   lastStep: ReadonlyMap<string, number>
   pendingEffects: ReadonlyMap<string, Omit<EffectNode, 'children'>>
   resumedRequests: ReadonlySet<string>
+  pendingReminder: ReadonlyMap<string, number>
+  securityRevision: ReadonlyMap<string, number>
   taint: ReadonlyMap<string, boolean>
   toolCalls: ChunkedMap<string, { seq: Seq; name: string; turn: number; step: number; lane: string }>
+  budgetEffects: ChunkedMap<string, true>
+  exactCreditsUsed?: string
   creditsUsed: number
   /** Background refinement runs by run id, folded from Core's `x/core/refinement-run` rows. */
   refinementRuns: ReadonlyMap<string, RefinementRunRecord>
@@ -123,6 +129,7 @@ export function initialState(): LedgerState {
   return {
     lastSeq: 0,
     session: null,
+    humanFork: false,
     registers: {
       decisionStates: new Map(),
       planItems: new Map(),
@@ -138,8 +145,11 @@ export function initialState(): LedgerState {
     lastStep: new Map(),
     pendingEffects: new Map(),
     resumedRequests: new Set(),
+    securityRevision: new Map(),
+    pendingReminder: new Map(),
     taint: new Map(),
     toolCalls: ChunkedMap.empty(),
+    budgetEffects: ChunkedMap.empty(),
     creditsUsed: 0,
     refinementRuns: new Map(),
     refinementEntryMeta: new Map(),

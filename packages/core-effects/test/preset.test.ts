@@ -21,7 +21,7 @@ describe('preset view', () => {
       route: { primary: 'default' },
       id: {},
       thinking: {},
-      retry: { maxAttempts: 2, baseDelayMs: 1000 },
+      retry: { maxAttempts: 3, baseDelayMs: 1000 },
       timeoutMs: 600000,
     })
     expect(d.budget).toEqual({
@@ -29,6 +29,7 @@ describe('preset view', () => {
       perRequestCap: null,
       onExceed: 'quote',
       maxSteps: null,
+      wrapUpOnMaxSteps: false,
     })
     expect(d.approval).toEqual({
       onTimeout: 'rejected',
@@ -62,7 +63,7 @@ describe('preset view', () => {
     expect(d.deferred).toEqual({ pollMs: 2000 })
     expect(d.depthLimit).toBe(2)
     expect(d.generationLimit).toBe(1)
-    expect(d.maxFanOut).toBe(8)
+    expect(d.maxFanOut).toBe(16)
     expect(d.treeBudgetCredits).toBeNull()
     expect(d.ext).toEqual({ eventsPerTurn: 200 })
   })
@@ -97,6 +98,7 @@ describe('preset view', () => {
     )
     expect(v.name).toBe('code')
     expect(v.disclosure).toBe('code')
+    expect(v.budget.wrapUpOnMaxSteps).toBe(false)
     expect(v.budget.maxSteps).toBe(80)
     expect(v.budget.perRequestCap).toBe(4000)
     expect(v.approval.onUnavailable).toBe('park')
@@ -160,7 +162,13 @@ describe('preset view', () => {
         timeoutMs: 11,
         maxTokens: 32768,
       },
-      budget: { preflight: 'count', perRequestCap: 13, onExceed: 'deny', maxSteps: 17 },
+      budget: {
+        preflight: 'count',
+        perRequestCap: 13,
+        onExceed: 'deny',
+        maxSteps: 17,
+        wrapUpOnMaxSteps: false,
+      },
       approval: { onTimeout: 'rejected', timeoutMs: 19, onUnavailable: 'park', pendingTtlMs: 23 },
       sandbox: { onUnavailable: 'allow' },
       tools: {

@@ -223,7 +223,7 @@
                         "$ref": "extension-manifest.json#/$defs/PluginProvide"
                       },
                       "uniqueItems": true,
-                      "maxItems": 8
+                      "maxItems": 16
                     },
                     "agents": {
                       "type": "array",
@@ -234,6 +234,18 @@
                     },
                     "application": {
                       "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
+                    },
+                    "sharedTools": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 128,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                      }
                     }
                   }
                 }
@@ -278,7 +290,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             },
             "agents": {
               "type": "array",
@@ -289,6 +301,18 @@
             },
             "application": {
               "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
+            },
+            "sharedTools": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+              }
             }
           }
         },
@@ -508,7 +532,7 @@
                         "$ref": "extension-manifest.json#/$defs/PluginProvide"
                       },
                       "uniqueItems": true,
-                      "maxItems": 8
+                      "maxItems": 16
                     },
                     "agents": {
                       "type": "array",
@@ -519,6 +543,18 @@
                     },
                     "application": {
                       "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
+                    },
+                    "sharedTools": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 128,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                      }
                     }
                   }
                 }
@@ -563,7 +599,7 @@
                 "$ref": "extension-manifest.json#/$defs/PluginProvide"
               },
               "uniqueItems": true,
-              "maxItems": 8
+              "maxItems": 16
             },
             "agents": {
               "type": "array",
@@ -574,6 +610,18 @@
             },
             "application": {
               "$ref": "extension-manifest.json#/$defs/ApplicationTemplate"
+            },
+            "sharedTools": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 128,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+              }
             }
           }
         }

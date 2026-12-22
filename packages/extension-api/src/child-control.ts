@@ -1,3 +1,4 @@
+/// <reference lib="es2024.string" />
 import type { Seq, SessionKey } from './common.js'
 
 /** Durable child identity, workspace and budget contracts for persistence providers. */
@@ -53,8 +54,11 @@ export type ChildTaskRecord = {
   generationDepth: number
   generationLimit: number
   boundarySeq: Seq
+  /** Parent ledger head at admission, independent of the history copied into the child. */
+  admissionSeq?: Seq
   inputHash: string
   inputText: string
+  attendance?: 'attended' | 'unattended' | 'notify' | 'refuse'
   /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
    * May differ from workspaceRoot in a future version; use workspaceRoot for workspace-owned state, policy and config.
    * Session defaults currently equal workspaceRoot; explicit process/child overrides do not change workspace identity.
@@ -82,7 +86,10 @@ export type BudgetScopeRecord = {
   heldMicro: bigint
 }
 
+type ReservationOwner = { sessionKey: string; lane: string; writerEpoch: string; incarnation?: string }
+
 export type ReservationRecord = {
+  owner?: ReservationOwner
   permitId: string
   rootTaskId: string
   scopeIds: string[]
@@ -120,6 +127,8 @@ export type CreateDelegatedChildInput = {
   childKey: SessionKey
   parentKey: SessionKey
   boundarySeq: Seq
+  /** Parent ledger head at admission, independent of the history copied into the child. */
+  admissionSeq?: Seq
   creationId: string
   attemptId?: string
   attemptStartedAt?: number
@@ -131,6 +140,7 @@ export type CreateDelegatedChildInput = {
   maxFanOut: number
   inputHash: string
   inputText: string
+  attendance?: 'attended' | 'unattended' | 'notify' | 'refuse'
   /** Execution directory snapshot at the start of this call (or the explicitly requested operation).
    * May differ from workspaceRoot in a future version; use workspaceRoot for workspace-owned state, policy and config.
    * Session defaults currently equal workspaceRoot; explicit process/child overrides do not change workspace identity.
@@ -180,6 +190,7 @@ export type CreateDelegatedChildResult =
     }
 
 export type ReserveRequest = {
+  owner?: ReservationOwner
   rootTaskId: string
   /** Includes the tree root and the enclosing scopes of each charge, once each. */
   scopeIds: string[]
@@ -336,6 +347,16 @@ export type RecapFactSnapshot = Readonly<{
   allowedArtifactPaths: readonly string[]
 }>
 
+export function budgetEffectIdError(id: string): RangeError | undefined {
+  if (!id.isWellFormed() || /[\uFFFE\uFFFF]/u.test(id))
+    return new RangeError(
+      'Budget effect IDs and prefixes must be well-formed Unicode excluding U+FFFE and U+FFFF',
+    )
+}
+
+/** Budget effect IDs and prefixes must be well-formed Unicode excluding U+FFFE and U+FFFF.
+ * reserve returns an invalid refusal for these values. Identity lookup, prefix lookup and nextOrdinal
+ * reject them with RangeError. This keeps reservation identities portable across storage providers. */
 export interface ChildControlStore {
   childControlFormat(): number
   assertWritableFormat(): void
@@ -390,6 +411,10 @@ export interface ChildControlStore {
   ensureRootScope(rootTaskId: string, capMicro: bigint): Promise<BudgetScopeRecord>
   scopeForChild(childKey: SessionKey): Promise<BudgetScopeRecord | null>
   reserve(req: ReserveRequest): Promise<ReserveResult>
+  /** Bind a proven unused historical escrow once. A bound or stale permit cannot be reset. */
+  bindUnusedTakeover?(permitId: string, writerGeneration: number, owner: ReservationOwner): boolean
+  /** Atomically claim the one physical send for a held permit, at the synchronous transport boundary. */
+  claimReservationSend?(permitId: string, writerGeneration: number): boolean
   settleOrigin(req: SettleRequest): Promise<void>
   releaseReservation(request: string | ReleaseRequest): Promise<void>
   projectTree(rootTaskId: string): Promise<TreeUsage | null>
@@ -402,6 +427,8 @@ export interface ChildControlStore {
   takeoverReservation?(permitId: string, expectedWriterGeneration: number): Promise<ReservationRecord>
   writerGeneration?(key: SessionKey): Promise<number>
   peekReservation?(permitId: string): Promise<ReservationRecord | null>
+  /** Held identities with this literal budget effect ID prefix, including an empty prefix. */
+  listHeldReservations?(effectIdPrefix: string): Promise<Pick<ReservationRecord, 'effectId' | 'permitId'>[]>
   lookupReservationByIdentity?(
     rootTaskId: string,
     effectId: string,

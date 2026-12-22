@@ -45,6 +45,7 @@ export async function readDevelopmentPlugin(
       contributions: preview.contributions,
       ...(preview.agents ? { agents: preview.agents } : {}),
       ...(preview.application ? { application: preview.application } : {}),
+      ...(preview.sharedTools ? { sharedTools: [...preview.sharedTools] } : {}),
       dependencies: preview.dependencies,
       ...(preview.declaredCapabilities === undefined
         ? {}

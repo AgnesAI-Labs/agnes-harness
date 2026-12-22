@@ -100,6 +100,9 @@ describe('elideSpan', () => {
       ),
       user('continue'),
     ]
+    // Even an unlimited output cap cannot justify expanding a tiny source span.
+    expect(elideSpan(computeSurface(events, {}), [], 'empty', 100_000)).toBe('')
+    events.push(result('tool output '.repeat(200)))
     const text = elideSpan(computeSurface(events, {}), [], 'empty', 100_000)
     expect(text).toContain('Goal: ship it. Progress: half done.')
   })

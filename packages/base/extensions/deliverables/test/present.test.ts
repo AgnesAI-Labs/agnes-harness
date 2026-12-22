@@ -10,6 +10,68 @@ import { fakeToolContext } from '../../../testkit/tool-context.js'
 import deliverables from '../src/index.js'
 
 describe('deliverable surface', () => {
+  it('registers an explicit offline ZIP as one artifact and rejects members outside its root', async () => {
+    const tools: ToolDef[] = []
+    extensionFactoryOf(deliverables)({
+      registerProjection: () => () => {},
+      registerTool: (tool: ToolDef) => {
+        tools.push(tool)
+        return () => {}
+      },
+      events: { append: async () => {} },
+    } as unknown as ExtensionAPI)
+    const base = fakeToolContext({
+      cwd: process.cwd(),
+      files: {
+        'site/index.html': '<link href="assets/style.css">',
+        'site/assets/style.css': 'body{color:red}',
+        'outside.txt': 'not a site dependency',
+      },
+    })
+    const ctx = {
+      ...base,
+      projections: {
+        ...base.projections,
+        readOwn: async <T>() => ({
+          status: 'available' as const,
+          value: { presented: {} } as T,
+          name: 'presented',
+          stateVersion: 1,
+          asOfSeq: 0,
+        }),
+      },
+    }
+    const present = tools[0]!
+    expect(
+      (
+        await present.execute(
+          {
+            files: [{ path: 'site/index.html' }, { path: 'site/assets/style.css' }],
+            bundle: true,
+          },
+          ctx,
+        )
+      ).isError,
+    ).not.toBe(true)
+    expect(ctx.calls.artifacts).toHaveLength(1)
+    expect(ctx.calls.artifacts[0]).toMatchObject({ name: 'index.zip', mime: 'application/zip' })
+    const zip = Buffer.from(ctx.calls.artifacts[0]!.bytes)
+    expect(zip.readUInt32LE(0)).toBe(0x04034b50)
+    expect(zip.toString()).toContain('assets/style.css')
+    expect(zip.toString()).toContain('body{color:red}')
+    expect(
+      (
+        await present.execute(
+          {
+            files: [{ path: 'site/index.html' }, { path: 'outside.txt' }],
+            bundle: true,
+          },
+          ctx,
+        )
+      ).isError,
+    ).toBe(true)
+    expect(ctx.calls.artifacts).toHaveLength(1)
+  })
   it.each(
     [
       ...['html', 'md', 'tgz', 'svg'].map((format) => ({

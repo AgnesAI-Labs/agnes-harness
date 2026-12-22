@@ -182,7 +182,18 @@ it('still calls buildHost when bootstrap produced no Skill resources', async () 
     serviceAuthority: expect.objectContaining({ resolve: expect.any(Function) }),
     mcpManage: expect.any(Function),
     pluginManage: expect.any(Function),
+    // Generation restore tracks catalogs into this same settler after boot, including when this
+    // bootstrap had no Skill rows. An empty or already-aborted call must not wait.
+    settleRecoveryTools: expect.any(Function),
   })
+  const settle = received?.settleRecoveryTools
+  if (!settle) throw new Error('missing catalog recovery settlement')
+  const aborted = new AbortController()
+  aborted.abort()
+  await expect(settle(aborted.signal)).resolves.toBeUndefined()
+  const started = performance.now()
+  await settle()
+  expect(performance.now() - started).toBeLessThan(50)
 })
 
 it('ignores AGNES_PLUGIN_ASSEMBLY_FILE and does not inject ordinary plugin snapshots', async () => {

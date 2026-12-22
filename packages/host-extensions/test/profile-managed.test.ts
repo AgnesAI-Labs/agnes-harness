@@ -1,11 +1,22 @@
 import { createServer } from 'node:net'
-import type { BoundWakes, ProfileManagedDefinition } from '@agnes/extension-api'
+import { Context, type Fiber } from '@agnes/cordis'
+import type {
+  BoundWakes,
+  ChannelConfiguration,
+  ChannelProvider,
+  ChannelRuntime,
+  ProfileManagedDefinition,
+  ServiceDef,
+} from '@agnes/extension-api'
 import type { ProcessIdentity } from '@agnes/host-infrastructure/adapters/process-identity'
+import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import type { JsonValue, ManagedServiceDescriptor } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
+import { pluginRowSource } from '../src/ext-host/row-extension-host.js'
 import { SupersededProfileResourceError } from '../src/profile/activation.js'
-import { ProfileManagedResources } from '../src/profile/managed.js'
+import { FAILED_RESTART_BACKOFF_MS, ProfileManagedResources } from '../src/profile/managed.js'
 import { ownedStore } from '../src/profile/owned-store.js'
+import { installProfileRuntime } from '../src/profile/row-runtime.js'
 
 function storage() {
   const data = new Map<string, unknown>()
@@ -682,5 +693,886 @@ it('never hands a plugin admitResolved, and resolves an ownerMessage receipt on 
     })
   } finally {
     await manager.close()
+  }
+})
+
+it('isolates configure() to the target resource, runs in-place reconfigure when ready, and falls back cleanly', async () => {
+  const wakes: BoundWakes = {
+    async enqueue() {
+      throw new Error('unbound')
+    },
+    async read() {
+      throw new Error('unbound')
+    },
+  }
+  const manager = new ProfileManagedResources('synthetic-targeted-configure', () => wakes)
+  const makeDescriptor = (id: string): ManagedServiceDescriptor => ({
+    id,
+    scope: 'profile',
+    artifact: { kind: 'in-process' },
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    listeners: [],
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+    requires: [],
+  })
+  const configSchema = {
+    type: 'object' as const,
+    properties: { mode: { type: 'string' as const } },
+    required: ['mode' as const],
+    additionalProperties: false as const,
+  }
+  const siblingCounts = { starts: 0, stops: 0 }
+  const plainCounts = { starts: 0, stops: 0, configs: [] as JsonValue[] }
+  const liveCounts = {
+    starts: 0,
+    stops: 0,
+    reconfigures: [] as JsonValue[],
+    inFlight: 0,
+    maxInFlight: 0,
+    failStart: false,
+    failReconfigure: false,
+    unknownShutdown: false,
+  }
+  const sibling = manager.register({
+    owner: 'plugin/superagent',
+    packageId: '@example/superagent',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('superagent'),
+    definition: {
+      id: 'superagent',
+      configSchema,
+      defaultConfig: { mode: 'init' },
+      async start(init) {
+        siblingCounts.starts++
+        init.onShutdown(async () => {
+          siblingCounts.stops++
+          return { state: 'settled' }
+        })
+        init.ready()
+        return { kind: 'superagent', start: siblingCounts.starts }
+      },
+    },
+  })
+  const plain = manager.register({
+    owner: 'plugin/plain-channel',
+    packageId: '@example/plain',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel'),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        plainCounts.starts++
+        plainCounts.configs.push(structuredClone(init.config))
+        init.onShutdown(async () => {
+          plainCounts.stops++
+          return { state: 'settled' }
+        })
+        init.ready()
+        return { config: structuredClone(init.config), start: plainCounts.starts }
+      },
+    },
+  })
+  const live = manager.register({
+    owner: 'plugin/live-channel',
+    packageId: '@example/live',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel'),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        liveCounts.starts++
+        let activeConfig = structuredClone(init.config)
+        init.onShutdown(async () => {
+          liveCounts.stops++
+          return { state: liveCounts.unknownShutdown ? 'unknown' : 'settled' }
+        })
+        if (liveCounts.failStart) throw new Error('synthetic-start-fail')
+        init.ready()
+        return {
+          start: liveCounts.starts,
+          getConfig: () => activeConfig,
+          setConfig: (next: JsonValue) => {
+            activeConfig = structuredClone(next)
+          },
+        }
+      },
+      async reconfigure(instance, config, signal) {
+        expect(signal.aborted).toBe(false)
+        liveCounts.inFlight++
+        liveCounts.maxInFlight = Math.max(liveCounts.maxInFlight, liveCounts.inFlight)
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          if (liveCounts.failReconfigure) throw new Error('reconfigure-failed')
+          liveCounts.reconfigures.push(structuredClone(config))
+          instance.setConfig(config)
+        } finally {
+          liveCounts.inFlight--
+        }
+      },
+    } as ProfileManagedDefinition<{
+      start: number
+      getConfig(): JsonValue
+      setConfig(next: JsonValue): void
+    }>,
+  })
+  try {
+    await manager.publish()
+    expect(await sibling.get()).toEqual({ kind: 'superagent', start: 1 })
+    expect(await plain.get()).toEqual({ config: { mode: 'v1' }, start: 1 })
+    expect((await live.get()).getConfig()).toEqual({ mode: 'v1' })
+
+    // Targeted restart for a resource without reconfigure must NOT restart siblings.
+    await plain.configure({ mode: 'v2' })
+    expect(await plain.get()).toEqual({ config: { mode: 'v2' }, start: 2 })
+    expect(siblingCounts).toEqual({ starts: 1, stops: 0 })
+    expect(liveCounts.starts).toBe(1)
+    expect(liveCounts.stops).toBe(0)
+
+    // In-place reconfigure serializes concurrent updates and restarts nothing.
+    await Promise.all([live.configure({ mode: 'v2' }), live.configure({ mode: 'v3' })])
+    expect(liveCounts.starts).toBe(1)
+    expect(liveCounts.stops).toBe(0)
+    expect(liveCounts.maxInFlight).toBe(1)
+    expect(liveCounts.reconfigures).toEqual([{ mode: 'v2' }, { mode: 'v3' }])
+    expect((await live.get()).getConfig()).toEqual({ mode: 'v3' })
+    expect(siblingCounts).toEqual({ starts: 1, stops: 0 })
+    expect(plainCounts.starts).toBe(2)
+
+    // If reconfigure throws, fall back to targeted restart of ONLY that resource.
+    liveCounts.failReconfigure = true
+    await live.configure({ mode: 'fallback' })
+    expect((await live.get()).getConfig()).toEqual({ mode: 'fallback' })
+    expect(liveCounts.starts).toBe(2)
+    expect(liveCounts.stops).toBe(1)
+    expect(siblingCounts).toEqual({ starts: 1, stops: 0 })
+    expect(plainCounts.starts).toBe(2)
+
+    // Configuring a failed resource restarts ONLY that resource (bypassing failure backoff), not siblings.
+    liveCounts.failStart = true
+    await live.configure({ mode: 'broken' })
+    await expect(live.get()).rejects.toThrow()
+    expect(manager.statuses('@example/live')).toMatchObject([
+      { id: 'channel', state: 'failed', code: 'unavailable' },
+    ])
+    liveCounts.failStart = false
+    liveCounts.failReconfigure = false
+    await live.configure({ mode: 'recovered' })
+    expect((await live.get()).getConfig()).toEqual({ mode: 'recovered' })
+    expect(liveCounts.starts).toBe(4)
+    expect(siblingCounts).toEqual({ starts: 1, stops: 0 })
+    expect(plainCounts.starts).toBe(2)
+
+    // If reconfigure throws and shutdown is unconfirmed, fail closed on ONLY that resource.
+    liveCounts.failReconfigure = true
+    liveCounts.unknownShutdown = true
+    await live.configure({ mode: 'unconfirmed' })
+    await expect(live.get()).rejects.toThrow()
+    expect(manager.statuses('@example/live')).toMatchObject([
+      { id: 'channel', state: 'failed', code: 'shutdown-unconfirmed' },
+    ])
+    expect(siblingCounts).toEqual({ starts: 1, stops: 0 })
+    expect(await sibling.get()).toEqual({ kind: 'superagent', start: 1 })
+  } finally {
+    liveCounts.unknownShutdown = false
+    await manager.close().catch(() => undefined)
+  }
+})
+
+it('wires ChannelRuntime.reconfigure through registerChannel without restarting sibling resources', async () => {
+  const wakes: BoundWakes = {
+    async enqueue() {
+      throw new Error('unbound')
+    },
+    async read() {
+      throw new Error('unbound')
+    },
+  }
+  const managed = new ProfileManagedResources('synthetic-row-runtime-channel-reconfigure', () => wakes)
+  const stores = new Map<string, Map<string, unknown>>()
+  const services = new Map<string, ServiceDef>()
+  const root = new Context()
+  const origins = new WeakMap<Fiber, RowOrigin>()
+  root.provide('providers', { register: () => () => {} })
+  root.provide('services', {
+    register(def: ServiceDef) {
+      services.set(def.name, def)
+    },
+  })
+  const channelDescriptor = (id: string): ManagedServiceDescriptor => ({
+    id,
+    scope: 'profile',
+    artifact: { kind: 'in-process' },
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    listeners: [],
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+    requires: [],
+  })
+  const reconfigures: ChannelConfiguration[] = []
+  let channelStarts = 0
+  let siblingStarts = 0
+  let provideReconfigure = true
+  installProfileRuntime(
+    root,
+    { lookup: (fiber) => origins.get(fiber) },
+    {
+      managed,
+      streams: { bind: () => ({ register: () => () => {} }), forward: async () => {} } as never,
+      channelStateDirectory: '/tmp/agh-channel-state',
+      channelScope: { home: '/tmp', profile: 'default', dataDir: '/tmp', workspace: '/tmp' },
+      resolveSecret: () => 'secret',
+      channelLog: { debug() {}, info() {}, warn() {}, error() {} },
+      channelRuntime: async (provider, init) => {
+        channelStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        const runtime: ChannelRuntime = {
+          status: () => ({ provider: provider.id, starts: channelStarts }),
+          ...(provideReconfigure
+            ? {
+                async reconfigure(next) {
+                  reconfigures.push(structuredClone(next))
+                },
+              }
+            : {}),
+        }
+        return runtime
+      },
+      namespace(owner, name) {
+        const key = `${owner}\0${name}`
+        const map = stores.get(key) ?? new Map<string, unknown>()
+        stores.set(key, map)
+        return {
+          get: (k) => structuredClone(map.get(k)),
+          set: (k, v) => {
+            map.set(k, structuredClone(v))
+          },
+          delete: (k) => {
+            map.delete(k)
+          },
+          entries: () => [...map].map(([k, v]) => ({ key: k, value: structuredClone(v) })),
+          transaction: (fn) => fn(),
+        }
+      },
+      describe(packageId) {
+        return {
+          integrity: 'sha256-v1',
+          declaredCapabilities: {
+            store: true,
+            network: ['*'],
+            managedServices: [channelDescriptor(packageId === '@example/chat' ? 'channel' : 'sibling')],
+          },
+        }
+      },
+    },
+  )
+  const provider: ChannelProvider = {
+    id: 'chat',
+    version: '1.0.0',
+    manifest: {
+      id: 'chat',
+      displayName: 'Chat',
+      version: '1.0.0',
+      connection: { modes: ['websocket'], default: 'websocket' },
+      capabilities: { edit: false, card: false, thread: true, attachment: false },
+      credentials: { required: [], optional: [], exposes: [] },
+      limits: { textChars: 1000, cardBytes: 1000, editWindowMs: 0 },
+      events: { supported: ['message'] },
+    },
+    create() {
+      throw new Error('unused')
+    },
+  }
+  const chatOrigin: RowOrigin = Object.freeze({
+    rowId: 'ext:example.chat/main',
+    packageId: '@example/chat',
+    snapshotId: 's1',
+    exportName: 'main',
+    rowRevision: 'r1',
+    trustTier: 'third-party',
+    declaredProvides: [],
+  })
+  const siblingOrigin: RowOrigin = Object.freeze({
+    rowId: 'ext:example.sibling/main',
+    packageId: '@example/sibling',
+    snapshotId: 's1',
+    exportName: 'main',
+    rowRevision: 'r1',
+    trustTier: 'third-party',
+    declaredProvides: [],
+  })
+  let channelHandle!: import('@agnes/extension-api').ProfileManagedHandle<ChannelRuntime>
+  let siblingHandle!: import('@agnes/extension-api').ProfileManagedHandle<{ starts: number }>
+  await root.plugin((ctx) => {
+    origins.set(ctx.fiber, chatOrigin)
+    channelHandle = ctx.profileRuntime.registerChannel!(provider)
+  })
+  await root.plugin((ctx) => {
+    origins.set(ctx.fiber, siblingOrigin)
+    siblingHandle = ctx.profileRuntime.register({
+      id: 'sibling',
+      configSchema: { type: 'object', properties: {}, additionalProperties: false },
+      defaultConfig: {},
+      async start(init) {
+        siblingStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        return { starts: siblingStarts }
+      },
+    })
+  })
+  try {
+    await managed.publish()
+    await channelHandle.get()
+    expect(await siblingHandle.get()).toEqual({ starts: 1 })
+    expect(channelStarts).toBe(1)
+    expect(siblingStarts).toBe(1)
+
+    const configure = services.get('channel.configure')!
+    const nextConfig: ChannelConfiguration = {
+      instances: [
+        {
+          id: 'bot-a',
+          workspace: '/tmp',
+          agent: 'default',
+          credentialRefs: {},
+          allowFrom: ['owner'],
+          requireMention: false,
+        },
+      ],
+    }
+    const ctx = {
+      admission: { approval: { answer: 'allow' }, prepared: { input: nextConfig, presentation: {} } },
+      signal: new AbortController().signal,
+    } as never
+    await configure.handler(nextConfig as unknown as JsonValue, ctx)
+    expect(reconfigures).toEqual([nextConfig])
+    expect(channelStarts).toBe(1)
+    expect(siblingStarts).toBe(1)
+
+    // When a ChannelRuntime omits reconfigure, fallback restarts ONLY the channel and keeps the sibling alive.
+    provideReconfigure = false
+    await managed.publishResource(pluginRowSource(chatOrigin.rowId), 'channel')
+    const check = services.get('channel.check')!
+    expect(await check.handler({}, ctx)).toEqual({ provider: 'chat', starts: 2 })
+    await configure.handler({ instances: [] }, ctx)
+    expect(await check.handler({}, ctx)).toEqual({ provider: 'chat', starts: 3 })
+    expect(siblingStarts).toBe(1)
+  } finally {
+    await managed.close().catch(() => undefined)
+  }
+})
+
+it('aborts timed-out reconfigure, fences onShutdown and queued calls on underlying completion, and fails closed when hung', async () => {
+  const wakes: BoundWakes = {
+    async enqueue() {
+      throw new Error('unbound')
+    },
+    async read() {
+      throw new Error('unbound')
+    },
+  }
+  const manager = new ProfileManagedResources('synthetic-reconfigure-timeout', () => wakes)
+  const configSchema = {
+    type: 'object' as const,
+    properties: { mode: { type: 'string' as const } },
+    required: ['mode' as const],
+    additionalProperties: false as const,
+  }
+  const makeDescriptor = (
+    id: string,
+    startupTimeoutMs = 40,
+    shutdownTimeoutMs = 300,
+  ): ManagedServiceDescriptor => ({
+    id,
+    scope: 'profile',
+    artifact: { kind: 'in-process' },
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    listeners: [],
+    startupTimeoutMs,
+    shutdownTimeoutMs,
+    requires: [],
+  })
+  let siblingStarts = 0
+  let siblingStops = 0
+  const sibling = manager.register({
+    owner: 'plugin/sibling',
+    packageId: '@example/sibling',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('sibling', 1000, 1000),
+    definition: {
+      id: 'sibling',
+      configSchema,
+      defaultConfig: { mode: 'init' },
+      async start(init) {
+        siblingStarts++
+        init.onShutdown(async () => {
+          siblingStops++
+          return { state: 'settled' }
+        })
+        init.ready()
+        return 'ok'
+      },
+    },
+  })
+
+  // Case 1: reconfigure times out, receives abort, finishes shortly after; onShutdown waits for it
+  // and a queued configure neither runs concurrently nor triggers a redundant double restart.
+  let starts = 0
+  let activeReconfigures = 0
+  let maxConcurrentReconfigures = 0
+  let reconfigureSettled = false
+  let shutdownSawSettled = false
+  let abortReason: unknown
+  let enteredReconfigure!: () => void
+  const entered = new Promise<void>((resolve) => {
+    enteredReconfigure = resolve
+  })
+  const slow = manager.register({
+    owner: 'plugin/slow',
+    packageId: '@example/slow',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel', 40, 500),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        starts++
+        const booted = structuredClone(init.config)
+        init.onShutdown(async () => {
+          shutdownSawSettled = reconfigureSettled
+          return { state: 'settled' }
+        })
+        init.ready()
+        return { start: starts, booted }
+      },
+      async reconfigure(_instance, _config, signal) {
+        activeReconfigures++
+        maxConcurrentReconfigures = Math.max(maxConcurrentReconfigures, activeReconfigures)
+        enteredReconfigure()
+        try {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                abortReason = signal.reason
+                setTimeout(resolve, 25)
+              },
+              { once: true },
+            )
+          })
+          reconfigureSettled = true
+        } finally {
+          activeReconfigures--
+        }
+      },
+    },
+  })
+
+  // Case 2: reconfigure ignores abort and remains hung past shutdownTimeoutMs -> shutdown-unconfirmed, no twin!
+  let hungStarts = 0
+  let hungSignalAborted = false
+  let releaseHung!: () => void
+  const hungGate = new Promise<void>((resolve) => {
+    releaseHung = resolve
+  })
+  const hung = manager.register({
+    owner: 'plugin/hung',
+    packageId: '@example/hung',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel', 30, 50),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        hungStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        return hungStarts
+      },
+      async reconfigure(_instance, _config, signal) {
+        signal.addEventListener('abort', () => {
+          hungSignalAborted = true
+        })
+        await hungGate
+      },
+    },
+  })
+
+  try {
+    await manager.publish()
+    await Promise.all([sibling.get(), slow.get(), hung.get()])
+
+    const first = slow.configure({ mode: 'v2' })
+    await entered
+    const queued = slow.configure({ mode: 'v3' })
+    await Promise.all([first, queued])
+    expect(abortReason).toBe('reconfigure-timeout')
+    expect(shutdownSawSettled).toBe(true)
+    expect(maxConcurrentReconfigures).toBe(1)
+    expect(await slow.get()).toEqual({ start: 2, booted: { mode: 'v3' } })
+    expect(starts).toBe(2)
+    expect(siblingStarts).toBe(1)
+    expect(siblingStops).toBe(0)
+
+    await hung.configure({ mode: 'hung' })
+    expect(hungSignalAborted).toBe(true)
+    await expect(hung.get()).rejects.toThrow()
+    expect(manager.statuses('@example/hung')).toMatchObject([
+      { id: 'channel', state: 'failed', code: 'shutdown-unconfirmed' },
+    ])
+    expect(hungStarts).toBe(1)
+    expect(siblingStarts).toBe(1)
+    expect(siblingStops).toBe(0)
+
+    // Calling configure() on a shutdown-unconfirmed slot refuses starting a twin.
+    await hung.configure({ mode: 'still-unconfirmed' })
+    await expect(hung.get()).rejects.toThrow()
+    expect(manager.statuses('@example/hung')).toMatchObject([
+      { id: 'channel', state: 'failed', code: 'shutdown-unconfirmed' },
+    ])
+    expect(hungStarts).toBe(1)
+    expect(siblingStarts).toBe(1)
+  } finally {
+    releaseHung()
+    await manager.close().catch(() => undefined)
+  }
+})
+
+it('fences in-flight reconfigure against successor manager takeover, activation revocation, and close', async () => {
+  const wakes: BoundWakes = {
+    async enqueue() {
+      throw new Error('unbound')
+    },
+    async read() {
+      throw new Error('unbound')
+    },
+  }
+  const configSchema = {
+    type: 'object' as const,
+    properties: { mode: { type: 'string' as const } },
+    required: ['mode' as const],
+    additionalProperties: false as const,
+  }
+  const descriptor: ManagedServiceDescriptor = {
+    id: 'channel',
+    scope: 'profile',
+    artifact: { kind: 'in-process' },
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    listeners: [],
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+    requires: [],
+  }
+
+  // Sub-case 1: successor manager takes over while old manager's reconfigure is in flight.
+  const key = 'synthetic-reconfigure-takeover'
+  const one = new ProfileManagedResources(key, () => wakes)
+  const two = new ProfileManagedResources(key, () => wakes)
+  const shared = storage()
+  let releaseOne!: () => void
+  let enteredOne!: () => void
+  const gateOne = new Promise<void>((resolve) => {
+    releaseOne = resolve
+  })
+  const startedOne = new Promise<void>((resolve) => {
+    enteredOne = resolve
+  })
+  let twoStarts = 0
+  let twoStops = 0
+  const h1 = one.register({
+    owner: 'plugin/chat',
+    packageId: '@example/chat',
+    integrity: 'v1',
+    revision: 'r1',
+    store: shared.store,
+    assert() {},
+    descriptor,
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        return 'one'
+      },
+      async reconfigure() {
+        enteredOne()
+        await gateOne
+        throw new Error('late-failure-after-takeover')
+      },
+    },
+  })
+  const h2 = two.register({
+    owner: 'plugin/chat',
+    packageId: '@example/chat',
+    integrity: 'v2',
+    revision: 'r2',
+    store: shared.store,
+    assert() {},
+    descriptor,
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        twoStarts++
+        init.onShutdown(async () => {
+          twoStops++
+          return { state: 'settled' }
+        })
+        init.ready()
+        return 'two'
+      },
+    },
+  })
+  try {
+    await one.publish()
+    expect(await h1.get()).toBe('one')
+    const racing = h1.configure({ mode: 'stale' })
+    await startedOne
+    const takeover = two.publish()
+    releaseOne()
+    await takeover
+    await expect(racing).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    expect(await h2.get()).toBe('two')
+    expect(twoStarts).toBe(1)
+    expect(twoStops).toBe(0)
+  } finally {
+    releaseOne()
+    await one.close().catch(() => undefined)
+    await two.close().catch(() => undefined)
+  }
+
+  // Sub-case 2: activation revocation and close while reconfigure is in flight.
+  for (const mode of ['revoked', 'closed'] as const) {
+    let active = true
+    const m = new ProfileManagedResources(
+      `synthetic-reconfigure-${mode}`,
+      () => wakes,
+      () => active,
+    )
+    let release!: () => void
+    let entered!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const seen = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let starts = 0
+    const h = m.register({
+      owner: 'plugin/chat',
+      packageId: '@example/chat',
+      integrity: 'v1',
+      revision: 'r1',
+      store: storage().store,
+      assert() {},
+      descriptor,
+      definition: {
+        id: 'channel',
+        configSchema,
+        defaultConfig: { mode: 'v1' },
+        async start(init) {
+          starts++
+          init.onShutdown(async () => ({ state: 'settled' }))
+          init.ready()
+          return starts
+        },
+        async reconfigure() {
+          entered()
+          await gate
+        },
+      },
+    })
+    try {
+      await m.publish()
+      expect(await h.get()).toBe(1)
+      const configuring = h.configure({ mode: 'v2' })
+      await seen
+      if (mode === 'revoked') {
+        active = false
+        release()
+      } else {
+        const closing = m.close()
+        release()
+        await closing
+      }
+      await expect(configuring).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+      expect(starts).toBe(1)
+    } finally {
+      release()
+      await m.close().catch(() => undefined)
+    }
+  }
+})
+
+it('does not restart an unrelated failed sibling past FAILED_RESTART_BACKOFF_MS during targeted configure, and skips redundant fallback when successor already serves latest config', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const wakes: BoundWakes = {
+    async enqueue() {
+      throw new Error('unbound')
+    },
+    async read() {
+      throw new Error('unbound')
+    },
+  }
+  const manager = new ProfileManagedResources('synthetic-targeted-backoff-and-latest', () => wakes)
+  const configSchema = {
+    type: 'object' as const,
+    properties: { mode: { type: 'string' as const } },
+    required: ['mode' as const],
+    additionalProperties: false as const,
+  }
+  const makeDescriptor = (id: string): ManagedServiceDescriptor => ({
+    id,
+    scope: 'profile',
+    artifact: { kind: 'in-process' },
+    healthPath: '/health',
+    apiVersion: '1.0.0',
+    listeners: [],
+    startupTimeoutMs: 1000,
+    shutdownTimeoutMs: 1000,
+    requires: [],
+  })
+  let flakyStarts = 0
+  const flaky = manager.register({
+    owner: 'plugin/flaky',
+    packageId: '@example/flaky',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel'),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'init' },
+      async start(init) {
+        flakyStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        throw new Error('persistent-failure')
+      },
+    },
+  })
+  let plainStarts = 0
+  const plain = manager.register({
+    owner: 'plugin/plain',
+    packageId: '@example/plain',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel'),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v1' },
+      async start(init) {
+        plainStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        return { start: plainStarts, config: structuredClone(init.config) }
+      },
+    },
+  })
+  let liveStarts = 0
+  let enteredFirst!: () => void
+  let releaseFirst!: () => void
+  const firstEntered = new Promise<void>((resolve) => {
+    enteredFirst = resolve
+  })
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  const live = manager.register({
+    owner: 'plugin/live',
+    packageId: '@example/live',
+    integrity: 'v1',
+    revision: 'r1',
+    store: storage().store,
+    assert() {},
+    descriptor: makeDescriptor('channel'),
+    definition: {
+      id: 'channel',
+      configSchema,
+      defaultConfig: { mode: 'v0' },
+      async start(init) {
+        liveStarts++
+        init.onShutdown(async () => ({ state: 'settled' }))
+        init.ready()
+        return { start: liveStarts, booted: structuredClone(init.config) }
+      },
+      async reconfigure(_instance, config) {
+        if ((config as { mode: string }).mode === 'v1') {
+          enteredFirst()
+          await firstGate
+          throw new Error('stale-v1-aborted')
+        }
+      },
+    },
+  })
+
+  try {
+    await manager.publish()
+    await expect(flaky.get()).rejects.toThrow()
+    expect(await plain.get()).toEqual({ start: 1, config: { mode: 'v1' } })
+    expect(await live.get()).toEqual({ start: 1, booted: { mode: 'v0' } })
+    expect(flakyStarts).toBe(1)
+
+    // Advance past FAILED_RESTART_BACKOFF_MS; configuring `plain` must NOT restart unrelated failed `flaky`.
+    vi.setSystemTime(Date.now() + FAILED_RESTART_BACKOFF_MS + 5_000)
+    await plain.configure({ mode: 'v2' })
+    expect(await plain.get()).toEqual({ start: 2, config: { mode: 'v2' } })
+    expect(flakyStarts).toBe(1)
+    expect(manager.statuses('@example/flaky')).toMatchObject([
+      { id: 'channel', state: 'failed', code: 'unavailable' },
+    ])
+
+    // Stale configure(v1) racing with configure(v2) + reload: once successor boots with v2 (latest),
+    // neither configure(v1) nor configure(v2) triggers a redundant restart.
+    const c1 = live.configure({ mode: 'v1' })
+    await firstEntered
+    const c2 = live.configure({ mode: 'v2' })
+    const reload = manager.publishResource('plugin/live', 'channel')
+    releaseFirst()
+    await Promise.all([c1, c2, reload])
+    expect(await live.get()).toEqual({ start: 2, booted: { mode: 'v2' } })
+    expect(liveStarts).toBe(2)
+    expect(flakyStarts).toBe(1)
+  } finally {
+    releaseFirst()
+    await manager.close().catch(() => undefined)
+    vi.useRealTimers()
   }
 })

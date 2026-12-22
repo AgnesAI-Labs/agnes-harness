@@ -35,13 +35,16 @@ it('detects unlayered rules inside conditional blocks, without reading strings o
 
 it('keeps one canonical layer order and emits it once before the Web rules', () => {
   const order = `@layer ${policy.order.join(', ')};`
+  const desktopCaption = 'packages/desktop/src/titlebar.css'
   expect(readFileSync(join(root, policy.source), 'utf8').trim()).toBe(order)
+  // Electron can register the injected layers before the page's stylesheets.
+  expect(readFileSync(join(root, desktopCaption), 'utf8').startsWith(`${order}\n`)).toBe(true)
   const declarations = cssFiles.flatMap((file) =>
     policy.wrappedInputs[relativePath(file)]
       ? []
       : cssLayerOrders(readFileSync(file, 'utf8')).map(() => relativePath(file)),
   )
-  expect(declarations).toEqual([policy.source])
+  expect(declarations.sort()).toEqual([desktopCaption, policy.source].sort())
   const app = readWebStyleSource(join(root, 'packages/web/public/style.css'))
   const ui = readWebUiStyleSource(join(root, 'packages/web-ui/src/tokens.css'))
   expect(ui).not.toMatch(/@import\s/)

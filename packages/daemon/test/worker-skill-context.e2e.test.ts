@@ -27,20 +27,21 @@ const roots: string[] = []
 // Includes candidate merge/remove edits and bounded shell waits with retained background children.
 // Tool schemas now carry standard #/$defs refs and no $id (8db85dc27).
 // Background job tools (job_kill, job_list, job_output) are loaded up front.
-// Media tools (generate_image, generate_video) from agnes/media-gen are loaded up front.
+// Neither media generation tool is offered without a configured media model.
 // grep's context has no schema maximum (values above 10 are clamped), and web_search is absent
 // because no search provider is configured here.
 // shell says each call runs in a fresh shell (#728); present names ask_user_question and ui_render
 // only for when they are offered (#729).
-const EXPECTED_SKILL_TOOL_SCHEMA_HASH = 'e0e96faa66399a1509a8c1e0307d877817c585059b50fc3cf72f78488219ea26'
+// present now exposes the optional ZIP bundle argument and accepts up to 64 file entries.
+// Includes edit/write guard schemas (#824), session-persistent bash (#815), subagent/MCP discovery (#819, #820), and update_plan (#827).
+// skill_read now tells structured callers to continue with nextOffset and pageKey.
+const EXPECTED_SKILL_TOOL_SCHEMA_HASH = '27ba00970396835f1b72b2a4eb0c127d5650057f93f86a5b1b41f72e458087db'
 const expectedToolNames = [
   'ask_user_question',
   'compact',
   'edit',
   'exit_plan_mode',
   'find',
-  'generate_image',
-  'generate_video',
   'grep',
   'job_kill',
   'job_list',
@@ -58,6 +59,7 @@ const expectedToolNames = [
   'ui_guide',
   'ui_render',
   'ui_update',
+  'update_plan',
   'web_fetch',
   'write',
 ]
@@ -271,6 +273,7 @@ it.each([false, true])('Skill preload/discovery (shared=%s)', { timeout: 60_000 
     )
     const firstRequest = provider.calls[0]
     if (!firstRequest) throw new Error('missing first Skill request')
+    expect(firstRequest.system).not.toMatch(/generate_image|generate_video/)
     expect(firstRequest.tools.map((tool) => tool.name).sort()).toEqual(expectedToolNames)
     expect(firstRun).toMatchObject({ reason: 'completed' })
     const firstToolSchemaHash = sha256hex(canonicalJson(firstRequest.tools).normalize('NFC'))

@@ -2,11 +2,25 @@ import type { Semver } from '@agnes/extension-api'
 import { evaluateSemverRange } from '@agnes/extension-api/host'
 import {
   type PackageCatalogPage,
+  type PackageCollectionSummary,
   type PackageCommunityCompatibility,
   type PackageCommunityVersionV3,
   validatePackageAdminData,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
+
+export const CHANNEL_SUITE_COLLECTION_ID = 'channel-suite'
+const MAX_COLLECTIONS = 64
+export const MAX_COLLECTION_MEMBERS = 64
+
+export function itemProvides(item: Pick<CommunityItem, 'versions'>): readonly string[] | undefined {
+  if (!item.versions?.length) return undefined
+  const provides = new Set<string>()
+  for (const version of item.versions) {
+    for (const kind of version.provides ?? []) provides.add(kind)
+  }
+  return provides.size > 0 ? [...provides] : undefined
+}
 
 type WireSnapshot = NonNullable<PackageCatalogPage['communityIndex']>
 type WireItem = WireSnapshot['items'][number]
@@ -14,6 +28,50 @@ type AghEngine = { kind: 'undeclared' } | { kind: 'invalid' } | { kind: 'range';
 export type CommunityVersion = Omit<PackageCommunityVersionV3, 'compatibility'> & { aghEngine?: AghEngine }
 export type CommunityItem = Omit<WireItem, 'versions'> & { versions?: CommunityVersion[] }
 export type CommunitySnapshot = Omit<WireSnapshot, 'items'> & { items: CommunityItem[] }
+
+export function projectCatalogCollections(
+  items: readonly { id: string | number; provides?: readonly string[] | undefined }[],
+  declared?: readonly PackageCollectionSummary[] | undefined,
+): PackageCollectionSummary[] | undefined {
+  const knownIds = new Set(items.map((item) => String(item.id)))
+  const seenCollectionIds = new Set<string>()
+  const collections: PackageCollectionSummary[] = []
+  for (const raw of declared ?? []) {
+    if (collections.length >= MAX_COLLECTIONS) break
+    const memberIds = [...new Set(raw.memberIds.filter((id) => knownIds.has(id)))].slice(
+      0,
+      MAX_COLLECTION_MEMBERS,
+    )
+    if (!memberIds.length || seenCollectionIds.has(raw.id)) continue
+    const candidate: PackageCollectionSummary = {
+      id: raw.id,
+      name: raw.name,
+      ...(raw.description === undefined ? {} : { description: raw.description }),
+      provides: [...raw.provides],
+      memberIds,
+      ...(raw.curated === undefined ? {} : { curated: raw.curated }),
+    }
+    if (!validatePackageAdminData('PackageCollectionSummary', candidate).ok) continue
+    seenCollectionIds.add(candidate.id)
+    collections.push(candidate)
+  }
+  if (!seenCollectionIds.has(CHANNEL_SUITE_COLLECTION_ID) && collections.length < MAX_COLLECTIONS) {
+    const channelMemberIds = [
+      ...new Set(items.filter((item) => item.provides?.includes('channel')).map((item) => String(item.id))),
+    ].slice(0, MAX_COLLECTION_MEMBERS)
+    if (channelMemberIds.length > 0) {
+      collections.push({
+        id: CHANNEL_SUITE_COLLECTION_ID,
+        name: 'Messaging Channels',
+        description: 'Independent messaging channel connectors reviewed and installed per package.',
+        provides: ['channel'],
+        memberIds: channelMemberIds,
+        curated: false,
+      })
+    }
+  }
+  return collections.length ? collections : undefined
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -57,25 +115,35 @@ export function projectCommunitySnapshot(
   wireVersion: 2 | 3,
   daemonVersion: Semver | null = null,
 ): WireSnapshot {
+  const { collections: declaredCollections, ...rest } = snapshot
+  const items = snapshot.items.map((item) => {
+    if (!item.versions) return item
+    return {
+      ...item,
+      versions: item.versions.map(({ version, source, provides, publishTimestamp, aghEngine }) => ({
+        version,
+        source,
+        ...(wireVersion === 3
+          ? {
+              ...(provides === undefined ? {} : { provides }),
+              ...(publishTimestamp === undefined ? {} : { publishTimestamp }),
+              compatibility: compatibility(aghEngine, daemonVersion),
+            }
+          : {}),
+      })),
+    }
+  })
+  const collections =
+    wireVersion === 3
+      ? projectCatalogCollections(
+          snapshot.items.map((item) => ({ id: item.id, provides: itemProvides(item) })),
+          declaredCollections,
+        )
+      : undefined
   return {
-    ...snapshot,
-    items: snapshot.items.map((item) => {
-      if (!item.versions) return item
-      return {
-        ...item,
-        versions: item.versions.map(({ version, source, provides, publishTimestamp, aghEngine }) => ({
-          version,
-          source,
-          ...(wireVersion === 3
-            ? {
-                ...(provides === undefined ? {} : { provides }),
-                ...(publishTimestamp === undefined ? {} : { publishTimestamp }),
-                compatibility: compatibility(aghEngine, daemonVersion),
-              }
-            : {}),
-        })),
-      }
-    }),
+    ...rest,
+    items,
+    ...(collections?.length ? { collections } : {}),
   }
 }
 

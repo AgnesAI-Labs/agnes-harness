@@ -26,13 +26,15 @@ import {
   type TreeUsage,
 } from '@agnes/core-child-control/child/types'
 import { type Clock, CoreError, type Event, type Seq, type SessionKey } from '@agnes/core-common/types'
+import { budgetEffectIdError } from '@agnes/extension-api'
+import { type ContextChild, type ContextClaim, optedIn } from './context-storage.js'
+import { MemoryBooks } from './memory-books.js'
 import { assertMemoryCreationCas, checkAncestorBudget, memoryChildEventPort } from './memory-child-events.js'
 import { lostChildPort, transitionMemoryChild } from './memory-child-state.js'
-import { MemoryStorageBase } from './memory-storage-base.js'
+import { MemoryReservations, settleMemoryOrigin } from './memory-reservations.js'
 import {
   type CommitReceipt,
   type CommitTx,
-  type IntegrityMetadata,
   type IntegrityRow,
   type IntegrityScanQuery,
   type LeaseClaim,
@@ -46,56 +48,21 @@ import {
   scanTruncated,
 } from './storage.js'
 
-type Book = {
-  events: Event[]
-  integrity: Map<Seq, IntegrityMetadata>
-  registers: RegisterMap
-  /** Whether a durable session row would already exist for this key. */
-  opened?: true
-  // The claim's own `ttlMs` travels with the lease: renewal resets the full term, so without it
-  // `renew()` could only ever preserve the time already remaining and the lease would still lapse
-  // while its holder is alive and renewing on schedule.
-  // Explicitly `| undefined`: releasing a lease writes undefined back, which the repo's
-  // exactOptionalPropertyTypes setting does not allow for a merely optional property.
-  lease?: { runId: string; until: number; ttlMs: number } | undefined
-  parent?: { key: SessionKey; boundarySeq: Seq }
-  /** Program-counter cells written as cells, by lane. A child never sees its parent's. */
-  opCells?: Map<string, RegisterRow>
-}
-
 /**
  * In-process reference implementation of the storage contract: the durable adapters are expected to
  * reproduce exactly these semantics (lease fencing, register CAS, read-only parent prefix).
  */
-export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, ChildControlStore {
-  private readonly books = new Map<SessionKey, Book>()
+export class MemoryStorage extends MemoryBooks implements StorageAdapter, ChildControlStore {
   private readonly childTasks = new Map<SessionKey, ChildTaskRecord>()
   private readonly creationIndex = new Map<string, SessionKey>()
   private readonly scopes = new Map<string, BudgetScopeRecord>()
-  private readonly reservations = new Map<string, ReservationRecord>()
+  private readonly dispatchedPermits = new Set<string>()
+  private readonly reservations = new MemoryReservations()
   private readonly origins = new Map<string, CostOriginBinding>()
   private readonly workspaces = new Map<string, PlannedWorkspace>()
   private readonly ordinals = new Map<string, number>()
   private readonly writerGens = new Map<SessionKey, number>()
   private permitSeq = 0
-
-  protected integrityRowsOf(key: SessionKey): IntegrityRow[] | undefined {
-    const b = this.books.get(key)
-    return b && this.prefixedIntegrity(key, b)
-  }
-
-  private book(key: SessionKey): Book {
-    let b = this.books.get(key)
-    if (!b) {
-      b = {
-        events: [],
-        integrity: new Map(),
-        registers: new RegisterMap(),
-      }
-      this.books.set(key, b)
-    }
-    return b
-  }
 
   /**
    * Seeds a fresh instance from a fixture's event list, as if this were the ledger a killed process
@@ -138,84 +105,9 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     return storage
   }
 
-  private assertLease(b: Book, runId: string): void {
-    if (!b.lease || b.lease.runId !== runId || b.lease.until < this.clock())
-      throw new CoreError('E_WRITER_LEASE', 'writer lease not held', {
-        expected: b.lease?.runId ?? null,
-        actual: runId,
-      })
-  }
-
-  /** Holds the lease for a write: extends a held one, or takes back a lapsed or missing one. */
-  private holdLease(b: Book, runId: string, claim: LeaseClaim | undefined): void {
-    let ttlMs = b.lease?.ttlMs
-    try {
-      this.assertLease(b, runId)
-    } catch (error) {
-      if (!claim || (b.lease && b.lease.runId !== runId) || this.lastSeq(b) !== claim.expectedLastSeq)
-        throw error
-      ttlMs = claim.ttlMs
-    }
-    if (claim && ttlMs !== undefined) b.lease = { runId, until: this.clock() + ttlMs, ttlMs }
-  }
-
-  private lastSeq(b: Book): Seq {
-    if (b.events.length) return (b.events[b.events.length - 1] as Event).seq
-    // An empty child ledger still starts numbering after the boundary it forked at.
-    return b.parent?.boundarySeq ?? 0
-  }
-
-  // A child ledger stores no copy of its parent's rows; the parent prefix is spliced onto the read
-  // path instead, which is sound because the prefix is append-only below the boundary.
-  private prefixed(b: Book): Event[] {
-    if (!b.parent) return b.events
-    const boundarySeq = b.parent.boundarySeq
-    const p = this.book(b.parent.key)
-    return [...this.prefixed(p).filter((e) => e.seq <= boundarySeq), ...b.events]
-  }
-
-  private prefixedIntegrity(key: SessionKey, b: Book): IntegrityRow[] {
-    const own = b.events.map((event) => ({
-      sessionKey: key,
-      event,
-      integrity: b.integrity.get(event.seq) ?? null,
-    }))
-    if (!b.parent) return own
-    const boundarySeq = b.parent.boundarySeq
-    return [
-      ...this.prefixedIntegrity(b.parent.key, this.book(b.parent.key)).filter(
-        (row) => row.event.seq <= boundarySeq,
-      ),
-      ...own,
-    ]
-  }
-
-  /**
-   * The register cells a reader of this book sees. A child ledger holds only its own rows, so its
-   * view is folded from the spliced read path: the parent chain up to the fork boundary, then the
-   * child's own rows on top. The fold is replayed rather than copied off the parent's live map,
-   * which would leak cells the parent wrote after the fork, and it applies tombstones from either
-   * side in seq order. A root book has no prefix, so its incrementally maintained map is the view.
-   */
-  private registerView(b: Book): RegisterMap {
-    if (!b.parent) return b.registers
-    const view = new RegisterMap()
-    for (const e of this.prefixed(b)) {
-      if (e.register) view.apply({ register: e.register, key: registerKey(e), seq: e.seq, data: e.data })
-    }
-    for (const row of b.opCells?.values() ?? []) view.apply(row)
-    return view
-  }
-
-  /** Writes one program-counter cell of this book only; a child's view folds its own cells alone. */
-  private setOpCell(b: Book, row: RegisterRow): void {
-    b.opCells ??= new Map()
-    if (row.data === null) b.opCells.delete(row.key)
-    else b.opCells.set(row.key, row)
-    b.registers.apply(row)
-  }
-
-  async open(key: SessionKey, claim: { writerRunId: string; ttlMs: number }): Promise<OpenResult> {
+  async open(key: SessionKey, claim: ContextClaim): Promise<OpenResult> {
+    if (optedIn(claim.contextPipeline))
+      throw new CoreError('E_FORMAT', 'memory storage does not declare context v2')
     const created = !this.books.get(key)?.opened
     const b = this.book(key)
     const now = this.clock()
@@ -331,7 +223,14 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     return this.registerView(this.book(key)).values()
   }
 
-  async createChild(parentKey: SessionKey, boundarySeq: Seq, childKey: SessionKey): Promise<void> {
+  async createChild(
+    parentKey: SessionKey,
+    boundarySeq: Seq,
+    childKey: SessionKey,
+    options?: ContextChild,
+  ): Promise<void> {
+    if (optedIn(options?.contextPipeline))
+      throw new CoreError('E_FORMAT', 'memory storage does not declare context v2')
     const existing = this.books.get(childKey)
     if (existing) {
       if (existing.parent?.key === parentKey && existing.parent.boundarySeq === boundarySeq) return
@@ -513,6 +412,8 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   private readonly slot = this.lost.takesSlot
 
   async nextOrdinal(parentKey: SessionKey, effectId: string): Promise<number> {
+    const error = budgetEffectIdError(effectId)
+    if (error) throw error
     const key = `${parentKey}\0${effectId}`
     const n = (this.ordinals.get(key) ?? 0) + 1
     this.ordinals.set(key, n)
@@ -549,7 +450,11 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     return this.scopes.get(row.budgetScopeId) ?? null
   }
 
-  async createDelegatedChild(input: CreateDelegatedChildInput): Promise<CreateDelegatedChildResult> {
+  async createDelegatedChild(
+    input: CreateDelegatedChildInput & ContextChild,
+  ): Promise<CreateDelegatedChildResult> {
+    if (optedIn(input.contextPipeline))
+      throw new CoreError('E_FORMAT', 'memory storage does not declare context v2')
     this.assertWritableFormat()
     const existingKey = this.creationIndex.get(input.creationId)
     if (existingKey) {
@@ -634,8 +539,10 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       generationDepth: input.generationDepth,
       generationLimit: input.generationLimit,
       boundarySeq: input.fresh ? 0 : input.boundarySeq,
+      ...(input.admissionSeq === undefined ? {} : { admissionSeq: input.admissionSeq }),
       inputHash: input.inputHash,
       inputText: input.inputText,
+      ...(input.attendance === undefined ? {} : { attendance: input.attendance }),
       cwd: input.cwd,
       actorId: input.actorId,
       budgetScopeId,
@@ -673,11 +580,11 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async takeoverReservation(permitId: string, expectedWriterGeneration: number): Promise<ReservationRecord> {
-    const reservation = this.reservations.get(permitId)
+    const reservation = this.reservations.byId.get(permitId)
     if (reservation?.status !== 'held')
       throw new CoreError('E_BUDGET', 'only a held reservation can be taken over', { permitId })
     const current = this.writerGens.get(reservation.rootTaskId) ?? 1
-    const held = [...this.reservations.values()].filter(
+    const held = [...this.reservations.byId.values()].filter(
       (candidate) => candidate.rootTaskId === reservation.rootTaskId && candidate.status === 'held',
     )
     if (
@@ -697,7 +604,11 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
   }
 
   async peekReservation(permitId: string): Promise<ReservationRecord | null> {
-    return this.reservations.get(permitId) ?? null
+    return this.reservations.byId.get(permitId) ?? null
+  }
+
+  async listHeldReservations(prefix: string) {
+    return this.reservations.listHeld(prefix)
   }
 
   async lookupReservationByIdentity(
@@ -705,12 +616,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     effectId: string,
     requestHash: string,
   ): Promise<ReservationRecord | null> {
-    return (
-      [...this.reservations.values()].find(
-        (row) =>
-          row.rootTaskId === rootTaskId && row.effectId === effectId && row.requestHash === requestHash,
-      ) ?? null
-    )
+    return this.reservations.lookup(rootTaskId, effectId, requestHash)
   }
 
   async updateWorkspace(
@@ -729,18 +635,21 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
 
   async reserve(req: ReserveRequest): Promise<ReserveResult> {
     this.assertWritableFormat()
+    const error = budgetEffectIdError(req.effectId)
+    if (error) return { ok: false, reason: 'invalid', message: error.message }
     if (req.qMicro < 0n) return { ok: false, reason: 'invalid', message: 'reservation is negative' }
     const currentGen = this.writerGens.get(req.rootTaskId) ?? 1
     if (req.writerGeneration !== currentGen)
       return { ok: false, reason: 'invalid', message: 'writer generation is not current' }
-    const prior = [...this.reservations.values()].find(
-      (row) => row.rootTaskId === req.rootTaskId && row.effectId === req.effectId,
-    )
+    const prior = this.reservations.find(req.rootTaskId, req.effectId)
     if (prior) {
       const sameScopes =
         prior.scopeIds.length === req.scopeIds.length &&
         prior.scopeIds.every((scopeId, index) => scopeId === req.scopeIds[index])
       if (
+        prior.owner?.sessionKey !== req.owner?.sessionKey ||
+        prior.owner?.lane !== req.owner?.lane ||
+        prior.owner?.incarnation !== req.owner?.incarnation ||
         prior.requestHash !== req.requestHash ||
         prior.qMicro !== req.qMicro ||
         prior.writerGeneration !== req.writerGeneration ||
@@ -757,7 +666,8 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     if (!check.ok) return check
     for (const scope of check.scopes) scope.heldMicro = addMicro(scope.heldMicro, req.qMicro)
     const permitId = `p${++this.permitSeq}`
-    this.reservations.set(permitId, {
+    this.reservations.add({
+      ...(req.owner ? { owner: { ...req.owner } } : {}),
       permitId,
       rootTaskId: req.rootTaskId,
       scopeIds: [...req.scopeIds],
@@ -770,100 +680,50 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
     return { ok: true, permitId, status: 'held', existing: false }
   }
 
-  async settleOrigin(req: SettleRequest): Promise<void> {
-    if (req.actualMicro !== null && req.actualMicro < 0n)
-      throw new CoreError('E_BUDGET', 'negative settlement')
-    const reservation = this.reservations.get(req.permitId)
-    if (!reservation) throw new CoreError('E_BUDGET', 'unknown reservation', { permitId: req.permitId })
-    const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1
+  bindUnusedTakeover(permitId: string, generation: number, owner: NonNullable<ReserveRequest['owner']>) {
+    const row = this.reservations.byId.get(permitId)
     if (
-      req.writerGeneration !== undefined &&
-      (req.writerGeneration !== reservation.writerGeneration || req.writerGeneration !== currentGen)
+      row?.status !== 'held' ||
+      row.owner ||
+      !row.effectId.startsWith('takeover-') ||
+      row.writerGeneration !== generation ||
+      (this.writerGens.get(row.rootTaskId) ?? 1) !== generation ||
+      this.dispatchedPermits.has(permitId)
     )
-      throw new CoreError('E_BUDGET', 'stale reservation writer generation', {
-        permitId: req.permitId,
-      })
-    const originKey = `${req.originSessionKey}:${req.originCostSeq}`
-    const prior = this.origins.get(originKey)
-    if (prior) {
-      const sameScopes =
-        prior.scopeIds.length === reservation.scopeIds.length &&
-        prior.scopeIds.every((scopeId, index) => scopeId === reservation.scopeIds[index])
-      if (
-        prior.permitId !== reservation.permitId ||
-        prior.effectId !== reservation.effectId ||
-        prior.requestHash !== reservation.requestHash ||
-        prior.writerGeneration !== reservation.writerGeneration ||
-        prior.actualMicro !== req.actualMicro ||
-        !sameScopes
-      )
-        throw new CoreError('E_BUDGET', 'cost origin conflicts with its durable reservation binding', {
-          permitId: req.permitId,
-        })
-      return
-    }
-    if (reservation.status === 'settled' || reservation.status === 'released')
-      throw new CoreError('E_BUDGET', 'permit already consumed', {
-        permitId: req.permitId,
-        status: reservation.status,
-      })
-    const actual = req.actualMicro
-    if (actual === null) {
-      reservation.status = 'unknown'
-      this.origins.set(originKey, {
-        permitId: reservation.permitId,
-        effectId: reservation.effectId,
-        requestHash: reservation.requestHash,
-        writerGeneration: reservation.writerGeneration,
-        actualMicro: null,
-        scopeIds: [...reservation.scopeIds],
-      })
-      return
-    }
-    if (actual > reservation.qMicro) {
-      for (const id of reservation.scopeIds) {
-        const scope = this.scopes.get(id)
-        if (!scope) continue
-        if (scope.heldMicro >= reservation.qMicro) scope.heldMicro -= reservation.qMicro
-        scope.settledMicro = addMicro(scope.settledMicro, actual)
-      }
-      reservation.status = 'unknown'
-      this.origins.set(originKey, {
-        permitId: reservation.permitId,
-        effectId: reservation.effectId,
-        requestHash: reservation.requestHash,
-        writerGeneration: reservation.writerGeneration,
-        actualMicro: actual,
-        scopeIds: [...reservation.scopeIds],
-      })
-      throw new CoreError('E_BUDGET', 'settled cost overruns reservation', {
-        permitId: req.permitId,
-        actual: actual.toString(),
-        reserved: reservation.qMicro.toString(),
-      })
-    }
-    for (const id of reservation.scopeIds) {
-      const scope = this.scopes.get(id)
-      if (!scope) continue
-      if (scope.heldMicro < reservation.qMicro)
-        throw new CoreError('E_BUDGET', 'held balance would go negative', { scopeId: id })
-      scope.heldMicro -= reservation.qMicro
-      scope.settledMicro = addMicro(scope.settledMicro, actual)
-    }
-    reservation.status = 'settled'
-    this.origins.set(originKey, {
-      permitId: reservation.permitId,
-      effectId: reservation.effectId,
-      requestHash: reservation.requestHash,
-      writerGeneration: reservation.writerGeneration,
-      actualMicro: actual,
-      scopeIds: [...reservation.scopeIds],
-    })
+      return false
+    row.owner = { ...owner }
+    return true
+  }
+
+  claimReservationSend(permitId: string, generation: number): boolean {
+    const permit = this.reservations.byId.get(permitId)
+    if (
+      permit?.status !== 'held' ||
+      !permit.owner ||
+      permit.writerGeneration !== generation ||
+      (this.writerGens.get(permit.rootTaskId) ?? 1) !== generation ||
+      this.dispatchedPermits.has(permitId)
+    )
+      return false
+    this.dispatchedPermits.add(permitId)
+    return true
+  }
+
+  async settleOrigin(req: SettleRequest): Promise<void> {
+    settleMemoryOrigin(
+      {
+        reservations: this.reservations,
+        writerGens: this.writerGens,
+        origins: this.origins,
+        scopes: this.scopes,
+      },
+      req,
+    )
   }
 
   async releaseReservation(request: string | { permitId: string; writerGeneration: number }): Promise<void> {
     const permitId = typeof request === 'string' ? request : request.permitId
-    const reservation = this.reservations.get(permitId)
+    const reservation = this.reservations.byId.get(permitId)
     if (typeof request !== 'string' && reservation) {
       const currentGen = this.writerGens.get(reservation.rootTaskId) ?? 1
       if (
@@ -877,7 +737,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       const scope = this.scopes.get(id)
       if (scope) scope.heldMicro -= reservation.qMicro
     }
-    reservation.status = 'released'
+    this.reservations.finish(reservation, 'released')
   }
 
   async projectTree(rootTaskId: string): Promise<TreeUsage | null> {
@@ -887,7 +747,7 @@ export class MemoryStorage extends MemoryStorageBase implements StorageAdapter, 
       settledMicro: root.settledMicro,
       heldMicro: root.heldMicro,
       capMicro: root.capMicro,
-      unknownHeld: [...this.reservations.values()].some(
+      unknownHeld: [...this.reservations.byId.values()].some(
         (row) => row.rootTaskId === rootTaskId && row.status === 'unknown',
       ),
     }

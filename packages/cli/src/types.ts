@@ -4,6 +4,9 @@ import type { JsonRpcMessage, NodeClient } from '@agnes/sdk'
 
 export type ModelSel = { slot: SlotName; route: string; model: string }
 
+/** Built-in preset name for Fusion two-model orchestration. */
+export const FUSION_X_PRESET = 'fusion-x'
+
 /** Durable daemon admission used by import; same bind/activate rules as session/new. */
 export type SessionAdmissionPort = {
   reserve(sessionKey: string, cwd: string): Promise<{ binding: WorkspaceBinding; reservedNew: boolean }>
@@ -66,6 +69,8 @@ export type ParsedArgs = {
   version: boolean
   profile?: string
   preset?: string
+  /** `--bundle <package#id>` (repeatable): session-scoped composition, sent only with session/new. */
+  bundles?: string[]
   /** A permission level, or `default` for the deployment default; travels with `preset` on session/new. */
   permission?: 'read-only' | 'workspace-write' | 'full-access' | 'default'
   agent?: string
@@ -93,6 +98,7 @@ export type ParsedArgs = {
   park: boolean
   ephemeral: boolean
   /** Keep the historical embedded Host/daemon form for an intentional one-shot run. */
+  keepBackgroundJobs?: boolean
   standalone?: boolean
   json: boolean
   repair: boolean
@@ -103,6 +109,7 @@ export type ParsedArgs = {
   out?: string
   from?: 'claude-code' | 'codex' | 'pi' | 'auto'
   key?: string
+  since?: string
   resolved: boolean
   /** `sessions list --archived`: only archived sessions. */
   archived: boolean
@@ -168,6 +175,7 @@ export type ParsedArgs = {
 export type CliRpcEndpoint = {
   // biome-ignore lint/suspicious/noConfusingVoidType: mirrors daemon/sdk's structural endpoint seam
   handle(message: JsonRpcMessage): Promise<JsonRpcMessage | void>
+  beforeSend?(message: JsonRpcMessage): JsonRpcMessage
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
 }

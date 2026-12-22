@@ -4,6 +4,7 @@ import { ToolFilterError, toolFilterRejection } from '@agnes/host'
 import { rpcError, type ThinkingLevel, validateAgainst } from '@agnes/protocol'
 import { SessionToolFilterRequest } from '@agnes/protocol/gen/agnes-v1'
 import { runQueued } from '../command-queue.js'
+import { checkPermissionConfiguration } from '../permission-resume.js'
 import type { AgnesContext } from './agnes.js'
 import { mapCore } from './agnes.js'
 
@@ -97,6 +98,7 @@ export function registerSessionSwitches(
       thinking?: ThinkingLevel | null
       contextWindow?: number | null
     }
+    const receipt = (params as { permissionReceipt?: string }).permissionReceipt
     const sel = {
       slot: p.slot,
       route: p.route,
@@ -108,22 +110,30 @@ export function registerSessionSwitches(
     try {
       cx.host.validateModelSwitch(sel, p.sessionId)
       return {
-        effectiveFromSeq: await runQueued(cx.commandQueue, p.sessionId, neverAbort(), () =>
-          cx.registry.require(p.sessionId).session.setModel(sel),
-        ),
+        effectiveFromSeq: await runQueued(cx.commandQueue, p.sessionId, neverAbort(), () => {
+          checkPermissionConfiguration(c.conn, p.sessionId, receipt)
+          return cx.registry.require(p.sessionId).session.setModel(sel)
+        }),
       }
     } catch (e) {
       return mapCore(e)
     }
   })
   ep.register('_agnes/v1/session.setToolFilter', async (params, c) => {
-    const { commandId, ...payload } = params as {
+    const { commandId, permissionReceipt, ...payload } = params as {
       sessionId: string
       commandId: string
+      permissionReceipt?: string
       allow?: string[]
       deny?: string[]
     }
     requireOwner('session.setToolFilter', payload.sessionId, c)
+    checkPermissionConfiguration(c.conn, payload.sessionId, permissionReceipt)
+    if (permissionReceipt)
+      return runQueued(cx.commandQueue, payload.sessionId, neverAbort(), async () => {
+        checkPermissionConfiguration(c.conn, payload.sessionId, permissionReceipt)
+        return (await dispatchToolFilter(cx, payload)).result
+      })
     const ack = await submit(c.conn.clientId, commandId, 'setToolFilter', payload, c)
     if (ack.status === 'uncertain') throw rpcError('INTERNAL_ERROR', { code: 'UNCERTAIN' })
     return ack.result

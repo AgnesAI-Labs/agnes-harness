@@ -52,10 +52,13 @@ export function bridgeDispatch(
       const { name, args } = request.params
       if (name === 'run_code')
         throw Object.assign(new Error('recursive code calls are unavailable'), { bridgeCode: 1003 })
+      // Keep the invocation port of this particular parent attempt, including its request binding.
+      const invoke = ctx.tools.invoke.bind(ctx.tools)
+      const input = structuredClone(args)
       return async () => {
         let result: Awaited<ReturnType<ToolContext['tools']['invoke']>>
         try {
-          result = await ctx.tools.invoke(name, args, { signal: ctx.signal })
+          result = await invoke(name, input, { signal: ctx.signal })
         } catch (error) {
           record(name, failedStatus(error))
           throw error

@@ -82,10 +82,10 @@ test('human controls queue, interrupt, persist pause and stop/continue a child',
   await child.getByTestId('child-open').click()
   const report = page.getByRole('region', { name: 'Subagent messages', exact: true })
   await expect(report).toBeVisible()
-  await expect(page.getByTestId('terminal-tab').filter({ hasText: 'Subagent' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  )
+  const childTab = page
+    .getByRole('toolbar', { name: 'Attached terminal tabs' })
+    .getByRole('button', { name: /^Agent job · Read-only call e2e_wait_for_cancel/ })
+  await expect(childTab).toHaveAttribute('aria-pressed', 'true')
   expect(page.url()).toBe(sessionUrl)
   await page.screenshot({ path: info.outputPath('subagent-tray-and-report.png'), animations: 'disabled' })
   await page.getByTestId('workbench-right-toggle').click()
@@ -154,4 +154,65 @@ test('human controls queue, interrupt, persist pause and stop/continue a child',
   // Control facts now participate in the unified trace rows, with localized action names.
   const evidence = page.locator('.trace-row').filter({ has: page.locator('.kind-control') })
   await expect(evidence.filter({ hasText: 'Stop child' }).last()).toBeVisible()
+})
+
+test('side questions use a temporary card, outside the conversation and saved drafts', async ({
+  page,
+  runtime,
+}) => {
+  test.setTimeout(120_000)
+  await preferences(page)
+  await page.goto(runtime.url)
+  await chooseWorkspace(page, runtime)
+  await fresh(page)
+  await turn(page, 'A normal question')
+  const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
+  const card = page.locator('[data-agnes-side-question]')
+  await composer.fill('/bt')
+  await page.locator('.slash-option').filter({ hasText: '/btw' }).click()
+  await expect(composer).toHaveValue('/btw ')
+  await composer.press('Enter')
+  await expect(card.getByRole('alert')).toBeVisible()
+  await composer.fill('/btw Private side detail')
+  await expect(page.locator('#send')).toBeEnabled()
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('Private side detail')
+  await composer.press('Enter')
+  await expect(card.locator('.composer-side-text')).not.toBeEmpty()
+  await expect(card).toContainText('Private side detail')
+  await expect(composer).toHaveValue('')
+  await expect(page.getByTestId('conversation-turn')).toHaveCount(1)
+  await card.getByRole('button', { name: 'Close side answer' }).click()
+  await expect(card).toHaveCount(0)
+  await composer.fill('/btw Second private detail')
+  await page.locator('#send').click()
+  await expect(card.locator('.composer-side-text')).not.toBeEmpty()
+  await composer.fill('/btw Unsent private detail')
+  await fresh(page)
+  await expect(card).toHaveCount(0)
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('private detail')
+})
+
+test('the guidance shortcut asks a side question while a tool is running, without queuing or steering', async ({
+  page,
+  runtime,
+}) => {
+  test.setTimeout(120_000)
+  await preferences(page)
+  await page.goto(runtime.url)
+  await chooseWorkspace(page, runtime)
+  await install(await runtime.connect(), 'tools/e2e-web/fixtures/cancel-tool')
+  await fresh(page)
+  const original = await send(page, 'call e2e_wait_for_cancel {}')
+  await expect(original.getByTestId('tool-detail-toggle')).toBeVisible()
+  const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
+  await composer.fill('/btw What is running?')
+  await expect(page.locator('#send')).toBeEnabled()
+  await composer.press('Control+Enter')
+  await expect(page.locator('.composer-side-text')).not.toBeEmpty()
+  await expect(page.getByTestId('queued-steer')).toHaveCount(0)
+  await expect(page.getByTestId('conversation-turn')).toHaveCount(1)
+  await expect(original).not.toContainText('What is running?')
+  await expect(page.locator('#composer')).toHaveAttribute('data-busy', 'true')
+  await page.getByTestId('composer-cancel').click()
+  await expect(original).toHaveAttribute('data-status', 'cancelled')
 })

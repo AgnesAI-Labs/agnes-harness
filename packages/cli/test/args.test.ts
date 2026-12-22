@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { COMMANDS, type ParsedArgs, parseArgs, resolveMode, usage } from '../src/args.js'
+import { routesProtocolConsole } from '../src/command-entry.js'
 import { UsageError } from '../src/errors.js'
 import { promptWords } from '../src/modes/prompt-input.js'
 import { mistypedCommand } from '../src/suggest.js'
@@ -15,7 +16,31 @@ const throws = (argv: string[]): UsageError => {
   throw new Error(`parseArgs(${JSON.stringify(argv)}) was expected to reject and did not`)
 }
 
+it('resolves a headless session selector only when parsed as an option', () => {
+  expect(parseArgs(['-p', '--session', 'existing', 'hello']).resume).toBe('existing')
+  expect(parseArgs(['-p', '--permission=read-only', '--resume', 'ID', 'review'])).toMatchObject({
+    permission: 'read-only',
+    resume: 'ID',
+    positional: ['review'],
+  })
+  expect(() => parseArgs(['-p', '--misspelled=read-only'])).toThrow()
+  for (const first of ['--key', '--session'])
+    for (const next of ['--key', '--session'])
+      expect(() => parseArgs(['-p', first, 'A', next, 'B'])).toThrow()
+  expect(parseArgs(['-p', '--', '--session']).positional).toEqual(['--session'])
+  expect(() => parseArgs(['-p', '--session', 'existing', '--continue'])).toThrow()
+  expect(() => parseArgs(['doctor', '-p', '--session', 'existing'])).toThrow(/--session/)
+})
+
 describe('parseArgs: the common forms', () => {
+  it('accepts a dash-leading prompt immediately after -p while parsing the subsequent mode', () => {
+    expect(parseArgs(['-p', '-example', '--mode', 'json'])).toMatchObject({
+      positional: ['-example'],
+      print: true,
+      mode: 'json',
+    })
+    expect(() => parseArgs(['-p', 'example', '--misspelled'])).toThrow(UsageError)
+  })
   it('a bare prompt with the session-shaping flags', () => {
     const p = parseArgs([
       'fix the bug',
@@ -32,6 +57,34 @@ describe('parseArgs: the common forms', () => {
     expect(p.model).toEqual({ slot: 'primary', route: 'gateway', model: 'deepseek-v4' })
     expect(p.print).toBe(false)
     expect(p.command).toBeUndefined()
+  })
+
+  it('collects session bundles, with the fusion-x preset adding its bundle once', () => {
+    const fusion = '@agnes/fusion-x#fusion-x'
+    expect(parseArgs([]).bundles).toBeUndefined()
+    expect(parseArgs(['--preset', 'standard']).bundles).toBeUndefined()
+    expect(parseArgs(['--preset', 'fusion-x']).bundles).toEqual([fusion])
+    expect(parseArgs(['--bundle', fusion])).toMatchObject({ preset: 'fusion-x', bundles: [fusion] })
+    expect(parseArgs(['--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles).toEqual([
+      '@acme/kit#review',
+      fusion,
+    ])
+    expect(
+      parseArgs(['--bundle', fusion, '--bundle', '@acme/kit#review', '--preset', 'fusion-x']).bundles,
+    ).toEqual([fusion, '@acme/kit#review'])
+    expect(parseArgs(['--bundle=@acme/kit#review']).bundles).toEqual(['@acme/kit#review'])
+    for (const argv of [
+      ['--bundle'],
+      ['--bundle='],
+      ['--bundle', fusion, '--bundle', fusion],
+      ['--bundle', fusion, '--continue'],
+      ['--bundle', fusion, '--resume', 'sid'],
+      ['--agent', '@acme/kit#review', '--bundle', fusion],
+      ['--preset', 'fusion-x', '--model', 'primary=deepseek/deepseek-v4-pro'],
+      ['--bundle', fusion, '--model', 'primary=deepseek/deepseek-v4-pro'],
+      ['--bundle', fusion, '--preset', 'standard'],
+    ])
+      expect(() => parseArgs(argv), argv.join(' ')).toThrow(UsageError)
   })
 
   it('--no-alt-screen is a boolean flag of the interactive form, absent by default and listed in usage', () => {
@@ -319,6 +372,11 @@ describe('parseArgs: subcommands', () => {
     expect(throws(['-p', '--token=a b']).message).toBe('unknown flag --token')
     expect(throws(['-p', '--prompt']).message).toBe('--prompt needs a value')
     expect(throws(['--profile', '--json']).message).toBe('--profile needs a value')
+    expect(throws(['--append-system-prompt', '--', '--help']).message).toBe(
+      '--append-system-prompt needs a value',
+    )
+    expect(parseArgs(['--append-system-prompt=--']).appendSystemPrompt).toBe('--')
+    expect(promptWords(parseArgs(['-p', '--prompt', '--', '--mode', 'json']))).toEqual(['--'])
   })
 })
 
@@ -492,6 +550,7 @@ describe('usage', () => {
     for (const flag of [
       '--profile',
       '--preset',
+      '--bundle',
       '--cwd',
       '--continue',
       '--resume',
@@ -604,4 +663,14 @@ it('selects an explicit agent without exposing bundle knowledge and refuses conf
     ['tools', '--session', 'existing', '--agent', '@acme/kit#review'],
   ])
     expect(() => parseArgs(argv)).toThrow()
+})
+
+it('routes startup diagnostics before attached and separated JSON mode options', () => {
+  expect(routesProtocolConsole(['-p', '--prompt', '--', '--mode', 'json'])).toBe(true)
+  expect(routesProtocolConsole(['-p', '--prompt', '--json'])).toBe(false)
+  for (const mode of ['json', 'stream-json']) {
+    expect(routesProtocolConsole(['-p', '--mode=' + mode])).toBe(true)
+    expect(routesProtocolConsole(['-p', '--mode', mode])).toBe(true)
+    expect(routesProtocolConsole(['-p', '--', '--mode=' + mode])).toBe(false)
+  }
 })

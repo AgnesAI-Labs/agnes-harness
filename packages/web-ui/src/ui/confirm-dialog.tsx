@@ -34,6 +34,8 @@ export function ConfirmDialog({
   return (
     <Dialog
       size="sm"
+      transitionName=""
+      maskTransitionName=""
       {...props}
       keyboard={!busy}
       closable={!busy && props.closable !== false}

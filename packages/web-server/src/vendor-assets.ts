@@ -10,6 +10,7 @@ export const VENDOR_ENTRY_NAMES = new Set([
   'antd-zh-cn',
   'conversation',
   'pdf-preview',
+  'mermaid-preview',
   'x',
   'cordis',
   'web-client',
@@ -20,5 +21,6 @@ export const VENDOR_ENTRY_NAMES = new Set([
   'web-locale-catalog',
   'goal-renderers',
   'interaction-renderer',
+  'channel-draft-state',
   'presentation-renderers',
 ])

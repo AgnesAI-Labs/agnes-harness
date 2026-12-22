@@ -195,6 +195,9 @@ void runWorker(
         writeFileSync(join(profile.dataDir, 'fixture-worker-pid'), String(process.pid))
       const { host } = await createTestHost({
         dataDir: profile.dataDir,
+        ...(env.AGNES_FAKE_WORKER_PERMISSION_AXIS === '1'
+          ? { presets: (await import('@agnes/code')).presets }
+          : {}),
         ...(env.AGNES_FAKE_WORKER_REFERENCES === '1'
           ? {
               packages: {
@@ -247,6 +250,8 @@ void runWorker(
                     request.kind !== 'summary' &&
                     prompt?.content.some((block) => block.type === 'text' && block.text === 'queue-A')
                   ) {
+                    if (env.AGNES_FAKE_WORKER_PERMISSION_AXIS === '1')
+                      writeFileSync(join(profile.dataDir, 'claimed-scoped-prompt'), String(process.pid))
                     await new Promise<void>((resolve) => {
                       options.signal.addEventListener('abort', () => resolve(), { once: true })
                       if (options.signal.aborted) resolve()

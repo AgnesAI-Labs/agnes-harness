@@ -209,8 +209,7 @@ export function DoctorRows({
           <div className="agnes-doctor-footer" data-checking={busy} data-state={service.status}>
             <span className="agnes-doctor-service">
               <span className="agnes-doctor-service-dot" aria-hidden="true" />
-              {ux('service')}
-              {service.text}
+              {ux('service')} · {service.text}
             </span>
             <span className="agnes-doctor-meta">
               {[version, node ? `Node ${node}` : undefined].filter(Boolean).join(' · ')}

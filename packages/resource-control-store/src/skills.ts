@@ -54,6 +54,7 @@ const effects = new Set<ResourceControlMethodName>([
   '_agnes/v1/skills.trust.set',
   '_agnes/v1/resources.operation.cancel',
 ])
+const removalRevisionConflict = safeError('REVISION_CONFLICT', 'Skill revision changed before deletion')
 /** Daemon-owned desired/trust/operation state. Host adapters are the sole source of discovery and actual observations. */
 export class SkillResourceStore {
   private readonly active = new Map<string, AbortController>()
@@ -472,8 +473,7 @@ export class SkillResourceStore {
             journal.discovered.find((item) => item.resourceId === record.operation.target),
           )
           if (descriptor) {
-            if (descriptor.revision !== record.operation.revision)
-              throw new Error('Skill revision changed before deletion')
+            if (descriptor.revision !== record.operation.revision) throw removalRevisionConflict
             if (!this.adapter.remove) throw new Error('Skill deletion unavailable')
             if (admission) {
               await admission.verify()
@@ -535,7 +535,7 @@ export class SkillResourceStore {
         try {
           if (resourcesChanged) afterSuccess?.()
         } catch {}
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) return
         if (admission) {
           await admission.verify()
@@ -558,10 +558,12 @@ export class SkillResourceStore {
                 : setState(
                     operation,
                     'failed',
-                    safeError(
-                      'RESOURCE_RECONCILE_FAILED',
-                      'resource adapter did not accept the requested state',
-                    ),
+                    error === removalRevisionConflict
+                      ? removalRevisionConflict
+                      : safeError(
+                          'RESOURCE_RECONCILE_FAILED',
+                          'resource adapter did not accept the requested state',
+                        ),
                   ),
             ),
             result: undefined,

@@ -13,6 +13,7 @@ import { workerGeneration } from '@agnes/protocol'
 export type SessionMethod =
   | 'permissionContext'
   | 'deliverSystemInput'
+  | 'inspectHandoffInput'
   | 'enqueue'
   | 'control'
   | 'controlState'
@@ -37,8 +38,10 @@ export type SessionMethod =
   | 'revokeApprovalGrant'
   | 'readToolDetail'
   | 'readDeliverables'
+  | 'readNavigationCardsPage'
   | 'feedback.draft'
   | 'btw'
+  | 'channels.group.answer'
   | 'refine'
   | 'refineRollback'
   | 'refineSave'
@@ -73,15 +76,28 @@ export type WorkerMethod =
   | 'channels.catalog'
   | 'channels.clear'
   | 'channels.pairing'
+  | 'channels.auth.start'
+  | 'channels.auth.poll'
+  | 'channels.auth.submitCode'
+  | 'channels.auth.cancel'
+  | 'channels.auth.commitNew'
+  | 'channels.auth.checkNew'
   | 'channels.receipts'
+  | 'channels.session.list'
+  | 'channels.session.bind'
+  | 'channels.session.update'
+  | 'channels.session.unbind'
+  | 'channels.detachSession'
   | 'ping'
   | 'pluginGenerations.status'
   | 'pluginGenerations.publicationStatus'
   | 'pluginGenerations.migrate'
   | 'pluginGenerations.collect'
+  | 'configuration.refreshMedia'
   | 'configuration.apply'
   | 'session.catalog'
   | 'agents.resolve'
+  | 'session.providerSelections'
   | 'session.runtime'
   | 'session.view'
   | 'systemPrompt.defaults'
@@ -95,6 +111,8 @@ export type WorkerMethod =
   | 'sessionEnvironment.write'
   | 'sessionEnvironment.release'
   | 'profileStreams.endpoint'
+  | 'profileStreams.invalidate'
+  | 'profileAdditive.backendRows'
   | 'profileService.identity'
   | 'profileService.authorizeControl'
   | 'profileService.call'
@@ -124,6 +142,7 @@ export type WorkerMethod =
 
 export type WorkerHello = {
   kind: 'hello'
+  artifactMedia?: 1
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -243,6 +262,7 @@ export type RequestFrame = {
   method:
     | 'scheduling'
     | 'bound-wake'
+    | 'handoff-input-admission'
     | 'managed-session'
     | 'channel-interaction'
     | 'permission'
@@ -274,6 +294,7 @@ export type SessionOpenFrame = {
     binding: WorkspaceBindingFrame
     preset?: string
     permission?: string
+    resumePermission?: string
     agent?: string
     agentDigest?: string
     bundles?: readonly string[]

@@ -107,6 +107,7 @@ export function SkillMarketTab({
           update ? (
             <Button
               size="small"
+              className="plugins-page-install-pill"
               data-testid="skill-feed-update"
               disabled={!installable}
               {...(installable ? {} : { disabledReason: t('add.forbidden') })}
@@ -119,6 +120,7 @@ export function SkillMarketTab({
           ) : (
             <Button
               size="small"
+              className="plugins-page-install-pill"
               data-testid="skill-feed-install"
               disabled={!installable}
               {...(installable

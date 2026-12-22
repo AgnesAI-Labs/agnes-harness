@@ -18,7 +18,11 @@ import type { ProcessServices } from './process-services.js'
 import type { WorkspacePosture } from './workspace-windows-acl.js'
 
 /** Where a session's preset came from: its recipe chain and the permission overlay merged after it. */
-export type PresetOrigin = Readonly<{ chain: readonly string[]; permission?: Permission }>
+export type PresetOrigin = Readonly<{
+  chain: readonly string[]
+  permission?: Permission
+  ordinaryFullAccess?: boolean
+}>
 
 /**
  * Preset documents this Host trusts as shipped: provided by a builtin package and not changed by a
@@ -90,6 +94,8 @@ export function verifySessionRecord(input: {
   key: string
   execution: SandboxExecutionRecord
   hasHistory: boolean
+  permission?: Permission
+  previousFullAccessHash?: string
   windows?: Readonly<{
     staticConfig: SandboxStaticConfig
     origin?: PresetOrigin
@@ -100,7 +106,13 @@ export function verifySessionRecord(input: {
 }): SessionExecutionGeneration | undefined {
   const { windows } = input
   if (!windows) {
-    input.store.verify(input.key, input.execution, input.hasHistory)
+    input.store.verify(
+      input.key,
+      input.execution,
+      input.hasHistory,
+      input.permission,
+      input.previousFullAccessHash,
+    )
     return undefined
   }
   return input.store.verifyWindowsExecution(
@@ -130,6 +142,8 @@ export function sessionRecordVerifier(input: {
   proc: Pick<ProcessServices, 'adapters' | 'sandboxProviderSlot' | 'windowsAcl'>
   providerId: string
   ownerKey: string
+  permission?: Permission
+  ordinaryFullAccess?: boolean
   workspaceId: string
   implementation: SandboxExecutionRecord['implementation']
   requestedLevel: SandboxStaticConfig['level']
@@ -139,9 +153,9 @@ export function sessionRecordVerifier(input: {
     windowsModeSource: WindowsPermissionIntent['windowsModeSource']
   }>
   state(): Readonly<{ plan?: WorkspacePolicyPlan; posture?: WorkspacePosture }>
-}): (key: string) => Promise<void> {
+}): (key: string, temporary?: boolean) => Promise<void> {
   const { adapters, sandboxProviderSlot } = input.proc
-  return async (key) => {
+  return async (key, temporary) => {
     const { plan, posture } = input.state()
     if (!plan || !posture) throw new HostError('E_SANDBOX_WORKSPACE', 'execution policy is not ready')
     const [history] = await adapters.storage.scan(key, {
@@ -181,11 +195,33 @@ export function sessionRecordVerifier(input: {
       input.windows && posture.execBackend === 'windows-acl'
         ? await input.proc.windowsAcl?.rootIdentity(plan.policy.workspaceRoot)
         : undefined
+    if (temporary && (!isPermission(recorded) || !input.permission || !history || inheritedStart))
+      throw new HostError('E_SANDBOX_WORKSPACE', 'permission resume requires a recorded permission')
+    if (temporary && recorded !== input.permission) {
+      const store = new SessionSandboxStore(input.profileDir, input.log)
+      if (!input.windows) {
+        store.verifyTemporary(key, execution)
+        return
+      }
+      const generationId = store.verifyTemporaryWindows(key, execution, rootIdentity)
+      if (key === input.ownerKey) posture.windowsAcl?.bind(generationId)
+      return
+    }
     const generation = verifySessionRecord({
       store: new SessionSandboxStore(input.profileDir, input.log),
       key,
       execution,
       hasHistory: history !== undefined && !inheritedStart,
+      // Memory used to raise this exact local configuration from L0 to L1.
+      ...(input.ordinaryFullAccess &&
+      key === input.ownerKey &&
+      recorded === 'full-access' &&
+      input.permission === recorded
+        ? {
+            permission: input.permission,
+            previousFullAccessHash: sandboxStaticConfigHash({ ...plan.staticConfig, level: 'L1' }),
+          }
+        : {}),
       ...(input.windows
         ? {
             windows: {

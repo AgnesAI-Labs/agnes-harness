@@ -167,77 +167,84 @@ async function prompt(session: Awaited<ReturnType<typeof parentSession>>, text: 
 }
 
 describe('delegated child wire prefixes', () => {
-  it.each(apis)('%s fork retains the parent prefix when called at the first or third step', async (api) => {
-    for (const precedingReads of [0, 2]) {
-      const { dataDir, credentials } = setupDir()
-      writeFileSync(join(dataDir, 'probe.txt'), 'fixture body')
-      let calls = 0
-      const names = discoveryNames('subagent_fork')
-      const capture = await startWireCapture(() => {
-        calls++
-        if (calls <= names.length)
-          return { toolCall: { name: 'tool_describe', args: { name: names[calls - 1] } } }
-        if (calls === names.length + 1) return { text: 'Delegation tools loaded' }
-        const taskCall = calls - names.length - 1
-        if (taskCall <= precedingReads) return { toolCall: { name: 'read', args: { path: 'probe.txt' } } }
-        if (taskCall === precedingReads + 1)
-          return {
-            toolCall: { name: 'subagent_fork', args: { question: 'child task', isolation: 'shared' } },
-          }
-        return { text: taskCall === precedingReads + 2 ? 'child answer' : 'parent answer' }
-      })
-      try {
-        const baseUrl = capture.baseUrl(api)
-        const model = fakeModel({ route: 'wire', id: 'fixture', api, baseUrl })
-        const { host } = await createTestHost({
-          dataDir,
-          packageDirs: { '@agnes/base': baseDir },
-          disableSessionTitle: true,
-          profileInputs: {
-            user: {
-              name: 'fork-prefix',
-              provider: {
-                package: '@agnes/ai',
-                routes: [
-                  { route: 'wire', api, baseUrl, credentialRef: 'secret://test/wire', models: [model] },
-                ],
-              },
-              adapters: { secrets: { kind: 'file', path: credentials } },
-            },
-          },
+  it.each(apis)(
+    '%s fork retains the parent prefix when called at the first or third step',
+    async (api) => {
+      for (const precedingReads of [0, 2]) {
+        const { dataDir, credentials } = setupDir()
+        writeFileSync(join(dataDir, 'probe.txt'), 'fixture body')
+        let calls = 0
+        const names = discoveryNames('subagent_fork')
+        const capture = await startWireCapture(() => {
+          calls++
+          if (calls <= names.length)
+            return { toolCall: { name: 'tool_describe', args: { name: names[calls - 1] } } }
+          if (calls === names.length + 1) return { text: 'Delegation tools loaded' }
+          const taskCall = calls - names.length - 1
+          if (taskCall <= precedingReads) return { toolCall: { name: 'read', args: { path: 'probe.txt' } } }
+          if (taskCall === precedingReads + 1)
+            return {
+              toolCall: { name: 'subagent_fork', args: { question: 'child task', isolation: 'shared' } },
+            }
+          return { text: taskCall === precedingReads + 2 ? 'child answer' : 'parent answer' }
         })
         try {
-          const session = await parentSession(host, dataDir)
-          // Load the selected deferred schemas through the public discovery path before the measured turn.
-          await prompt(session, 'Prepare delegation tools')
-          const offset = names.length + 1
-          expect(capture.requests).toHaveLength(offset)
-          await prompt(session, 'Delegate after reading if needed')
-          await expect.poll(() => capture.requests.length).toBe(offset + precedingReads + 3)
-          await expect.poll(async () => (await session.d.children.list?.())?.[0]?.status).toBe('idle')
-          const first = capture.requests[offset]
-          const beforeFork = capture.requests[offset + precedingReads]
-          const child = capture.requests
-            .slice(offset + precedingReads + 1)
-            .find((request) => !request.raw.includes('started prefix-parent/'))
-          if (!first || !beforeFork || !child) throw new Error('missing fork request')
-          expectForkExtends(first, child)
-          const triggerPart = renderedParts(beforeFork).find(
-            (part) =>
-              part.key.match(/^(?:messages|input)\[\d+\]$/u) && part.bytes.includes('Delegate after reading'),
-          )
-          const triggerIndex = Number(triggerPart?.key.match(/\[(\d+)\]/u)?.[1])
-          expect(Number.isInteger(triggerIndex)).toBe(true)
-          expectForkExtends(beforeFork, child, { throughMessage: triggerIndex + 1 })
+          const baseUrl = capture.baseUrl(api)
+          const model = fakeModel({ route: 'wire', id: 'fixture', api, baseUrl })
+          const { host } = await createTestHost({
+            dataDir,
+            // The child needs an authoritative quote for its inherited tree before it can send.
+            limits: { 'cost.credits_per_usd': 1 },
+            packageDirs: { '@agnes/base': baseDir },
+            disableSessionTitle: true,
+            profileInputs: {
+              user: {
+                name: 'fork-prefix',
+                provider: {
+                  package: '@agnes/ai',
+                  routes: [
+                    { route: 'wire', api, baseUrl, credentialRef: 'secret://test/wire', models: [model] },
+                  ],
+                },
+                adapters: { secrets: { kind: 'file', path: credentials } },
+              },
+            },
+          })
+          try {
+            const session = await parentSession(host, dataDir)
+            // Load the selected deferred schemas through the public discovery path before the measured turn.
+            await prompt(session, 'Prepare delegation tools')
+            const offset = names.length + 1
+            expect(capture.requests).toHaveLength(offset)
+            await prompt(session, 'Delegate after reading if needed')
+            await expect.poll(() => capture.requests.length).toBe(offset + precedingReads + 3)
+            await expect.poll(async () => (await session.d.children.list?.())?.[0]?.status).toBe('idle')
+            const first = capture.requests[offset]
+            const beforeFork = capture.requests[offset + precedingReads]
+            const child = capture.requests
+              .slice(offset + precedingReads + 1)
+              .find((request) => !request.raw.includes('started prefix-parent/'))
+            if (!first || !beforeFork || !child) throw new Error('missing fork request')
+            expectForkExtends(first, child)
+            const triggerPart = renderedParts(beforeFork).find(
+              (part) =>
+                part.key.match(/^(?:messages|input)\[\d+\]$/u) &&
+                part.bytes.includes('Delegate after reading'),
+            )
+            const triggerIndex = Number(triggerPart?.key.match(/\[(\d+)\]/u)?.[1])
+            expect(Number.isInteger(triggerIndex)).toBe(true)
+            expectForkExtends(beforeFork, child, { throughMessage: triggerIndex + 1 })
+          } finally {
+            await host.close()
+          }
         } finally {
-          await host.close()
+          await capture.close()
+          rmSync(dataDir, { recursive: true, force: true })
         }
-      } finally {
-        await capture.close()
-        rmSync(dataDir, { recursive: true, force: true })
       }
-    }
-  })
+    },
+    30_000,
+  )
 
   it('spawn preserves the parent tools and system on the child first request', async () => {
     const { dataDir } = setupDir()

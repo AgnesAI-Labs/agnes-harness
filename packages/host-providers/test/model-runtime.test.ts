@@ -14,6 +14,13 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     let disposed = false
     const provider: Provider = {
       models: vi.fn(() => []),
+      bindPricing: () => (id === 'old' ? 11 : 37),
+      catalogPricing: () => ({
+        unit: 'USD/1M tokens',
+        rounding: 'nearest-microcredit',
+        rates: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 },
+        creditsPerUsd: id === 'old' ? 100 : 200,
+      }),
       count: vi.fn(async () => ({ source: 'unsupported' as const })),
       async *infer() {
         if (disposed) throw new Error('provider disposed during request')
@@ -46,6 +53,8 @@ it('pins preparation, catalogue, counting and inference together while a new ima
     runtime.provider.models()
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     await barrier
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(11)
+    expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(100)
     await runtime.provider.count?.(request, options)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('old')
     return collect(runtime.provider.infer(request, options))
@@ -53,7 +62,9 @@ it('pins preparation, catalogue, counting and inference together while a new ima
   runtime.publish(fresh)
   await runtime.run(async () => {
     runtime.provider.models()
+    expect(runtime.provider.bindPricing?.(request, {} as never)).toBe(37)
     expect(runtime.contractForModel({ route: 'r', model: 'm' }).contract_id).toBe('fresh')
+    expect(runtime.provider.catalogPricing?.('r', 'm')?.creditsPerUsd).toBe(200)
     expect(await collect(runtime.provider.infer(request, options))).toEqual([
       { type: 'text_delta', delta: 'fresh' },
     ])
@@ -165,7 +176,7 @@ it('describes nothing when the image in force cannot describe routes', async () 
   await runtime.dispose()
 })
 
-it('forwards the audio facts of the image a call runs on', async () => {
+it('forwards only the pricing, physical-send and audio capabilities of the pinned image', async () => {
   const audio = { wav: () => undefined, units: () => 1 }
   const image = (provider: Provider) => ({
     provider,
@@ -177,7 +188,26 @@ it('forwards the audio facts of the image a call runs on', async () => {
   const plain: Provider = { models: () => [], infer: async function* () {} }
   const runtime = modelRuntime(image(plain), () => {})
   expect(runtime.provider.audio).toBeUndefined()
-  runtime.publish(image({ ...plain, audio }))
+  expect(runtime.provider.catalogPricing).toBeUndefined()
+  expect(runtime.provider.physicalSendGate).toBeUndefined()
+  expect(runtime.provider.localBounds).toBeUndefined()
+  const bounds = { inputTokens: 123, requestBytes: 456 }
+  const priced: Provider = {
+    ...plain,
+    localBounds: () => bounds,
+    physicalSendGate: true,
+    catalogPricing: () => undefined,
+    audio,
+  }
+  await runtime.run(async () => {
+    runtime.publish(image(priced))
+    expect(runtime.provider.localBounds).toBeUndefined()
+    expect(runtime.provider.catalogPricing).toBeUndefined()
+    expect(runtime.provider.physicalSendGate).toBeUndefined()
+  })
+  expect(runtime.provider.localBounds?.({} as RequestBody)).toEqual(bounds)
+  expect(typeof runtime.provider.catalogPricing).toBe('function')
+  expect(runtime.provider.physicalSendGate).toBe(true)
   expect(runtime.provider.audio).toBe(audio)
   await runtime.dispose()
 })

@@ -37,7 +37,10 @@ function refusalNotice(error: unknown, sessionId: string): ReadOnlyNotice | unde
   )[0]
   const localized = data?.localized as SessionViewNotice['localized'] | undefined
   const actions = Array.isArray(data?.actions) ? (data.actions as SessionVersionAction[]) : undefined
-  const fallback = sessionVersionNotice(issue, { sessionId })
+  const fallback = sessionVersionNotice(issue, {
+    sessionId,
+    ...(typeof data?.reason === 'string' ? { cause: data.reason } : {}),
+  })
   return {
     actions: actions ?? [...fallback.actions],
     localized: localized?.en && localized['zh-CN'] ? localized : fallback.message,

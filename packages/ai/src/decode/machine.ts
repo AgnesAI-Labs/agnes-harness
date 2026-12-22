@@ -65,7 +65,18 @@ function findOpen(pending: string): { rule: Rule; index: number; opened: string 
  * deviation row: counting every unparsed fragment would drown the signal the row exists to carry.
  */
 export function looksLikeCall(text: string, toolNames: readonly string[]): boolean {
-  return /"name"\s*:/.test(text) && toolNames.some((n) => text.includes(n))
+  const inline = text.trimStart().startsWith('{')
+  // Truncation can leave the closing quote missing. A bare identifier is also a recognizable attempt.
+  const nameField = /(["'])name\1\s*:\s*(?:(["'])([^"'\\]+)(?:\2|$)|(\w+)(?=\s*[,}]|\s*$))/g
+  for (const match of text.matchAll(nameField)) {
+    const name = match[3] ?? match[4]
+    const offered = name !== undefined && toolNames.includes(name)
+    // A bare inline call starts with its own name. A nested record can name a tool as data.
+    if (inline) return offered && text.slice(0, match.index).trim() === '{'
+    // A tagged capture can contain a malformed JSON call inside the wrapper.
+    if (offered) return true
+  }
+  return false
 }
 
 /**

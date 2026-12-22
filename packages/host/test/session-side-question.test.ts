@@ -127,6 +127,31 @@ it('answers from the conversation before an open turn and records only a side-ca
   }
 })
 
+it('answers a public channel question without reading the owner conversation', async () => {
+  const f = fixture({ ended: false })
+  const before = f.rows.length
+  const surface = vi.spyOn(f.session, 'surface')
+  const scan = vi.spyOn(f.session, 'scan')
+  const question = 'Is any information from the owner’s conversation available here?'
+  await expect(
+    askSideQuestion(f.session, question, { contextOnly: true, label: 'channel-group' }),
+  ).resolves.toMatchObject({ text: 'The answer.' })
+
+  const [request] = f.calls
+  const sent = JSON.stringify(request)
+  expect(sent).toContain(question)
+  for (const privateText of ['first question', 'first answer', 'second in flight'])
+    expect(sent).not.toContain(privateText)
+  expect(request?.tools).toEqual([])
+  expect(surface).not.toHaveBeenCalled()
+  expect(scan).not.toHaveBeenCalled()
+  const added = f.rows.slice(before)
+  expect(added.map((row) => row.type)).toEqual(['cost/ledger'])
+  expect(added[0]?.data).not.toHaveProperty('sourceTurn')
+  expect(JSON.stringify(added)).not.toContain(question)
+  expect(JSON.stringify(added)).not.toContain('The answer.')
+})
+
 it('refuses over the per-request cap without calling the provider, and a timeout after dispatch is still accounted', async () => {
   const over = fixture({ ended: true, cap: 1 })
   const before = over.rows.length

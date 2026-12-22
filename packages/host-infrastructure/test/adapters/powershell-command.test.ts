@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { win32 } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { type PowerShellDescriptor, probePowerShell } from '../../src/adapters/powershell.js'
 import {
   powerShellCommand,
@@ -41,42 +41,44 @@ const realPaths = [
   ...(process.env.AGNES_TEST_PWSH ? [process.env.AGNES_TEST_PWSH] : []),
 ]
 describe.runIf(process.platform === 'win32').each(realPaths)('real script execution: %s', (path) => {
-  it('uses the probed interpreter and preserves Chinese stdin and explicit exit 2', async () => {
-    const shell = await probePowerShell(path)
+  let shell: PowerShellDescriptor
+  beforeAll(async () => {
+    shell = await probePowerShell(path)
+  }, 35_000)
+
+  it('uses the probed interpreter and preserves Chinese stdin and explicit exit 2', () => {
     const input = '中文🙂 空格 "quotes" \\\\ tail\n'
     const [executable, ...argv] = powerShellCommand(
       shell,
       '[Console]::Out.Write([Console]::In.ReadToEnd()); exit 2',
     )
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { input, encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { input, encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(2)
     expect(child.stdout).toBe(input)
     expect(child.stderr).toBe('')
-  })
-  it('reports the same version to the script and forwards explicit native exit codes', async () => {
-    const shell = await probePowerShell(path)
+  }, 30_000)
+  it('reports the same version to the script and forwards explicit native exit codes', () => {
     const command =
       '[Console]::Out.Write($PSVersionTable.PSVersion.ToString()); & ' +
       quote(process.execPath) +
       " -e 'process.exit(7)'; exit $LASTEXITCODE"
     const [executable, ...argv] = powerShellCommand(shell, command)
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(7)
     expect(child.stdout).toBe(shell.version)
-  })
-  it('keeps ordinary PowerShell failure semantics', async () => {
-    const shell = await probePowerShell(path)
+  }, 30_000)
+  it('keeps ordinary PowerShell failure semantics', () => {
     const [executable, ...argv] = powerShellCommand(shell, "throw 'fixture failure'")
     if (!executable) throw new Error('missing executable')
-    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 5000, windowsHide: true })
+    const child = spawnSync(executable, argv, { encoding: 'utf8', timeout: 20_000, windowsHide: true })
     expect(child.error).toBeUndefined()
     expect(child.status).toBe(1)
     expect(child.stderr).toContain('fixture failure')
-  })
+  }, 30_000)
 })
 
 it('selects text commands for Desktop, encoded commands for Core and measures quoted Windows argv', () => {

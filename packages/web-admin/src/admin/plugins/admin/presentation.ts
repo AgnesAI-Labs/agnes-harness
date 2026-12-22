@@ -22,6 +22,7 @@ const providerSurfaces: Readonly<Record<string, readonly PluginSurface[]>> = {
   'observability-exporter': ['background'],
   'feedback-service': ['settings'],
   'intelligent-ui': ['chat', 'workbench'],
+  channel: ['chat', 'settings'],
 }
 function slotSurface(slot: string): PluginSurface {
   if (slot.startsWith('settings.')) return 'settings'

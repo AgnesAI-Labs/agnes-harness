@@ -3,11 +3,12 @@ import type { ArtifactRef, ProjectionDef } from '@agnes/extension-api'
 import { type Context, defineAgnesPlugin, defineTool } from '@agnes/plugin-runtime'
 import { Type } from '@sinclair/typebox'
 import { interactionSurfaceId, renderInteractionSurface } from '../../../src/interaction-surfaces.js'
+import { bundleFiles } from './bundle.js'
 
 type Deliverable = { name: string; description: string; ref: ArtifactRef }
 type State = { presented: Record<string, Deliverable[]> }
 const MAX_FILE_BYTES = 32 * 1024 * 1024
-const MAX_VIDEO_FILE_BYTES = 100 * 1024 * 1024
+const MAX_LARGE_ARTIFACT_BYTES = 100 * 1024 * 1024
 const MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
   '.png': 'image/png',
@@ -22,6 +23,7 @@ const MIME: Record<string, string> = {
   '.txt': 'text/plain',
   '.csv': 'text/csv',
   '.json': 'application/json',
+  '.zip': 'application/zip',
   '.tgz': 'application/gzip',
 }
 
@@ -69,7 +71,7 @@ export default defineAgnesPlugin({
         defineTool({
           name: 'present',
           description:
-            'Register existing workspace files as deliverables. Copies the files into session artifacts for durable surface lists and authorized artifact reads. Display and download names retain the source file extension, appending it to a custom name when needed. Automatically displays the files as artifact-file cards; do not call ui_render again for these files. Does not create files. files[].path must be a workspace filesystem path, not an artifact:// reference or URL. For an authored plugin download, first pack the complete candidate tree with agh plugins pack and present the resulting .tgz; loose CSS/JSON cards are source previews, not installable packages. Presentation does not install or publish. Not for a question or choice (use ask_user_question when it is offered) or for tables, charts, forms or dashboards (use ui_render when it is offered). Each file must be readable, regular and at most 32 MiB; the total per call is also limited to 32 MiB.',
+            'Register existing workspace files as deliverables. Copies the files into session artifacts for durable surface lists and authorized artifact reads. Display and download names retain the source file extension, appending it to a custom name when needed. Automatically displays the files as artifact-file cards; do not call ui_render again for these files. Does not create workspace files. files[].path must be a workspace filesystem path, not an artifact:// reference or URL. For an authored plugin download, first pack the complete candidate tree with agh plugins pack and present the resulting .tgz; loose CSS/JSON cards are source previews, not installable packages. Presentation does not install or publish. Not for a question or choice (use ask_user_question when it is offered) or for tables, charts, forms or dashboards (use ui_render when it is offered). Each file must be readable and regular. Ordinary files are limited to 32 MiB per file and call. Set bundle=true to pack up to 64 explicitly listed files under the first file’s directory into one ZIP of at most 100 MiB.',
           parameters: Type.Object(
             {
               files: Type.Array(
@@ -81,8 +83,9 @@ export default defineAgnesPlugin({
                   },
                   { additionalProperties: false },
                 ),
-                { minItems: 1, maxItems: 16 },
+                { minItems: 1, maxItems: 64 },
               ),
+              bundle: Type.Optional(Type.Boolean()),
             },
             { additionalProperties: false },
           ),
@@ -98,6 +101,8 @@ export default defineAgnesPlugin({
           },
           async execute(args, ctx) {
             try {
+              if (!args.bundle && args.files.length > 16)
+                throw new Error('present accepts at most 16 files without bundle=true')
               if (args.files.some((file) => /^[a-z][a-z0-9+.-]*:\/\//i.test(file.path)))
                 throw new Error(
                   'present requires a workspace filesystem path, not an artifact:// reference or URL. Pass the path of an existing readable workspace file; for a plugin, pack the complete candidate with agh plugins pack and pass the resulting .tgz path. / 请传入工作区文件路径，不能传 artifact:// 引用或网址；插件须先打包完整候选，再传生成的 .tgz 路径。',
@@ -107,7 +112,7 @@ export default defineAgnesPlugin({
               if (
                 new TextEncoder().encode(
                   JSON.stringify(
-                    args.files.map((file) => ({
+                    (args.bundle ? args.files.slice(0, 1) : args.files).map((file) => ({
                       name: deliverableName(file),
                       description: file.description ?? '',
                     })),
@@ -122,22 +127,35 @@ export default defineAgnesPlugin({
                 const loaded = []
                 let total = 0
                 for (const file of args.files) {
-                  const isVideo = MIME[extname(file.path).toLowerCase()]?.startsWith('video/') ?? false
-                  const limit = isVideo ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES
-                  const limitLabel = isVideo ? '100 MiB' : '32 MiB'
+                  const large = args.bundle || MIME[extname(file.path).toLowerCase()]?.startsWith('video/')
+                  const limit = large ? MAX_LARGE_ARTIFACT_BYTES : MAX_FILE_BYTES
+                  const limitLabel = large ? '100 MiB' : '32 MiB'
                   const st = await ctx.fs.stat(file.path)
                   if (st.kind !== 'file' || st.size > limit)
                     throw new Error(`present requires a regular file of at most ${limitLabel}: ${file.path}`)
                   total += st.size
-                  const callLimit = isVideo ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES
-                  if (total > callLimit) throw new Error(`present accepts at most ${limitLabel} in one call`)
+                  if (total > limit) throw new Error(`present accepts at most ${limitLabel} in one call`)
                   const bytes = await ctx.fs.read(file.path, { limit: limit + 1 })
                   if (bytes.length > limit) throw new Error(`file grew beyond ${limitLabel}: ${file.path}`)
                   total += bytes.length - st.size
-                  if (total > callLimit) throw new Error(`files grew beyond the ${limitLabel} call limit`)
+                  if (total > limit) throw new Error(`files grew beyond the ${limitLabel} call limit`)
                   loaded.push({ file, bytes })
                 }
-                for (const { file, bytes } of loaded) {
+                const bundle = args.bundle
+                  ? bundleFiles(
+                      loaded.map(({ file, bytes }) => ({ path: file.path, bytes })),
+                      ctx.cwd,
+                    )
+                  : undefined
+                const outputs = bundle
+                  ? [
+                      {
+                        file: { path: bundle.name, description: args.files[0]?.description },
+                        bytes: bundle.bytes,
+                      },
+                    ]
+                  : loaded
+                for (const { file, bytes } of outputs) {
                   const name = deliverableName(file)
                   const ref = await ctx.artifacts.put(bytes, {
                     name,

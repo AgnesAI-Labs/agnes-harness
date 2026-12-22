@@ -366,6 +366,305 @@ it('lists accounts as rows: logo, default model and count, state tags, fix, and 
   expect(labels()).toEqual(['Edit'])
 })
 
+it.each([
+  ['ready', { enabled: true, credentialConfigured: true }, 'acc-1', false, 'ready', null, null],
+  [
+    'missing',
+    { enabled: true, credentialConfigured: false },
+    'acc-1',
+    false,
+    'missing',
+    { en: 'API key required before chatting', 'zh-CN': '需要重新填写 API Key 后才能对话' },
+    { en: 'Re-enter API key', 'zh-CN': '重新填写 API key' },
+  ],
+  [
+    'unverified',
+    { enabled: true, credentialConfigured: true },
+    'acc-1',
+    true,
+    'unverified',
+    {
+      en: 'Saved (connection verified on first chat) · default for new chats',
+      'zh-CN': '已保存（待首次对话验证连接） · 新对话默认使用',
+    },
+    null,
+  ],
+  [
+    'inactive',
+    { enabled: false, credentialConfigured: true },
+    'acc-1',
+    false,
+    'unset',
+    {
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
+    },
+    null,
+  ],
+  [
+    'inactive-null-default',
+    { enabled: false, credentialConfigured: true },
+    null,
+    false,
+    'unset',
+    {
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
+    },
+    null,
+  ],
+  [
+    'inactive-missing',
+    { enabled: false, credentialConfigured: false },
+    null,
+    false,
+    'unset',
+    {
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
+    },
+    { en: 'Re-enter API key', 'zh-CN': '重新填写 API key' },
+  ],
+  [
+    'inactive-missing-oauth',
+    {
+      enabled: false,
+      credentialConfigured: false,
+      providerId: 'openai-codex',
+      route: 'openai-codex',
+      authType: 'oauth' as const,
+    },
+    null,
+    false,
+    'unset',
+    {
+      en: 'Enable a saved account below or add a new account to choose a default model.',
+      'zh-CN': '启用下方已有账号，或添加新账号后选择默认模型。',
+    },
+    { en: 'Sign in again', 'zh-CN': '重新登录' },
+  ],
+  [
+    'missing-oauth',
+    {
+      enabled: true,
+      credentialConfigured: false,
+      providerId: 'openai-codex',
+      route: 'openai-codex',
+      authType: 'oauth' as const,
+    },
+    'acc-1',
+    false,
+    'missing',
+    { en: 'Sign in required before chatting', 'zh-CN': '需要重新登录后才能对话' },
+    { en: 'Sign in again', 'zh-CN': '重新登录' },
+  ],
+] as const)(
+  'maps primary account summary and repair entry accurately for %s',
+  async (_caseName, overrides, defaultAccountId, markUnverified, expectedState, expectedNote, expectedRepair) => {
+    const { SettingsAccounts } = await import('../src/index.js')
+    const prevLang = document.documentElement.lang
+    try {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        document.documentElement.lang = locale
+        const edits: string[] = []
+        const actions: string[] = []
+        const host = await render(
+          createElement(SettingsAccounts, {
+            accounts: [
+              {
+                accountId: 'acc-1',
+                label: 'Primary',
+                providerId: 'openai',
+                route: 'openai',
+                baseUrl: 'https://example.invalid',
+                model: 'gpt-5',
+                models: [
+                  { id: 'gpt-5', name: 'GPT-5' },
+                  { id: 'gpt-5-mini', name: 'GPT-5 mini' },
+                ],
+                ...overrides,
+              },
+            ] as never,
+            defaultAccountId,
+            unverifiedAccountIds: markUnverified ? new Set(['acc-1']) : undefined,
+            disabled: false,
+            onEdit: (id: string) => edits.push(id),
+            onSelectPrimaryModel: () => {},
+            onAction: (row: { accountId: string }, action: string) =>
+              actions.push(`${action}:${row.accountId}`),
+            onCancelRemove: () => {},
+          }),
+        )
+        const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+        expect(summary?.closest('.agnes-settings-group.config-account-list')).not.toBeNull()
+        expect(summary?.querySelector('.agnes-settings-logo')).toBeNull()
+        expect(summary?.querySelector('.agh-tag')).toBeNull()
+        expect(summary?.getAttribute('data-state')).toBe(expectedState)
+        const note = summary?.querySelector('[data-testid="accounts-primary-summary-note"]')
+        if (expectedNote === null) expect(note).toBeNull()
+        else expect(note?.textContent).toBe(expectedNote[locale])
+        if (expectedState === 'unset') {
+          expect(summary?.textContent).toContain(
+            locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+          )
+          expect(summary?.textContent).not.toContain(
+            locale === 'zh-CN' ? '当前主对话模型' : 'Primary chat model',
+          )
+          expect(summary?.textContent).not.toContain('GPT-5')
+          expect(summary?.textContent).not.toContain('verified on first chat')
+        }
+        const summaryAction = summary?.querySelector<HTMLButtonElement>(
+          '[data-testid="accounts-primary-summary-action"]',
+        )
+        const rowRepair = host.querySelector<HTMLButtonElement>('[data-testid="account-repair-acc-1"]')
+        const modelPicker = host.querySelector('[data-testid="accounts-primary-model-select"]')
+        if (expectedState === 'unset') {
+          expect(summaryAction).toBeNull()
+          expect(modelPicker).toBeNull()
+          if (expectedRepair) {
+            expect(rowRepair?.textContent).toBe(expectedRepair[locale])
+            if ('authType' in overrides && overrides.authType === 'oauth') {
+              expect(rowRepair?.textContent).not.toMatch(/API key/i)
+            }
+            await act(async () => rowRepair?.click())
+            expect(edits).toEqual(['acc-1'])
+            expect(actions).toEqual([])
+          } else {
+            expect(rowRepair).toBeNull()
+          }
+        } else if (expectedRepair) {
+          expect(summaryAction?.textContent).toBe(expectedRepair[locale])
+          expect(summaryAction?.classList.contains('agh-btn--primary')).toBe(true)
+          expect(summary?.querySelector('.config-accounts-summary-copy')?.textContent).toContain('GPT-5')
+          expect(rowRepair?.textContent).toBe(expectedRepair[locale])
+          expect(modelPicker).toBeNull()
+          if ('authType' in overrides && overrides.authType === 'oauth') {
+            expect(summaryAction?.textContent).not.toMatch(/API key/i)
+            expect(rowRepair?.textContent).not.toMatch(/API key/i)
+          }
+          await act(async () => summaryAction?.click())
+          await act(async () => rowRepair?.click())
+          expect(edits).toEqual(['acc-1', 'acc-1'])
+          expect(actions).toEqual([])
+        } else {
+          expect(summaryAction?.textContent).toBe(locale === 'zh-CN' ? '管理' : 'Configure')
+          expect(summaryAction?.classList.contains('agh-btn--ghost')).toBe(true)
+          expect(summary?.querySelector('.config-accounts-summary-copy')?.textContent).not.toContain('GPT-5')
+          if (expectedState === 'ready') {
+            expect(host.querySelector('.config-account-title .config-account-status')).not.toBeNull()
+          }
+          expect(rowRepair).toBeNull()
+          expect(modelPicker).not.toBeNull()
+        }
+      }
+    } finally {
+      document.documentElement.lang = prevLang
+    }
+  },
+)
+
+it('renders an honest unset-default summary when enabled accounts exist with defaultAccountId = null', async () => {
+  const { SettingsAccounts } = await import('../src/index.js')
+  const prevLang = document.documentElement.lang
+  try {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      document.documentElement.lang = locale
+      const actions: string[] = []
+      const host = await render(
+        createElement(SettingsAccounts, {
+          accounts: [
+            {
+              accountId: 'acc-1',
+              label: 'DeepSeek',
+              providerId: 'deepseek',
+              route: 'deepseek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              enabled: true,
+              credentialConfigured: true,
+            },
+          ] as never,
+          defaultAccountId: null,
+          disabled: false,
+          onEdit: () => {},
+          onSelectPrimaryModel: () => {},
+          onAction: (row: { accountId: string }, action: string) =>
+            actions.push(`${action}:${row.accountId}`),
+          onCancelRemove: () => {},
+        }),
+      )
+      const summary = host.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+      expect(summary?.getAttribute('data-state')).toBe('unset')
+      expect(summary?.textContent).toContain(
+        locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+      )
+      expect(summary?.textContent).not.toContain(locale === 'zh-CN' ? '当前主对话模型' : 'Primary chat model')
+      expect(summary?.querySelector('[data-tone="success"]')).toBeNull()
+      expect(summary?.querySelector('[data-tone="neutral"]')).not.toBeNull()
+      expect(host.querySelector('[data-testid="accounts-primary-model-select"]')).toBeNull()
+      const action = summary?.querySelector<HTMLButtonElement>(
+        '[data-testid="accounts-primary-summary-action"]',
+      )
+      expect(action).not.toBeNull()
+      await act(async () => action?.click())
+      expect(actions).toEqual(['default:acc-1'])
+
+      // A stale defaultAccountId pointing to a disabled account must also stay unset and offer the enabled row.
+      const staleActions: string[] = []
+      const staleHost = await render(
+        createElement(SettingsAccounts, {
+          accounts: [
+            {
+              accountId: 'acc-disabled',
+              label: 'Disabled Audit',
+              providerId: 'openai',
+              route: 'openai',
+              baseUrl: 'https://api.openai.com/v1',
+              model: 'gpt-5',
+              models: [{ id: 'gpt-5', name: 'GPT-5' }],
+              enabled: false,
+              credentialConfigured: true,
+            },
+            {
+              accountId: 'acc-enabled',
+              label: 'DeepSeek',
+              providerId: 'deepseek',
+              route: 'deepseek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              model: 'deepseek-chat',
+              models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+              enabled: true,
+              credentialConfigured: true,
+            },
+          ] as never,
+          defaultAccountId: 'acc-disabled',
+          disabled: false,
+          onEdit: () => {},
+          onSelectPrimaryModel: () => {},
+          onAction: (row: { accountId: string }, actionName: string) =>
+            staleActions.push(`${actionName}:${row.accountId}`),
+          onCancelRemove: () => {},
+        }),
+      )
+      const staleSummary = staleHost.querySelector<HTMLElement>('[data-testid="accounts-primary-summary"]')
+      expect(staleSummary?.getAttribute('data-state')).toBe('unset')
+      expect(staleSummary?.textContent).toContain(
+        locale === 'zh-CN' ? '尚未设置默认模型' : 'No default model selected',
+      )
+      expect(staleSummary?.textContent).not.toContain('Disabled Audit')
+      expect(staleHost.querySelector('.config-account-status')).toBeNull()
+      const staleAction = staleSummary?.querySelector<HTMLButtonElement>(
+        '[data-testid="accounts-primary-summary-action"]',
+      )
+      await act(async () => staleAction?.click())
+      expect(staleActions).toEqual(['default:acc-enabled'])
+    }
+  } finally {
+    document.documentElement.lang = prevLang
+  }
+})
+
 /** A whole-object setting whose saves settle only when the test says so. */
 function deferredSaves() {
   const calls: { value: string; resolve(): void; reject(): void }[] = []
@@ -651,4 +950,65 @@ it('restores nested settings pages from a deep link, reload, back and forward', 
   })
   expect(new URL(location.href).searchParams.get('settings')).toBe('diagnostics')
   expect(completed.querySelector('[data-testid="settings-subpage-otlp"]')).toBeNull()
+})
+
+it('ignores retained 0px Ant modal portals on Escape and clears non-empty search inputs before popping a subpage', async () => {
+  const { SearchBar } = await import('../src/ui/search-bar.js')
+  function SearchSubpage() {
+    const [query, setQuery] = useState('')
+    return createElement(SearchBar, {
+      label: 'Search providers',
+      value: query,
+      onChange: setQuery,
+      'data-testid': 'subpage-search',
+    })
+  }
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  dialog.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600)
+  document.body.append(dialog)
+  const ghostModal = document.createElement('div')
+  ghostModal.className = 'ant-modal-wrap'
+  ghostModal.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0)
+  document.body.append(ghostModal)
+  const root = createRoot(dialog)
+  cleanups.push(() => {
+    root.unmount()
+    dialog.remove()
+    ghostModal.remove()
+  })
+  await act(async () =>
+    root.render(
+      createElement(
+        SettingsPage,
+        { title: 'Accounts' },
+        createElement(SettingsDrill, { id: 'picker', label: 'Add account' }, createElement(SearchSubpage)),
+      ),
+    ),
+  )
+  await act(async () => $(dialog, '[data-testid="settings-drill-picker"]').click())
+  const search = dialog.querySelector<HTMLInputElement>('[data-testid="subpage-search"] input')
+  expect(search).not.toBeNull()
+  if (!search) return
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setValue?.call(search, 'deep')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(search.value).toBe('deep')
+  // First Escape clears the non-empty search query and keeps the subpage open.
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    const cancel = new Event('cancel', { cancelable: true })
+    dialog.dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+  })
+  expect(search.value).toBe('')
+  expect(dialog.querySelector('[data-testid="settings-subpage-picker"]')).not.toBeNull()
+  // Second Escape pops the subpage even with a retained 0px .ant-modal-wrap in the DOM.
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(dialog.querySelector('[data-testid="settings-subpage-picker"]')).toBeNull()
+  expect(dialog.open).toBe(true)
 })

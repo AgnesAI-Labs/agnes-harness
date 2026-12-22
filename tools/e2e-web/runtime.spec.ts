@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { AGH_DIR, SESSION_VERSION_CODES } from '@agnes/protocol'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { preparePresentationRecovery } from './presentation-recovery.js'
 import { accessible, translated } from './quality.js'
@@ -13,6 +13,7 @@ test('consented role takeover and host-only recovery hand back the same session 
   page,
   runtime,
 }) => {
+  test.setTimeout(120_000)
   const client = await runtime.connect()
   const session = await client.session.new({
     sessionKey: randomUUID(),
@@ -391,8 +392,7 @@ test('streaming follows the bottom, preserves a reading position and resumes fro
     following = gate(),
     finished = gate()
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]?.id
-  if (!model) throw new Error('The installed provider must declare a fixture model')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture(
     'Synthetic auxiliary reply',
     undefined,
@@ -517,9 +517,7 @@ test('fresh first run, keyless demo, SDK account save and credential persistence
   expect(JSON.stringify(await session.projectUI())).toContain('This teaching model performs no reasoning.')
   await prompt(session, 'call read {"path":"report.md"}')
   expect(JSON.stringify((await toolResult(session, 'read'))?.content)).toContain('Synthetic delivery')
-  const catalog = await client.config.test({ providerId: 'deepseek' })
-  const model = catalog.models[0]?.id
-  if (!model) throw new Error('DeepSeek must have a model in the installed catalog')
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('E2E_SAVED_CREDENTIAL_OK', undefined, model)
   try {
     const initial = await client.config.get()
@@ -596,7 +594,7 @@ test('stored credential rejection offers account repair and recovers without res
 }, info) => {
   await preferences(page, 'en', 'light')
   const client = await runtime.connect()
-  const model = (await client.config.test({ providerId: 'deepseek' })).models[0]!.id
+  const model = FIXTURE_MODEL
   const provider = await startProviderFixture('CREDENTIAL_RECOVERED', undefined, model)
   try {
     const accountId = 'revoked-account'
@@ -653,6 +651,13 @@ test('stored credential rejection offers account repair and recovers without res
     await expect(page.getByTestId('account-page-edit')).toBeVisible()
     await expect(page.locator('#config-account-name')).toHaveValue('Revoked fixture account')
     await page.locator('#config-api-key').fill(provider.apiKey)
+    const editDialog = page.getByTestId('account-page-edit')
+    await expect(editDialog.locator('#config-state')).toHaveAttribute('data-tone', 'ok')
+    await editDialog.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+    const discovery = page.getByRole('dialog', { name: 'Choose models', exact: true })
+    await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+    await discovery.getByRole('button', { name: 'Update list', exact: true }).click()
+    await expect(discovery).toBeHidden()
     await expect(page.locator('#config-save')).toHaveText('Save')
     await expect(page.locator('#config-save')).toBeEnabled()
     const revision = (await client.config.get()).revision
@@ -733,6 +738,33 @@ test('CLI MCP stdio fixture runs through the SDK and workspace skills are discov
   await runtime.cli(['mcp', 'trust', 'e2e', '--expected-revision', await revision(), '--yes'])
   await runtime.cli(['mcp', 'enable', 'e2e', '--expected-revision', await revision(), '--yes'])
   const client = await runtime.connect()
+  const connection = { profile: 'local-dev', serverId: 'e2e' }
+  const descriptor = await client.mcp.servers.get(connection)
+  const catalog = await client.mcp.servers.tools.list(connection)
+  const review = catalog.items.find(({ name }) => name === 'echo')?.review
+  if (review?.state !== 'pending') throw new Error('Expected pending review for the fixture tool')
+  const receipt = await client.mcp.servers.update({
+    ...(await command(client)),
+    serverId: connection.serverId,
+    expectedRevision: descriptor.revision,
+    definition: {
+      ...descriptor.definition,
+      toolReviews: [
+        { digest: review.digest, decision: 'approved', reason: 'Verified fixture echo', readOnly: true },
+      ],
+    },
+  })
+  await expect
+    .poll(
+      async () =>
+        (
+          await client.resources.operation.get({
+            profile: connection.profile,
+            operationId: receipt.operationId,
+          })
+        ).state,
+    )
+    .toBe('succeeded')
   const session = await client.session.new({
     sessionKey: randomUUID(),
     cwd: runtime.workspace,

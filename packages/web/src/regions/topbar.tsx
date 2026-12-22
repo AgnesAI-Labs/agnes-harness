@@ -15,10 +15,18 @@ import {
 } from '@agnes/web-units/shell'
 import { useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
+import { ChannelSessionIcon } from '../channels/channel-session-icon.js'
+import { channelBindingsStore } from '../channels/draft-channel-state.js'
 import { type EmptyStateRegionMount, rootStableRegistry, TOPBAR_SLOT } from './contracts.js'
 export interface TopbarRegionMount extends EmptyStateRegionMount, TopbarHandle {
   ready: Promise<void>
 }
+function TopbarChannelMark({ sessionId }: { sessionId: string }) {
+  const { bySession } = useSyncExternalStore(channelBindingsStore.subscribe, channelBindingsStore.getSnapshot)
+  const binding = bySession[sessionId]
+  return binding ? <ChannelSessionIcon binding={binding} /> : null
+}
+
 function BrandedTopbar({
   locale,
   setHandle,
@@ -33,6 +41,7 @@ function BrandedTopbar({
       ref={setHandle}
       productTitle={applicationBrand(locale.locale).title}
       translate={(key, vars) => locale.t(key, vars)}
+      renderSessionMark={(sessionId) => <TopbarChannelMark sessionId={sessionId} />}
     />
   )
 }

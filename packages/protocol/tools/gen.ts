@@ -7,13 +7,47 @@ import { writePublicErrors } from './gen-public-errors.js'
 
 const pkg = join(dirname(fileURLToPath(import.meta.url)), '..')
 type ImportSpec = { from: string; defs: string[] }
+const UI_SURFACE_DEFS = [
+  'UiKey',
+  'UiRevision',
+  'UiJsonSchema',
+  'UiPlacement',
+  'UiColumn',
+  'UiChartSeries',
+  'UiCustomComponent',
+  'UiComponent',
+  'UiArgument',
+  'UiAction',
+  'UiSurface',
+]
+const NAVIGATION_CARD_PAYLOAD_DEFS = ['NavigationCardTarget', 'NavigationCardPayload']
+const NAVIGATION_CARD_ALL_DEFS = [
+  ...NAVIGATION_CARD_PAYLOAD_DEFS,
+  'NavigationCardSource',
+  'SessionNavigationCard',
+  'SessionNavigationCardsParams',
+  'SessionNavigationCardsResult',
+]
 const TARGETS: Array<{
   schema: string
   out: string
   module: string
   imports?: ImportSpec[]
 }> = [
-  { schema: 'schema/app-server.json', out: 'gen/ts/app-server.ts', module: 'AppServerV1' },
+  {
+    schema: 'schema/context-pipeline.json',
+    out: 'gen/ts/context-pipeline.ts',
+    module: 'ContextPipelineSchema',
+  },
+  {
+    schema: 'schema/app-server.json',
+    out: 'gen/ts/app-server.ts',
+    module: 'AppServerV1',
+    imports: [
+      { from: 'schema/extension-service.json', defs: ['ProfileServiceReceipt'] },
+      { from: 'schema/session-v1.json', defs: ['DecisionHandle'] },
+    ],
+  },
   { schema: 'schema/worker.json', out: 'gen/ts/worker.ts', module: 'WorkerSchema' },
   {
     schema: 'schema/resource-control.json',
@@ -74,8 +108,9 @@ const TARGETS: Array<{
     out: 'gen/ts/session-v1.ts',
     module: 'SessionV1',
     imports: [
-      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel'] },
+      { from: 'schema/model.json', defs: ['ModelSettings', 'ThinkingLevel', 'ToolSchema'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptConfig'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy', 'ContextPipelinePins'] },
     ],
   },
   {
@@ -89,6 +124,12 @@ const TARGETS: Array<{
       {
         from: 'schema/package-admin.json',
         defs: [
+          'AdditiveUiIntentId',
+          'AdditiveUiApprovedAt',
+          'AdditiveUiPackageId',
+          'AdditiveUiRowId',
+          'AdditiveUiApproval',
+          'AdditiveUiOperationOutcome',
           'PackageAdminPermission',
           'PackageSource',
           'PackageContributionSummary',
@@ -123,6 +164,7 @@ const TARGETS: Array<{
           'PackageOperationReceipt',
           'PackageOperation',
           'PackageCatalogPage',
+          'PackageCollectionSummary',
           'PackageCommunityVersionV2',
           'PackageCommunityVersionV3',
           'PackageCommunityProvides',
@@ -256,11 +298,21 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/jobs.json', defs: ['Schedule', 'JobSpec', 'JobStatus'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_ALL_DEFS },
       // SessionSetModelParams.slot reuses the one closed SlotName enum (model.json) rather than
       // retyping the seven-value set a second time.
       {
         from: 'schema/model.json',
-        defs: ['SlotName', 'ThinkingLevel', 'ModelSettings', 'ModelInputLimits', 'ModelCost', 'TokenCounts'],
+        defs: [
+          'SlotName',
+          'ThinkingLevel',
+          'ModelSettings',
+          'ModelInputLimits',
+          'ModelCost',
+          'TokenCounts',
+          'AiErrorCode',
+        ],
       },
     ],
   },
@@ -270,6 +322,7 @@ const TARGETS: Array<{
     out: 'gen/ts/model.ts',
     module: 'ModelV1',
     imports: [
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
       { from: 'schema/agnes-v1.json', defs: ['SystemPromptSection'] },
       {
         from: 'schema/session-v1.json',
@@ -290,7 +343,10 @@ const TARGETS: Array<{
     schema: 'schema/tooldef.json',
     out: 'gen/ts/tooldef.ts',
     module: 'ToolDefSchema',
-    imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue', 'ToolPresentation'] }],
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue', 'ToolPresentation'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
+    ],
   },
   {
     schema: 'schema/hooks.json',
@@ -312,6 +368,7 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/tooldef.json', defs: ['ToolMeta'] },
+      { from: 'schema/context-pipeline.json', defs: ['ResultPolicy'] },
     ],
   },
   {
@@ -324,6 +381,7 @@ const TARGETS: Array<{
       { from: 'schema/profile.json', defs: ['CompositionPatch', 'PackageRef'] },
       { from: 'schema/model.json', defs: ['RouteTable', 'RouteTarget', 'ThinkingLevel'] },
       { from: 'schema/hooks.json', defs: ['HookEvent'] },
+      { from: 'schema/context-pipeline.json', defs: ['ContextPipelinePins'] },
     ],
   },
   {
@@ -354,6 +412,8 @@ const TARGETS: Array<{
         ],
       },
       { from: 'schema/tooldef.json', defs: ['ParametersSchema'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_PAYLOAD_DEFS },
     ],
   },
   { schema: 'schema/slots.json', out: 'gen/ts/slots.ts', module: 'SlotsSchema' },
@@ -362,6 +422,15 @@ const TARGETS: Array<{
     out: 'gen/ts/intelligent-ui.ts',
     module: 'IntelligentUiSchema',
     imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue'] }],
+  },
+  {
+    schema: 'schema/navigation-card.json',
+    out: 'gen/ts/navigation-card.ts',
+    module: 'NavigationCardSchema',
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+    ],
   },
   {
     schema: 'schema/surface.json',
@@ -466,7 +535,11 @@ const TARGETS: Array<{
     schema: 'schema/jobs.json',
     out: 'gen/ts/jobs.ts',
     module: 'JobsSchema',
-    imports: [{ from: 'schema/session-v1.json', defs: ['JsonValue', 'ContentBlock'] }],
+    imports: [
+      { from: 'schema/session-v1.json', defs: ['JsonValue', 'ContentBlock'] },
+      { from: 'schema/intelligent-ui.json', defs: UI_SURFACE_DEFS },
+      { from: 'schema/navigation-card.json', defs: NAVIGATION_CARD_PAYLOAD_DEFS },
+    ],
   },
   {
     schema: 'schema/authz.json',
@@ -527,6 +600,11 @@ for (const target of TARGETS) {
     target.imports?.some((entry) => entry.from === 'schema/extension-manifest.json')
   ) {
     target.imports ??= []
+    if (target.schema !== 'schema/extension-manifest.json')
+      target.imports.push({
+        from: 'schema/extension-manifest.json',
+        defs: ['ClientHandoffActionId', 'ClientHandoffDeclaration', 'ClientHandoffDeclarations'],
+      })
     target.imports.push(
       { from: 'schema/plugin-stream.json', defs: ['StreamDeclaration', 'StreamScope'] },
       { from: 'schema/managed-service.json', defs: ['ManagedServiceDescriptor'] },
@@ -563,6 +641,11 @@ for (const t of TARGETS) {
   // in tools/guards). `pkg` is the absolute path to packages/protocol, so prefixing the fixed segment
   // is enough — no need to resolve the repo root a second time.
   let src = generateModule(doc, t.module, `packages/protocol/${t.schema}`)
+  if (t.module === 'ContextPipelineSchema') {
+    for (const [name, def] of Object.entries(doc.$defs ?? {}))
+      if (Array.isArray(def.enum))
+        src += `export const ${name}Values = Object.freeze(${JSON.stringify(def.enum)} as const)\n`
+  }
   if (t.module === 'AppServerV1') {
     const methods = doc['x-methods'] as Record<string, { params: string; result: string }>
     src +=

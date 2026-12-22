@@ -1,6 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { applyBeforeRequestPatches, deriveRequest, scanAll, toProviderRequest } from '@agnes/core'
+import {
+  applyBeforeRequestPatches,
+  createEnvelopeCache,
+  deriveRequest,
+  sentPrefixOf,
+  surfaceProducers,
+  surfaceToolCalls,
+  toProviderRequest,
+} from '@agnes/core'
 import { estimateTokens } from '@agnes/extension-api'
+import { estimateRequestTokens } from '@agnes/extension-api/host'
 import { type RequestBody, rpcError } from '@agnes/protocol'
 import type { HostSession } from '../lifecycle/host.js'
 import { abortable, accountedSideCall, type SideCallRun } from './session-side-call.js'
@@ -39,6 +48,8 @@ export type SideQuestionOptions = {
   maxTokens?: number
   /** Names the cost row and request key, default `btw`. */
   label?: string
+  /** Answer a public channel question without reading the session's conversation. */
+  contextOnly?: true
 }
 
 export type SideQuestionAnswer = { text: string; model: string; credits?: number }
@@ -46,6 +57,11 @@ export type SideQuestionAnswer = { text: string; model: string; credits?: number
 const SYSTEM = [
   'Answer the side question from the conversation above.',
   'You cannot call tools or change anything; answer only from what the conversation already shows.',
+  'Keep the answer short and reply in the language of the question.',
+].join(' ')
+const CHANNEL_GROUP_SYSTEM = [
+  'Answer the public group question using this message and general knowledge.',
+  'You do not have access to private conversations, files or tools.',
   'Keep the answer short and reply in the language of the question.',
 ].join(' ')
 const MAX_TOKENS = 2048
@@ -74,15 +90,14 @@ async function ask(
 ): Promise<SideQuestionAnswer> {
   if (s.closingOrClosed) throw new SideQuestionError('unavailable', 'session is closed')
   const label = options.label ?? 'btw'
+  const contextOnly = options.contextOnly === true
   const find = (slot: 'primary' | SideQuestionSlot) => {
-    const route = s.preset.model.route[slot]
+    const route = s.preset.model.route[slot] ?? (slot === 'primary' ? 'default' : undefined)
+    const models = s.d.provider.models().filter((m) => m.route === route)
     const id =
       s.preset.model.id[slot] ??
-      (slot === 'primary'
-        ? s.d.provider.models().find((m) => m.route === route && m.slot === 'primary')?.id
-        : undefined)
-    const model =
-      route && id ? s.d.provider.models().find((m) => m.route === route && m.id === id) : undefined
+      (slot === 'primary' ? (models.find((m) => m.slot === 'primary') ?? models[0])?.id : undefined)
+    const model = route && id ? models.find((m) => m.id === id) : undefined
     return route && id && model ? { slot, route, modelId: id, model } : undefined
   }
   const picked = options.slots ? options.slots.map(find).find((x) => x !== undefined) : find('primary')
@@ -98,80 +113,77 @@ async function ask(
   try {
     if (options.signal?.aborted) abort.abort()
     // Read the nodes and their bound in one synchronous step so the cut below is consistent.
-    const nodes = s.surface()
-    const upto = s.lastSeq
-    const [start] = await s.scan({ type: 'turn/start', lane: s.lane, toSeq: upto, order: 'desc', limit: 1 })
-    const [end] = await s.scan({ type: 'turn/end', lane: s.lane, toSeq: upto, order: 'desc', limit: 1 })
-    // An open turn may hold tool calls that have no result yet, so only what precedes it is shown.
+    const nodes = contextOnly ? [] : s.surface()
+    const upto = contextOnly ? 0 : s.lastSeq
+    const [start] = contextOnly
+      ? []
+      : await s.scan({ type: 'turn/start', lane: s.lane, toSeq: upto, order: 'desc', limit: 1 })
+    const [end] = contextOnly
+      ? []
+      : await s.scan({ type: 'turn/end', lane: s.lane, toSeq: upto, order: 'desc', limit: 1 })
+    // The inbox may append the new user message before turn/start. Stop
+    // at the previous turn/end so neither that input nor pending tools leak.
     const open = start !== undefined && (end === undefined || end.seq < start.seq)
-    const surface = open ? nodes.filter((n) => n.seq < start.seq) : [...nodes]
-    const owners = new Set(surface.filter((n) => n.kind === 'assistant').map((n) => n.seq))
-    const first = [...owners][0]
-    const toolCalls: Array<{
-      assistantSeq: number
-      toolUseId: string
-      name: string
-      args: unknown
-      ordinal: number
-    }> = []
-    if (first !== undefined) {
-      let owner: number | undefined
-      for (const row of await scanAll((q) => s.scan(q), {
-        fromSeq: first,
-        toSeq: upto,
-        type: ['assistant/message', 'tool/call'],
-        lane: s.lane,
-      })) {
-        if (row.type === 'assistant/message') {
-          owner = row.seq
-          continue
-        }
-        const d = row.data as {
-          toolUseId?: unknown
-          name?: unknown
-          args?: unknown
-          ordinal?: unknown
-          depth?: unknown
-        }
-        if (owner === undefined || !owners.has(owner) || (typeof d.depth === 'number' && d.depth > 0))
-          continue
-        toolCalls.push({
-          assistantSeq: owner,
-          toolUseId: String(d.toolUseId),
-          name: String(d.name),
-          args: d.args,
-          ordinal: Number(d.ordinal ?? 0),
-        })
-      }
-    }
-
+    const surface = open ? nodes.filter((n) => n.seq <= (end?.seq ?? 0)) : [...nodes]
+    const toolCalls = contextOnly ? [] : await surfaceToolCalls(s, surface, upto)
     const target = { route, model: modelId }
-    let derived = deriveRequest({
-      kind: 'summary',
-      merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
-      surface,
-      disclosed: [],
-      toolCalls,
-      model: { slot: picked.slot, ...target },
-      contract: s.d.contractForModel?.(target) ?? s.d.contract,
-      nonce: randomBytes(16).toString('hex'),
-      envelopeNonceFor: (seq) => s.envelopeNonceFor(seq),
-      envelopeCache: s.envelopeCache,
-      summaryPlan: { system: options.system ?? SYSTEM, instruction: question },
-    })
     const maxTokens = Math.min(options.maxTokens ?? MAX_TOKENS, model.maxTokens)
-    derived = applyBeforeRequestPatches(derived, [{ ext: `host:${label}`, patch: { maxTokens } }])
-    const wire = toProviderRequest(derived.request, {
-      sessionKey: `${label}:${randomUUID()}`,
-      derivedHash: derived.header.derived_hash,
-    })
+    const standard = !contextOnly && !options.slots && options.system === undefined && label === 'btw'
+    const prefix = standard ? sentPrefixOf(s, target, upto) : undefined
+    const producers = prefix ? await surfaceProducers(s, surface) : undefined
+    const build = (reuse: typeof prefix) => {
+      const base = deriveRequest({
+        kind: 'summary',
+        merged: { tools: [], sections: [], runtimeContext: {}, conflicts: [] },
+        surface,
+        disclosed: [],
+        toolCalls,
+        model: { slot: picked.slot, ...target },
+        contract: s.d.contractForModel?.(target) ?? s.d.contract,
+        nonce: randomBytes(16).toString('hex'),
+        envelopeNonceFor: (seq) => (contextOnly ? undefined : s.envelopeNonceFor(seq)),
+        envelopeCache: contextOnly ? createEnvelopeCache() : s.envelopeCache,
+        ...(reuse
+          ? {
+              mintedPrefix: reuse,
+              ...(producers ? { producers } : {}),
+              ...(reuse.memoryRevision === undefined ? {} : { memoryRevision: reuse.memoryRevision }),
+              summaryPlan: {
+                instruction: [
+                  SYSTEM,
+                  'Tool definitions are included only for context. Return plain text only.',
+                  question,
+                ].join('\n\n'),
+              },
+            }
+          : {
+              summaryPlan: {
+                system: contextOnly ? CHANNEL_GROUP_SYSTEM : (options.system ?? SYSTEM),
+                instruction: question,
+              },
+            }),
+      })
+      const derived = applyBeforeRequestPatches(base, [{ ext: `host:${label}`, patch: { maxTokens } }])
+      const wire = toProviderRequest(derived.request, {
+        sessionKey: reuse ? s.key : `${label}:${randomUUID()}`,
+        derivedHash: derived.header.derived_hash,
+        compactionBoundary: reuse?.compactionBoundary,
+      })
+      return { wire, derived, reuse }
+    }
+    let candidate = build(prefix)
+    if (prefix) {
+      const window = Math.min(model.contextWindow, s.preset.model.contextWindow?.primary ?? Infinity)
+      if (!(estimateRequestTokens(candidate.wire) + maxTokens <= window)) candidate = build(undefined)
+    }
+    const { wire, derived, reuse } = candidate
 
     // A budget hold, not an estimate: one token per UTF-8 byte of the wire is never short of the real
     // input, so a settled cost cannot overrun the reservation.
     const tokens = new TextEncoder().encode(JSON.stringify(wire)).byteLength + maxTokens
     // An auxiliary review honours the open turn's budget override exactly like `generate` does.
     let cap = s.preset.budget.perRequestCap
-    if (options.slots) {
+    if (options.slots && !contextOnly) {
       const override = (await s.scan({ type: 'x/core/turn-budget', order: 'desc', limit: 1 }))[0]?.data as
         | { turn?: number; hard?: boolean; creditsCap?: number | null }
         | undefined
@@ -193,12 +205,17 @@ async function ask(
         cap,
         requestHash: derived.header.derived_hash,
         start,
+        ...(contextOnly ? ({ withoutTurn: 'unbudgeted' } as const) : {}),
         estimatedTokens: (answer) => ({
           input: tokens,
           output: estimateTokens(answer),
           cacheRead: 0,
           cacheWrite: 0,
         }),
+        beforeDispatch: () => {
+          if (s.closingOrClosed || (reuse && sentPrefixOf(s, target, upto) !== reuse))
+            throw new SideQuestionError('unavailable', 'session changed before the side question was sent')
+        },
         run: (signal) => streamAnswer(s, wire, signal, stopped),
       },
       signal,
@@ -241,7 +258,13 @@ async function streamAnswer(
           completed = event.reason === 'stop' || event.reason === 'length'
           break
         }
-        if (event.type === 'error' || event.type === 'toolcall_end' || event.type === 'deviation') break
+        if (
+          event.type === 'error' ||
+          event.type === 'toolcall_delta' ||
+          event.type === 'toolcall_end' ||
+          event.type === 'deviation'
+        )
+          break
       }
     } finally {
       // Early stream cancellation can reject return(); settlement remains owned by this request.

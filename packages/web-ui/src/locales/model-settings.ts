@@ -35,13 +35,11 @@ export const modelSettingsLocaleCatalog: LocaleCatalog = {
     'modelSettings.slots.editDefaults': 'Change the default for all sessions ›',
 
     'modelSettings.slots.title': 'Auxiliary models',
-    'modelSettings.slots.help':
-      'Models for background work. Applies to new sessions; each choice is saved as you make it.',
+    'modelSettings.slots.help': 'Saves immediately · new sessions only',
     'modelSettings.slots.fast': 'Fast model',
-    'modelSettings.slots.fastHelp': 'Used for auto review and summaries.',
+    'modelSettings.slots.fastHelp': 'Used for session titles and lightweight background tasks.',
     'modelSettings.slots.verifier': 'Verifier model',
-    'modelSettings.slots.verifierHelp':
-      'Used by auto review and verification plugins. Unset, reviews are left to you.',
+    'modelSettings.slots.verifierHelp': 'Independently verifies agent execution results.',
     'modelSettings.slots.model': 'Model',
     'modelSettings.slots.unset': 'Not set',
     'modelSettings.slots.conflict': 'Changed elsewhere. Reload to see the saved models.',
@@ -108,11 +106,11 @@ export const modelSettingsLocaleCatalog: LocaleCatalog = {
     'modelSettings.slots.editDefaults': '修改所有会话的默认 ›',
 
     'modelSettings.slots.title': '辅助模型',
-    'modelSettings.slots.help': '后台任务用的模型；对新会话生效，选完即保存。',
+    'modelSettings.slots.help': '选完即保存 · 仅影响新会话',
     'modelSettings.slots.fast': '快速模型',
-    'modelSettings.slots.fastHelp': '自动审阅和摘要用。',
+    'modelSettings.slots.fastHelp': '用于标题生成与轻量后台任务',
     'modelSettings.slots.verifier': '验证模型',
-    'modelSettings.slots.verifierHelp': '自动审阅和验证类插件用；不设就由你确认。',
+    'modelSettings.slots.verifierHelp': '用于独立核验智能体执行结果',
     'modelSettings.slots.model': '模型',
     'modelSettings.slots.unset': '未设置',
     'modelSettings.slots.conflict': '已在别处修改，重新加载。',

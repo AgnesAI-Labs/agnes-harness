@@ -17,8 +17,12 @@ Find commands by session execution, administration, or extensions. For an end-to
 | Syntax | Purpose / notes |
 | --- | --- |
 | `agh run --bundle ID_OR_PATH --input FILE_OR_DASH --json [--batch]` | Fresh headless sessions and versioned JSONL; see [headless runs](../guide/headless.md) |
+| `agh batch start\|status\|follow\|results\|resume\|cancel\|list\|export ...` | Run and manage multi-item background batches (`agh batch --help` lists `--prompt`, `--budget`, `--item-budget`, `--schema`, `--concurrency`, `--item-timeout`, `--max-edge`, `--out`, and `--operation`) |
 | `agh [prompt]` | TUI in a TTY; print outside a TTY |
-| `agh -p [prompt]` / `agh -p --prompt TEXT` | One-shot task with piped input support; each run starts a new session unless `--continue` or `--resume` is given. `--prompt` takes the next argument verbatim, so a prompt may start with a dash; a dash-leading argument with a space before any `=` is prompt text too |
+| `agh [--worktree[=<name>]] [--add-dir <dir>]...` | New non-ACP sessions only (without a subcommand). `--worktree` opens an isolated git worktree (`--worktree=NAME` names it; refused with `--connect` or `AGNES_CONNECT`). `--add-dir` adds up to 8 extra directories (repeatable; must be absolute with `--connect` or `AGNES_CONNECT`) |
+| `agh [--tools <a,b>] [--disallowed-tools <c,d>]` | Limit a new or resumed non-ACP session to (or remove) up to 128 exact comma-separated tool names (letters, digits, underscore; no wildcards). Each flag may appear once; a session can only be narrowed |
+| `agh -p [prompt]` / `agh -p --prompt TEXT` | One-shot task with piped input support; each run starts a new session unless `--continue`, `--resume ID` or `--session ID` selects an existing one. `--prompt` takes the next argument verbatim, so a prompt may start with a dash; a dash-leading argument with a space before any `=` is prompt text too |
+| `agh -p [--max-budget <credits>] [--max-turns <1-1000>] [--timeout <seconds>] [--output-file <file>] [--keep-background-jobs]` | Print-mode caps and lifetime flags (`-p` or `--mode text\|json\|stream-json`). `--max-budget` caps credits, `--max-turns` caps steps (1 to 1000), `--timeout` caps wall time up to `86400` seconds, and `--output-file` writes the final output to a file. `--keep-background-jobs` keeps background jobs running after exit and requires a daemon-backed print session (refused with `--standalone` or `--ephemeral`) |
 | `agh -p --output-schema FILE` | Ask for a final reply that is one JSON value matching the JSON Schema (2020-12) in `FILE` (up to 64 KiB) and check it; exit code 6 when it does not match, 2 when the file is unusable |
 | `agh --mode text\|json\|stream-json` | Selects print automatically (`stream-json`: one event line per event, then the result line); ACP is separate |
 | `agh --model main=ROUTE/MODEL` | Explicit slot and route/model from the runtime catalog |
@@ -29,7 +33,7 @@ Find commands by session execution, administration, or extensions. For an end-to
 | `agh (--ephemeral\|--standalone) --ignore-rules` / `--safe-mode` | Private host only (refused with exit 2 on the shared daemon or `--connect`): skip custom slash commands / also switch off non-built-in plugins and disk Skills and mark the TUI status bar. Instruction files, hooks and MCP servers are not skipped yet; see the [CLI guide](../guide/cli.md) |
 | TUI `/import [FILE [--from SOURCE]]` | Import a Claude Code, codex or pi session file, or pick a recent one of this workspace; shared local daemon connection only; see the [CLI guide](../guide/cli.md) |
 | `agh resume ID [-p prompt]` | Resume entry point |
-| `agh sessions [list --cwd DIR] [--archived] [--limit N] [--all] [--last] --json` / `agh sessions show ID` | List, one tab-separated row per session: id, last sequence, preset, `pinned` or `-`, last activity (last message, else creation time), cwd, title (text columns may change, scripts use `--json`); one page of 50 unless `--limit N` (1-500) sets the page size, `--all` follows every page (`--limit` then caps the total), `--last` prints only the most recently active session, and a stderr hint says when more exist; `--archived` keeps archived ones; `--json` is the machine contract / details |
+| `agh sessions [list --cwd DIR] [--archived] [--limit N] [--all] [--last] --json` / `agh sessions show ID` | List, one tab-separated row per session (id, last sequence, preset, `pinned` or `-`, last activity, cwd, title; text columns may change, so scripts should use `--json`). Returns one page of 50 unless `--limit N` (1-500) sets the page size; `--all` follows every page (`--limit` then caps the total), `--last` prints only the most recently active session, and a stderr hint says when more exist; `--archived` narrows results to archived sessions only; `--json` is the machine contract / details |
 | `agh sessions pin\|unpin\|archive\|unarchive ID` / `rename ID TITLE...` | Session preferences; `--json` prints the stored preferences |
 | `agh sessions deliverables ID [--json]` / `--save N\|ID [--out PATH] [--force]` | List the files a session delivered / download one: sha256 and size are checked, only the name's last path segment is used, an existing file is refused without `--force` |
 | `agh sessions undo KEY [--turn N] [--yes] [--json]` | Print what undoing the last file-changing turn (or turn N) would do; with `--yes` apply it. Refused whole when a file changed after the turn, while a turn runs, for a non-owner or a read-only session; exits 1 when it refuses or a file could not be restored. |
@@ -60,7 +64,7 @@ Find commands by session execution, administration, or extensions. For an end-to
 
 `--preset` selects the recipe (`standard`, `minimal`, `ptc` or another allowed preset) and `--permission` what the session may do; any allowed pair combines, for example `agh --preset ptc --permission read-only` or just `agh --permission read-only`. Retired permission-as-preset aliases (`read-only`, `workspace-write`, `full-access`) are refused; use an explicit recipe and permission. Omitting permission or choosing `default` follows the deployment default. See [permissions and presets](../guide/security.md#permissions-and-presets).
 
-Print output is chosen with `--mode text|json|stream-json`. Waiting for approval is a profile setting (`limits."approval.park"`), not a flag. See [CLI usage](../guide/cli.md) for exit codes. There is no `--session` or plaintext API-key flag.
+Choose print output with `--mode text|json|stream-json`. Use `agh -p --session ID "prompt"` for a one-shot turn in a named session. Print mode explicitly refuses unanswered Core approvals even with `limits."approval.park"` enabled. The CLI accepts no plaintext API-key flag. See [CLI usage](../guide/cli.md) for exit codes.
 
 <a id="控制面"></a>
 
@@ -69,19 +73,24 @@ Print output is chosen with `--mode text|json|stream-json`. Waiting for approval
 | Syntax | Purpose |
 | --- | --- |
 | `agh config` | Interactive model/account configuration |
+| `agh config dump [--profile NAME] [--preset NAME]` | Print resolved local composition and preset configuration as JSON (local profile only; refused with `--connect`) |
 | `agh daemon start\|status\|stop` | Explicit daemon lifecycle |
-| `agh serve [--home DIR] [--profile NAME] [--cwd DIR] [--port N]` | Local Web |
+| `agh serve\|web\|start [--home DIR] [--profile NAME] [--cwd DIR] [--data-dir DIR] [--port N]` | Local Web server (`web` and `start` are aliases for `serve`) |
+| `agh home info [--json]` | Inspect the versioned home layout without writes (`AGH_HOME` selects the home) |
+| `agh runtime reconcile <resource> --extension <row-id> [--operation <id>] [--answer allow\|reject]` | Reconcile a runtime resource extension row (also accepts `--profile` and `--json`) |
 | `agh profile list` / `inspect NAME --resolved` / `trust DEPLOY_DIR` | Configuration inspection and deployment trust |
 | `agh doctor [platform\|network\|provider\|storage\|credentials\|profile\|extensions\|daemon\|binary\|code-runtime] --json` | Diagnostics |
 | `agh doctor credentials --json` | Read-only file metadata (target, mode and safety checks); never reads credential contents or changes permissions |
 | `agh doctor provider --probe` | Explicit minimal inference; may incur charges |
 | `agh doctor subagents [--repair] --json` | Subagent checks; repair changes state |
+| `agh doctor windows-acl [confirm-replaced] --cwd <root> [--json] [--repair]` | Inspect AGH's Windows ACL grant on a workspace (`--repair` removes it; `confirm-replaced` trusts a replaced workspace directory) |
 | `agh consent DISABLED\|LOCAL\|ANON\|FULL` | Save a telemetry consent level; does not establish all external collection has been verified |
 | `agh completion bash\|zsh\|fish` | Print a shell completion script to stdout (see the [CLI guide](../guide/cli.md#shell-completion)); the hidden `agh __complete sessions [PREFIX]` is its helper and never starts a daemon |
+| `agh stats cache [--session KEY] [--since ISO] [--json]` | Prompt cache statistics |
 | `agh stats deviation --json` | Deviation statistics |
 | `agh conformance gateway --json` | Gateway conformance entry point |
 
-`daemon/mcp/resources/skills/serve` forward remaining arguments to their own parsers. Do not freely mix ordinary run options into them. In the ordinary parser, `--data-dir` is available only to `computer-use rescue`, rather than as a general daemon-selection shortcut.
+The forwarded commands (`daemon`, `mcp`, `resources`, `skills`, `serve`, `web`, `start`, `app`, `home`, `app-server`, `run`, `batch`, `runtime`, `plugin`, and `ext`) pass remaining arguments to their own parsers. Do not freely mix ordinary run options into them. In the ordinary parser, `--data-dir` is accepted only by `computer-use rescue`. In their own parsers, `serve`/`web`/`start` accept `--data-dir`, and `daemon` accepts `--home`, `--profile`, `--workspace`, and `--data-dir`.
 
 <a id="包资源与-computer-use"></a>
 
@@ -89,9 +98,9 @@ Print output is chosen with `--mode text|json|stream-json`. Waiting for approval
 
 Packages: `package status|list|catalog|inspect|add|trust|enable|disable|rollback|remove|operation|cancel|source-policy` (the last prints the allowed package sources); `install SOURCE` aliases add, and `packages pins inspect|release` manages retained references. Updates use Web, TUI `/package update ID SOURCE INTEGRITY`, or SDK. The TUI update submits the specified hash directly: inspect first, without assuming an extra preview/confirmation wizard.
 
-Resources: `resources list|get|operation|cancel|enable|disable`; `skills refresh|trust`; `mcp list|get|add|update|remove|test|trust|enable|disable|status|reconnect|tools|login|logout` (`mcp login|logout <id>` signs an HTTP server in or out with OAuth). Writes commonly need expected revision and interactive confirmation. See [Skills](../guide/skills.md) and [MCP](../guide/mcp.md).
+Resources: `resources list|get|operation|cancel|enable|disable`; `skills list|refresh|trust` (`skills list [--workspace-id <id>] [--cursor <cursor>]`); `mcp list|get|add|update|remove|test|trust|enable|disable|status|reconnect|tools|login|logout` (`mcp add [<id>] --preset playwright [--sandbox-workspace <absolute-path>] [--yes]` adds the Playwright template, and `mcp login|logout <id>` signs an HTTP server in or out with OAuth). Writes commonly need expected revision and interactive confirmation. See [Skills](../guide/skills.md) and [MCP](../guide/mcp.md).
 
-Permanent Skill deletion and priority actions use Web or the Node SDK. Shell/TUI Skills syntax remains the existing refresh/trust commands. Guessed `skills remove` and `skills priority` commands are invalid; see [Skills](../guide/skills.md).
+Permanent Skill deletion and priority actions use Web or the Node SDK. Shell/TUI Skills syntax remains the existing `list`/`refresh`/`trust` commands. Guessed `skills remove` and `skills priority` commands are invalid; see [Skills](../guide/skills.md).
 
 Computer Use: `status`, `install [--upgrade]`, `restart`, `operation [ID]`, `cancel ID`, `permissions status|grant`, and `rescue status|install|repair`. Diagnostics use `doctor computer-use [--include CHECK] [--skip CHECK] --json`. Commands with write, installation, or permission effects must not be run automatically as read-only diagnostics.
 
@@ -107,7 +116,9 @@ Authoritative syntax: [args/usage](../../packages/cli/src/args.ts), [package](..
 | --- | --- |
 | `agh --new -p PROMPT` | Same as `agh -p PROMPT`: every print run already starts a fresh session; `--new` is accepted and changes nothing |
 | `agh tools [--session KEY] [--json]` | Inspect admitted tools and capability provenance |
-| `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` | Reviewed acquisition; pack a distributable without executing its code |
+| `agh plugin test [folder] [-- <test-runner args>]` | Run package author tests in an isolated home with no inherited model keys and without starting a backend |
+| `agh plugins add SOURCE [--yes]` / `pack FOLDER [OUTPUT]` / `trust\|enable <id> [--yes]` | Reviewed acquisition; pack a distributable without executing its code; trust or enable an installed plugin |
+| `agh plugins skill-import prepare <source> [subdirectory]` / `commit <proposalId> <digest>` / `status\|cancel <proposalId>` | Prepare, commit, inspect, or cancel a skill-import proposal |
 | `agh dev FOLDER` / `plugins reload [ID]` | Authorize local development / publish changed local code for new sessions |
 | `agh plugins candidates list\|show\|approve\|reject` | Read and review agent-authored candidates; approval/rejection binds candidate and review hashes |
 | `agh plugins provenance ID [--json]` | Read installation origin and trust evidence |
@@ -117,7 +128,7 @@ Authoritative syntax: [args/usage](../../packages/cli/src/args.ts), [package](..
 | `agh plugins tree apply --file ARTIFACT.json\|- [--yes]` / `tree rollback [--yes]` | Apply a tree artifact / roll back to the previous one; without `--yes` only print what would happen and send nothing |
 | `agh plugins publication-status [--json]` | Read per-container convergence results |
 | `agh plugins grants [list [PACKAGE]]` / `grants grant\|revoke PACKAGE WORKSPACE [--json]` | List / grant / revoke the registered workspaces a plugin's [managed sessions](../extend/managed-sessions.md#authorize-a-workspace) may open in; owner only, never the plugin |
-| `agh sessions migrate KEY [--json]` | Explicitly migrate a closed compatible session; refuses an open session |
+| `agh sessions migrate KEY [--json] [<pinned seam kind>...]` | Explicitly migrate a closed compatible session; optional seam kinds name pinned seam implementations to replace; refuses an open session |
 | `agh app show [--json]` / `app preview PACKAGE#APP` | Show the current application and candidates / the consent preview before adopting |
 | `agh app adopt PACKAGE#APP [--yes]` | Adopt an application; without `--yes` prints the preview and sends nothing |
 | `agh app clear [--profile NAME] [--json]` | Clear the application and all explicit interface role choices before plugin boot; uses the shared configuration CAS |
@@ -128,6 +139,8 @@ See [candidate review](../extend/agent-built-plugins.md), [hot reload](../extend
 
 ## Create a session from an agent
 
-`node agnes.mjs --agent '@acme/kit#review' -p 'Inspect this workspace'` asks the backend to resolve that Bundle's own `launch`, selecting an exact Loop, session Bundle and explicit preset. `--agent` cannot be combined with `--loop`, `--preset`, `--permission` or resume options. Loop-only plugins can still use `--loop id@version`.
+`node agnes.mjs --agent '@acme/kit#review' -p 'Inspect this workspace'` asks the backend to resolve that Bundle's own `launch`, selecting an exact Loop, session Bundle and explicit preset. `--agent` cannot be combined with `--loop`, `--preset`, `--bundle`, `--permission` or resume options. Loop-only plugins can still use `--loop id@version`.
+
+Use `--bundle PACKAGE#ID` once per session Bundle when creating a session. `--preset fusion-x` includes `@agnes/fusion-x#fusion-x` automatically, and `--bundle @agnes/fusion-x#fusion-x` selects `--preset fusion-x` automatically (refusing any other `--preset`). `--model` is refused with `--preset fusion-x`. Resumed sessions keep their pinned composition. This session option is separate from `agh run --bundle ID_OR_PATH`, which selects the headless runtime.
 
 The target must be trusted, enabled and launch-ready. Invalid references, missing dependencies and unsatisfiable strict model/permission requirements refuse creation. Draft launch prompts are never sent automatically.

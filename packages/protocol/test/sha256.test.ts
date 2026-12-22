@@ -23,9 +23,16 @@ it.each([0, 1, 55, 56, 63, 64, 65, 257, 4096])(
   'hashes arbitrary byte chunks including padding boundaries (%i bytes)',
   (size) => {
     const bytes = Uint8Array.from({ length: size }, (_, i) => i % 256)
+    const expected = createHash('sha256').update(bytes).digest('hex')
     const sha = new IncrementalSha256()
+    sha.update(new Uint8Array())
     for (let at = 0; at < size; at += 7) sha.update(bytes.subarray(at, at + 7))
-    expect(sha.digest()).toBe(createHash('sha256').update(bytes).digest('hex'))
+    sha.update(new Uint8Array())
+    expect(sha.digest()).toBe(expected)
+    expect(() => sha.digest()).toThrow('finalized')
     expect(() => sha.update(bytes)).toThrow('finalized')
+    const head = Math.min(3, size)
+    const once = new IncrementalSha256().update(bytes.subarray(0, head)).update(bytes.subarray(head))
+    expect(once.digest()).toBe(expected)
   },
 )

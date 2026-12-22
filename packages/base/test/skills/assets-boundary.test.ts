@@ -59,13 +59,32 @@ describe('Skill attachment canonical path boundaries', () => {
       await writeFile(join(directory, 'AGH-SKILL.json'), '{"version":1}')
       await writeFile(join(directory, 'SKILL.md'), '---\nname: demo\n---\nbody')
       await writeFile(join(directory, 'view.tsx'), 'export const V = 1')
+      await mkdir(join(directory, 'notes'))
+      await writeFile(join(directory, 'notes', 'Quick Start (1).md'), '# start\n')
+      await writeFile(join(directory, 'view.vue'), '<template><p>inert</p></template>\n')
+      await writeFile(join(directory, 'experiment.ipynb'), '{}\n')
+      await writeFile(join(directory, 'graph.dot'), 'digraph { a -> b }\n')
+      await writeFile(join(directory, 'templates.tar.gz'), Buffer.from([1, 2, 3]))
       const before = await collectSkillFiles(fs, directory)
       await writeFile(join(directory, '.DS_Store'), '\0\0')
       await mkdir(join(directory, '.vscode'))
       await writeFile(join(directory, '.vscode', 'x.bin'), '\0')
       await writeFile(join(directory, 'Thumbs.db'), '\0\0')
       const after = await collectSkillFiles(fs, directory)
-      expect(before.map((f) => f.relativePath)).toEqual(['AGH-SKILL.json', 'view.tsx'])
+      expect([...before.map((f) => f.relativePath)].sort()).toEqual([
+        'AGH-SKILL.json',
+        'experiment.ipynb',
+        'graph.dot',
+        'notes/Quick Start (1).md',
+        'templates.tar.gz',
+        'view.tsx',
+        'view.vue',
+      ])
+      expect(before.find((f) => f.relativePath === 'view.vue')).toMatchObject({ kind: 'text' })
+      expect(new TextDecoder().decode(before.find((f) => f.relativePath === 'view.vue')?.bytes)).toBe(
+        '<template><p>inert</p></template>\n',
+      )
+      expect(before.find((f) => f.relativePath === 'templates.tar.gz')?.kind).toBe('binary')
       expect(after.map((f) => [f.relativePath, f.sha256])).toEqual(
         before.map((f) => [f.relativePath, f.sha256]),
       )
@@ -78,10 +97,30 @@ describe('Skill attachment canonical path boundaries', () => {
     }
   })
   it('classifies common source and document files and ignores VCS and OS metadata', () => {
-    for (const name of ['a.tsx', 'x/main.go', 'README', 'makefile', 'Dockerfile', 'schema.xsd'])
+    for (const name of [
+      'a.tsx',
+      'x/main.go',
+      'README',
+      'makefile',
+      'Dockerfile',
+      'schema.xsd',
+      'view.vue',
+      'experiment.ipynb',
+      'graph.dot',
+      'notes/Quick Start (1).md',
+    ])
       expect(skillBundleFileKind(name)).toBe('text')
-    for (const name of ['a.pdf', 'b.docx', 'c.avif']) expect(skillBundleFileKind(name)).toBe('binary')
-    for (const name of ['tool.exe', 'x.node', '.gitignore']) expect(skillBundleFileKind(name)).toBeUndefined()
+    for (const name of ['a.pdf', 'b.docx', 'c.avif', 'templates.tar.gz'])
+      expect(skillBundleFileKind(name)).toBe('binary')
+    for (const name of [
+      'tool.exe',
+      'x.node',
+      '.gitignore',
+      'assets.zip',
+      'payload.exe.tar',
+      'assets.tar.gz.exe',
+    ])
+      expect(skillBundleFileKind(name)).toBeUndefined()
     for (const name of ['.gitignore', '.github', '.DS_Store', 'Thumbs.db', 'DESKTOP.INI'])
       expect(isSkillBundleIgnored(name)).toBe(true)
     expect(isSkillBundleIgnored('README')).toBe(false)

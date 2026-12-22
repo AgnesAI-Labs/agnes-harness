@@ -1,0 +1,363 @@
+{
+  "name": "__PACKAGE_NAME__",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.10"
+  },
+  "exports": "./dist/index.js",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "test": "node --import tsx --test"
+  },
+  "dependencies": {
+    "@agnes/plugin-runtime": "0.0.0",
+    "@agnes/extension-api": "^5.26.0",
+    "@agnes/protocol": "0.0.0"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "@types/node": "26.4.1",
+    "tsx": "4.23.13"
+  },
+  "agnes": {
+    "provides": [
+      "channel"
+    ],
+    "hostProvidedExternals": {
+      "@agnes/plugin-runtime": "0.0.0",
+      "@agnes/plugin-runtime/channel-contract": "0.0.0",
+      "@agnes/extension-api": "^5.26.0",
+      "@agnes/protocol": "0.0.0"
+    },
+    "plugins": [
+      {
+        "export": "main",
+        "apiRange": "^5.26.0",
+        "id": "ext:__PACKAGE_NAME__/main",
+        "runtime": "in-process",
+        "default": true,
+        "inject": [
+          "profileRuntime",
+          "services",
+          "providers"
+        ],
+        "configReload": "live",
+        "config": {
+          "instances": []
+        },
+        "configSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "instances"
+          ],
+          "properties": {
+            "instances": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "credentialRefs",
+                  "allowFrom",
+                  "requireMention"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "shared",
+                      "dedicated"
+                    ]
+                  },
+                  "allowedWorkspaces": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "unboundPolicy": {
+                    "type": "string",
+                    "enum": [
+                      "guide",
+                      "auto-create",
+                      "silent"
+                    ]
+                  },
+                  "workspace": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096
+                  },
+                  "agent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "pattern": "^[a-zA-Z0-9@_./#-]+$"
+                  },
+                  "credentialRefs": {
+                    "type": "object",
+                    "maxProperties": 32,
+                    "additionalProperties": {
+                      "type": "string",
+                      "pattern": "^secret://[a-z0-9-]+/[a-z0-9._-]+$",
+                      "maxLength": 256
+                    }
+                  },
+                  "allowFrom": {
+                    "type": "array",
+                    "maxItems": 1024,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  },
+                  "requireMention": {
+                    "type": "boolean"
+                  },
+                  "config": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "capabilities": {
+          "network": [
+            "api.example.invalid"
+          ],
+          "secrets": [
+            "secret://__CHANNEL_ID__/*"
+          ],
+          "store": true,
+          "managedServices": [
+            {
+              "id": "channel",
+              "scope": "profile",
+              "artifact": {
+                "kind": "in-process"
+              },
+              "listeners": [],
+              "healthPath": "/health",
+              "startupTimeoutMs": 30000,
+              "shutdownTimeoutMs": 5000,
+              "apiVersion": "1.0.0",
+              "requires": []
+            }
+          ],
+          "services": [
+            {
+              "name": "channel.status",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536
+            },
+            {
+              "name": "channel.configuration",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536
+            },
+            {
+              "name": "channel.check",
+              "scope": "profile",
+              "kind": "query",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536
+            },
+            {
+              "name": "channel.retry",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "channel.reconcile",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            },
+            {
+              "name": "channel.configure",
+              "scope": "profile",
+              "kind": "effect",
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "instances"
+                ],
+                "properties": {
+                  "instances": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "credentialRefs",
+                        "allowFrom",
+                        "requireMention"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9-]{0,47}$"
+                        },
+                        "label": {
+                          "type": "string",
+                          "maxLength": 128
+                        },
+                        "mode": {
+                          "type": "string",
+                          "enum": [
+                            "shared",
+                            "dedicated"
+                          ]
+                        },
+                        "allowedWorkspaces": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          }
+                        },
+                        "unboundPolicy": {
+                          "type": "string",
+                          "enum": [
+                            "guide",
+                            "auto-create",
+                            "silent"
+                          ]
+                        },
+                        "workspace": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 4096
+                        },
+                        "agent": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512,
+                          "pattern": "^[a-zA-Z0-9@_./#-]+$"
+                        },
+                        "credentialRefs": {
+                          "type": "object",
+                          "maxProperties": 32,
+                          "additionalProperties": {
+                            "type": "string",
+                            "pattern": "^secret://[a-z0-9-]+/[a-z0-9._-]+$",
+                            "maxLength": 256
+                          }
+                        },
+                        "allowFrom": {
+                          "type": "array",
+                          "maxItems": 1024,
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "requireMention": {
+                          "type": "boolean"
+                        },
+                        "config": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "outputSchema": {},
+              "timeoutMs": 30000,
+              "maxResultBytes": 65536,
+              "effectPolicy": {
+                "isDestructive": true,
+                "isOpenWorld": true,
+                "replay": "never",
+                "requiresApproval": "always",
+                "approvalScopes": []
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

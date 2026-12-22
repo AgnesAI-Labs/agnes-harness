@@ -86,6 +86,11 @@ exports[`fresh data directory schema > creates every database at its final schem
       rowid INTEGER PRIMARY KEY,
       session_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
+      event_id TEXT,
+      digest TEXT,
+      trusted_title TEXT,
+      derived INTEGER NOT NULL DEFAULT 0,
+      lane BLOB NOT NULL,
       ts TEXT NOT NULL,
       type TEXT NOT NULL,
       text TEXT NOT NULL,
@@ -131,6 +136,41 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "docs_cjk_idx",
         "sql": "CREATE TABLE 'docs_cjk_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
         "tbl_name": "docs_cjk_idx",
+        "type": "table",
+      },
+      {
+        "name": "docs_en",
+        "sql": "CREATE VIRTUAL TABLE docs_en USING fts5(
+      text,
+      content = 'docs',
+      content_rowid = 'rowid',
+      tokenize = 'porter unicode61'
+    )",
+        "tbl_name": "docs_en",
+        "type": "table",
+      },
+      {
+        "name": "docs_en_config",
+        "sql": "CREATE TABLE 'docs_en_config'(k PRIMARY KEY, v) WITHOUT ROWID",
+        "tbl_name": "docs_en_config",
+        "type": "table",
+      },
+      {
+        "name": "docs_en_data",
+        "sql": "CREATE TABLE 'docs_en_data'(id INTEGER PRIMARY KEY, block BLOB)",
+        "tbl_name": "docs_en_data",
+        "type": "table",
+      },
+      {
+        "name": "docs_en_docsize",
+        "sql": "CREATE TABLE 'docs_en_docsize'(id INTEGER PRIMARY KEY, sz BLOB)",
+        "tbl_name": "docs_en_docsize",
+        "type": "table",
+      },
+      {
+        "name": "docs_en_idx",
+        "sql": "CREATE TABLE 'docs_en_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID",
+        "tbl_name": "docs_en_idx",
         "type": "table",
       },
       {
@@ -183,6 +223,7 @@ exports[`fresh data directory schema > creates every database at its final schem
       created_at TEXT NOT NULL,
       parent_id TEXT,
       principal TEXT,
+      basis TEXT NOT NULL,
       indexed_seq INTEGER NOT NULL DEFAULT 0,
       indexed_id TEXT,
       first_ts TEXT,
@@ -193,10 +234,16 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
     ],
-    "version": 4,
+    "version": 6,
   },
   "sessions.db": {
     "objects": [
+      {
+        "name": "budget_held_effect",
+        "sql": "CREATE INDEX budget_held_effect ON budget_reservations (effect_id, permit_id) WHERE status = 'held'",
+        "tbl_name": "budget_reservations",
+        "type": "index",
+      },
       {
         "name": "budget_reservations_root_effect",
         "sql": "CREATE UNIQUE INDEX budget_reservations_root_effect ON budget_reservations (root_task_id, effect_id)",
@@ -246,6 +293,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_child_admissions_1",
+        "sql": null,
+        "tbl_name": "child_admissions",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_child_attendance_1",
+        "sql": null,
+        "tbl_name": "child_attendance",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_child_ordinals_1",
         "sql": null,
         "tbl_name": "child_ordinals",
@@ -288,6 +347,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_ledger_context_rows_v2_1",
+        "sql": null,
+        "tbl_name": "ledger_context_rows_v2",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_ledger_context_sessions_v2_1",
+        "sql": null,
+        "tbl_name": "ledger_context_sessions_v2",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_ledger_integrity_failure_v1_1",
         "sql": null,
         "tbl_name": "ledger_integrity_failure_v1",
@@ -312,6 +383,18 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_writer_claim_owners_1",
+        "sql": null,
+        "tbl_name": "writer_claim_owners",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_writer_claim_tokens_1",
+        "sql": null,
+        "tbl_name": "writer_claim_tokens",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_writer_claims_1",
         "sql": null,
         "tbl_name": "writer_claims",
@@ -332,6 +415,20 @@ exports[`fresh data directory schema > creates every database at its final schem
      scope_id TEXT PRIMARY KEY, root_task_id TEXT NOT NULL, child_key TEXT, parent_scope_id TEXT,
      cap_micro TEXT NOT NULL, settled_micro TEXT NOT NULL, held_micro TEXT NOT NULL)",
         "tbl_name": "budget_scopes",
+        "type": "table",
+      },
+      {
+        "name": "child_admissions",
+        "sql": "CREATE TABLE child_admissions (child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE, parent_seq INTEGER NOT NULL)",
+        "tbl_name": "child_admissions",
+        "type": "table",
+      },
+      {
+        "name": "child_attendance",
+        "sql": "CREATE TABLE child_attendance (
+     child_key TEXT PRIMARY KEY REFERENCES child_tasks(child_key) ON DELETE CASCADE,
+     mode TEXT NOT NULL CHECK (mode IN ('attended', 'unattended', 'notify', 'refuse')))",
+        "tbl_name": "child_attendance",
         "type": "table",
       },
       {
@@ -391,6 +488,21 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
       {
+        "name": "ledger_context_rows_v2",
+        "sql": "CREATE TABLE ledger_context_rows_v2 (
+    session_key TEXT NOT NULL REFERENCES sessions(session_key) ON DELETE CASCADE, seq INTEGER NOT NULL,
+    fields TEXT NOT NULL, PRIMARY KEY(session_key, seq))",
+        "tbl_name": "ledger_context_rows_v2",
+        "type": "table",
+      },
+      {
+        "name": "ledger_context_sessions_v2",
+        "sql": "CREATE TABLE ledger_context_sessions_v2 (
+    session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE, metadata TEXT NOT NULL)",
+        "tbl_name": "ledger_context_sessions_v2",
+        "type": "table",
+      },
+      {
         "name": "ledger_integrity_failure_v1",
         "sql": "CREATE TABLE ledger_integrity_failure_v1 (session_key TEXT PRIMARY KEY, seq INTEGER)",
         "tbl_name": "ledger_integrity_failure_v1",
@@ -422,12 +534,49 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
       {
+        "name": "writer_claim_owners",
+        "sql": "CREATE TABLE writer_claim_owners (
+     session_key TEXT PRIMARY KEY REFERENCES writer_claims(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, scope TEXT NOT NULL, pid INTEGER NOT NULL)",
+        "tbl_name": "writer_claim_owners",
+        "type": "table",
+      },
+      {
+        "name": "writer_claim_tokens",
+        "sql": "CREATE TABLE writer_claim_tokens (
+     session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
+     run_id TEXT NOT NULL, instance TEXT NOT NULL, token TEXT NOT NULL)",
+        "tbl_name": "writer_claim_tokens",
+        "type": "table",
+      },
+      {
         "name": "writer_claims",
         "sql": "CREATE TABLE writer_claims (
      session_key TEXT PRIMARY KEY, run_id TEXT NOT NULL, until INTEGER NOT NULL, ttl_ms INTEGER NOT NULL,
      generation INTEGER NOT NULL DEFAULT 1)",
         "tbl_name": "writer_claims",
         "type": "table",
+      },
+      {
+        "name": "invalidate_idle_writer_token",
+        "sql": "CREATE TRIGGER invalidate_idle_writer_token AFTER INSERT ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = NEW.session_key; END",
+        "tbl_name": "writer_claims",
+        "type": "trigger",
+      },
+      {
+        "name": "invalidate_writer_owner",
+        "sql": "CREATE TRIGGER invalidate_writer_owner AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_owners WHERE session_key = OLD.session_key; END",
+        "tbl_name": "writer_claims",
+        "type": "trigger",
+      },
+      {
+        "name": "invalidate_writer_token",
+        "sql": "CREATE TRIGGER invalidate_writer_token AFTER UPDATE OF run_id ON writer_claims
+     BEGIN DELETE FROM writer_claim_tokens WHERE session_key = OLD.session_key; END",
+        "tbl_name": "writer_claims",
+        "type": "trigger",
       },
     ],
     "version": 2,
@@ -570,6 +719,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_channel_auth_sessions_1",
+        "sql": null,
+        "tbl_name": "channel_auth_sessions",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_command_journal_1",
         "sql": null,
         "tbl_name": "command_journal",
@@ -642,6 +797,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "index",
       },
       {
+        "name": "sqlite_autoindex_pending_channel_detaches_1",
+        "sql": null,
+        "tbl_name": "pending_channel_detaches",
+        "type": "index",
+      },
+      {
         "name": "sqlite_autoindex_plugin_config_audit_1",
         "sql": null,
         "tbl_name": "plugin_config_audit",
@@ -687,6 +848,12 @@ exports[`fresh data directory schema > creates every database at its final schem
         "name": "sqlite_autoindex_session_principal_ownership_1",
         "sql": null,
         "tbl_name": "session_principal_ownership",
+        "type": "index",
+      },
+      {
+        "name": "sqlite_autoindex_session_title_instances_1",
+        "sql": null,
+        "tbl_name": "session_title_instances",
         "type": "index",
       },
       {
@@ -746,6 +913,12 @@ exports[`fresh data directory schema > creates every database at its final schem
   PRIMARY KEY (client_id, nonce)
 )",
         "tbl_name": "auth_nonces",
+        "type": "table",
+      },
+      {
+        "name": "channel_auth_sessions",
+        "sql": "CREATE TABLE channel_auth_sessions (scope TEXT PRIMARY KEY, record TEXT NOT NULL)",
+        "tbl_name": "channel_auth_sessions",
         "type": "table",
       },
       {
@@ -902,6 +1075,15 @@ exports[`fresh data directory schema > creates every database at its final schem
         "type": "table",
       },
       {
+        "name": "pending_channel_detaches",
+        "sql": "CREATE TABLE pending_channel_detaches (
+        session_key TEXT PRIMARY KEY,
+        workspace TEXT
+      )",
+        "tbl_name": "pending_channel_detaches",
+        "type": "table",
+      },
+      {
         "name": "plugin_config_audit",
         "sql": "CREATE TABLE plugin_config_audit (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, profile TEXT NOT NULL, command_id TEXT NOT NULL,
@@ -998,6 +1180,13 @@ exports[`fresh data directory schema > creates every database at its final schem
           boundary_seq INTEGER
         )",
         "tbl_name": "session_principal_ownership",
+        "type": "table",
+      },
+      {
+        "name": "session_title_instances",
+        "sql": "CREATE TABLE session_title_instances (
+      session_key TEXT PRIMARY KEY, incarnation TEXT NOT NULL, title TEXT NOT NULL)",
+        "tbl_name": "session_title_instances",
         "type": "table",
       },
       {
@@ -1165,6 +1354,24 @@ exports[`fresh data directory schema > creates every database at its final schem
       (SELECT workspace_id FROM workspace_registry WHERE path = cwd AND listed = 1), 'unassigned') WHERE cwd IN (OLD.path, NEW.path); END",
         "tbl_name": "workspace_registry",
         "type": "trigger",
+      },
+      {
+        "name": "context_active_owners",
+        "sql": "CREATE VIEW context_active_owners AS
+        SELECT session_id, principal_id, parent_session_id, boundary_seq FROM session_principal_ownership
+        WHERE reservation_state = 'active' AND
+          ((reservation_kind = 'new' AND parent_session_id IS NULL AND boundary_seq IS NULL) OR
+           (reservation_kind = 'fork' AND parent_session_id IS NOT NULL AND boundary_seq >= 1))",
+        "tbl_name": "context_active_owners",
+        "type": "view",
+      },
+      {
+        "name": "context_workspace_bindings",
+        "sql": "CREATE VIEW context_workspace_bindings AS
+      SELECT b.session_key, b.workspace_id, b.revision, b.canonical_root, e.roots
+      FROM workspace_bindings b LEFT JOIN workspace_binding_extra_roots e USING(session_key)",
+        "tbl_name": "context_workspace_bindings",
+        "type": "view",
       },
     ],
     "version": 0,

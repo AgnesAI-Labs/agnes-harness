@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { workspaceSkillKey } from '@agnes/base'
+import { MAX_DESCRIPTION_LENGTH } from '@agnes/resource-control-runtime'
 import { hasPrivateDaclSync } from '@agnes/system-node'
 import { afterEach, describe, expect, it } from 'vitest'
 import { scanSkills } from '../src/skill-bootstrap.js'
@@ -82,7 +83,7 @@ describe('worker-private Skill LKG', () => {
 
 describe('scanSkills threads a separately resolved Agnes home to the one Agnes-owned user root', () => {
   it.each([
-    { field: 'description', value: 'd'.repeat(1025) },
+    { field: 'description', value: 'd'.repeat(MAX_DESCRIPTION_LENGTH + 1) },
     { field: 'name', value: 'n'.repeat(129) },
   ])('does not restore an LKG candidate whose $field is out of bounds', async ({ field, value }) => {
     const root = await mkdtemp(join(tmpdir(), 'agnes-worker-skill-lkg-bounds-'))

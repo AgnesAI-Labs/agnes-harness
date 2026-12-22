@@ -29,6 +29,12 @@ function normalized(value: string): string {
   return value.normalize('NFKC').trim().replace(/\s+/gu, ' ')
 }
 
+/** Normalize a Skill name for lexical comparison, never for filesystem paths. */
+export function normalizeSkillName(name: string, options?: { preserveCase?: boolean }): string {
+  const result = normalized(name)
+  return options?.preserveCase ? result : result.toLocaleLowerCase('en-US')
+}
+
 function escaped(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -38,7 +44,7 @@ function escaped(value: string): string {
  * loading a body. Ordinary mentions leave discovery to the catalog and skill_read.
  */
 export function explicitlyMentionsSkill(prompt: string, name: string): boolean {
-  const target = normalized(name)
+  const target = normalizeSkillName(name, { preserveCase: true })
   if (!target) return false
   const input = normalized(prompt)
   if (new RegExp(`^/skill\\s+invoke\\s+${escaped(target)}(?=$|\\s)`, 'u').test(input)) return true
@@ -65,6 +71,7 @@ export function createSkillPromptPreloader(
   input: SkillRuntimeInput | (() => SkillRuntimeInput | undefined),
   workspaceInvocationFor: WorkspaceInvocationResolver,
   publication?: PublicationDispatch,
+  used?: (resourceId: string) => Promise<void>,
 ): (input: { sessionKey: string; prompt: string }) => Promise<RuntimePromptPreload | undefined> {
   return ({ sessionKey, prompt }) => {
     // Resolve and enter the session's workspace before touching resource state. Missing sessions
@@ -102,6 +109,7 @@ export function createSkillPromptPreloader(
         const directory = result.directory && result.directory.length > 0 ? result.directory : '-'
         const body = `resourceId: ${skill.resourceId}\nrevision: ${revision}\ndirectory: ${directory}\n\n${result.content}`
         if (encoder.encode(body).byteLength > MAX_SKILL_BYTES) return refused()
+        await used?.(skill.resourceId).catch(() => undefined)
         return {
           key: `${skill.resourceId}@${revision}`,
           note:

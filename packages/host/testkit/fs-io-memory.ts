@@ -21,7 +21,15 @@ export type MemoryFsIo = FsIo & {
 }
 
 type Dir = Extract<Node, { kind: 'dir' }>
-type Code = 'ENOENT' | 'ENOTDIR' | 'EISDIR' | 'EEXIST' | 'ENOTEMPTY' | 'EINVAL' | 'ERR_FS_EISDIR'
+type Code =
+  | 'FS_STALE_VERSION'
+  | 'ENOENT'
+  | 'ENOTDIR'
+  | 'EISDIR'
+  | 'EEXIST'
+  | 'ENOTEMPTY'
+  | 'EINVAL'
+  | 'ERR_FS_EISDIR'
 const fail = (code: Code, abs: string): Error => Object.assign(new Error(`${code}: ${abs}`), { code })
 
 const segments = (abs: string): string[] => {
@@ -107,6 +115,24 @@ export function memoryFsIo(): MemoryFsIo {
       if (node.kind === 'dir') throw fail('EISDIR', abs)
       if (node.kind !== 'file') throw fail('ENOENT', abs)
       return node.data.slice(opts.offset, opts.limit === undefined ? undefined : opts.offset + opts.limit)
+    },
+    async readVersioned(abs, limit) {
+      const node = lookup(abs)
+      if (!node || node.kind !== 'file') throw fail(node?.kind === 'dir' ? 'EISDIR' : 'ENOENT', abs)
+      return { bytes: node.data.slice(0, limit), version: String(node.mtimeMs) }
+    },
+    async writeVersioned(abs, data, expected) {
+      const at = parentOf(abs)
+      if (!at) throw fail('ENOENT', abs)
+      const node = at.dir.children.get(at.name)
+      if (
+        (expected === null && node) ||
+        (expected !== null && (node?.kind !== 'file' || String(node.mtimeMs) !== expected))
+      )
+        throw fail('FS_STALE_VERSION', abs)
+      const mtimeMs = now()
+      at.dir.children.set(at.name, { kind: 'file', data: data.slice(), mtimeMs })
+      return String(mtimeMs)
     },
     async writeFile(abs, data) {
       const at = parentOf(abs)

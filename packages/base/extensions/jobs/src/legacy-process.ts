@@ -1,13 +1,50 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { SandboxProcess, ToolContext } from '@agnes/extension-api'
 
 /** How long output may still arrive after the shell exits, before a pipe held elsewhere is let go. */
 const OUTPUT_DRAIN_MS = 1_000
 
+/**
+ * Live (non-zombie, non-exiting) members of process group `pid` on Darwin.
+ * Returns undefined on non-Darwin or when `ps` cannot be read so genuine EPERM refusals stay fail-closed.
+ */
+function darwinLiveGroupMembers(pid: number): number | undefined {
+  if (process.platform !== 'darwin') return undefined // guards-allow-platform: macOS post-exit zombie process-group EPERM
+  try {
+    const table = execFileSync('/bin/ps', ['-axo', 'pid=,pgid=,stat='], {
+      encoding: 'utf8',
+      timeout: 2000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    let count = 0
+    let parsed = false
+    for (const row of table.split('\n')) {
+      const [rowPid, group, state] = row.trim().split(/\s+/)
+      if (!rowPid || !group || !state) continue
+      const pgid = Number(group)
+      if (!Number.isFinite(pgid)) continue
+      parsed = true
+      if (pgid === pid && !state.startsWith('Z') && !state.includes('E')) count++
+    }
+    return parsed ? count : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * ESRCH: no such group. macOS also answers EPERM during post-exit cleanup when remaining members
+ * are zombies or already exiting before launchd reaps them; retain EPERM on Linux and before exit.
+ */
+function groupAlreadyGone(pid: number, error: unknown, afterExit: boolean): boolean {
+  const code = (error as NodeJS.ErrnoException).code
+  return code === 'ESRCH' || (afterExit && code === 'EPERM' && darwinLiveGroupMembers(pid) === 0)
+}
+
 /** Compatibility for older Hosts: still goes through the public confine port. No PTY fallback. */
 export async function legacyProcess(
-  ctx: Pick<ToolContext, 'signal' | 'sandbox'>,
+  ctx: Pick<ToolContext, 'signal' | 'sandbox'> & Partial<Pick<ToolContext, 'cwd'>>,
   raw: string[],
   cwd: string,
 ): Promise<SandboxProcess> {
@@ -15,20 +52,25 @@ export async function legacyProcess(
   if (windows) throw new Error('SANDBOX_UNAVAILABLE: Windows requires the Host process port')
   const argv = await ctx.sandbox.confine(raw)
   ctx.signal.throwIfAborted()
-  const env: Record<string, string> = { PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' }
+  const env: Record<string, string> = {
+    PYTHONUNBUFFERED: '1',
+    PYTHONUTF8: '1',
+    WORKSPACE: ctx.cwd ?? cwd,
+    AGH_WORKSPACE: ctx.cwd ?? cwd,
+  }
   for (const key of ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key]!
   const child = spawn(argv[0]!, argv.slice(1), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let ended = false,
     killed = false,
     cleanupError: Error | undefined
-  const signalGroup = (signal: NodeJS.Signals) => {
+  const signalGroup = (signal: NodeJS.Signals, afterExit = false) => {
     if (!child.pid || killed) return
     try {
       process.kill(-child.pid, signal)
     } catch (error) {
       // Once absent, this identity must never be signalled again after a delayed exit event.
-      if ((error as NodeJS.ErrnoException).code === 'ESRCH') killed = true
+      if (groupAlreadyGone(child.pid, error, afterExit)) killed = true
       throw error
     }
     if (signal === 'SIGKILL') killed = true
@@ -50,9 +92,9 @@ export async function legacyProcess(
   }
   child.once('exit', (code, signal) => {
     try {
-      signalGroup('SIGKILL')
+      signalGroup('SIGKILL', true)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupError = error as Error
+      if (!child.pid || !groupAlreadyGone(child.pid, error, true)) cleanupError = error as Error
     }
     // As the Host's process port does: a process that left the group (a daemon that called setsid)
     // can hold the pipes open for good, so a moment after the exit the process is reported ended and
@@ -83,6 +125,7 @@ export async function legacyProcess(
   })
   child.stdin.on('error', () => undefined)
   return {
+    ...(child.pid ? { pid: child.pid } : {}),
     enforcement: ctx.sandbox.enforcement(),
     exited,
     onOutput(listener) {
@@ -113,10 +156,11 @@ export async function legacyProcess(
       signalGroup(signal)
     },
     close: async () => {
+      const afterExit = child.exitCode !== null || child.signalCode !== null
       try {
-        if (!ended) signalGroup('SIGKILL')
+        if (!ended) signalGroup('SIGKILL', afterExit)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+        if (!child.pid || !groupAlreadyGone(child.pid, error, afterExit)) throw error
       }
       const result = await exited
       if (result.error) throw result.error

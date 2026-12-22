@@ -5,9 +5,10 @@
   .agnes-doctor-card {
     position: relative;
     overflow: hidden;
-    border: 1px solid var(--agnes-line-hairline);
+    border: var(--hairline, 1px) solid var(--agnes-line-hairline);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .agnes-doctor-card[data-checking="true"]::before {
     content: "";
@@ -23,16 +24,18 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 12px;
-    border-top: 1px solid var(--agnes-line-hairline);
-    color: var(--agnes-text-tertiary);
-    font-size: 11px;
+    gap: var(--s8, 8px);
+    padding: 10px var(--s16, 16px);
+    border-top: var(--hairline, 1px) solid var(--agnes-line-hairline);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs, 12px);
   }
   .agnes-doctor-service {
     display: flex;
     align-items: center;
     gap: 6px;
+    color: var(--agnes-text-primary);
+    font-weight: var(--font-weight-medium, 500);
   }
   .agnes-doctor-service-dot {
     width: 6px;
@@ -53,6 +56,10 @@
     background: var(--agnes-text-tertiary);
     animation: none;
   }
+  .agnes-doctor-meta {
+    color: var(--agnes-text-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
   .agnes-doctor-footer-actions {
     display: flex;
     gap: 4px;
@@ -70,18 +77,18 @@
     gap: 0;
   }
   .agnes-doctor-group {
-    border-inline-end: 1px solid var(--agnes-line-hairline);
-    border-block-end: 1px solid var(--agnes-line-hairline);
-    padding: 9px 12px;
+    border-inline-end: var(--hairline, 1px) solid var(--agnes-line-hairline);
+    border-block-end: var(--hairline, 1px) solid var(--agnes-line-hairline);
+    padding: 14px var(--s16, 16px);
     min-width: 0;
   }
   .agnes-doctor-group h4 {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 0 0 6px;
-    font-size: 12px;
-    font-weight: 600;
+    margin: 0 0 8px;
+    font-size: var(--font-size-caption, 13px);
+    font-weight: var(--font-weight-semibold, 600);
     color: var(--agnes-text-primary);
   }
   .agnes-doctor-fix > .icon {
@@ -89,21 +96,21 @@
     margin-top: 2px;
   }
   .agnes-doctor-group h4 .icon {
-    color: var(--agnes-text-emphasis);
+    color: var(--agnes-text-tertiary);
   }
   .agnes-doctor-group small {
     margin-left: auto;
-    color: var(--agnes-status-success-text);
-    background: var(--agnes-status-success-bg);
-    border-radius: 99px;
-    padding: 0 6px;
-    font-size: 11px;
-    font-weight: 400;
+    color: var(--agnes-text-tertiary);
+    background: transparent;
+    font-size: var(--font-size-xs, 12px);
+    font-weight: var(--font-weight-medium, 500);
     font-variant-numeric: tabular-nums;
   }
   .agnes-doctor-group small[data-tone="warn"] {
     color: var(--agnes-status-warning-text);
     background: var(--agnes-status-warning-bg);
+    border-radius: var(--radius-pill, 99px);
+    padding: 1px 7px;
   }
   .agnes-doctor-group:nth-child(2n) {
     border-inline-end: 0;
@@ -119,16 +126,16 @@
   .agnes-doctor-group li {
     display: flex;
     align-items: baseline;
-    gap: 7px;
-    padding: 2px 0;
-    min-height: 20px;
-    font-size: 12px;
-    line-height: 16px;
+    gap: 8px;
+    padding: 3px 0;
+    min-height: 24px;
+    font-size: var(--font-size-sm, 13px);
+    line-height: 20px;
     color: var(--agnes-text-secondary);
   }
   .agnes-doctor-dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     flex: none;
     border-radius: 50%;
     background: var(--agnes-status-success-text);
@@ -145,6 +152,9 @@
   .agnes-runtime-version-state[data-state="pending"] .agnes-doctor-dot {
     background: var(--agnes-line-hairline);
   }
+  .agnes-doctor-group [data-state="idle"] .agnes-doctor-dot {
+    background: var(--agnes-text-tertiary);
+  }
   .agnes-doctor-group [data-state="unavailable"] .agnes-doctor-dot,
   .agnes-runtime-version-state[data-state="unavailable"] .agnes-doctor-dot {
     background: transparent;
@@ -152,8 +162,9 @@
   }
   .agnes-doctor-value {
     margin-left: auto;
-    color: var(--agnes-text-tertiary);
-    font-size: 11px;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs, 12px);
+    font-variant-numeric: tabular-nums;
     text-align: right;
     overflow-wrap: anywhere;
   }

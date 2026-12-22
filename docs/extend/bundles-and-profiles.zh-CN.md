@@ -8,15 +8,19 @@
 
 ## 会话工具可见范围
 
-启用发布组合包的 package 后，其 provider 可供选择。该 package 的工具只向选择其组合包（含继承的组合包）或组合包声明的精确 loop 的会话披露并开放执行。Default 会话保留官方工具和显式启用的通用插件。工具 allow/deny、只读、package 和 MCP 过滤继续生效；工具白名单不能授予其他组合包的工具。
+启用发布组合包的 package 后，其 provider 可供选择。默认情况下，该 package 的工具只向选择其组合包（含继承的组合包）或组合包声明的精确 loop 的会话披露并开放执行。Default 会话保留官方工具和显式启用的通用插件。
 
-编译后的工具归属范围随 composition 和代码 generation 固定，实时资源沿用现有过滤规则。旧保存绑定保留原范围；新建会话可应用隔离。resolved profile 新增可选的 Host 生成字段 `compositionToolScope`，不属于用户 manifest 设置。
+发布组合包的插件包也可以在包级声明 `agnes.sharedTools`（非空数组，最多 128 个唯一工具名，匹配 `^[A-Za-z_][A-Za-z0-9_]{0,63}$`，并受已声明 `capabilities.tools` 的前缀或名称范围约束）。当该包受信任且处于启用状态时，列入 `agnes.sharedTools` 的工具会在普通会话中可见并可调用，而同一包内未声明为共享的工具仍隔离在选择该包组合包或精确 loop 的会话中。声明 `agnes.sharedTools` 仅对声明包自身拥有的工具放宽 `bundle-ownership` 规则：`readOnly`、`toolPolicy.allow`/`deny`、会话工具过滤器、`package-enabled`、MCP 过滤、角色委派上限以及模型输入校验仍照常生效；列入其他包或内置工具的名称不会绕过其他包的隔离，也不会扩大权限。
 
-Web 设置 → 模型 → 运行配置 → 技术详情 → 所有对话附加组合 → 技术详情中的会话信息列出实际工具组及启用原因。示例工具明确标注其打包 fixture 来源；工作区问题应使用工作区文件读取工具。
+编译后的工具归属范围（`toolScope`，在非空时包含可选的 `sharedTools`）会与包的 lock/snapshot 元数据密封一致，并随 composition 和代码 generation 固定。启动后热安装、更新、禁用或卸载包时，新会话无需重启 daemon 即可立即应用最新 `sharedTools`，已有固定会话保留原有范围。实时资源沿用现有过滤规则。不含 `toolScope` 或不含 `toolScope.sharedTools` 的旧保存绑定可兼容恢复并保留原范围；新建会话可应用最新隔离。resolved profile 新增可选的 Host 生成字段 `compositionToolScope`，不属于用户 manifest 设置。
 
-## 格式与选择
+在 Web 设置中，打开「高级与诊断 → 新会话默认组合 → 技术详情」。会话信息列出实际工具组及启用原因。示例工具明确标注其打包数据来源；工作区问题应使用工作区文件读取工具。
 
-在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile` 和 `presets`。参见 [research 示例](../../examples/bundles/research/README.md)。
+普通会话中的共享工具标记为 `enabled-plugin`。选择组合或其循环后，来源标记为 `bundle` 或 `selected-loop`。
+
+## 发布 Bundle
+
+在 `package.json` 声明 `agnes.provides: ["bundle"]` 和 `agnes.bundles`。标识为 `<package-id>#<bundle-name>`，名称以小写字母开头，可包含小写字母、数字和连字符。每个文档接受 `extends`、`profile`、`presets`、`launch`、`mainSkills` 和 `lockPreset`。参见 [research 示例](../../examples/bundles/research/README.md)。
 
 ```json
 {
@@ -41,16 +45,24 @@ Web 设置 → 模型 → 运行配置 → 技术详情 → 所有对话附加�
 }
 ```
 
-在用户 profile 中选择：
+Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。当组合包自身的 `presets` 定义了 `launch.preset` 时，额外声明 `"lockPreset": true` 可禁止活动会话中途切入或切出该 preset；未声明 `"lockPreset": true` 的组合包保持原有的 preset 切换行为。
+
+### 主会话专用 Skill
+
+在组合包中声明 `"mainSkills": ["team-routing"]`，并在同一个包中提供 `skills/team-routing/SKILL.md`。名称使用小写字母、数字和连字符，不能重复。YAML 文件头只填写同名的 `name` 和非空的 `description`，下方写 Markdown 正文。不要再把这个文件声明为全局贡献。
+
+选择组合包后，主会话的原生 Skill 目录会列出该描述，模型需要时通过 `skill_read` 按名称读取正文。它不替换其他 Skill，也不授予额外的文件读取权限。子会话和未选择该组合包的会话无法读取这项贡献。主会话切换模型不改变 Skill 范围。
+
+## 选择与修补
+
+在用户 profile 中选择组合包并按需修补：
 
 ```yaml
-bundles: ["@agnes-example/research-bundle#research"]
+bundles: ["acme/research#research"]
 composition:
   toolPolicy:
-    readOnly: true
+    deny: ["network_search"]
 ```
-
-Host 只读取已启用、已信任且完整性校验通过的已安装包。包引用不会自动下载、信任或启用依赖。本版本不支持发现工作区组合包。
 
 编译顺序是父 bundle、子 bundle、直接 profile composition、根 persistence/sandbox 选择、preset、admin、session。每个继承基包只应用一次；循环与未知标识会报错。后选的 bundle 覆盖前面的选择。admin 选择独立保存，带 revision 校验，重启后用于装配。
 
@@ -62,7 +74,7 @@ Host 只读取已启用、已信任且完整性校验通过的已安装包。包
 | `providers.persistence`、`providers.sandbox` | `{provider}`，使用对应 Host 目录；默认为 `sqlite` 和 `local` |
 | `packages` | 按 id 合并包引用；仍受 lock、信任和能力上限约束 |
 | `plugins` | 普通插件行 id 对应 `{enabled, config}`；config 整体替换 |
-| `toolPolicy` | `readOnly`、精确名称的 `allow` 和 `deny`；deny 优先 |
+| `toolPolicy` | `readOnly`、精确名称的 `allow` 和 `deny`；deny 优先。`eager: true` 从首个请求起携带全部可见工具的定义，避免后续查阅工具改变前缀，代价是首包更大。该选项不改变权限。 |
 | `tools` | 模型可见且可调用的工具集合；省略或空数组保留默认集合 |
 | `mcp` | MCP server id（也接受 `mcp/<server-id>`）或工具的已认证包 id；省略或空数组保留默认集合 |
 | `skills` | Skill resource id、名称或已安装包 id；省略或空数组保留默认集合 |

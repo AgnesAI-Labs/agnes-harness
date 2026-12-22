@@ -51,6 +51,10 @@ export class CommandQueue {
     }
   }
 
+  busy(sessionId: string): boolean {
+    return this.sessions.has(sessionId)
+  }
+
   run<T>(
     sessionId: string,
     signal: AbortSignal,

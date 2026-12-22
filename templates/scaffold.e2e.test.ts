@@ -3,12 +3,18 @@ import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import {
+  parseAgnesPluginEntries,
+  parseAgnesPluginProvides,
+} from '../packages/package-manager/src/plugin-manifest.js'
+import { checkProvidedExternals } from '../packages/plugin-runtime/src/provided-externals.js'
 import { npmCommand } from '../tools/toolchain/check.mjs'
 import { scaffold, templateNames } from './create-agh-plugin.mjs'
 import { linkLocal } from './link-local.mjs'
 
 describe('plugin scaffolder', () => {
   it('creates all standalone packages, replacing scoped names and asset paths', async () => {
+    expect(templateNames).toContain('channel')
     const temp = await mkdtemp(join(tmpdir(), 'agh-scaffold-'))
     try {
       for (const kind of templateNames) {
@@ -27,6 +33,26 @@ describe('plugin scaffolder', () => {
           expect(await readFile(join(target, 'src/index.ts'), 'utf8')).toContain(
             'ctx.providers.register(modelAdapterKind, adapter)',
           )
+        } else if (kind === 'channel') {
+          expect(manifest.agnes.plugins[0].inject).toEqual(['profileRuntime', 'services', 'providers'])
+          expect(manifest.agnes.plugins[0].apiRange).toBe('^5.26.0')
+          expect(manifest.agnes.plugins[0].capabilities.managedServices).toEqual(
+            expect.arrayContaining([expect.objectContaining({ id: 'channel', scope: 'profile' })]),
+          )
+          expect(manifest.agnes.hostProvidedExternals).toHaveProperty(
+            '@agnes/plugin-runtime/channel-contract',
+          )
+          expect(parseAgnesPluginProvides(manifest.agnes.provides)).toEqual(['channel'])
+          expect(() => parseAgnesPluginEntries(manifest.name, manifest.agnes.plugins)).not.toThrow()
+          expect(() => checkProvidedExternals(manifest.agnes.hostProvidedExternals)).not.toThrow()
+          const source = await readFile(join(target, 'src/index.ts'), 'utf8')
+          expect(source).toContain('registerChannel')
+          expect(source).not.toMatch(/\binject\s*:/)
+          const channelManifest = JSON.parse(
+            await readFile(join(target, 'src/channel-manifest.json'), 'utf8'),
+          )
+          expect(channelManifest.id).toBe('hello-world')
+          expect(JSON.stringify(channelManifest)).not.toContain('__CHANNEL_ID__')
         }
         expect(manifest.scripts).toHaveProperty('build')
         expect(manifest.scripts).toHaveProperty('test')
@@ -37,11 +63,14 @@ describe('plugin scaffolder', () => {
             'mcp-skills': ['skills'],
             'model-adapter': ['model-adapter'],
             loop: ['loop'],
+            channel: ['channel'],
           }[kind],
         )
-        expect(manifest.agnes.plugins[0].capabilities).toEqual(
-          kind === 'tool-with-panel' ? { ui: true, store: true } : kind === 'loop' ? { model: true } : {},
-        )
+        if (kind !== 'channel') {
+          expect(manifest.agnes.plugins[0].capabilities).toEqual(
+            kind === 'tool-with-panel' ? { ui: true, store: true } : kind === 'loop' ? { model: true } : {},
+          )
+        }
         expect(Object.values(manifest.dependencies)).not.toContain('workspace:*')
         const local = await scaffold(kind, 'local-plugin', join(temp, `local-${kind}`), { local: true })
         const localManifest = JSON.parse(await readFile(join(local, 'package.json'), 'utf8'))
@@ -116,7 +145,7 @@ describe('plugin scaffolder', () => {
   )
 
   it.each([
-    ...['tool', 'loop', 'model-adapter'].map((kind) => ({ kind, local: false })),
+    ...['tool', 'loop', 'model-adapter', 'channel'].map((kind) => ({ kind, local: false })),
     ...templateNames.map((kind) => ({ kind, local: true })),
   ])(
     'runs a $kind template outside the workspace (local=$local)',

@@ -15,6 +15,27 @@ import { broadcast } from './global-events.js'
 import { sessionIsolationOf } from './isolation-note.js'
 import type { SessionBindingOwner } from './session-owner.js'
 
+export type OpenSessionOptions = {
+  created?: Session
+  preserveSending?: boolean
+  /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
+  carryDraft?: boolean
+  workspace?: WorkspaceEntry
+  initialModel?: KnownSessionModel
+}
+
+function updateSessionLocation(id: string): void {
+  const url = localLocationUrl()
+  if (!skillsWorkspaceId(url.searchParams)) url.searchParams.delete('workspaceId')
+  // Launch parameters describe a draft; replaying them would replace this session on refresh.
+  for (const key of ['new', 'bundle', 'preset', 'loop', 'prompt']) url.searchParams.delete(key)
+  url.searchParams.set('session', id)
+  const settingsHash =
+    url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
+  url.hash = settingsHash
+  history.replaceState(history.state, '', preserveRouteParams(url))
+}
+
 export function createSessionController(
   context: Pick<
     AppSessionContext,
@@ -69,28 +90,35 @@ export function createSessionController(
     | 'titleRefresh'
     | 'topbarRuntime'
     | 'transcriptMeta'
+    | 'readOnly'
     | 'readOnlyController'
     | 'readSessionControls'
     | 'windowAtStart'
     | 'workspaceRows'
-  >,
+  > & { fusion?: AppSessionContext['fusion'] },
   bindingOwner: SessionBindingOwner,
 ) {
-  async function open(
-    id: string,
-    options: {
-      created?: Session
-      preserveSending?: boolean
-      /** An attachment opened this session before sending; keep the typed draft in it. */
-      carryDraft?: boolean
-      workspace?: WorkspaceEntry
-      initialModel?: KnownSessionModel
-    } = {},
-  ): Promise<void> {
+  let isolationRead = 0
+  function refreshIsolation(session: Session) {
+    const epoch = context.sessionBinding.capture()
+    if (!context.sessionBinding.isCurrent(epoch, session)) return
+    const read = ++isolationRead
+    context.sessionIsolation = undefined
+    void Promise.resolve()
+      .then(() => context.client.session.runtime(session.id))
+      .then((runtime) => {
+        if (read !== isolationRead || !context.sessionBinding.isCurrent(epoch, session)) return
+        context.sessionIsolation = sessionIsolationOf(session.id, runtime.policy?.sandbox)
+        context.renderControls()
+      })
+      .catch(() => undefined)
+  }
+
+  async function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
     const preserved = options.preserveSending ? context.submissions.currentComposer : undefined
     context.selectComposerDraft(id, {
       ...(options.preserveSending ? { preserve: true } : {}),
-      ...(options.carryDraft ? { carry: true } : {}),
+      ...(options.carryDraft ? { carry: options.carryDraft } : {}),
     })
     // Clearing the previous session's references can immediately render the workspace controls.
     context.sessionPending = true
@@ -189,18 +217,7 @@ export function createSessionController(
       // Controls need only the admitted session: read them alongside the opening, apply them after it.
       const controls = measurePreparation('session_controls', () => context.readSessionControls(loaded))
       controls.catch(() => undefined)
-      context.sessionIsolation = undefined
-      void Promise.resolve()
-        .then(() => context.client.session.runtime(loaded.id))
-        .then((runtime) => {
-          if (!context.sessionBinding.isCurrent(epoch, loaded)) return
-          const isolation = sessionIsolationOf(loaded.id, runtime.policy?.sandbox)
-          if (isolation) {
-            context.sessionIsolation = isolation
-            context.renderControls()
-          }
-        })
-        .catch(() => undefined)
+      refreshIsolation(loaded)
       context.sessionControls = undefined
       context.moduleSessionId = loaded.id
       // The SDK's authorized projection can load while admitted UI assets are prepared. The
@@ -235,15 +252,7 @@ export function createSessionController(
         context.selectedWorkspace =
           context.workspaceRows.find((entry) => entry.path === workspacePath) ??
           (options.workspace?.path === workspacePath ? options.workspace : undefined)
-      const url = localLocationUrl()
-      if (!skillsWorkspaceId(url.searchParams)) url.searchParams.delete('workspaceId')
-      // Launch parameters describe a draft; replaying them would replace this session on refresh.
-      for (const key of ['new', 'bundle', 'preset', 'loop', 'prompt']) url.searchParams.delete(key)
-      url.searchParams.set('session', id)
-      const settingsHash =
-        url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
-      url.hash = settingsHash
-      history.replaceState(null, '', preserveRouteParams(url))
+      updateSessionLocation(id)
       let opened = false
       const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
       const liveProjection = createLiveProjection(loaded, context.client, {
@@ -371,7 +380,10 @@ export function createSessionController(
           !options.preserveSending &&
           (await context.readOnlyController.show(id, error, epoch))
         ) {
-          if (context.sessionBinding.isCurrent(epoch)) context.clearSessionRecovery()
+          if (context.sessionBinding.isCurrent(epoch) && context.readOnly?.id === id) {
+            updateSessionLocation(id)
+            context.clearSessionRecovery()
+          }
           return
         }
         if (!context.sessionBinding.isCurrent(epoch)) return
@@ -411,8 +423,10 @@ export function createSessionController(
     // Durable automation state is observed before this event reaches the client.
     // Reread the inbox even when this reply parks again and still needs approval.
     if (event.type === 'turn/end') broadcast('agnes:automation-invalidated')
-    if (['x/core/permission-projection-invalidated', 'x/core/yolo-switch'].includes(event.type))
+    if (['x/core/permission-projection-invalidated', 'x/core/yolo-switch'].includes(event.type)) {
       context.invalidateSessionRuntime(session.id)
+      refreshIsolation(session)
+    }
     const epoch = context.sessionBinding.capture()
     const showError = (error: unknown) => {
       if (context.sessionBinding.isCurrent(epoch, session)) context.showError(error)
@@ -452,6 +466,7 @@ export function createSessionController(
       context.sessionRows.find((row) => row.sessionId === parent.id)?.cwd ?? context.selectedWorkspace?.path
     const forked = await context.client.session.fork(parent.id, turn.endSeq, cwd ? { cwd } : {})
     if (!context.sessionBinding.isCurrent(epoch, parent)) return
+    context.fusion?.forked(parent.id, forked.id, context.sessionRows)
     const opening = open(forked.id, { created: forked })
     const forkBinding = context.sessionBinding.capture()
     await opening
@@ -483,7 +498,10 @@ export function createSessionController(
       refreshError = error
     }
     try {
-      if (context.sessionBinding.isCurrent(epoch)) await open(child.id, { created: child })
+      if (context.sessionBinding.isCurrent(epoch)) {
+        context.fusion?.forked(id, child.id, context.sessionRows)
+        await open(child.id, { created: child })
+      }
     } catch (error) {
       refreshError = error
     }

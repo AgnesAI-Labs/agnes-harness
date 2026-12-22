@@ -14,8 +14,12 @@ export type ModelAdapterEvent =
   | Exclude<InferenceEvent, { type: 'sent' } | { type: 'deviation' } | { type: 'toolcall_end' }>
   | { type: 'toolcall_end'; call: ToolCall }
 
-export type ModelAdapterStreamOptions = {
+export type ModelAdapterStreamOptions = Pick<
+  Parameters<import('@agnes/protocol').Provider['infer']>[1],
+  'beforePhysicalSend' | 'observeTerminal' | 'checkPrivateDelta'
+> & {
   signal: AbortSignal
+  inputTokens?: number
   toolNames: string[]
   retry?: false
   sessionKey: string
@@ -31,6 +35,12 @@ export type ModelAdapterStreamOptions = {
 /** Structural WireAdapter contract; authors need not inherit from a framework class. */
 export interface ModelAdapterInstance {
   readonly id: string
+  /** Attests a final synchronous authorization check and a post-dispatch notification on the physical transport. */
+  readonly physicalSendGate?: true
+  localBounds?(
+    route: string,
+    prefixedRequest: RequestBody,
+  ): import('@agnes/protocol').RenderedBounds | undefined
   routes(): RouteDecl[]
   models(route: string): ModelRecord[]
   stream(

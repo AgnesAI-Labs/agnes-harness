@@ -1,6 +1,16 @@
 import type { EventInput } from '@agnes/core-common/types'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
-import type { Actor, ContentBlock, InputDeliverer, SystemInput } from '@agnes/protocol'
+import type { Actor, ContentBlock, InputDeliverer, NavigationCardPayload, SystemInput } from '@agnes/protocol'
+
+import type { SessionImpl } from './session.js'
+
+/** Subscribers are notified only after a genuinely new identity has been verified. */
+export function observeAdmittedInput(s: SessionImpl, wake: () => void) {
+  s.admissionListeners.add(wake)
+  return () => {
+    s.admissionListeners.delete(wake)
+  }
+}
 
 export type EnqueueMsg = {
   /** Backend cancellation for attachment admission; never persisted. */
@@ -23,12 +33,15 @@ export type EnqueueMsg = {
    * queueing nor what the model reads. Never from RPC payloads.
    */
   deliveredBy?: InputDeliverer
+  navigationCard?: { packageId: string; card: NavigationCardPayload }
   /** Replaces `budget.per_request_cap` for the one next turn opened by this inbox item. The value
    * is ledger-bound to the item and turn, so worker recovery cannot lose or leak it. */
   budget?: number
   /** Enforce the override as a durable total turn ceiling, with no approval escalation. */
   hardBudget?: boolean
   /** Caps the model steps of the one next turn opened by this item; lowers, never raises, the preset's. */
+  wrapUpOnMaxSteps?: boolean
+  hardTimeLimit?: boolean
   maxSteps?: number
   /**
    * Wall-clock milliseconds the one next turn opened by this item may take. Core tells the model
@@ -44,6 +57,16 @@ export type EnqueueMsg = {
  * any origin.
  */
 export const UNATTENDED_ACTOR_ATTR = { key: 'interaction', value: 'unattended' } as const
+
+export function isUnattendedRefuse(input?: {
+  origin?: string | undefined
+  actor?: Pick<Actor, 'attrs'> | undefined
+}): boolean {
+  return (
+    input?.actor?.attrs?.unattendedApproval === 'refuse' &&
+    (input.origin === 'system' || input.actor.attrs.interaction === 'unattended')
+  )
+}
 
 export function unattendedInput(actor: Pick<Actor, 'attrs'> | undefined): boolean {
   return actor?.attrs?.[UNATTENDED_ACTOR_ATTR.key] === UNATTENDED_ACTOR_ATTR.value

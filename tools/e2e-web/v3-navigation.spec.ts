@@ -2,18 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { expect, root as it, test } from './fixtures.js'
-import { accessible, translated } from './quality.js'
 import {
+  checkHomeLayouts,
   chooseView,
   chooseWorkspace,
   closeSettings,
   expand,
   fresh,
-  homePage,
   preferences,
   section,
   settings,
-  sidebar,
   turn,
 } from './ui.js'
 
@@ -46,7 +44,18 @@ test('permissions never flash a fallback selection when returning from applicati
       await section(page, 'security')
       await requested
       const cards = page.getByTestId('security-default-permissions')
-      await expect(cards.locator('p.agnes-settings-note')).toHaveCSS('margin-block-end', '12px')
+      const scope = cards.getByTestId('security-default-scope')
+      await expect(scope).toBeAttached()
+      const scopeId = await scope.getAttribute('id')
+      expect(scopeId).toBeTruthy()
+      await expect(cards.locator('fieldset.agnes-settings-modes')).toHaveAttribute(
+        'aria-describedby',
+        scopeId ?? '',
+      )
+      await expect(scope).toHaveClass(/agh-visually-hidden/)
+      await expect(
+        cards.locator(':scope > .agnes-settings-block-label').getByRole('note'),
+      ).toHaveAccessibleName(await scope.innerText())
       await expect(cards.locator('input[type="radio"]')).toHaveCount(3)
       await expect(cards.locator('input[type="radio"]:checked')).toHaveCount(0)
       await expect(cards.locator('input[type="radio"]:enabled')).toHaveCount(0)
@@ -164,8 +173,13 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
 
   await local.locator('#settings').click()
   await local.getByTestId('settings-nav-general').click()
-  await expect(local.locator('#settings-section-tabs').getByRole('tab')).toHaveText(['General', 'Voice'])
+  await expect(local.locator('#appearance-settings-pane')).toBeVisible()
+  await expect(local.locator('#settings-section-tabs')).toBeHidden()
   await expect(local.getByTestId('settings-nav-refinement-tab')).toHaveCount(0)
+  await expect(local.getByTestId('settings-nav-voice-tab')).toHaveCount(0)
+  await local.getByTestId('settings-nav-model').click()
+  await local.getByTestId('specialized-drill-voice').click()
+  await expect(local.getByTestId('settings-subpage-header')).toContainText('Voice models')
 })
 
 it('v3 home entries preserve local routes across cloud and session switches', async ({ page, runtime }) => {
@@ -613,12 +627,13 @@ test('v3 archive filter restores the same session and its conversation', async (
   await expect(page.getByTestId('conversation-turn')).toContainText('REG5_ARCHIVE_CONTENT')
 })
 
-it('v3 settings exposes four everyday pages, persistent advanced settings and legacy plugin redirects', async ({
+it('v3 settings exposes five daily entries, consolidated diagnostics and legacy plugin redirects', async ({
   page,
   runtime,
 }) => {
   test.setTimeout(180_000)
-  await preferences(page, 'zh-CN')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await preferences(page, 'zh-CN', 'dark')
   const client = await runtime.connect()
   const session = await client.session.new({
     sessionKey: randomUUID(),
@@ -630,34 +645,56 @@ it('v3 settings exposes four everyday pages, persistent advanced settings and le
   const setSection = (id: string) => local.getByTestId(`settings-nav-${id}`).click()
   const route = () => new URL(page.url()).searchParams.get('settings')
   const advancedGroup = local.getByTestId('settings-advanced')
-  const advancedSwitch = local.getByTestId('settings-advanced-switch')
-  await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
-  // A browser that never chose shows the advanced group; turning it off is remembered.
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBeNull()
-  await expect(advancedGroup).toBeVisible()
-  await setSection('general')
-  await advancedSwitch.click()
-  await expect(advancedSwitch).toHaveAttribute('aria-checked', 'false')
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBe('0')
-  await page.reload()
-  // A persisted settings URL restores its dialog after the session binding finishes.
+  const glowAnimation = () =>
+    local.locator('.empty-state-welcome').evaluate((el) => getComputedStyle(el, '::before').animationName)
+  const brand = local.locator('.empty-state-lockup .agnes-mark, .empty-state-lockup .empty-state-heading')
+  const composerFlow = () =>
+    local.locator('#composer').evaluate((el) => {
+      const style = getComputedStyle(el, '::before')
+      return [style.animationName, style.animationPlayState]
+    })
+  const brandAnimation = () =>
+    brand.evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationPlayState))
+  await page.goto(`${runtime.url}/?settings=diagnostics`)
   await expect(local.locator('#config[open]')).toBeVisible()
-  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(4)
-  await expect(advancedGroup).toHaveCount(0)
-  for (const id of ['general', 'model', 'security', 'application']) {
+  await expect(local.locator('#empty-state .empty-state-copy')).toHaveCount(1)
+  await expect.poll(brandAnimation).toEqual(['paused', 'paused'])
+  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'paused'])
+  await expect(local.locator('#empty-state')).toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('none')
+  await local.locator('#config-close').click()
+  await expect(local.locator('#empty-state')).not.toHaveAttribute('data-settings-paused', '')
+  await expect.poll(glowAnimation).toBe('home-glow-drift')
+  await expect.poll(brandAnimation).toEqual(['running', 'running'])
+  await expect.poll(composerFlow).toEqual(['home-brand-flow', 'running'])
+  await expect(brand.first()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.first()).toHaveCSS('animation-timing-function', 'linear')
+  // Both backgrounds must share a screen-space origin throughout the sweep.
+  const [markOrigin, nameOrigin] = await brand.evaluateAll((nodes) =>
+    nodes.map(
+      (node) => node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).backgroundPositionX),
+    ),
+  )
+  if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
+  expect(markOrigin).toBeCloseTo(nameOrigin, 1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('none')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
+  await expect(local.locator('#config[open]')).toBeVisible()
+  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)
+  await expect(local.getByTestId('settings-advanced-switch')).toHaveCount(0)
+  await expect(advancedGroup).toBeVisible()
+  for (const id of ['general', 'model', 'security', 'cloud-connection', 'application', 'diagnostics']) {
     await setSection(id)
     await expect.poll(route).toBe(id)
   }
-  await expect(local.getByTestId('auto-review-customize')).toHaveCount(0)
-  await setSection('general')
-  await advancedSwitch.click()
-  await expect(advancedGroup).toBeVisible()
   await setSection('security')
   await expand(local.getByTestId('auto-review-customize'))
   const reviewTools = local.getByTestId('auto-review-tools')
   await expect(reviewTools).toBeVisible()
   await expect.poll(route).toBe('security/auto-review')
-  expect(await page.evaluate(() => localStorage.getItem('agnes.settings.advanced'))).toBe('1')
   const subpage = page.url()
   await page.goBack()
   await expect(reviewTools).toBeHidden()
@@ -690,8 +727,13 @@ it('v3 settings exposes four everyday pages, persistent advanced settings and le
   await page.reload()
   await expect(local.locator('#model-settings-pane')).toBeVisible()
   await expect(addAccount).toHaveCount(0)
-  await local.locator('.config-accounts-welcome [data-provider="deepseek"]').click()
+  await local.locator('#config-add-account').click()
   await expect(addAccount).toBeVisible()
+  await local.locator('#config-provider-choices [data-provider="deepseek"]').click()
+  await expect(local.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
+    'data-account-step',
+    'connection',
+  )
   await page.goBack()
   await expect.poll(route).toBe('model')
   await expect(addAccount).toHaveCount(0)
@@ -707,55 +749,7 @@ for (const locale of ['en', 'zh-CN'])
       await preferences(page, locale, theme)
       await page.goto(runtime.url)
       await chooseWorkspace(page, runtime, locale)
-      for (const width of [1280, 390]) {
-        await page.setViewportSize({ width, height: 900 })
-        for (const id of ['agents', 'plugins', 'automation']) {
-          await homePage(page, id)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${id}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${id}-${width}`)
-        }
-        for (const tab of ['skills', 'mcp', 'review', 'market']) {
-          await homePage(page, 'plugins', tab)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${tab}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${tab}-${width}`)
-        }
-        for (const capability of ['search', 'computer-use', 'subagents']) {
-          await homePage(page, 'plugins')
-          const label = {
-            search: /^(Web search|网页搜索)/,
-            'computer-use': /^(Computer use|电脑操作)/,
-            subagents: /^(Subagents|子代理)/,
-          }[capability]!
-          await page.getByTestId('plugin-capability-settings').getByRole('button', { name: label }).click()
-          await expect(page.getByTestId(`home-page-plugins-${capability}`)).toBeVisible()
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${capability}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${capability}-${width}`)
-        }
-        await sidebar(page)
-        await settings(page, locale)
-        for (const id of ['general', 'model', 'security', 'application']) {
-          await section(page, id)
-          await translated(page)
-          expect(
-            await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
-            `${id}/${width}`,
-          ).toBe(true)
-          await accessible(page, info, `${id}-${width}`)
-        }
-        await closeSettings(page, locale)
-      }
+      await checkHomeLayouts(page, info, locale)
     })
   }
 

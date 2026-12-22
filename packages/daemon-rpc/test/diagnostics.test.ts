@@ -114,6 +114,10 @@ describe('diagnostics.export', () => {
       },
       sessionSnapshot: (key) =>
         key === 'historical' ? { lastSeq: 23, loop: { id: 'synthetic-loop', version: '1.0.0' } } : undefined,
+      exporterHealth: async () => ({
+        workerState: 'available',
+        workerHealth: { status: 'disabled', queued: 0, dropped: 1, failures: 0, seriesDropped: 1 },
+      }),
     })
     const exported = await call<DiagnosticsExportResult>(ep, '_agnes/v1/diagnostics.export', {
       sessionId: 'historical',
@@ -134,6 +138,8 @@ describe('diagnostics.export', () => {
     expect((await call(ep, '_agnes/v1/admin.observability', {})).result).toMatchObject({
       settings: { enabled: false },
       health: { status: 'disabled' },
+      workerState: 'available',
+      workerHealth: { seriesDropped: 1 },
     })
     for (const deniedAuthority of [denyPackageAdminAuthority, localWebSkinReadAuthority]) {
       authority = deniedAuthority
@@ -159,6 +165,12 @@ describe('diagnostics.export', () => {
         'E_ADMIN_READ_ONLY',
       )
     expect(() => statSync(join(home, 'observability.json'))).toThrow()
+    readOnly = false
+    const settings = { enabled: false, metricsSessionResource: true }
+    expect(await call(ep, '_agnes/v1/admin.observability', { settings })).toMatchObject({
+      result: { settings },
+    })
+    expect(await call(ep, '_agnes/v1/admin.observability', {})).toMatchObject({ result: { settings } })
     ep.conn.authKind = 'jwt'
     expect(await call(ep, '_agnes/v1/admin.observability', {})).toHaveProperty(
       'error.data.code',
@@ -408,7 +420,7 @@ describe('diagnostics.events', () => {
       await call(ep, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'one' }] }),
     ).toHaveProperty('result')
     await session.append([
-      session.ev('user/message', text('two')),
+      session.ev('user/message', text('two in `' + h.dataDir + '`.')),
       session.ev('user/message', text('three')),
       session.ev('user/message', {
         content: [
@@ -437,6 +449,7 @@ describe('diagnostics.events', () => {
         { type: 'file', name: 'private.txt', mimeType: 'text/plain', data: '[OMITTED:file:base64]' },
       ],
     })
+    expect(JSON.stringify(events)).not.toContain(h.dataDir)
     expect(JSON.stringify(events)).not.toContain('AAAA')
     expect(JSON.stringify(events)).not.toContain('cHJpdmF0ZSBjb250ZW50')
     // The end is decided by lastSeq, not by row count: a full page that reaches lastSeq is the last.
@@ -459,7 +472,13 @@ describe('diagnostics.events', () => {
     )
     for (const event of privateEvents) expect(event.data).toMatchObject({ memoryContentOmitted: true })
     expect(JSON.stringify(privateEvents)).not.toContain('MEMORY_PRIVATE_PREFERENCE_ECHO')
-    expect(privateEvents.find((event) => event.type === 'user/message')?.data).not.toHaveProperty('content')
+    const privateMessage = privateEvents.at(-1)
+    expect(privateMessage).toMatchObject({
+      type: 'x/observability/redacted-event',
+      ignorable: true,
+      data: { originalType: 'user/message' },
+    })
+    expect(privateMessage?.data).not.toHaveProperty('content')
   })
 
   it('events maxBytes cuts pages by bytes, at least one row', async () => {

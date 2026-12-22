@@ -1,8 +1,13 @@
 import type { Event, Seq } from '@agnes/core-common/types'
 import {
+  ARTIFACT_REGISTERED_EVENT,
+  type ArtifactRef,
+  generatedMediaDeliverables,
+  isSessionDeliverableTool,
   type JsonValue,
   normalize,
   type SessionDeliverableSource,
+  sessionArtifactRoots,
   type ToolCall,
   type ToolResult,
 } from '@agnes/protocol'
@@ -10,12 +15,10 @@ import { type ScanRead, scanPages } from '../log/scan-pages.js'
 import { SCAN_PAGE_MAX } from '../log/storage.js'
 import { TurnProjection, turnAt } from './turns.js'
 
-/** The tool whose results name a session's presented files. */
-const PRESENT_TOOL = 'present'
 const TOOL_ROWS = ['tool/call', 'tool/result']
 const TURN_ROWS = ['turn/start', 'turn/end']
 
-type Call = { seq: Seq; present: boolean }
+type Call = { seq: Seq; name: string }
 type Result = { seq: Seq; toolUseId: string; structured?: JsonValue }
 type Range = { lane: string; afterSeq: Seq; toSeq: Seq }
 type Page = { upto: Seq; items: SessionDeliverableSource[] }
@@ -25,8 +28,27 @@ type PageOptions = { limit: number; fits: (items: SessionDeliverableSource[]) =>
 const toolRow = (row: Event): Event | undefined =>
   typeof row.surfaceOp === 'object' ? undefined : normalize(row)
 
+async function registeredByCall(read: ScanRead<Event>, lane: string, callSeq: Seq, resultSeq: Seq) {
+  const artifacts: ArtifactRef[] = []
+  if (resultSeq === callSeq + 1) return artifacts
+  // The generating tool may omit artifacts from model feedback even though it registered their bytes.
+  for await (const rows of scanPages(read, {
+    lane,
+    type: ARTIFACT_REGISTERED_EVENT,
+    fromSeq: callSeq + 1,
+    toSeq: resultSeq - 1,
+  })) {
+    for (const row of rows) {
+      if (row.sourceEventSeqs?.length !== 1 || row.sourceEventSeqs[0] !== callSeq) continue
+      const [ref] = sessionArtifactRoots(row) ?? []
+      if (ref?.size !== undefined) artifacts.push({ ...ref, size: ref.size })
+    }
+  }
+  return artifacts
+}
+
 /**
- * The `present` calls whose latest result is in (afterSeq, toSeq], in result order. Calls and results
+ * The deliverable calls whose latest result is in (afterSeq, toSeq], in result order. Calls and results
  * pair as the UI projection pairs tool nodes: a result belongs to the latest call with its toolUseId,
  * and a later result for that call replaces an earlier one. With page options, stop at a result
  * boundary and project only through that cut; a later page can replace a call by callSeq again.
@@ -78,8 +100,7 @@ export async function projectDeliverableSources(
             const event = toolRow(row)
             if (event?.type !== 'tool/call') continue
             const data = event.data as ToolCall
-            if (wanted.delete(data.toolUseId))
-              calls.set(data.toolUseId, { seq: event.seq, present: data.name === PRESENT_TOOL })
+            if (wanted.delete(data.toolUseId)) calls.set(data.toolUseId, { seq: event.seq, name: data.name })
           }
           if (wanted.size === 0) break
         }
@@ -88,15 +109,28 @@ export async function projectDeliverableSources(
       const event = toolRow(row)
       if (event?.type === 'tool/call') {
         const data = event.data as ToolCall
-        calls.set(data.toolUseId, { seq: event.seq, present: data.name === PRESENT_TOOL })
+        calls.set(data.toolUseId, { seq: event.seq, name: data.name })
       } else if (event?.type === 'tool/result') {
         const data = event.data as ToolResult
         const owner = calls.get(data.toolUseId)
-        if (!owner?.present) continue
+        if (!owner || !isSessionDeliverableTool(owner.name)) continue
+        let structured = data.structured
+        if (owner.name !== 'present') {
+          if (
+            data.isError ||
+            event.origin !== `tool:${owner.name}` ||
+            event.sourceEventSeqs?.length !== 1 ||
+            event.sourceEventSeqs[0] !== owner.seq
+          )
+            continue
+          const artifacts = await registeredByCall(read, lane, owner.seq, event.seq)
+          structured = generatedMediaDeliverables(owner.name, data, lane, artifacts)
+          if (!structured) continue
+        }
         const result = {
           seq: event.seq,
           toolUseId: data.toolUseId,
-          ...(data.structured === undefined ? {} : { structured: data.structured }),
+          ...(structured === undefined ? {} : { structured }),
         }
         paired.set(owner.seq, result)
         if (page) history.push([owner.seq, result])

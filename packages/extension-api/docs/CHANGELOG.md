@@ -4,6 +4,19 @@ API additions require a minor version; removals or semantic changes require a ma
 
 ## Unreleased
 
+Journal-admitted session effect services of a plugin row declaring `wake: true` receive
+`ServiceContext.wake`. Its target is bound by the Host to the invocation's session, actor,
+producer activation and generation. Queries and profile services receive no binding port;
+retained ports expire when the invocation ends. Subsequent delivery uses the existing durable
+system-input wake path, without owner-identity input or additional approval authority.
+
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
+
 - `ProcessExit` may carry `detachedOutput: true`. The Host's process port now stops capturing a
   non-PTY process's output about a second after the process exits when something outside the
   process tree it stopped (such as a daemon that moved to its own session) still holds the pipes,
@@ -32,6 +45,14 @@ API additions require a minor version; removals or semantic changes require a ma
 - Persistence providers can record an unbounded child's admission reservation in
   `ChildTaskRecord.unboundedFloorMicro`. This optional field keeps the original
   grant available when another caller uses a different fan-out limit.
+- Tool providers can resolve a path and its default against their working directory
+  with `relativeTo: 'cwd'`. The built-in reader supplies source-derived lexical facts for
+  credentials masked on continuation pages. Core identifies its original
+  results with `builtinReadPage` on the result hook.
+- Projection readers can request a fresh current-lane replay with
+  `readOwn(name, { currentLaneOnly: true })`. Concurrent reads each observe the
+  ledger through the sequence they captured.
+
 - Managed input admission accepts a channel receipt (`ownerMessage`) or a turn end
   (`recoveryContinuation`). Callers with an unverified continuation receive
   `recoveryUnknown` with reason `recoveryUnverified`. `inputResult` reports
@@ -40,6 +61,98 @@ API additions require a minor version; removals or semantic changes require a ma
   with reason `legacySourceUnknown` have been removed. Supply a recorded receipt
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
+
+## 5.32.0
+
+- Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI
+  components (with empty `actionIds` and `actions`, literal static data, and exact manifest
+  `fallback`/`propsSchema`/`maxPropsBytes` validation) alongside native `detail-card`.
+- Added optional `supportsCustomNavigationCard?: true` capability probe to `BoundWakes`.
+- Added fail-closed `UNDECLARED_CUSTOM_COMPONENT` validation signal so undeclared custom
+  navigation cards downgrade safely without dropping wake delivery.
+
+## 5.31.0
+
+- Re-exported `NavigationCardPayload` and `NavigationCardTarget` from `@agnes/protocol` for read-only
+  inline detail-card navigation cards.
+- Added optional `navigationCard?: NavigationCardPayload` to `BoundWakeInput` and optional
+  `supportsNavigationCard?: true` capability probe to `BoundWakes`.
+- Documented the optional `ToolResult.details.navigationCard` convention while preserving
+  `ToolResult.details?: JsonValue`.
+
+- Bundle-bearing plugin packages may declare optional package-level `agnes.sharedTools` (1 to 128
+  unique tool names matching `^[A-Za-z_][A-Za-z0-9_]{0,63}$`). Declared shared tools are statically
+  validated against tool-injecting plugin capability declarations, sealed into `capabilityHash`,
+  persisted across lockfile and runtime snapshots, and remain visible in session tool scopes even
+  when none of the package's bundles are active.
+- Built-in `skill_read` and `skill_read_file` tools return structured JSON outputs alongside their
+  readable text.
+
+- Reviewed additive UI task handoffs provide optional `ServiceContext.handoff` only to the
+  declared, server-admitted start effect. It carries the verified task reference and target
+  ordinary session, plus `bindWake()` for that session's first system input. Caller parameters
+  cannot create the port, change its target or authorize later writes. Other service invocations
+  receive no handoff port. Use matching Host and client builds for the reviewed handoff declaration.
+
+## 5.30.0
+
+- Add optional tool result policies, a Host-bound paged reference reader and read-only compaction capability pins. Existing tools and engines may omit these fields.
+
+## 5.29.0
+
+- `ExtensionContext.info.stateDir` is an optional private directory for a plugin package in the
+  current profile. The Host creates it, readable only by its owner, the first time a plugin reads
+  it; the path stays the same across package versions and the directory is kept when the package
+  is uninstalled. Built-in extensions do not receive it and keep using their profile data directory.
+- `SessionRef.principal` is the optional owner of the session, resolved by the Host from the same
+  source as session history. It is absent when the owner is unknown and is never empty. It is data
+  about the session, not an authorization grant by itself.
+
+## 5.28.0
+
+- A registered `tool_result` handler can return a structured `reminder` with a reason code,
+  rule identifiers and an optional redaction flag. Core delivers fixed platform text after
+  the batch settles. A Host-granted `tool_call` timeout can now reach 3,500 ms.
+- Core supplies declared workspace paths to tool-call hooks and the registered tool's optional
+  `authenticationArgs` on result hooks, resolving declared paths during direct tool-call review.
+- Conditional creates can pass the original lexical path as the optional fourth argument to
+  `ToolContext.fs.writeVersioned`. The first argument identifies the resolved destination.
+  Memory file providers that delegate creates should forward both arguments to the workspace
+  port so it can verify the binding at the write. Existing three-argument calls remain supported.
+  Conditional writers can set `ToolContext.fs.bindsCreatePath` to advertise support for both
+  destination spellings even through wrappers. Workspace and memory adapters propagate this
+  capability. `supportsBoundCreate(fs)` recognizes the four-parameter `writeVersioned` method
+  on older hosts. Three-parameter create methods receive the lexical name.
+- The public `redactionEdits` and `redactionEditSteps` helpers return ordered source-coordinate
+  replacements, accept an optional scan limit and raise a `RangeError` when their redaction
+  index exceeds it. For page indexing, pass `{ secretsOnly: true }` as the third argument to
+  `redactionEdits` to retain secret spans in original text coordinates. ANSI formatting consumes
+  no secret spans.
+- `checkToolDef` accepts up to 32 top-level string fields annotated with `x-agnes-authentication`,
+  with names up to 64 UTF-16 code units.
+- `session.readImages` accepts an optional `max_edge` of 8 through 1456 pixels for each requested rendition.
+
+## 5.27.0
+
+- `ChannelAdapter.renderPassiveReply` opts a provider into replying only to completed turns started by a
+  single inbound input in its bound direct chat. Resolve the supplied `commandId` and source content to the
+  exact authenticated platform message and return it in `ChannelMessage.replyTo`. `canSendPassiveReply` can
+  reject expired or definitively refused replies before send and recovery. Existing providers retain their
+  session mirroring behavior.
+
+## 5.26.0
+
+### Added
+
+All additions are optional; `^5.0.0` ranges admit 5.26.0, and channel plugins that use the new helpers, v2 instance fields, or `provides: ['channel']` should declare `apiRange: "^5.26.0"`.
+
+- Decoupled profile-level `ChannelInstance` v2 fields (`label`, `mode: 'shared' | 'dedicated'`, `allowedWorkspaces`, `unboundPolicy: 'guide' | 'auto-create' | 'silent'`, optional `workspace` and `agent`), attachment collaboration modes (`ChannelAttachmentMode`: `'sync' | 'notify-approve' | 'context-only'`, `ChannelAttachmentVerbosity`: `'concise' | 'verbose'`), optional `ChannelRuntime.reconfigure?(next)` and `ProfileManagedDefinition.reconfigure?`, and `ChannelRuntime.binding('update', ...)`.
+- Optional `ChannelManifest.credentials.fields` UI metadata (localized labels, placeholders, HTTPS documentation links) and first-class `provides: ['channel']` package capability declaration.
+- Channel authoring helpers: `splitChannelText(text, maxChars)` and `ChannelMediaFetchError` / `CHANNEL_MEDIA_FETCH_ERROR_CODES` / `isChannelMediaFetchError` exported from `@agnes/extension-api` and `@agnes/extension-api/channel-contract`, plus `safeFetchPublicMedia(url, opts)` (HTTPS-only, fail-closed public DNS/IP filtering, IP-pinned TLS connection, no redirects, streaming byte cap, sanitized error codes) exported from `@agnes/plugin-runtime/channel-contract`.
+- Testkit `channelConformance({ createProvider, fakeGateway })` exported from `@agnes/extension-api/testkit` verifying manifest validity, manifest identity, capability ceilings, multi-instance isolation, abort/disconnect epoch fencing, duplicate `eventId` preservation, and safe outbound/error handling.
+- Optional declarative interactive channel authentication (`ChannelManifest.auth?: { modes, default, credentialKeys }`, `ChannelProvider.startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>`, `ChannelAuthFlow`, `ChannelAuthStep`, `ChannelAuthPublicStep`, `ChannelAdapterLog`). Plaintext credentials returned by `completed` are persisted directly by the Host into the encrypted secret store under an authorized `secret://<ns>/*` grant; RPC/client callers receive only `credentialRefs` and non-sensitive `accountMeta`.
+- Optional per-instance bounded checkpoint storage (`ConnectOptions.checkpoint?: ChannelCheckpointPort`, max 64 KiB serialized UTF-8 and max nesting depth 8, retired-instance fenced and cleared on instance deletion, credential rotation, or package state clear) and real-time transport state reporting (`ConnectOptions.onStateChange?: (update: ChannelTransportStateUpdate) => void` with `ChannelTransportState`, sanitized `code`, live liveness propagation, and fail-closed `'auth-expired'` reconnect/outbound halting).
+- Optional outbound attachment bounds on `ChannelManifest.limits` (`maxAttachmentBytes?: number` and `allowedAttachmentMimes?: string[]`) enabling session-scoped outbound artifact hydration with hard 20 MiB runtime capping, filename sanitization, and automatic text fallback when unavailable, unauthorized, oversized, or disallowed.
 
 ## 5.25.0
 
@@ -773,6 +886,13 @@ Adds optional `ToolPolicyDecision.allowedBy`. The command-table floor sets it to
 
 
 ## Unreleased
+
+- A command provider that reports execution supplies `exitCode`, `signal`, `timedOut` and
+  `providerExecuted: true` together. Tools without an execution receipt omit all four keys.
+  Use `ToolResult & { ... }` when adding plugin-specific fields to the result union.
+- A local POSIX `openProcess` request can supply its full `oneShotScript` at launch. The
+  returned `stdinSealed: true` handle rejects further writes. Jobs check the acknowledgement
+  before using the streaming input path on older providers.
 
 ### Added (protocol, additive)
 

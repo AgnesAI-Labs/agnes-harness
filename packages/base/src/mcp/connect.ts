@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Stream } from 'node:stream'
+import type { ActionDispatch } from '@agnes/extension-api'
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 // SSEClientTransport is the legacy pre-2025-03-26 MCP SSE transport. The SDK marks it @deprecated in
@@ -19,6 +21,7 @@ import {
   McpError,
   PaginatedResultSchema,
   ResourceListChangedNotificationSchema,
+  ToolSchema as SdkToolSchema,
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { normalizeRemoteInputSchema } from '../mcp-json-schema.js'
@@ -37,6 +40,18 @@ import { observeStdioStartup } from './stdio-diagnostics.js'
 import { type CloseObservableTransport, observeTransportDisconnect } from './transport-health.js'
 
 export type { McpHttpAuthorizer } from './authorize.js'
+
+// The SDK may await credential lookup between callTool and transport.send. Keep
+// each call's permit local to its async chain through the final stdio/HTTP write.
+const actionSend = new AsyncLocalStorage<{ name: string; permit: ActionDispatch }>()
+async function checkSend(message: unknown) {
+  const action = actionSend.getStore()
+  if (!action) return
+  const rpc = message as { method?: string; params?: { name?: string; arguments?: unknown } } | null
+  if (rpc?.method !== 'tools/call' || rpc.params?.name !== action.name)
+    throw new McpCallError('not_sent', 'Physical MCP action does not match the approved call')
+  return action.permit.beforeSend(rpc.params.arguments)
+}
 
 type SdkTool = {
   name: string
@@ -80,7 +95,7 @@ type SdkClient = {
     params: { name: string; arguments: Record<string, unknown> },
     schema: undefined,
     options: { signal: AbortSignal; timeout?: number },
-  ): Promise<{ content: unknown[]; isError?: boolean | undefined }>
+  ): Promise<{ content: unknown[]; structuredContent?: unknown; isError?: boolean | undefined }>
   close(): Promise<void>
 }
 
@@ -118,6 +133,7 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
   'cookie',
   'mcp-session-id',
 ])
+const toolSendCheck = new AsyncLocalStorage<() => void>()
 
 function aborted(): DOMException {
   return new DOMException('MCP operation aborted', 'AbortError')
@@ -162,6 +178,14 @@ function policedHttpFetch(
     let url = input instanceof URL ? input : new URL(String(input))
     let requestInit = init
     let redirectsFollowed = 0
+    const sendCheck = toolSendCheck.getStore()
+    const checkToolSend =
+      sendCheck &&
+      init?.method === 'POST' &&
+      typeof init.body === 'string' &&
+      (JSON.parse(init.body) as { method?: string }).method === 'tools/call'
+        ? sendCheck
+        : undefined
     for (;;) {
       // Deliberately per-hop, not sticky: `crossOrigin` compares this hop's target against the
       // *original* origin every time, recomputed from the untouched `requestInit`/`init`, rather
@@ -175,6 +199,21 @@ function policedHttpFetch(
       const hopInit: RequestInit = crossOrigin
         ? { ...requestInit, headers: withoutHeaders(requestInit?.headers, strippedOnCrossOrigin) }
         : { ...requestInit }
+      // OAuth and SDK header preparation can yield after the adapter's first check.
+      // Retrying a redirect after sending once must retain an unknown-outcome error.
+      if (checkToolSend && redirectsFollowed) {
+        try {
+          checkToolSend()
+        } catch {
+          throw new Error('MCP tool review changed during redirection')
+        }
+      } else checkToolSend?.()
+      if (actionSend.getStore()) {
+        if (redirectsFollowed || typeof hopInit.body !== 'string')
+          throw new McpCallError('not_sent', 'Unbound MCP action destination')
+        const check = await checkSend(JSON.parse(hopInit.body))
+        check?.()
+      }
       const response = await deploymentFetch(url, { ...hopInit, redirect: 'manual' })
       const location = response.headers.get('location')
       const isRedirect = REDIRECT_STATUSES.has(response.status) && location !== null
@@ -261,24 +300,26 @@ async function bounded<T>(
 const realSdk: McpSdkDeps = {
   createClient: () => {
     const client = new Client({ name: 'agnes', version: '0.0.0' }, { capabilities: { elicitation: {} } })
-    const refusedRoots = new WeakMap<object, SdkTool[]>()
+    const refusedRoots = new WeakMap<object, Map<number, SdkTool>>()
     const request = client.request.bind(client)
     client.request = ((...args: Parameters<Client['request']>) => {
       const [input, schema, options] = args
       if (schema !== ListToolsResultSchema) return request(input, schema, options)
-      const refused: SdkTool[] = []
+      const refused = new Map<number, SdkTool>()
       // Normalize or refuse each root before the unchanged SDK page validator runs.
       // Refused roots return to the Host's catalog admission for visible skip reasons.
       const admitted = PaginatedResultSchema.transform((page) => {
         if (!Array.isArray(page.tools)) return page
         return {
           ...page,
-          tools: page.tools.flatMap((tool: SdkTool) => {
+          tools: page.tools.flatMap((tool: SdkTool, index: number) => {
             if (!tool || typeof tool !== 'object') return [tool]
             try {
-              return [{ ...tool, inputSchema: normalizeRemoteInputSchema(tool.inputSchema) }]
+              const inputSchema = normalizeRemoteInputSchema(tool.inputSchema)
+              SdkToolSchema.shape.inputSchema.parse(inputSchema)
+              return [{ ...tool, inputSchema }]
             } catch {
-              refused.push(tool)
+              refused.set(index, tool)
               return []
             }
           }),
@@ -304,8 +345,14 @@ const realSdk: McpSdkDeps = {
       connect: (transport) => client.connect(transport as Parameters<typeof client.connect>[0]),
       async listTools(params) {
         const page = await client.listTools(params)
+        const refused = refusedRoots.get(page)
+        const accepted = page.tools[Symbol.iterator]()
+        const rows = Array.from(
+          { length: page.tools.length + (refused?.size ?? 0) },
+          (_, index) => refused?.get(index) ?? accepted.next().value!,
+        )
         return {
-          tools: [...page.tools, ...(refusedRoots.get(page) ?? [])].map((tool) => ({
+          tools: rows.map((tool) => ({
             name: tool.name,
             ...(tool.description === undefined ? {} : { description: tool.description }),
             inputSchema: tool.inputSchema,
@@ -358,6 +405,7 @@ const realSdk: McpSdkDeps = {
           throw new TypeError('MCP tool result isError is not a boolean')
         return {
           content,
+          structuredContent: result.structuredContent,
           ...(isError === undefined ? {} : { isError }),
         }
       },
@@ -384,13 +432,22 @@ const realSdk: McpSdkDeps = {
 function stdioTransport(cfg: McpServerConfig, deps: McpSdkDeps): SdkTransport {
   const [command, ...args] = cfg.cmd ?? []
   if (!command) throw new TypeError(`MCP server ${cfg.id} has no stdio cmd`)
-  return deps.createStdioTransport({
+  const transport = deps.createStdioTransport({
     command,
     args,
     stderr: 'pipe',
     ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
     env: { ...(cfg.baseEnv ?? deps.defaultEnvironment()), ...(cfg.env ?? {}) },
   })
+  const sending = transport as SdkTransport & { send?(message: unknown, ...args: unknown[]): Promise<void> }
+  const send = sending.send?.bind(transport)
+  if (send)
+    sending.send = async (message, ...rest) => {
+      const check = await checkSend(message)
+      check?.()
+      return send(message, ...rest)
+    }
+  return transport
 }
 
 type HttpAuthorization = Readonly<{ authorizer: McpHttpAuthorizer; onRefusal(error: unknown): void }>
@@ -685,12 +742,20 @@ export async function connectMcp(
         throw new McpCallError('not_sent', error instanceof Error ? error.message : 'invalid arguments')
       }
       if (opts.signal.aborted) throw new McpCallError('not_sent', 'cancelled before the request was sent')
+      const { actionDispatch } = opts
       let result: Awaited<ReturnType<SdkClient['callTool']>>
       try {
-        result = await client.callTool(params, undefined, {
-          signal: opts.signal,
-          ...(opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs }),
-        })
+        const send = () =>
+          client.callTool(params, undefined, {
+            signal: opts.signal,
+            ...(opts.timeoutMs === undefined ? {} : { timeout: opts.timeoutMs }),
+          })
+        opts.assertCurrent?.()
+        const reviewed = () => (opts.assertCurrent ? toolSendCheck.run(opts.assertCurrent, send) : send())
+        result = await (actionDispatch
+          ? actionSend.run({ name, permit: actionDispatch }, reviewed)
+          : reviewed())
+        if (!result.isError) actionDispatch?.received(result.structuredContent)
       } catch (error) {
         // The SDK refuses with this before it writes the request: the transport is already gone.
         if (error instanceof Error && error.message === 'Not connected')

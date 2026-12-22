@@ -5,8 +5,9 @@ import type { McpRowRuntime } from './mcp-row-runtime.js'
 const announcedConnecting = new WeakMap<object, Set<string>>()
 
 /**
- * A turn waits only boundedly for a newly enabled MCP server (`FIRST_ATTEMPT_TIMEOUT_MS`). A server
- * still connecting after that starts the turn without its tools; this writes one quiet session
+ * A newly enabled server is joined for at most `FIRST_ATTEMPT_TIMEOUT_MS`. A cold restore does not
+ * spend that wait on an unrelated server. A server still connecting after its deadline starts the
+ * turn without its tools; this writes one quiet session
  * notice naming it, so a missing tool is explained rather than silent. A diagnostic row: never part
  * of the model's view, and a failed write never blocks the turn.
  */

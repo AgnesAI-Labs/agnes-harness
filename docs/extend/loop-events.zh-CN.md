@@ -10,7 +10,7 @@
 | `after_model_response` | 观察模型文本、思考内容和停止原因 |
 | `before_tool_call` | 沿用 `tool_call`，允许或拒绝调用 |
 | `after_tool_result` | 沿用 `tool_result`，转换工具结果 |
-| `turn_end` | 观察账本提交后的回合结束原因 |
+| `turn_end` | 观察账本提交后的回合结束原因；自 Extension API 5.23.0 起也是 `HOOK_TABLE` 中的只读观察 hook（携带 `{ turn, reason, endSeq }`） |
 
 ```ts
 import type { LoopEventsPluginContext } from '@agnes/extension-api'
@@ -29,6 +29,8 @@ export const plugin = {
 自定义循环通过 `LoopContext.model`、`tools`、`events.finish` 获得相同处理。`before_step` 与 `turn_stopping` 钩子、verifier 和 repair 决策同样是平台边：对所有循环生效，分别在端口打开 step 时和 `events.finish('completed')` 时执行。运行时还提供 `events.dispatch`，用于显式边界；不要在自动发出事件的操作周围重复调用。为兼容旧测试端口，该字段在类型中为可选。自定义 wire 请求只接受协议支持的采样字段和输出上限，不支持的补丁明确失败。
 
 参见[工具运行时与策略](tool-runtime.zh-CN.md)。
+
+循环直接派发 `before_tool_call` 时，Core 从注册表读取工具定义，校验参数，并在调用监听器前检查会话策略和角色继承的权限上限。Core 预检声明的路径并向审查方提供解析后的资源标识。调用和结果钩子都能收到工具参数模式中声明的认证字段名。策略拒绝时返回 `allow: false`。
 
 ## 人工控制
 

@@ -6,7 +6,7 @@ import { dataDir as defaultDataDir } from '@agnes/host-common/paths'
 import { demoProvider } from '@agnes/host-common/profile/demo'
 import { mergeIsolation } from '@agnes/host-common/profile/isolation'
 import type { LockState, ProfileInputs, RuntimeProfileManifest } from '@agnes/host-common/profile/types'
-import { readInstalledBundlesAsync } from '@agnes/host-providers/profile/bundles-reader'
+import { readInstalledBundleCatalogAsync } from '@agnes/host-providers/profile/bundles-reader'
 import { AGH_DIR } from '@agnes/protocol'
 import { parse as parseYaml } from 'yaml'
 import { readBundleSelection } from './bundle-selection.js'
@@ -20,12 +20,15 @@ import { readBundleSelection } from './bundle-selection.js'
  */
 export type ConfigurationProfileInputsOptions = {
   home: string
+  /** Explicit data directory override when a launcher supplies `--data-dir`. */
+  dataDir?: string
   /** Fixed startup workspace identity for workspace-owned profile configuration. */
   workspaceRoot: string
   profile: string
   agnesVersion: string
   /** Test seam: an explicit lock wins over the profile's own agnes-lock.json. */
   lock?: LockState
+  beforeReadPackageLock?(dataDir: string): Promise<void>
   /** Opt in to the teaching route for an unconfigured, fresh local-dev installation only. */
   demoFallback?: boolean
   /** Host configuration overlay; it never contains a credential value. */
@@ -95,6 +98,9 @@ export async function readConfigurationProfileInputs(
     join(options.workspaceRoot, AGH_DIR, 'profile.local.yaml'),
   )
 
+  let userLayer = mergeConfiguration(profile, user, options.configuration)
+  const configuredDataDir = options.dataDir ?? userLayer?.dataDir ?? defaultDataDir(options.home)
+  if (options.lock === undefined) await options.beforeReadPackageLock?.(configuredDataDir)
   // A supplied lock is a test seam and wins over the profile's lockfile. If no lockfile exists,
   // leave the lock key absent so the resolver sees the same empty-lock fallback as CLI boot.
   const installedLock =
@@ -107,7 +113,6 @@ export async function readConfigurationProfileInputs(
       : undefined
   const lock = options.lock ?? projected?.lock
   const adminBundles = readBundleSelection(profileDir).bundles
-  let userLayer = mergeConfiguration(profile, user, options.configuration)
   const adapterSelected = (layer: Partial<RuntimeProfileManifest> | undefined) =>
     layer?.providers?.['model-adapter'] !== undefined
   if (
@@ -125,21 +130,26 @@ export async function readConfigurationProfileInputs(
     !userLayer?.bundles?.length
   )
     userLayer = { ...userLayer, name: profile, provider: demoProvider() }
-  const configuredDataDir = userLayer?.dataDir ?? defaultDataDir(options.home)
   const dataDir =
     configuredDataDir === '~'
       ? options.home
       : configuredDataDir.startsWith('~/')
         ? join(options.home, configuredDataDir.slice(2))
         : configuredDataDir
-  const bundleCatalog = installedLock
-    ? await readInstalledBundlesAsync(installedLock, dataDir, profile)
+  const installedBundles = installedLock
+    ? await readInstalledBundleCatalogAsync(installedLock, dataDir, profile)
     : undefined
+  const bundleCatalog = installedBundles?.bundles
+  const packageSharedTools =
+    installedBundles && Object.keys(installedBundles.packageSharedTools).length > 0
+      ? installedBundles.packageSharedTools
+      : undefined
 
   return {
     builtin: profile,
     adminBundles,
     ...(bundleCatalog ? { bundleCatalog } : {}),
+    ...(packageSharedTools ? { packageSharedTools } : {}),
     ...(userLayer === undefined ? {} : { user: userLayer }),
     ...(local === undefined ? {} : { local }),
     ...(lock === undefined ? {} : { lock }),

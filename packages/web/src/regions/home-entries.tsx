@@ -9,8 +9,8 @@ import {
   resolveHomeEntry,
 } from '@agnes/web-client'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, Icon, type IconName, icons, Menu, Tooltip } from '@agnes/web-ui'
-import { type ReactNode, useSyncExternalStore } from 'react'
+import { Button, Icon, type IconName, icons, Menu, Tooltip, useBadgePresence } from '@agnes/web-ui'
+import { type ReactElement, type ReactNode, useSyncExternalStore } from 'react'
 import { type PluginUiCard, pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiMenu, pluginUiLabels, pluginUiMenuItems } from '../declarative-ui/presentation.js'
 import { useWorkLaunchQuiet } from '../pages/work-launch.js'
@@ -26,12 +26,23 @@ function EntryBadge({
   spelled?: boolean
 }) {
   const count = useSyncExternalStore(badge.subscribe, badge.getSnapshot)
-  if (!(count > 0)) return null
-  if (spelled) return <span className="home-entry-badge">{label(count)}</span>
+  const { value, leaving } = useBadgePresence(count)
+  if (value <= 0) return null
   return (
-    <span className="home-entry-badge" title={label(count)}>
-      <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
-      <span className="visually-hidden">{label(count)}</span>
+    <span
+      className="home-entry-badge"
+      title={spelled || leaving ? undefined : label(value)}
+      aria-hidden={leaving || undefined}
+      data-badge-motion={leaving ? 'leaving' : 'entering'}
+    >
+      {spelled ? (
+        label(value)
+      ) : (
+        <>
+          <span aria-hidden="true">{value > 99 ? '99+' : value}</span>
+          <span className="visually-hidden">{label(value)}</span>
+        </>
+      )}
     </span>
   )
 }
@@ -41,6 +52,10 @@ const entryIcon = (entry: HomeEntry): IconName =>
 
 const entryLabel = (entry: HomeEntry, t: Translate): string =>
   entry.subtitleKey ? `${t(entry.titleKey)} · ${t(entry.subtitleKey)}` : t(entry.titleKey)
+
+/** Sidebar nav items only show hover/focus tooltips when the rail is collapsed to icon-only width. */
+const collapsedTooltipTitle = (label: string) => () =>
+  typeof document !== 'undefined' && document.body.classList.contains('sidebar-collapsed') ? label : ''
 
 /** The home entries above the session list: the three built-in pages, then the ones plugins add. */
 export function HomeEntriesNav({
@@ -66,9 +81,14 @@ export function HomeEntriesNav({
   const quiet = useWorkLaunchQuiet()
   useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
   const application = applicationIdentity.getSnapshot()
-  const nav = effectiveApplication()?.presentation?.navigation
-  const activePackage = effectiveApplication() ? application?.selection?.packageId : undefined
+  const adopted = effectiveApplication()
+  const nav = adopted?.presentation?.navigation
+  const activePackage = adopted ? application?.selection?.packageId : undefined
+  const additivePages = homeEntries
+    .additivePages()
+    .filter(({ ref }) => !activePackage || !ref.startsWith(`${activePackage}#`))
   let entries = homeEntries.entries().filter((entry) => {
+    if (homeEntries.isAdditive(entry)) return false
     if (nav?.hideBuiltin?.some((id) => id === entry.id)) return false
     const owner = application?.candidates.find(
       (candidate) => resolveHomeEntry(`${candidate.packageId}#${entry.id}`) === entry,
@@ -78,7 +98,7 @@ export function HomeEntriesNav({
   const references = new Map(
     (nav?.entries ?? []).flatMap((ref) => {
       const entry = resolveHomeEntry(ref)
-      return entry ? [[entry.id, ref] as const] : []
+      return entry && entries.includes(entry) ? [[entry.id, ref] as const] : []
     }),
   )
   const order = [...references.keys()]
@@ -90,60 +110,86 @@ export function HomeEntriesNav({
     })
     .map((entry, order) => ({ ...entry, order }))
   const { inline, more } = homeEntryGroups(entries)
-  const isCurrent = (entry: HomeEntry) =>
-    !quiet &&
-    !ui.sidebar &&
-    requested?.id === entry.id &&
-    (!requested.pageRef || resolveHomeEntry(requested.pageRef) === homeEntries.get(entry.id))
-  const open = (entry: HomeEntry) => {
+  const daily = new Set(['plugins', 'agents', 'automation'])
+  const grouped = !order.length && inline.some((entry) => daily.has(entry.id))
+  const currentEntry = requested?.pageRef
+    ? resolveHomeEntry(requested.pageRef)
+    : requested
+      ? homeEntries.get(requested.id)
+      : undefined
+  const isCurrent = (entry: HomeEntry, ref?: string) => {
+    const canonical = ref ? resolveHomeEntry(ref) : homeEntries.get(entry.id)
+    return !quiet && !ui.sidebar && currentEntry !== undefined && currentEntry === canonical
+  }
+  const open = (entry: HomeEntry, ref = references.get(entry.id)) => {
     pluginUiEntries.close('sidebar')
-    const ref = references.get(entry.id)
     if (ref) homeNavigation.openRef(ref)
     else homeNavigation.open(entry.id)
     onSelect?.()
   }
-  if (!entries.length && !children && !sidebarExtensions.length) return null
+  const wrapCollapsedTooltip = (
+    title: string,
+    node: ReactElement<{ 'aria-describedby'?: string | undefined }>,
+    key?: string,
+  ) => (
+    <Tooltip key={key} title={collapsedTooltipTitle(title)}>
+      {node}
+    </Tooltip>
+  )
+  const renderEntry = (entry: HomeEntry, ref?: string) => (
+    <Tooltip key={ref ?? entry.id} title={collapsedTooltipTitle(entryLabel(entry, t))}>
+      <Button
+        appearance="ghost"
+        className="home-entry"
+        data-secondary={grouped && !daily.has(entry.id) ? 'true' : undefined}
+        data-testid={`home-entry-${entry.id}`}
+        aria-label={entryLabel(entry, t)}
+        aria-current={isCurrent(entry, ref) ? 'page' : undefined}
+        onClick={() => open(entry, ref)}
+      >
+        <Icon name={entryIcon(entry)} />
+        <span className="home-entry-label">
+          {t(entry.titleKey)}
+          {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
+        </span>
+        {entry.badge && (
+          <EntryBadge
+            badge={entry.badge}
+            spelled={entry.id === 'plugins'}
+            label={(count) =>
+              entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
+            }
+          />
+        )}
+      </Button>
+    </Tooltip>
+  )
+  if (!entries.length && !additivePages.length && !children && !sidebarExtensions.length) return null
   const navigation =
-    entries.length > 0 || children ? (
-      <nav className="home-entries" aria-label={t('home.entries.nav')} data-testid="home-entries">
-        {inline.map((entry) => (
-          <Tooltip key={entry.id} title={entryLabel(entry, t)}>
-            <Button
-              appearance="ghost"
-              className="home-entry"
-              data-testid={`home-entry-${entry.id}`}
-              aria-label={entryLabel(entry, t)}
-              aria-current={isCurrent(entry) ? 'page' : undefined}
-              onClick={() => open(entry)}
-            >
-              <Icon name={entryIcon(entry)} />
-              <span className="home-entry-label">
-                {t(entry.titleKey)}
-                {entry.subtitleKey && <span className="home-entry-sub">{t(entry.subtitleKey)}</span>}
-              </span>
-              {entry.badge && (
-                <EntryBadge
-                  badge={entry.badge}
-                  spelled={entry.id === 'plugins'}
-                  label={(count) =>
-                    entry.id === 'plugins' ? t('home.entry.plugins.pending', { count }) : String(count)
-                  }
-                />
-              )}
-            </Button>
-          </Tooltip>
-        ))}
-        {more.length > 0 && (
-          <Tooltip title={t('home.entry.more')}>
+    entries.length > 0 || additivePages.length > 0 || children ? (
+      <nav
+        className={!adopted && additivePages.length ? 'home-entries home-entries--additive' : 'home-entries'}
+        aria-label={t('home.entries.nav')}
+        data-testid="home-entries"
+      >
+        {inline.map((entry) => renderEntry(entry, references.get(entry.id)))}
+        {more.length > 0 &&
+          wrapCollapsedTooltip(
+            t('home.entry.more'),
             <Menu
               label={t('home.entry.more')}
               trigger={
                 <Button
                   appearance="ghost"
                   className="home-entry"
+                  data-secondary={grouped ? 'true' : undefined}
                   data-testid="home-entry-more"
                   aria-label={t('home.entry.more')}
-                  aria-current={ui.sidebar || more.some(isCurrent) ? 'page' : undefined}
+                  aria-current={
+                    ui.sidebar || more.some((entry) => isCurrent(entry, references.get(entry.id)))
+                      ? 'page'
+                      : undefined
+                  }
                 >
                   <Icon name="ellipsis" />
                   <span className="home-entry-label">{t('home.entry.more')}</span>
@@ -153,14 +199,14 @@ export function HomeEntriesNav({
                 ...more.map((entry) => ({
                   id: entry.id,
                   label: t(entry.titleKey),
-                  onSelect: () => open(entry),
+                  onSelect: () => open(entry, references.get(entry.id)),
                 })),
                 ...pluginUiMenuItems(sidebarExtensions, openExtension, extensionLabel),
               ]}
-            />
-          </Tooltip>
-        )}
+            />,
+          )}
         {children}
+        {additivePages.map(({ entry, ref }) => renderEntry(entry, ref))}
       </nav>
     ) : null
   return (

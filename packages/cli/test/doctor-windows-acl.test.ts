@@ -80,6 +80,22 @@ describe('agh doctor windows-acl', () => {
     expect(result.text).toContain(`agh doctor windows-acl confirm-replaced --cwd ${root}`)
   })
 
+  it('reports a refused grant that changed nothing without advising repair', async () => {
+    const { deps, maintenance } = setup({
+      inspect: {
+        ...active,
+        state: 'revoked',
+        repairable: false,
+        issues: [{ object: root, reason: 'refused-untouched: review inherited permissions' }],
+      },
+    })
+    const result = await run(deps)
+    expect(result.json[0]).toMatchObject({ name: 'windows-acl', status: 'warn' })
+    expect(result.text).toContain('review inherited permissions')
+    expect(result.text).not.toContain('--repair')
+    expect(maintenance.repair).not.toHaveBeenCalled()
+  })
+
   it('repairs only after inspecting, with the inspected grant and record digest, and confirms nothing', async () => {
     const { deps, maintenance } = setup({ replaced: ['session-a'] })
     const result = await run(deps, '--repair')

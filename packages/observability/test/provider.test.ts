@@ -1,7 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { memoryPrivateEvent } from '@agnes/extension-api'
+import { DEFAULT_RULES, redactText } from '@agnes/error-sanitization'
+import { memoryPrivateEvent, redactSecrets } from '@agnes/extension-api'
 import { type EventEnvelope, httpRpcError, normalizeRpcError, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { observabilityConfig } from '../src/config.js'
@@ -121,6 +122,7 @@ it.each([false, true])(
             }>
           ).flatMap((resource) => resource.scopeSpans.flatMap((scope) => scope.spans)),
         )
+      expect(JSON.stringify(spans)).not.toContain('explicitly shared')
       expect(spans.find((row) => row.name === 'tool')?.status.code).toBe(2)
       expect(spans.filter((row) => row.name === 'turn').map((row) => row.status.code)).toEqual([2, 2])
       expect(spans.map((row) => row.name)).toEqual(
@@ -265,5 +267,25 @@ it('journals the admin 502 cause under the returned id and still reads records w
   } finally {
     stop()
     await rm(home, { recursive: true, force: true })
+  }
+})
+
+it('matches the extension-facing credential filter for provider keys, PEM and URL secrets', () => {
+  const privateText = 'fixture_private_0123456'
+  for (const sample of [
+    'ark-' + privateText,
+    'xoxb-' + privateText,
+    'sk-ant-' + privateText,
+    'https://' + privateText + '@example.invalid/r',
+    'https://' + privateText + ':x@example.invalid/r',
+    'ht\u2063tps://example.invalid/r?key=' + privateText + '#frag',
+    'a\u034frk-' + privateText,
+    'https://u:' + privateText + '@example.invalid/r',
+    'https://example.invalid/r?login=' + privateText,
+    ['-----BEGIN ' + 'PRIVATE KEY-----', privateText, '-----END ' + 'PRIVATE KEY-----'].join('\n'),
+    [privateText, 'END ' + 'PRIVATE KEY---'].join('\n'),
+  ]) {
+    expect(redactSecrets(sample)).not.toContain(privateText)
+    expect(redactText(sample, DEFAULT_RULES).text).not.toContain(privateText)
   }
 })

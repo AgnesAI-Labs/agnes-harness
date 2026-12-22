@@ -1,3 +1,19 @@
+import {
+  abbreviates,
+  commandWords,
+  GIT_VALUED,
+  has,
+  hasAny,
+  innerCommands,
+  MAX_DEPTH,
+  MAX_STEPS,
+  type Parsed,
+  parse,
+  program,
+  valuesOf,
+  written,
+} from './arguments.js'
+import { destructiveWords, removal, type SegmentSyntax } from './destructive.js'
 import { looseSegments } from './hard-block.js'
 import { splitShellCommand } from './split.js'
 
@@ -21,70 +37,9 @@ export type OutwardRule = {
   command: (words: readonly string[]) => boolean
 }
 
-const program = (word: string): string =>
-  (word.replace(/^\\/, '').split(/[\\/]/).pop() ?? '').toLowerCase().replace(/\.(?:exe|cmd|com)$/, '')
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const unquote = (text: string) => text.replace(/^["']|["']$/g, '')
 const writeMethod = (method: string) => !READ_METHODS.has(unquote(method).trim().toUpperCase())
-
-/** Options before `--`, each with its value; operands, with every word after `--`, and their indexes. */
-type Parsed = { options: Array<[name: string, value: string | undefined]>; operands: string[]; at: number[] }
-
-/**
- * Whether the long option word `written` may stand for `full`: getopt_long, git's parse-options and
- * npm accept any prefix of a long option. Two letters after `--` are enough here even where the real
- * tool would call the prefix ambiguous: a false match is the safe side.
- */
-const abbreviates = (written: string, full: string, shortest = 4) =>
-  written === full ||
-  (full.startsWith('--') &&
-    written.startsWith('--') &&
-    written.length >= shortest &&
-    full.startsWith(written))
-
-/**
- * Splits the words after the program. A `valued` option takes the next word, or the rest of its own
- * word when written `-Xvalue` or `--name=value`. A short cluster such as `-sX POST` gives each letter,
- * and the first valued letter takes the value. A prefix of a valued long option is given the next word
- * as its value, and that word is still read as an operand: it could be either.
- */
-function parse(words: readonly string[], valued: readonly string[]): Parsed {
-  const parsed: Parsed = { options: [], operands: [], at: [] }
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i] as string
-    if (word === '--') {
-      for (let j = i + 1; j < words.length; j++) {
-        parsed.operands.push(words[j] as string)
-        parsed.at.push(j)
-      }
-      break
-    }
-    if (word.startsWith('--')) {
-      const eq = word.indexOf('=')
-      if (eq > 0) parsed.options.push([word.slice(0, eq), word.slice(eq + 1)])
-      else if (valued.includes(word)) parsed.options.push([word, words[++i]])
-      else
-        parsed.options.push([word, valued.some((name) => abbreviates(word, name)) ? words[i + 1] : undefined])
-    } else if (word.startsWith('-') && word.length > 1) {
-      if (valued.includes(word)) {
-        parsed.options.push([word, words[++i]])
-        continue
-      }
-      for (let j = 1; j < word.length; j++) {
-        const name = `-${word[j]}`
-        if (valued.includes(name)) {
-          parsed.options.push([name, j + 1 < word.length ? word.slice(j + 1) : words[++i]])
-          break
-        }
-        parsed.options.push([name, undefined])
-      }
-    } else {
-      parsed.operands.push(word)
-      parsed.at.push(i)
-    }
-  }
-  return parsed
-}
 
 /** Subcommands common enough that an option word before one is taken to need no value. */
 const COMMON_SUBCOMMANDS = new Set([
@@ -113,16 +68,6 @@ function positions(words: readonly string[], parsed: Parsed): string[][] {
   }
   return lists
 }
-
-/** Whether an option exempting a command (`git config --get`) is given, by its exact name only. */
-const has = (parsed: Parsed, names: readonly string[]) =>
-  parsed.options.some(([name]) => names.includes(name))
-/** Options that make a command outward, with their values: a prefix of a long option counts as it. */
-const written = (parsed: Parsed, names: readonly string[]) =>
-  parsed.options.filter(([name]) => names.some((full) => abbreviates(name, full)))
-const valuesOf = (parsed: Parsed, names: readonly string[]) =>
-  written(parsed, names).map(([, value]) => value ?? '')
-const hasAny = (parsed: Parsed, names: readonly string[]) => written(parsed, names).length > 0
 
 /**
  * A dry run the tool honours: `--dry-run`, or `-n` alone or in a cluster of the value-free letters
@@ -185,10 +130,6 @@ function loopback(operand: string): boolean {
 const loopbackOnly = (urls: readonly string[], parsed: Parsed, rerouting: readonly string[]) =>
   urls.length > 0 && urls.every(loopback) && !hasAny(parsed, rerouting)
 
-const GIT_VALUED = [
-  ...['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'],
-  '--attr-source',
-]
 const GIT_CONFIG_READS = ['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']
 const aliasSetting = (setting: string) => /^alias\./i.test(unquote(setting))
 
@@ -718,277 +659,38 @@ export const OUTWARD_KNOWN_GAPS: ReadonlyArray<{ kind: string; input: string }> 
   { kind: 'configuration file', input: 'docker buildx bake' },
 ]
 
-const MAX_DEPTH = 3
-const MAX_STEPS = 256
+type Walk = { steps: number; check: 'outward' | 'destructive' }
 
-/** A command a wrapper runs: its words, or shell text to parse again one level deeper. */
-type Inner = readonly string[] | string
-
-type Wrapper = {
-  /** The subcommand that makes the program a launcher (`npm exec`, `uv run`). */
-  sub?: readonly string[]
-  valued?: readonly string[]
-  /** Options whose value is shell text (`su -c 'cmd'`). */
-  text?: readonly string[]
-  /** Operands between the options and the command (`timeout 30`, `flock file`). */
-  skip?: number
-  /** Words that end the command (`parallel ... :::`). */
-  until?: readonly string[]
-  /** `NAME=value` words among the options (`env A=1 cmd`). */
-  assignments?: boolean
-}
-
-/** Programs that run a command given after their own options. */
-const WRAPPERS: Record<string, Wrapper> = {
-  sudo: {
-    valued: ['-u', '-g', '-h', '-p', '-C', '-r', '-t', '-U', '-D', '-R', '--user', '--group', '--chdir'],
-  },
-  doas: { valued: ['-u', '-C'] },
-  env: { valued: ['-u', '-C', '--unset', '--chdir'], assignments: true },
-  command: {},
-  exec: { valued: ['-a'] },
-  nohup: {},
-  nice: { valued: ['-n', '--adjustment'] },
-  timeout: { valued: ['-s', '-k', '--signal', '--kill-after'], skip: 1 },
-  time: { valued: ['-o', '-f', '--output', '--format'] },
-  busybox: {},
-  setsid: {},
-  stdbuf: { valued: ['-i', '-o', '-e'] },
-  flock: { valued: ['-w', '--timeout', '-E', '--conflict-exit-code'], text: ['-c', '--command'], skip: 1 },
-  xcrun: { valued: ['-sdk', '--sdk', '--toolchain'] },
-  watch: { valued: ['-n', '--interval'] },
-  parallel: { valued: ['-j', '--jobs', '-S', '--sshlogin'], until: [':::', '::::', ':::+', '::::+'] },
-  script: {
-    valued: ['-t', '-T', '-I', '-O', '-B', '-E', '--log-in', '--log-out', '--log-io', '--log-timing'],
-    text: ['-c', '--command'],
-    skip: 1,
-  },
-  su: {
-    valued: ['-s', '--shell', '-g', '-G', '--group', '-w'],
-    text: ['-c', '--command', '--session-command'],
-  },
-  xargs: { valued: ['-I', '-n', '-P', '-L', '-d', '-s', '-E', '-a'] },
-  npx: { valued: ['-p', '--package'], text: ['-c', '--call'] },
-  bunx: { valued: ['-p', '--package'] },
-  uvx: { valued: ['--from', '--with', '--python', '-p'] },
-  mise: {
-    sub: ['exec', 'x'],
-    valued: ['-C', '--cd', '-E', '--env', '-j', '--jobs'],
-    text: ['-c', '--command'],
-  },
-  pnpm: { sub: ['exec', 'dlx'], valued: ['--filter', '-F', '-C', '--dir', '--package'] },
-  yarn: { sub: ['exec', 'dlx'], valued: ['-p', '--package'] },
-  bun: { sub: ['x'] },
-  npm: {
-    sub: ['exec', 'x'],
-    valued: ['-w', '--workspace', '--prefix', '-p', '--package'],
-    text: ['-c', '--call'],
-  },
-  uv: {
-    sub: ['run'],
-    valued: ['--with', '--python', '-p', '--project', '--directory', '--package', '--from'],
-  },
-  poetry: { sub: ['run'], valued: ['-C', '--directory', '-P', '--project'] },
-  bundle: { sub: ['exec'] },
-  direnv: { sub: ['exec'], skip: 1 },
-  op: { sub: ['run'], valued: ['--env-file', '--account'] },
-}
-
-/**
- * Shell text in one of the options `names` at `words[i]`: `-c text`, `-ctext`, a short cluster that
- * ends in the letter (`-qc text`), or `--name=text`, a long name possibly abbreviated (`--exe`).
- * `used` is how many words it took.
- */
-function textOption(
-  words: readonly string[],
-  i: number,
-  names: readonly string[],
-): { text: string; used: number } | undefined {
-  const word = words[i] as string
-  const next = words[i + 1]
-  for (const name of names) {
-    if (word === name) return next === undefined ? undefined : { text: next, used: 2 }
-    if (name.startsWith('--')) {
-      const eq = word.indexOf('=')
-      if (eq > 0 && abbreviates(word.slice(0, eq), name)) return { text: word.slice(eq + 1), used: 1 }
-      if (eq < 0 && abbreviates(word, name) && next !== undefined) return { text: next, used: 2 }
-      continue
-    }
-    if (word.startsWith(name) && word.length > name.length) return { text: word.slice(name.length), used: 1 }
-    if (/^-[A-Za-z]+$/.test(word) && word.endsWith(name.slice(1)) && next !== undefined)
-      return { text: next, used: 2 }
-  }
-  return undefined
-}
-
-function unwrapped(words: readonly string[], spec: Wrapper): Inner[] {
-  const inner: Inner[] = []
-  let i = 1
-  /** The command that starts at `start`, past the operands `skip` names and up to an `until` word. */
-  const take = (start: number) => {
-    // `mise exec node@24 -- git push`: tool specs come before `--`.
-    const dash = program(words[0] ?? '') === 'mise' ? words.indexOf('--', start) : -1
-    const from = dash >= 0 ? dash + 1 : start + (spec.skip ?? 0)
-    const stop = spec.until ? words.findIndex((word, j) => j >= from && spec.until?.includes(word)) : -1
-    const command = words.slice(from, stop >= 0 ? stop : words.length)
-    // `watch 'git push'`: one quoted word is shell text.
-    if (command.length === 1 && /\s/.test(command[0] as string)) inner.push(command[0] as string)
-    else if (command.length > 0) inner.push(command)
-  }
-  const skipOptions = () => {
-    while (i < words.length) {
-      const word = words[i] as string
-      if (word === '--') {
-        i++
-        return
-      }
-      const text = spec.text && textOption(words, i, spec.text)
-      if (text) {
-        inner.push(text.text)
-        i += text.used
-      } else if (word.startsWith('-') && word.length > 1) {
-        const valued = spec.valued?.some((name) => abbreviates(word, name)) === true
-        // A prefix of a valued option (`sudo --us root`) may not take a value: the next word may be the command.
-        if (valued && !spec.valued?.includes(word) && !/^-/.test(words[i + 1] ?? '-')) take(i + 1)
-        i += valued ? 2 : 1
-      } else if (spec.assignments && /^[A-Za-z_]\w*=/.test(word)) i++
-      else return
-    }
-  }
-  if (spec.sub) {
-    skipOptions()
-    if (!spec.sub.includes(words[i] ?? '')) return []
-    i++
-  }
-  skipOptions()
-  take(i)
-  return inner
-}
-
-const POSIX_SHELLS = new Set([
-  'bash',
-  'sh',
-  'zsh',
-  'dash',
-  'ksh',
-  'mksh',
-  'ash',
-  'yash',
-  'fish',
-  'tcsh',
-  'csh',
-])
-
-/**
- * The shell text a POSIX-style shell runs: the operand after each flag cluster with `c` or `C` (fish
- * runs `-C` init text as well as `-c`), and every `--command` or `--init-command`. Operands after
- * those are positional arguments, not commands.
- */
-function shellPayloads(words: readonly string[]): string[] {
-  const payloads: string[] = []
-  let pending = 0
-  for (let i = 1; i < words.length; i++) {
-    const word = words[i] as string
-    if (word === '--') {
-      for (let j = i + 1; j < words.length && pending > 0; j++, pending--) payloads.push(words[j] as string)
-      break
-    }
-    const long = textOption(words, i, ['--command', '--init-command'])
-    if (long) {
-      payloads.push(long.text)
-      i += long.used - 1
-      continue
-    }
-    if (/^-[A-Za-z]*[cC][A-Za-z]*$/.test(word)) pending += /c/.test(word) && /C/.test(word) ? 2 : 1
-    // `-o pipefail`, `-eo pipefail`: the option name is the next word.
-    if (/^[-+][A-Za-z]*[oO]$/.test(word) || abbreviates(word, '--rcfile') || abbreviates(word, '--init-file'))
-      i++
-    else if (!/^[-+]/.test(word)) {
-      if (pending === 0) break
-      payloads.push(word)
-      pending--
-    }
-  }
-  return payloads
-}
-
-/** `find ... -exec cmd {} ;`: every command after an exec action, up to its terminator. */
-function findCommands(words: readonly string[]): Inner[] {
-  const inner: Inner[] = []
-  for (let i = 1; i < words.length; i++) {
-    if (!['-exec', '-execdir', '-ok', '-okdir'].includes(words[i] as string)) continue
-    const end = words.findIndex((word, j) => j > i && (word === ';' || word === '+'))
-    inner.push(words.slice(i + 1, end > i ? end : words.length))
-    if (end > i) i = end
-  }
-  return inner
-}
-
-/** Commands git runs for you: `submodule foreach` and `rebase --exec`. */
-function gitCommands(words: readonly string[]): Inner[] {
-  const [sub, action] = parse(words, GIT_VALUED).operands
-  if (sub === 'submodule' && action === 'foreach') {
-    const rest = words.slice(words.indexOf('foreach') + 1).filter((word) => !word.startsWith('--'))
-    return rest.length === 1 ? [rest[0] as string] : rest.length > 0 ? [rest] : []
-  }
-  if (sub !== 'rebase') return []
-  const inner: Inner[] = []
-  for (let i = 1; i < words.length; i++) {
-    const text = textOption(words, i, ['--exec', '-x'])
-    if (!text) continue
-    inner.push(text.text)
-    i += text.used - 1
-  }
-  return inner
-}
-
-/** Everything `words` runs besides itself: launched commands and shell text it hands on. */
-function innerCommands(words: readonly string[]): Inner[] {
-  const name = program(words[0] ?? '')
-  if (POSIX_SHELLS.has(name)) return shellPayloads(words)
-  if (name === 'pwsh' || name === 'powershell') {
-    const flag = words.findIndex((word, i) => i > 0 && /^-(?:c|com|comm|comma|comman|command)$/i.test(word))
-    return flag > 0 ? [words.slice(flag + 1).join(' ')] : []
-  }
-  if (name === 'cmd') {
-    const flag = words.findIndex((word, i) => i > 0 && /^\/[ck]$/i.test(word))
-    return flag > 0 ? [words.slice(flag + 1).join(' ')] : []
-  }
-  if (name === 'eval') return words.length > 1 ? [words.slice(1).join(' ')] : []
-  if (name === 'env')
-    for (let i = 1; i < words.length; i++) {
-      const split = textOption(words, i, ['-S', '--split-string'])
-      if (split) return [[split.text, ...words.slice(i + split.used)].join(' ')]
-    }
-  if (name === 'find') return findCommands(words)
-  if (name === 'git') return gitCommands(words)
-  if (name === 'rtk') return [words.slice(words[1] === 'proxy' ? 2 : 1)]
-  const spec = Object.hasOwn(WRAPPERS, name) ? WRAPPERS[name] : undefined
-  return spec ? unwrapped(words, spec) : []
-}
-
-type Walk = { steps: number }
-
-/**
- * Words that can lead a command without being it: keywords that open or continue a compound command,
- * `!`, and the shell's command modifiers.
- */
-const TRANSPARENT = new Set([
-  ...['if', 'then', 'else', 'elif', 'while', 'until', 'do', '!', '{', '('],
-  ...['builtin', 'coproc', 'noglob', 'nocorrect'],
-])
-
-function scanText(text: string, depth: number, walk: Walk): string | undefined {
+function scanText(
+  text: string,
+  depth: number,
+  walk: Walk,
+  powershell = false,
+  bulk = false,
+): string | undefined {
   if (depth > MAX_DEPTH) return OUTWARD_NESTING.id
-  const strict = splitShellCommand(text)
-  const views = [
-    ...(strict ?? looseSegments(text, true)),
-    // Literal pieces hidden inside quotes: `echo "$(git push)"`.
-    ...(strict ? [] : looseSegments(text, false)),
-  ]
+  const syntax = walk.check === 'destructive' ? new Map<readonly string[], SegmentSyntax>() : undefined
+  const views = syntax
+    ? looseSegments(text, true, { syntax })
+    : (splitShellCommand(text) ?? [...looseSegments(text, true), ...looseSegments(text, false)])
+  let removed = false
   for (const words of views) {
-    const found = scanWords(words, depth, walk)
+    const segment = syntax?.get(words)
+    if (segment) {
+      segment.powershell = powershell
+      segment.bulk = bulk
+    }
+    const found = scanWords(words, depth, walk, segment)
     if (found !== undefined) return found
+    // Two single-file removals in a chain share one tool call. Count only the first
+    // parse of the command, never its alternate Windows or substitution views.
+    if (segment?.primary) {
+      const action = removal(commandWords(words))
+      if (action && !action.preview) {
+        if (removed) return action.name
+        removed = true
+      }
+    }
   }
   return undefined
 }
@@ -997,29 +699,30 @@ function scanText(text: string, depth: number, walk: Walk): string | undefined {
  * Matches one command, then every command it runs: wrappers come off one at a time until the words
  * stop changing, and shell text a command hands on is parsed one level deeper.
  */
-function scanWords(words: readonly string[], depth: number, walk: Walk): string | undefined {
+function scanWords(
+  words: readonly string[],
+  depth: number,
+  walk: Walk,
+  syntax?: SegmentSyntax,
+): string | undefined {
   if (++walk.steps > MAX_STEPS) return OUTWARD_NESTING.id
-  let first = 0
-  while (first < words.length) {
-    const word = words[first] as string
-    // `> out git push`: a bare redirection operator takes the next word as its target.
-    if (/^\d*(?:[<>]+|&>+|[<>]&)$/.test(word)) first += 2
-    else if (TRANSPARENT.has(word) || /^[A-Za-z_]\w*\+?=/.test(word) || /^\d*(?:[<>]|&>)/.test(word)) first++
-    // The stray `1` a loose split leaves from `2>&1`.
-    else if (/^\d+$/.test(word)) first++
-    else break
-  }
-  const command = words.slice(first)
+  const command = commandWords(words)
   if (command.length === 0) return undefined
-  const rule = OUTWARD_COMMAND_RULES.find((candidate) => candidate.command(command))
-  if (rule) return rule.id
-  for (const inner of innerCommands(command)) {
+  const hit =
+    walk.check === 'destructive'
+      ? destructiveWords(command, syntax)
+      : OUTWARD_COMMAND_RULES.find((candidate) => candidate.command(command))?.id
+  if (hit) return hit
+  for (const inner of innerCommands(command, walk.check === 'destructive')) {
+    const parent = program(command[0] ?? '')
+    const bulk = syntax && (syntax.bulk || parent === 'xargs' || parent === 'parallel' || parent === 'find')
+    const powershell = parent === 'powershell' || parent === 'pwsh'
     const found =
       typeof inner === 'string'
-        ? scanText(inner, depth + 1, walk)
+        ? scanText(inner, depth + 1, walk, powershell, bulk)
         : // Shorter than the command that ran it, so unwrapping ends.
           inner.length < command.length
-          ? scanWords(inner, depth, walk)
+          ? scanWords(inner, depth, walk, syntax && bulk ? { ...syntax, bulk } : syntax)
           : undefined
     if (found !== undefined) return found
   }
@@ -1028,7 +731,11 @@ function scanWords(words: readonly string[], depth: number, walk: Walk): string 
 
 /** The id of the first outward rule the command text trips; `nesting` for text it stops reading. */
 export function outwardCommand(command: string): string | undefined {
-  return scanText(command, 0, { steps: 0 })
+  return scanText(command, 0, { steps: 0, check: 'outward' })
+}
+
+export function destructiveCommand(command: string, shell: 'posix' | 'powershell' = 'posix'): boolean {
+  return scanText(command, 0, { steps: 0, check: 'destructive' }, shell === 'powershell') !== undefined
 }
 
 /** What an outward hit means, for the question a person sees. */

@@ -96,7 +96,8 @@ describe('human Loop controls', () => {
       provider: fakeProvider([textTurn('first'), textTurn('second')]),
     })
     const deliveredBy = { kind: 'bundled-app' as const, appId: '@agnes/superagent/superagent' }
-    await session.enqueue('next-turn', { content: content('assignment'), actor, deliveredBy })
+    const application = { ...actor, attrs: { inputAuthor: 'application' } }
+    await session.enqueue('next-turn', { content: content('assignment'), actor: application, deliveredBy })
     await session.enqueue('next-turn', { content: content('next'), actor, deliveredBy })
     type Item = { itemId: string; content: unknown; deliveredBy?: unknown }
     const inbox = () => (session.latest('inbox') as { items: Item[] }).items
@@ -104,7 +105,9 @@ describe('human Loop controls', () => {
     expect(inbox()).toHaveLength(2)
     for (const item of inbox()) expect(item).not.toHaveProperty('deliveredBy')
     await session.controls.edit(inbox()[0]?.itemId ?? '', content('my own words'), actor, 'edit')
-    expect(inbox()[0]?.content).toEqual(content('my own words'))
+    expect(inbox()[0]).toMatchObject({ content: content('my own words'), actor })
+    await session.controls.edit(inbox()[1]!.itemId, content('status'), application, 'app-edit')
+    expect(inbox()[1]).toMatchObject({ actor: application })
     await run(session)
     await run(session)
     const shown = (await session.projectUI()).nodes.flatMap((node) =>
@@ -112,7 +115,7 @@ describe('human Loop controls', () => {
     )
     expect(shown).toEqual([
       [JSON.stringify(content('my own words')), undefined],
-      [JSON.stringify(content('next')), deliveredBy],
+      [JSON.stringify(content('status')), undefined],
     ])
     // No message row carries the marker either.
     for (const row of await log.scan({ type: 'user/message', limit: 10 }))
@@ -160,7 +163,7 @@ describe('human Loop controls', () => {
     const storage = new MemoryStorage()
     const deliveredBy = { kind: 'bundled-app' as const, appId: '@agnes/superagent/superagent' }
     // The inbox as the release that kept the marker on the item left it, without integrity metadata.
-    await storage.open('k', { writerRunId: 'legacy', ttlMs: 1 })
+    await storage.open('k', { writerRunId: 'legacy', ttlMs: 60_000 })
     const legacyItem = {
       itemId: 'legacy-1',
       target: 'next-turn',

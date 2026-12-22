@@ -25,8 +25,9 @@ export function createDocumentPreview(
     if (input.title) element.setAttribute('aria-label', input.title)
     else element.removeAttribute('aria-label')
     // The compatibility host has always reported a missing resource as unauthorized.
+    const pdfReady = input.kind === 'pdf' && Boolean(input.content)
     const unavailable =
-      (input.kind === 'image' || input.kind === 'pdf') && !documentResourceUrl(input.resourceUrl)
+      (input.kind === 'image' || input.kind === 'pdf') && !documentResourceUrl(input.resourceUrl) && !pdfReady
         ? t('doc.preview.unavailable', {
             kind: t(input.kind === 'image' ? 'doc.kind.image' : 'doc.kind.pdf'),
             reason: t('doc.reason.unauthorized'),

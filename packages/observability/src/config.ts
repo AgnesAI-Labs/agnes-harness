@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { AGH_DIR } from '@agnes/protocol'
 
 export interface ObservabilityConfig {
+  metricsSessionResource?: boolean
   enabled: boolean
   endpoint?: string
   tracesEndpoint?: string
@@ -30,6 +31,7 @@ export function observabilityHome(env: NodeJS.ProcessEnv = process.env): string 
 export function validateObservability(config: ObservabilityConfig): ObservabilityConfig {
   const allowed = new Set([
     'enabled',
+    'metricsSessionResource',
     'endpoint',
     'tracesEndpoint',
     'metricsEndpoint',
@@ -47,6 +49,7 @@ export function validateObservability(config: ObservabilityConfig): Observabilit
     typeof config !== 'object' ||
     Array.isArray(config) ||
     Object.keys(config).some((key) => !allowed.has(key)) ||
+    (config.metricsSessionResource !== undefined && typeof config.metricsSessionResource !== 'boolean') ||
     typeof config.enabled !== 'boolean'
   )
     throw new Error('Invalid observability configuration')

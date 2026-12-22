@@ -1,10 +1,11 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
-import { settingsSections, workbenchNavigation, workbenchPanels } from '@agnes/web-client'
+import { workbenchNavigation, workbenchPanels } from '@agnes/web-client'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
 import { expect, it, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
+import * as frameContext from '../src/backends/frame-context.js'
 import { registerJobsClientContribution } from '../src/client-modules/jobs.js'
 import { pluginUiEntries } from '../src/declarative-ui/entries.js'
 import { registerSessionApprovalPanel } from '../src/workbench/approval-panel.js'
@@ -196,6 +197,109 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     for (const remove of plugins) remove()
     document.body.replaceChildren()
     localStorage.clear()
+  }
+})
+
+it('leaves the existing dock layout and selected panel unchanged when an additive tab arrives', () => {
+  localStorage.clear()
+  localStorage.setItem('agnes.workbench.layout.v1', JSON.stringify({ rightWidth: 420 }))
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
+  const host = document.getElementById('controls')!
+  const dock = document.getElementById('workbench-right')!
+  const existing = workbenchPanels.register({
+    id: 'test.original',
+    order: 10,
+    edge: 'right',
+    titleKey: 'Original',
+    component: () => <p>Original body</p>,
+  })
+  let added: (() => void) | undefined
+  try {
+    renderWorkbench(host, { t: (key) => key, data: { session: { id: 'additive-dock-session' } } })
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-edge="right"]')!.click())
+    flushSync(() => document.getElementById('workbench-tab-test.original')!.click())
+    expect(dock.hidden).toBe(false)
+    expect(dock.querySelector('#workbench-panel-right')?.textContent).toContain('Original body')
+    const layout = localStorage.getItem('agnes.workbench.layout.v1')
+    const selection = localStorage.getItem('agnes.workbench.selection.v1')
+    flushSync(() => {
+      added = workbenchPanels.registerAdditive(
+        {
+          id: 'test.added',
+          order: -100,
+          edge: 'right',
+          titleKey: 'Added',
+          component: () => <p>Added body</p>,
+        },
+        () => {},
+      )
+    })
+    expect(Array.from(dock.querySelectorAll('[role="tab"]'), (tab) => tab.textContent)).toEqual([
+      'Original',
+      'Added',
+    ])
+    expect(dock.hidden).toBe(false)
+    expect(dock.querySelector('[aria-selected="true"]')?.id).toBe('workbench-tab-test.original')
+    expect(dock.querySelector('#workbench-panel-right')?.textContent).toContain('Original body')
+    expect(localStorage.getItem('agnes.workbench.layout.v1')).toBe(layout)
+    expect(localStorage.getItem('agnes.workbench.selection.v1')).toBe(selection)
+    expect(document.getElementById('workbench-bottom')?.hidden).toBe(true)
+  } finally {
+    unmountWorkbench(host)
+    added?.()
+    existing()
+    document.body.replaceChildren()
+    localStorage.clear()
+  }
+})
+
+it('skips the saved browser panel in the cloud and keeps it available locally', () => {
+  localStorage.clear()
+  localStorage.setItem('agnes.workbench.selection.v1', JSON.stringify({ right: 'browser' }))
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside></div>'
+  const host = document.getElementById('controls')!
+  const dock = document.getElementById('workbench-right')!
+  const frame = vi.spyOn(frameContext, 'backendFrame').mockReturnValue({
+    parentOrigin: location.origin,
+    remote: 'https://cloud.test',
+  })
+  const browser = vi.fn(() => <p>Browser content</p>)
+  const removeBrowser = workbenchPanels.register({
+    id: 'browser',
+    edge: 'right',
+    order: 65,
+    titleKey: 'Browser',
+    component: browser,
+  })
+  const removeFiles = workbenchPanels.register({
+    id: 'files',
+    edge: 'right',
+    order: 1,
+    titleKey: 'Files',
+    component: () => <p>File content</p>,
+  })
+  const render = () => renderRegion(host, <Dock context={{ t: (key) => key, data: 'session' }} />)
+  try {
+    render()
+    flushSync(() => host.querySelector<HTMLButtonElement>('[data-edge="right"]')!.click())
+    expect(dock.textContent).toContain('File content')
+    expect(document.getElementById('workbench-tab-browser')).toBeNull()
+    expect(workbenchNavigation.open('browser')).toBe(false)
+    expect(browser).not.toHaveBeenCalled()
+
+    frame.mockReturnValue(undefined)
+    render()
+    expect(document.getElementById('workbench-tab-browser')).not.toBeNull()
+    expect(dock.textContent).toContain('Browser content')
+  } finally {
+    unmountRegion(host)
+    frame.mockRestore()
+    removeBrowser()
+    removeFiles()
+    localStorage.clear()
+    document.body.replaceChildren()
   }
 })
 
@@ -513,13 +617,13 @@ it('shows a tab count beside the title and re-reads it when its source notifies'
   }
 })
 
-it('registers and retires the shared jobs client contribution without owning a backend', () => {
+it('keeps the terminal dock registered until its owning Jobs contribution is released', () => {
   const release = registerJobsClientContribution()
+  const releaseDuplicate = registerJobsClientContribution()
+  releaseDuplicate()
   expect(workbenchPanels.get('terminal')?.titleKey).toBe('workbench.terminal.title')
-  expect(settingsSections.get('background-jobs')?.runtimeCatalog).toBe(false)
   release()
   expect(workbenchPanels.get('terminal')).toBeUndefined()
-  expect(settingsSections.get('background-jobs')).toBeUndefined()
 })
 
 it('defers a session-switch unmount past the current task and cancels it when the dock renders again', async () => {

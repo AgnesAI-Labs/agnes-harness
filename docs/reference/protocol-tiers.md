@@ -17,6 +17,13 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `session/new`
 - `_agnes/v1/session.open`
 - `session/load`
+- `_agnes/v1/session.promptWithPermission`
+- `_agnes/v1/session.resumePermission`
+- `_agnes/v1/session.share.audit`
+- `_agnes/v1/session.share.create`
+- `_agnes/v1/session.share.open`
+- `_agnes/v1/session.share.revoke`
+- `_agnes/v1/session.treeUsage`
 - `session/set_mode`
 - `_agnes/v1/session.attach`
 - `_agnes/v1/session.detach`
@@ -24,6 +31,7 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `_agnes/v1/session.groups`
 - `_agnes/v1/session.activity`
 - `_agnes/v1/session.fork`
+- `_agnes/session/btw`
 - `_agnes/v1/session.btw`
 - `_agnes/v1/session.refine`
 - `_agnes/v1/session.refine.rollback`
@@ -48,6 +56,7 @@ What third-party clients rely on: sessions, submit, decisions and events. These 
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -68,6 +77,10 @@ and use the voice model account named in the voice settings. `voice.status` repo
 available and why not (no account, no model for the role, missing credential, ambiguous account) together
 with the saved settings. `voice.settings.get` and `voice.settings.save` (admin tier, compare-and-swap on the
 revision) read and write those settings.
+
+A local session owner can create an immutable redacted snapshot of a loaded session with `session.share.create`. The response includes its preview, SHA-256 digest, expiration and bearer token. An authenticated reader supplies the share ID and token to `session.share.open`. The owner can revoke the share or inspect its audit entries. The default lifetime is one hour, with a maximum of seven days. Each snapshot is limited to 10 MiB, and the daemon profile holds up to 100 snapshots totaling 256 MiB.
+
+The ordinary UI projection reports the session’s own usage. For a loaded session, request `session.treeUsage` with its ID for totals, billing completeness and the latest settled breakdown by child.
 
 ### Submit and turn control
 
@@ -108,6 +121,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 - `_agnes/v1/session.integrity`
 - `_agnes/v1/session.readToolDetail`
 - `_agnes/v1/session.deliverables`
+- `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
@@ -224,6 +238,11 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -240,17 +259,21 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+Additive UI approval methods require the trusted administration channel. The browser client module connection cannot change approvals.
+
 ### Client modules and skins
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### Resource control
 
@@ -291,6 +314,14 @@ Package administration, resource control, configuration, scheduling, diagnostics
 - `_agnes/v1/extension.call`
 - `_agnes/v1/channels.catalog`
 - `_agnes/v1/channels.pairing`
+- `_agnes/v1/channels.auth.start`
+- `_agnes/v1/channels.auth.poll`
+- `_agnes/v1/channels.auth.submitCode`
+- `_agnes/v1/channels.auth.cancel`
+- `_agnes/v1/session.channels.list`
+- `_agnes/v1/session.channels.bind`
+- `_agnes/v1/session.channels.update`
+- `_agnes/v1/session.channels.unbind`
 - `_agnes/v1/directory.upsert`
 - `_agnes/v1/apis.list`
 - `_agnes/v1/pluginRuntime.status`

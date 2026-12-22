@@ -1,7 +1,36 @@
 import type { ChannelManifest, JsonValue } from '@agnes/protocol'
 import { validateChannelManifest } from '@agnes/protocol'
-import type { ChannelAdapter } from './channel-contract.js'
+import type {
+  ChannelAdapter,
+  ChannelAdapterLog,
+  ChannelAuthAccountMeta,
+  ChannelAuthFirstMessage,
+  ChannelAuthFlow,
+  ChannelAuthMode,
+  ChannelAuthPublicStep,
+  ChannelAuthStartInput,
+  ChannelAuthStep,
+  ChannelCheckpointPort,
+  ChannelInteractiveAuthMode,
+  ChannelTransportState,
+  ChannelTransportStateUpdate,
+} from './channel-contract.js'
 import { defineKind, type ProviderIdentity } from './provider-kind.js'
+
+export type {
+  ChannelAdapterLog,
+  ChannelAuthAccountMeta,
+  ChannelAuthFirstMessage,
+  ChannelAuthFlow,
+  ChannelAuthMode,
+  ChannelAuthPublicStep,
+  ChannelAuthStartInput,
+  ChannelAuthStep,
+  ChannelCheckpointPort,
+  ChannelInteractiveAuthMode,
+  ChannelTransportState,
+  ChannelTransportStateUpdate,
+}
 
 /** Platform implementation; the backend owns credentials, routing and runners. */
 export interface ChannelProvider extends ProviderIdentity {
@@ -9,19 +38,36 @@ export interface ChannelProvider extends ProviderIdentity {
   /** Non-sensitive adapter options rendered by the shared channel settings page. */
   readonly configSchema?: import('./services.js').ServiceDef['inputSchema']
   create(input: { config: JsonValue }): Promise<ChannelAdapter> | ChannelAdapter
+  /** Optional Host-driven interactive authentication flow (QR or device-code). */
+  startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
+  /** Stable, opaque identity of the account and its single direct chat, derived from resolved credentials. */
+  credentialAccountKey?(credentials: Record<string, string>): string | undefined
 }
 export const channelKind = defineKind<ChannelProvider>({
   kind: 'channel',
   scope: 'generation',
   validate(provider) {
     const result = validateChannelManifest(provider.manifest)
-    if (!result.ok || provider.manifest.id !== provider.id || typeof provider.create !== 'function')
+    if (
+      !result.ok ||
+      provider.manifest.id !== provider.id ||
+      typeof provider.create !== 'function' ||
+      (provider.startAuth !== undefined && typeof provider.startAuth !== 'function')
+    )
       throw new TypeError('Invalid channel provider')
     const m = provider.manifest
+    const declaredCredentialKeys = new Set([...m.credentials.required, ...m.credentials.optional])
     if (
       !m.connection.modes.includes(m.connection.default) ||
       m.credentials.required.some((key) => m.credentials.optional.includes(key)) ||
-      (m.events.supported.includes('cardAction') && !m.capabilities.card)
+      (m.events.supported.includes('cardAction') && !m.capabilities.card) ||
+      (m.auth !== undefined &&
+        (!m.auth.modes.includes(m.auth.default) ||
+          m.auth.credentialKeys.some((key) => !declaredCredentialKeys.has(key)) ||
+          (m.auth.sessionBinding === true &&
+            (!m.auth.modes.includes('qr') ||
+              typeof provider.startAuth !== 'function' ||
+              typeof provider.credentialAccountKey !== 'function'))))
     )
       throw new TypeError('Invalid channel manifest relationships')
   },
@@ -30,12 +76,45 @@ export const channelKind = defineKind<ChannelProvider>({
       .filter(([, value]) => value === true)
       .map(([key]) => key),
 })
+export type ChannelAttachmentMode = 'sync' | 'notify-approve' | 'context-only'
+export type ChannelAttachmentVerbosity = 'concise' | 'verbose'
+export type ChannelAttachmentCapabilities = {
+  readHistory?: boolean
+  postMessage?: boolean
+}
+export type ChannelSessionAttachment = {
+  instanceId: string
+  instanceLabel?: string
+  targetId: string
+  chatId: string
+  chatLabel: string
+  chatType?: 'dm' | 'group'
+  accountId?: string
+  threadId?: string
+  mode: ChannelAttachmentMode
+  capabilities: { readHistory: boolean; postMessage: boolean }
+  adapterCapabilities: import('./channel-contract.js').ChannelCapabilities
+  connected(): boolean
+  reads(): Partial<
+    Pick<
+      import('./channel-contract.js').ChannelAdapter,
+      'fetchMessages' | 'listThread' | 'listHistory' | 'listMembers'
+    >
+  >
+  post(text: string, deliveryKey: string): Promise<import('./channel-contract.js').MessageRef>
+}
+export type ChannelUnboundPolicy = 'guide' | 'auto-create' | 'silent'
+
 export interface ChannelInstance {
   id: string
-  workspace: string
+  label?: string
+  mode?: 'shared' | 'dedicated'
+  allowedWorkspaces?: string[]
+  unboundPolicy?: ChannelUnboundPolicy
+  workspace?: string
   /** `default` selects the general assistant; otherwise an explicit package#bundle reference.
    * Binding an existing session always preserves that session's agent. */
-  agent: string
+  agent?: string
   credentialRefs: Record<string, string>
   allowFrom: string[]
   requireMention: boolean
@@ -45,13 +124,37 @@ export interface ChannelConfiguration {
   instances: ChannelInstance[]
 }
 export interface ChannelRuntime {
-  status(): JsonValue
+  status(): Record<string, JsonValue> & { reconfiguring?: boolean }
   session?(session: { id: string; workspace: string }): Promise<JsonValue>
   binding?(
-    action: 'bind' | 'unbind',
-    input: { instanceId: string; targetId?: string; expectedVersion: number },
+    action: 'bind' | 'unbind' | 'update',
+    input: {
+      instanceId: string
+      targetId?: string
+      mode?: ChannelAttachmentMode
+      verbosity?: ChannelAttachmentVerbosity
+      capabilities?: ChannelAttachmentCapabilities
+      expectedVersion: number
+      /** The trusted bot connection flow requires a live routing lane before completing. */
+      requireReady?: true
+      /** Authenticated initial input from the Host's new bot binding operation. */
+      firstMessage?: ChannelAuthFirstMessage
+    },
     session: { id: string; workspace: string },
   ): Promise<JsonValue>
+  reconfigure?(next: ChannelConfiguration): Promise<void>
+  startAuth?(input: ChannelAuthStartInput): Promise<ChannelAuthFlow>
+  verifiedDirectTarget?(
+    instanceId: string,
+    accountId: string,
+    session: { id: string; workspace: string },
+  ): Promise<{ targetId: string; version: number; state: 'available' | 'bound' | 'conflict' } | undefined>
+  verifiedDirectBinding?(
+    instanceId: string,
+    targetId: string,
+    session: { id: string; workspace: string },
+  ): Promise<boolean>
+  sessionAttachments?(sessionId: string): readonly ChannelSessionAttachment[]
 }
 
 /** Current-session binding uses the normal session effect journal and backend session identity. */
@@ -70,6 +173,12 @@ export function channelServiceCapabilities(): import('./services.js').ServiceCap
               instanceId: { type: 'string', maxLength: 48 },
               targetId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
               expectedVersion: { type: 'integer', minimum: 0 },
+              ...(method === 'bind'
+                ? {
+                    mode: { type: 'string', enum: ['sync', 'notify-approve', 'context-only'] },
+                    verbosity: { type: 'string', enum: ['concise', 'verbose'] },
+                  }
+                : {}),
             },
             required:
               method === 'bind'
@@ -106,9 +215,17 @@ export const CHANNEL_CONFIG_SCHEMA: import('./services.js').ServiceDef['inputSch
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'workspace', 'agent', 'credentialRefs', 'allowFrom', 'requireMention'],
+        required: ['id', 'credentialRefs', 'allowFrom', 'requireMention'],
         properties: {
           id: { type: 'string', pattern: '^[a-z][a-z0-9-]{0,47}$' },
+          label: { type: 'string', maxLength: 128 },
+          mode: { type: 'string', enum: ['shared', 'dedicated'] },
+          allowedWorkspaces: {
+            type: 'array',
+            maxItems: 64,
+            items: { type: 'string', minLength: 1, maxLength: 4096 },
+          },
+          unboundPolicy: { type: 'string', enum: ['guide', 'auto-create', 'silent'] },
           workspace: { type: 'string', minLength: 1, maxLength: 4096 },
           agent: { type: 'string', minLength: 1, maxLength: 512, pattern: '^[a-zA-Z0-9@_./#-]+$' },
           credentialRefs: {

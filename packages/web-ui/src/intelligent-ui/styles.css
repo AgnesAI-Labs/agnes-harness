@@ -1284,7 +1284,7 @@
     max-width: 100%;
     border-radius: 12px;
     overflow: visible;
-    border: 1px solid var(--agnes-line-primary);
+    outline: 1px solid var(--agnes-line-primary);
     background-color: var(--agnes-bg-surface);
     background-image:
       linear-gradient(
@@ -1322,6 +1322,10 @@
     height: auto;
     border-radius: 11px;
     user-select: none;
+  }
+  .agnes-image-editor-canvas-wrap[data-zoomed="true"] {
+    flex-shrink: 0;
+    max-width: none;
   }
   .agnes-image-editor-canvas-wrap[data-zoomed="true"] .agnes-image-editor-img {
     width: 100%;
@@ -1716,7 +1720,7 @@
   .agnes-question-step[data-state="current"] .agnes-question-step-mark {
     border-color: transparent;
     background: var(--agnes-brand-primary);
-    color: var(--agnes-button-primary-content);
+    color: var(--agnes-text-inverse);
   }
   .agnes-question-step-label {
     max-width: 12em;
@@ -2305,6 +2309,97 @@
     padding-block: var(--s4);
   }
 
+  .agnes-navigation-card {
+    position: relative;
+    cursor: pointer;
+    transition:
+      border-color var(--transition-fast),
+      background-color var(--transition-fast);
+  }
+  .agnes-navigation-card[data-disabled] {
+    cursor: not-allowed;
+    opacity: 0.78;
+  }
+  .agnes-navigation-card:not([data-disabled]):hover {
+    border-color: var(--agnes-line-emphasis);
+    background: var(--agnes-bg-hover);
+  }
+  .agnes-navigation-card:has(> .agnes-navigation-card-trigger:focus-visible) {
+    outline: var(--focus-outline);
+    outline-offset: 2px;
+    box-shadow: var(--focus-line);
+  }
+  .agnes-navigation-card > .agnes-navigation-card-trigger.agh-btn,
+  .agnes-navigation-card
+    > .agnes-navigation-card-trigger.agh-btn:hover:not(:disabled):not([aria-disabled="true"]),
+  .agnes-navigation-card > .agnes-navigation-card-trigger.agh-btn:disabled,
+  .agnes-navigation-card > .agnes-navigation-card-trigger.agh-btn[aria-disabled="true"] {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    box-shadow: none;
+  }
+  .agnes-navigation-card > .agnes-navigation-card-trigger.agh-btn::after {
+    content: none;
+  }
+  .agnes-navigation-card > .agnes-navigation-card-trigger.agh-btn:focus-visible {
+    outline: none;
+    box-shadow: none;
+  }
+  .agnes-navigation-card-footer {
+    min-height: 2rem;
+    padding-block: var(--s4);
+  }
+  .agnes-navigation-card-action {
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .agnes-navigation-card-chevron {
+    flex: 0 0 auto;
+    color: var(--agnes-text-secondary);
+  }
+  .agnes-navigation-card-unavailable {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+  }
+  .agnes-navigation-card-custom-body {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+  }
+  .agnes-navigation-card .agnes-custom-ui-frame {
+    height: 72px;
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] {
+    display: grid;
+    gap: var(--s4);
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] > p {
+    margin: 0;
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    line-height: var(--line-md);
+  }
+  .agnes-navigation-card-custom-body [data-testid^="ui-custom-fallback-"] > p[role="status"] {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+
   /* The workbench «Views» tab: panels on the ground colour, the footnote as one quiet line. */
   .agnes-intelligent-panel {
     display: grid;
@@ -2337,7 +2432,8 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    :is(.agnes-intelligent-surface, .agnes-intelligent-chip)[data-located] {
+    :is(.agnes-intelligent-surface, .agnes-intelligent-chip)[data-located],
+    .agnes-navigation-card {
       transition: none;
     }
   }

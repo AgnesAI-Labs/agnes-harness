@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** Read the same import map copied into source, dev, local and SEA Web roots. */
 export function clientImportMap(
@@ -33,6 +35,22 @@ export const clientPlatformExternals = {
     const imports = clientImportMap()
     build.onResolve({ filter: /^[^./]/ }, ({ path }) => {
       if (Object.hasOwn(imports, path)) return { path, external: true }
+    })
+  },
+}
+
+export const channelDraftStateEntry = fileURLToPath(
+  new URL('../packages/web/src/channels/draft-channel-state.ts', import.meta.url),
+)
+const channelDraftStateImport = channelDraftStateEntry.replace(/\.ts$/, '.js')
+
+/** The app and the vendor conversation renderer share the read-only channel badge store. */
+export const channelDraftStateExternal = {
+  name: 'channel-draft-state-external',
+  setup(build) {
+    build.onResolve({ filter: /\/draft-channel-state\.js$/ }, ({ path, resolveDir }) => {
+      if (resolve(resolveDir, path) === channelDraftStateImport)
+        return { path: '@agnes/web/channel-draft-state', external: true }
     })
   },
 }

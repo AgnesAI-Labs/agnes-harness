@@ -173,6 +173,8 @@ it('gives a granted declared builtin the same live catalogue before and after pr
   try {
     expect(loaded.loaded).toBe(true)
     expect(early).toEqual([])
+    // Built-in extensions keep their profile data directory; only plugin rows get a state directory.
+    expect(self && 'stateDir' in self.info).toBe(false)
     models = [{ route: 'jev', model: 'small', api: 'jev' }]
     expect(await self?.sideModels?.list()).toEqual([{ route: 'jev', model: 'small', api: 'jev' }])
   } finally {

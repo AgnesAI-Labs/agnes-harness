@@ -83,8 +83,8 @@ it.each([
         expect(
           composerCommands.get('goal')?.route({ text: '/goal pause', sessionId: 'history', busy: true }),
         ).toBe('steer')
-        expect(commands('history')).toEqual(['plan', 'goal', 'refine'])
-        expect(commands('fork')).toEqual(['plan', 'goal'])
+        expect(commands('history')).toEqual(['plan', 'goal', 'refine', 'btw'])
+        expect(commands('fork')).toEqual(['plan', 'goal', 'btw'])
         expect(commands(undefined, false)).toEqual([])
       }
       expect(conversationCards.get(cardId)).toBeDefined()
@@ -143,7 +143,7 @@ it.each([
         },
       })
       expect(workbenchPanels.get(panelId)).toBeUndefined()
-      if (role === 'goal') expect(commands('history')).toEqual(['plan', 'refine'])
+      if (role === 'goal') expect(commands('history')).toEqual(['plan', 'refine', 'btw'])
       else
         for (const id of ['question-dock', 'question-turn-actions', 'question-answer-node'])
           expect(conversationCards.get(id)).toBeUndefined()
@@ -153,7 +153,7 @@ it.each([
       stopReplacement = undefined
       expect(workbenchPanels.get(panelId)).toBeDefined()
       expect(conversationCards.get(cardId)).toBeDefined()
-      if (role === 'goal') expect(commands('history')).toEqual(['plan', 'goal', 'refine'])
+      if (role === 'goal') expect(commands('history')).toEqual(['plan', 'goal', 'refine', 'btw'])
       if (role === 'interaction') expect(slots.entriesOfSlot('conversation.view')).toHaveLength(1)
       stop()
       expect(workbenchPanels.get(panelId)).toBeUndefined()

@@ -2,9 +2,17 @@ export const PACKAGE_NAME = '@agnes/host' as const
 
 // Ledger paging for the packages that reach core only through host.
 export {
+  isValidNavigationCardPackageId,
+  type NavigationCardsPage,
+  type NavigationCardsPageOptions,
+  type NavigationCardsRange,
   projectDeliverableSources,
   projectFactChain,
+  projectNavigationCards,
+  projectTreeSpend,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+  requestMediaOriginIsValid,
   SCAN_PAGE_MAX,
   type ScanRead,
   scanAll,
@@ -14,6 +22,7 @@ export {
 } from '@agnes/core'
 // Whether a session's policy holds outward commands for a person; the worker answers it for the daemon.
 export { outwardCheckpointEnforced } from '@agnes/core/command-table'
+export { createContextSpillStore, createSpillProjection } from '@agnes/host-artifacts'
 export {
   ARTIFACT_RECLAIMED_FAILURE,
   createLocalArtifactReadStore,
@@ -27,6 +36,7 @@ export {
 export {
   composeProductionRequestMedia,
   createProductionImageInputTokenFallback,
+  createToolMediaRuntime,
   type ProductionRequestMediaConfiguration,
 } from '@agnes/host-artifacts/request-media-runtime'
 export {
@@ -41,6 +51,7 @@ export {
   initializeHome,
   initializeHomeLocked,
   initializeLlmsgHomeLocked,
+  prepareWindowsPrivateDatabase,
 } from '@agnes/host-common/home-initialize'
 export {
   HOME_LAYOUT_VERSION,
@@ -342,6 +353,7 @@ export { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-h
 export {
   isServicePreDispatchFailure,
   type ServiceAuthority,
+  type ServiceDispatchGuard,
   type ServiceEffectAdmission,
   type ServiceInspection,
 } from '@agnes/host-extensions/ext-host/service-invocation'
@@ -437,6 +449,7 @@ export {
 } from '@agnes/host-infrastructure/adapters/secrets'
 export {
   openConfiguredPersistence,
+  sqliteMetadata,
   sqlitePersistenceProvider,
 } from '@agnes/host-infrastructure/adapters/storage-provider'
 export {
@@ -466,6 +479,17 @@ export {
 } from '@agnes/host-infrastructure/configuration'
 export { type DoctorOptions, type DoctorProbe, runDoctor } from '@agnes/host-infrastructure/doctor'
 export { resolveDocumentsDirectory } from '@agnes/host-infrastructure/documents-directory'
+export {
+  type AdditiveUiGrant,
+  type AdditiveUiOperationRecord,
+  additiveUiBindingDigest,
+  createPackageUiApprovalAssertion,
+  createPackageUiStorage,
+  createPackageUiStreamAuthority,
+  type PackageUiApprovalJournal,
+  type PackageUiStreamAuthority,
+  parsePackageUiApprovalJournal,
+} from '@agnes/host-infrastructure/package-ui-approval'
 export { REVIEW_AFTER_MS, RefinementRegistry } from '@agnes/host-infrastructure/refinement-registry'
 export {
   type RefinementSettingsPort,
@@ -534,6 +558,7 @@ export {
   type AssemblyStep,
   assemble,
 } from './runtime/assemble/assemble.js'
+export { detachPersistedSessionChannels } from './runtime/assemble/channel-state.js'
 export { ChildAgentRegistry, childAgentCatalog } from './runtime/assemble/child-agents.js'
 export {
   childEnginePluginLayers,
@@ -566,10 +591,16 @@ export { createFeedbackLedger } from './runtime/feedback/ledger.js'
 export { createFeedbackOwner, type FeedbackOwner } from './runtime/feedback/owner.js'
 export { createFeedbackService } from './runtime/feedback/service.js'
 export type { PluginGenerationStatus } from './runtime/generation/host.js'
+export {
+  type AdditiveServiceAdmission,
+  type AdditiveServiceProof,
+  additiveServiceGuard,
+} from './runtime/lifecycle/additive-service-authority.js'
 export { createHost, type Host, type HostOptions, type HostSession } from './runtime/lifecycle/host.js'
 export {
   assertHostPublication,
   type HostConvergenceReport,
+  HostDependencyMissing,
   HostPublicationError,
   type HostPublicationReport,
   hostInspectionSource,
@@ -618,6 +649,12 @@ export {
   type UserSkillRevocation,
   uninstallSkillForUser,
 } from './runtime/refinement/skill-review.js'
+export {
+  openHistoryAuditView,
+  openHistoryBindings,
+  workerHistoryContext,
+} from './runtime/sessions/context-bindings.js'
+export { acquireContextTransport, configureContextQuota } from './runtime/sessions/context-quota.js'
 export { readFactChainBinding } from './runtime/sessions/fact-chain-binding.js'
 export {
   type CreateSessionOptions,
@@ -649,4 +686,9 @@ export {
   voiceStatus,
   voiceTranscribe,
 } from './runtime/sessions/session-voice.js'
-export { enqueueSystemInput } from './runtime/sessions/system-input.js'
+export { enqueueSystemInput, HANDOFF_SESSION_PREFIX } from './runtime/sessions/system-input.js'
+export {
+  type OwnedUiComponentDeclaration,
+  readOwnedUiComponentDeclarations,
+  readPackageUiComponentDeclarations,
+} from './runtime/sessions/ui-component-declarations.js'

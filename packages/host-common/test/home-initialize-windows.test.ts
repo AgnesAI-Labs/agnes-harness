@@ -17,7 +17,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as system from '@agnes/system-node'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { initializeHome, initializeHomeLocked } from '../src/home-initialize.js'
+import {
+  initializeHome,
+  initializeHomeLocked,
+  prepareWindowsPrivateDatabase,
+} from '../src/home-initialize.js'
 import { homeLayout, inspectHome } from '../src/home-layout.js'
 
 describe.runIf(process.platform === 'win32')('private Windows home initialization', () => {
@@ -50,6 +54,15 @@ describe.runIf(process.platform === 'win32')('private Windows home initializatio
     expect((await initializeHomeLocked(home)).instanceId).toBe(initial.instanceId)
     expect(objects.map((path) => icacls(path))).toEqual(acls)
     expect(icacls(parent)).toBe(before)
+  })
+
+  it('refuses a share database below a replaceable ancestor before creating its files', () => {
+    const profile = join(parent, 'profile')
+    system.createPrivateDirectorySync(profile)
+    icacls(parent, '/grant', '*S-1-1-0:(DC)')
+    const file = join(profile, 'shares', 'share.sqlite')
+    expect(() => prepareWindowsPrivateDatabase(file)).toThrow()
+    expect(existsSync(file)).toBe(false)
   })
 
   it('freezes known private inherited objects without replacing the old lock or rewriting memory and session bytes', async () => {

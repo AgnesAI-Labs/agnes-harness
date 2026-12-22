@@ -219,16 +219,8 @@ describe('worker official SDK HTTP and SecretRef bootstrap', () => {
     ).not.toContain(secret)
   })
 
-  // A redirect target is re-checked with the same deployment HTTP policy the original URL already
-  // passed (see connect.ts's policedHttpFetch / mcp.ts's validateManagedHttpUrl). A loopback-to-
-  // loopback redirect passes that same policy here (both bootstrap() calls opt into
-  // allowLoopbackHttp/localDaemon), so it is followed -- refusing every redirect outright is exactly
-  // the too-strict behavior this fix replaces. But `redirect` and `target` listen on different
-  // ports, i.e. different origins, so the credential must NOT follow just because the host policy
-  // accepted it: policedHttpFetch strips Authorization/the custom credential header on any hop that
-  // crosses an origin boundary, regardless of what the general host/scheme policy allows.
   it.each(['http-bearer', 'http-header'] as const)(
-    'follows a cross-origin loopback redirect that passes policy but withholds %s credentials from it',
+    'refuses a cross-origin loopback redirect even when its target passes deployment policy (%s)',
     async (kind) => {
       const target = await fixture()
       const redirect = createServer((_request, response) => {
@@ -244,16 +236,8 @@ describe('worker official SDK HTTP and SecretRef bootstrap', () => {
         )
       })
       const state = await bootstrap(`http://127.0.0.1:${redirectAddress.port}/mcp`, { kind })
-      // The redirect is followed (the whole point of the fix) and the connection still succeeds --
-      // this fixture MCP server does not itself enforce the credential -- but the target must never
-      // have received it.
-      expect(state?.mcp[0]).toMatchObject({ connectionState: 'ready', toolCount: 1 })
-      expect(target.headers.length).toBeGreaterThanOrEqual(1)
-      expect(
-        target.headers.every((headers) =>
-          kind === 'http-bearer' ? headers.authorization === undefined : headers['x-api-key'] === undefined,
-        ),
-      ).toBe(true)
+      expect(state?.mcp[0]).toMatchObject({ connectionState: 'unavailable', toolCount: 0 })
+      expect(target.headers).toEqual([])
       expect(JSON.stringify({ statuses: state?.mcp, headers: target.headers })).not.toContain(secret)
     },
   )
@@ -265,29 +249,23 @@ describe('worker official SDK HTTP and SecretRef bootstrap', () => {
     // it would hang the test waiting for an `initialize` response that can never arrive that way.
     const receivedMethods: Array<string | undefined> = []
     const receivedHeaders: Array<Record<string, string | string[] | undefined>> = []
-    const target = createServer((request, response) => {
+    const redirect = createServer((request, response) => {
+      if (request.url === '/mcp') {
+        response.writeHead(303, { location: '/target' }).end()
+        return
+      }
       receivedMethods.push(request.method)
       receivedHeaders.push({ ...request.headers })
       response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
-    })
-    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve))
-    const targetAddress = target.address()
-    if (!targetAddress || typeof targetAddress === 'string') throw new Error('missing target address')
-    const redirect = createServer((_request, response) => {
-      response.writeHead(303, { location: `http://127.0.0.1:${targetAddress.port}/mcp` }).end()
     })
     await new Promise<void>((resolve) => redirect.listen(0, '127.0.0.1', resolve))
     const redirectAddress = redirect.address()
     if (!redirectAddress || typeof redirectAddress === 'string') throw new Error('missing redirect address')
     cleanup.push(async () => {
       redirect.closeAllConnections()
-      target.closeAllConnections()
-      await Promise.all([
-        new Promise<void>((resolve, reject) =>
-          redirect.close((error) => (error ? reject(error) : resolve())),
-        ),
-        new Promise<void>((resolve, reject) => target.close((error) => (error ? reject(error) : resolve()))),
-      ])
+      await new Promise<void>((resolve, reject) =>
+        redirect.close((error) => (error ? reject(error) : resolve())),
+      )
     })
     await bootstrap(`http://127.0.0.1:${redirectAddress.port}/mcp`, { kind: 'http-bearer' })
     // Per the Fetch spec, a 303 always replays as GET with no body -- the target must have received

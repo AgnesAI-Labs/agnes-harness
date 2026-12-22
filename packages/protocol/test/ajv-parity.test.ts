@@ -50,6 +50,7 @@ import * as AppGen from '../gen/ts/app-server.js'
 import * as AuthzGen from '../gen/ts/authz.js'
 import * as BridgeGen from '../gen/ts/bridge.js'
 import * as ChannelGen from '../gen/ts/channel.js'
+import * as ContextPipelineGen from '../gen/ts/context-pipeline.js'
 import * as DeployManifestGen from '../gen/ts/deploy-manifest.js'
 import * as ExtensionManifestGen from '../gen/ts/extension-manifest.js'
 import * as ServiceGen from '../gen/ts/extension-service.js'
@@ -59,6 +60,7 @@ import * as JobsGen from '../gen/ts/jobs.js'
 import * as LockfileGen from '../gen/ts/lockfile.js'
 import * as ManagedServiceGen from '../gen/ts/managed-service.js'
 import * as ModelGen from '../gen/ts/model.js'
+import * as NavigationCardGen from '../gen/ts/navigation-card.js'
 import * as PackageAdminGen from '../gen/ts/package-admin.js'
 import * as PluginStreamGen from '../gen/ts/plugin-stream.js'
 import * as PresetGen from '../gen/ts/preset.js'
@@ -105,10 +107,12 @@ import {
   ScheduleTarget,
   ScheduleView,
 } from '../src/schedules.js'
+import { ScopedPromptRequest } from '../src/scoped-prompt.js'
 import { SessionIntegrityParams, SessionIntegrityStatus } from '../src/session-integrity.js'
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from '../src/session-runtime.js'
 import { SessionToolsParams, SessionToolsResult } from '../src/session-tools.js'
 import { SuperagentSessionUpgradeParams, SuperagentSessionUpgradeResult } from '../src/superagent.js'
+import { contextPipelineSamples } from './parity-context-pipeline-samples.js'
 import { intelligentUiSamples } from './parity-intelligent-ui-samples.js'
 
 type Json = Record<string, unknown>
@@ -329,7 +333,11 @@ const ProjectionDoc = JSON.parse(readFileSync(`${pkgRoot}schema/projection.json`
 ajv.addSchema(ProjectionDoc)
 const IntelligentUiDoc = JSON.parse(readFileSync(`${pkgRoot}schema/intelligent-ui.json`, 'utf8')) as Json
 ajv.addSchema(IntelligentUiDoc)
+const NavigationCardDoc = JSON.parse(readFileSync(`${pkgRoot}schema/navigation-card.json`, 'utf8')) as Json
+ajv.addSchema(NavigationCardDoc)
 ajv.addSchema(AppDoc)
+const contextPipelineDoc = JSON.parse(readFileSync(`${pkgRoot}schema/context-pipeline.json`, 'utf8')) as Json
+ajv.addSchema(contextPipelineDoc)
 ajv.addSchema(sessionSchemaDoc)
 ajv.addSchema(agnesSchemaDoc)
 ajv.addSchema(modelSchemaDoc)
@@ -352,9 +360,39 @@ ajv.addSchema(BridgeDoc)
 ajv.addSchema(WorkerDoc)
 
 ajv.addSchema(acpSchemaDoc, 'acp')
+const SCOPED_PROMPT_ID = 'https://agnes.dev/scoped-prompt'
+ajv.addSchema({
+  $id: SCOPED_PROMPT_ID,
+  $defs: {
+    ...(acpSchemaDoc.$defs as Record<string, unknown>),
+    ScopedPromptRequest: {
+      allOf: [
+        { $ref: '#/$defs/PromptRequest' },
+        {
+          type: 'object',
+          required: ['_meta'],
+          properties: {
+            _meta: {
+              type: 'object',
+              required: ['ai.agnes.harness'],
+              properties: {
+                'ai.agnes.harness': {
+                  type: 'object',
+                  required: ['permissionReceipt'],
+                  properties: { permissionReceipt: { type: 'string', minLength: 36, maxLength: 36 } },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  },
+})
 
 const SESSION_ID = 'https://agnes.ai/schema/session-v1.json'
 const AGNES_ID = 'https://agnes.ai/schema/agnes-v1.json'
+const NAVIGATION_CARD_ID = 'https://agnes.ai/schema/navigation-card.json'
 const MODEL_ID = 'https://agnes.ai/schema/model.json'
 const TOOLDEF_ID = 'https://agnes.ai/schema/tooldef.json'
 const HOOKS_ID = 'https://agnes.ai/schema/hooks.json'
@@ -415,6 +453,7 @@ const SESSION_DEFS: Record<string, TSchema> = {
   RequestMediaManifestEntry: SessionGen.RequestMediaManifestEntry,
   RequestMediaManifest: SessionGen.RequestMediaManifest,
   RequestMediaHeader: SessionGen.RequestMediaHeader,
+  InlineToolImageSnapshot: SessionGen.InlineToolImageSnapshot,
   RequestHeader: SessionGen.RequestHeader,
   RequestSent: SessionGen.RequestSent,
   OpState: SessionGen.OpState,
@@ -563,6 +602,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   ConfigTestInput: AgnesGen.ConfigTestInput,
   ConfigTestResult: AgnesGen.ConfigTestResult,
   ConfigSaveInput: AgnesGen.ConfigSaveInput,
+  ConfigProvidersParams: AgnesGen.ConfigProvidersParams,
   ConfigProvidersResult: AgnesGen.ConfigProvidersResult,
   ConfigEmptyParams: AgnesGen.ConfigEmptyParams,
 
@@ -597,6 +637,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionDeliverablesParams: AgnesGen.SessionDeliverablesParams,
   SessionDeliverableSource: AgnesGen.SessionDeliverableSource,
   SessionDeliverablesResult: AgnesGen.SessionDeliverablesResult,
+  SessionNavigationCardsParams: AgnesGen.SessionNavigationCardsParams,
+  SessionNavigationCardsResult: AgnesGen.SessionNavigationCardsResult,
   SlotFillView: AgnesGen.SlotFillView,
   UINode: AgnesGen.UINode,
   UIPendingInput: AgnesGen.UIPendingInput,
@@ -604,6 +646,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   UITurnCall: AgnesGen.UITurnCall,
   UITurnUsage: AgnesGen.UITurnUsage,
   UISpan: AgnesGen.UISpan,
+  ModelRetryAttempt: AgnesGen.ModelRetryAttempt,
   UITurn: AgnesGen.UITurn,
   UIOperationState: AgnesGen.UIOperationState,
   UITimeline: AgnesGen.UITimeline,
@@ -621,6 +664,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   WorkspaceRevealResult: AgnesGen.WorkspaceRevealResult,
   WorkspaceRemoveParams: AgnesGen.WorkspaceRemoveParams,
   WorkspaceRemoveResult: AgnesGen.WorkspaceRemoveResult,
+  WorkspaceEnsureParams: AgnesGen.WorkspaceEnsureParams,
   WorkspaceAddParams: AgnesGen.WorkspaceAddParams,
   WorkspaceAddResult: AgnesGen.WorkspaceAddResult,
   PluginRuntimeStatusParams: AgnesGen.PluginRuntimeStatusParams,
@@ -767,6 +811,18 @@ const AGNES_DEFS: Record<string, TSchema> = {
   DiagnosticRecord: AgnesGen.DiagnosticRecord,
   DiagnosticsCollectParams: AgnesGen.DiagnosticsCollectParams,
   DiagnosticsCollectResult: AgnesGen.DiagnosticsCollectResult,
+  ShareCreateParams: AgnesGen.ShareCreateParams,
+  ShareSnapshot: AgnesGen.ShareSnapshot,
+  ShareCreateResult: AgnesGen.ShareCreateResult,
+  ShareOpenParams: AgnesGen.ShareOpenParams,
+  ShareRevokeParams: AgnesGen.ShareRevokeParams,
+  ShareAuditEntry: AgnesGen.ShareAuditEntry,
+  ShareAuditResult: AgnesGen.ShareAuditResult,
+  TreeUsageTokens: AgnesGen.TreeUsageTokens,
+  TreeUsageChild: AgnesGen.TreeUsageChild,
+  PermissionAdmission: AgnesGen.PermissionAdmission,
+  ResumePermissionParams: AgnesGen.ResumePermissionParams,
+  TreeUsageResult: AgnesGen.TreeUsageResult,
   DiagnosticsEventsParams: AgnesGen.DiagnosticsEventsParams,
   DiagnosticsEventsResult: AgnesGen.DiagnosticsEventsResult,
   SessionMeta: AgnesGen.SessionMeta,
@@ -1148,6 +1204,14 @@ const requestMediaHeaderOk = requestMediaDataOf('request-media-header-ok') as Js
 const requestMediaOk = requestMediaHeaderOk.media as Json
 const requestMediaManifestOk = requestMediaOk.manifest as unknown[]
 const requestMediaManifestEntryOk = requestMediaManifestOk[1] as Json
+const inlineToolImageOk = {
+  nodeSeq: 9,
+  blockIndex: 1,
+  deliverySha256: 'a'.repeat(64),
+  mime: 'image/png',
+  width: 16,
+  height: 16,
+}
 const requestSentOk = requestMediaDataOf('request-sent-ok') as Json
 const opStateOk = dataOf('i1-op-state-ok') as Json
 const opStateOkBatch = (opStateOk.phase as Json).batch as Json
@@ -1659,8 +1723,22 @@ const SESSION_SAMPLES: Record<string, Sample> = {
     ],
     note: 'one optional closed header makes version, order, pre-routed capability path and manifest all-or-none',
   },
+  InlineToolImageSnapshot: {
+    valid: inlineToolImageOk,
+    invalid: [
+      { ...inlineToolImageOk, nodeSeq: 0 },
+      { ...inlineToolImageOk, blockIndex: -1 },
+      { ...inlineToolImageOk, blockIndex: Number.MAX_SAFE_INTEGER + 1 },
+      { ...inlineToolImageOk, deliverySha256: 'short' },
+      { ...inlineToolImageOk, mime: 'image/svg+xml' },
+      { ...inlineToolImageOk, width: 0 },
+      { ...inlineToolImageOk, height: 0 },
+      { ...inlineToolImageOk, data: 'forbidden' },
+    ],
+    note: 'a frozen inline position carries verified delivery metadata only',
+  },
   RequestHeader: {
-    valid: requestMediaHeaderOk,
+    valid: { ...requestMediaHeaderOk, inlineToolImages: [inlineToolImageOk] },
     invalid: [
       dataOf('i1-request-header-missing-envelopenonce'),
       { ...requestHeaderOk, envelopeNonce: rep(65) }, // boundary: maxLength:64
@@ -2211,6 +2289,13 @@ const REVIEW_RESULT = {
   selected: REVIEW_SELECTED,
 }
 
+const providerRow = {
+  id: 'openai',
+  label: 'OpenAI',
+  api: 'openai-completions',
+  baseUrl: 'https://api.example/v1',
+}
+const selection = { providerId: 'openai', model: 'm', modelSelection: ['m'] }
 const AGNES_SAMPLES: Record<string, Sample> = {
   SessionOpenParams: {
     valid: { sessionId: 's', cwd: '/synthetic', requestId: 'open-1' },
@@ -2929,8 +3014,13 @@ const AGNES_SAMPLES: Record<string, Sample> = {
 
   ConfigProvider: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { id: 'openai', label: 'OpenAI', api: 'openai-completions', baseUrl: 'https://api.example/v1' },
-    invalid: [{ id: '' }, { id: 'a', label: 'A', api: 'a', baseUrl: 'x', apiKey: 'secret' }],
+    valid: { ...providerRow, modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { id: '' },
+      { ...providerRow, apiKey: 'secret' },
+      { ...providerRow, explicitModelRemovals: true },
+      { ...providerRow, modelEditor: true, explicitModelRemovals: false },
+    ],
   },
   ConfigModel: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
@@ -2959,31 +3049,64 @@ const AGNES_SAMPLES: Record<string, Sample> = {
   },
   ConfigTestInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', baseUrl: 'http://localhost:1234/v1', apiKey: 'test' },
+    valid: { providerId: 'openai', apiKey: 'test', previewOnly: true, includeRetainedModels: true },
     invalid: [
       { providerId: '' },
       { providerId: 'p', apiKey: rep(65537) },
+      { providerId: 'p', previewOnly: false },
+      { providerId: 'p', includeRetainedModels: true },
+      { providerId: 'p', previewOnly: true, includeRetainedModels: false },
       { providerId: 'p', baseUrl: rep(2049) },
       { providerId: 'p', credentialRef: 'not-a-secret-ref' },
     ],
   },
   ConfigTestResult: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { models: [{ id: 'm', name: 'Model' }], verified: true },
+    valid: {
+      models: [{ id: 'm', name: 'Model' }],
+      retainedModels: [
+        { id: 'm', name: 'Recovered' },
+        { id: 'n', name: 'Unavailable' },
+      ],
+      verified: true,
+    },
     invalid: [
       { models: [], verified: 'yes' },
       { models: [], verified: true, apiKey: 'secret' },
+      { models: [], verified: true, retainedModels: [{ id: 'm', name: 'M', secret: true }] },
+      { models: [], verified: true, retainedModels: Array(4097).fill({ id: 'm', name: 'M' }) },
     ],
   },
   ConfigSaveInput: {
     note: 'Configuration RPC rejects malformed revisions and credential disclosure; hand-written boundary cases.',
-    valid: { providerId: 'openai', model: 'm', expectedRevision: 0 },
+    valid: { ...selection, expectedRevision: 0, removedModelIds: [], preserveModelSelection: true },
     invalid: [
       { providerId: 'openai', model: 'm', expectedRevision: -1 },
       { providerId: 'openai', model: 'm', expectedRevision: 1.1 },
+      { providerId: 'openai', model: 'm', modelSelection: [] },
+      { providerId: 'openai', model: 'm', modelLimitResets: [{ id: 'm', field: 'name' }] },
+      { providerId: 'openai', model: 'm', modelSelection: ['m', 'm'] },
+      { providerId: 'openai', model: 'm', removedModelIds: [] },
+      { ...selection, removedModelIds: ['', 'n'] },
+      { ...selection, removedModelIds: [rep(257)] },
+      { ...selection, removedModelIds: ['n', 'n'] },
+      { ...selection, removedModelIds: Array.from({ length: 4097 }, (_, i) => String(i)) },
+      { ...selection, preserveModelSelection: true },
+      { ...selection, removedModelIds: ['n'], preserveModelSelection: true },
+      { ...selection, removedModelIds: [], preserveModelSelection: false },
       { providerId: 'openai' },
       { providerId: 'openai', model: 'm', credentialRef: 'not-a-secret-ref' },
       { providerId: 'openai', model: 'm', models: [{ id: 'm', name: 'M', maxTokens: 0 }] },
+    ],
+  },
+  ConfigProvidersParams: {
+    note: 'Model editing is advertised only on explicit opt-in.',
+    valid: { modelEditor: true, explicitModelRemovals: true },
+    invalid: [
+      { modelEditor: false },
+      { explicitModelRemovals: true },
+      { modelEditor: true, explicitModelRemovals: false },
+      { apiKey: 'secret' },
     ],
   },
   ConfigProvidersResult: {
@@ -3216,6 +3339,57 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'a page names the seq it covers and continues only through nextAfterSeq',
   },
+  SessionNavigationCardsParams: {
+    valid: { sessionId: 's', afterSeq: 12, limit: 100 },
+    invalid: [
+      { sessionId: '' },
+      { sessionId: 's', afterSeq: -1 },
+      { sessionId: 's', limit: 0 },
+      { sessionId: 's', limit: 101 },
+      { sessionId: 's', extra: true },
+    ],
+    note: 'navigation card pages start after an exclusive seq and hold at most 100 items',
+  },
+  SessionNavigationCardsResult: {
+    valid: {
+      sessionId: 's',
+      upto: 9,
+      items: [
+        {
+          seq: 3,
+          completedSeq: 5,
+          turnId: 'turn:1',
+          packageId: 'acme/board',
+          source: { kind: 'tool', toolUseId: 'call-1', callSeq: 3 },
+          surface: {
+            id: 'card-1',
+            revision: 1,
+            title: 'Summary',
+            placement: { inline: true, workbench: false },
+            components: [
+              {
+                id: 'detail',
+                kind: 'detail-card',
+                dataKey: 'item',
+                fields: [{ key: 'status', label: 'Status' }],
+              },
+            ],
+            data: { item: { status: 'ok' } },
+            actions: [],
+          },
+          navigation: { label: 'Open board', pageId: 'acme.board', selection: { id: '1' } },
+        },
+      ],
+      nextAfterSeq: 9,
+    },
+    invalid: [
+      { sessionId: 's', items: [] },
+      { sessionId: 's', upto: -1, items: [] },
+      { sessionId: 's', upto: 9, items: [], nextAfterSeq: -1 },
+      { sessionId: 's', upto: 9, items: [{ seq: 3 }] },
+    ],
+    note: 'cross-file alias of navigation-card SessionNavigationCardsResult',
+  },
   SlotFillView: {
     valid: { slot: 'status.line', extId: 'test/e', payload: { text: 'ok' } },
     invalid: [
@@ -3247,7 +3421,7 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     invalid: [
       { kind: 'compaction', id: 'c', seq: 5, range: [1] },
       { kind: 'compaction', id: 'c', seq: 5, range: [1, 2, 3] },
-      { kind: 'cost', id: 'c', seq: 1, source: 'unknown' },
+      { kind: 'cost', id: 'c', seq: 1, source: 'forecast' },
     ],
     note: 'historical compaction lacks token measurements; range cardinality and source are enforced',
   },
@@ -3350,6 +3524,23 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     ],
     note: 'trace tree node; children required; kind closed',
   },
+  ModelRetryAttempt: {
+    valid: {
+      attempt: 1,
+      maxRetries: 5,
+      delayMs: 477,
+      code: 'RATE_LIMIT',
+      status: 429,
+      message: '{"message":"Too many requests"}',
+      requestId: 'req_example',
+    },
+    invalid: [
+      { attempt: 0, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' },
+      { attempt: 1, maxRetries: 5, delayMs: -1, code: 'TRANSPORT' },
+      { attempt: 1, maxRetries: 5, delayMs: 0, code: 'RATE_LIMIT', message: rep(4001) },
+    ],
+    note: 'scheduled model retries are one-based with nonnegative delays and bounded diagnostics',
+  },
   UITurn: {
     valid: {
       id: 'turn:1',
@@ -3362,6 +3553,15 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       status: 'completed',
       reason: 'completed',
       nodeIds: ['u1', 'a1'],
+      modelRetries: [
+        {
+          effectId: 'inference-1',
+          seq: 4,
+          retryAt: 1789257600477,
+          attempts: [{ attempt: 1, maxRetries: 5, delayMs: 477, code: 'RATE_LIMIT' }],
+          outcome: 'ok',
+        },
+      ],
       usage: {
         totals: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, reasoning: 1 },
         reasoningComplete: true,
@@ -4979,6 +5179,11 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     invalid: [{ removed: true }, { removed: true, archivedSessionCount: -1 }],
     note: 'workspace removal reports listing and archive outcomes',
   },
+  WorkspaceEnsureParams: {
+    valid: { name: 'Team-project' },
+    invalid: [{ name: '../escape' }, { name: 'a/b' }, { name: 'x', path: '/outside' }, { name: '' }],
+    note: 'bounded managed project name, never a caller path',
+  },
   WorkspaceAddParams: {
     valid: { path: '/workspace/project' },
     invalid: [{ path: '' }],
@@ -5156,6 +5361,84 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       logs: [{ name: 'daemon.jsonl', size: 0, text: '', truncated: false, missing: true }],
     },
     invalid: [{ collectedAt: 'x', agh: {}, runtime: {}, logs: [] }],
+  },
+  ShareCreateParams: { note: 'required properties are enforced', valid: { sessionId: 's' }, invalid: [{}] },
+  ShareSnapshot: {
+    note: 'required properties are enforced',
+    valid: {
+      shareId: 'synthetic1',
+      contentSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+      expiresAt: 1,
+      events: [],
+    },
+    invalid: [{}],
+  },
+  ShareCreateResult: {
+    note: 'required properties are enforced',
+    valid: {
+      token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      snapshot: {
+        shareId: 'synthetic1',
+        contentSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+        expiresAt: 1,
+        events: [],
+      },
+    },
+    invalid: [{}],
+  },
+  ShareOpenParams: {
+    note: 'required properties are enforced',
+    valid: { shareId: 'synthetic1', token: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    invalid: [{}],
+  },
+  ShareRevokeParams: {
+    note: 'required properties are enforced',
+    valid: { sessionId: 's', shareId: 'synthetic1' },
+    invalid: [{}],
+  },
+  ShareAuditEntry: {
+    note: 'required properties are enforced',
+    valid: { shareId: 'synthetic1', at: 1, action: 'create' },
+    invalid: [{}],
+  },
+  ShareAuditResult: { note: 'required properties are enforced', valid: { entries: [] }, invalid: [{}] },
+  TreeUsageTokens: {
+    note: 'required properties are enforced',
+    valid: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+    invalid: [{}],
+  },
+  TreeUsageChild: {
+    note: 'required properties are enforced',
+    valid: {
+      childKey: 'c',
+      originSessionKey: 'c',
+      settlementRevision: 1,
+      forkBoundarySeq: 0,
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      billingComplete: false,
+      treeTokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      treeBillingComplete: false,
+    },
+    invalid: [{}],
+  },
+  PermissionAdmission: {
+    note: 'an admission binds one prompt',
+    valid: { receipt: '0'.repeat(36) },
+    invalid: [{}],
+  },
+  ResumePermissionParams: {
+    note: 'permission is required',
+    valid: { sessionId: 's', permission: 'read-only' },
+    invalid: [{}],
+  },
+  TreeUsageResult: {
+    note: 'required properties are enforced',
+    valid: {
+      treeTotals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+      treeBillingComplete: false,
+      byChild: {},
+    },
+    invalid: [{}],
   },
   DiagnosticsEventsParams: {
     note: 'one bounded ledger page',
@@ -7098,7 +7381,28 @@ const PROFILE_SAMPLES: Record<string, Sample> = {
   SlotName: MODEL_SAMPLES.SlotName as Sample,
   JsonValue: SESSION_SAMPLES.JsonValue as Sample,
 }
+const handoffDeclaration = {
+  id: 'assist',
+  workspace: 'Work',
+  agent: 'acme/panel#assistant',
+  prepare: 'panel.assist.prepare',
+  start: 'panel.assist.start',
+}
 const EXTENSION_SAMPLES: Record<string, Sample> = {
+  ClientHandoffActionId: { valid: 'assist', invalid: ['Assist', ''], note: 'Exact action selector' },
+  ClientHandoffDeclaration: {
+    valid: handoffDeclaration,
+    invalid: [
+      { ...handoffDeclaration, agent: 'ordinary-session' },
+      { ...handoffDeclaration, sessionId: 'other' },
+    ],
+    note: 'Static action has no caller-selected target',
+  },
+  ClientHandoffDeclarations: {
+    valid: [handoffDeclaration],
+    invalid: [[], Array.from({ length: 17 }, () => handoffDeclaration)],
+    note: 'Bounded action inventory',
+  },
   UiComponentDeclaration: {
     valid: {
       kind: 'finance/diff@1',
@@ -7133,7 +7437,7 @@ const EXTENSION_SAMPLES: Record<string, Sample> = {
     note: 'Reviewed custom UI declarations bound props bytes and require keyboard accessibility',
   },
   PluginProvide: {
-    valid: 'tool',
+    valid: 'channel',
     invalid: ['unknown', '', 1],
     note: 'Declared capabilities are labels, not authority',
   },
@@ -7442,6 +7746,9 @@ const LockfileDefs: Record<string, TSchema> = {
 }
 const ExtensionManifestDefs: Record<string, TSchema> = {
   HomeContributionDeclaration: ExtensionManifestGen.HomeContributionDeclaration,
+  ClientHandoffActionId: ExtensionManifestGen.ClientHandoffActionId,
+  ClientHandoffDeclaration: ExtensionManifestGen.ClientHandoffDeclaration,
+  ClientHandoffDeclarations: ExtensionManifestGen.ClientHandoffDeclarations,
   UiComponentDeclaration: ExtensionManifestGen.UiComponentDeclaration,
   PluginProvide: ExtensionManifestGen.PluginProvide,
   PluginLocalizedText: ExtensionManifestGen.PluginLocalizedText,
@@ -7756,6 +8063,11 @@ Object.assign(ServiceSamples, {
     invalid: [{}],
     note: 'Reviewed policy',
   },
+  ProfileServiceClientModuleBinding: {
+    valid: { rowId: 'web:acme/panel', bindingDigest: 'a'.repeat(64) },
+    invalid: [{ rowId: 'web:acme/panel' }, { rowId: 'ext:acme/panel', bindingDigest: 'a'.repeat(64) }],
+    note: 'The private relay requires both row and freshness digest',
+  },
   ProfileServiceCallParams: {
     valid: {
       extension: 'acme/dashboard',
@@ -7843,6 +8155,137 @@ const PackageAdminSamples: Record<string, Sample> = Object.fromEntries(
     },
   ]),
 )
+
+const additiveScope = { profile: 'default', clientId: 'browser', commandId: 'request-1' }
+const additiveApproval = {
+  approvalId: 'approval-1',
+  packageId: 'acme/panel',
+  moduleClientId: 'panel',
+  rowId: 'web:acme/panel',
+  approvedAt: '2026-12-08T00:00:00Z',
+}
+const additiveReview = {
+  id: 'review-1',
+  packageId: additiveApproval.packageId,
+  version: '1.0.0',
+  source: { type: 'file', ref: 'file:./candidate.tgz' },
+  rowId: additiveApproval.rowId,
+  moduleClientId: additiveApproval.moduleClientId,
+  integrity: 'sha256-' + 'a'.repeat(64),
+  pages: ['workbench'],
+  hasStyles: false,
+}
+const additiveConfirm = {
+  valid: { ...additiveScope, reviewId: additiveReview.id },
+  invalid: [{ ...additiveScope }, { ...additiveScope, reviewId: additiveReview.id, pages: ['workbench'] }],
+  note: 'Confirmation supplies an opaque review ID, not a declared grant',
+}
+const bareAdditiveRoster = {
+  revision: 'roster-1',
+  serverTime: additiveApproval.approvedAt,
+  modules: [],
+  statuses: [],
+}
+const additiveRow = {
+  rowId: additiveApproval.rowId,
+  moduleName: 'panel',
+  enabled: true,
+  phase: 'ready',
+  documentAdmission: {
+    kind: 'approved-additive',
+    bindingDigest: 'b'.repeat(64),
+    approvedAt: additiveApproval.approvedAt,
+  },
+}
+Object.assign(PackageAdminSamples, {
+  ClientModuleHandoffParams: {
+    valid: PackageAdminRows.find((row) => row.id === 'cm-handoff-valid-start')?.payload,
+    invalid: [PackageAdminRows.find((row) => row.id === 'cm-handoff-invalid-target')?.payload],
+    note: 'Browser selector cannot name a target session',
+  },
+  ClientModuleHandoffResult: {
+    valid: PackageAdminRows.find((row) => row.id === 'cm-handoff-valid-result')?.payload,
+    invalid: [{ state: 'running' }, { state: 'queued', cwd: '/somewhere' }],
+    note: 'Only stable receipt data',
+  },
+  AdditiveUiIntentId: { valid: 'an-id', invalid: ['', 'a'.repeat(129)], note: 'Bounded opaque ID' },
+  AdditiveUiApprovedAt: { valid: additiveApproval.approvedAt, invalid: ['now'], note: 'Approval time' },
+  AdditiveUiPackageId: { valid: '@acme/panel', invalid: ['../panel'], note: 'Package identity' },
+  AdditiveUiRowId: {
+    valid: additiveApproval.rowId,
+    invalid: ['ext:acme/panel'],
+    note: 'Browser row identity',
+  },
+  AdditiveUiPreviewParams: {
+    valid: { ...additiveScope, packageId: additiveApproval.packageId, inspectOperationId: 'inspect-1' },
+    invalid: [{ ...additiveScope }, { ...additiveScope, packageId: additiveApproval.packageId, assets: [] }],
+    note: 'Preview names one verified package or inspect operation',
+  },
+  AdditiveUiReview: {
+    valid: additiveReview,
+    invalid: [
+      { ...additiveReview, pages: [] },
+      { ...additiveReview, pages: ['workbench', 'workbench'] },
+    ],
+    note: 'Review binds one native client and a unique page list',
+  },
+  AdditiveUiPreviewResult: {
+    valid: { review: additiveReview },
+    invalid: [{ review: null }, { review: { ...additiveReview, capabilityHash: 'a'.repeat(64) } }],
+    note: 'Optional review with a closed public projection',
+  },
+  AdditiveUiConfirmParams: additiveConfirm,
+  AdditiveUiConfirmResult: {
+    valid: { reviewId: additiveReview.id },
+    invalid: [{}, { reviewId: additiveReview.id, approved: true }],
+    note: 'Confirmed intent does not imply approval',
+  },
+  AdditiveUiApproveParams: additiveConfirm,
+  AdditiveUiApproval: {
+    valid: additiveApproval,
+    invalid: [
+      { ...additiveApproval, approvedAt: 'now' },
+      { ...additiveApproval, source: additiveReview.source },
+    ],
+    note: 'Approval receipt identifies one instance',
+  },
+  AdditiveUiListResult: {
+    valid: { approvals: [additiveApproval] },
+    invalid: [{}, { approvals: Array(257).fill(additiveApproval) }],
+    note: 'Bounded approval list',
+  },
+  AdditiveUiRevokeParams: {
+    valid: { ...additiveScope, approvalId: additiveApproval.approvalId },
+    invalid: [{ ...additiveScope, packageId: additiveApproval.packageId }],
+    note: 'Revocation addresses an approval instance',
+  },
+  AdditiveUiRevokeResult: { valid: { revoked: true }, invalid: [{}], note: 'Revocation result' },
+  AdditiveUiOperationOutcome: {
+    valid: { status: 'approved', approval: additiveApproval },
+    invalid: [{ status: 'approved' }, { status: 'unapproved', reason: '', approval: additiveApproval }],
+    note: 'Approval and refusal are distinct outcomes',
+  },
+  ClientModuleRowAliases: {
+    valid: { 'web:acme/legacy': additiveApproval.rowId },
+    invalid: [{ 'web:acme/legacy': 'ext:acme/panel' }],
+    note: 'Legacy row aliases target browser rows',
+  },
+  ClientModuleLegacyModules: {
+    valid: [],
+    invalid: [[additiveRow]],
+    note: 'Legacy modules grant no additive authority',
+  },
+  ClientModuleStatuses: { valid: [], invalid: [[{ packageId: 'acme/panel' }]], note: 'Legacy roster status' },
+  ClientModuleListAdditiveResult: {
+    valid: { ...bareAdditiveRoster, rows: [additiveRow] },
+    invalid: [
+      bareAdditiveRoster,
+      { ...bareAdditiveRoster, rows: [], additiveAuthority: 'available' },
+      { ...bareAdditiveRoster, rows: [additiveRow], modules: [additiveRow] },
+    ],
+    note: 'Opt-in roster requires rows and leaves its legacy asset projection unchanged',
+  },
+} satisfies Record<string, Sample>)
 PackageAdminSamples.ContributionBinding = {
   valid: {
     lifetime: 'profile',
@@ -7919,6 +8362,55 @@ Object.assign(PackageAdminSamples, {
       { kind: 'undeclared', range: '*' },
     ],
     note: 'Compatibility branches enforce their range requirements',
+  },
+  PackageCollectionSummary: {
+    valid: {
+      id: 'channel-suite',
+      name: 'Messaging Channels',
+      description: 'Independent messaging channel connectors.',
+      provides: ['channel'],
+      memberIds: ['@acme/channel-feishu', '@acme/channel-dingtalk'],
+      curated: true,
+    },
+    invalid: [
+      { id: '', name: 'Messaging Channels', provides: ['channel'], memberIds: ['@acme/channel-feishu'] },
+      {
+        id: 'Invalid ID',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      { id: 'channel-suite', name: '', provides: ['channel'], memberIds: ['@acme/channel-feishu'] },
+      {
+        id: 'channel-suite',
+        name: 'a'.repeat(257),
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        description: 'a'.repeat(2049),
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+      },
+      { id: 'channel-suite', name: 'Messaging Channels', provides: [], memberIds: ['@acme/channel-feishu'] },
+      { id: 'channel-suite', name: 'Messaging Channels', provides: ['channel'], memberIds: [] },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu', '@acme/channel-feishu'],
+      },
+      {
+        id: 'channel-suite',
+        name: 'Messaging Channels',
+        provides: ['channel'],
+        memberIds: ['@acme/channel-feishu'],
+        extra: true,
+      },
+    ],
+    note: 'Logical catalog collections are closed, bounded and list unique member IDs',
   },
 } satisfies Record<string, Sample>)
 AGNES_SAMPLES.AuthoringFile = PackageAdminSamples.AuthoringFile as Sample
@@ -8180,6 +8672,13 @@ function resourceControlSamples(): Record<ResourceControlSampleName, Sample> {
     ]),
     McpToolPolicy: ok({ allow: ['search'] }),
     McpToolDisclosure: ok('on-demand', ['lazy']),
+    McpToolReviewDigest: ok(rev, ['wrong']),
+    McpToolReviewRecord: ok(
+      { digest: rev, decision: 'approved', reason: 'Reviewed documentation', readOnly: true },
+      [{ digest: rev, decision: 'approved', reason: '   ' }],
+    ),
+    McpToolReviews: ok([{ digest: rev, decision: 'rejected', reason: 'Unexpected capability' }]),
+    McpToolReview: ok({ digest: rev, state: 'pending', annotations: { readOnlyHint: true } }),
     McpServerDefinitionInput: ok(definitionSseValid, [
       { ...definition, secretBinding: httpBinding },
       definitionSseInvalid,
@@ -8823,10 +9322,27 @@ const AppSamples: Record<string, Sample> = {
     note: 'App Server boundary shape',
   },
   AdminEmpty: { valid: {}, invalid: [{ extra: 1 }], note: 'App Server boundary shape' },
+  InstalledChannelSummary: {
+    valid: { packageId: '@acme/feishu', state: 'disabled', displayName: 'Feishu' },
+    invalid: [
+      {},
+      { packageId: '', state: 'active' },
+      { packageId: '@acme/feishu', state: 'unknown' },
+      { packageId: '@acme/feishu', state: 'active', extra: true },
+    ],
+    note: 'Installed channel package state summary',
+  },
   ChannelCatalogResult: {
-    valid: { providers: [] },
-    invalid: [{}, { providers: 'invalid' }],
-    note: 'Read-only active channel descriptors',
+    valid: {
+      providers: [],
+      installedChannels: [{ packageId: '@acme/feishu', state: 'active', displayName: 'Feishu' }],
+    },
+    invalid: [
+      {},
+      { providers: 'invalid' },
+      { providers: [], installedChannels: [{ packageId: '@acme/feishu', state: 'unknown' }] },
+    ],
+    note: 'Read-only active channel descriptors and installed channel states',
   },
   ChannelPairingParams: {
     valid: { action: 'revoke', pairingId: 'a'.repeat(32) },
@@ -8837,6 +9353,181 @@ const AppSamples: Record<string, Sample> = {
     valid: { targets: [] },
     invalid: [[], 'invalid'],
     note: 'Channel pairing result',
+  },
+  ChannelAuthSessionBinding: {
+    valid: { sessionId: 'existing-session' },
+    invalid: [
+      { sessionId: '' },
+      { kind: 'new-session' },
+      { kind: 'new-session', operationId: '', sessionId: 'existing-session' },
+    ],
+    note: 'Existing session bindings and new-session operations are separate scopes',
+  },
+  ChannelAuthStartParams: {
+    valid: { extension: 'plugin/0a1b', mode: 'qr', config: { region: 'cn' } },
+    invalid: [{}, { extension: 'plugin/0a1b', mode: 'credentials' }, { extension: '', mode: 'qr' }],
+    note: 'Channel interactive auth start params',
+  },
+  ChannelAuthPollParams: {
+    valid: { attemptId: 'a'.repeat(32), bind: { kind: 'new-session', operationId: 'bind-bot-1' } },
+    invalid: [
+      {},
+      { attemptId: 'short' },
+      { attemptId: 'a'.repeat(32), extra: true },
+      {
+        attemptId: 'a'.repeat(32),
+        bind: { kind: 'new-session', operationId: 'bind-bot-1', sessionId: 'existing-session' },
+      },
+    ],
+    note: 'Channel interactive auth poll params',
+  },
+  ChannelAuthSubmitCodeParams: {
+    valid: { attemptId: 'a'.repeat(32), code: '123456' },
+    invalid: [{}, { attemptId: 'a'.repeat(32), code: '' }, { attemptId: 'bad', code: '123456' }],
+    note: 'Channel interactive auth submitCode params',
+  },
+  ChannelAuthCancelParams: {
+    valid: { attemptId: 'a'.repeat(32) },
+    invalid: [{}, { attemptId: 'INVALID' }],
+    note: 'Channel interactive auth cancel params',
+  },
+  ChannelAuthCancelResult: {
+    valid: { cancelled: true },
+    invalid: [{}, { cancelled: 'yes' }, { cancelled: true, extra: 1 }],
+    note: 'Channel interactive auth cancel result',
+  },
+  ChannelAuthAccountMeta: {
+    valid: { accountId: 'acct-1', displayName: 'Alice' },
+    invalid: [{ accountId: '' }, { displayName: 'Alice', extra: true }],
+    note: 'Channel interactive auth non-sensitive account metadata',
+  },
+  ChannelAuthStepResult: {
+    valid: {
+      attemptId: 'a'.repeat(32),
+      state: 'completed',
+      credentialRefs: { botToken: 'secret://wechat/ch-wechat-0123-bottoken' },
+      accountMeta: { accountId: 'acct-1', displayName: 'Alice' },
+    },
+    invalid: [
+      {},
+      { attemptId: 'a'.repeat(32), state: 'completed', credentials: { botToken: 'raw' } },
+      {
+        attemptId: 'a'.repeat(32),
+        state: 'completed',
+        credentialRefs: { botToken: 'raw-not-secret-ref' },
+      },
+      { attemptId: 'a'.repeat(32), state: 'qr', qrPayload: '', expiresAt: '2026-12-03T15:00:00Z' },
+    ],
+    note: 'Channel interactive auth sanitized public step result',
+  },
+  SessionChannelsListParams: {
+    valid: { sessionId: 'session-1' },
+    invalid: [{}, { sessionId: '' }, { sessionId: 's', extra: true }],
+    note: 'Session channels list params',
+  },
+  SessionChannelsListResult: {
+    valid: { channels: [{ extension: 'plugin/0a1b', providerId: 'feishu', instances: [] }] },
+    invalid: [{}, { channels: [{ extension: 'plugin/0a1b' }] }, { channels: 'invalid' }],
+    note: 'Session channels list result',
+  },
+  SessionChannelBindingCapabilities: {
+    valid: { readHistory: true, postMessage: false },
+    invalid: [
+      { readHistory: 'yes' },
+      { postMessage: 1 },
+      { readHistory: true, unknownFlag: true },
+      'invalid',
+    ],
+    note: 'Session channel binding capabilities',
+  },
+  SessionChannelsBindParams: {
+    valid: {
+      sessionId: 'session-1',
+      extension: 'plugin/0a1b',
+      instanceId: 'bot-feishu-a1b2c3',
+      targetId: 'a'.repeat(32),
+      mode: 'sync',
+      verbosity: 'concise',
+      expectedVersion: 0,
+      commandId: 'cmd-1',
+    },
+    invalid: [
+      {},
+      {
+        sessionId: 's',
+        extension: 'e',
+        instanceId: 'INVALID',
+        targetId: 'a'.repeat(32),
+        expectedVersion: 0,
+        commandId: 'c',
+      },
+      {
+        sessionId: 's',
+        extension: 'e',
+        instanceId: 'bot-1',
+        targetId: 'bad',
+        expectedVersion: 0,
+        commandId: 'c',
+      },
+      {
+        sessionId: 's',
+        extension: 'e',
+        instanceId: 'bot-1',
+        targetId: 'a'.repeat(32),
+        mode: 'other',
+        expectedVersion: 0,
+        commandId: 'c',
+      },
+    ],
+    note: 'Session channel bind params',
+  },
+  SessionChannelsUpdateParams: {
+    valid: {
+      sessionId: 'session-1',
+      extension: 'plugin/0a1b',
+      instanceId: 'bot-feishu-a1b2c3',
+      targetId: 'a'.repeat(32),
+      mode: 'notify-approve',
+      verbosity: 'verbose',
+      expectedVersion: 1,
+      commandId: 'cmd-2',
+    },
+    invalid: [
+      {},
+      { sessionId: 's', extension: 'e', instanceId: 'bot-1', expectedVersion: -1, commandId: 'c' },
+      {
+        sessionId: 's',
+        extension: 'e',
+        instanceId: 'bot-1',
+        verbosity: 'loud',
+        expectedVersion: 0,
+        commandId: 'c',
+      },
+    ],
+    note: 'Session channel update params',
+  },
+  SessionChannelsUnbindParams: {
+    valid: {
+      sessionId: 'session-1',
+      extension: 'plugin/0a1b',
+      instanceId: 'bot-feishu-a1b2c3',
+      targetId: 'a'.repeat(32),
+      expectedVersion: 2,
+      commandId: 'cmd-3',
+    },
+    invalid: [
+      {},
+      { sessionId: 's', extension: 'e', instanceId: 'bot-1', expectedVersion: 0 },
+      {
+        sessionId: 's',
+        extension: 'e',
+        instanceId: 'bot-1',
+        mode: 'sync',
+        expectedVersion: 0,
+        commandId: 'c',
+      },
+    ],
+    note: 'Session channel unbind params',
   },
   AdminBundlesSave: {
     valid: { revision: 0, bundles: [] },
@@ -9089,6 +9780,99 @@ const TransportSamples = JSON.parse(readFileSync(`${pkgRoot}test/transport-sampl
   pluginStream: Record<string, Sample>
   managedService: Record<string, Sample>
 }
+const navigationCardSurface = {
+  id: 'card-1',
+  revision: 1,
+  title: 'Build summary',
+  placement: { inline: true, workbench: false, preferred: 'inline' },
+  components: [
+    {
+      id: 'detail',
+      kind: 'detail-card',
+      dataKey: 'item',
+      fields: [{ key: 'status', label: 'Status' }],
+    },
+  ],
+  data: { item: { status: 'ready' } },
+  actions: [],
+}
+const navigationCardTarget = {
+  label: 'Open board',
+  pageId: 'acme.board-1',
+  selection: { itemId: 'item-1' },
+}
+const navigationCardPayload = {
+  surface: navigationCardSurface,
+  navigation: navigationCardTarget,
+}
+const navigationCardToolItem = {
+  seq: 3,
+  completedSeq: 5,
+  turnId: 'turn:1',
+  packageId: 'acme/board',
+  source: { kind: 'tool', toolUseId: 'call-1', callSeq: 3 },
+  surface: navigationCardSurface,
+  navigation: navigationCardTarget,
+}
+const NavigationCardSamples: Record<string, Sample> = {
+  NavigationCardTarget: {
+    valid: navigationCardTarget,
+    invalid: [
+      { label: '', pageId: 'acme.board' },
+      { label: rep(129), pageId: 'acme.board' },
+      { label: 'Open', pageId: 'Acme.Board' },
+      { label: 'Open', pageId: 'acme.board', extra: true },
+    ],
+    note: 'navigation target label, pageId pattern, and optional JsonValue selection',
+  },
+  NavigationCardPayload: {
+    valid: navigationCardPayload,
+    invalid: [
+      { surface: navigationCardSurface },
+      { navigation: navigationCardTarget },
+      { ...navigationCardPayload, extra: true },
+    ],
+    note: 'navigation card payload pairs UiSurface and NavigationCardTarget',
+  },
+  NavigationCardSource: {
+    valid: { kind: 'tool', toolUseId: 'call-1', callSeq: 1 },
+    invalid: [
+      { kind: 'tool', toolUseId: '', callSeq: 1 },
+      { kind: 'tool', toolUseId: 'call-1', callSeq: 0 },
+      { kind: 'wake', commandId: '', messageId: 'msg-1' },
+      { kind: 'wake', commandId: 'cmd-1', messageId: 'msg-1', extra: true },
+      { kind: 'other', toolUseId: 'call-1', callSeq: 1 },
+    ],
+    note: 'discriminated tool or wake navigation card source',
+  },
+  SessionNavigationCard: {
+    valid: navigationCardToolItem,
+    invalid: [
+      { ...navigationCardToolItem, seq: 0 },
+      { ...navigationCardToolItem, completedSeq: 0 },
+      { ...navigationCardToolItem, turnId: '' },
+      { ...navigationCardToolItem, packageId: '' },
+      { ...navigationCardToolItem, extra: true },
+    ],
+    note: 'recorded session navigation card item',
+  },
+  SessionNavigationCardsParams: AGNES_SAMPLES.SessionNavigationCardsParams as Sample,
+  SessionNavigationCardsResult: {
+    valid: {
+      sessionId: 's',
+      upto: 5,
+      items: [navigationCardToolItem],
+      nextAfterSeq: 5,
+    },
+    invalid: [
+      { sessionId: '', upto: 0, items: [] },
+      { sessionId: 's', upto: -1, items: [] },
+      { sessionId: 's', upto: 0, items: [], nextAfterSeq: -1 },
+      { sessionId: 's', upto: 0, items: [], extra: true },
+    ],
+    note: 'paged session navigation cards result',
+  },
+}
 const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   [
     'intelligent-ui.json',
@@ -9096,6 +9880,7 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
     'https://agnes.ai/schema/intelligent-ui.json',
     intelligentUiSamples,
   ],
+  ['navigation-card.json', NavigationCardDoc, NAVIGATION_CARD_ID, NavigationCardSamples],
   [
     'resource-control.json',
     ResourceControlDoc,
@@ -9107,6 +9892,12 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
   ['surface.json', SurfaceDoc, 'https://agnes.ai/schema/surface.json', surfaceSamples()],
   ['extension-service.json', ServiceDoc, 'https://agnes.ai/schema/extension-service.json', ServiceSamples],
   ['projection.json', ProjectionDoc, 'https://agnes.ai/schema/projection.json', ProjectionSamples],
+  [
+    'context-pipeline.json',
+    contextPipelineDoc,
+    'https://agnes.ai/schema/context-pipeline.json',
+    contextPipelineSamples,
+  ],
   ['session-v1.json', sessionSchemaDoc, SESSION_ID, SESSION_SAMPLES],
   ['agnes-v1.json', agnesSchemaDoc, AGNES_ID, AGNES_SAMPLES],
   ['model.json', modelSchemaDoc, MODEL_ID, MODEL_SAMPLES],
@@ -9143,12 +9934,26 @@ const SELF_OWNED_DOCS: Array<[string, Json, string, Record<string, Sample>]> = [
 ]
 
 const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
+  'https://agnes.ai/schema/context-pipeline.json': Object.fromEntries(
+    Object.keys(contextPipelineSamples).map((key) => [
+      key,
+      (ContextPipelineGen as unknown as Record<string, TSchema>)[key]!,
+    ]),
+  ),
   'https://agnes.ai/schema/intelligent-ui.json': Object.fromEntries(
     Object.keys(intelligentUiSamples).map((key) => [
       key,
       (IntelligentUiGen as unknown as Record<string, TSchema>)[key]!,
     ]),
   ),
+  [NAVIGATION_CARD_ID]: {
+    NavigationCardTarget: NavigationCardGen.NavigationCardTarget,
+    NavigationCardPayload: NavigationCardGen.NavigationCardPayload,
+    NavigationCardSource: NavigationCardGen.NavigationCardSource,
+    SessionNavigationCard: NavigationCardGen.SessionNavigationCard,
+    SessionNavigationCardsParams: NavigationCardGen.SessionNavigationCardsParams,
+    SessionNavigationCardsResult: NavigationCardGen.SessionNavigationCardsResult,
+  },
   'https://agnes.ai/schema/app-server-v1': Object.fromEntries(
     Object.keys(AppSamples).map((key) => [key, (AppGen as unknown as Record<string, TSchema>)[key]!]),
   ),
@@ -9214,6 +10019,10 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     McpToolCatalogPage: ResourceControlGen.McpToolCatalogPage,
     McpToolPolicy: ResourceControlGen.McpToolPolicy,
     McpToolDisclosure: ResourceControlGen.McpToolDisclosure,
+    McpToolReviewDigest: ResourceControlGen.McpToolReviewDigest,
+    McpToolReviewRecord: ResourceControlGen.McpToolReviewRecord,
+    McpToolReviews: ResourceControlGen.McpToolReviews,
+    McpToolReview: ResourceControlGen.McpToolReview,
     McpToolsListParams: ResourceControlGen.McpToolsListParams,
     McpTrustSetParams: ResourceControlGen.McpTrustSetParams,
     McpOAuthStatusSetParams: ResourceControlGen.McpOAuthStatusSetParams,
@@ -9262,6 +10071,25 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PresentationRoleSelection: PackageAdminGen.PresentationRoleSelection,
     PresentationRoleSelections: PackageAdminGen.PresentationRoleSelections,
     PresentationRoleState: PackageAdminGen.PresentationRoleState,
+    AdditiveUiIntentId: PackageAdminGen.AdditiveUiIntentId,
+    AdditiveUiApprovedAt: PackageAdminGen.AdditiveUiApprovedAt,
+    AdditiveUiPackageId: PackageAdminGen.AdditiveUiPackageId,
+    AdditiveUiRowId: PackageAdminGen.AdditiveUiRowId,
+    AdditiveUiPreviewParams: PackageAdminGen.AdditiveUiPreviewParams,
+    AdditiveUiReview: PackageAdminGen.AdditiveUiReview,
+    AdditiveUiPreviewResult: PackageAdminGen.AdditiveUiPreviewResult,
+    AdditiveUiConfirmParams: PackageAdminGen.AdditiveUiConfirmParams,
+    AdditiveUiConfirmResult: PackageAdminGen.AdditiveUiConfirmResult,
+    AdditiveUiApproveParams: PackageAdminGen.AdditiveUiApproveParams,
+    AdditiveUiApproval: PackageAdminGen.AdditiveUiApproval,
+    AdditiveUiListResult: PackageAdminGen.AdditiveUiListResult,
+    AdditiveUiRevokeParams: PackageAdminGen.AdditiveUiRevokeParams,
+    AdditiveUiRevokeResult: PackageAdminGen.AdditiveUiRevokeResult,
+    AdditiveUiOperationOutcome: PackageAdminGen.AdditiveUiOperationOutcome,
+    ClientModuleRowAliases: PackageAdminGen.ClientModuleRowAliases,
+    ClientModuleLegacyModules: PackageAdminGen.ClientModuleLegacyModules,
+    ClientModuleStatuses: PackageAdminGen.ClientModuleStatuses,
+    ClientModuleListAdditiveResult: PackageAdminGen.ClientModuleListAdditiveResult,
 
     PackageMcpId: PackageAdminGen.PackageMcpId,
     PackageMcpRequirement: PackageAdminGen.PackageMcpRequirement,
@@ -9309,6 +10137,8 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     ClientModuleServiceCallParams: PackageAdminGen.ClientModuleServiceCallParams,
     ClientModuleEffectCallParams: PackageAdminGen.ClientModuleEffectCallParams,
     ClientModuleEffectCallResult: PackageAdminGen.ClientModuleEffectCallResult,
+    ClientModuleHandoffParams: PackageAdminGen.ClientModuleHandoffParams,
+    ClientModuleHandoffResult: PackageAdminGen.ClientModuleHandoffResult,
     FrontendPublicationOwnerResult: PackageAdminGen.FrontendPublicationOwnerResult,
     PackageDocsGetParams: PackageAdminGen.PackageDocsGetParams,
     PackageDocsGetResult: PackageAdminGen.PackageDocsGetResult,
@@ -9342,6 +10172,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     PackageOperationReceipt: PackageAdminGen.PackageOperationReceipt,
     PackageOperation: PackageAdminGen.PackageOperation,
     PackageCatalogPage: PackageAdminGen.PackageCatalogPage,
+    PackageCollectionSummary: PackageAdminGen.PackageCollectionSummary,
     PackageCommunityCompatibility: PackageAdminGen.PackageCommunityCompatibility,
     PackageCommunityProvides: PackageAdminGen.PackageCommunityProvides,
     PackageCommunityPublishTimestamp: PackageAdminGen.PackageCommunityPublishTimestamp,
@@ -9400,6 +10231,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     ExtensionAckParams: ServiceGen.ExtensionAckParams,
     ExtensionCallError: ServiceGen.ExtensionCallError,
     ServiceEffectPolicy: ServiceGen.ServiceEffectPolicy,
+    ProfileServiceClientModuleBinding: ServiceGen.ProfileServiceClientModuleBinding,
     ProfileServiceCallParams: ServiceGen.ProfileServiceCallParams,
     ProfileServiceOperationParams: ServiceGen.ProfileServiceOperationParams,
     ProfileServiceReceipt: ServiceGen.ProfileServiceReceipt,
@@ -9447,6 +10279,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
   'https://agnes.ai/schema/channel.json': ChannelDefs,
   'https://agnes.ai/schema/bridge.json': BridgeDefs,
   [ACP_ID]: ACP_DEFS,
+  [SCOPED_PROMPT_ID]: { ScopedPromptRequest, PromptResponse: AcpGen.PromptResponse },
 }
 
 // Registration has to *be* the comparison, not a precondition for one. These calls used to be five
@@ -9564,6 +10397,31 @@ describe('McpServerDescriptor: authorizationStatus field', () => {
 type MethodDefRef = { fileId: string; params: string; result?: string }
 
 const METHOD_DEF: Record<MethodName, MethodDefRef> = {
+  '_agnes/v1/additiveUi.preview': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiPreviewParams',
+    result: 'AdditiveUiPreviewResult',
+  },
+  '_agnes/v1/additiveUi.confirm': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiConfirmParams',
+    result: 'AdditiveUiConfirmResult',
+  },
+  '_agnes/v1/additiveUi.approve': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiApproveParams',
+    result: 'AdditiveUiApproval',
+  },
+  '_agnes/v1/additiveUi.list': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'PackageListParams',
+    result: 'AdditiveUiListResult',
+  },
+  '_agnes/v1/additiveUi.revoke': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'AdditiveUiRevokeParams',
+    result: 'AdditiveUiRevokeResult',
+  },
   '_agnes/v1/runtime.version.get': {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'RuntimeVersionEmpty',
@@ -9589,6 +10447,46 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/app-server-v1',
     params: 'ChannelPairingParams',
     result: 'ChannelPairingResult',
+  },
+  '_agnes/v1/channels.auth.start': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ChannelAuthStartParams',
+    result: 'ChannelAuthStepResult',
+  },
+  '_agnes/v1/channels.auth.poll': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ChannelAuthPollParams',
+    result: 'ChannelAuthStepResult',
+  },
+  '_agnes/v1/channels.auth.submitCode': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ChannelAuthSubmitCodeParams',
+    result: 'ChannelAuthStepResult',
+  },
+  '_agnes/v1/channels.auth.cancel': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'ChannelAuthCancelParams',
+    result: 'ChannelAuthCancelResult',
+  },
+  '_agnes/v1/session.channels.list': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'SessionChannelsListParams',
+    result: 'SessionChannelsListResult',
+  },
+  '_agnes/v1/session.channels.bind': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'SessionChannelsBindParams',
+    result: 'JsonValue',
+  },
+  '_agnes/v1/session.channels.update': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'SessionChannelsUpdateParams',
+    result: 'JsonValue',
+  },
+  '_agnes/v1/session.channels.unbind': {
+    fileId: 'https://agnes.ai/schema/app-server-v1',
+    params: 'SessionChannelsUnbindParams',
+    result: 'JsonValue',
   },
   '_agnes/v1/packages.skillImport': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
@@ -9778,6 +10676,41 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
     params: 'ManagedInputDecideParams',
     result: 'ManagedInputDecideResult',
+  },
+  '_agnes/v1/session.share.create': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareCreateParams',
+    result: 'ShareCreateResult',
+  },
+  '_agnes/v1/session.share.open': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareOpenParams',
+    result: 'ShareSnapshot',
+  },
+  '_agnes/v1/session.share.revoke': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ShareRevokeParams',
+    result: 'Empty',
+  },
+  '_agnes/v1/session.share.audit': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'SessionIdParams',
+    result: 'ShareAuditResult',
+  },
+  '_agnes/v1/session.resumePermission': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ResumePermissionParams',
+    result: 'PermissionAdmission',
+  },
+  '_agnes/v1/session.promptWithPermission': {
+    fileId: SCOPED_PROMPT_ID,
+    params: 'ScopedPromptRequest',
+    result: 'PromptResponse',
+  },
+  '_agnes/v1/session.treeUsage': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'SessionIdParams',
+    result: 'TreeUsageResult',
   },
   '_agnes/v1/session.factChain': {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
@@ -10180,6 +11113,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'ClientModuleListParams',
     result: 'ClientModuleListResult',
   },
+  '_agnes/v1/clientModules.listAdditive': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'ClientModuleListParams',
+    result: 'ClientModuleListAdditiveResult',
+  },
   '_agnes/v1/clientModules.uiEntries': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'PackageListParams',
@@ -10204,6 +11142,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'ClientModuleEffectCallParams',
     result: 'ClientModuleEffectCallResult',
+  },
+  '_agnes/v1/clientModules.handoff': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'ClientModuleHandoffParams',
+    result: 'ClientModuleHandoffResult',
   },
   '_agnes/v1/packages.inspect': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
@@ -10328,7 +11271,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/config.oauth': { fileId: AGNES_ID, params: 'ConfigOAuthInput', result: 'ConfigOAuthResult' },
   '_agnes/v1/config.providers': {
     fileId: AGNES_ID,
-    params: 'ConfigEmptyParams',
+    params: 'ConfigProvidersParams',
     result: 'ConfigProvidersResult',
   },
   '_agnes/v1/config.test': { fileId: AGNES_ID, params: 'ConfigTestInput', result: 'ConfigTestResult' },
@@ -10442,6 +11385,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionDeliverablesParams',
     result: 'SessionDeliverablesResult',
   },
+  '_agnes/v1/session.navigationCards': {
+    fileId: AGNES_ID,
+    params: 'SessionNavigationCardsParams',
+    result: 'SessionNavigationCardsResult',
+  },
   initialize: { fileId: ACP_ID, params: 'InitializeRequest', result: 'InitializeResponse' },
   'session/new': { fileId: ACP_ID, params: 'NewSessionRequest', result: 'NewSessionResponse' },
   'session/prompt': { fileId: ACP_ID, params: 'PromptRequest', result: 'PromptResponse' },
@@ -10472,6 +11420,7 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
   '_agnes/v1/session.preview': { fileId: AGNES_ID, params: 'SessionPreviewParams' },
   '_agnes/v1/daemon.notice': { fileId: AGNES_ID, params: 'DaemonNotice' },
   '_agnes/v1/session.fork': { fileId: AGNES_ID, params: 'SessionForkParams', result: 'SessionIdParams' },
+  '_agnes/session/btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.btw': { fileId: AGNES_ID, params: 'SessionBtwParams', result: 'SessionBtwResult' },
   '_agnes/v1/session.refine': {
     fileId: AGNES_ID,
@@ -10590,6 +11539,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'WorkspaceRemoveParams',
     result: 'WorkspaceRemoveResult',
   },
+  '_agnes/v1/workspace.ensure': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'WorkspaceEnsureParams',
+    result: 'WorkspaceAddResult',
+  },
   '_agnes/v1/workspace.add': {
     fileId: AGNES_ID,
     params: 'WorkspaceAddParams',
@@ -10697,6 +11651,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
 }
 
 const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
+  '_agnes/v1/additiveUi.preview': PackageAdminSamples.AdditiveUiPreviewParams!,
+  '_agnes/v1/additiveUi.confirm': PackageAdminSamples.AdditiveUiConfirmParams!,
+  '_agnes/v1/additiveUi.approve': PackageAdminSamples.AdditiveUiApproveParams!,
+  '_agnes/v1/additiveUi.list': PackageAdminSamples.PackageListParams!,
+  '_agnes/v1/additiveUi.revoke': PackageAdminSamples.AdditiveUiRevokeParams!,
   '_agnes/v1/runtime.version.get': {
     valid: {},
     invalid: [{ repository: 'elsewhere' }],
@@ -10739,6 +11698,14 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     invalid: [{ action: 'mint' }, { action: 'revoke', pairingId: 'x' }, { action: 'targets', extra: true }],
     note: 'Channel pairing administration',
   },
+  '_agnes/v1/session.channels.list': AppSamples.SessionChannelsListParams!,
+  '_agnes/v1/channels.auth.start': AppSamples.ChannelAuthStartParams!,
+  '_agnes/v1/channels.auth.poll': AppSamples.ChannelAuthPollParams!,
+  '_agnes/v1/channels.auth.submitCode': AppSamples.ChannelAuthSubmitCodeParams!,
+  '_agnes/v1/channels.auth.cancel': AppSamples.ChannelAuthCancelParams!,
+  '_agnes/v1/session.channels.bind': AppSamples.SessionChannelsBindParams!,
+  '_agnes/v1/session.channels.update': AppSamples.SessionChannelsUpdateParams!,
+  '_agnes/v1/session.channels.unbind': AppSamples.SessionChannelsUnbindParams!,
   '_agnes/v1/packages.skillImport': {
     valid: {
       profile: 'local-dev',
@@ -10986,6 +11953,24 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     invalid: [{ sessionId: 'owned', target: { kind: 'input', key: 'k1', decision: 'deliver', version: 0 } }],
     note: 'a decision names the version it was shown',
   },
+  '_agnes/v1/session.share.create': AGNES_SAMPLES.ShareCreateParams!,
+  '_agnes/v1/session.share.open': AGNES_SAMPLES.ShareOpenParams!,
+  '_agnes/v1/session.share.revoke': AGNES_SAMPLES.ShareRevokeParams!,
+  '_agnes/v1/session.share.audit': AGNES_SAMPLES.SessionIdParams!,
+  '_agnes/v1/session.resumePermission': AGNES_SAMPLES.ResumePermissionParams!,
+  '_agnes/v1/session.promptWithPermission': {
+    note: 'The scoped prompt requires its admission receipt alongside the ACP prompt.',
+    valid: {
+      sessionId: 's',
+      prompt: [{ type: 'text', text: 'run' }],
+      _meta: { 'ai.agnes.harness': { permissionReceipt: '00000000-0000-4000-8000-000000000001' } },
+    },
+    invalid: [
+      ACP_SAMPLES.PromptRequest!.valid,
+      { sessionId: 's', prompt: [], _meta: { 'ai.agnes.harness': { permissionReceipt: 'short' } } },
+    ],
+  },
+  '_agnes/v1/session.treeUsage': AGNES_SAMPLES.SessionIdParams!,
   '_agnes/v1/session.factChain': {
     valid: { sessionId: 'owned', laneId: 'main', anchor: { kind: 'tool', toolUseId: 'tool-1' } },
     invalid: [
@@ -11463,11 +12448,41 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadParams as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinSelectParams as Sample,
   '_agnes/v1/clientModules.list': PackageAdminSamples.ClientModuleListParams as Sample,
+  '_agnes/v1/clientModules.listAdditive': PackageAdminSamples.ClientModuleListParams!,
   '_agnes/v1/clientModules.uiEntries': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/clientModules.read': PackageAdminSamples.ClientModuleReadParams as Sample,
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/clientModules.callService': PackageAdminSamples.ClientModuleServiceCallParams as Sample,
   '_agnes/v1/clientModules.callEffect': PackageAdminSamples.ClientModuleEffectCallParams as Sample,
+  '_agnes/v1/clientModules.handoff': {
+    valid: {
+      profile: 'local-dev',
+      rowId: 'web:acme/panel',
+      bindingDigest: 'a'.repeat(64),
+      actionId: 'assist',
+      operationId: 'dispatch-1',
+      taskRef: 'task-1',
+      locale: 'en',
+    },
+    invalid: [
+      {
+        profile: 'local-dev',
+        rowId: 'web:acme/panel',
+        bindingDigest: 'a'.repeat(64),
+        actionId: 'assist',
+        operationId: 'dispatch-1',
+        sessionId: 'unrelated',
+      },
+      {
+        profile: 'local-dev',
+        rowId: 'web:acme/panel',
+        bindingDigest: 'a'.repeat(63),
+        actionId: 'assist',
+        operationId: 'dispatch-1',
+      },
+    ],
+    note: 'Request cannot select a session and the browser binding digest is exactly 64 lowercase hex digits.',
+  },
   '_agnes/v1/packages.inspect': PackageAdminSamples.PackageInspectParams as Sample,
   '_agnes/v1/packages.install': PackageAdminSamples.PackageInstallParams as Sample,
   '_agnes/v1/packages.trust': PackageAdminSamples.PackageTrustParams as Sample,
@@ -11525,7 +12540,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     valid: { action: 'poll', operationId: 'op' },
     invalid: [{ action: 'unknown' }],
   },
-  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigEmptyParams as Sample,
+  '_agnes/v1/config.providers': AGNES_SAMPLES.ConfigProvidersParams as Sample,
   '_agnes/v1/config.test': AGNES_SAMPLES.ConfigTestInput as Sample,
   '_agnes/v1/config.account': {
     note: 'account management validates identity and revision',
@@ -11617,6 +12632,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.projectUIHistory': AGNES_SAMPLES.SessionProjectUIHistoryParams as Sample,
   '_agnes/v1/session.readToolDetail': AGNES_SAMPLES.SessionReadToolDetailParams as Sample,
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesParams as Sample,
+  '_agnes/v1/session.navigationCards': AGNES_SAMPLES.SessionNavigationCardsParams as Sample,
   initialize: ACP_SAMPLES.InitializeRequest as Sample,
   'session/new': ACP_SAMPLES.NewSessionRequest as Sample,
   'session/prompt': ACP_SAMPLES.PromptRequest as Sample,
@@ -11649,6 +12665,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.preview': AGNES_SAMPLES.SessionPreviewParams as Sample,
   '_agnes/v1/daemon.notice': AGNES_SAMPLES.DaemonNotice as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionForkParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwParams as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineParams as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackParams as Sample,
@@ -11681,6 +12698,11 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.activity': AGNES_SAMPLES.SessionActivityParams as Sample,
   '_agnes/v1/session.groups': AGNES_SAMPLES.SessionGroupsParams as Sample,
   '_agnes/v1/workspace.list': AGNES_SAMPLES.WorkspaceListParams as Sample,
+  '_agnes/v1/workspace.ensure': {
+    valid: { name: 'Team-project' },
+    invalid: [{ name: '../escape' }, { name: 'a/b' }, { name: 'x', path: '/outside' }, { name: '' }],
+    note: 'managed project creation accepts a name, never a caller path',
+  },
   '_agnes/v1/workspace.add': AGNES_SAMPLES.WorkspaceAddParams as Sample,
   '_agnes/v1/workspace.reveal': AGNES_SAMPLES.WorkspaceRevealParams as Sample,
   '_agnes/v1/workspace.remove': AGNES_SAMPLES.WorkspaceRemoveParams as Sample,
@@ -11785,6 +12807,11 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
 }
 
 const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
+  '_agnes/v1/additiveUi.preview': PackageAdminSamples.AdditiveUiPreviewResult!,
+  '_agnes/v1/additiveUi.confirm': PackageAdminSamples.AdditiveUiConfirmResult!,
+  '_agnes/v1/additiveUi.approve': PackageAdminSamples.AdditiveUiApproval!,
+  '_agnes/v1/additiveUi.list': PackageAdminSamples.AdditiveUiListResult!,
+  '_agnes/v1/additiveUi.revoke': PackageAdminSamples.AdditiveUiRevokeResult!,
   '_agnes/v1/runtime.version.get': AppSamples.RuntimeVersionSnapshot as Sample,
   '_agnes/v1/runtime.update.check': AppSamples.RuntimeUpdateCheck as Sample,
   '_agnes/v1/admin.cloud.authorize': AppSamples.AdminCloudAuthorization!,
@@ -11798,6 +12825,27 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
     invalid: [[], 'invalid'],
     note: 'Channel pairing result',
   },
+  '_agnes/v1/session.channels.list': AppSamples.SessionChannelsListResult!,
+  '_agnes/v1/channels.auth.start': AppSamples.ChannelAuthStepResult!,
+  '_agnes/v1/channels.auth.poll': {
+    valid: {
+      attemptId: 'a'.repeat(32),
+      state: 'bound',
+      instanceId: 'wechat-bot',
+      sessionId: 'dedicated-session',
+      created: true,
+    },
+    invalid: [
+      { attemptId: 'a'.repeat(32), state: 'bound', instanceId: 'wechat-bot', sessionId: '' },
+      { attemptId: 'a'.repeat(32), state: 'bound', instanceId: 'wechat-bot', created: 'yes' },
+    ],
+    note: 'Bound results can identify the server-owned dedicated conversation',
+  },
+  '_agnes/v1/channels.auth.submitCode': AppSamples.ChannelAuthStepResult!,
+  '_agnes/v1/channels.auth.cancel': AppSamples.ChannelAuthCancelResult!,
+  '_agnes/v1/session.channels.bind': AppSamples.JsonValue!,
+  '_agnes/v1/session.channels.update': AppSamples.JsonValue!,
+  '_agnes/v1/session.channels.unbind': AppSamples.JsonValue!,
   '_agnes/v1/packages.skillImport': {
     valid: { state: 'selection_required', candidates: ['archify'] },
     invalid: [{ state: 'executed' }, { state: 'prepared', actor: 'forged' }],
@@ -12031,6 +13079,13 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.control': AGNES_SAMPLES.SessionSteerResult as Sample,
   '_agnes/v1/session.controls': AGNES_SAMPLES.SessionControlStateResult as Sample,
   '_agnes/v1/session.fileUpload': AGNES_SAMPLES.FileUploadResultSchema as Sample,
+  '_agnes/v1/session.share.create': AGNES_SAMPLES.ShareCreateResult!,
+  '_agnes/v1/session.share.open': AGNES_SAMPLES.ShareSnapshot!,
+  '_agnes/v1/session.share.revoke': AGNES_SAMPLES.Empty!,
+  '_agnes/v1/session.share.audit': AGNES_SAMPLES.ShareAuditResult!,
+  '_agnes/v1/session.resumePermission': AGNES_SAMPLES.PermissionAdmission!,
+  '_agnes/v1/session.promptWithPermission': ACP_SAMPLES.PromptResponse as Sample,
+  '_agnes/v1/session.treeUsage': AGNES_SAMPLES.TreeUsageResult!,
   '_agnes/v1/session.factChain': AGNES_SAMPLES.FactChainResult!,
   '_agnes/v1/managedInput.list': AGNES_SAMPLES.ManagedInputListResult!,
   '_agnes/v1/managedInput.get': AGNES_SAMPLES.ManagedInputGetResult!,
@@ -12115,9 +13170,16 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/admin.observability': {
     valid: {
       settings: { enabled: false },
-      health: { status: 'disabled', queued: 0, dropped: 0, failures: 0 },
+      health: { status: 'disabled', queued: 0, seriesDropped: 0, dropped: 0, failures: 0 },
+      workerHealth: { status: 'ok', queued: 0, seriesDropped: 2, dropped: 2, failures: 0 },
     },
-    invalid: [null],
+    invalid: [
+      null,
+      {
+        settings: { enabled: false },
+        health: { status: 'ok', queued: 0, seriesDropped: -1, dropped: 0, failures: 0 },
+      },
+    ],
     note: 'Exporter admin result',
   },
   '_agnes/v1/admin.memory': {
@@ -12326,11 +13388,21 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadResult as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinConfigSnapshot as Sample,
   '_agnes/v1/clientModules.list': PackageAdminSamples.ClientModuleListResult as Sample,
+  '_agnes/v1/clientModules.listAdditive': PackageAdminSamples.ClientModuleListAdditiveResult!,
   '_agnes/v1/clientModules.uiEntries': PackageAdminSamples.PluginUiEntriesResult as Sample,
   '_agnes/v1/clientModules.read': PackageAdminSamples.ClientModuleReadResult as Sample,
   '_agnes/v1/clientModules.frontendPublication': PackageAdminSamples.FrontendPublicationOwnerResult as Sample,
   '_agnes/v1/clientModules.callService': PackageAdminSamples.ClientModuleServiceCallResult as Sample,
   '_agnes/v1/clientModules.callEffect': PackageAdminSamples.ClientModuleEffectCallResult as Sample,
+  '_agnes/v1/clientModules.handoff': {
+    valid: { state: 'queued', sessionId: 'session-1', workspaceId: 'project-1' },
+    invalid: [
+      { state: 'running', sessionId: 'session-1' },
+      { state: 'queued', sessionId: 'session-1', cwd: '/user/path' },
+      { state: 'refused', code: 'invalid code' },
+    ],
+    note: 'The receipt returns a native workspace ID, not the workspace path.',
+  },
   '_agnes/v1/packages.inspect': PackageAdminSamples.PackageOperationReceipt as Sample,
   '_agnes/v1/packages.install': PackageAdminSamples.PackageOperationReceipt as Sample,
   '_agnes/v1/packages.trust': PackageAdminSamples.PackageOperationReceipt as Sample,
@@ -12432,7 +13504,9 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.projectUIHistory': AGNES_SAMPLES.UIHistoryPage as Sample,
   '_agnes/v1/session.readToolDetail': AGNES_SAMPLES.SessionReadToolDetailResult as Sample,
   '_agnes/v1/session.deliverables': AGNES_SAMPLES.SessionDeliverablesResult as Sample,
+  '_agnes/v1/session.navigationCards': AGNES_SAMPLES.SessionNavigationCardsResult as Sample,
   '_agnes/v1/session.fork': AGNES_SAMPLES.SessionIdParams as Sample,
+  '_agnes/session/btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.btw': AGNES_SAMPLES.SessionBtwResult as Sample,
   '_agnes/v1/session.refine': AGNES_SAMPLES.SessionRefineResult as Sample,
   '_agnes/v1/session.refine.rollback': AGNES_SAMPLES.SessionRefineRollbackResult as Sample,
@@ -12448,6 +13522,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/voice.settings.save': AGNES_SAMPLES.VoiceSettingsSnapshot as Sample,
   '_agnes/v1/session.list': AGNES_SAMPLES.PageSessionMeta as Sample,
   '_agnes/v1/workspace.list': AGNES_SAMPLES.WorkspaceListResult as Sample,
+  '_agnes/v1/workspace.ensure': AGNES_SAMPLES.WorkspaceAddResult as Sample,
   '_agnes/v1/workspace.add': AGNES_SAMPLES.WorkspaceAddResult as Sample,
   '_agnes/v1/workspace.reveal': AGNES_SAMPLES.WorkspaceRevealResult as Sample,
   '_agnes/v1/workspace.remove': AGNES_SAMPLES.WorkspaceRemoveResult as Sample,
@@ -13188,5 +14263,83 @@ describe('voice additions: ajv ↔ TypeBox parity on the language pattern and as
     // either library shows up here instead of silently moving the limit.
     expect(ajv(sample(60))).toBe(true)
     expect(ajv(sample(61))).toBe(true)
+  })
+})
+
+describe('navigation-card optional attachments and wake source parity', () => {
+  const wakeBase = {
+    target: { bindingId: 'binding-1' },
+    idempotencyKey: 'wake-1',
+    event: { name: 'report.done', summary: 'Done' },
+  }
+  const jobBase = {
+    idempotencyKey: 'job-1',
+    sessionKey: 'session-1',
+    payload: {
+      pluginNotification: {
+        bindingId: 'binding-1',
+        event: { name: 'report.done', summary: 'Done' },
+      },
+    },
+    schedule: { kind: 'once' },
+  }
+  const cases: Array<[string, string, string, unknown, boolean]> = [
+    [
+      'https://agnes.ai/schema/extension-service.json',
+      'BoundWakeEnqueueParams',
+      'with valid navigationCard',
+      { ...wakeBase, navigationCard: navigationCardPayload },
+      true,
+    ],
+    [
+      'https://agnes.ai/schema/extension-service.json',
+      'BoundWakeEnqueueParams',
+      'with invalid navigationCard',
+      { ...wakeBase, navigationCard: { surface: navigationCardSurface } },
+      false,
+    ],
+    [
+      'https://agnes.ai/schema/jobs.json',
+      'JobSpec',
+      'pluginNotification with valid navigationCard',
+      {
+        ...jobBase,
+        payload: {
+          pluginNotification: {
+            ...jobBase.payload.pluginNotification,
+            navigationCard: navigationCardPayload,
+          },
+        },
+      },
+      true,
+    ],
+    [
+      'https://agnes.ai/schema/jobs.json',
+      'JobSpec',
+      'pluginNotification with invalid navigationCard',
+      {
+        ...jobBase,
+        payload: {
+          pluginNotification: {
+            ...jobBase.payload.pluginNotification,
+            navigationCard: { navigation: navigationCardTarget },
+          },
+        },
+      },
+      false,
+    ],
+    [
+      NAVIGATION_CARD_ID,
+      'NavigationCardSource',
+      'wake source branch',
+      { kind: 'wake', commandId: 'cmd-1', messageId: 'msg-1' },
+      true,
+    ],
+  ]
+
+  it.each(cases)('%s %s: %s', (fileId, name, _label, sample, expected) => {
+    const schema = DEFS_BY_FILE[fileId]?.[name]
+    if (!schema) throw new Error(`missing generated schema ${name}`)
+    assertParity({ schema, check: ajvDef(fileId, name) }, fileId, name, sample, expected)
   })
 })

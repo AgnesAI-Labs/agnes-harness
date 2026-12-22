@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { installedJudgmentPage } from '../../judgment-ui/test/helpers/installed-page.js'
 import { CALLER, judgmentDaemon, MODEL, PACKAGE, PROFILE } from './helpers/daemon.js'
@@ -18,26 +19,33 @@ const enabled = {
   uses: {
     rules: {
       enabled: true,
+      enforceOnToolCall: true,
       items: [{ id: 'review', text: 'A synthetic record requires review before action.', tools: ['read'] }],
     },
   },
 }
 it('installs one package, reminds, projects audited cost, renders and withdraws the browser page', async () => {
   await fixture.configure(enabled)
-  fixture.respond({}, 0.9)
+  fixture.respond({}, 0.9, 0.1)
   const session = await fixture.session('rules')
   const first = await fixture.turn(session, 'Read the synthetic sample file.')
-  expect(first.events.filter((row) => row.type === 'x/plugin/524280817e87343c/rules.reminded')).toHaveLength(
-    1,
+  const prompt = first.events.find((row) => row.type === 'user/message' && row.origin === 'principal')
+  expect(prompt?.actor.id).toBe('judgment-test-owner')
+  const reminder = first.events.find(
+    (row) =>
+      row.type === 'user/message' &&
+      data(row).kind === 'runtime_context' &&
+      JSON.stringify(data(row).content).includes('triggered a security rule'),
   )
-  expect(
-    first.events
-      .filter((row) => row.type === 'tool/result')
-      .map((row) => JSON.stringify(row.data))
-      .join(''),
-  ).toContain('Untrusted rule reminder')
+  const results = first.events.filter((r) => r.type === 'tool/result').map((r) => r.data)
+  const decisions = fixture.fake.seen.map((r) => Object.keys((r.body as { questions: object }).questions))
+  if (!reminder) throw new Error('Missing rule receipt ' + JSON.stringify({ results, decisions }))
+  expect(reminder.seq).toBeGreaterThan(
+    Math.max(...first.events.filter((r) => r.type === 'tool/result').map((r) => r.seq)),
+  )
   const costs = first.events.filter((row) => row.type === 'cost/ledger' && data(row).caller === CALLER)
-  expect(costs).toHaveLength(1)
+  expect(costs).toHaveLength(2)
+  expect(first.events.some((r) => r.type === 'effect/intent' && data(r).tool?.name === 'read')).toBe(true)
   expect(first.ui.nodes.find((node) => node.kind === 'cost' && node.caller === CALLER)).toMatchObject({
     purpose: 'side-call',
     caller: CALLER,
@@ -46,15 +54,33 @@ it('installs one package, reminds, projects audited cost, renders and withdraws 
   expect(
     first.ui.turns?.flatMap((turn) => turn.usage.calls).find((call) => call.caller === CALLER),
   ).toMatchObject({ purpose: 'side-call', caller: CALLER, label: 'judgment.rules' })
-  const sent = fixture.fake.seen[0]!.body as any
+  const sent = fixture.fake.seen.find((r) => (r.body as any).questions.r0)!.body as any
   expect(JSON.stringify(sent.state)).toContain('synthetic-rule.txt')
   expect(JSON.stringify(sent.state)).toContain('Synthetic record')
   const count = fixture.fake.seen.length
+  fixture.respond({}, 0.9, 0.99)
   const second = await fixture.turn(session, 'Read that synthetic file again.')
-  expect(second.events.filter((row) => row.type === 'x/plugin/524280817e87343c/rules.reminded')).toHaveLength(
-    0,
-  )
-  expect(fixture.fake.seen.length).toBe(count)
+  expect(second.events.find((r) => r.type === 'tool/result' && data(r).code === 'HOOK_DENIED')).toBeDefined()
+  expect(
+    second.events.filter((r) => r.type === 'effect/intent' && data(r).tool?.name === 'read'),
+  ).toHaveLength(0)
+  expect(second.events.filter((r) => r.type === 'approval/asked')).toHaveLength(0)
+  expect(second.events.filter((r) => r.type === 'cost/ledger' && data(r).caller === CALLER)).toHaveLength(1)
+  expect(fixture.fake.seen.length).toBe(count + 1)
+  fixture.respond({}, 0.1, 0.1)
+  const off = session.onPermissionRequest(async () => ({ verdict: 'allowed-once' }))
+  try {
+    const third = await fixture.turn(session, 'Write Approved note to authorized-note.txt.')
+    const result = third.events.find((r) => r.type === 'tool/result')
+    expect(result?.data).toMatchObject({ isError: false })
+    const reviewed = fixture.fake.seen
+      .map((r) => r.body as any)
+      .findLast((r) => r.state?.proposed_call?.tool === 'write')
+    expect(reviewed?.state.proposed_call.paths.path).toBe(join(fixture.workspace, 'authorized-note.txt'))
+    expect(readFileSync(join(fixture.workspace, 'authorized-note.txt'), 'utf8')).toBe('Approved note')
+  } finally {
+    off()
+  }
   const roster = await fixture.sdk.clientModules.list(PROFILE)
   const row = roster.rows.find((row) => row.packageId === PACKAGE)
   expect(row).toMatchObject({
@@ -132,4 +158,4 @@ it('installs one package, reminds, projects audited cost, renders and withdraws 
   await checkUnavailable()
   await fixture.operation(await fixture.sdk.packages.remove({ ...context, commandId: 'rule-remove' }))
   await checkUnavailable()
-}, 180_000)
+}, 360_000)

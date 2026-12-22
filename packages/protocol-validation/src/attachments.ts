@@ -17,6 +17,7 @@ export function validateUserAttachments(
     uri?: string
     attachment?: unknown
   }[],
+  deferImageDecode = false,
 ): void {
   const attachments = content.filter(
     (block) =>
@@ -75,6 +76,10 @@ export function validateUserAttachments(
         'ATTACHMENT_BYTES',
         'Attachments in one message must total no more than 100 MiB.',
       )
+    if (block.type === 'image' && deferImageDecode) {
+      total += decodedSize
+      continue
+    }
     const bytes = decodeAttachmentData(block.data, Math.max(remaining, 1))
     total += bytes.byteLength
     if (total > USER_MESSAGE_ATTACHMENT_LIMITS.maxAggregateBytes)

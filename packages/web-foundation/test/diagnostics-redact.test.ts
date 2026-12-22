@@ -29,11 +29,20 @@ function joinedUrls(count: number, separator: string): string {
 describe('redactDiagnostic (structured)', () => {
   it('redacts a plain string value under a secret-shaped key', () => {
     expect(redactDiagnostic({ apiKey: 'plain' })).toEqual({ apiKey: REDACTED })
+    for (const prefix of ['github_pat_', 'npm_', 'hf_', 'sk_live_'])
+      expect(redactDiagnosticText(prefix + 'SyntheticFixtureOnly'.repeat(2))).toBe('***REDACTED***')
   })
 
   it('keeps a bare secret:// reference key untouched', () => {
     const input = { credentialRef: 'secret://p/x', AGH_CLOUD_KEY: 'secret://generic/cloud-key' }
     expect(redactDiagnostic(input)).toEqual(input)
+    const reference = input.AGH_CLOUD_KEY
+    for (const value of [23, false, ['one', 'two']]) {
+      expect(redactDiagnostic({ [reference]: value })).toEqual({ [reference]: REDACTED })
+      expect(JSON.parse(redactDiagnosticText(JSON.stringify({ [reference]: value })))).toEqual({
+        [reference]: REDACTED,
+      })
+    }
   })
 
   it('does not let a secret:// prefix launder trailing prose containing a real secret', () => {
@@ -103,6 +112,14 @@ describe('redactDiagnostic (structured)', () => {
     expect(redactDiagnostic({ [field]: reference })).toEqual({ [field]: reference })
   })
 
+  it('masks vendor prefixes split between diagnostic text blocks', () => {
+    for (const prefix of ['ark-', 'agh_sk_', 'sk-ant-', 'xoxb-', 'pk_live_']) {
+      const blocks = [prefix.slice(0, 2), prefix.slice(2) + 'syntheticFixture123456']
+      const safe = redactDiagnostic(blocks.map((text) => ({ type: 'text', text })))
+      expect(safe.map((b) => b.text).join('')).toBe(REDACTED)
+    }
+  })
+
   it('redacts a ticket from a structured endpoint after stripping its query and fragment', () => {
     const endpoint = `https://h.example${REMOTE_ACCESS}${FAKE_CLOUD_TICKET}/_agnes/plugin-stream/open`
     expect(redactDiagnostic({ endpoint: `${endpoint}?view=debug#frag` })).toEqual({
@@ -127,7 +144,7 @@ describe('redactDiagnostic (structured)', () => {
     expect(result).toMatchObject({
       [maskedEndpoint]: 23,
       [`${maskedEndpoint} (2)`]: 24,
-      [reference]: 26,
+      [reference]: REDACTED,
       [ordinaryUrl]: 27,
     })
     expect(
@@ -452,9 +469,9 @@ describe('redactDiagnosticText (common secret spellings)', () => {
     expect(redactDiagnosticText(`{"githubToken":"${V}"}`)).toBe(`{"githubToken":"${REDACTED}"}`)
   })
 
-  it('redacts the userinfo password of any URL in free text, keeping scheme, user and host', () => {
+  it('redacts the userinfo password of any URL in free text, keeping scheme and host', () => {
     expect(redactDiagnosticText(`dial postgres://admin:${V}@db.internal:5432/app failed`)).toBe(
-      `dial postgres://admin:${REDACTED}@db.internal:5432/app failed`,
+      `dial postgres://${REDACTED}@db.internal:5432/app failed`,
     )
     expect(leaks([`https://user:${V}@host.example/x`, `redis://:${V}@cache:6379/0`])).toEqual([])
     const out = redactDiagnostic({ DATABASE_URL: `postgres://u:${V}@h/db` })
@@ -548,6 +565,11 @@ describe('redactDiagnostic (common secret key names)', () => {
 
   it('keeps count-shaped and near-miss keys, and non-string values under a token-suffixed key', () => {
     const input = { maxTokens: 5, inputTokens: 3, sessionKey: 'k', tokenizer: 'bpe', firstToken: 12 }
+    expect(redactDiagnostic({ password: 123456, api_key: 999999, passphrase: false })).toEqual({
+      password: REDACTED,
+      api_key: REDACTED,
+      passphrase: REDACTED,
+    })
     expect(redactDiagnostic(input)).toEqual(input)
   })
 })

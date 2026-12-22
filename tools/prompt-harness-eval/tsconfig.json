@@ -1,0 +1,44 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "target": "ES2024"
+  },
+  "include": ["**/*.ts"],
+  "references": [
+    {
+      "path": "../../packages/host"
+    },
+    {
+      "path": "../../packages/core"
+    },
+    {
+      "path": "../../packages/code"
+    },
+    {
+      "path": "../../packages/protocol"
+    },
+    {
+      "path": "../../packages/memory-file"
+    },
+    {
+      "path": "../../packages/extension-api"
+    },
+    {
+      "path": "../../packages/core-common"
+    },
+    {
+      "path": "../../packages/core-ledger"
+    },
+    {
+      "path": "../../packages/core-effects"
+    },
+    {
+      "path": "../../packages/loop-default"
+    },
+    {
+      "path": "../../packages/cli"
+    }
+  ]
+}

@@ -1,15 +1,20 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
+import { ToolRegistry } from '@agnes/core'
+import { actor, fakeProvider, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
 import { checkToolDef, type ToolResult } from '@agnes/extension-api'
+import { Value } from '@sinclair/typebox/value'
 import { describe, expect, it, vi } from 'vitest'
 import { type FakeToolContextOpts, fakeToolContext } from '../../../testkit/tool-context.js'
 import { LspSessions } from '../../lsp/src/registry.js'
 import { fileChangeReceipt } from '../src/file-change.js'
 import { withFileLock } from '../src/guards/mutation-queue.js'
 import { MAX_OBSERVED_ENTRIES } from '../src/guards/observed.js'
+import { TOOLS_CORE } from '../src/index.js'
 import { createEditTool, editTool } from '../src/tools/edit.js'
 import { MAX_READ_BYTES, readTool } from '../src/tools/read.js'
+import { createShellTool } from '../src/tools/shell.js'
 import { createWriteTool, writeTool } from '../src/tools/write.js'
 
 // What a session has seen of a file is kept per session key for the life of the process, so every
@@ -44,7 +49,7 @@ describe('edit feedback', () => {
     )
   })
   it.each([
-    ['not_read', null, false],
+    ['not_found', 1, false],
     ['not_found', 1, true],
     ['ambiguous', 1, true],
   ] as const)('reports %s at index %s without writing', async (category, index, observed) => {
@@ -133,7 +138,7 @@ describe('write', () => {
 
   it('refuses a truncated overwrite and leaves the file alone', async () => {
     const ctx = await observedCtxOf({ files: { 'big.ts': 'x'.repeat(100) } })
-    const r = await writeTool.execute({ path: 'big.ts', content: 'y'.repeat(10) }, ctx)
+    const r = await writeTool.execute({ path: 'big.ts', content: 'x'.repeat(10) }, ctx)
     expect(r.isError).toBe(true)
     expect(textOf(r)).toContain('truncation guard')
     expect(r.details).toMatchObject({ code: 'FS_TRUNCATION_GUARD' })
@@ -152,19 +157,11 @@ describe('write', () => {
   const conflicted = `intro\n<<<<<<< HEAD\n${'ours line\n'.repeat(20)}=======\n${'theirs line\n'.repeat(8)}>>>>>>> branch\n`
   const resolved = `intro\n${'theirs line\n'.repeat(8)}`
 
-  it('refuses a large shrink with the way to confirm it, and writes it once confirmed', async () => {
+  it('accepts a complete merge resolution even when it removes most of the file', async () => {
     const ctx = await observedCtxOf({ files: { 'about.md': conflicted } })
     const r = await writeTool.execute({ path: 'about.md', content: resolved }, ctx)
-    expect(r.isError).toBe(true)
-    expect(r.details).toMatchObject({ code: 'FS_TRUNCATION_GUARD' })
-    expect(textOf(r)).toMatch(/new content is 3\d% of the original/)
-    expect(textOf(r)).toContain('resend the same write with allowShrink: true')
-    expect(textOf(r)).toContain('use edit to change only the part you mean to')
-    expect(textOf(r)).not.toContain('smaller targeted replacements')
-    expect(dec.decode(ctx.mem.files.get('/work/proj/about.md'))).toBe(conflicted)
-    const ok = await writeTool.execute({ path: 'about.md', content: resolved, allowShrink: true }, ctx)
-    expect(ok.isError).toBeUndefined()
-    expect(textOf(ok)).toBe(`overwrote about.md (${resolved.length} chars)`)
+    expect(r.isError).toBeUndefined()
+    expect(textOf(r)).toBe(`overwrote about.md (${resolved.length} chars)`)
     expect(dec.decode(ctx.mem.files.get('/work/proj/about.md'))).toBe(resolved)
   })
 
@@ -227,6 +224,50 @@ describe('a file that is readable but not writable', () => {
     expect(dec.decode(ctx.mem.files.get('/work/proj/state.yaml'))).toBe('name: a\n')
   })
 
+  it.each(['EACCES', 'EPERM', 'EROFS', 'EISDIR', 'ENOTDIR', 'EBUSY', 'ENOSPC', 'EDQUOT'])(
+    'reports an attested open failure (%s)',
+    async (code) => {
+      const ctx = await locked()
+      const failWrite = async () => {
+        throw Object.assign(new Error('EACCES in path'), { code, name: 'ToolPreEffectRefusal' })
+      }
+      ctx.fs.write = failWrite
+      ctx.fs.writeVersioned = failWrite as never
+      const results = [
+        await writeTool.execute({ path: 'state.yaml', content: 'name: b' }, ctx),
+        await editTool.execute(
+          { path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] },
+          ctx,
+        ),
+      ]
+      for (const result of results)
+        expect(result).toMatchObject({
+          isError: true,
+          details: { code: 'FS_OS_WRITE_FAILED', errno: code, path: 'state.yaml' },
+        })
+    },
+  )
+
+  it('preserves the original create name for legacy conditional writers', async () => {
+    const base = ctxOf()
+    const named: string[] = []
+    const ctx = {
+      ...base,
+      fs: {
+        ...base.fs,
+        resolveResource: async () => '/workspace/target',
+        async writeVersioned(path: string, _bytes: Uint8Array, _expected: string | null) {
+          named.push(path)
+          if (path === 'link') throw Object.assign(new Error('Final link'), { code: 'FS_STALE_VERSION' })
+          return 'created'
+        },
+      },
+    }
+    const result = await writeTool.execute({ path: 'link', content: 'fixture' }, ctx)
+    expect(named).toEqual(['link'])
+    expect(result).toMatchObject({ isError: true, details: { code: 'FS_STALE_VERSION' } })
+  })
+
   it('edit names the refusal and leaves the file alone', async () => {
     const ctx = await locked()
     const result = await editTool.execute(
@@ -239,21 +280,110 @@ describe('a file that is readable but not writable', () => {
     expect(dec.decode(ctx.mem.files.get('/work/proj/state.yaml'))).toBe('name: a\n')
   })
 
-  it.each(['EIO', 'E_FS_DENIED'])('propagates an unattested %s from the writer', async (code) => {
-    const ctx = await observedCtxOf({
-      files: { 'state.yaml': 'name: a\n' },
-      writeErrors: { 'state.yaml': { code, message: code, unattested: true } },
-    })
-    await expect(writeTool.execute({ path: 'state.yaml', content: 'name: b\n' }, ctx)).rejects.toMatchObject({
-      code,
-    })
-    await expect(
-      editTool.execute({ path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] }, ctx),
-    ).rejects.toMatchObject({ code, message: expect.stringContaining('"written":"unknown"') })
-  })
+  it.each(['EIO', 'E_FS_DENIED', 'ENOSPC', 'EDQUOT', 'EACCES'])(
+    'propagates an unattested %s from the writer',
+    async (code) => {
+      const ctx = await observedCtxOf({
+        files: { 'state.yaml': 'name: a\n' },
+        writeErrors: { 'state.yaml': { code, message: code, unattested: true } },
+      })
+      await expect(
+        writeTool.execute({ path: 'state.yaml', content: 'name: b\n' }, ctx),
+      ).rejects.toMatchObject({
+        code,
+      })
+      await expect(
+        editTool.execute({ path: 'state.yaml', edits: [{ oldText: 'name: a', newText: 'name: b' }] }, ctx),
+      ).rejects.toMatchObject({ code, message: expect.stringContaining('"written":"unknown"') })
+    },
+  )
 })
 
 describe('edit', () => {
+  it.each([
+    ['head\n\tvalue = 1  \nend', '    value = 1', '    value = 2', 'head\n\tvalue = 2\nend'],
+    ['head\nvalue = 1\r\nend', 'value = 1\nend', 'a\nb', 'head\na\r\nb'],
+    ['head\nvalue = 1\nend', 'value = 1\r\nend', 'a\r\nb', 'head\na\nb'],
+    ['\tif x:\n\t\tf(x)  \n', '  if x:\n    f(x)', 'if y:\n  g(y)', 'if y:\n\tg(y)\n'],
+    [
+      'head\n\tif x:\r\n\t\tf(x)  \r\nend',
+      '  if x:\n    f(x)\n',
+      '  if x:\n    g(x)\n',
+      'head\n\tif x:\r\n\t\tg(x)\r\nend',
+    ],
+    [
+      'head  target suffix\n  target   \nend',
+      '     target',
+      '     changed',
+      'head  target suffix\n  changed\nend',
+    ],
+  ])(
+    'applies a unique whole-line alias edit with the target indentation and endings',
+    async (original, old_string, new_string, expected) => {
+      const ctx = ctxOf({ files: { 'a.ts': original } })
+      const args = { path: 'a.ts', old_string, new_string }
+      expect(Value.Check(editTool.parameters, args)).toBe(true)
+      expect((await editTool.execute(args, ctx)).isError).toBeUndefined()
+      expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe(expected)
+    },
+  )
+
+  it.each(['\n', '\r\n'])('maps block and outdented replacement lines with %j endings', async (eol) => {
+    const original = ['if enabled:', '    if current:', '        work()', '    after()', ''].join(eol)
+    const ctx = ctxOf({ files: { 'a.py': original } })
+    const oldText = '  if current:\n    work()\n'
+    const edit = (newText: string) => editTool.execute({ path: 'a.py', edits: [{ oldText, newText }] }, ctx)
+    expect((await edit(oldText + ' report()\n')).isError).toBe(true)
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.py'))).toBe(original)
+    expect((await edit(oldText + '    audit()\nreport()\nif enabled:\n')).isError).toBeFalsy()
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.py'))).toBe(
+      [
+        'if enabled:',
+        '    if current:',
+        '        work()',
+        '        audit()',
+        'report()',
+        'if enabled:',
+        '    after()',
+        '',
+      ].join(eol),
+    )
+  })
+
+  it('rejects ambiguous normalized matches, mixed forms and partial aliases without committing a batch', async () => {
+    const original = '\tvalue  \n  value\nend'
+    const ctx = ctxOf({ files: { 'a.ts': original } })
+    const item = { old_string: '    value', new_string: '' }
+    const args = { path: 'a.ts', edits: [item] }
+    expect(Value.Check(editTool.parameters, args)).toBe(true)
+    expect((await editTool.execute(args, ctx)).details).toMatchObject({ code: 'FS_AMBIGUOUS_EDIT' })
+    for (const invalid of [
+      { ...args, ...item },
+      { path: 'a.ts', edits: [{ old_string: 'end' }] },
+    ]) {
+      expect((await editTool.execute(invalid, ctx)).details).toMatchObject({ code: 'FS_INVALID_EDIT' })
+    }
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe(original)
+    expect(
+      (await editTool.execute({ path: 'a.ts', edits: [{ old_string: 'end', new_string: '' }] }, ctx)).isError,
+    ).toBeUndefined()
+    expect(dec.decode(ctx.mem.files.get('/work/proj/a.ts'))).toBe(original.slice(0, -3))
+  })
+
+  it('keeps an external change made between matching and write admission', async () => {
+    const ctx = ctxOf({ files: { 'shared.txt': 'one\ntwo\n' } })
+    const write = ctx.fs.writeVersioned!.bind(ctx.fs)
+    ctx.fs.writeVersioned = (path, bytes, expected) => {
+      put(ctx, 'one\nexternal\n')
+      return write(path, bytes, expected)
+    }
+    const result = await editTool.execute(
+      { path: 'shared.txt', edits: [{ oldText: 'one', newText: 'ONE' }] },
+      ctx,
+    )
+    expect(result.details).toMatchObject({ code: 'FS_STALE_VERSION', written: false })
+    expect(onDisk(ctx)).toBe('one\nexternal\n')
+  })
   it('has a complete definition', () => {
     expect(checkToolDef(editTool)).toEqual({ ok: true })
     expect(editTool.meta).toMatchObject({
@@ -298,12 +428,15 @@ describe('edit', () => {
   })
 
   it.each([
-    ['header\n\tvalue = 1  \nfooter', '    value = 1', 'whitespace/indentation-only', '2: "\\tvalue = 1  "'],
-    ['header\nvalue = 1\r\nfooter', 'value = 1\nfooter', 'line-ending difference', '2:'],
-    ['header\nvalue = 1\nfooter', 'value = 1\r\nfooter', 'line-ending difference', '2: "value = 1"'],
     ['header\nname = “café”\nfooter', 'name = "café"', 'quote/unicode-normalisation', '2: "name = “café”"'],
     ['header\nname = "cafe\u0301"\nfooter', 'name = "café"', 'quote/unicode-normalisation', '2:'],
     ['header\nfirst = 1\nlast = 3', 'first = 1\nlast = 2', 'surrounding lines', '2: "first = 1"'],
+    [
+      String.raw`const suffix = new RegExp("\\.ts$")`,
+      String.raw`const suffix = new RegExp("\.ts$")`,
+      'surrounding lines',
+      'Candidate at line 1:',
+    ],
     [
       'same = 1\nwrong context\nsame = 1\nwanted context!\n',
       'same = 1\nwanted context?',
@@ -520,7 +653,7 @@ describe('the mutation queue keys on the file, not on the spelling', () => {
     const ctx = await observedCtxOf({ files: { 'race.txt': 'x'.repeat(100) } })
     const [first, second] = await Promise.all([
       writeTool.execute({ path: 'race.txt', content: 'A'.repeat(1000) }, ctx),
-      writeTool.execute({ path: '/work/proj/race.txt', content: 'B'.repeat(100) }, ctx),
+      writeTool.execute({ path: '/work/proj/race.txt', content: 'A'.repeat(100) }, ctx),
     ])
     // Serialized, the second writer reads what the first wrote and the truncation guard sees a
     // ninety-percent shrink. On two chains both writers read the original hundred characters, the
@@ -565,6 +698,109 @@ describe('write refuses to replace a file that changed after it was read', () =>
     expect(onDisk(a)).toBe('line one\nline TWO\nline three\n')
   })
 
+  it.each(['FS_STALE_VERSION', 'ETIMEDOUT', 'EFBIG', 'ECONNRESET', 'ENOENT', 'ESTALE'])(
+    'classifies %s at conditional write admission',
+    async (code) => {
+      const { a } = twoSessions(base)
+      await read(a)
+      const originalWrite = a.fs.writeVersioned
+      const lost = ['ETIMEDOUT', 'EFBIG', 'ECONNRESET'].includes(code)
+      a.fs.writeVersioned = async () => {
+        if (code !== 'FS_STALE_VERSION') put(a, 'directory entry replaced')
+        throw Object.assign(
+          new Error('fixture'),
+          lost ? { code: 'FS_WRITE_OUTCOME_UNKNOWN', cause: { code } } : { code },
+        )
+      }
+      const result = await overwrite(a, 'intended replacement')
+      if (code === 'FS_STALE_VERSION') {
+        expect(result.details).toMatchObject({ code })
+        expect(onDisk(a)).toBe(base)
+      } else {
+        expect(result.details).toMatchObject({ code: 'FS_WRITE_OUTCOME_UNKNOWN' })
+        expect(textOf(result)).toMatch(/verify file state/i)
+        expect(onDisk(a)).toBe('directory entry replaced')
+        if (lost) expect(result.details).toMatchObject({ errno: code })
+        a.fs.writeVersioned = originalWrite!
+        put(a, base)
+        expect((await overwrite(a, 'retry')).details).toMatchObject({ code: 'FS_STALE_VERSION' })
+        expect(onDisk(a)).toBe(base)
+      }
+    },
+  )
+  it('refuses both preplanned writes after a shell change until the next request reads the file', async () => {
+    const { a } = twoSessions(base)
+    const write = TOOLS_CORE.find((tool) => tool.name === 'write')!
+    const shell = createShellTool()
+    await read(a)
+    a.exec = async () => {
+      put(a, 'updated')
+      return { code: 0, stdout: '', stderr: '', truncated: false }
+    }
+    expect((await shell.execute({ command: 'fixture' }, a)).isError).toBeFalsy()
+    const registry = new ToolRegistry()
+    const results: ToolResult[] = []
+    const owner = {
+      source: 'agnes/tools-core',
+      trust: 'builtin' as const,
+      packageIdentity: '@agnes/base',
+      packageVersion: '1.0.0',
+    }
+    registry.add(
+      {
+        ...write,
+        execute: async (args) => {
+          const result = await write.execute(args, a)
+          results.push(result)
+          return result
+        },
+      },
+      owner,
+    )
+    let afterBatch: string | undefined
+    const trackedRead: typeof readTool = {
+      ...readTool,
+      execute: async (args) => {
+        afterBatch = onDisk(a)
+        return readTool.execute(args, a)
+      },
+    }
+    registry.add(trackedRead, owner)
+    const path = 'shared.txt'
+    const batch = toolTurn('write', { path, content: 'replace' })
+    batch.splice(2, 0, toolTurn('write', { path, content: 'second replacement' }, 1)[1]!)
+    const provider = fakeProvider([
+      batch,
+      toolTurn('read', { path }),
+      toolTurn('write', { path, content: 'updated and merged' }),
+      textTurn('done'),
+    ])
+    const { session } = await openSession({
+      provider,
+      registry,
+      fsOps: {
+        ...a.fs,
+        preflight: async (path) => {
+          await a.fs.stat(path)
+        },
+      },
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'merge' }] })
+      await session.run({ until: 'turn-end', signal: new AbortController().signal })
+      expect(afterBatch).toBe('updated')
+      expect(results).toHaveLength(3)
+      for (const result of results.slice(0, 2)) {
+        expect(result.details).toEqual({ code: 'FS_STALE_VERSION', path })
+        expect(result.content).toContainEqual({ type: 'text', text: '"updated"' })
+      }
+      expect(results[2]?.isError).toBeFalsy()
+      expect(onDisk(a)).toBe('updated and merged')
+    } finally {
+      await session.close()
+    }
+  })
+
   it('lets the write through once the file is read again, and the merged content lands', async () => {
     const { a, b } = twoSessions(base)
     await read(a)
@@ -576,6 +812,26 @@ describe('write refuses to replace a file that changed after it was read', () =>
     expect((await overwrite(a, merged)).isError).toBeUndefined()
     expect(onDisk(a)).toBe(merged)
   })
+
+  it.each(['too long '.repeat(6000), 'api_key=sk-' + 'x'.repeat(40)])(
+    'requires an explicit read when a shell change cannot be shown in full',
+    async (external) => {
+      const ctx = ctxOf({ files: { 'shared.txt': base }, outputMaxBytes: 4096 })
+      await read(ctx)
+      const shell = createShellTool()
+      ctx.exec = async () => {
+        put(ctx, external)
+        return { code: 0, stdout: '', stderr: '', truncated: false }
+      }
+      await shell.execute({ command: 'fixture' }, ctx)
+      for (const proposed of ['first', 'retry']) {
+        const result = await overwrite(ctx, proposed)
+        expect(result.details).toMatchObject({ code: 'FS_STALE_VERSION' })
+        expect(JSON.stringify(result.content)).not.toContain(external)
+        expect(onDisk(ctx)).toBe(external)
+      }
+    },
+  )
 
   it('does not count the refusal as having seen the file', async () => {
     const { a } = twoSessions(base)
@@ -671,17 +927,10 @@ describe('write leaves alone what the session has not seen', () => {
     ['/etc/nginx/nginx.conf', 'outside the workspace'],
   ])('names the path the model gave (%s, %s) and the read tool that clears the way', async (path) => {
     const ctx = ctxOf({ files: { [path]: 'old\n' } })
-    const edited = await editTool.execute({ path, edits: [{ oldText: 'old', newText: 'new' }] }, ctx)
-    expect(textOf(edited)).toBe(
-      `edit refused: read ${JSON.stringify(path)} with the read tool in this session before editing it`,
-    )
-    expect(edited.details).toEqual({ code: 'FS_NOT_OBSERVED', path })
     const written = await writeTool.execute({ path, content: 'new\n' }, ctx)
     expect(textOf(written)).toBe(
       `write refused: read ${JSON.stringify(path)} with the read tool in this session before overwriting it`,
     )
-    // Reading the file as the refusal says lets the same edit through.
-    await readTool.execute({ path }, ctx)
     expect(
       (await editTool.execute({ path, edits: [{ oldText: 'old', newText: 'new' }] }, ctx)).isError,
     ).toBeUndefined()
@@ -782,14 +1031,12 @@ describe('what a session writes itself is what it has seen', () => {
     expect((await overwrite(ctx, 'ONE\ntwo\nthree\n')).isError).toBeUndefined()
   })
 
-  it('refuses an unobserved edit, then observes edits after a read', async () => {
+  it('observes a uniquely anchored edit and refuses a subsequent stale overwrite', async () => {
     const { a, b } = twoSessions('one\ntwo\n')
     expect(
       (await editTool.execute({ path: 'shared.txt', edits: [{ oldText: 'one', newText: 'ONE' }] }, a))
-        .details,
-    ).toMatchObject({ code: 'FS_NOT_OBSERVED' })
-    await read(a)
-    await editTool.execute({ path: 'shared.txt', edits: [{ oldText: 'one', newText: 'ONE' }] }, a)
+        .isError,
+    ).toBeUndefined()
     await read(b)
     await editTool.execute({ path: 'shared.txt', edits: [{ oldText: 'two', newText: 'TWO' }] }, b)
     expect(textOf(await overwrite(a, 'ONE\nthree\n'))).toContain('stale read')
@@ -888,28 +1135,34 @@ describe('a file longer than read returns in full', () => {
     expect(textOf(await overwrite(ctx, 'z'))).toContain('stale read')
   })
 
-  it('does not refuse when the file system cannot give a version at the time of the read', async () => {
+  it('refuses when the file system cannot give a version at the time of the read', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
-    ctx.fs.stat = () => Promise.reject(new Error('EIO'))
+    delete ctx.fs.readVersioned
     await read(ctx)
     put(ctx, 'changed\n'.repeat(MAX_READ_BYTES / 4))
-    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 
-  it('does not refuse when the file system cannot give a version at the time of the write', async () => {
+  it('refuses when the file system cannot give a version at the time of the write', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
     await read(ctx)
-    ctx.fs.stat = () => Promise.reject(new Error('EIO'))
-    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    delete ctx.fs.readVersioned
+    expect((await overwrite(ctx, 'z'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 
-  it('does not refuse a name that is a symlink, whose stat describes the link', async () => {
+  it('refuses a name that is a symlink, whose stat describes the link', async () => {
     const ctx = ctxOf({ files: { 'shared.txt': big('a') } })
     ctx.fs.stat = async () => ({ kind: 'symlink', size: 9, mtimeMs: 1 })
     await read(ctx)
     ctx.fs.stat = async () => ({ kind: 'symlink', size: 9, mtimeMs: 2 })
     ctx.mem.files.set(A, big('b'))
-    expect((await overwrite(ctx, 'b'.repeat(MAX_READ_BYTES))).isError).toBeUndefined()
+    expect((await overwrite(ctx, 'b'.repeat(MAX_READ_BYTES))).details).toMatchObject({
+      code: 'FS_STALE_VERSION',
+    })
   })
 })
 
@@ -1045,6 +1298,17 @@ describe('successful file review receipts', () => {
           fs: {
             ...original.fs,
             read: async (path: string) => readFile(resolve(cwd, path)),
+            readVersioned: async (path: string) => {
+              const bytes = await readFile(resolve(cwd, path))
+              return { bytes, version: bytes.toString('base64') }
+            },
+            writeVersioned: async (path: string, data: Uint8Array, expected: string | null) => {
+              const name = resolve(cwd, path)
+              if (expected !== null && (await readFile(name)).toString('base64') !== expected)
+                throw new Error('stale fixture')
+              await writeFile(name, data, { flag: expected === null ? 'wx' : 'w' })
+              return Buffer.from(data).toString('base64')
+            },
             write: async (path: string, content: string | Uint8Array) =>
               writeFile(resolve(cwd, path), content),
             stat: async (path: string) => {
@@ -1231,3 +1495,31 @@ it.each(['C:\\work\\proj', '\\\\server\\share\\proj'])(
     expect(fileChangeReceipt({ ...input, path: '..\\escape.txt' }, ctx)).toBeUndefined()
   },
 )
+
+it('reads and writes the provider-reviewed identity when the session cwd differs from its root', async () => {
+  const base = ctxOf({ cwd: '/work/proj/nested', files: { '/work/proj/note.txt': 'original' } })
+  const resolved = '/work/proj/note.txt'
+  const ctx = {
+    ...base,
+    fs: {
+      ...base.fs,
+      resolveResource: async () => resolved,
+      bindsCreatePath: true,
+      async writeVersioned(path: string, bytes: Uint8Array, expected: string | null, lexical?: string) {
+        if (expected === null) expect({ path, lexical }).toEqual({ path: resolved, lexical: 'note.txt' })
+        return base.fs.writeVersioned!(path, bytes, expected)
+      },
+    },
+  }
+  const read = await readTool.execute({ path: 'note.txt' }, ctx)
+  expect(textOf(read)).toContain('original')
+  const write = await writeTool.execute({ path: 'note.txt', content: 'reviewed' }, ctx)
+  expect(write.isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('reviewed')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+  base.mem.files.delete('/work/proj/note.txt')
+  const fresh = { ...ctx, session: { ...ctx.session, key: 'relative-create' } }
+  expect((await writeTool.execute({ path: 'note.txt', content: 'created' }, fresh)).isError).not.toBe(true)
+  expect(dec.decode(base.mem.files.get('/work/proj/note.txt'))).toBe('created')
+  expect(base.mem.files.has('/work/proj/nested/note.txt')).toBe(false)
+})

@@ -20,6 +20,7 @@ import {
   type JsonRpcRequest,
   ok,
 } from '../rpc.js'
+import { checkPermissionTurn, withRpcCaller } from './permission-turn.js'
 
 /** UTF-8 size of the JSON frame that actually sits in the subscription queue. */
 export function utf8JsonBytes(v: unknown): number {
@@ -30,6 +31,7 @@ export function utf8JsonBytes(v: unknown): number {
 export const PREVIEW_BUDGET = { events: 256, bytes: 2 * 1024 * 1024 }
 
 export interface RpcEndpoint {
+  beforeSend?(message: JsonRpcMessage): JsonRpcMessage
   handle(msg: JsonRpcMessage): Promise<JsonRpcMessage | undefined>
   notifications: AsyncIterable<JsonRpcMessage>
   close(): Promise<void>
@@ -106,6 +108,7 @@ export type CallContext = {
   conn: ConnectionState
   clock: () => number
   signal: AbortSignal
+  beforeRespond?: (verify: () => void) => void
   metadata?: Record<string, unknown>
 }
 export type Handler = (params: unknown, cx: CallContext) => Promise<unknown>
@@ -254,6 +257,7 @@ const isRpcError = (e: unknown): e is RpcError =>
 export class LocalEndpoint implements RpcEndpoint {
   readonly conn: ConnectionState
   private readonly handlers = new Map<string, Handler>()
+  private readonly responseChecks = new WeakMap<JsonRpcMessage, () => void>()
   private readonly out = new Queue<JsonRpcMessage>()
   private readonly lowWater = new Set<() => void>()
   private readonly inflight = new Map<
@@ -307,6 +311,18 @@ export class LocalEndpoint implements RpcEndpoint {
 
   /** Auth adapters may replace the transport placeholder only with a verified server-derived id. */
   readonly establishPrincipal: (principalId: string) => void
+
+  beforeSend(message: JsonRpcMessage): JsonRpcMessage {
+    const verify = this.responseChecks.get(message)
+    if (verify && isResponse(message)) {
+      try {
+        verify()
+      } catch {
+        return fail(message.id, rpcError('CAPABILITY_DENIED'))
+      }
+    }
+    return message
+  }
 
   register(method: MethodName, h: Handler): void {
     // Registration sites arrive from several places. A silent overwrite would let the last one win
@@ -461,17 +477,34 @@ export class LocalEndpoint implements RpcEndpoint {
     if (METHODS[call.method as MethodName].direction !== 'c2s')
       return no(rpcError('METHOD_NOT_FOUND', { method: call.method, code: 'WRONG_DIRECTION' }))
     if (call.method !== 'initialize' && !this.conn.initialized)
-      return no(rpcError('INVALID_REQUEST', { code: 'NOT_INITIALIZED' }))
+      return no(
+        call.method.startsWith('_agnes/v1/session.share.')
+          ? rpcError('CAPABILITY_DENIED')
+          : rpcError('INVALID_REQUEST', { code: 'NOT_INITIALIZED' }),
+      )
     const v = validateMethod(call.method as MethodName, 'params', call.params ?? {})
-    if (!v.ok) return no(toRpcError(v.errors))
+    if (!v.ok)
+      return no(
+        call.method.startsWith('_agnes/v1/session.share.')
+          ? rpcError('CAPABILITY_DENIED')
+          : toRpcError(v.errors),
+      )
     const h = this.handlers.get(call.method)
     if (!h) return no(rpcError('METHOD_NOT_FOUND', { method: call.method, code: 'NOT_REGISTERED' }))
     try {
-      const result = await h(call.params ?? {}, {
-        conn: this.conn,
-        clock: this.o.clock,
-        signal: this.lifecycle.signal,
-        ...(isRequest(call) && call._meta ? { metadata: call._meta } : {}),
+      let verify: (() => void) | undefined
+      const result = await withRpcCaller(this.conn, call.method, () => {
+        const key = (call.params as { sessionId?: unknown } | undefined)?.sessionId
+        if (typeof key === 'string') checkPermissionTurn(key)
+        return h(call.params ?? {}, {
+          conn: this.conn,
+          clock: this.o.clock,
+          signal: this.lifecycle.signal,
+          beforeRespond: (check) => {
+            verify = check
+          },
+          ...(isRequest(call) && call._meta ? { metadata: call._meta } : {}),
+        })
       })
       if (id === undefined) return undefined
       // Results are checked against the same table the params were. Without this the one side of the
@@ -486,7 +519,9 @@ export class LocalEndpoint implements RpcEndpoint {
             rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method: call.method, errors: rv.errors }),
           )
       }
-      return ok(id, result)
+      const response = ok(id, result)
+      if (verify) this.responseChecks.set(response, verify)
+      return this.beforeSend(response)
     } catch (e) {
       if (id === undefined) return undefined
       const attachmentCode = attachmentErrorCode(e)

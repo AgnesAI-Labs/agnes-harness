@@ -7,7 +7,7 @@
 
 使用 [client-panel/v1](../../examples/packages/client-panel/v1/package.json) 示例学习声明和实现浏览器贡献。测试载入示例后，它会在 `workbench.panel` 位置显示版本文字。这与在 Host 中通过 `ctx.slots` 注册槽位是两条不同的路径。
 
-官方工作台只会载入两类原生 JavaScript 和 CSS：当前 AGH 版本随包发布并验证过的客户端，以及通过[应用采用或呈现角色选择](../extend/applications.zh-CN.md)单独批准的确切客户端。随包发布的导航、对话及输入框、目标、交互和交付物客户端无需另行批准。安装、信任并启用第三方插件不会批准其原生界面。工具、后端服务、配置和可读的会话历史仍遵循各自原有的权限。Intelligent UI 渲染器继续在隔离的 iframe 中运行。
+官方工作台只会通过三类路径载入原生 JavaScript 和 CSS：当前 AGH 版本随包发布并验证过的客户端、通过[应用采用或呈现角色选择](../extend/applications.zh-CN.md)单独批准的确切客户端，以及经批准的追加界面（`supportsAdditiveUi: true`、`_agnes/v1/additiveUi.*`、`documentAdmission.kind === 'approved-additive'`），用于在官方工作台或已采用应用旁加载经审查的追加侧栏页面与右侧按需工作台面板。随包发布的导航、对话及输入框、目标、交互和交付物客户端无需另行批准。安装、信任并启用第三方插件不会批准其原生界面。工具、后端服务、配置和可读的会话历史仍遵循各自原有的权限。Intelligent UI 渲染器继续在隔离的 iframe 中运行。
 
 ## 声明由宿主渲染的插件入口
 
@@ -104,7 +104,7 @@ pnpm exec vitest run tools/public-docs/examples.test.ts packages/web/test/client
 
 ## 一致的界面
 
-遵循[UI 作者短指南](ui-author-guide.zh-CN.md)：使用共享组件与 `.agh-btn*` 契约，按需工作台标签、设置分组和 Intelligent UI 摘要。设置分为通用、模型、权限、应用四类日常设置，以及可选的扩展和高级。运行配置位于模型；作业和运行诊断位于高级。公共注册表只管理呈现，后台事实与授权仍走原服务。
+遵循[UI 作者短指南](ui-author-guide.zh-CN.md)：使用共享组件与 `.agh-btn*` 契约，按需工作台标签、设置分组和 Intelligent UI 摘要。设置分为通用、模型、权限、应用四类日常设置，以及可选的扩展和高级。运行配置位于模型；作业是高级与诊断的子页。公共注册表只管理呈现，后台事实与授权仍走原服务。
 
 
 客户端样式表通过原生 CSS 导入加载进 `app` 级联层。直接编写普通 CSS；相对导入和资产 URL 继续以包内样式表为基准。共享 `@agnes/web-ui` CSS 使用 `@agnes/web-ui/layers.css` 中的统一层序。层级与皮肤优先级见[皮肤指南](skins.zh-CN.md)。

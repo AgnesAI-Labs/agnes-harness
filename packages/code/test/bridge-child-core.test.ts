@@ -81,7 +81,16 @@ it('uses the returned childKey to collect an actual child session through core a
     ).toBe('completed')
     expect(created).toBe(1)
     expect(replies).toEqual([
-      { jsonrpc: '2.0', id: 1, result: { childKey: 'actual-child' } },
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          childKey: 'actual-child',
+          dispatchSeq: expect.any(Number),
+          laneId: 'main',
+          toolUseId: expect.any(String),
+        },
+      },
       {
         jsonrpc: '2.0',
         id: 2,

@@ -1,4 +1,6 @@
 import type {
+  AdditiveUiApproval,
+  AdditiveUiReview,
   CompositionCapabilitySnapshot,
   PackageCatalogDescriptor,
   PackageInstalledDescriptor,
@@ -32,7 +34,6 @@ import {
   type UiLocaleSource,
   unmountRegion,
 } from '@agnes/web-ui'
-import type { ReactNode } from 'react'
 import type { SettingsPage } from '../../../settings/hub.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from '../../../settings/locales.js'
 import type { SchedulesApi } from '../../../settings/schedules.js'
@@ -52,11 +53,28 @@ import {
   type PluginRuntimeSource,
 } from '../types.js'
 import { type CatalogPublish, CatalogReads, resetCommunityCatalog } from './catalog-read.js'
-import { confirmEnable, confirmSimple, offeredActions, PreviewFacts, RollbackFacts } from './confirms.js'
+import {
+  confirmEnable,
+  confirmPackagePreview,
+  confirmPinRelease,
+  confirmRollback,
+  confirmSimple,
+  offeredActions,
+} from './confirms.js'
 import { blockedDependents, startDependentReview } from './dependent-update.js'
-import { adminErrorKey, element, markSettingsPage, setDialog } from './dom.js'
+import { adminErrorKey, element, markSettingsPage, type PendingConfirm, setDialog } from './dom.js'
 import { manageExample } from './example-parent.js'
-import { InstallFlow, operationFailure, resolvedPreviewMode } from './install-flow.js'
+import {
+  additivePreviewApi,
+  additiveReviewChanged,
+  type ConfirmedAdditiveUi,
+  canEnableInstall,
+  InstallFlow,
+  operationFailure,
+  resolvedPreviewMode,
+  trustAndEnable,
+  waitForBrowserUi,
+} from './install-flow.js'
 import {
   INVENTORY_FRESH_MS,
   readInventorySnapshot,
@@ -69,7 +87,6 @@ import {
   canCombineUpdate,
   hasClientContribution,
   isClientOnly,
-  runtimeOperationOutcome,
   safeMessage,
   sourceForCatalog,
 } from './model.js'
@@ -94,27 +111,22 @@ const ACTIVE_REFRESH_MS = 1_200
 const RECONNECT_REFRESH_MS = 3_000
 /** A slow operation is read every few seconds at most, so its result shows up soon after it finishes. */
 const ACTIVE_REFRESH_MAX_MS = 3_000
-// Must match PackagePinsReleaseParams.pinIds maxItems in packages/protocol/schema/package-admin.json.
-// "Release all" can see far more orphans than one release call accepts, so it batches.
-const PIN_RELEASE_BATCH_SIZE = 64
 
 type SourceInlineError = AdminError
-type PendingConfirm = {
-  title: string | (() => string)
-  description: string | (() => string)
-  label: string | (() => string)
-  run: () => Promise<void>
-  facts?: ReactNode
-  /** The main action destroys or revokes something. */
-  danger?: boolean
-  /** A second path beside the main action, e.g. install without enabling. */
-  secondary?: { label: () => string; run: () => Promise<void> }
+type AdditiveCandidate = {
+  readonly api: PluginAdminApi
+  readonly preview: PackagePreview
+  readonly review: AdditiveUiReview
+  checked: boolean
 }
 
 export type PluginAdminOptions = Readonly<{
   actualSlots?: (packageId: string) => readonly string[]
   locale?: UiLocaleSource
   runtime?: PluginRuntimeSource
+  openAdditiveUiPage?: (packageId: string, pageId: string) => boolean
+  hasDisplayedAdditiveUi?: (approval: AdditiveUiApproval) => boolean
+  displayedAdditiveUiPages?: (approval: AdditiveUiApproval) => readonly string[]
   schedules?: SchedulesApi
   candidateSessionTitle?: (key: string) => Promise<string | undefined>
   candidateSessionTurnTime?: (key: string, turn: number) => Promise<string | undefined>
@@ -146,10 +158,10 @@ export class PluginAdminPage {
         return page.#api
       },
       get candidateSessionTitle() {
-        return page.#candidateSessionTitle
+        return page.#options.candidateSessionTitle
       },
       get candidateSessionTurnTime() {
-        return page.#candidateSessionTurnTime
+        return page.#options.candidateSessionTurnTime
       },
       get confirmActionDisabled() {
         return page.#confirmActionDisabled
@@ -240,7 +252,7 @@ export class PluginAdminPage {
         return page.#reviewExample
       },
       get schedules() {
-        return page.#schedules
+        return page.#options.schedules
       },
       get sourceBusy() {
         return page.#source.busy
@@ -287,11 +299,15 @@ export class PluginAdminPage {
       get actualSlots() {
         return page.actualSlots
       },
+      openAdditiveUiPage: page.#options.openAdditiveUiPage,
+      hasDisplayedAdditiveUi: page.#options.hasDisplayedAdditiveUi,
+      displayedAdditiveUiPages: page.#options.displayedAdditiveUiPages,
       can: page.can.bind(page),
       canEffect: page.canEffect.bind(page),
       cancelOperation: page.cancelOperation.bind(page),
       cancelReview: page.cancelReview.bind(page),
       confirmReview: page.confirmReview.bind(page),
+      reviewedUpdateActivation: page.reviewedUpdateActivation.bind(page),
       reviewDependents: page.reviewDependents.bind(page),
       inspectCatalog: page.inspectCatalog.bind(page),
       inspectFailure: (packageId: string) => page.#flow.failure(packageId),
@@ -342,9 +358,7 @@ export class PluginAdminPage {
 
   readonly #runtime: PluginRuntimeSource | undefined
   readonly #lifetime = new AbortController()
-  readonly #schedules: SchedulesApi | undefined
-  readonly #candidateSessionTitle: PluginAdminOptions['candidateSessionTitle']
-  readonly #candidateSessionTurnTime: PluginAdminOptions['candidateSessionTurnTime']
+  readonly #options: PluginAdminOptions
   #runtimeStop: (() => void) | undefined
   readonly #locale: UiLocaleSource
   readonly #localeStop: () => void
@@ -361,9 +375,7 @@ export class PluginAdminPage {
     this.#listHost.tabIndex = 0
     this.actualSlots = options.actualSlots
     this.#runtime = options.runtime
-    this.#schedules = options.schedules
-    this.#candidateSessionTitle = options.candidateSessionTitle
-    this.#candidateSessionTurnTime = options.candidateSessionTurnTime
+    this.#options = { ...options }
     if (options.locale) {
       this.#locale = options.locale
       this.#localeStop = options.locale.subscribe(() => this.render())
@@ -395,6 +407,10 @@ export class PluginAdminPage {
   #tab: 'installed' | 'discover' = 'installed'
   #query = ''
   #queryRaw = ''
+  readonly #tabFilters = new Map<
+    'installed' | 'discover',
+    { query: string; raw: string; kind: PluginKind | '' }
+  >()
   #generation = 0
   readonly #catalogReads = new CatalogReads()
   readonly #publishCatalog: CatalogPublish = (update) => {
@@ -414,6 +430,7 @@ export class PluginAdminPage {
   #operationCompletions = new Map<string, (operation: PackageOperation) => Promise<void>>()
   #submittingPackages = new Set<string>()
   readonly #flow = new InstallFlow()
+  #additiveCandidate: AdditiveCandidate | undefined
   readonly #source = new SourceFormState()
   #noticeState: {
     message: string
@@ -570,6 +587,12 @@ export class PluginAdminPage {
       resolvedContext = context
       // Context also controls read-only UI when the inventory cannot be read.
       if (JSON.stringify(this.#state.context) !== JSON.stringify(context) || !this.#api) {
+        if (this.#additiveCandidate && !this.#flow.review?.busy) {
+          if (this.#pendingConfirm?.preview === this.#additiveCandidate.preview) this.closeConfirm()
+          this.#flow.review = undefined
+          this.#state = { ...this.#state, preview: undefined, previewMode: undefined }
+        }
+        this.#additiveCandidate = undefined
         this.#api = new PluginAdminApi(context)
         this.#generation++
         this.#catalogReads.invalidate()
@@ -663,17 +686,16 @@ export class PluginAdminPage {
 
   async selectTab(tab: 'installed' | 'discover'): Promise<void> {
     if (this.#tab === tab) return
+    this.#tabFilters.set(this.#tab, { query: this.#query, raw: this.#queryRaw, kind: this.#kind })
     this.#tab = tab
-    this.#catalogReads.invalidate()
-    this.#query = ''
-    this.#queryRaw = ''
-    this.#state = {
-      ...this.#state,
-      selectedCatalog: undefined,
-      preview: undefined,
-    }
+    const loading = !this.#catalogReads.invalidate(!!this.#surface) && this.#state.loading
+    const filters = this.#tabFilters.get(tab)
+    ;[this.#query, this.#queryRaw, this.#kind] = filters
+      ? [filters.query, filters.raw, filters.kind]
+      : ['', '', '']
+    this.#state = { ...this.#state, loading, selectedCatalog: undefined, preview: undefined }
     this.render()
-    if (tab === 'discover') await this.loadCatalog()
+    if (tab === 'discover' && this.#catalogReads.stale(this.#api, this.#query)) await this.loadCatalog()
   }
 
   loadCatalog(cursor?: string): Promise<void> {
@@ -751,26 +773,35 @@ export class PluginAdminPage {
   /** The finished check under review on the full page, with what its confirmation would do. */
   reviewState(): InstallReviewState | undefined {
     const { preview, previewMode: mode = 'install' } = this.#state
-    const current =
-      mode === 'update' ? this.#state.installed.find((item) => item.id === preview?.id) : undefined
+    const current = mode === 'update' && preview ? this.installedPackage(preview.id) : undefined
     const combined = !!current && !!preview && canCombineUpdate(this, current, preview)
-    return this.#flow.state(
+    const review = this.#flow.state(
       preview,
       mode,
       current,
       combined,
-      !!preview && this.#previewEnables(preview, mode),
+      !!preview && canEnableInstall(this, preview, mode),
     )
+    const additiveUi = this.#additiveChoice()
+    return review && additiveUi ? { ...review, additiveUi } : review
   }
 
-  /** Confirming an install preview is trusting what it shows, so it can go straight to running. */
-  #previewEnables(preview: PackagePreview, mode: PreviewMode): boolean {
-    return (
-      mode === 'install' &&
-      !!preview.capabilityHash &&
-      this.can('packages.trust') &&
-      this.canEffect('packages.activate')
-    )
+  #additiveChoice(): InstallReviewState['additiveUi'] {
+    const candidate = this.#additiveCandidate
+    const context = this.#state.context
+    if (!candidate || !context || candidate.preview !== this.#state.preview || candidate.api !== this.#api)
+      return undefined
+    return {
+      review: candidate.review,
+      profile: context.profile,
+      checked: candidate.checked,
+      onChange: (checked) => {
+        if (this.#additiveCandidate !== candidate || this.#flow.review?.busy || this.#confirmActionDisabled)
+          return
+        candidate.checked = checked
+        this.render()
+      },
+    }
   }
 
   reviewDependents(): Promise<void> {
@@ -787,6 +818,7 @@ export class PluginAdminPage {
     const flow = this.#flow
     const review = flow.beginReview(enableAfter)
     if (!review) return
+    const additive = this.#additiveCandidate?.checked ? this.#additiveCandidate : undefined
     const preview = this.#state.preview
     this.render()
     try {
@@ -794,7 +826,7 @@ export class PluginAdminPage {
       // carrying this confirmation into a cancelled, replaced or disposed review.
       await this.#refresh.idle()
       if (this.#lifetime.signal.aborted || flow.review !== review || this.#state.preview !== preview) return
-      const operationId = await this.#submitPreview(enableAfter)
+      const operationId = await this.#submitPreview(enableAfter, additive)
       // Refused before it was sent (permission, connection): say why on this page.
       flow.settleReview(review, operationId, this.#state.error)
     } catch (error) {
@@ -807,6 +839,7 @@ export class PluginAdminPage {
   cancelReview(): void {
     if (!this.#flow.review) return
     this.#flow.review = undefined
+    this.#additiveCandidate = undefined
     this.#exampleInstallId = undefined
     this.#state = { ...this.#state, preview: undefined, previewMode: undefined }
     this.render()
@@ -820,9 +853,12 @@ export class PluginAdminPage {
     this.render()
   }
 
-  async confirmPreview(enableAfter = false): Promise<void> {
+  async confirmPreview(enableAfter = false, target = this.#state.preview): Promise<void> {
+    if (target !== this.#state.preview) return
     const mode = this.#state.previewMode ?? 'install'
-    if (!(await this.#submitPreview(enableAfter))) return
+    const additive = this.#additiveCandidate?.checked ? this.#additiveCandidate : undefined
+    if (!(await this.#submitPreview(enableAfter, additive))) return
+    this.#additiveCandidate = undefined
     this.#state = {
       ...this.#state,
       preview: undefined,
@@ -833,54 +869,68 @@ export class PluginAdminPage {
   }
 
   /** Submit the install or update the current preview confirms; the operation id once accepted. */
-  async #submitPreview(enableAfter: boolean): Promise<string | undefined> {
+  async #submitPreview(enableAfter: boolean, additive?: AdditiveCandidate): Promise<string | undefined> {
     const preview = this.#state.preview
     if (!preview || preview.blockers.length || manageExample(this, preview)) return undefined
     const mode = this.#state.previewMode ?? 'install'
     const api = this.effectApi('packages.install')
     if (!api) return undefined
-    const installed = this.#state.installed.find((item) => item.id === preview.id)
-    const activeIntegrity = installed ? this.activeIntegrity(installed) : undefined
-    const combined = mode === 'update' && !!installed && canCombineUpdate(this, installed, preview)
-    const receipt = await this.submitPackage(preview.id, () =>
-      mode === 'install'
-        ? api.install(preview.source, preview.integrity)
-        : api.update(
-            preview.id,
-            preview.source,
-            preview.integrity,
-            combined && installed && preview.capabilityHash && activeIntegrity !== undefined
-              ? {
-                  expectedInstalledIntegrity: installed.integrity,
-                  expectedActiveIntegrity: activeIntegrity,
-                  trust: {
-                    integrity: preview.integrity,
-                    capabilityHash: preview.capabilityHash,
-                  },
-                }
-              : undefined,
-          ),
-    )
+    const installed = this.installedPackage(preview.id)
+    const wantsAdditive = additive !== undefined && (mode === 'update' || enableAfter)
+    const { operationId, confirmed } = await this.submitPackage(preview.id, async () => {
+      let confirmed: ConfirmedAdditiveUi | undefined
+      if (wantsAdditive) {
+        if (
+          this.#additiveCandidate !== additive ||
+          additive.preview !== preview ||
+          additive.api !== api ||
+          additivePreviewApi(this, preview, mode) !== api
+        )
+          throw additiveReviewChanged(this.#t)
+        const { reviewId } = await api.confirmAdditiveUi(additive.review.id)
+        if (
+          reviewId !== additive.review.id ||
+          this.#lifetime.signal.aborted ||
+          this.#api !== api ||
+          this.#state.preview !== preview
+        )
+          throw additiveReviewChanged(this.#t)
+        confirmed = { api, reviewId }
+      }
+      const receipt =
+        mode === 'install'
+          ? await api.install(preview.source, preview.integrity)
+          : await api.update(
+              preview.id,
+              preview.source,
+              preview.integrity,
+              installed && this.reviewedUpdateActivation(installed, preview),
+              undefined,
+              confirmed?.reviewId,
+            )
+      return { operationId: receipt.operationId, confirmed }
+    })
     const continueExample = mode === 'install' && this.#exampleInstallId === preview.id
     this.#exampleInstallId = undefined
     this.track(
-      receipt.operationId,
+      operationId,
       { packageId: preview.id },
       continueExample || enableAfter
         ? async () => {
-            const installed = this.#state.installed.find((item) => item.id === preview.id)
-            if (!installed) return
+            const installed = this.installedPackage(preview.id)
             // Only the exact version and capability scope the user just confirmed runs unasked.
             const reviewed =
               enableAfter &&
+              installed &&
               installed.integrity === preview.integrity &&
               installed.capabilityHash === preview.capabilityHash
-            if (reviewed) await this.#trustAndEnable(installed)
-            else await this.confirmEnable(installed)
+            if (reviewed && installed) await trustAndEnable(this, installed, confirmed)
+            else if (confirmed) this.showError(additiveReviewChanged(this.#t))
+            else if (installed) await this.confirmEnable(installed)
           }
         : undefined,
     )
-    return receipt.operationId
+    return operationId
   }
 
   setNotice(message: string, kind: 'error' | 'state' | ''): void {
@@ -996,11 +1046,42 @@ export class PluginAdminPage {
     if (operation.operation === 'inspect') {
       if (operation.state === 'completed' && operation.preview && previewMode) {
         previewMode = resolvedPreviewMode(previewMode, operation.preview, this.#state.installed)
+        const preview = operation.preview
+        this.#additiveCandidate = undefined
         this.#state = {
           ...this.#state,
           preview: operation.preview,
           previewMode,
           error: undefined,
+        }
+        const api = additivePreviewApi(this, preview, previewMode)
+        if (api) {
+          let review: AdditiveUiReview | undefined
+          try {
+            review = (await api.previewAdditiveUi(preview.id, operation.operationId)).review
+          } catch {
+            // A missing or unreadable optional review never grants UI or blocks ordinary install.
+          }
+          if (this.#lifetime.signal.aborted || this.#state.preview !== preview) return
+          if (this.#api !== api) {
+            const error = additiveReviewChanged(this.#t)
+            if (inspectKey) this.#flow.stopped(inspectKey, error.details)
+            if (this.#flow.sourceCheck === operation.operationId) {
+              this.#flow.sourceCheck = undefined
+              this.#source.busy = false
+              this.#source.error = error.details
+            }
+            this.#state = { ...this.#state, preview: undefined, previewMode: undefined }
+            this.showError(error)
+            return
+          }
+          if (
+            review?.packageId === preview.id &&
+            review.version === preview.version &&
+            review.integrity === preview.integrity
+          ) {
+            this.#additiveCandidate = { api, preview, review, checked: previewMode === 'install' }
+          }
         }
         if (this.#surface) {
           // The full page pushes its review page for this; the add form gives way to it.
@@ -1054,6 +1135,7 @@ export class PluginAdminPage {
     // Done (or cancelled elsewhere): back to the list, where the card now says what happened.
     if (flow.reviewed(operation)) {
       flow.review = undefined
+      this.#additiveCandidate = undefined
       this.#state = { ...this.#state, preview: undefined, previewMode: undefined }
     }
     if (operation.state === 'failed') {
@@ -1080,12 +1162,13 @@ export class PluginAdminPage {
     if (operation.state === 'completed' && packageId) {
       const installed =
         operation.installed ?? this.#state.installed.find((candidate) => candidate.id === packageId)
-      await this.reconcileRuntimeAfterOperation(
-        operation,
-        packageId,
-        installed?.integrity,
-        installed === undefined || hasClientContribution(installed),
-      )
+      if (!operation.additiveUi)
+        await this.reconcileRuntimeAfterOperation(
+          operation,
+          packageId,
+          installed?.integrity,
+          installed === undefined || hasClientContribution(installed),
+        )
     }
     if (this.#lifetime.signal.aborted) return
     if (
@@ -1111,33 +1194,12 @@ export class PluginAdminPage {
   openPreview(preview: PackagePreview, mode: PreviewMode): void {
     if (manageExample(this, preview)) return
     this.#confirmTrigger ??= this.#source.trigger ?? this.#listHost
-    const installed =
-      mode === 'update' ? this.#state.installed.find((item) => item.id === preview.id) : undefined
-    const combined = !!installed && canCombineUpdate(this, installed, preview)
-    const enables = this.#previewEnables(preview, mode)
-    const action = enables ? 'install-enable' : mode === 'install' ? 'install' : 'update'
-    const describe = mode === 'install' ? mode : combined ? 'update-combined' : 'update-compatible'
-    this.configureConfirm({
-      title: () => this.#t(`preview.title.${mode}`, { id: this.nameOf(preview) }),
-      description: () => this.#t(`preview.description.${describe}`),
-      label: () => this.#t(`preview.action.${combined ? 'update-activate' : action}`),
-      facts: <PreviewFacts preview={preview} current={installed} combined={combined} t={this.#t} />,
-      run: () => this.confirmPreview(enables),
-      ...(blockedDependents(preview).length
-        ? {
-            secondary: {
-              label: () => this.#t('update.dependents.review'),
-              run: () => this.reviewDependents(),
-            },
-          }
-        : enables
-          ? {
-              secondary: {
-                label: () => this.#t('preview.action.install-only'),
-                run: () => this.confirmPreview(),
-              },
-            }
-          : {}),
+    confirmPackagePreview(this, {
+      preview,
+      mode,
+      current: mode === 'update' ? this.installedPackage(preview.id) : undefined,
+      enables: canEnableInstall(this, preview, mode),
+      additiveChoice: () => this.#additiveChoice(),
     })
   }
 
@@ -1162,6 +1224,7 @@ export class PluginAdminPage {
 
   closeConfirm(): void {
     this.#exampleInstallId = undefined
+    if (!this.#surface) this.#additiveCandidate = undefined
     this.#pendingConfirm = undefined
     this.renderConfirm()
     if (this.#detail.open) this.renderDetail()
@@ -1204,6 +1267,10 @@ export class PluginAdminPage {
     return hasFeature(this.#state.context, ADMIN_FEATURES.compositeActivation)
   }
 
+  installedPackage(id: string): PackageInstalledDescriptor | undefined {
+    return this.#state.installed.find((item) => item.id === id)
+  }
+
   activeIntegrity(item: PackageInstalledDescriptor): string | null | undefined {
     if (!hasFeature(this.#state.context, ADMIN_FEATURES.runtimeIdentity)) return undefined
     if (item.actualIntegrity) return item.actualIntegrity
@@ -1217,6 +1284,20 @@ export class PluginAdminPage {
     )
       return null
     return undefined
+  }
+
+  reviewedUpdateActivation(
+    installed: PackageInstalledDescriptor,
+    preview: PackagePreview,
+  ): import('@agnes/protocol').PackageActivationRequest | undefined {
+    const active = this.activeIntegrity(installed)
+    if (active === undefined || !preview.capabilityHash || !canCombineUpdate(this, installed, preview))
+      return undefined
+    return {
+      expectedInstalledIntegrity: installed.integrity,
+      expectedActiveIntegrity: active,
+      trust: { integrity: preview.integrity, capabilityHash: preview.capabilityHash },
+    }
   }
 
   packageBusy(packageId: string): boolean {
@@ -1564,29 +1645,21 @@ export class PluginAdminPage {
   ): Promise<void> {
     if (!this.#runtime || !['enable', 'disable', 'update'].includes(operation.operation)) return
     if (!hasBrowserUi) return
-    if (expectedRevision) {
-      try {
-        await this.#runtime.invalidate()
-        const deadline = Date.now() + 4_000
-        while (Date.now() < deadline) {
-          const states = [...this.#state.runtime.values()].filter((state) => state.packageId === packageId)
-          const outcome = runtimeOperationOutcome(states, expectedRevision, operation.operation === 'disable')
-          if (outcome === 'settled') return
-          if (outcome === 'failed') break
-          await new Promise((resolve) => setTimeout(resolve, 50))
-        }
-      } catch {
-        // The package operation succeeded, but the browser status could not be confirmed.
-      }
-    }
-    this.#state = {
-      ...this.#state,
-      error: {
-        code: 'RUNTIME_NOT_CONFIRMED',
-        message: 'The host completed the operation, but the browser UI state is not confirmed yet.',
-      },
-    }
-    this.render()
+    if (
+      expectedRevision &&
+      (await waitForBrowserUi({
+        runtime: this.#runtime,
+        packageId,
+        expectedRevision,
+        disabled: operation.operation === 'disable',
+        snapshot: () => this.#state.runtime.values(),
+      }))
+    )
+      return
+    this.showError({
+      code: 'RUNTIME_NOT_CONFIRMED',
+      message: 'The host completed the operation, but the browser UI state is not confirmed yet.',
+    })
   }
 
   primaryAction(item: PackageInstalledDescriptor | PackageCatalogDescriptor): {
@@ -1711,50 +1784,7 @@ export class PluginAdminPage {
   }
 
   confirmEnable(item: PackageInstalledDescriptor): Promise<void> {
-    return confirmEnable(this, item, () => this.#trustAndEnable(item))
-  }
-
-  /** Trust this exact version if it is not trusted yet, then enable it once that has landed. */
-  async #trustAndEnable(item: PackageInstalledDescriptor): Promise<void> {
-    const capabilityHash = item.capabilityHash
-    if (item.trusted) return this.#submitEnable(item)
-    const api = this.effectApi('packages.trust')
-    if (!api || !this.canEffect('packages.activate') || !capabilityHash) return
-    const receipt = await this.submitPackage(item.id, () =>
-      api.trust(item.id, item.integrity, capabilityHash),
-    )
-    this.track(receipt.operationId, { packageId: item.id }, async () => {
-      const current = this.#state.installed.find((candidate) => candidate.id === item.id)
-      if (!current || current.integrity !== item.integrity || current.capabilityHash !== capabilityHash) {
-        this.showError({
-          code: 'E_PACKAGE_STATE',
-          message:
-            'The plugin version or capability scope has changed. Review the latest details before enabling it again.',
-        })
-        return
-      }
-      await this.#submitEnable(current)
-    })
-  }
-
-  async #submitEnable(item: PackageInstalledDescriptor): Promise<void> {
-    const api = this.effectApi('packages.activate')
-    if (!api) return
-    const activeIntegrity = this.activeIntegrity(item)
-    if (hasFeature(this.#state.context, ADMIN_FEATURES.runtimeIdentity) && activeIntegrity === undefined) {
-      this.showError({
-        code: 'RUNTIME_IDENTITY_UNKNOWN',
-        message:
-          'The actual runtime summary has not been confirmed, so this plugin cannot be safely enabled.',
-      })
-      return
-    }
-    const receipt = await this.submitPackage(item.id, () =>
-      activeIntegrity === undefined
-        ? api.enable(item.id)
-        : api.enableChecked(item.id, item.integrity, activeIntegrity),
-    )
-    this.track(receipt.operationId, { packageId: item.id })
+    return confirmEnable(this, item, () => trustAndEnable(this, item))
   }
 
   confirmDisable(item: PackageInstalledDescriptor): Promise<void> {
@@ -1767,56 +1797,14 @@ export class PluginAdminPage {
   }
 
   confirmRollback(item: PackageInstalledDescriptor): void {
-    if (manageExample(this, item)) return
-    const target = item.rollbackTarget
-    const activeIntegrity = this.activeIntegrity(item)
-    if (!target || activeIntegrity === undefined || !this.supportsCompositeActivation()) return
-    this.configureConfirm({
-      title: () => this.#t('confirm.rollback.title', { id: this.nameOf(item), version: target.version }),
-      description: () => this.#t('confirm.rollback.description', { version: target.version }),
-      label: () => this.#t('confirm.rollback.action'),
-      facts: <RollbackFacts item={item} />,
-      run: async () => {
-        const api = this.effectApi('packages.remove')
-        if (!api || !this.can('packages.trust') || !this.can('packages.activate')) return
-        const receipt = await this.submitPackage(item.id, () =>
-          api.rollback(item.id, target.integrity, {
-            expectedInstalledIntegrity: item.integrity,
-            expectedActiveIntegrity: activeIntegrity,
-            trust: {
-              integrity: target.integrity,
-              capabilityHash: target.capabilityHash,
-            },
-          }),
-        )
-        this.track(receipt.operationId, { packageId: item.id })
-      },
-    })
+    confirmRollback(this, item)
   }
 
   confirmReleasePins(pinIds: readonly string[], trigger: HTMLElement): void {
-    if (!pinIds.length) return
+    const first = pinIds[0]
+    if (first === undefined) return
     this.#confirmTrigger = trigger
-    this.configureConfirm({
-      title: () =>
-        pinIds.length === 1
-          ? this.#t('confirm.release.one', { id: pinIds[0]! })
-          : this.#t('confirm.release.all', { count: pinIds.length }),
-      description: () => this.#t('confirm.release.description'),
-      label: () => this.#t('confirm.release.action'),
-      run: async () => {
-        const api = this.effectApi('packages.remove')
-        if (!api) return
-        // Apply each chunk's results as it arrives: a later chunk's failure must not discard the
-        // UI update for chunks that already succeeded (release is non-transactional per pinId).
-        let skipped = 0
-        for (let offset = 0; offset < pinIds.length; offset += PIN_RELEASE_BATCH_SIZE) {
-          const chunk = pinIds.slice(offset, offset + PIN_RELEASE_BATCH_SIZE)
-          const response = await api.pinsRelease(chunk)
-          skipped = this.applyPinReleaseResults(response.results, skipped)
-        }
-      },
-    })
+    confirmPinRelease(this, pinIds, first)
   }
 
   applyPinReleaseResults(results: readonly RuntimePinReleaseResult[], skippedSoFar = 0): number {

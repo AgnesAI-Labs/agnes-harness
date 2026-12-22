@@ -1,6 +1,6 @@
 import type { SavedParagraph, SavedParagraphRequest } from '@agnes/protocol/gen/app-server'
 import { appServerErrorMessage, Banner, Button, SettingsBlock, SettingsItem } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { memoryRequest } from './memory-api.js'
 import { analyzeExpiry, useDeadlineTick } from './memory-expiry.js'
@@ -106,6 +106,7 @@ export function SavedParagraphsBlock(
       if (request.isCurrent()) setBusy(false)
     }
   }
+  const helpId = useId()
   if (!paragraphs.length && !error) return null
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
   const status = (paragraph: SavedParagraph) => {
@@ -128,7 +129,9 @@ export function SavedParagraphsBlock(
       label={t(user ? 'saved.user.title' : 'saved.title')}
       data-testid={user ? 'memory-user-saved' : 'memory-saved'}
     >
-      <p className="agnes-settings-note">{t(user ? 'saved.user.help' : 'saved.help')}</p>
+      <p id={helpId} className="agnes-settings-note">
+        {t(user ? 'saved.user.help' : 'saved.help')}
+      </p>
       {!user && props.memoryOff && (
         <p className="agnes-settings-note" data-testid="memory-saved-off">
           {t('saved.off')}
@@ -168,6 +171,7 @@ export function SavedParagraphsBlock(
             <Button
               size="small"
               data-testid="memory-saved-convert"
+              aria-describedby={helpId}
               disabled={!canSave || busy}
               onClick={() => void act('convert', paragraph.id)}
             >
@@ -177,6 +181,7 @@ export function SavedParagraphsBlock(
           <Button
             size="small"
             data-testid="memory-saved-withdraw"
+            aria-describedby={helpId}
             disabled={!canSave || busy}
             onClick={() => void act('withdraw', paragraph.id)}
           >

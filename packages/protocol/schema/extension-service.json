@@ -90,7 +90,7 @@
           "properties": {
             "name": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
               "maxLength": 128
             },
             "kind": {
@@ -172,7 +172,7 @@
           "properties": {
             "name": {
               "type": "string",
-              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+              "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
               "maxLength": 128
             },
             "kind": {
@@ -496,18 +496,29 @@
         }
       }
     },
+    "ProfileServiceClientModuleBinding": {
+      "description": "Private launcher proof of the current additive UI document binding. This does not grant service authority.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rowId", "bindingDigest"],
+      "properties": {
+        "rowId": { "type": "string", "pattern": "^web:[^\\x00]{1,251}$" },
+        "bindingDigest": { "type": "string", "maxLength": 64, "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
     "ProfileServiceCallParams": {
       "type": "object",
       "additionalProperties": false,
       "required": ["extension", "service", "input"],
       "properties": {
+        "clientModule": { "$ref": "#/$defs/ProfileServiceClientModuleBinding" },
         "extension": {
           "type": "string",
           "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
         },
         "service": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
           "maxLength": 128
         },
         "input": {
@@ -538,13 +549,15 @@
       "additionalProperties": false,
       "required": ["extension", "service", "operationId"],
       "properties": {
+        "clientModule": { "$ref": "#/$defs/ProfileServiceClientModuleBinding" },
+        "includeApprovalStatus": { "const": true },
         "extension": {
           "type": "string",
           "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
         },
         "service": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-z0-9]*)*$",
+          "pattern": "^[a-z][a-z0-9]*(\\.[a-z][a-zA-Z0-9]*)*$",
           "maxLength": 128
         },
         "operationId": {
@@ -569,6 +582,10 @@
         },
         "decision": {
           "$ref": "session-v1.json#/$defs/DecisionHandle"
+        },
+        "approvalStatus": {
+          "description": "Native decision state for this approval-required operation, projected only when requested. Allowed is not a dispatch receipt.",
+          "enum": ["pending", "allowed", "rejected", "expired", "withdrawn"]
         },
         "output": {
           "$ref": "session-v1.json#/$defs/JsonValue"
@@ -690,6 +707,9 @@
         },
         "delivery": {
           "enum": ["next-turn", "follow-steer"]
+        },
+        "navigationCard": {
+          "$ref": "navigation-card.json#/$defs/NavigationCardPayload"
         }
       },
       "required": ["target", "idempotencyKey", "event"]

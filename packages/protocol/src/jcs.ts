@@ -53,16 +53,16 @@ export function jcsWrite(value: unknown, write: (chunk: string) => void): void {
       throw invalid()
     active.add(item)
     try {
-      const descriptors = Object.getOwnPropertyDescriptors(item)
-      const keys = Reflect.ownKeys(descriptors)
-      if (keys.some((key) => typeof key !== 'string')) throw invalid()
-      const get = (key: string): unknown => {
-        const property = descriptors[key]
-        if (!Object.hasOwn(descriptors, key) || !property?.enumerable || !Object.hasOwn(property, 'value'))
-          throw invalid()
-        return property.value
-      }
       if (array) {
+        const descriptors = Object.getOwnPropertyDescriptors(item)
+        const keys = Reflect.ownKeys(descriptors)
+        if (keys.some((key) => typeof key !== 'string')) throw invalid()
+        const get = (key: string): unknown => {
+          const property = descriptors[key]
+          if (!Object.hasOwn(descriptors, key) || !property?.enumerable || !Object.hasOwn(property, 'value'))
+            throw invalid()
+          return property.value
+        }
         if (keys.length !== item.length + 1) throw invalid()
         write('[')
         for (let i = 0; i < item.length; i++) {
@@ -72,10 +72,21 @@ export function jcsWrite(value: unknown, write: (chunk: string) => void): void {
         write(']')
         return
       }
+      // Snapshot each own descriptor before the first write. A consumer can mutate the object
+      // while receiving chunks. Avoid constructing and enumerating a second object for every record.
+      const fields: { key: string; property: PropertyDescriptor }[] = []
+      for (const key of Reflect.ownKeys(item)) {
+        const property = Object.getOwnPropertyDescriptor(item, key)
+        if (!property) continue
+        if (typeof key !== 'string') throw invalid()
+        fields.push({ key, property })
+      }
+      fields.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
       write('{')
-      for (const [index, key] of (keys as string[]).sort().entries()) {
-        write(`${index ? ',' : ''}${string(key)}:`)
-        encode(get(key))
+      for (const [i, { key, property }] of fields.entries()) {
+        write(`${i ? ',' : ''}${string(key)}:`)
+        if (!property.enumerable || !Object.hasOwn(property, 'value')) throw invalid()
+        encode(property.value)
       }
       write('}')
     } finally {

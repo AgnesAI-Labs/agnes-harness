@@ -1,7 +1,8 @@
 import { deploymentFetch } from '@agnes/system-node/deployment-network'
 import { type ObservabilityConfig, resolveHeaders, validateObservability } from './config.js'
 import type { ObservabilityHealth } from './contract.js'
-import { aggregateMetrics } from './metrics.js'
+import { MetricBuffer } from './metric-buffer.js'
+import { aggregateMetrics, type Metric } from './metrics.js'
 
 export type Resource = Record<string, string>
 type Signal = 'traces' | 'metrics' | 'logs'
@@ -12,6 +13,11 @@ const attributes = (values: Resource) =>
 /** One bounded queue, including in-flight records. Collector failures never escape to execution. */
 export class OtlpTransport {
   private queue: Row[] = []
+  private readonly metrics = new MetricBuffer()
+  private generation = 0
+  private get queued() {
+    return this.queue.length + this.metrics.size
+  }
   private bytes = 0
   private readonly metricEnds = new Map<string, string>()
   private pending: Promise<void> | undefined
@@ -31,20 +37,22 @@ export class OtlpTransport {
     this.schedule()
   }
   configure(config: ObservabilityConfig): void {
+    this.generation++
     this.config = validateObservability(config)
     this.schedule()
   }
   private schedule(): void {
     clearInterval(this.timer)
     this.timer = undefined
-    if (this.closed || (!this.config.enabled && !this.queue.length)) return
+    if (this.closed || (!this.config.enabled && !this.queued)) return
     this.timer = setInterval(() => void this.flush(false), Math.min(this.config.batchMs ?? 1000, 1000))
     this.timer.unref()
   }
   health(): ObservabilityHealth {
     return {
       status: this.closed ? 'closed' : this.lastStatus,
-      queued: this.queue.length,
+      queued: this.queued,
+      seriesDropped: this.metrics.seriesDropped,
       dropped: this.dropped,
       failures: this.failures,
       ...(this.lastExportAt ? { lastExportAt: this.lastExportAt } : {}),
@@ -52,16 +60,38 @@ export class OtlpTransport {
   }
   add(signal: Signal, value: unknown, resource: Resource = {}): void {
     if (this.closed || this.closing || !this.config.enabled) return
-    const size = Buffer.byteLength(JSON.stringify([value, resource])) + 512
-    if (this.queue.length >= (this.config.queueSize ?? 1024) || this.bytes + size > 1024 * 1024) {
+    try {
+      if (Object.values(resource).some((item) => typeof item !== 'string'))
+        throw new Error('invalid resource')
+      const wire = JSON.stringify(value)
+      const size = Buffer.byteLength(wire) + Buffer.byteLength(JSON.stringify(resource)) + 512
+      if (size > 4_000_000) {
+        this.dropped++
+        return
+      }
+      if (signal === 'metrics') {
+        this.metrics.add(JSON.parse(wire) as Metric, resource, this.config, this.generation)
+      } else {
+        if (this.queue.length >= (this.config.queueSize ?? 1024) || this.bytes + size > 1024 * 1024) {
+          this.dropped++
+          return
+        }
+        this.queue.push({
+          signal,
+          value: JSON.parse(wire),
+          resource: { ...resource },
+          size,
+          config: this.config,
+        })
+        this.bytes += size
+      }
+    } catch {
       this.dropped++
       return
     }
-    this.queue.push({ signal, value, resource: { ...resource }, size, config: this.config })
-    this.bytes += size
     if (
       !this.scheduled &&
-      this.queue.length >= (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024))
+      this.queued >= (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024))
     ) {
       this.scheduled = true
       queueMicrotask(() => {
@@ -74,7 +104,7 @@ export class OtlpTransport {
     if (this.closed || Date.now() < this.retryAt) return Promise.resolve()
     if (
       !force &&
-      this.queue.length < (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024)) &&
+      this.queued < (this.config.batchSize ?? Math.min(256, this.config.queueSize ?? 1024)) &&
       Date.now() - this.lastFlush < (this.config.batchMs ?? 1000)
     )
       return Promise.resolve()
@@ -86,11 +116,30 @@ export class OtlpTransport {
   private lastFlush = Date.now()
   private async drain(): Promise<void> {
     this.lastFlush = Date.now()
-    while (!this.closed && this.queue.length) {
+    let preferMetrics = false
+    while (!this.closed && this.queued) {
+      if (!this.queue.length || (preferMetrics && this.metrics.size)) {
+        const batch: Row[] = []
+        const limit = this.config.batchSize ?? 256
+        while (batch.length < limit) {
+          const bucket = this.metrics.take()
+          if (!bucket) break
+          batch.push({
+            signal: 'metrics',
+            size: Buffer.byteLength(JSON.stringify(bucket.value)),
+            ...bucket,
+          })
+          this.bytes += batch.at(-1)!.size
+        }
+        this.queue.unshift(...batch)
+      }
       const first = this.queue[0]!
+      preferMetrics = first.signal !== 'metrics'
       const rows: Row[] = []
+      let estimatedBytes = Buffer.byteLength(JSON.stringify(first.resource)) + 1024
       for (const row of this.queue) {
         if (
+          (rows.length > 0 && estimatedBytes + row.size + 1 > 4_000_000) ||
           row.signal !== first.signal ||
           row.config !== first.config ||
           JSON.stringify(row.resource) !== JSON.stringify(first.resource) ||
@@ -98,6 +147,7 @@ export class OtlpTransport {
         )
           break
         rows.push(row)
+        estimatedBytes += row.size + 1
       }
       const resource = {
         attributes: attributes({
@@ -107,21 +157,28 @@ export class OtlpTransport {
         }),
       }
       const scope = { name: '@agnes/observability', version: '1.0.0' }
-      const values =
-        first.signal === 'metrics'
-          ? aggregateMetrics(
-              rows.map((row) => row.value),
-              new Map(this.metricEnds),
-            )
-          : rows.map((row) => row.value)
-      const body = JSON.stringify(
-        first.signal === 'traces'
-          ? { resourceSpans: [{ resource, scopeSpans: [{ scope, spans: values }] }] }
-          : first.signal === 'logs'
-            ? { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: values }] }] }
-            : { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: values }] }] },
-      )
-      const result = await this.send(first, body, rows.length)
+      let body: string | undefined
+      try {
+        const values =
+          first.signal === 'metrics'
+            ? aggregateMetrics(
+                rows.map((row) => row.value),
+                new Map(this.metricEnds),
+                JSON.stringify(first.resource),
+              )
+            : rows.map((row) => row.value)
+        body = JSON.stringify(
+          first.signal === 'traces'
+            ? { resourceSpans: [{ resource, scopeSpans: [{ scope, spans: values }] }] }
+            : first.signal === 'logs'
+              ? { resourceLogs: [{ resource, scopeLogs: [{ scope, logRecords: values }] }] }
+              : { resourceMetrics: [{ resource, scopeMetrics: [{ scope, metrics: values }] }] },
+        )
+      } catch {
+        /* Discard this invalid batch and continue with the next signal. */
+      }
+      const result =
+        body && Buffer.byteLength(body) <= 4_000_000 ? await this.send(first, body, rows.length) : rows.length
       if (result === 'retry') {
         this.failures++
         this.lastStatus = 'backoff'
@@ -134,6 +191,7 @@ export class OtlpTransport {
         aggregateMetrics(
           rows.map((row) => row.value),
           this.metricEnds,
+          JSON.stringify(first.resource),
         )
       this.dropped += result
       if (result) {
@@ -211,7 +269,7 @@ export class OtlpTransport {
     }, this.config.timeoutMs ?? 3000)
     try {
       if (this.config.shutdownPolicy !== 'discard') {
-        while (!this.closed && this.queue.length) {
+        while (!this.closed && this.queued) {
           await this.flush()
           if (this.retryAt > Date.now())
             await new Promise((resolve) => setTimeout(resolve, Math.min(50, this.retryAt - Date.now())))
@@ -222,7 +280,8 @@ export class OtlpTransport {
       this.abort.abort()
       await this.pending
       clearTimeout(deadline)
-      this.dropped += this.queue.length
+      this.dropped += this.queued
+      this.metrics.clear()
       this.queue = []
       this.bytes = 0
     }

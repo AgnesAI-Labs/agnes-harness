@@ -32,6 +32,7 @@ import {
 } from '@agnes/host-infrastructure/adapters/platform'
 import {
   type PowerShellDescriptor,
+  PowerShellUnavailable,
   resolveConfiguredExecutionPowerShell,
   resolveConfiguredPowerShell,
 } from '@agnes/host-infrastructure/adapters/powershell'
@@ -70,6 +71,7 @@ export type AdapterBundle = {
   exec: ExecAdapter
   platform: PlatformBackend
   readonly powerShell?: PowerShellDescriptor
+  readonly powerShellUnavailable?: PowerShellUnavailable
   readonly windowsNodeExecutable?: string
   secrets: SecretResolver
   /**
@@ -313,10 +315,18 @@ export async function openAdapters(
     const needsRestrictedShell = (profile.permissions?.allowed ?? ['workspace-write']).some(
       (permission) => permission !== 'full-access',
     )
+    let powerShellUnavailable: PowerShellUnavailable | undefined
     const powerShell =
       platform.os === 'win32' && platform.matches() && windowsNodeExecutable
         ? await ((shellEnv.AGNES_POWERSHELL ?? 'auto') === 'auto'
-            ? resolveConfiguredExecutionPowerShell(shellEnv, windowsNodeExecutable, needsRestrictedShell)
+            ? resolveConfiguredExecutionPowerShell(
+                shellEnv,
+                windowsNodeExecutable,
+                needsRestrictedShell,
+              ).catch((error: unknown) => {
+                if (!(error instanceof PowerShellUnavailable)) throw error
+                powerShellUnavailable = error
+              })
             : resolveConfiguredPowerShell(shellEnv))
         : undefined
     const exec = createExec({
@@ -459,6 +469,7 @@ export async function openAdapters(
     return {
       storage: openedStorage,
       ...(powerShell ? { powerShell } : {}),
+      ...(powerShellUnavailable ? { powerShellUnavailable } : {}),
       ...(platform.os === 'win32' && platform.matches() && windowsNodeExecutable
         ? { windowsNodeExecutable }
         : {}),

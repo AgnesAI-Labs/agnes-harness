@@ -97,6 +97,8 @@ export function bindConnection(
       stop('OVERLOADED')
       return true
     }
+    const checked = ep.beforeSend?.(value) ?? value
+    if (checked !== value) return send(checked)
     writes++
     return socket.write(bytes, (error) => {
       writes--

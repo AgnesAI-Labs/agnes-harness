@@ -3,6 +3,8 @@ import { looksLikeSecret } from '@agnes/error-sanitization'
 import { type ObservabilityConfig, resolveHeaders } from './config.js'
 import type { ObservabilitySession } from './contract.js'
 
+import { redactContentValue } from './event-redaction.js'
+
 const sensitive = /secret|password|authorization|credential|api.?key|cookie|token/i
 const normalizedPath = (value: string): string => {
   const path = value.replaceAll('\\', '/')
@@ -65,7 +67,7 @@ export function exportContent(
       secrets.some((secret) => text.includes(secret)) ||
       /\bBearer\s+\S+|\b(?:password|secret|api[_-]?key|token)\s*[:=]\s*\S+/i.test(text)
     // A key can itself contain a credential. Withhold the object rather than preserve that key.
-    const scrubbed = JSON.stringify(JSON.parse(json), (key, item: unknown) => {
+    const scrubbed = JSON.stringify(redactContentValue(JSON.parse(json)), (key, item: unknown) => {
       if (secretText(key)) throw new Error('Content omitted')
       if (sensitive.test(key) || (typeof item === 'string' && secretText(item))) return '<redacted>'
       return item

@@ -1,5 +1,7 @@
 import { redactedRanges } from './redacted-range.js'
 
+import { safeSlice } from './title-format.js'
+
 // Cleanup helpers for title-related text: mask credentials, strip noise, classify trivial prompts.
 
 /** Half-width (UTF-16 units) kept at each end of very large raw inputs. */
@@ -37,7 +39,7 @@ const FILLER = new Set(
 /** Keep `half` units from each end with a cut mark between them, when the text exceeds twice that. */
 function keepEnds(text: string, half: number): string {
   if (text.length <= half * 2) return text
-  return text.slice(0, half) + CUT_MARK + text.slice(text.length - half)
+  return safeSlice(text, 0, half) + CUT_MARK + safeSlice(text, text.length - half)
 }
 
 /** Collapse spaces/tabs, cap blank-line runs at one empty line, and trim both ends. */

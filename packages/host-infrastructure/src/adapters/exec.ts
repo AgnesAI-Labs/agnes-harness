@@ -279,7 +279,17 @@ export function createExec(
           killGroup(child)
         }
         o.signal?.addEventListener('abort', onAbort, { once: true })
+        let pipeDrainTimer: ReturnType<typeof setTimeout> | undefined
         child.once('exit', () => {
+          clearTimeout(timer)
+          live.delete(child)
+          o.signal?.removeEventListener('abort', onAbort)
+          pipeDrainTimer = setTimeout(() => {
+            child.stdout?.destroy()
+            child.stderr?.destroy()
+            closeBridge()
+          }, 1_500)
+
           o.onExit?.()
           if (opts.detached === false || child.pid === undefined) return
           try {
@@ -298,6 +308,7 @@ export function createExec(
           reject(e)
         })
         child.on('close', (code, signal) => {
+          clearTimeout(pipeDrainTimer)
           closeBridge()
           clearTimeout(timer)
           o.signal?.removeEventListener('abort', onAbort)

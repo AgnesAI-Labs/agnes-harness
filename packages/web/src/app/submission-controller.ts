@@ -5,10 +5,12 @@ import {
   modelImageInputError,
   type ReferenceCandidate,
   type ReferenceSelection,
+  storedAttachment,
   toAcpPrompt,
   type UINode,
   type UITurn,
   USER_MESSAGE_IMAGE_LIMITS,
+  userImagePolicy,
   validateUserAttachments,
 } from '@agnes/protocol'
 import { type Session, unresolvedSubmission } from '@agnes/sdk/browser'
@@ -23,7 +25,9 @@ import { PlanModeRequestError, submitPlanCommand } from '@agnes/web-conversation
 import { canSubmitComposer } from '@agnes/web-conversation/presentation'
 import type { AppSessionContext } from '../app.js'
 import { showCommandFeedback } from './command-feedback.js'
+import { FUSION_BUNDLE, FUSION_PRESET, plannerModel } from './fusion-selection.js'
 import { isRefineCommand, runRefineCommand } from './refine-command.js'
+import { parseSideQuestion } from './side-question.js'
 
 export function createSubmissionController(
   context: Pick<
@@ -41,6 +45,7 @@ export function createSubmissionController(
     | 'draftLoopAvailable'
     | 'draftSessionRequest'
     | 'draftingNew'
+    | 'fusion'
     | 'initialModelPending'
     | 'initialPermissionPending'
     | 'intentionalClose'
@@ -78,8 +83,13 @@ export function createSubmissionController(
     | 'titleRefresh'
   >,
 ) {
-  let referenceSessionPending: Promise<Session> | undefined
-  let attachmentSessionOpening: Promise<string> | undefined
+  let openingSession:
+    | {
+        promise: Promise<Session>
+        isCurrent(): boolean
+        requestCarryDraft(): void
+      }
+    | undefined
 
   function imageSubmissionFrameBytes(
     sessionId: string,
@@ -144,9 +154,15 @@ export function createSubmissionController(
     }
   }
 
-  async function prepareComposerSession(): Promise<Session> {
+  async function prepareComposerSession(options?: {
+    carryDraft?: boolean
+    beforeOpen?(): void
+  }): Promise<Session> {
     if (context.current) return context.current
-    if (referenceSessionPending) return referenceSessionPending
+    if (openingSession?.isCurrent()) {
+      if (options?.carryDraft) openingSession.requestCarryDraft()
+      return openingSession.promise
+    }
     if (
       !context.draftingNew ||
       !context.selectedWorkspace?.available ||
@@ -155,11 +171,12 @@ export function createSubmissionController(
     )
       throw new Error(context.t('app.session.createFailed'))
     const epoch = context.sessionBinding.capture()
+    let openedBinding: ReturnType<typeof context.sessionBinding.capture> | undefined
+    let carryDraft = options?.carryDraft
     context.sessionPending = true
     context.renderControls()
-    referenceSessionPending = (async () => {
+    const promise = (async () => {
       const key = context.pendingSessionKey ?? crypto.randomUUID()
-      const draftModel = context.knownSessionModel
       const workspace = context.selectedWorkspace
       context.pendingSessionKey = key
       if (!context.draftLoopAvailable() || context.loopCatalogPending)
@@ -170,29 +187,62 @@ export function createSubmissionController(
         )
       )
         throw new Error(context.settingsText('bundleUnavailable'))
+      const request = newSessionOptions()
+      const fusion = request.preset === FUSION_PRESET
+      if (
+        fusion !== context.draftBundles.includes(FUSION_BUNDLE) ||
+        (fusion && context.draftBundles.length !== 1)
+      )
+        throw new Error(context.settingsText('bundleUnavailable'))
+      const connection = context.permissionConnectionEpoch
+      const pair = fusion ? await context.fusion.stage(key) : undefined
+      if (
+        pair &&
+        (!context.sessionBinding.isCurrent(epoch) ||
+          !context.draftingNew ||
+          context.pendingSessionKey !== key ||
+          !context.connected ||
+          connection !== context.permissionConnectionEpoch)
+      )
+        throw new Error(context.t('app.session.selectionChanged'))
+      const draftModel = pair ? plannerModel(pair) : context.knownSessionModel
       const created = await context.client.session.new({
         cwd: workspace?.path ?? '',
         sessionKey: key,
-        ...newSessionOptions(),
+        ...request,
       })
-      if (!context.sessionBinding.isCurrent(epoch)) throw new Error(context.t('app.session.selectionChanged'))
+      if (!context.sessionBinding.isCurrent(epoch) || !context.draftingNew)
+        throw new Error(context.t('app.session.selectionChanged'))
+      options?.beforeOpen?.()
+      if (pair) context.fusion.created(created.id, pair)
       const opening = context.open(created.id, {
         created,
         preserveSending: true,
+        ...(carryDraft ? { carryDraft } : {}),
         ...(workspace ? { workspace } : {}),
         ...(draftModel ? { initialModel: draftModel } : {}),
       })
-      const openedBinding = context.sessionBinding.capture()
+      openedBinding = context.sessionBinding.capture()
       await opening
       if (!context.sessionBinding.isCurrent(openedBinding, created))
         throw new Error(context.t('app.session.selectionChanged'))
-      if (!context.current) throw new Error(context.t('app.session.createFailed'))
-      return context.current
+      return context.current ?? created
     })()
+    const entry = {
+      promise,
+      isCurrent: () =>
+        openedBinding
+          ? context.sessionBinding.isCurrent(openedBinding)
+          : context.sessionBinding.isCurrent(epoch),
+      requestCarryDraft: () => {
+        carryDraft = true
+      },
+    }
+    openingSession = entry
     try {
-      return await referenceSessionPending
+      return await promise
     } finally {
-      referenceSessionPending = undefined
+      if (openingSession === entry) openingSession = undefined
       if (context.sessionBinding.isCurrent(epoch)) {
         context.sessionPending = false
         context.renderControls()
@@ -240,9 +290,14 @@ export function createSubmissionController(
         context.showError(new Error(context.t('app.plan.noWorkspace')))
         return
       }
-      context.composerRuntime.setDraft('')
-      sessionStorage.removeItem(context.composerDraftKey)
-      void prepareComposerSession()
+      const clearPlan = () => {
+        if (context.composerRuntime.getDraft() !== originalDraft) return
+        context.composerRuntime.setDraft('')
+        sessionStorage.removeItem(context.composerDraftKey)
+      }
+      const defer = !context.current && context.fusion?.active
+      if (!defer) clearPlan()
+      void prepareComposerSession(defer ? { beforeOpen: clearPlan } : undefined)
         .then((session) => submitPlanCommand(cwd, input, fetch, session.id))
         .then((result) => {
           context.notice.setText(result.text)
@@ -280,9 +335,9 @@ export function createSubmissionController(
       })
     )
       return
+    const selected = context.fusion?.active ? context.fusion.planner : context.knownSessionModel
     const selectedRecord = context.runtimeModels.find(
-      (model) =>
-        model.route === context.knownSessionModel?.route && model.id === context.knownSessionModel?.id,
+      (model) => model.route === selected?.route && model.id === selected?.id,
     )
     try {
       validateUserAttachments(attachments)
@@ -291,7 +346,14 @@ export function createSubmissionController(
       context.showError(error)
       return
     }
-    const imageError = modelImageInputError(selectedRecord, [{ content: images }])
+    const count = attachments.filter(
+      (b) => b.type === 'image' || (storedAttachment(b) && b.attachment.image),
+    ).length
+    const policy = userImagePolicy(selectedRecord)
+    const imageError =
+      count && (!policy.supported || count > policy.maxCount)
+        ? 'These images exceed the selected model capabilities.'
+        : modelImageInputError(selectedRecord, [{ content: images }])
     if (imageError) {
       context.showError(new Error(imageError))
       return
@@ -380,8 +442,7 @@ export function createSubmissionController(
         }
       }
     }
-    submitBlocks(content, [])
-    return true
+    return submitBlocks(content, []) !== undefined
   }
 
   /**
@@ -431,20 +492,23 @@ export function createSubmissionController(
     const submission = context.submissions.beginComposer(!busy)
     if (!submission) return
     const connectionEpoch = context.permissionConnectionEpoch
-    if (composer) {
+    let cleared = false
+    const clearComposer = () => {
+      cleared = true
       context.composerRuntime.setDraft('')
       context.composerRuntime.clearImageBlocks()
       context.references.clear()
       sessionStorage.removeItem(context.composerDraftKey)
     }
+    const deferClear = composer && !session && context.fusion?.active
+    if (composer && !deferClear) clearComposer()
     context.renderer.pinToBottom()
     context.renderControls()
     // A prompt can remain pending for the entire run. Controls follow daemon state, not this promise.
     const work = submission.run(async () => {
-      if (!session) {
-        session = await prepareComposerSession()
-      }
-      if (!session) throw new Error(context.t('app.session.createFailed'))
+      session ??= await prepareComposerSession(deferClear ? { beforeOpen: clearComposer } : undefined)
+      if (!context.submissions.isCurrent(submission, session))
+        throw new Error(context.t('app.error.sessionChanged'))
       if (context.initialModelPending) {
         const selectedModel = context.initialModelPending
         const applied = await session.setModel({
@@ -523,9 +587,12 @@ export function createSubmissionController(
           }
           // Closing the connection on purpose (page unload, manual disconnect) rejects a prompt the daemon
           // already accepted. That is not a failed send, so the sent text must not come back as a draft.
-          if (composer && !context.intentionalClose && !unresolvedSubmission(error)) {
+          if (composer && cleared && !context.intentionalClose && !unresolvedSubmission(error)) {
             const laterDraft = context.composerRuntime.getDraft()
-            if (composer.draft) {
+            if (parseSideQuestion(laterDraft) !== undefined) {
+              // Keep the failed main prompt retrievable without appending a private question to it.
+              sessionStorage.setItem(context.composerDraftKey, composer.draft)
+            } else if (composer.draft) {
               const restoredDraft = laterDraft ? `${composer.draft}\n${laterDraft}` : composer.draft
               context.composerRuntime.setDraft(restoredDraft)
               sessionStorage.setItem(context.composerDraftKey, restoredDraft)
@@ -591,52 +658,10 @@ export function createSubmissionController(
 
   async function prepareAttachmentSession(): Promise<string> {
     if (context.current) return context.current.id
-    if (attachmentSessionOpening) return attachmentSessionOpening
-    attachmentSessionOpening = (async () => {
-      if (
-        !context.draftingNew ||
-        !context.selectedWorkspace?.available ||
-        context.selectedWorkspace.managedRole === 'legacy' ||
-        !context.draftLoopAvailable() ||
-        context.loopCatalogPending
-      )
-        throw new Error(context.t('app.session.createFailed'))
-      const workspace = context.selectedWorkspace
-      const model = context.knownSessionModel
-      const epoch = context.sessionBinding.capture()
-      const key = context.pendingSessionKey ?? crypto.randomUUID()
-      context.pendingSessionKey = key
-      if (
-        context.draftBundles.some(
-          (id) => !context.runtimeCatalog?.bundles?.some((bundle) => bundle.id === id),
-        )
-      )
-        throw new Error(context.settingsText('bundleUnavailable'))
-      const created = await context.client.session.new({
-        cwd: workspace.path,
-        sessionKey: key,
-        ...newSessionOptions(),
-      })
-      if (!context.sessionBinding.isCurrent(epoch) || !context.draftingNew)
-        throw new Error(context.t('app.session.selectionChanged'))
-      const opening = context.open(created.id, {
-        created,
-        preserveSending: true,
-        workspace,
-        // Opening a session for an upload clears the composer; carry the text the user already
-        // typed into the new draft session instead of dropping it.
-        carryDraft: true,
-        ...(model ? { initialModel: model } : {}),
-      })
-      const openedBinding = context.sessionBinding.capture()
-      await opening
-      if (!context.sessionBinding.isCurrent(openedBinding, created))
-        throw new Error(context.t('app.session.selectionChanged'))
-      return created.id
-    })().finally(() => {
-      attachmentSessionOpening = undefined
-    })
-    return attachmentSessionOpening
+    // Opening a session for an upload clears the composer; carry the text the user already
+    // typed into the new draft session instead of dropping it.
+    const session = await prepareComposerSession({ carryDraft: true })
+    return session.id
   }
 
   return {

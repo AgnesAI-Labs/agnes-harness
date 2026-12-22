@@ -1,4 +1,5 @@
 import { resolvePluginMetadata } from '@agnes/protocol'
+import { resolveTrustOrigin } from '@agnes/web-admin/admin/plugins/capability-review'
 import { ExampleManagementNotice, PluginInstallReview } from '@agnes/web-admin/admin/plugins/install-review'
 import {
   PLUGIN_PRESENTATION_NAMESPACE,
@@ -11,7 +12,26 @@ import { useEffect, useRef } from 'react'
 import type { PluginView } from './admin-view.js'
 import { pluginPage, pluginPageId } from './route.js'
 
-const LOCAL_SOURCES = new Set(['file', 'local', 'workspace', 'path'])
+/** Maps Host-verified target trust evidence to the install header & source-card origin label key. */
+function originLabelKey(
+  trustOrigin: ReturnType<typeof resolveTrustOrigin>,
+  presentationOrigin: string | undefined,
+): string | undefined {
+  switch (trustOrigin) {
+    case 'builtin':
+      return 'origin.builtin'
+    case 'official':
+      return 'origin.official'
+    case 'authored':
+      return 'origin.local'
+    case 'local':
+      return presentationOrigin === 'example' ? 'origin.example' : 'origin.local-source'
+    case 'community':
+      return 'origin.third-party'
+    case 'unknown':
+      return undefined
+  }
+}
 
 /**
  * A finished install or update check, as a page: 「Plugins › Install 「<name>」」. It opens by itself when the
@@ -71,8 +91,12 @@ export function InstallReviewPage({ view }: { view: PluginView | undefined }) {
   const { preview } = review
   const name = resolvePluginMetadata(preview.metadata, locale)?.displayName ?? preview.id
   const kind = preview.provides?.[0]
-  const origin =
-    preview.presentation?.origin ?? (LOCAL_SOURCES.has(preview.source.type) ? 'local-source' : 'third-party')
+  const trustOrigin = resolveTrustOrigin({
+    bundled: preview.bundledOrigin !== undefined,
+    provenance: preview.provenance,
+    source: preview.source,
+  })
+  const tierKey = originLabelKey(trustOrigin, preview.presentation?.origin)
   return (
     <PushPage id={segment} title={view.t(`preview.title.${review.mode}`, { id: name })}>
       {preview.metadata?.exampleOf ? (
@@ -82,7 +106,7 @@ export function InstallReviewPage({ view }: { view: PluginView | undefined }) {
           review={review}
           name={name}
           kind={kind ? view.t(`kind.${kind}`) : undefined}
-          tier={purposeText(`origin.${origin}`)}
+          tier={tierKey ? purposeText(tierKey) : undefined}
           t={view.t}
           onCancel={() => nav.current.back()}
           onReviewDependents={() => void view.reviewDependents()}

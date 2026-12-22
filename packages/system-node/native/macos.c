@@ -13,7 +13,16 @@
 static napi_value fail(napi_env env, const char* operation, int error) {
   const char* code = "EIO";
   switch (error) {
-    case EACCES: case EPERM: code = "EACCES"; break;
+    case EPIPE: code = "EPIPE"; break;
+    case ENOTSOCK: code = "ENOTSOCK"; break;
+    case EBADF: code = "EBADF"; break;
+    case ECONNRESET: code = "ECONNRESET"; break;
+    case ENOSPC: code = "ENOSPC"; break;
+    case EDQUOT: code = "EDQUOT"; break;
+    case EACCES: code = "EACCES"; break;
+    case EPERM: code = "EPERM"; break;
+    case EROFS: code = "EROFS"; break;
+    case EBUSY: code = "EBUSY"; break;
     case EEXIST: code = "EEXIST"; break;
     case EINVAL: code = "EINVAL"; break;
     case EISDIR: code = "EISDIR"; break;
@@ -272,11 +281,15 @@ static napi_value sync_descriptor(napi_env env, napi_callback_info info) {
 
 #include "canonical-read-posix.h"
 #include "canonical-fs-posix.h"
+#include "fd-output-posix.h"
 
 static napi_value initialize(napi_env env, napi_value exports) {
   napi_value abi, function;
+  register_fd_output(env, exports);
   napi_create_uint32(env, 1, &abi);
   napi_set_named_property(env, exports, "abiVersion", abi);
+  napi_create_function(env, "openCanonicalExistingFile", NAPI_AUTO_LENGTH, open_canonical_existing_file, NULL, &function);
+  napi_set_named_property(env, exports, "openCanonicalExistingFile", function);
   napi_create_function(env, "openCanonicalWritableFile", NAPI_AUTO_LENGTH, open_canonical_writable_file, NULL, &function);
   napi_set_named_property(env, exports, "openCanonicalWritableFile", function);
   napi_create_function(env, "openCanonicalExclusiveFile", NAPI_AUTO_LENGTH, open_canonical_exclusive_file, NULL, &function);

@@ -18,6 +18,12 @@ const en = {
   warn: 'needs attention',
   fail: 'checks failed',
   port: 'The Web port is already in use. Choose another port with --port or stop the listener that owns it.',
+  desktopOrigin:
+    'The desktop daemon is already running on a different Web port. Reuse its port or stop the desktop daemon before changing AGH_DESKTOP_PORT.',
+  desktopRuntime:
+    'A daemon from an earlier or different desktop installation is running. Finish its tasks, then use the desktop daemon stop command from the installation guide and reopen the app.',
+  desktopWebDisabled:
+    'This profile disables the Web workbench. Enable the Web surface in the desktop profile and try again.',
   writable:
     'The AGH home is not writable. Choose a private writable directory with AGH_HOME; check ownership and permissions.',
   credentials:
@@ -41,6 +47,11 @@ const zh: Record<keyof typeof en, string> = {
   warn: '需要关注',
   fail: '检查未通过',
   port: 'Web 端口已被占用。使用 --port 选择其他端口，或停止占用它的服务。',
+  desktopOrigin:
+    '桌面 daemon 正在使用其他 Web 端口。请沿用原端口，或先停止桌面 daemon，再更改 AGH_DESKTOP_PORT。',
+  desktopRuntime:
+    '桌面 daemon 仍在使用之前的应用包。请等后台任务结束，按安装指南停止桌面 daemon，再重开应用。',
+  desktopWebDisabled: '此配置档已关闭 Web 工作台。请在桌面端配置档中启用 Web 界面后重试。',
   writable: 'AGH 运行目录不可写。通过 AGH_HOME 选择私有可写目录，并检查所有者和权限。',
   credentials: '凭据存储不可用或不安全。检查目录权限 0700、文件权限 0600，然后运行 agh doctor。',
   version: '此运行目录的布局不受支持。请通过 AGH_HOME 选择新的私有空目录；已有文件未被修改。',
@@ -56,6 +67,11 @@ export function startupFailure(
   const homeMessage = homeVersionMessage(error, env.AGNES_LOCALE)
   if (homeMessage) return homeMessage
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  if (code === 'E_DESKTOP_WEB_DISABLED') return firstRunText(env, 'desktopWebDisabled')
+  if (code === 'E_DESKTOP_RUNTIME_MISMATCH') return firstRunText(env, 'desktopRuntime')
+  if (code === 'E_DAEMON_WEB_ORIGIN_MISMATCH' && env.AGH_DESKTOP_CHILD === '1') {
+    return firstRunText(env, 'desktopOrigin')
+  }
   if (
     code !== 'E_DAEMON_SCOPE_CONFLICT' &&
     error &&
@@ -120,7 +136,7 @@ const doctorCatalog = {
     'doctor.fix.credentials':
       'Open Settings → Models and re-enter the API key for an account whose credential is missing or unreadable. Diagnostics never show key values.',
     'doctor.fix.sandbox':
-      'Enable the OS sandbox: Seatbelt on macOS, bubblewrap and user namespaces on Linux. Check Landlock support with agh doctor platform. Unavailable isolation refuses protected commands.',
+      'On Windows, run agh doctor windows-acl --cwd <workspace> to inspect the workspace write restriction. This restriction does not provide full command isolation. On macOS, check Seatbelt. On Linux, check bubblewrap, user namespaces and Landlock with agh doctor platform.',
     'doctor.fix.connection':
       'Start AGH with the same home and profile. If the Web port is busy, choose another with --port.',
     'doctor.fix.disk': 'Free space on the home volume. Review session data before removing any files.',
@@ -152,7 +168,7 @@ const doctorCatalog = {
     'doctor.fix.credentials':
       '在设置 → 模型中为凭据缺失或无法读取的账户重新填写 API key。诊断不会显示密钥内容。',
     'doctor.fix.sandbox':
-      '启用系统沙箱：macOS 使用 Seatbelt，Linux 使用 bubblewrap 与用户命名空间。运行 agh doctor platform 可检查 Landlock 支持；隔离不可用时，受保护的命令会被拒绝。',
+      'Windows 可运行 agh doctor windows-acl --cwd <工作区>，只读检查工作区写限制。写限制不提供完整命令隔离。macOS 请检查 Seatbelt。Linux 可运行 agh doctor platform 检查 bubblewrap、用户命名空间和 Landlock。',
     'doctor.fix.connection':
       '使用相同的运行目录和配置档启动 AGH。Web 端口被占用时，可用 --port 选择其他端口。',
     'doctor.fix.disk': '释放运行目录所在磁盘的空间。处理任何文件前，请先审阅会话数据。',

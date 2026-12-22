@@ -64,6 +64,7 @@ function command(
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  timeoutMs = 90_000,
 ): Promise<CommandResult> {
   return new Promise((resolveCommand, reject) => {
     const child = spawn(program, [...args], {
@@ -75,7 +76,7 @@ function command(
     const chunks: Buffer[] = []
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 90_000)
+    const timeout = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
     child.once('error', (error) => {
       clearTimeout(timeout)
       reject(error)
@@ -219,10 +220,11 @@ beforeAll(async () => {
     ['--import', 'tsx', 'tools/build-local.ts', '--output-dir', output],
     packageDirectory,
     process.env,
+    180_000,
   )
   const built = await buildPending
   expect(built.code, built.output).toBe(0)
-}, 120_000) // The isolated full build has a 90-second command deadline; allow it to settle first.
+}, 240_000) // Cold Linux glibc228 Docker builds can exceed 90s; allow the 180s build deadline to settle first.
 
 afterAll(async () => {
   // A hook failure must not remove output while the compiler still owns it.
@@ -396,7 +398,7 @@ describe('built CLI managed MCP lifecycle', () => {
       const status = await invoke(['mcp', 'status', 'pager'], workspace, env)
       expect(status.code, status.output).toBe(0)
       expect(status.output).toContain('connection=ready')
-      expect(status.output).toContain('tools=120')
+      expect(status.output).toContain('tools=0')
 
       const first = await invoke(['mcp', 'tools', 'pager'], workspace, env)
       expect(first.code, first.output).toBe(0)
@@ -431,6 +433,35 @@ describe('built CLI managed MCP lifecycle', () => {
       }
       let client = await connect()
       await client.workspace.add(workspace)
+      const connection = { profile: 'local-dev', serverId: 'pager' }
+      const descriptor = await client.mcp.servers.get(connection)
+      const catalog = await client.mcp.servers.tools.list({ ...connection, cursor: '100' })
+      const review = catalog.items.find(({ name }) => name === 'tool120')?.review
+      expect(review?.state).toBe('pending')
+      if (!review) throw new Error('missing fixture tool review')
+      const receipt = await client.mcp.servers.update({
+        ...connection,
+        expectedRevision: descriptor.revision,
+        clientId: await client.clientId(),
+        commandId: 'approve-pager-fixture',
+        definition: {
+          ...descriptor.definition,
+          toolReviews: [{ digest: review.digest, decision: 'approved', reason: 'Verified fixture tool' }],
+        },
+      })
+      await expect
+        .poll(
+          async () =>
+            (
+              await client.resources.operation.get({
+                profile: connection.profile,
+                operationId: receipt.operationId,
+              })
+            ).state,
+          { timeout: 15_000 },
+        )
+        .toBe('succeeded')
+      expectedRevision = (await client.mcp.servers.get(connection)).revision
       const calls = async (): Promise<
         Array<{ pid: number; parentPid: number; name: string; marker: string; behavior: string }>
       > =>

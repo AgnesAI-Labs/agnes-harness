@@ -231,10 +231,10 @@ describe('tool providers', () => {
           expect.objectContaining({ content: result('transformed read').content }),
         )
         expect(provider.requests[0]?.sampling?.maxTokens).toBe(77)
+        // Policy-denied calls refuse locally before external before_tool_call review hooks run.
         expect(observed).toEqual([
           'request',
           'response',
-          'tool',
           'request',
           'response',
           'tool',

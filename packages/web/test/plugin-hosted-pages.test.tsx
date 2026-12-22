@@ -1,7 +1,9 @@
 /** @vitest-environment happy-dom */
 
+import { type PackagePreview, validatePackageAdminData } from '@agnes/protocol'
+import { pluginAdminLocaleCatalog } from '@agnes/web-admin/admin/plugins/locales/admin'
 import * as ui from '@agnes/web-ui'
-import { PushStack, searchParamRoute } from '@agnes/web-ui'
+import { createDocumentLocaleSource, PushStack, searchParamRoute, UiLocaleProvider } from '@agnes/web-ui'
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -235,3 +237,252 @@ it('keeps a completed check until its review route commits, then respects a real
     readNavigation.mockRestore()
   }
 })
+
+it.each(['en', 'zh-CN'] as const)(
+  'keeps header, source card, permission footnote and technical details consistent with Host evidence on InstallReviewPage (%s)',
+  async (locale) => {
+    document.documentElement.lang = locale
+    const localeState = createDocumentLocaleSource({ plugins: pluginAdminLocaleCatalog })
+    const t = (key: string, vars?: Readonly<Record<string, string | number>>) =>
+      (pluginAdminLocaleCatalog[locale][key] ?? key).replace(/\{([^}]+)\}/g, (match, name: string) =>
+        String(vars?.[name] ?? match),
+      )
+    const pkgSha512 = `sha512-${'A'.repeat(86)}==`
+    const provSha512 = `sha512-${'B'.repeat(86)}==`
+    const treeSha256 = `sha256-${'c'.repeat(64)}`
+    const capHash = 'd'.repeat(64)
+    const baseRaw = {
+      id: '@acme/superagent',
+      version: '1.0.0',
+      integrity: pkgSha512,
+      capabilityHash: capHash,
+      license: 'Apache-2.0',
+      provides: ['tool'],
+      declaredCapabilities: {},
+      contributions: [],
+      dependencies: {},
+      blockers: [],
+      warnings: [],
+      capabilityDiff: {
+        added: [],
+        removed: [],
+        runtimeSupportRemoved: [],
+        dependenciesAdded: [],
+        serviceGrantsAdded: [],
+      },
+    }
+    const validate = (raw: unknown): PackagePreview => {
+      const checked = validatePackageAdminData('PackagePreview', raw)
+      expect(checked.ok, JSON.stringify(checked)).toBe(true)
+      return checked.ok ? (checked.value as PackagePreview) : (raw as PackagePreview)
+    }
+
+    const renderPage = async (previewData: PackagePreview) => {
+      history.replaceState(null, '', '/?page=plugins')
+      const viewState = {
+        state: { loading: false },
+        review: {
+          preview: previewData,
+          mode: 'install' as const,
+          current: undefined,
+          combined: false,
+          enables: true,
+          enableAfter: true,
+          busy: false,
+          error: undefined,
+        },
+        t,
+        cancelReview: vi.fn(),
+        confirmReview: vi.fn(),
+        reviewDependents: vi.fn(),
+      } as unknown as PluginView
+      const host = document.body.appendChild(document.createElement('div'))
+      root = createRoot(host)
+      await act(async () =>
+        root?.render(
+          createElement(
+            UiLocaleProvider,
+            { source: localeState.source },
+            createElement(
+              PushStack,
+              { rootTitle: locale === 'zh-CN' ? '插件' : 'Plugins', route: searchParamRoute('view') },
+              createElement(InstallReviewPage, { view: viewState }),
+            ),
+          ),
+        ),
+      )
+      await settle()
+      const techBtn = host.querySelector<HTMLButtonElement>('[data-testid="install-review-technical"] button')
+      if (techBtn?.getAttribute('aria-expanded') === 'false') {
+        await act(async () => techBtn.click())
+      }
+      return host
+    }
+
+    const cleanup = async () => {
+      await act(async () => root?.unmount())
+      root = undefined
+      document.body.replaceChildren()
+    }
+
+    try {
+      // 1. Anti-example 1: file:./bundled-plugins/superagent WITHOUT bundledOrigin -> Local everywhere + full ref intact.
+      const unverifiedBundled = validate({
+        ...baseRaw,
+        source: { type: 'file', ref: 'file:./bundled-plugins/superagent' },
+        provenance: {
+          source: { type: 'file', ref: 'file:./bundled-plugins/superagent' },
+          integrity: pkgSha512,
+          signatureVerified: false,
+        },
+      })
+      let host = await renderPage(unverifiedBundled)
+      const meta1 = host.querySelector('[data-testid="install-review-meta"]')?.textContent ?? ''
+      const source1 = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      const tech1 = host.querySelector('[data-testid="install-review-technical"]')?.textContent ?? ''
+      const full1 = host.textContent ?? ''
+      expect(meta1).toContain(locale === 'zh-CN' ? '本地' : 'Local')
+      expect(meta1).not.toContain(locale === 'zh-CN' ? '内置' : 'Built in')
+      expect(source1).toContain(locale === 'zh-CN' ? '本地 · superagent' : 'Local · superagent')
+      expect(source1).not.toContain(t('review.bundled'))
+      expect(full1).toContain(t('capability.local'))
+      expect(full1).not.toContain(t('capability.builtin'))
+      expect(tech1).toContain(
+        locale === 'zh-CN'
+          ? '本地文件 · file:./bundled-plugins/superagent'
+          : 'Local file · file:./bundled-plugins/superagent',
+      )
+      expect(tech1).not.toContain(locale === 'zh-CN' ? '内置插件' : 'Built-in plugin')
+      await cleanup()
+
+      // 2. Anti-example 2: Verified official-ed25519 vs npm-sigstore with neutral publisher 'Acme Research' and rows-only presentation.
+      const verifiedOfficial = validate({
+        ...baseRaw,
+        source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+        presentation: { rows: [{ id: 'ext:acme/official/main', settings: false }] },
+        provenance: {
+          source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+          integrity: provSha512,
+          treeIntegrity: treeSha256,
+          signatureVerified: true,
+          verification: 'official-ed25519',
+          publisher: 'Acme Research',
+        },
+      })
+      host = await renderPage(verifiedOfficial)
+      const meta2 = host.querySelector('[data-testid="install-review-meta"]')?.textContent ?? ''
+      const source2 = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      const tech2 = host.querySelector('[data-testid="install-review-technical"]')?.textContent ?? ''
+      const full2 = host.textContent ?? ''
+      expect(meta2).toContain(locale === 'zh-CN' ? '官方' : 'Official')
+      expect(meta2).not.toContain(locale === 'zh-CN' ? '社区' : 'Community')
+      expect(source2).toContain(
+        locale === 'zh-CN' ? '官方 · npm:@acme/official@1.2.0' : 'Official · npm:@acme/official@1.2.0',
+      )
+      expect(source2).not.toContain(locale === 'zh-CN' ? '社区' : 'Community')
+      expect(full2).toContain(t('capability.official'))
+      expect(full2).not.toContain(t('capability.community'))
+      expect(tech2).toContain('npm:@acme/official@1.2.0')
+      expect(tech2).toContain('Acme Research')
+      expect(tech2).toContain(locale === 'zh-CN' ? '已验证 · 官方签名' : 'Verified · official signature')
+      const copiedOfficial = [...host.querySelectorAll('.agh-copy-value pre')].map((n) => n.textContent)
+      expect(copiedOfficial).toEqual([pkgSha512, provSha512, treeSha256, capHash])
+      await cleanup()
+
+      // 2b. P2-C control: identical neutral publisher 'Acme Research' with npm-sigstore clearly differs in technical details.
+      const verifiedSigstore = validate({
+        ...baseRaw,
+        source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+        presentation: { rows: [] },
+        provenance: {
+          source: { type: 'npm', ref: 'npm:@acme/official@1.2.0' },
+          integrity: pkgSha512,
+          signatureVerified: true,
+          verification: 'npm-sigstore',
+          publisher: 'Acme Research',
+        },
+      })
+      host = await renderPage(verifiedSigstore)
+      const techSigstore = host.querySelector('[data-testid="install-review-technical"]')?.textContent ?? ''
+      expect(techSigstore).toContain('npm:@acme/official@1.2.0')
+      expect(techSigstore).toContain('Acme Research')
+      expect(techSigstore).toContain(locale === 'zh-CN' ? '已验证 · npm-sigstore' : 'Verified · npm-sigstore')
+      expect(techSigstore).not.toContain(locale === 'zh-CN' ? '官方签名' : 'official signature')
+      await cleanup()
+
+      // 3. Control: Host-proven bundledOrigin -> Built-in everywhere + full ref intact in technical details.
+      const provenBundled = validate({
+        ...baseRaw,
+        source: { type: 'file', ref: 'file:./bundled-plugins/superagent' },
+        bundledOrigin: { ownerApplication: true },
+        provenance: {
+          source: { type: 'file', ref: 'file:./bundled-plugins/superagent' },
+          integrity: pkgSha512,
+          signatureVerified: false,
+        },
+      })
+      host = await renderPage(provenBundled)
+      const meta3 = host.querySelector('[data-testid="install-review-meta"]')?.textContent ?? ''
+      const source3 = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      const tech3 = host.querySelector('[data-testid="install-review-technical"]')?.textContent ?? ''
+      const full3 = host.textContent ?? ''
+      expect(meta3).toContain(locale === 'zh-CN' ? '内置' : 'Built in')
+      expect(source3).toContain(`${t('review.bundled')} · superagent`)
+      expect(full3).toContain(t('capability.builtin'))
+      expect(tech3).toContain(
+        locale === 'zh-CN'
+          ? '内置插件 · file:./bundled-plugins/superagent'
+          : 'Built-in plugin · file:./bundled-plugins/superagent',
+      )
+      await cleanup()
+
+      // 4. P2-D: Mismatched requested npm source vs recorded local provenance source separates roles without pasting 'Local' onto npm ref.
+      const mismatchedSources = validate({
+        ...baseRaw,
+        source: { type: 'npm', ref: 'npm:@acme/demo@1.2.0' },
+        provenance: {
+          source: { type: 'file', ref: 'file:./recorded/source' },
+          resolvedLocation: '/different/checkout',
+          integrity: provSha512,
+          signatureVerified: false,
+        },
+      })
+      host = await renderPage(mismatchedSources)
+      const source4 = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      expect(source4).not.toContain(
+        locale === 'zh-CN' ? '本地 · npm:@acme/demo@1.2.0' : 'Local · npm:@acme/demo@1.2.0',
+      )
+      expect(source4).toContain(t('review.requestedSource'))
+      expect(source4).toContain(
+        locale === 'zh-CN' ? '社区 · npm:@acme/demo@1.2.0' : 'Community · npm:@acme/demo@1.2.0',
+      )
+      expect(source4).toContain(t('provenance.recordedSource'))
+      expect(source4).toContain(
+        locale === 'zh-CN' ? '本地文件 · file:./recorded/source' : 'Local file · file:./recorded/source',
+      )
+      await cleanup()
+
+      // 4b. P2-D reverse mismatch: requested local file vs recorded npm source keeps local label on local ref and npm on recorded ref.
+      const reverseMismatch = validate({
+        ...baseRaw,
+        source: { type: 'file', ref: 'file:./local/demo' },
+        provenance: {
+          source: { type: 'npm', ref: 'npm:@upstream/demo@1.2.3' },
+          integrity: provSha512,
+          signatureVerified: false,
+        },
+      })
+      host = await renderPage(reverseMismatch)
+      const source4b = host.querySelector('[data-testid="install-review-source"]')?.textContent ?? ''
+      expect(source4b).not.toContain(locale === 'zh-CN' ? '社区 · demo' : 'Community · demo')
+      expect(source4b).toContain(t('review.requestedSource'))
+      expect(source4b).toContain(locale === 'zh-CN' ? '本地 · demo' : 'Local · demo')
+      expect(source4b).toContain(t('provenance.recordedSource'))
+      expect(source4b).toContain('npm · npm:@upstream/demo@1.2.3')
+      await cleanup()
+    } finally {
+      localeState.dispose()
+      document.documentElement.lang = 'en'
+    }
+  },
+)

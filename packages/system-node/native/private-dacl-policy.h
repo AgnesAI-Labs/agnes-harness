@@ -28,3 +28,12 @@ inline bool privateAceTrusted(const PrivateAce& ace) {
   if (ace.kind != PrivateAceKind::Allowed) return false;
   return ace.mask == 0 || ace.principal != PrivatePrincipal::Other;
 }
+
+// A traversed directory may be readable by others, but they must not be able to
+// replace it, delete one of its children, replace its descriptor, or set reparse attributes.
+inline bool stableAncestorAce(const PrivateAce& ace) {
+  constexpr unsigned long replacement = 0x00010000UL | 0x00040000UL | 0x00080000UL |
+    0x00000040UL | 0x00000100UL | 0x00000010UL | 0x10000000UL | 0x40000000UL;
+  return privateAceTrusted(ace) ||
+    (ace.kind == PrivateAceKind::Allowed && (ace.mask & replacement) == 0);
+}

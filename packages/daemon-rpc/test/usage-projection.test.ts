@@ -52,6 +52,9 @@ it('returns identical usage through SDK full/patch/opening/history and a reopene
       context: { source: 'estimated' },
       cost: { usdMicros: 125 },
     })
+    for (const field of ['treeTotals', 'treeCost', 'byChild']) expect(cli.usage).not.toHaveProperty(field)
+    const tree = await client.request('_agnes/v1/session.treeUsage', { sessionId: session.id })
+    expect(tree).toMatchObject({ treeTotals: web.usage?.totals, treeCost: web.usage?.cost, byChild: {} })
     const cost = web.nodes.find((node) => node.kind === 'cost')
     expect(cost).toMatchObject({
       timing: { ttftMs: 90, durationMs: 1200 },

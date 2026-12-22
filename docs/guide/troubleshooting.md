@@ -40,10 +40,11 @@ Web session diagnostic ZIPs redact cloud Keys and the ticket segment of cloud co
 | Origin/Host mismatch | Match `AGNES_WEB_ORIGIN` exactly; do not mix localhost and 127.0.0.1. Explicitly stop an old instance with incompatible configuration |
 | Page asks for a token / guide asks you to copy one | Check for mixed old builds or instructions; current local Web prints a normal URL |
 | Missing provider / invalid route/model | Run config or Web settings, test and save, then choose from the current catalog; new defaults do not change existing sessions |
+| Qwen account stops offering models after upgrading | If the account still selects `qwen4-max-preview`, retest the saved account in **Settings → Models & accounts**. Select an available model, such as `qwen4-max` if your account lists it, and save. AGH keeps your account and API key but does not use the retired selection or switch it for you. For an existing session pinned to the old model, select a working model before sending another turn. |
 | `E_MODEL_UNSUPPORTED` for `--model` | The route/model is not in the running profile. If the error says the change is not active until the daemon restarts, an account or model change was saved with effect `restart-required`: run `agh daemon stop` and retry; the next command starts the daemon with the saved configuration. Otherwise run `agh doctor provider` and choose a listed route |
 | `COMPACTION_UNAVAILABLE` / context stays full after compaction | Check the actual model on `cost/ledger` rows with `purpose: compaction` and its credentials; switching the conversation model does not replace a pinned compaction model. Current built-in presets follow the session primary model unless compaction is selected separately. Existing sessions retain their selections: use `session.setModel` to select a working text model for the `compaction` slot before retrying, or correct the default model and start a new session. `TRANSPORT` alone does not establish the underlying HTTP failure |
 | `TOOL_ARGS_INVALID` | Read the parameter paths in the error and retry with complete arguments matching the tool schema. `write` requires both `path` and `content`; refused calls do not write files |
-| Output ends with `max_tokens` / `OUTPUT_LIMIT` | The model response reached its output allowance; partial text is retained, unfinished tool calls are discarded, and the turn stops without automatic retries. Ask to continue with smaller calls, or configure the preset's `model.max_tokens` within the provider's supported range. This is separate from an input context overflow |
+| Output ends with `max_tokens` / `OUTPUT_LIMIT` | Core retains the partial answer and discards unfinished calls. For text or reasoning alone it can request one continuation when context, budget and time permit and the tail is progressing. If the turn ends at the limit, ask for smaller parts or adjust the preset’s `model.max_tokens`. |
 | `RATE_LIMIT` / HTTP 429 | The model service refused the request with a rate-limit error. Retry later; if persistent, check the account's service limits or contact the provider. This does not establish an input-context or output-token overflow |
 | `CONFIG_CREDENTIAL_REJECTED` / inference HTTP 401 or 403 | A saved credential was rejected. Saved API-key authentication failures are permanent and are not automatically retried or backed off. Use **Fix model account** to open the selected account, correct or re-authorize it, test and save, then send a new turn in the same session; no daemon restart is needed |
 | Generic backend failure after reading a file | Preserve the diagnostic ID and match it to the daemon audit record. The generic message alone does not establish a token overflow |
@@ -74,7 +75,7 @@ If a worker fails before `hello` three consecutive times with the same determini
 
 Unexpected daemon errors may include a `diagnosticId`. Match it against `audit/daemon.jsonl` under the selected dataDir. Failed audit writes may instead return `diagnosticUnavailable`; this does not prove there was no error. Records should contain safe method/code/time fields, but still review them for private context before sharing.
 
-The supported home layout is described in [first run](getting-started.md). If AGH reports an unsupported layout, choose a new empty private directory with AGH_HOME; existing files remain untouched. `agh doctor --json` performs local checks; `agh doctor --probe` additionally contacts configured model services only when requested.
+If AGH reports an unsupported layout, choose a new empty private directory with AGH_HOME; existing files remain untouched.
 
 <a id="linux-diagnostics"></a>
 
@@ -86,15 +87,25 @@ Linux daemon identity binds `/proc/sys/kernel/random/boot_id`, PID and `/proc/<p
 
 Missing native helpers require a rebuild for the current Node and architecture. Linux development builds use the host compiler; portable builds explicitly select `AGNES_NATIVE_BUILDER=glibc228` and require Docker; see [Linux builds](install.md#linux-build). A system-node GLIBC loader failure identifies the native cause; install a compatible build rather than upgrading system libc in place. For a browser launch failure, provision Chromium with `playwright install --with-deps chromium` before the gate; do not download a browser during tests. Computer Use currently refuses Linux platform admission; installing a desktop alone does not establish driver evidence. Do not inject fake desktop capabilities.
 
+## First-run checks
+
+See [first run](getting-started.md) for the single supported home layout. `agh home info` inspects that layout read-only. `agh doctor --json` runs local checks without contacting model services, and `agh doctor --probe` contacts configured model services only when requested.
+
 ## Deferred invocation chain corruption
 
 `E_LEDGER_INTEGRITY` with `kind: deferred-invocation-chain` means the saved deferred queue cannot be reconstructed safely. The error includes `sessionKey`, `lane`, `invocationId`, the offending `seq`, and `reason`: `previous-seq-mismatch` (broken predecessor), `invocation-changed` (binding changed or wrong session/lane), `not-queued-first` (missing initial queued record), or `terminal-reset` (a completed/failed invocation was reused). The queue stops; it is never silently skipped.
 
 Stop using the affected session. Preserve the error and [export its records](sessions.md), stop the local service, and back up its data directory before a maintainer investigates. Inspect the invocation's tool receipts and reconcile any uncertain external effect before manually submitting work in a new session. Do not edit/delete ledger rows, reset a terminal invocation, or keep retrying the corrupt queue. This version has no automatic repair command; maintainer-guided recovery must preserve the original evidence.
 
+## Recovering a quarantined SQLite database
+
+If opening a database reports that offline recovery is required, stop every daemon and worker using that data directory. Preserve the database, its existing `-wal` and `-shm` files, and any `.fault-*` capture together before attempting repair. The marker next to the database is named `.agnes-quarantine-` followed by the lowercase SHA-256 of its canonical basename in UTF-8.
+
+Restore a known-good backup to an isolated directory, or recover a separate copy. Run SQLite's `PRAGMA integrity_check` on the recovered copy and require the single result `ok`. Verify the expected session history and last committed write. With all writers still stopped, install the verified database with its matching sidecars, remove only its matching quarantine marker, and start one writer. Retain the original evidence for investigation.
+
 ## Check runtime status and version
 
-Open **Settings → Runtime diagnostics → Status check**. A full-width row above the four diagnostic groups shows the running build's embedded commit and the version-check status, with the same indicator dots as the diagnostic groups. The row does not display a check timestamp. There is no separate version card or check button. Changing the source checkout does not change the identity of an already running daemon; builds without Git metadata show an unknown commit.
+Open **Settings → Advanced & diagnostics → Status check**. A full-width row above the four diagnostic groups shows the running build's embedded commit and the version-check status, with the same indicator dots as the diagnostic groups. The row does not display a check timestamp. There is no separate version card or check button. Changing the source checkout does not change the identity of an already running daemon; builds without Git metadata show an unknown commit.
 
 Choose **Check** to run the status checks and compare the full running commit with official `AgnesAI-Labs/agnes-harness` `main`. The local backend anonymously reads Git's HTTPS reference advertisement; checking requires neither an installed Git executable nor a GitHub Token. It does not use the GitHub REST API, though network failures and Git service limits remain possible. Both checks run independently; each result remains visible if the other check fails. The shared button stays busy until both finish. The version result appears in the top row. A **Visit the official repository** link appears alongside the message only for different or unknown commits, or a failed check. It is hidden before checking and after a matching result. There is no update-notes dialog or credential selector. A difference does not determine which branch is newer.
 

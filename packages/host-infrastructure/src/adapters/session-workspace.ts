@@ -179,6 +179,14 @@ export function createSessionWorkspaceAdapterFactory(
               })
             return localFsIo.readFile(...args)
           },
+          readVersioned: (path: string, limit?: number) => {
+            if (closed) throw fault('workspace handle closed')
+            return localFsIo.readVersioned!(path, limit)
+          },
+          writeVersioned: (path: string, data: Uint8Array, expected: string | null) => {
+            if (closed) throw fault('workspace handle closed')
+            return localFsIo.writeVersioned!(path, data, expected)
+          },
           ...(readRange && {
             readRange: (abs: string, opts: { offset: number; limit?: number }) => {
               if (closed)

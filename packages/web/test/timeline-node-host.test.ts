@@ -970,7 +970,9 @@ it('preserves complete React cost details, focus and order through the opt-in ti
     billingComplete: true,
     calls: [next],
     ...(next.billing ? { cost: next.billing } : {}),
-    credits: { amount: next.credits ?? 0, source: next.creditSource ?? 'estimated', complete: true },
+    ...(next.credits === undefined || next.creditSource === 'unknown'
+      ? {}
+      : { credits: { amount: next.credits, source: next.creditSource, complete: true } }),
   })
   const running = turn({ nodeIds: ['user', 'assistant', 'cost'], usage: usageFor(call) })
   await act(async () => mount.render([user, say('assistant', 2), cost], [running]))

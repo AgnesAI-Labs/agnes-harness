@@ -30,7 +30,10 @@ const fixture = () => {
 }
 
 it('keeps the optional catalogue limited to shipped payloads without reserving ordinary workspace sources', () => {
-  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment'])
+  expect(OPTIONAL_BUNDLED_PACKAGES.map((item) => item.name)).toEqual(['jev-loop', 'judgment', 'knowledge'])
+  expect(DEFAULT_ENABLED_BUNDLED_PACKAGES).toContainEqual(
+    expect.objectContaining({ id: '@agnes/fusion-x', freshOnly: true }),
+  )
   const shipped = [...DEFAULT_ENABLED_BUNDLED_PACKAGES, ...OPTIONAL_BUNDLED_PACKAGES]
   expect(new Set(shipped.map((pkg) => pkg.id)).size).toBe(shipped.length)
   expect(new Set(shipped.map((pkg) => pkg.ref)).size).toBe(shipped.length)
@@ -94,7 +97,7 @@ function offlineManager() {
       // Every category an optional bundled package declares, so each one previews without a blocker.
       capabilityCeiling: [
         ...['tools', 'ui', 'hooks', 'managedServices', 'services', 'store', 'streams'],
-        ...['autoTitle', 'events', 'filesystem.read', 'projections', 'sessionWork'],
+        ...['autoTitle', 'events', 'filesystem.read', 'network.publicRead', 'projections', 'sessionWork'],
       ],
       workspacePackages: 'require-project-trust',
     },
@@ -149,12 +152,40 @@ function inspectCopy(dir: string, source: PackageSource) {
   return inspectVerifiedTree({ dir, source, fetched }, treeIntegrity).preview
 }
 
+it('inspects main-session skill documents without exposing them as ordinary contributions', () => {
+  const root = fixture()
+  const dir = join(root, 'skills', 'routing')
+  const source = parseSource(`file:${root.split(sep).join('/')}`)
+  const agnes = { bundles: { work: { mainSkills: ['routing'] } } }
+  const pkg = { name: 'acme/router', version: '1.0.0', license: 'Apache-2.0', agnes }
+  const manifest = join(root, 'package.json')
+  writeFileSync(manifest, JSON.stringify(pkg))
+  expect(() => inspectCopy(root, source)).toThrow(/missing/i)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'SKILL.md')
+  for (const header of ['name: other', 'name: routing\ndisable: true', 'name: routing\nname: alias']) {
+    writeFileSync(file, `---\n${header}\ndescription: Route tasks\n---\nInstructions`)
+    expect(() => inspectCopy(root, source)).toThrow(/Invalid main-session Skill/)
+  }
+  writeFileSync(file, '---\nname: routing\ndescription: Route tasks\n---\nInstructions')
+  expect(inspectCopy(root, source)).toMatchObject({
+    contributions: [],
+    presentation: { includes: { counts: { skills: 1, bundles: 1 } } },
+  })
+  const contributions = [{ kind: 'skill', id: 'routing', path: './skills/routing/SKILL.md' }]
+  writeFileSync(manifest, JSON.stringify({ ...pkg, agnes: { ...agnes, contributions } }))
+  expect(() => inspectCopy(root, source)).toThrow(/static metadata is invalid/)
+})
+
 it('gives the bundled-origin fact only to the shipped bytes under the canonical source', async () => {
   const release = bundledPluginSource(superagent.ref)!
   const copy = join(fixture(), 'superagent')
   cpSync(join(release.root, release.path), copy, { recursive: true })
   const canonical = parseSource(superagent.ref)
+  // Without the fact the plugin gets no bundled-app grant, so another source is refused at review.
+  const required = { code: 'policy', references: ['bundled-origin-required', superagent.ref] }
   expect(inspectCopy(copy, canonical).bundledOrigin).toEqual({ ownerApplication: true })
+  expect(inspectCopy(copy, canonical).blockers).not.toContainEqual(required)
   // The same name and bytes from any other source are an ordinary package.
   const external = parseSource(`file:${copy.split(sep).join('/')}`)
   for (const source of [
@@ -162,15 +193,27 @@ it('gives the bundled-origin fact only to the shipped bytes under the canonical 
     parseSource(`${superagent.ref}/`),
     parseSource('file:bundled-plugins/superagent'),
     parseSource(`npm:${superagent.id}@${superagent.version}`),
-  ])
+  ]) {
     expect(inspectCopy(copy, source).bundledOrigin, source.ref).toBeUndefined()
+    expect(inspectCopy(copy, source).blockers, source.ref).toContainEqual(required)
+  }
   const { profile, manager } = offlineManager()
   const reviewed = await manager.inspect(profile, external)
   expect(reviewed).toMatchObject({ id: superagent.id, provenance: { signatureVerified: false } })
   expect(reviewed.bundledOrigin).toBeUndefined()
-  // One changed byte under the canonical source is no longer the shipped copy.
+  expect(reviewed.blockers).toEqual([required])
+  // A shipped plugin that runs without the bundled-app grant installs from any source.
+  const judgment = OPTIONAL_BUNDLED_PACKAGES.find((item) => item.name === 'judgment')!
+  const judgmentRelease = bundledPluginSource(judgment.ref)!
+  const judgmentCopy = join(fixture(), 'judgment')
+  cpSync(join(judgmentRelease.root, judgmentRelease.path), judgmentCopy, { recursive: true })
+  const ordinary = await manager.inspect(profile, parseSource(`file:${judgmentCopy.split(sep).join('/')}`))
+  expect(ordinary).toMatchObject({ id: judgment.id, blockers: [] })
+  // One changed byte under the canonical source is no longer the shipped copy. An installed older
+  // release reads that way after an upgrade; it stays unblocked so the bundled refresh replaces it.
   writeFileSync(join(copy, 'README.md'), `${readFileSync(join(copy, 'README.md'), 'utf8')} `)
   expect(inspectCopy(copy, canonical).bundledOrigin).toBeUndefined()
+  expect(inspectCopy(copy, canonical).blockers).not.toContainEqual(required)
 })
 
 it('refuses the bundled-origin fact on missing, corrupt or mismatched release evidence', () => {

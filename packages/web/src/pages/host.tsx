@@ -1,3 +1,4 @@
+import { NAVIGATION_CARD_LIMITS } from '@agnes/protocol'
 import type { PluginAdminSources } from '@agnes/web-admin/admin/plugins/admin'
 import {
   homeEntries,
@@ -16,15 +17,40 @@ import {
   UiLocaleProvider,
   type UiLocaleSource,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from 'react'
 import { backendFrame } from '../backends/frame-context.js'
 import { isDraftRoute, skillsWorkspaceId } from '../backends/local-route.js'
 import { localLocationUrl } from '../backends/local-workbench-bus.js'
+import { registerChannelCaller } from '../channels/draft-channel-state.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiContent, returnPluginUiFocus } from '../declarative-ui/presentation.js'
-import { ChannelDialogHost } from './channel-dialog.js'
+import { channelDialogState } from './channel-dialog-state.js'
 import { isBuiltinHomeEntry } from './entries.js'
 import { useWorkLaunchQuiet, workLaunch } from './work-launch.js'
+
+const LazyChannelDialogHost = lazy(() =>
+  import('./channel-dialog.js').then((module) => ({ default: module.ChannelDialogHost })),
+)
+
+function ChannelDialogPortal({
+  data,
+  authScope,
+  openConversation,
+}: {
+  data: HomePageData
+  authScope?: (() => string) | undefined
+  openConversation?: ((sessionId: string) => void) | undefined
+}) {
+  const request = useSyncExternalStore(channelDialogState.subscribe, channelDialogState.getSnapshot)
+  if (!request) return null
+  return (
+    <RegionErrorBoundary region="channel-dialog">
+      <Suspense fallback={null}>
+        <LazyChannelDialogHost data={data} authScope={authScope} openConversation={openConversation} />
+      </Suspense>
+    </RegionErrorBoundary>
+  )
+}
 
 /**
  * What the workbench hands a built-in home page as `context.data`. Plugin pages receive it too but
@@ -159,7 +185,13 @@ export function HomePageHost({
  */
 export function mountHomePages(
   container: HTMLElement,
-  options: { locale: LocaleService; data: HomePageData; onChange?(id: string | undefined): void },
+  options: {
+    locale: LocaleService
+    data: HomePageData
+    channelAuthScope?: () => string
+    openChannelConversation?(sessionId: string): void
+    onChange?(id: string | undefined): void
+  },
 ): { dispose(): void } {
   const main = container.closest('main')
   const onActive = (id: string | undefined) => {
@@ -174,7 +206,11 @@ export function mountHomePages(
   const dialogRoot = createRegionRenderer(dialogContainer)
   dialogRoot.render(
     <UiLocaleProvider source={documentLocale.source}>
-      <ChannelDialogHost data={options.data} />
+      <ChannelDialogPortal
+        data={options.data}
+        authScope={options.channelAuthScope}
+        openConversation={options.openChannelConversation}
+      />
     </UiLocaleProvider>,
   )
   const render = () =>
@@ -188,8 +224,12 @@ export function mountHomePages(
     )
   render()
   const stopLocale = options.locale.subscribe(render)
+  const stopChannelCaller = options.data.channelCall
+    ? registerChannelCaller(options.data.channelCall)
+    : undefined
   return {
     dispose() {
+      stopChannelCaller?.()
       dialogRoot.unmount()
       dialogContainer.remove()
       stopLocale()
@@ -208,6 +248,66 @@ const LEGACY_PAGES: Readonly<Record<string, string>> = {
 }
 
 const PAGE_ID = /^[a-z][a-z0-9.-]*$/
+const ROUTE_TAB_ID = /^[a-z][a-z0-9._-]{0,127}$/u
+const HOME_SELECTION_STATE_KEY = 'aghHomeSelection'
+const utf8Encoder = new TextEncoder()
+
+type SavedHomeSelection = Readonly<{ pageRef: string; selection: unknown }>
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+function cloneBoundedSelection(value: unknown): unknown {
+  if (value === undefined) return undefined
+  try {
+    const serialized = JSON.stringify(value)
+    if (typeof serialized !== 'string') return undefined
+    if (utf8Encoder.encode(serialized).byteLength > NAVIGATION_CARD_LIMITS.maxSelectionBytes) return undefined
+    return structuredClone(value)
+  } catch {
+    return undefined
+  }
+}
+
+function readSavedHomeSelection(state: unknown, pageRef: string): unknown {
+  if (!isPlainRecord(state)) return undefined
+  const saved = state[HOME_SELECTION_STATE_KEY]
+  if (!isPlainRecord(saved)) return undefined
+  if (saved.pageRef !== pageRef || !Object.hasOwn(saved, 'selection') || saved.selection === undefined)
+    return undefined
+  return cloneBoundedSelection(saved.selection)
+}
+
+function sameSavedHomeSelection(state: unknown, next: SavedHomeSelection | undefined): boolean {
+  const current = isPlainRecord(state) ? state[HOME_SELECTION_STATE_KEY] : undefined
+  if (next === undefined) return current === undefined
+  if (!isPlainRecord(current) || current.pageRef !== next.pageRef) return false
+  try {
+    return JSON.stringify(current.selection) === JSON.stringify(next.selection)
+  } catch {
+    return false
+  }
+}
+
+function mergeHistoryState(
+  patch?: Readonly<Record<string, unknown>>,
+  omitKeys?: readonly string[],
+): Record<string, unknown> {
+  const base: Record<string, unknown> = isPlainRecord(history.state) ? { ...history.state } : {}
+  if (omitKeys) {
+    for (const key of omitKeys) delete base[key]
+  }
+  if (patch) {
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete base[key]
+      else base[key] = value
+    }
+  }
+  return base
+}
 
 /**
  * Keep `?page=<id>` (and `&tab=<name>` when the selection names a tab) in step with the requested
@@ -215,6 +315,7 @@ const PAGE_ID = /^[a-z][a-z0-9.-]*$/
  */
 export function bindHomeRouting(): () => void {
   let restoring = false
+  let skillsWorkspace: string | undefined
   const readLocation = () => {
     const params = new URLSearchParams(location.search)
     if (!backendFrame() && params.has('remote')) return
@@ -225,16 +326,34 @@ export function bindHomeRouting(): () => void {
       if (page && PAGE_ID.test(page)) {
         const tab = params.get('tab')
         const segment = params.get('segment')
-        const selection =
-          tab || segment ? { ...(tab ? { tab } : {}), ...(segment ? { segment } : {}) } : undefined
+        const kind = params.get('kind')
         const owner = params.get('pagePackage')
         const destination = !owner && Object.hasOwn(LEGACY_PAGES, page) ? (LEGACY_PAGES[page] ?? page) : page
+        const nextWorkspace = skillsWorkspaceId(params)
+        const sameWorkspace = skillsWorkspace === nextWorkspace
+        skillsWorkspace = nextWorkspace
         if (destination !== page) {
           const url = new URL(location.href)
           url.searchParams.set('page', destination)
           history.replaceState(history.state, '', preserveRouteParams(url))
         }
-        if (owner) homeNavigation.openRef(`${owner}#${destination}`, selection)
+        const ref = owner ? `${owner}#${destination}` : undefined
+        const current = homeNavigation.getSnapshot()
+        const saved = ref ? readSavedHomeSelection(history.state, ref) : undefined
+        const selection =
+          saved !== undefined
+            ? saved
+            : tab || segment || (!ref && kind)
+              ? {
+                  ...(tab ? { tab } : {}),
+                  ...(segment ? { segment } : {}),
+                  ...(!ref && kind ? { kind } : {}),
+                }
+              : undefined
+        const sameSelection = JSON.stringify(current?.selection) === JSON.stringify(selection)
+        // The settings address can traverse history without changing the page underneath it.
+        if (sameWorkspace && current?.id === destination && current.pageRef === ref && sameSelection) return
+        if (ref) homeNavigation.openRef(ref, selection)
         else homeNavigation.open(destination, selection)
       } else homeNavigation.close()
     } finally {
@@ -251,13 +370,20 @@ export function bindHomeRouting(): () => void {
     const url = localLocationUrl()
     const before = url.href
     const scopedSkills = skillsWorkspaceId(url.searchParams)
-    const selection = requested?.selection as { tab?: unknown; segment?: unknown } | undefined
+    const isPluginPage = Boolean(requested?.pageRef)
+    const selection = isPlainRecord(requested?.selection) ? requested.selection : undefined
     const tab = selection?.tab
     const segment = selection?.segment
+    const kind = selection?.kind
+    const urlTab = typeof tab === 'string' && (!isPluginPage || ROUTE_TAB_ID.test(tab)) ? tab : undefined
+    const urlSegment =
+      typeof segment === 'string' && (!isPluginPage || segment === 'market' || segment === 'installed')
+        ? segment
+        : undefined
     // A page opened inside a page (`view=…`) belongs to that page and tab; another one starts at its top.
     if (
       url.searchParams.get('page') !== (requested?.id ?? null) ||
-      url.searchParams.get('tab') !== (typeof tab === 'string' ? tab : null)
+      url.searchParams.get('tab') !== (urlTab ?? null)
     )
       url.searchParams.delete('view')
     if (requested) url.searchParams.set('page', requested.id)
@@ -265,15 +391,30 @@ export function bindHomeRouting(): () => void {
     if (requested?.pageRef)
       url.searchParams.set('pagePackage', requested.pageRef.slice(0, requested.pageRef.indexOf('#')))
     else url.searchParams.delete('pagePackage')
-    if (requested && typeof tab === 'string') url.searchParams.set('tab', tab)
+    if (requested && urlTab !== undefined) url.searchParams.set('tab', urlTab)
     else url.searchParams.delete('tab')
-    if (requested && typeof segment === 'string') url.searchParams.set('segment', segment)
+    if (requested && urlSegment !== undefined) url.searchParams.set('segment', urlSegment)
     else url.searchParams.delete('segment')
+    if (requested && !isPluginPage && typeof kind === 'string') url.searchParams.set('kind', kind)
+    else url.searchParams.delete('kind')
     // A plain tab click neither creates a scoped link nor carries that scope to another page.
     if (!isDraftRoute(url.searchParams) && scopedSkills !== skillsWorkspaceId(url.searchParams))
       url.searchParams.delete('workspaceId')
+    skillsWorkspace = skillsWorkspaceId(url.searchParams)
     const address = preserveRouteParams(url)
-    if (new URL(address, url.origin).href !== before) history.pushState(null, '', address)
+    const urlChanged = new URL(address, url.origin).href !== before
+    const clonedSelection = isPluginPage ? cloneBoundedSelection(requested?.selection) : undefined
+    const savedSelection: SavedHomeSelection | undefined =
+      requested?.pageRef && clonedSelection !== undefined
+        ? { pageRef: requested.pageRef, selection: clonedSelection }
+        : undefined
+    const selectionChanged = !sameSavedHomeSelection(history.state, savedSelection)
+    const nextState =
+      savedSelection !== undefined
+        ? mergeHistoryState({ [HOME_SELECTION_STATE_KEY]: savedSelection })
+        : mergeHistoryState(undefined, [HOME_SELECTION_STATE_KEY])
+    if (urlChanged) history.pushState(nextState, '', address)
+    else if (selectionChanged) history.replaceState(nextState, '', address)
   })
   window.addEventListener('popstate', readLocation)
   return () => {

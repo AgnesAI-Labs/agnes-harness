@@ -108,6 +108,66 @@ describe('degrade', () => {
     )
     expect(noUrl.msg.blocks[0]).toEqual({ kind: 'text', markdown: 'r.xlsx（无法发送）' })
     expect(noUrl.degraded).toEqual(['attachment'])
+
+    const unhydratedNoCap = degrade(
+      {
+        blocks: [{ kind: 'file', name: '../../secret/r.xlsx', mime: 'application/pdf' }],
+      },
+      none,
+    )
+    expect(unhydratedNoCap.msg.blocks[0]).toEqual({ kind: 'text', markdown: 'r.xlsx (请在 AGH 中查看)' })
+    expect(unhydratedNoCap.degraded).toEqual(['attachment'])
+  })
+
+  it('degrades unhydrated, oversized, or disallowed-MIME file blocks and sanitizes attachment names', () => {
+    const unhydrated = degrade(
+      { blocks: [{ kind: 'file', name: '/etc/secret/report.pdf', mime: 'application/pdf' }] },
+      full,
+    )
+    expect(unhydrated.msg.blocks[0]).toEqual({ kind: 'text', markdown: 'report.pdf (请在 AGH 中查看)' })
+    expect(unhydrated.degraded).toEqual(['attachment'])
+
+    const oversized = degrade(
+      {
+        blocks: [{ kind: 'file', name: 'big.png', mime: 'image/png', bytes: new Uint8Array(1025) }],
+      },
+      full,
+      { limits: { maxAttachmentBytes: 1024 } },
+    )
+    expect(oversized.msg.blocks[0]).toEqual({ kind: 'text', markdown: 'big.png (请在 AGH 中查看)' })
+    expect(oversized.degraded).toEqual(['attachment'])
+
+    const disallowedMime = degrade(
+      {
+        blocks: [{ kind: 'file', name: 'script.sh', mime: 'text/x-shellscript', bytes: new Uint8Array(4) }],
+      },
+      full,
+      { limits: { allowedAttachmentMimes: ['image/*', 'application/pdf'] } },
+    )
+    expect(disallowedMime.msg.blocks[0]).toEqual({ kind: 'text', markdown: 'script.sh (请在 AGH 中查看)' })
+    expect(disallowedMime.degraded).toEqual(['attachment'])
+
+    const valid = degrade(
+      {
+        blocks: [
+          {
+            kind: 'file',
+            name: 'C:\\Users\\alice\\docs\\chart.png',
+            mime: 'IMAGE/PNG; charset=binary',
+            bytes: new Uint8Array([1, 2, 3]),
+          },
+        ],
+      },
+      full,
+      { limits: { maxAttachmentBytes: 1024, allowedAttachmentMimes: ['image/*'] } },
+    )
+    expect(valid.degraded).toEqual([])
+    expect(valid.msg.blocks[0]).toEqual({
+      kind: 'file',
+      name: 'chart.png',
+      mime: 'image/png',
+      bytes: new Uint8Array([1, 2, 3]),
+    })
   })
 
   it('prefixes text updates when edit is missing', () => {

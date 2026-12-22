@@ -1,9 +1,24 @@
 export * from './invariants/core-checks.js'
 export * from './invariants/registry.js'
+export {
+  bindSummaryRefSelections,
+  createContextAppendAuthority,
+  historyPending,
+  splitContextRefBatch,
+} from './log/context-batch.js'
+export { readContextPrefix } from './log/context-prefix.js'
+export {
+  type ContextToolRetention,
+  checkRetentionCut,
+  type ToolRetentionData,
+} from './log/context-retention.js'
+export { readContextEvents } from './log/context-session.js'
+export * from './log/context-storage.js'
 export * from './log/fork-seed.js'
 export * from './log/integrity.js'
 export * from './log/lean.js'
 export * from './log/memory-storage.js'
+export * from './log/navigation-card.js'
 export * from './log/relations.js'
 export * from './log/scan-pages.js'
 export * from './log/session-log.js'
@@ -15,6 +30,7 @@ export * from './project/child-trace-cache.js'
 export * from './project/clip.js'
 export * from './project/fact-chain.js'
 export * from './project/named.js'
+export * from './project/navigation-cards.js'
 export * from './project/rlaf.js'
 export * from './project/surface.js'
 export * from './project/trace.js'

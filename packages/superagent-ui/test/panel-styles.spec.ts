@@ -104,14 +104,14 @@ const switchGeometry = (page: Page) =>
   )
 
 for (const theme of ['light', 'dark'] as const)
-  test(`every panel switch is AGH's 38×22 switch with its 18px knob centred, and the antd tooltip is styled (${theme})`, async ({
+  test(`every panel switch is AGH's 34×20 switch with its 16px knob centred, and the antd tooltip is styled (${theme})`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 })
     const opened = await openPanel(page, feishuSettings, { theme })
     await expect(page.locator('#dt-source-feishu [role="switch"]').first()).toBeVisible()
     const size = await switchTokens(page)
-    expect(size).toEqual({ width: 38, height: 22, knob: 18 })
+    expect(size).toEqual({ width: 34, height: 20, knob: 16 })
     const switches = await switchGeometry(page)
     expect(switches.length).toBeGreaterThanOrEqual(2)
     expect(switches.some((item) => item.checked)).toBe(true)
@@ -154,6 +154,21 @@ test('a narrow panel replaces the settings side list with one picker', async ({ 
   })
   expect(overflow).toBeLessThanOrEqual(0)
 })
+
+for (const [group, label] of [
+  ['source', '来源'],
+  ['eval', '评估'],
+] as const)
+  test(`the wheel reaches the bottom of Settings ${label}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 640 })
+    await openPanel(page, { route: { page: 'settings', query: { group } }, language: 'zh-CN' })
+    const history = page.getByRole('button', { name: '配置历史', exact: true })
+    await expect(history).toBeAttached()
+    await expect(history).not.toBeInViewport()
+    await page.getByRole('heading', { name: label, exact: true, level: 2 }).hover()
+    await page.mouse.wheel(0, 3000)
+    await expect(history).toBeInViewport({ ratio: 1 })
+  })
 
 test('the offline state is the AGH empty state', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })

@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import type { Socket } from 'node:net'
 import { type PermissionContext, permissionEffectAdmission, rpcError } from '@agnes/protocol'
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { SharedSessionChannel } from '../../worker-runtime/src/shared-session-channel.js'
 import { encodeFrame } from '../src/supervisor/framing.js'
 import { WorkerLink } from '../src/supervisor/worker-link.js'
+import { closeUnpublishedSession, fenceWorker } from '../src/supervisor/worker-process-exit.js'
 
 class FakeSocket extends EventEmitter {
   readonly writes: Buffer[] = []
@@ -265,7 +267,9 @@ describe('WorkerLink command settlement', () => {
         order.push(event.seq)
         if (sessionKey === 'session-a') throw new Error('projection failed')
       },
-      async onRequest() {},
+      async onRequest(frame) {
+        return frame.requestId
+      },
       onSessionFailure,
     })
     socket.emit(
@@ -282,6 +286,15 @@ describe('WorkerLink command settlement', () => {
         encodeFrame({ kind: 'event', sessionKey: 'session-a', event: { seq: 1 } }),
         encodeFrame({ kind: 'event', sessionKey: 'session-a', event: { seq: 2 } }),
         encodeFrame({ kind: 'event', sessionKey: 'session-b', event: { seq: 3 } }),
+        ...[{ release: 'lease', lane: 'main' }, { release: 'lease' }].map((params, index) =>
+          encodeFrame({
+            kind: 'request',
+            requestId: `w${index}`,
+            method: 'artifact-media-read',
+            sessionKey: 'session-a',
+            params,
+          }),
+        ),
       ]),
     )
     await vi.waitFor(() => expect(onSessionFailure).toHaveBeenCalledOnce())
@@ -289,6 +302,7 @@ describe('WorkerLink command settlement', () => {
     expect(order).toEqual([1, 3])
     await new Promise((r) => setTimeout(r, 20))
     expect(unhandled).toEqual([])
+    expect(socket.writes.map((bytes) => JSON.parse(bytes.toString()).result)).toEqual(['w1'])
   })
 
   it.each([
@@ -403,13 +417,15 @@ describe('installation errors across worker frames', () => {
   })
 })
 
-describe('managed-session refusals across worker frames', () => {
+describe('managed-session and bound-wake refusals across worker frames', () => {
   it.each([
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', { reason: 'WORKSPACE_NOT_AUTHORIZED', path: '/private/root' }),
       { code: -32006, data: { code: 'CAPABILITY_DENIED', reason: 'WORKSPACE_NOT_AUTHORIZED' } },
     ],
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', {
         reason: 'FULL_ACCESS_UNAVAILABLE',
         missing: 'os-boundary',
@@ -421,10 +437,23 @@ describe('managed-session refusals across worker frames', () => {
       },
     ],
     [
+      'managed-session' as const,
       rpcError('CAPABILITY_DENIED', { reason: 'private detail', missing: 'private detail' }),
       { code: -32006, data: { code: 'CAPABILITY_DENIED' } },
     ],
-  ])('keeps the refusal reason for the plugin and nothing else', async (failure, expected) => {
+    [
+      'bound-wake' as const,
+      rpcError('INVALID_PARAMS', {
+        code: 'UNDECLARED_CUSTOM_COMPONENT',
+        reason: 'private detail about undeclared custom component',
+      }),
+      {
+        code: -32602,
+        message: 'INVALID_PARAMS',
+        data: { code: 'UNDECLARED_CUSTOM_COMPONENT' },
+      },
+    ],
+  ])('keeps the refusal reason for the plugin and nothing else (%s)', async (method, failure, expected) => {
     const socket = new FakeSocket()
     const link = new WorkerLink(socket as unknown as Socket, {
       onEvent() {},
@@ -433,9 +462,7 @@ describe('managed-session refusals across worker frames', () => {
       },
     })
     const channel = new SharedSessionChannel((frame) => socket.emit('data', encodeFrame(frame)))
-    const pending = channel.run('@profile', () =>
-      channel.request('managed-session', {}, new AbortController().signal),
-    )
+    const pending = channel.run('@profile', () => channel.request(method, {}, new AbortController().signal))
     const rejected = expect(pending).rejects.toMatchObject(expected)
     await vi.waitFor(() => expect(socket.writes.length).toBe(1))
     const bytes = socket.writes[0]
@@ -621,4 +648,75 @@ it('fences old epochs before replying to revocation, and cannot revive them on r
   socket.emit('close')
   expect(() => reopened.assertActive()).toThrow('revoked')
   expect(() => sibling.assertActive()).toThrow('revoked')
+})
+
+it('bounds scoped close and waits for confirmed process fencing before resolving all callers', async () => {
+  vi.useFakeTimers()
+  const { link, socket } = setup()
+  let fenced!: () => void
+  const exit = new Promise<void>((resolve) => {
+    fenced = resolve
+  })
+  const fence = vi.fn(() => exit)
+  const channel = link.session(
+    'scoped',
+    { binding: {} as never, resumePermission: 'receipt' },
+    undefined,
+    undefined,
+    undefined,
+    fence,
+  )
+  const open = JSON.parse(socket.writes.at(-1)!.toString())
+  socket.emit(
+    'data',
+    encodeFrame({ kind: 'reply', sessionKey: 'scoped', requestId: open.requestId, result: {} }),
+  )
+  await channel.hello
+  let closed = false
+  const joined = Promise.all([channel.closeSession(), channel.closeSession()]).then(() => {
+    closed = true
+  })
+  await vi.advanceTimersByTimeAsync(5001)
+  expect(fence).toHaveBeenCalledTimes(1)
+  expect(closed).toBe(false)
+  fenced()
+  await joined
+  expect(closed).toBe(true)
+  link.close('test complete')
+  vi.useRealTimers()
+})
+
+it('keeps a failed admission fenced until an unconfirmed process actually exits', async () => {
+  vi.useFakeTimers()
+  try {
+    const processGeneration = Object.assign(new EventEmitter(), {
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    })
+    const child = processGeneration as unknown as ChildProcess
+    const fence = fenceWorker({ close() {} }, child)
+    const refusal = expect(fence()).rejects.toThrow('has not exited')
+    await vi.advanceTimersByTimeAsync(5000)
+    await refusal
+    let released = false
+    const close = closeUnpublishedSession(
+      {
+        closeSession: async () => {
+          throw new Error('unconfirmed')
+        },
+      },
+      child,
+    ).then(() => {
+      released = true
+    })
+    await vi.advanceTimersByTimeAsync(1001)
+    expect(released).toBe(false)
+    expect(processGeneration.kill).toHaveBeenCalledWith('SIGKILL')
+    processGeneration.emit('exit')
+    await close
+    expect(released).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
 })

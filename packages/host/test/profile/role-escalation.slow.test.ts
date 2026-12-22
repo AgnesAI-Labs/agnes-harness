@@ -63,6 +63,39 @@ it.each(['allow', 'deny', 'agent', 'system', 'absent', 'deadline'] as const)(
   30000,
 )
 
+it('keeps an adopted role’s fresh ledger separate from a structured parent', async () => {
+  const contextPipeline = {
+    assembly: 'layered',
+    results: 'typed',
+    summary: 'structured-sync',
+    refs: 'scoped-v1',
+  } as const
+  const f = await setupRoleEscalation(
+    async () => {
+      throw new Error('An admitted role write must not ask')
+    },
+    { contextPipeline },
+  )
+  try {
+    expect(f.parent.d.log.contextIdentity?.metadata.contextPipeline).toEqual(contextPipeline)
+    const task = 'Produce requirements'
+    const handle = await f.parent.d.children.createWithKind!('spawn', {
+      parent: f.parent.key,
+      cwd: f.workspaceRoot,
+      role: f.refs[0],
+      input: task,
+      resident: true,
+    })
+    expect((await handle.run(task)).text).toBe('Done')
+    const child = f.host.kernel.get(handle.key)!
+    expect(child.d.log.contextIdentity).toBeUndefined()
+    expect(child.d.log.parent).toBeUndefined()
+    expect(child.d.roleDelegation?.role.ref).toBe(f.refs[0])
+  } finally {
+    await f.host.close()
+  }
+}, 30000)
+
 it('requires separate human approvals for clean role writes to instruction files', async () => {
   const questions: ApprovalRequest[] = []
   const fixture = await setupRoleEscalation(
@@ -211,7 +244,8 @@ it('keeps unattended role gates refused even when a human adapter exists', async
     const [listing] = await fixture.parent.d.children.list!()
     const child = fixture.host.kernel.get(listing!.id)!
     expect(child.d.roleDelegation?.humanApprovals).toBe(false)
-    expect((await child.decisions.list())[0]?.result).toMatchObject({ code: 'delegated-approval-refused' })
+    expect((await child.decisions.list())[0]?.result).toMatchObject({ code: 'unattended-refused' })
+    expect(await child.scan({ type: 'x/core/unattended-refused', limit: 100 })).toHaveLength(1)
     expect(existsSync(join(fixture.workspaceRoot, 'requirements-1.md'))).toBe(false)
   } finally {
     await fixture.host.close()
@@ -529,7 +563,7 @@ it.each([false, true])(
         })
       else
         expect((await grandchild.decisions.list())[0]!.result).toMatchObject({
-          code: 'delegated-approval-refused',
+          code: 'unattended-refused',
         })
       expect(existsSync(join(fixture.workspaceRoot, 'grandchild.md'))).toBe(false)
     } finally {

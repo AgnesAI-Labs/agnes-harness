@@ -19,6 +19,7 @@ import {
   applicationIdentity,
   type ComposerLaunch,
   composerLaunchAgent,
+  homeEntries,
   homeNavigation,
   resolveApplicationWork,
   type UiExtensionContext,
@@ -41,15 +42,37 @@ import {
   useResource,
   useUiText,
 } from '@agnes/web-ui'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { type ComponentProps, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { homeAdmin } from './admin-api.js'
 import { useAgentLaunch } from './agents-launch.js'
 import { declaredAgentCards } from './agents-model.js'
 import type { HomePageData } from './host.js'
 import { HomePageFrame } from './page-frame.js'
+import { openInstalledPluginDetail } from './plugins/route.js'
 import { workLaunch } from './work-launch.js'
 
 const source = { connect: homeAdmin }
+
+function additiveCardAction(
+  entry: PackageInstalledDescriptor,
+): ComponentProps<typeof ApplicationCard>['additiveAction'] {
+  if (entry.additiveUiEligible !== true) return undefined
+  const prefix = `${entry.id}#`
+  for (const ref of entry.application?.presentation?.navigation?.entries ?? []) {
+    if (!ref.startsWith(prefix)) continue
+    const page = homeEntries.resolve(ref)
+    if (page && homeEntries.isAdditive(page)) {
+      return {
+        kind: 'open',
+        onClick: () => {
+          if (homeEntries.resolve(ref) === page) homeNavigation.openRef(ref)
+          else openInstalledPluginDetail(entry.id)
+        },
+      }
+    }
+  }
+  return { kind: 'review', onClick: () => openInstalledPluginDetail(entry.id) }
+}
 
 function AgentList({
   data,
@@ -69,6 +92,7 @@ function AgentList({
   })
   const starter = useAgentLaunch(data, selectedWorkspace)
   useSyncExternalStore(applicationIdentity.subscribe, applicationIdentity.getSnapshot)
+  useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
   const declared = declaredAgentCards(
     data.agents.map((agent) => agent.entry),
     locale,
@@ -178,12 +202,14 @@ function AgentList({
       ? item.id === initialLoop?.id && item.version === initialLoop.version
       : `${item.id}@${item.version}` === loop,
   )
+  const singleCard = (showGeneral ? 1 : 0) + shownApplications.length + shown.length === 1
   return (
     <>
       {data.catalogError !== undefined && <Banner tone="warning">{t('catalogUnavailable')}</Banner>}
       <SearchBar label={t('search')} placeholder={t('searchPlaceholder')} value={query} onChange={setQuery} />
-      {/* One feed: cards keep their own height and pack into columns instead of sharing row heights. */}
-      <div className="agent-feed" data-testid="agents-gallery">
+      {/* One feed: cards keep their own height and pack into columns instead of sharing row heights;
+          when only one card is present, span the full reading column as a calm featured row. */}
+      <div className="agent-feed" data-testid="agents-gallery" data-single={singleCard ? 'true' : undefined}>
         {showGeneral && (
           <article className="agent-card" data-testid="general-agent">
             <header>
@@ -231,22 +257,26 @@ function AgentList({
             </footer>
           </article>
         )}
-        {shownApplications.map((entry) => (
-          <ApplicationCard
-            key={entry.id}
-            entry={entry}
-            data={data}
-            startableAgents={cards.map((card) => card.ref)}
-            onStartAgent={
-              cards.some((card) => card.entry.id === entry.id)
-                ? (ref) => {
-                    const card = cards.find((item) => item.ref === ref)
-                    if (card) starter.start(card)
-                  }
-                : undefined
-            }
-          />
-        ))}
+        {shownApplications.map((entry) => {
+          const installed = data.installed.find((item) => item.id === entry.id)
+          return (
+            <ApplicationCard
+              key={entry.id}
+              entry={entry}
+              data={data}
+              additiveAction={installed && additiveCardAction(installed)}
+              startableAgents={cards.map((card) => card.ref)}
+              onStartAgent={
+                cards.some((card) => card.entry.id === entry.id)
+                  ? (ref) => {
+                      const card = cards.find((item) => item.ref === ref)
+                      if (card) starter.start(card)
+                    }
+                  : undefined
+              }
+            />
+          )
+        })}
         {shown.map((card) => {
           const installed = data.installed.find((item) => item.id === card.entry.id)
           const blocked = data.denied && !(installed?.trusted && installed.desired === 'enabled')
@@ -262,8 +292,9 @@ function AgentList({
               </header>
               <p className="agent-card-summary">{card.summary}</p>
               <p className="agent-card-meta">
-                {t('sourcePlugin')}:{' '}
-                {resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id}
+                {t('sourcePlugin', {
+                  name: resolvePluginMetadata(card.entry.metadata, locale)?.displayName ?? card.entry.id,
+                })}
               </p>
               {installed ? (
                 <PluginPrimaryStatus status={installed.primaryStatus} />
@@ -312,7 +343,6 @@ export function AgentsPage({ context }: { context: UiExtensionContext }) {
       id="agents"
       title={context.t('home.entry.agents')}
       pushTitle={context.t('home.entry.agents')}
-      description={t('description')}
       actions={
         <IconButton name="refresh-cw" label={t('refresh')} disabled={data.busy} onClick={data.reload} />
       }

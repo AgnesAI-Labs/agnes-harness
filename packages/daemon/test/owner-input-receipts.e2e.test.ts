@@ -135,9 +135,12 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       const ownerList = (await h.owner().request('_agnes/v1/managedInput.list', {} as never)) as {
         parkedReceipts: { sessionId: string | null; receiptId: string; text: string }[]
       }
-      expect(ownerList.parkedReceipts).toContainEqual(
-        expect.objectContaining({ sessionId, receiptId: parkedId, text: failText }),
-      )
+      const panelReceipt = ownerList.parkedReceipts.find((receipt) => receipt.receiptId === parkedId)
+      expect(panelReceipt?.text).toBe(failText)
+      if (!panelReceipt?.sessionId) throw new Error('no review session for the parked receipt')
+      // The panel chooses a session of the owning service to review this unadmitted receipt.
+      const reviewSession = panelReceipt.sessionId
+      expect(await parked(reviewSession)).toContainEqual(expect.objectContaining({ receiptId: parkedId }))
       await expect(h.sdk().request('_agnes/v1/managedInput.list', {} as never)).rejects.toMatchObject({
         data: { code: 'CAPABILITY_DENIED' },
       })
@@ -151,7 +154,7 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       // The owner redelivers it from the review page; the companion handles it this time.
       expect(h.controlValue('throws')).toBe('0')
       const decided = await h.owner().request('_agnes/v1/managedInput.decide', {
-        sessionId,
+        sessionId: reviewSession,
         target: { kind: 'receipt', receiptId: parkedId, decision: 'redeliver' },
       } as never)
       expect(decided).toEqual({ receipt: 'pending' })

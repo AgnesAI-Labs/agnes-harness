@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import type {
   ModelAdapterConfig,
   ModelAdapterEvent,
@@ -31,6 +32,21 @@ export function replayRequestKey(request: RequestBody): string {
 }
 type Reply = { events: ModelAdapterEvent[]; key?: string }
 
+/** A scripted route consumes a local reply. Bound the recorded usage across every possible
+ * cursor position, so advancing a different request cannot invalidate a prepared quote. */
+function scriptedBounds(rows: Reply[]) {
+  let input = 0
+  let output = 1 // The output ceiling has to be positive even for zero-token local replies.
+  for (const { events } of rows) {
+    const [usage, extra] = events.filter((event) => event.type === 'usage')
+    if (!usage || extra || usage.credits !== undefined || usage.billing?.source === 'gateway') return
+    const tokens = usage.tokens
+    input = Math.max(input, tokens.input + tokens.cacheRead + tokens.cacheWrite)
+    output = Math.max(output, tokens.output)
+  }
+  return { input, output }
+}
+
 function instance(
   id: string,
   config: ModelAdapterConfig,
@@ -41,9 +57,19 @@ function instance(
 ): ModelAdapterInstance {
   const cursors = new Map<string, number>()
   const busy = new Set<string>()
+  const scripted = id === 'scripted'
+  const limits = new Map<string, ReturnType<typeof scriptedBounds>>()
+  if (scripted) for (const [route, rows] of replies) limits.set(route, scriptedBounds(rows))
+  const localBounds = (route: string, request: RequestBody) => {
+    const bound = demoRoutes.has(route) ? scriptedBounds([{ events: demoReply(request) }]) : limits.get(route)
+    if (!bound) return
+    const requestBytes = Buffer.byteLength(JSON.stringify(request))
+    return { requestBytes, inputTokens: Math.max(bound.input, requestBytes), outputTokens: bound.output }
+  }
   let disposed = false
   return {
     id,
+    ...(scripted ? { physicalSendGate: true as const, localBounds } : {}),
     routes: () => config.routes.map(({ models: _models, keyless: _keyless, ...route }) => route),
     models: (route) => config.routes.find((decl) => decl.route === route)?.models ?? [],
     async *stream(route: string, request: RequestBody, options: ModelAdapterStreamOptions) {
@@ -95,14 +121,60 @@ function instance(
         return
       }
       busy.add(key)
-      cursors.set(key, index + 1)
+      let drain!: () => void
+      const drained = new Promise<void>((resolve) => {
+        drain = resolve
+      })
       try {
+        if (options.beforePhysicalSend) {
+          const bounds = localBounds(route, request)
+          if (!bounds || bounds.outputTokens > (request.sampling?.maxTokens ?? Infinity)) {
+            yield {
+              type: 'error',
+              reason: 'error',
+              code: 'QUOTA',
+              message: 'Scripted reply has no funded token bound',
+              retryable: false,
+            }
+            return
+          }
+          const sentHash = createHash('sha256').update(JSON.stringify(request)).digest('hex')
+          try {
+            options.reportSent?.({ sentHash, transforms: [{ event: 'scripted', ext: id }] })
+            const check = await options.beforePhysicalSend(
+              {
+                route,
+                model: request.model,
+                attemptId: randomUUID(),
+                sentHash,
+                outputTokens: bounds.outputTokens,
+              },
+              { drained, signal: options.signal },
+            )
+            options.signal.throwIfAborted()
+            check?.()
+            options.signal.throwIfAborted()
+            if (disposed) throw new Error('adapter disposed')
+          } catch {
+            yield {
+              type: 'error',
+              reason: 'error',
+              code: 'AUTH',
+              message: 'Local dispatch refused',
+              retryable: false,
+            }
+            return
+          }
+        }
+        cursors.set(key, index + 1)
+        if (options.beforePhysicalSend) options.reportDispatch?.()
         for (const event of reply.events) {
           options.signal.throwIfAborted()
           yield structuredClone(event)
         }
       } finally {
         busy.delete(key)
+        drain()
       }
     },
     dispose() {

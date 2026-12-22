@@ -95,8 +95,8 @@ describe('MCP form live validation mirrors the runtime schema', () => {
         toolsText: Array.from({ length: MCP_FORM_LIMITS.toolsMaxItems + 1 }, (_, i) => `t${i}`).join('\n'),
       }),
     ).toHaveLength(1)
-    expect(messages({ ...base, toolsText: 'a'.repeat(128) })).toEqual([])
-    expect(messages({ ...base, toolsText: 'a'.repeat(129) })).toHaveLength(1)
+    expect(messages({ ...base, toolsText: 'a'.repeat(256) })).toEqual([])
+    expect(messages({ ...base, toolsText: 'a'.repeat(257) })).toHaveLength(1)
   })
 
   it('rejects credential material in URLs without banning loopback http', () => {

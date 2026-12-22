@@ -1,5 +1,13 @@
 import type { ChannelCapabilities } from '@agnes/protocol'
 import type { ApprovalBlock, Block, CardBlock, ChannelMessage, TableBlock } from './adapter.js'
+import {
+  type AttachmentLimits,
+  attachmentFallbackText,
+  effectiveMaxAttachmentBytes,
+  isAllowedAttachmentMime,
+  normalizeAttachmentMime,
+  sanitizeAttachmentName,
+} from './artifact-delivery.js'
 import { decisionRef } from './decision.js'
 
 export type DegradedCap = 'edit' | 'card' | 'attachment' | 'thread'
@@ -76,7 +84,7 @@ function tableAsText(block: TableBlock): string {
 export function degrade(
   message: ChannelMessage,
   capabilities: ChannelCapabilities,
-  options: { updating?: boolean } = {},
+  options: { updating?: boolean; limits?: AttachmentLimits } = {},
 ): { msg: ChannelMessage; degraded: DegradedCap[] } {
   const degraded = new Set<DegradedCap>()
   const blocks = message.blocks.map((block): Block => {
@@ -101,11 +109,50 @@ export function degrade(
       return { kind: 'text', markdown }
     }
 
-    if (block.kind === 'file' && !capabilities.attachment) {
+    if (block.kind === 'file') {
+      const name = sanitizeAttachmentName(block.name)
+      if (!capabilities.attachment) {
+        degraded.add('attachment')
+        if (block.url) return { kind: 'link', title: name, url: block.url }
+        return {
+          kind: 'text',
+          markdown: block.bytes !== undefined ? `${name}（无法发送）` : attachmentFallbackText(name),
+        }
+      }
+      const maxBytes = effectiveMaxAttachmentBytes(options.limits?.maxAttachmentBytes)
+      const allowedMimes = options.limits?.allowedAttachmentMimes
+      if (block.bytes !== undefined) {
+        const mime = normalizeAttachmentMime(block.mime)
+        const mimeOk =
+          allowedMimes && allowedMimes.length > 0
+            ? mime !== null && isAllowedAttachmentMime(mime, allowedMimes)
+            : true
+        if (block.bytes.byteLength > maxBytes || !mimeOk) {
+          degraded.add('attachment')
+          return { kind: 'text', markdown: attachmentFallbackText(name) }
+        }
+        return {
+          kind: 'file',
+          name,
+          mime: mime ?? block.mime,
+          bytes: block.bytes,
+          ...(block.url !== undefined ? { url: block.url } : {}),
+        }
+      }
+      if (block.url !== undefined) {
+        if (allowedMimes && allowedMimes.length > 0 && !isAllowedAttachmentMime(block.mime, allowedMimes)) {
+          degraded.add('attachment')
+          return { kind: 'text', markdown: attachmentFallbackText(name) }
+        }
+        return {
+          kind: 'file',
+          name,
+          mime: normalizeAttachmentMime(block.mime) ?? block.mime,
+          url: block.url,
+        }
+      }
       degraded.add('attachment')
-      return block.url
-        ? { kind: 'link', title: block.name, url: block.url }
-        : { kind: 'text', markdown: `${block.name}（无法发送）` }
+      return { kind: 'text', markdown: attachmentFallbackText(name) }
     }
     return block
   })

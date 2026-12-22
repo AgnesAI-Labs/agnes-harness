@@ -302,7 +302,6 @@ it('children inherit the full-access chooser and lose stale admissions when the 
       alive() {},
     })
     const spec = {
-      key: 'signature',
       purpose: 'business.confirm',
       subject: { revision: 0 },
       prompt: 'Sign?',
@@ -310,12 +309,23 @@ it('children inherit the full-access chooser and lose stale admissions when the 
       presentation: { en: { title: 'Sign', fields: [], responseValue: 'I confirm.' } },
       responseSchema: { type: 'string', enum: ['I confirm.'] },
     }
-    const decision = await port.request(spec)
-    expect((await port.get(decision)).result).toMatchObject({
-      code: 'full-access',
-      answeredBy: { id: principal.id },
-    })
-    const admission = await port.admit!(decision)
+    const sign = async (key: string) => {
+      const decision = await port.request({ ...spec, key })
+      const pending = await port.get(decision)
+      expect(pending.result).toBeNull()
+      await child.decisions.answer(
+        {
+          handle: decision,
+          revision: pending.revision,
+          commandId: key,
+          response: { option: 'allowed-once', value: 'I confirm.' },
+        },
+        { actor: principal, category: 'human', authorize() {} },
+      )
+      expect((await port.get(decision)).result).toMatchObject({ answeredBy: principal })
+      return port.admit!(decision)
+    }
+    const admission = await sign('signature')
     await invalidatesProjection([child], () => parent.setYolo(false, actor), false)
     expect(child.yolo).toBe(false)
     expect(child.permissionContext.policy).not.toBe('full-access')
@@ -324,8 +334,7 @@ it('children inherit the full-access chooser and lose stale admissions when the 
     expect(child.permissionContext.policy).not.toBe('full-access')
     await invalidatesProjection([child], () => parent.setYolo(true, principal), true)
     expect(() => admission.assertActive()).toThrow('AUTHORITY_REVOKED')
-    const fresh = await port.request({ ...spec, key: 'fresh' })
-    const active = await port.admit!(fresh)
+    const active = await sign('fresh')
     await invalidatesProjection([child], () => parent.close(), false)
     expect(() => active.assertActive()).toThrow()
     expect(child.permissionContext.policy).not.toBe('full-access')
@@ -504,6 +513,15 @@ it('preserves idle resident and paused checkpoint children across parent close a
       expect(snap?.idle).toBe(true)
     })
 
+    expect(
+      (await storage.scan(idleChild.key, { type: 'user/message', order: 'desc', limit: 30 })).find((row) =>
+        JSON.stringify(row.data).includes('follow up idle'),
+      ),
+    ).toMatchObject({
+      origin: 'system',
+      trust: 'untrusted',
+      data: { kind: 'steer' },
+    })
     // Turn-2 resume + continuation of the preserved paused checkpoint child succeeds in the fresh Kernel.
     await parent2.d.children.resume!(pausedChild.key)
     const sentPaused = await parent2.d.children.sendMessage!(
@@ -669,9 +687,22 @@ it.each(['removed', 'replaced'] as const)(
       await applyChildControl(parent2, restricted.key, 'resume', actor, 'adm-cold-resume')
 
       // 4. Cold Web continue reopens the restricted child AND preserves its exact toolFilter.
-      await applyChildControl(parent2, restricted.key, 'continue', actor, 'adm-web-1', 'continue from web')
+      await applyChildControl(
+        parent2,
+        restricted.key,
+        'continue',
+        { ...actor, attrs: { inputAuthor: 'application' } },
+        'adm-web-1',
+        'continue from web',
+      )
       await vi.waitFor(async () => {
         const s = await parent2.d.children.inspect!(restricted.key)
+        const messages = await second.get(restricted.key)!.scan({ type: 'user/message', limit: 100 })
+        expect(messages.find((m) => JSON.stringify(m.data).includes('continue from web'))).toMatchObject({
+          origin: 'system',
+          trust: 'untrusted',
+          actor: { attrs: { inputAuthor: 'application' } },
+        })
         expect(s?.text).toBe('web turn 3')
         expect(s?.idle).toBe(true)
       })
@@ -1154,6 +1185,11 @@ it('reopens a cold paused role ancestor through its pinned composition without c
   })
   await roleHandle.run('role parent')
   const roleSession = firstRoleKernel.get(roleHandle.key)!
+  expect(
+    (await roleSession.scan({ type: 'user/message', limit: 20 })).find((r) =>
+      JSON.stringify(r.data).includes('role parent'),
+    ),
+  ).toMatchObject({ origin: 'system', trust: 'untrusted' })
   // Nested role grandchild G under role R (different preset & policyDigest from root!) with narrow toolFilter.
   const grand = await roleSession.d.children.createWithKind!('spawn', {
     parent: roleSession.key,

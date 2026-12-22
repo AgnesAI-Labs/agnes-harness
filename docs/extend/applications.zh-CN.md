@@ -77,7 +77,7 @@ WebP、GIF、ICO；拒绝符号链接、路径穿越、URL 和 SVG。从已核�
 
 标准接管角色为 `navigation`、`conversation`、`composer`、`goal`、`interaction`、`deliverables`。
 目标 client descriptor 必须有显式稳定 `client.id`、`lifetime: "profile"`，以及相应
-`presentationRoles: ["navigation"]`。新增可选静态字段使 descriptor 从 16 字段增至 17，manifest 主干仍为 29。
+`presentationRoles: ["navigation"]`。`ClientContribution` 现有 19 个字段（包含 `presentationRoles`、`supportsAdditiveUi` 和 `handoffs`）；作者 manifest 定义 11 个 `agnes` 包封套键、15 个 `agnes.plugins[]` 键和 6 个 `agnes.bundles.*` 键。
 inspect、不可变快照、信任哈希和浏览器 roster 全程保留声明。产品接管先按当前应用或用户显式选择筛选，
 再执行 priority 选举；未选应用不能靠低 priority 抢占。普通页面、设置、卡片和 slots 保留原有作用域及语义。
 
@@ -124,6 +124,20 @@ URL 不授予权限，写操作仍经认证 BFF 与 admin 校验。**`agh app cl
 之后父会话的变化不能扩大捕获的上限。需人审批的工具效果等待子会话的裁决，显示在父会话的人类审批卡和 Web **审批**标签中；只有已认证的人可以单次允许或拒绝，没有人类审批界面则拒绝。父会话或祖先停止、关闭会撤回待决请求及授权。业务签署仍拒绝并交回主助手，父会话使用“完全访问”也不例外。
 应用可通过 `"delegatedFullAccess": true` 显式声明放行（须有非空的 `delegableAgents`）：声明后，父会话处于“完全访问”期间，可写角色的 Core 工具权限门与主会话一样自动放行并记录为完全访问答复；父会话切离完全访问或停止后即撤销，后续门重新询问。只读角色永不升级，业务签署、插件门和提问仍一律拒绝。该字段属于已审阅的应用声明，变更需重新信任并重新采纳。未声明的应用行为不变。委派卡片和完成通知保留后端记录的角色归属，
 刷新后仍可查看。普通 spawn 保持原有行为。
+
+## 不采用应用也能添加插件页面
+
+如果发行包只需添加原生侧栏页面和会话面板，既不接管工作台，也不出现在 **设置 → 应用** 候选列表中，请省略 `agnes.application`，并在包内唯一一个已发布的 profile 客户端描述符中设置 `supportsAdditiveUi: true`。同时声明稳定的 `client.id`、`lifetime: "profile"` 和非空且 ID 唯一的 `homeEntries`。同包内其他客户端不能设置 `supportsAdditiveUi: true`，也不能复用这些 `homeEntries` ID。
+
+已有保留最小 `agnes.application`（仅含 `id` 和 `presentation.navigation.entries`）的发行包继续兼容。导航条目必须使用带包名前缀的 `package#page` 引用，与该唯一客户端的 `homeEntries` 一一对应。声明了品牌、主页、皮肤、角色、工作台或智能体的完整应用不符合追加界面批准资格。
+
+此客户端不要声明呈现角色、槽位、旧行 ID 或示例页面。用 `ctx.homeEntries.register` 注册审阅过的页面，可用 `ctx.workbenchPanels.register` 注册会话面板。描述符不是运行许可，且可编辑来源不符合资格。参见[添加和撤销插件界面](../guide/packages.zh-CN.md#add-plugin-interface)。
+
+单独批准界面不会改变当前应用、导航选择、皮肤或默认项。已批准的追加侧栏条目在采用任意应用时仍保留在侧栏中，排在已采用应用条目与宿主内置条目之后，且不受 `hideBuiltin` 影响。清除应用或其界面角色不会撤销这些批准。
+
+省略 `agnes.application` 的仅侧栏插件可在安装审阅与插件详情中完成批准、打开页面和撤销。对保留最小 `agnes.application` 的已安装插件，界面载入后仍可从 **智能体** 的卡片打开工作台；界面尚未载入时，卡片会打开插件详情，不会采用整套应用。若要采用完整应用，请前往 **设置 → 应用**。
+
+从 Extension API 5.31.0 起，追加界面 profile 客户端还可在 `ClientContribution.handoffs` 中声明经过审阅的任务交接。浏览器通过管理端 RPC `_agnes/v1/clientModules.handoff` 调用 `ctx.profile.handoffs.start(actionId, { taskRef }, { operationId })` 与 `ctx.profile.handoffs.readOperation(actionId, operationId)`，并通过 `_agnes/v1/workspace.ensure` 准备目标工作区。只有声明且经服务端准入的启动 effect 会收到 `ServiceContext.handoff`（包含经校验的 `sessionId`、`taskRef` 与用于该会话首条系统输入的 `bindWake()`）；调用参数无法构造该端口、篡改目标会话或授权后续写入。
 
 ## 启动 Acme 的前置条件
 
@@ -190,10 +204,10 @@ URL 不授予权限，写操作仍经认证 BFF 与 admin 校验。**`agh app cl
 从 `apply(ctx)` 闭包取得服务，通过已声明的 profile query 读取业务数据；订阅 `ctx.session.projection`
 失效通知和 `ctx.session.readiness` epoch，在工具写入后刷新、丢弃旧读取，并在卸载时退订，不能轮询。
 `signatures` 复用宿主当前决定动作，包括独立的 `business.confirm`；完全访问权限处理不把业务签署变成客户端写入。
-完全访问下，宿主自动确认符合条件的业务决定并记录方式，不显示待签卡；标准和工作区写入权限保留人工确认。不能把自动确认写成人工点击。
+包括完全访问在内，所有权限模式下的业务签署都需真人确认。历史自动签署记录可供审计，不能授权新的签署。
 `evidence` 从当前会话工具回执进入既有执行记录和报告文件。业务状态、CAS 和签署证明仍由后端模块负责。
 
-已安装应用的页面仍可通过插件和智能体界面访问；只有已采用应用的页面进入主侧栏，普通非应用插件的导航不受影响。
+已安装应用的页面仍可通过插件和智能体界面访问。未采用的应用页面不会进入主侧栏，除非该页面符合独立添加条件且已单独获准。普通非应用插件的导航不受影响。
 
 当后台确认保存的摘要绑定启动计划与当前准入结果完全一致（智能体、来源版本和内容哈希、能力、模型及权限）时，
 应用动作复用采用同意，直接打开带对象上下文与可编辑请求的对话，不自动发送。缺少启动计划或采用代次的旧同意快照、

@@ -243,11 +243,15 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
         }
     const turn = s.lastTurnNumber() + 1
     const events = [
-      s.ev('turn/start', {
-        turn,
-        trigger: 'approval-resume',
-        continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
-      }),
+      s.ev(
+        'turn/start',
+        {
+          turn,
+          trigger: 'approval-resume',
+          continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
+        },
+        { sourceEventSeqs: [turnStart.seq, call.seq] },
+      ),
       s.ev('step/start', { turn, step: 1 }),
     ]
     if (!allowed)
@@ -274,33 +278,37 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
           }),
         ),
       )
-    await s.transition(events, (cur, seq) => {
-      if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
-      const op = newOpState(
-        {
-          turn,
-          lane: s.lane,
-          acceptedAt: new Date(s.d.clock()).toISOString(),
-          triggerSeq: seq,
-          presetName: s.preset.name,
-          profileHash: s.d.resolvedProfileHash,
-          depthLimit: s.preset.depthLimit,
-        },
-        seq,
-      )
-      return {
-        ...op,
-        step: 1,
-        latestAssistantSeq: assistant?.seq ?? null,
-        phase: {
-          kind: 'tools',
-          batch: {
-            assistantSeq,
-            calls: [continuedCall],
+    await s.transition(
+      events,
+      (cur, seq) => {
+        if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+        const op = newOpState(
+          {
+            turn,
+            lane: s.lane,
+            acceptedAt: new Date(s.d.clock()).toISOString(),
+            triggerSeq: seq,
+            presetName: s.preset.name,
+            profileHash: s.d.resolvedProfileHash,
+            depthLimit: s.preset.depthLimit,
           },
-        },
-      }
-    })
+          seq,
+        )
+        return {
+          ...op,
+          step: 1,
+          latestAssistantSeq: assistant?.seq ?? null,
+          phase: {
+            kind: 'tools',
+            batch: {
+              assistantSeq,
+              calls: [continuedCall],
+            },
+          },
+        }
+      },
+      { batchParents: [[1, 0]] },
+    )
     await s.rehydrateTurn(s.op() as OpStateObj)
     return 'opened'
   }
@@ -325,11 +333,15 @@ async function reopenAfterReconciliation(s: SessionImpl, snapshot: DecisionSnaps
   const turn = s.lastTurnNumber() + 1
   await s.transition(
     () => [
-      s.ev('turn/start', {
-        turn,
-        trigger: 'approval-resume',
-        continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
-      }),
+      s.ev(
+        'turn/start',
+        {
+          turn,
+          trigger: 'approval-resume',
+          continues: { turn: call.turn, step: call.step, toolUseId, requestId: snapshot.handle.id },
+        },
+        { sourceEventSeqs: [call.seq] },
+      ),
       ...domainDecisionEvents(s, snapshot, domainDecisionSource(s, 'unknown-outcome', toolUseId)),
       s.ev('user/message', {
         content: [

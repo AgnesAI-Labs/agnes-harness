@@ -1,8 +1,8 @@
 {
-  "parserVersion": "3",
+  "parserVersion": "4",
   "rulesDigest": "11f32b4a7a9825c8620ae6c9d55eb47387e73a0f1b97a5bf5f22c4310233c763",
-  "sourceDigest": "bc388f104c5e65a197510f3900868b56f332fee9121bea8e53e0ab61250a4bd8",
-  "fixtureDigest": "3a12c6e84b629d4ac3c6153520822de5ac4a676f2e6a525d928c7281ec7071da",
+  "sourceDigest": "2cd40e061b72301000c2ca369207c71dca86a6d5e3c1d602bc153af52372a593",
+  "fixtureDigest": "92b9d6d682495229aa2c031964d6503ac22c6cddb9236828afa577d9a7dd5d65",
   "sampleCoverage": {
     "qwen3_coder": null,
     "anthropic_invoke": null,

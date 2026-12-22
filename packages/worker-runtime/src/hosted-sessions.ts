@@ -1,10 +1,12 @@
 import {
+  HANDOFF_SESSION_PREFIX,
   type Host,
   type HostSession,
   sameWorkspaceBindingAuthority,
   type WorkspaceBinding,
+  workerHistoryContext,
 } from '@agnes/host'
-import { rpcError, type WorkerGeneration } from '@agnes/protocol'
+import { type Provider, rpcError, type WorkerGeneration } from '@agnes/protocol'
 import { handleCommand, type WorkerResourceSlot } from './commands.js'
 import { closeSessionFileUploads } from './file-upload.js'
 import {
@@ -17,6 +19,67 @@ import {
 } from './frames.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 import { type TailHandle, tailSession } from './tail.js'
+
+/** Keep the adapter's drain proof with a paid reservation even when an intermediate
+ * authorization wrapper exposes only the attempt. The Host still acquires and releases the permit. */
+export function withCompactionDrain(context: ReturnType<typeof workerHistoryContext>): typeof context {
+  const proofs = new Map<string, Promise<void>>()
+  const { forChild } = context
+  return {
+    ...context,
+    ...(forChild ? { forChild: (key, at) => withCompactionDrain(forChild(key, at)) } : {}),
+    provider(source) {
+      const provider = context.provider!(source)
+      return new Proxy(provider, {
+        get(target, key) {
+          if (key !== 'infer') {
+            const value = Reflect.get(target, key, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+          return (wire: Parameters<Provider['infer']>[0], opts: Parameters<Provider['infer']>[1]) =>
+            target.infer(wire, {
+              ...opts,
+              ...(opts.beforePhysicalSend
+                ? {
+                    beforePhysicalSend: async (attempt, transport) => {
+                      if (!transport?.drained || proofs.has(attempt.attemptId))
+                        throw new Error('missing or duplicate transport drain')
+                      proofs.set(attempt.attemptId, transport.drained)
+                      try {
+                        return await opts.beforePhysicalSend!(attempt, transport)
+                      } finally {
+                        proofs.delete(attempt.attemptId)
+                      }
+                    },
+                  }
+                : {}),
+            })
+        },
+      })
+    },
+    ports() {
+      const ports = context.ports()
+      const reserve = ports.sideCallQuota
+      return {
+        ...ports,
+        ...(reserve
+          ? {
+              sideCallQuota: Object.assign(async (attempt: Parameters<typeof reserve>[0]) => {
+                const proof = proofs.get(attempt.attemptId)
+                if (!proof) throw new Error('physical transport drain unavailable')
+                const release = await reserve(attempt)
+                // Rejection cannot prove drain. Keep the job visible to the bounded shutdown wait.
+                const drained = new Promise<void>((resolve) => {
+                  void proof.then(resolve, () => undefined)
+                })
+                return Object.assign(() => release?.(), { drained })
+              }, reserve),
+            }
+          : {}),
+      }
+    },
+  }
+}
 
 type HistoryOpening = Pick<Parameters<Host['createSession']>[0], 'historySignal' | 'onHistoryProgress'>
 
@@ -103,6 +166,8 @@ export class HostedSessions {
   constructor(
     private readonly options: {
       host: Host
+      /** Trusted supervisor admission for new ledgers. No worker frame can enable a format. */
+      contextPipeline?: NonNullable<import('@agnes/protocol').SessionStart['contextPipeline']>
       channel: SharedSessionChannel
       send(frame: unknown): void
       workerGeneration: WorkerGeneration
@@ -128,6 +193,7 @@ export class HostedSessions {
     return [...this.sessions.keys()]
   }
 
+  private readonly singleTurn = new WeakSet<HostSession>()
   async open(frame: SessionOpenFrame): Promise<SessionOpenResult> {
     if (this.closingAll) throw new Error('shared worker is closing')
     const envelope = parseWorkspaceBinding(frame.params.binding, frame.sessionKey)
@@ -160,6 +226,13 @@ export class HostedSessions {
     try {
       controller.signal.throwIfAborted()
       const rules = frame.params.outwardCommandRules === true
+      if (
+        frame.params.resumePermission &&
+        (this.dormant(frame.sessionKey) ||
+          this.sessions.has(frame.sessionKey) ||
+          this.opening.has(frame.sessionKey))
+      )
+        throw new Error('permission resume requires an exclusive cold session')
       if (this.dormant(frame.sessionKey)) {
         const woken = await this.acquire(frame.sessionKey, history)
         this.assertAuthority(woken.session, binding, parent, rules)
@@ -167,21 +240,28 @@ export class HostedSessions {
       }
       const existing = this.sessions.get(frame.sessionKey)
       if (existing) {
+        if (this.singleTurn.has(existing.session)) throw rpcError('CAPABILITY_DENIED')
         this.assertAuthority(existing.session, binding, parent, rules)
         return this.describe(existing.session)
       }
       const pending = this.opening.get(frame.sessionKey)
       if (pending) {
         const hosted = await pending
+        if (this.singleTurn.has(hosted.session)) throw rpcError('CAPABILITY_DENIED')
         this.assertAuthority(hosted.session, binding, parent, rules)
         return this.describe(hosted.session)
       }
       const opening = this.options.channel.run(frame.sessionKey, async () => {
         const session = await this.options.host
           .createSession({
+            ...this.inputAdmission(frame.sessionKey),
             key: frame.sessionKey,
             ...history,
+            ...(frame.params.resumePermission
+              ? { resumePermission: frame.params.resumePermission, skipBackgroundWriters: true }
+              : {}),
             binding,
+            context: this.context(binding),
             ...(frame.params.preset ? { preset: frame.params.preset } : {}),
             ...(frame.params.permission ? { permission: frame.params.permission } : {}),
             ...(!frame.params.resume && frame.params.agent !== undefined
@@ -206,6 +286,7 @@ export class HostedSessions {
               })
             throw error
           })
+        if (frame.params.resumePermission) this.singleTurn.add(session)
         const hosted = this.adopt(frame.sessionKey, session)
         return hosted
       })
@@ -374,7 +455,7 @@ export class HostedSessions {
 
   private quiet(key: string, hosted: HostedSession): boolean {
     const { session } = hosted
-    if (session.hasActiveProcesses?.()) return false
+    if (this.singleTurn.has(session) || session.hasActiveProcesses?.()) return false
     if (hosted.inflight > 0 || hosted.aborts.size > 0 || this.options.channel.hasPending(key)) return false
     if (session.turn !== null || session.op() !== null || session.d.log.faulted) return false
     for (const { value } of session.state.registers.decisionStates.values())
@@ -473,7 +554,9 @@ export class HostedSessions {
     const woken = this.options.channel.run(key, async () => {
       const session = await this.options.host.createSession({
         key,
+        ...this.inputAdmission(key),
         binding: stub.binding,
+        context: this.context(stub.binding),
         preset: stub.preset,
         ...(stub.permission ? { permission: stub.permission } : {}),
         ...(stub.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
@@ -506,9 +589,32 @@ export class HostedSessions {
     return woken
   }
 
+  private inputAdmission(key: string): Pick<Parameters<Host['createSession']>[0], 'inputAdmission'> {
+    if (!key.startsWith(HANDOFF_SESSION_PREFIX)) return {}
+    return {
+      inputAdmission: async (commandId, first) => {
+        const allowed = await this.options.channel.run(key, () =>
+          this.options.channel.request(
+            'handoff-input-admission',
+            { first, ...(commandId ? { commandId } : {}) },
+            AbortSignal.timeout(10_000),
+          ),
+        )
+        if (allowed !== true) throw rpcError('SEMANTIC_REJECTED', { reason: 'HANDOFF_FIRST_INPUT_RESERVED' })
+      },
+    }
+  }
+
   private adopt(key: string, session: HostSession): HostedSession {
     const hosted: HostedSession = { session, aborts: new Map(), inflight: 0, lastActivityAt: this.clock() }
     this.sessions.set(key, hosted)
+    session.onFault?.((error) =>
+      queueMicrotask(() => {
+        if (this.sessions.get(key) !== hosted || !['E_STORAGE_FAULT', 'E_WRITER_LEASE'].includes(error.code))
+          return
+        void this.close(key).catch(() => this.log(key, 'warn', 'faulted session cleanup failed'))
+      }),
+    )
     return hosted
   }
 
@@ -554,6 +660,7 @@ export class HostedSessions {
       const child = await this.options.host.createSession({
         key: input.childKey,
         credential: input.credential,
+        context: this.context(binding),
         binding,
         preset: parentSession.preset.name,
         parent,
@@ -566,6 +673,23 @@ export class HostedSessions {
       return { sessionId: hosted.session.key, parent: hosted.session.d.log.parent }
     } finally {
       if (this.opening.get(input.childKey) === opening) this.opening.delete(input.childKey)
+    }
+  }
+
+  private context(binding: WorkspaceBinding) {
+    const host = this.options.host
+    return {
+      ...withCompactionDrain(
+        workerHistoryContext(
+          host.profile?.dataDir,
+          '@agnes/daemon',
+          host.kernel?.o?.storage,
+          binding,
+          undefined,
+          host.kernel?.o?.hostToolDispatch,
+        ),
+      ),
+      ...(this.options.contextPipeline ? { pins: this.options.contextPipeline } : {}),
     }
   }
 

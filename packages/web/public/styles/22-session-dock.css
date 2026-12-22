@@ -25,6 +25,14 @@
     grid-row: 2;
     height: var(--workbench-height, 220px);
   }
+  [data-agnes-region="workbench-right"] {
+    border-inline-start: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-page);
+  }
+  [data-agnes-region="workbench-bottom"] {
+    border-top: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-page);
+  }
   #workbench-right,
   #workbench-bottom {
     position: relative;
@@ -46,7 +54,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    border-bottom: 1px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-subtle);
     padding: 0.4rem 0.6rem;
   }
   .workbench-dock-tabs {
@@ -235,10 +243,10 @@
     }
   }
 
-  /* The dock header is a 40px tab strip: tabs sit on its hairline like the view switch above. */
+  /* Compact 36px macOS Sequoia inspector tab strip. */
   .workbench-dock-heading {
     gap: var(--s4);
-    min-height: 2.5rem;
+    min-height: 2.25rem;
     padding: 0 var(--s8);
   }
   .workbench-header-actions {
@@ -251,12 +259,13 @@
     padding-inline: var(--s4);
   }
   .workbench-panel-tabs > .agnes-ui-button {
-    min-height: 2.5rem;
+    min-height: 2.25rem;
     padding-inline: var(--s2);
     border-block: 2px solid transparent;
     border-radius: 0;
     color: var(--agnes-text-secondary);
     background: transparent;
+    font-size: var(--font-size-xs);
   }
   .workbench-panel-tabs [aria-selected="true"] {
     color: var(--agnes-text-primary);
@@ -311,7 +320,7 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
   }
   .workbench-files[data-layout="split"] .workbench-files-tree {
     flex: 0 0 var(--workbench-tree-width, 250px);
@@ -521,8 +530,8 @@
     padding: 3px var(--s4);
     overflow-x: auto;
     overflow-y: hidden;
-    border-bottom: 1px solid var(--agnes-line-primary);
-    background: var(--agnes-bg-app-content);
+    border-bottom: 1px solid var(--agnes-line-subtle);
+    background: var(--agnes-bg-page);
   }
   .workbench-file-tab {
     display: inline-flex;
@@ -658,7 +667,7 @@
     line-height: 1.7;
     tab-size: 2;
     counter-reset: workbench-line;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
   }
   .workbench-file-preview > pre > code {
     display: block;
@@ -680,7 +689,7 @@
     padding-right: 0.9rem;
     text-align: right;
     color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
     user-select: none;
   }
   .workbench-code-text {

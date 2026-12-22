@@ -22,12 +22,16 @@ import type {
   RuntimePinDescriptor,
   RuntimePinReleaseResult,
 } from '@agnes/protocol'
+import { pluginFailureHelp } from '@agnes/protocol'
+import { pluginServiceFailureHint, pluginServiceFailureReason } from '@agnes/protocol/plugin-dependency'
 import { idle, type SettleOptions, settle } from './composite-target-settle.js'
+import { providerSelectionFacts, type ReadProviderSelections } from './provider-selection-facts.js'
 import { type createRuntimePinCoordinator, referencedRuntimePins } from './runtime-pin-coordinator.js'
 import { publishProbedRuntimeTarget } from './runtime-target-publisher.js'
 
 export type CompositeTargetActivationOptions = Readonly<{
   store: CompositeTargetStore
+  providerSelections?: ReadProviderSelections
   /** Drops state keyed by plugin rows no installed package declares; runs after every reconcile, and must not throw. */
   pruneGrants?(): Promise<void>
   /**
@@ -38,7 +42,7 @@ export type CompositeTargetActivationOptions = Readonly<{
   workerGeneration?: () => number | undefined
   /** Read-only observation of an admitted shared-worker startup, never starts a worker. */
   workerStarting?: () => boolean
-  /** Produce the complete desired artifact after lockfile enable/disable/update. */
+  /** Produce the complete desired artifact after the package's lockfile change. */
   desiredFor?(input: {
     packageIds?: readonly string[]
     profile: string
@@ -51,7 +55,7 @@ export type CompositeTargetActivationOptions = Readonly<{
   clientRosterMatch?(packageId: string): boolean
   extensionRowsActive?(packageId: string): boolean
   packageIdentity?(packageId: string): Readonly<{ version?: string; integrity: string }> | undefined
-  /** Re-check eligibility before a historical target can be replayed by rollback. */
+  /** Check whether a static package is eligible to run without executable rows. */
   lifecycleEligible?(packageId: string): boolean
   /**
    * The package declares only Bundle configuration (presets, launch entries): no contributions and
@@ -179,11 +183,17 @@ function observation(
   const held = packageId ? options.store.packageFailure(packageId) : undefined
   if (packageId && held) {
     if (!confirmedRunning(options.store, options.workerGeneration?.(), packageId))
-      return { actual: 'failed', actualReason: held.phase }
+      return {
+        actual: 'failed',
+        actualReason: pluginServiceFailureReason(held.missingServices ?? []) ?? held.phase,
+      }
     // A mark the failure left on a package that turned out to run fine does not outlive that.
     options.store.clearPackageFailure(packageId)
   }
-  if (view.failurePhase) return withPackageIdentity(options, packageId, 'failed', view.failurePhase)
+  if (view.failurePhase) {
+    const missing = packageId && pluginServiceFailureReason(options.store.missingServices(packageId))
+    return withPackageIdentity(options, packageId, 'failed', missing || view.failurePhase)
+  }
   if (packageId && options.contributions) {
     const contributions = options.contributions(packageId) ?? []
     const surfaceRunningRevision = options.surfaceRunningRevision?.(packageId)
@@ -270,7 +280,16 @@ const unavailable: PackageAdminError = Object.freeze({
 export function createCompositeTargetActivation(
   options: CompositeTargetActivationOptions,
 ): PackageActivationAdapter {
+  const providerReferences = providerSelectionFacts(options.providerSelections)
   const adapter: PackageActivationAdapter = {
+    previousTarget: () => options.store.previous(),
+    async assertProviderRemoval(packageId) {
+      const references = await providerReferences(packageId, 'remove')
+      if (references.length)
+        throw new PackageError('E_API_RANGE', 'package provides a selected provider', {
+          detail: { blockers: [{ code: 'profile', references }] },
+        })
+    },
     ...(options.generationStatus ? { generations: options.generationStatus } : {}),
     ...(options.publicationStatus ? { publicationStatus: options.publicationStatus } : {}),
     ...(options.migrateSession ? { migrateSession: options.migrateSession } : {}),
@@ -340,18 +359,21 @@ export function createCompositeTargetActivation(
       // A stale target or inventory needs a new derivation and probe under the current authorization.
       for (let attempt = 1; ; attempt++) {
         const derivedFrom = { digest: options.store.desired()?.digest }
-        if (input.operation === 'rollback') {
+        if (input.rollbackTargetDigest !== undefined) {
+          // An automatic rollback replays only the previous target it reviewed.
           if (options.lifecycleEligible && !options.lifecycleEligible(input.packageId))
             return { actual: 'failed', error: unavailable }
           next = options.store.previous()
+          if (next?.digest !== input.rollbackTargetDigest) return { actual: 'failed', error: unavailable }
         } else {
-          next =
-            (await options.desiredFor?.({
-              profile: input.profile,
-              packageId: input.packageId,
-              ...(input.packageIds ? { packageIds: input.packageIds } : {}),
-              operation: input.operation,
-            })) ?? options.store.desired()
+          next = await options.desiredFor?.({
+            profile: input.profile,
+            packageId: input.packageId,
+            ...(input.packageIds ? { packageIds: input.packageIds } : {}),
+            operation: input.operation,
+          })
+          // Rollback needs a target derived from the restored package and current desired tree.
+          if (!next && input.operation !== 'rollback') next = options.store.desired()
         }
         if (!next) return { actual: 'failed', error: unavailable }
         try {
@@ -398,8 +420,19 @@ export function createCompositeTargetActivation(
         (outcome === 'superseded' && options.store.packageFailure(input.packageId)?.digest === next.digest)
       if (failedTarget) {
         await options.revertFailedDesired?.()
-        return { ...observation(options, input.packageId), error: unavailable }
+        const fixHint = pluginServiceFailureHint(
+          pluginServiceFailureReason(options.store.missingServices(input.packageId, next.digest)),
+        )
+        const observed = observation(options, input.packageId)
+        return {
+          ...observed,
+          error: fixHint
+            ? { ...unavailable, ...pluginFailureHelp('dependency-missing'), fixHint }
+            : unavailable,
+        }
       }
+      if (input.rollbackTargetDigest !== undefined && outcome !== 'converged')
+        return { ...observation(options, input.packageId), error: unavailable }
       if (packageStopped(options.store, options.workerGeneration?.(), input.packageId))
         await options.releaseRetiring?.(input.packageId)
       if (packageStopped(options.store, options.workerGeneration?.(), input.packageId))
@@ -423,8 +456,10 @@ export function createCompositeTargetActivation(
 export function createCompositeReferenceFacts(
   store: CompositeTargetStore,
   workerGeneration?: () => number | undefined,
+  readProviderSelections?: ReadProviderSelections,
 ): PackageReferenceFactReader {
-  return async ({ packageId }) => {
+  const providerReferences = providerSelectionFacts(readProviderSelections)
+  return async ({ packageId, operation }) => {
     const desired = store.desired()
     const pins = store.pins()
     // The desired tree only holds a package while it may still run. Holding every package for as long
@@ -432,7 +467,7 @@ export function createCompositeReferenceFacts(
     const stopped = packageStopped(store, workerGeneration?.(), packageId)
     return Object.freeze({
       dependencies: [],
-      profile: [],
+      profile: await providerReferences(packageId, operation),
       deployments: [],
       runtime: Object.freeze([
         ...(desired && !stopped

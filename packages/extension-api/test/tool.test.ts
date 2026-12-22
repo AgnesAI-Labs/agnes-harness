@@ -30,6 +30,12 @@ const fullMeta = {
 describe('checkToolMeta (explicit safety keys, optional hints)', () => {
   it('accepts omitted optional hints and validates declared fields', () => {
     expect(checkToolMeta(fullMeta)).toEqual({ ok: true })
+    const resultPolicy = { volatility: 'transient', rereadCost: 'unavailable', evidenceFields: ['code'] }
+    expect(checkToolMeta({ ...fullMeta, resultPolicy }).ok).toBe(true)
+    expect(checkToolMeta({ ...fullMeta, resultPolicy: { ...resultPolicy, maxAgeMs: -1 } }).ok).toBe(false)
+    expect(checkToolMeta({ ...fullMeta, resultPolicy: { ...resultPolicy, evidenceFields: [42] } }).ok).toBe(
+      false,
+    )
     for (const invalidArgumentLimit of [1, 2, 5])
       expect(checkToolMeta({ ...fullMeta, invalidArgumentLimit }).ok).toBe(true)
     for (const invalidArgumentLimit of [0, 6, 1.5, '2', null])
@@ -245,6 +251,19 @@ describe('checkToolDef', () => {
     const r = checkToolDef(def, { prefix: 'erp_' })
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.problems).toEqual(["name: must start with prefix 'erp_'"])
+  })
+  it.each([
+    [32, 64, true],
+    [33, 64, false],
+    [1, 65, false],
+  ] as const)('validates %i authentication fields of length %i', (count, length, ok) => {
+    const properties = Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        String(i).padStart(length, 'a'),
+        Type.String({ 'x-agnes-authentication': true }),
+      ]),
+    )
+    expect(checkToolDef({ ...def, parameters: Type.Object(properties) }).ok).toBe(ok)
   })
   it('rejects bad names, missing execute, bad meta', () => {
     expect(TOOL_NAME_PATTERN.test('9bad')).toBe(false)

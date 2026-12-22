@@ -18,6 +18,8 @@ import { honoursWindowsBoundary } from '../windows-acl/policy.js'
 import type { ExecAdapter } from './exec.js'
 import { loopbackActivation } from './loopback-activation.js'
 
+import { observeSandboxDenial, sandboxDenial } from './sandbox-denial.js'
+
 function platformOf(os: string): readonly SandboxPlatform[] {
   if (os === 'darwin' || os === 'linux' || os === 'win32') return Object.freeze([os])
   return Object.freeze([])
@@ -161,8 +163,6 @@ export function createLocalSandboxProvider(
             !honoursWindowsBoundary(required, actual)
           )
             throw sandboxUnavailable('interactive execution cannot enforce this policy')
-          if (request.pty && actual.boundary)
-            throw sandboxUnavailable('a Windows write-restricted process cannot open a PTY')
           if (!windowsLease) assertUnleased(request)
           const launch = windowsLease ? await permit(windowsLease, request) : undefined
           const activation = activate(request.policy, actual, request.signal)
@@ -186,7 +186,7 @@ export function createLocalSandboxProvider(
             activation?.unwatch()
           }
           const bound = {
-            ...handle,
+            ...(actual.level === 'full' ? observeSandboxDenial(handle) : handle),
             enforcement: actual,
             async close() {
               activation?.close()
@@ -268,7 +268,10 @@ export function createLocalSandboxProvider(
             controllers.delete(controller)
             pending.delete(invocation)
           }
+          const denial =
+            actual.level === 'full' ? sandboxDenial(result.code, result.stderr, result.signal) : undefined
           return {
+            ...(denial ? { sandboxDenial: denial } : {}),
             code: result.code,
             stdout: result.stdout,
             stderr: result.stderr,

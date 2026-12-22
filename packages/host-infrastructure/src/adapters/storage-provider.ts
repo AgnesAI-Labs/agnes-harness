@@ -7,6 +7,7 @@ import {
   type IntegrityRow,
   type StorageAdapter,
 } from '@agnes/core'
+import { type ContextClaim, optedIn } from '@agnes/core-ledger'
 import {
   definePersistenceProvider,
   type PersistenceCapability,
@@ -22,12 +23,18 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { retainProcessStore } from './storage-live.js'
 import { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
-export { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
+export { sqliteMetadata, sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
 import { ProviderRegistry } from '@agnes/host-common/assemble/provider-registry'
 import type { CrashReclaimStore, TableStore } from './storage-sqlite.js'
 
 export interface HostPersistence extends StorageAdapter, ChildControlStore {
+  createDelegatedChild(
+    input: Parameters<ChildControlStore['createDelegatedChild']>[0] & {
+      contextPipeline?: import('@agnes/protocol/gen/context-pipeline').ContextPipelinePins
+    },
+  ): ReturnType<ChildControlStore['createDelegatedChild']>
+
   readonly capabilities: import('@agnes/extension-api').PersistenceCapabilities
   readonly sqlite?: import('@agnes/extension-api').PersistenceSqlitePort
   readonly metadata: import('@agnes/extension-api').PersistenceMetadataPort
@@ -169,11 +176,22 @@ function bridge(
   const childControl = store.childControl
   const settleLostChild = childControl.settleLostChild?.bind(childControl)
   const listLostChildren = childControl.listLostChildren?.bind(childControl)
+  const contextV2 = (store as Partial<StorageAdapter>).contextV2
+  const supportsContext = (pins: ContextClaim['contextPipeline']) => {
+    if (
+      optedIn(pins) &&
+      (!contextV2 || typeof contextV2.inspect !== 'function' || typeof contextV2.boundary !== 'function')
+    )
+      throw new CoreError('E_FORMAT', 'persistence provider does not declare context v2')
+  }
   const children: ChildControlStore = {
     ...(settleLostChild && listLostChildren ? { settleLostChild, listLostChildren } : {}),
     childControlFormat: (...args) => childControl.childControlFormat(...args),
     assertWritableFormat: (...args) => childControl.assertWritableFormat(...args),
-    createDelegatedChild: (...args) => childControl.createDelegatedChild(...args),
+    createDelegatedChild: async (input: Parameters<HostPersistence['createDelegatedChild']>[0]) => {
+      supportsContext(input.contextPipeline)
+      return childControl.createDelegatedChild(input)
+    },
     lookupByKey: (...args) => childControl.lookupByKey(...args),
     lookupByCreationId: (...args) => childControl.lookupByCreationId(...args),
     listByParent: (...args) => childControl.listByParent(...args),
@@ -207,6 +225,12 @@ function bridge(
       : {}),
     ...(childControl.peekReservation
       ? { peekReservation: childControl.peekReservation.bind(childControl) }
+      : {}),
+    ...(childControl.claimReservationSend
+      ? { claimReservationSend: childControl.claimReservationSend.bind(childControl) }
+      : {}),
+    ...(childControl.listHeldReservations
+      ? { listHeldReservations: childControl.listHeldReservations.bind(childControl) }
       : {}),
     ...(childControl.lookupReservationByIdentity
       ? { lookupReservationByIdentity: childControl.lookupReservationByIdentity.bind(childControl) }
@@ -255,6 +279,7 @@ function bridge(
   const integrityDigestAt = store.integrityDigestAt?.bind(store)
   const ledgerStats = store.ledgerStats?.bind(store)
   const ledger = {
+    ...(contextV2 ? { contextV2 } : {}),
     capabilities: provider.capabilities,
     ...(store.sqlite ? { sqlite: store.sqlite } : {}),
     metadata: store.metadata,
@@ -268,7 +293,11 @@ function bridge(
         )
       return store.sqlite.tables(owner)
     },
-    open: (key: string, claim: { writerRunId: string; ttlMs: number }) => call(() => store.open(key, claim)),
+    open: (key: string, claim: ContextClaim) =>
+      call(async () => {
+        supportsContext(claim.contextPipeline)
+        return store.open(key, claim)
+      }),
     commit: (key: string, tx: Parameters<StorageAdapter['commit']>[1]) => call(() => store.commit(key, tx)),
     renew: (key: string, runId: string, claim?: PersistenceLeaseClaim) =>
       call(() => store.renew(key, runId, claim)),
@@ -309,8 +338,11 @@ function bridge(
       : {}),
     ...(ledgerStats ? { ledgerStats: (key: string) => call(() => ledgerStats(key)) } : {}),
     registers: (key: string) => call(() => store.registers(key)),
-    createChild: (parent: string, seq: number, child: string) =>
-      call(() => store.createChild(parent, seq, child)),
+    createChild: (...args: Parameters<StorageAdapter['createChild']>) =>
+      call(async () => {
+        supportsContext(args[3]?.contextPipeline)
+        return (store.createChild as StorageAdapter['createChild'])(...args)
+      }),
     ...(discardNewSession
       ? {
           discardNewSession: (key: string, runId: string, claim?: PersistenceLeaseClaim) =>

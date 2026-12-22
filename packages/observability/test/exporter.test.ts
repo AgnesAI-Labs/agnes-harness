@@ -251,3 +251,172 @@ it('counts partial rejection and discards queued records under the shutdown disc
     await collector.close()
   }
 })
+
+it('aggregates pending metric series, exposes eviction and isolates malformed records', async () => {
+  const collector = await memoryCollector()
+  const transport = new OtlpTransport({ enabled: true, endpoint: collector.endpoint, batchSize: 512 })
+  const point = (name: string, amount: number) => ({
+    name,
+    unit: '1',
+    sum: {
+      isMonotonic: true,
+      aggregationTemporality: 1,
+      dataPoints: [{ attributes: [], startTimeUnixNano: '1', timeUnixNano: '2', asDouble: amount }],
+    },
+  })
+  try {
+    for (let i = 0; i < 4097; i++) transport.add('metrics', point('metric-' + i, 1))
+    transport.add('metrics', point('metric-4096', 2))
+    transport.add('logs', { circular: 2n })
+    expect(transport.health()).toMatchObject({ seriesDropped: 1, dropped: 1 })
+    await transport.flush()
+    const payload = JSON.stringify(collector.requests)
+    expect(payload).toContain('agh.observability.series_dropped')
+    expect(payload).toContain('"asDouble":3')
+    expect(payload).not.toContain('"name":"metric-0"')
+  } finally {
+    await transport.dispose()
+    await collector.close()
+  }
+})
+
+it('withholds content for a late child and unmatched result and counts a reordered tool once', async () => {
+  const collector = await memoryCollector()
+  const provider = createObservability({
+    enabled: true,
+    endpoint: collector.endpoint,
+    redaction: 'content',
+    metricsSessionResource: true,
+    batchSize: 1024,
+  })
+  try {
+    const parent = provider.bindSession('s', { privateRoots: ['/private/test'] })
+    provider.observe(
+      's',
+      event(1, 'tool/call', { name: 'read', toolUseId: 'p', args: { path: '/private/test/f' } }),
+    )
+    parent()
+    for (let index = 0; index < 513; index++) provider.bindSession(String(index))()
+    const child = provider.bindSession('late', {
+      parentSessionKey: 's',
+      forkBoundarySeq: 10,
+      generation: 'late-child',
+    })
+    provider.observe('late', event(11, 'user/message', { content: 'late private body' }))
+    provider.observe(
+      'late',
+      event(12, 'cost/ledger', { effectId: 'inherited', adjustment: { of: 9, delta: -1 } }),
+    )
+    child()
+    const standalone = provider.bindSession('reordered', {
+      privateRoots: ['/private/test'],
+      generation: 'reordered',
+    })
+    provider.observe('reordered', event(1, 'turn/start', { turn: 1 }))
+    provider.observe(
+      'reordered',
+      event(3, 'tool/result', { toolUseId: 'r', content: 'unmatched private body' }),
+    )
+    provider.observe(
+      'reordered',
+      event(6, 'assistant/message', { content: [{ type: 'text', text: 'derivative private summary' }] }),
+    )
+    provider.observe(
+      'reordered',
+      event(2, 'tool/call', { toolUseId: 'r', name: 'read', args: { path: '/private/test/f' } }),
+    )
+    provider.observe('reordered', event(4, 'tool/call', { toolUseId: 'err', name: 'test' }))
+    provider.observe('reordered', event(7, 'turn/end', { reason: 'completed' }))
+    provider.observe('reordered', event(5, 'tool/result', { toolUseId: 'err', isError: true }))
+    standalone()
+    await provider.dispose()
+    const wire = JSON.stringify(collector.requests)
+    for (const value of [
+      'derivative private summary',
+      'late private body',
+      'unmatched private body',
+      'agh.cost.adjustment_credits_micros',
+    ])
+      expect(wire).not.toContain(value)
+    const owned = collector.requests
+      .filter((r) => r.path === '/v1/metrics' && JSON.stringify(r.body).includes('reordered'))
+      .map((r) => JSON.stringify(r.body))
+      .join('')
+    for (const name of ['agh.turn.duration', 'agh.tool.duration', 'agh.tool.errors', 'agh.tool.calls'])
+      expect(owned).toContain(name)
+    expect(owned).not.toContain('aborted')
+  } finally {
+    await provider.dispose()
+    await collector.close()
+  }
+})
+it('schedules a waiting metric before a log backlog drains', async () => {
+  const collector = await memoryCollector()
+  const transport = new OtlpTransport({ enabled: true, endpoint: collector.endpoint, batchSize: 1 })
+  try {
+    for (let i = 0; i < 8; i++) transport.add('logs', { body: { stringValue: 'next' } })
+    transport.add('metrics', {
+      name: 'fixture',
+      sum: { dataPoints: [{ attributes: [], asDouble: 1, timeUnixNano: '2', startTimeUnixNano: '1' }] },
+    })
+    await transport.flush()
+    expect(collector.requests.findIndex((r) => r.path === '/v1/metrics')).toBe(1)
+  } finally {
+    await transport.dispose()
+    await collector.close()
+  }
+})
+
+it('only exports bodies from admitted bindings with complete history', async () => {
+  const collector = await memoryCollector()
+  const provider = createObservability({
+    enabled: true,
+    endpoint: collector.endpoint,
+    redaction: 'content',
+    batchSize: 1024,
+  })
+  try {
+    const holders = Array.from({ length: 512 }, (_, i) => provider.bindSession('holder' + i))
+    const overflow = provider.bindSession('overflow', { privateRoots: ['/private/blocked'] })
+    holders.pop()!()
+    provider.observe(
+      'overflow',
+      event(1, 'assistant/message', { content: [{ type: 'text', text: 'overflow-body-marker' }] }),
+    )
+    overflow()
+    holders.pop()!()
+    const release = provider.bindSession('reopened', { incompleteHistory: true })
+    provider.observe(
+      'reopened',
+      event(24, 'assistant/message', { content: [{ type: 'text', text: 'reopened-body-marker' }] }),
+    )
+    release()
+    for (const finish of holders) finish()
+    await provider.dispose()
+    const payload = JSON.stringify(collector.requests)
+    expect(payload).not.toContain('overflow-body-marker')
+    expect(payload).not.toContain('reopened-body-marker')
+  } finally {
+    await provider.dispose()
+    await collector.close()
+  }
+})
+
+it('retains only numeric memory-private corrections and rounds opposite half-microcredits symmetrically', async () => {
+  const { memoryPrivateEvent } = await import('@agnes/extension-api')
+  const { recordCostMetrics } = await import('../src/cost-metrics.js')
+  const adjustment = memoryPrivateEvent(
+    event(2, 'cost/ledger', {
+      adjustment: { of: 1, delta: -0.0000005, usdMicrosDelta: -4, reason: 'private billing prose' },
+    }),
+  )
+  expect(adjustment.data).toMatchObject({ adjustment: { of: 1, delta: -0.0000005, usdMicrosDelta: -4 } })
+  expect(JSON.stringify(adjustment)).not.toContain('private billing prose')
+  const values: number[] = []
+  const collect = (name: string, value: number) => {
+    if (name.endsWith('credits_micros')) values.push(value)
+  }
+  recordCostMetrics({ purpose: 'inference', tokens: {}, credits: 0.0000005 } as never, 'main', collect)
+  recordCostMetrics(adjustment.data as never, 'main', collect)
+  expect(values).toEqual([1, -1])
+})

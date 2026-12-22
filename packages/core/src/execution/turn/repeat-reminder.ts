@@ -1,5 +1,6 @@
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
-import type { ToolResult } from '@agnes/extension-api'
+import { type RetentionAttempt, retentionCost } from '@agnes/core-effects/effects/tool-result'
+import type { DecisionSnapshot, ToolResult } from '@agnes/extension-api'
 
 /**
  * A note on a tool result when the model runs the same call again and again: the same tool, the same
@@ -14,6 +15,30 @@ import type { ToolResult } from '@agnes/extension-api'
 export const REPEAT_REMINDER_AT: readonly number[] = [3, 5, 8]
 const ARGS_PREVIEW_CHARS = 500
 const BLOCK_LIMIT = 256
+
+export const unattendedRefusalText =
+  'unattended-refused: this turn refuses approval-dependent steps because no approver is available.'
+const refusalText = new WeakMap<DecisionSnapshot, string>()
+export const refusalReminder = (snapshot: DecisionSnapshot) =>
+  refusalText.get(snapshot) ?? unattendedRefusalText
+
+export function rememberRefusalReminder(owner: object, snapshot: DecisionSnapshot) {
+  if (snapshot.result?.code !== 'unattended-refused') return
+  const call = (snapshot.request.spec.subject as { call?: { name?: string; args?: unknown } } | null)?.call
+  if (!call?.name) return
+  const result = withRepeatReminder(
+    owner,
+    call.name,
+    call.args,
+    {
+      content: [{ type: 'text' as const, text: unattendedRefusalText }],
+    },
+    undefined,
+    undefined,
+    'This action requires an approver. Stop repeating it. Use an allowed action or report the blocked work in your final answer.',
+  )
+  refusalText.set(snapshot, result.content.map((block) => block.text).join('\n'))
+}
 
 const GENTLE =
   'You are repeating the exact same tool call with identical arguments and the same result. Analyze the previous result before calling again; if the task is not done, try a different approach or different arguments.'
@@ -43,6 +68,9 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   name: string,
   args: unknown,
   result: T,
+  retention?: RetentionAttempt,
+  byteLimit = Infinity,
+  guidance?: string,
 ): T {
   let argsJson: string
   let key: string
@@ -58,15 +86,20 @@ export function withRepeatReminder<T extends Pick<ToolResult, 'content'>>(
   if (!REPEAT_REMINDER_AT.includes(count)) return result
   const text =
     count === REPEAT_REMINDER_AT[0]
-      ? GENTLE
+      ? (guidance ?? GENTLE)
       : `Repeated tool call detected: ${name} called ${count} times in a row with the same arguments and the same result: ${argsJson.slice(0, ARGS_PREVIEW_CHARS)}. Stop repeating it; change the approach or ask the user.`
   const note = `\n[Repeat reminder] ${text}`
-  const tail = result.content.at(-1)
-  if (tail?.type === 'text')
-    return {
-      ...result,
-      content: [...result.content.slice(0, -1), { ...tail, text: `${tail.text}\n${note}` }],
-    }
   if (result.content.length >= BLOCK_LIMIT) return result
-  return { ...result, content: [...result.content, { type: 'text', text: note }] }
+  const content = [...result.content, { type: 'text' as const, text: note }]
+  if (!retention && Buffer.byteLength(JSON.stringify(content)) > byteLimit) return result
+  if (retention) {
+    if (
+      retention.dispatchedView !== sha256Hex(JSON.stringify(result.content)) ||
+      retentionCost(content, retention) > Math.max(retention.maxBytes, retentionCost([], retention))
+    )
+      return result
+    retention.maintenance = new Set(retention.maintenance).add(note)
+    retention.dispatchedView = sha256Hex(JSON.stringify(content))
+  }
+  return { ...result, content }
 }

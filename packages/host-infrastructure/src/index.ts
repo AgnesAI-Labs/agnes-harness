@@ -2,6 +2,7 @@ export { ConfigurationError, createConfigurationService } from './configuration.
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,

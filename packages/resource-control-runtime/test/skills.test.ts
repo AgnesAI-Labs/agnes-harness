@@ -121,19 +121,22 @@ describe('runtime skill contributions', () => {
     ).toMatchObject([{ resourceId: file.resourceId, actual: 'ready', resolution: { winner: true } }])
     expect(registry.snapshot().list()).toEqual(files)
   })
-  it('carries a full 1024-unit description in the descriptor', async () => {
+  it('carries a full protocol description in the descriptor', async () => {
     const registry = createSkillCandidateRegistry({ barrier })
     const body = '# verbose skill\nKeep the full instructions.'
-    const description = '😀'.repeat(512)
+    const description = '😀'.repeat(MAX_DESCRIPTION_LENGTH / 2)
     const skill = { ...disk('user-agnes', 'verbose-skill', body), description }
     await publishDisk(registry, [skill])
 
     const descriptor = registry.snapshot().list()[0]
     expect(descriptor).toBeDefined()
     expect(validateResourceControlData('SkillDescriptor', descriptor).ok).toBe(true)
-    expect(descriptor?.description).toHaveLength(1024)
+    expect(descriptor?.description).toHaveLength(MAX_DESCRIPTION_LENGTH)
     expect(descriptor?.description).toBe(description)
-    const runtime = { ...runtimeSkill('long-runtime'), description: `${'a'.repeat(1023)}b` }
+    const runtime = {
+      ...runtimeSkill('long-runtime'),
+      description: `${'a'.repeat(MAX_DESCRIPTION_LENGTH - 1)}b`,
+    }
     registry.registerRuntime(runtime)
     const runtimeDescriptor = registry
       .snapshot()
@@ -158,7 +161,7 @@ describe('runtime skill contributions', () => {
       priority: 50,
     }
     const invalid = [
-      { description: 'a'.repeat(1025) },
+      { description: 'a'.repeat(MAX_DESCRIPTION_LENGTH + 1) },
       { description: '' },
       { name: 'n'.repeat(129) },
       { name: '' },
@@ -170,10 +173,12 @@ describe('runtime skill contributions', () => {
     }
     expect(() =>
       registry.replaceRoot('user-agnes', [
-        { ...skill, name: 'n'.repeat(128), description: 'a'.repeat(1024) },
+        { ...skill, name: 'n'.repeat(128), description: 'a'.repeat(MAX_DESCRIPTION_LENGTH) },
       ]),
     ).not.toThrow()
-    expect(() => registry.replacePackage([{ ...packaged, description: '😀'.repeat(512) }])).not.toThrow()
+    expect(() =>
+      registry.replacePackage([{ ...packaged, description: '😀'.repeat(MAX_DESCRIPTION_LENGTH / 2) }]),
+    ).not.toThrow()
   })
 
   it('lets a workspace skill beat runtime and runtime beat a user skill at priority 450', async () => {
@@ -504,7 +509,7 @@ describe('skill bounds agree with the protocol schema', () => {
   ).$defs
 
   it('uses the protocol name and description limits for runtime registration', () => {
-    expect(defs.SkillDescriptor.properties.description.maxLength).toBe(1024)
+    expect(defs.SkillDescriptor.properties.description.maxLength).toBe(2048)
     expect(MAX_DESCRIPTION_LENGTH).toBe(defs.SkillDescriptor.properties.description.maxLength)
     expect(defs.SkillDescriptor.properties.name.maxLength).toBe(128)
     expect(MAX_NAME_LENGTH).toBe(defs.SkillDescriptor.properties.name.maxLength)

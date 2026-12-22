@@ -1,16 +1,25 @@
-import { basename, dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
-import { decideFsPath, FS_DENIED, type FsPolicy } from '@agnes/core'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { decideFsPath, FS_DENIED, type FsPolicy, WorkspaceOpenRefusal } from '@agnes/core'
 import type { FsEntry, FsStat } from '@agnes/extension-api'
 import { sessionHasFullFileAccess } from '@agnes/host-common/session-file-access'
 import { AGH_DIR } from '@agnes/protocol'
 import type { FsIo } from './fs-io.js'
 import { localFsIo } from './fs-io-local.js'
+import { writeVersionedWorkspaceFile, writeWorkspaceFile } from './workspace-write.js'
 
 /** The consumption contract the seam packages are written against. */
 export type HostFs = {
   realpath(p: string): Promise<string>
   read(p: string, opts?: { unit?: 'lines' | 'bytes'; offset?: number; limit?: number }): Promise<Uint8Array>
   write(p: string, data: Uint8Array): Promise<void>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  writeVersioned?(
+    path: string,
+    data: Uint8Array,
+    expected: string | null,
+    lexicalPath?: string,
+  ): Promise<string>
   create?(p: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   stat(p: string): Promise<FsStat>
   list(p: string): Promise<FsEntry[]>
@@ -29,11 +38,13 @@ export type FsBinding = { policy: FsPolicy; caseSensitive: boolean; readOnly?: b
 
 /** The fenced handle: HostFs plus what session assembly and the sandbox seam ask the fence directly. */
 export type FencedFs = HostFs & {
+  withReviewedResources?<T>(resources: ReadonlyMap<string, string>, run: () => Promise<T>): Promise<T>
   /** Check current write policy without truncating or allocating file bytes. */
-  authorizeWrite?(path: string): Promise<void>
+  authorizeWrite?(path: string, createTarget?: string | null): Promise<void>
   /** Check the same target, parent and descendant policy enforced by rm. */
   authorizeRemove?(path: string, opts?: { recursive?: boolean }): Promise<void>
   preflight(path: string, mode: 'read' | 'write'): Promise<void>
+  maySearch?(path: string, listed?: boolean): boolean
   /** See `FsOps.isConfigPath`; never throws. */
   isConfigPath(path: string): Promise<boolean>
   resolveInside(path: string): Promise<string>
@@ -94,6 +105,8 @@ async function canonicalNames(
       const stat = await io.lstat(next)
       if (stat === undefined) return settle(current, parts.slice(index), named)
       if (stat.kind !== 'symlink') {
+        if (stat.kind !== 'dir' && index + 1 < parts.length)
+          return settle(next, parts.slice(index + 1), named)
         current = next
         continue
       }
@@ -144,6 +157,11 @@ export function createFs(
   fullAccessReadOnlyRoots?: () => readonly string[],
   configHomes?: () => readonly string[],
 ): FencedFs {
+  const reviewed = new AsyncLocalStorage<ReadonlyMap<string, string>>()
+  const checkBinding = (p: string, real: string) => {
+    const expected = reviewed.getStore()?.get(p)
+    if (expected !== undefined && expected !== real) refuse(p, 'reviewed destination changed')
+  }
   /**
    * The one choke point every method goes through: resolve the caller's spelling against the
    * workspace root, canonicalize it against the live filesystem, and apply the bound policy to the
@@ -165,6 +183,7 @@ export function createFs(
     if (decideFsPath(policy, resolve(abs), { caseSensitive }).reason === 'hard-deny')
       refuse(p, 'is denied by policy')
     const { real, named } = await canonicalNames(io, abs, p)
+    checkBinding(p, real)
     resolved?.({ real, named })
     const decision = decideFsPath(policy, real, { caseSensitive })
     // Full session access widens unmatched paths; matching denies remain authoritative.
@@ -197,6 +216,15 @@ export function createFs(
 
   // A read that matched no rule may still land inside a Skill directory. A root that is the
   // workspace or above it is ignored: it would turn the overlay into a way around the policy.
+  // Share the same scope test for canonical reads and the lexical search precheck.
+  function skillContains(root: string, target: string, { policy, caseSensitive }: FsBinding): boolean {
+    const scope = overlay(root)
+    return (
+      decideFsPath(scope, policy.workspaceRoot, { caseSensitive }).effect !== 'allow' &&
+      decideFsPath(scope, target, { caseSensitive }).effect === 'allow'
+    )
+  }
+
   async function authorizeRead(p: string): Promise<{ real: string; named: string }> {
     if (!readRoots) return authorize(p)
     usable(p)
@@ -219,16 +247,15 @@ export function createFs(
       if (decideFsPath(policy, resolve(abs), { caseSensitive }).reason === 'hard-deny')
         refuse(p, 'is denied by policy')
       const { real, named } = resolved ?? (await canonicalNames(io, abs, p))
+      checkBinding(p, real)
       if (decideFsPath(policy, real, { caseSensitive }).reason !== 'no-match') throw err
-      const inside = (outer: string, inner: string): boolean =>
-        decideFsPath(overlay(outer), inner, { caseSensitive }).effect === 'allow'
       // Each root is canonicalized the way the path was, so both are compared in one spelling; a
       // root that cannot be canonicalized opens nothing.
       const roots = await Promise.all(
         readRoots().map((root) => canonicalize(io, resolve(root)).catch(() => undefined)),
       )
       const open = roots.some(
-        (root) => root !== undefined && !inside(root, policy.workspaceRoot) && inside(root, real),
+        (root) => root !== undefined && skillContains(root, real, { policy, caseSensitive }),
       )
       if (!open) throw err
       return { real, named }
@@ -258,12 +285,58 @@ export function createFs(
     return real
   }
 
+  // Authorize the spelling and compare its resolved destination in the same walk used for IO.
+  async function writeTarget(path: string, createTarget?: string | null) {
+    try {
+      const { real, named } = await authorize(path, 'write')
+      if (createTarget !== undefined) {
+        if (named !== real) refuse(path, 'contains a symbolic link or alias')
+        if (createTarget !== null && real !== createTarget) refuse(path, 'bound create destination changed')
+      }
+      return real
+    } catch (error) {
+      if (error instanceof Error && (error as { code?: string }).code === FS_DENIED)
+        throw WorkspaceOpenRefusal.denied(error)
+      throw error
+    }
+  }
+
   const fs: FencedFs = {
-    async authorizeWrite(path) {
-      await authorize(path, 'write')
+    withReviewedResources(resources, run) {
+      const bindings = new Map(resources)
+      for (const target of resources.values()) bindings.set(target, target)
+      return reviewed.run(bindings, run)
+    },
+    async authorizeWrite(path, createTarget) {
+      await writeTarget(path, createTarget)
     },
     async authorizeRemove(path, opts) {
       await authorizeRemoval(path, opts)
+    },
+    maySearch(path, listed) {
+      const { policy, caseSensitive } = binding()
+      const target = resolve(policy.workspaceRoot, path)
+      // A deployment can use its own data directory as the workspace. In that case
+      // the data-dir deny is absent, but the data-secrets rule still identifies it.
+      const secrets = policy.rules.find((rule) => rule.source === 'data-secrets')
+      if (secrets) {
+        const part = relative(dirname(secrets.path), target).split(sep)[0] ?? ''
+        if (
+          ['tables', 'audit', 'sessions.db', 'sessions.db-shm', 'sessions.db-wal', 'secrets'].includes(
+            caseSensitive ? part : part.toLowerCase(),
+          )
+        )
+          return false
+      }
+      const decision = decideFsPath(policy, target, { caseSensitive })
+      if (decision.effect === 'allow') return true
+      if (decision.reason !== 'no-match') return false
+      if (sessionHasFullFileAccess(fs)) return true
+      if (!readRoots) return false
+      // A directory listing already checked its live Skill grant. Filter explicit denials
+      // above, without resolving all installed Skills again for each name in that listing.
+      if (listed) return true
+      return readRoots().some((root) => skillContains(resolve(root), target, { policy, caseSensitive }))
     },
     async preflight(path, mode) {
       if (mode === 'read') await authorizeRead(path)
@@ -342,6 +415,26 @@ export function createFs(
         lines.slice(start, opts.limit === undefined ? undefined : start + opts.limit).join(''),
       )
     },
+    ...(io.readVersioned
+      ? {
+          async readVersioned(p: string, limit?: number) {
+            if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0))
+              throw new RangeError('Invalid byte limit')
+            return io.readVersioned!((await authorizeRead(p)).real, limit)
+          },
+        }
+      : {}),
+    ...(io.writeVersioned
+      ? {
+          async writeVersioned(p: string, data: Uint8Array, expected: string | null, lexicalPath?: string) {
+            const real =
+              expected === null
+                ? await writeTarget(lexicalPath ?? p, lexicalPath === undefined ? null : p)
+                : await writeTarget(p)
+            return writeVersionedWorkspaceFile(io, real, data, expected)
+          },
+        }
+      : {}),
     ...(io.createFile
       ? {
           async create(p: string, data: Uint8Array) {
@@ -356,8 +449,7 @@ export function createFs(
       : {}),
     async write(p, data) {
       const { real } = await authorize(p, 'write')
-      await io.mkdir(dirname(real))
-      await io.writeFile(real, data)
+      await writeWorkspaceFile(io, real, data)
     },
     async list(p) {
       const ents = await io.readdir((await authorizeRead(p)).real)

@@ -51,6 +51,7 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:edit',
     'tool:shell',
     'tool:todo',
+    'tool:update_plan',
     'tool:memory_recall',
     'tool:memory_delete',
     'hook:shutdown',
@@ -167,6 +168,7 @@ const SUPPLIED: Record<string, string[]> = {
     'tool:session_trace',
     'tool:session_event_trace',
     'tool:session_event_read',
+    'tool:session_ref_read',
     'hook:context',
   ],
   'agnes/schedule': [

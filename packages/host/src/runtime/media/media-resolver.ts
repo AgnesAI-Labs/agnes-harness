@@ -140,7 +140,13 @@ export function buildMediaCatalog(
   knownImageModels: ReadonlySet<string> = KNOWN_IMAGE_MODELS,
   knownVideoModels: ReadonlySet<string> = KNOWN_VIDEO_MODELS,
 ): MediaCatalogResult {
-  const candidates = resolveMediaCandidates(accounts, knownImageModels, knownVideoModels)
+  return selectMediaDefaults(resolveMediaCandidates(accounts, knownImageModels, knownVideoModels), slots)
+}
+
+export function selectMediaDefaults(
+  candidates: MediaCandidate[],
+  slots: AuxiliaryModelSlots | undefined,
+): MediaCatalogResult {
   const image = selectMediaCandidate(candidates, 'image', slots)
   const video = selectMediaCandidate(candidates, 'video', slots)
   return {

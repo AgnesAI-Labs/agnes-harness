@@ -39,6 +39,8 @@ it('packs every canonical selector once into sixteen Mac pairs and six Linux tri
     widths: '',
     timeoutMinutes: 15,
   })
+  const extended = source.linux.batches.filter((batch) => batch.timeoutMinutes === 15)
+  expect(new Set(extended.map((batch) => batch.id))).toEqual(new Set(['main-7', 'main-13', 'main-16']))
 })
 
 it('refuses missing, repeated or unknown batch references and unsafe selector changes', () => {

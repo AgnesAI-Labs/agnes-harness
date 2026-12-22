@@ -37,6 +37,34 @@ const isolated: SandboxExecutionRecord = {
   backend: 'l1',
   enforcement: { level: 'full', scope: ['file', 'network', 'process'] },
 }
+it.each(['darwin', 'linux'])('only migrates the exact former Full Access memory policy on %s', (target) => {
+  const { profileDir, store } = setup()
+  const old = { ...isolated, target }
+  const direct = {
+    ...execution,
+    target,
+    implementation: old.implementation,
+    staticConfigHash: 'b'.repeat(64),
+  }
+  const hash = old.staticConfigHash
+  store.verify('old', old, false)
+  expect(() => store.verify('old', direct, true, 'full-access')).toThrow()
+  expect(() => store.verify('old', direct, true, 'workspace-write', hash)).toThrow()
+  expect(() => store.verify('old', direct, false, 'full-access', hash)).toThrow()
+  expect(() => store.verify('old', direct, true, 'full-access', 'a'.repeat(64))).toThrow()
+  expect(() => store.verify('missing', direct, true, 'full-access', hash)).toThrow()
+  for (const changed of [
+    { workspaceRoot: '/other' },
+    { providerVersion: '2' },
+    { policyDigest: '0'.repeat(64) },
+  ])
+    expect(() => store.verify('old', { ...direct, ...changed }, true, 'full-access', hash)).toThrow()
+  store.verify('old', direct, true, 'full-access', hash)
+  new SessionSandboxStore(profileDir).verify('old', direct, true)
+  expect(() => store.verify('old', old, true)).toThrow()
+  store.verify('unavailable', { ...direct, staticConfigHash: hash, probeState: 'failed' }, false)
+  store.verify('unavailable', direct, true, 'full-access', hash)
+})
 it.each(['darwin', 'linux'])('adopts missing historical proof under full L1 on %s', (target) => {
   const { profileDir } = setup()
   const log = { info: vi.fn() }
@@ -128,4 +156,26 @@ it('keeps writing the version 1 record byte for byte and refuses any other versi
   )
   writeFileSync(path, JSON.stringify({ version: 2, sessionKey: 's', execution: isolated }))
   expect(() => store.verify('s', isolated, true)).toThrow('create a new session')
+})
+
+it('fits stronger verified L1 under a temporary permission without changing durable evidence', () => {
+  const { store } = setup()
+  const prior = { ...execution, target: 'darwin' }
+  store.verify('s', prior, false)
+  store.verifyTemporary('s', isolated)
+  expect(() => store.verifyTemporary('s', { ...isolated, workspaceId: 'other' })).toThrow()
+  store.verify('s', prior, true)
+})
+
+it('external provider with verified full enforcement moves from L0 to L1', () => {
+  const { store } = setup()
+  const prior: SandboxExecutionRecord = {
+    ...isolated,
+    provider: 'external',
+    implementation: 'unknown',
+    backend: 'none',
+    probeState: 'unprobed',
+  }
+  store.verify('session', prior, false)
+  store.verifyTemporary('session', { ...prior, backend: 'l1', probeState: 'ready' })
 })

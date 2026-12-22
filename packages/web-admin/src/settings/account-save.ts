@@ -8,6 +8,8 @@ type SaveStateInput = {
   oauth: boolean
   /** OAuth has its own model readiness check; every other path only needs a tested connection. */
   oauthReady: boolean
+  /** A compatible endpoint is empty or malformed and cannot be tested or saved yet. */
+  endpointInvalid?: boolean
   tested: ConfigTestResult | undefined
   model: string
 }
@@ -17,14 +19,17 @@ type SaveStateInput = {
  * default model; before any test the button stays available, because clicking it runs one.
  */
 export function saveState(input: SaveStateInput): { disabled: boolean; reason: string } {
+  const needsEndpoint = !!input.endpointInvalid
   const waitsForModel = input.oauth
     ? !input.oauthReady || !input.model
     : !!input.tested && (!input.tested.models.length || !input.model)
-  const disabled = input.unavailable || (input.step === 'connection' && waitsForModel)
+  const disabled = input.unavailable || (input.step === 'connection' && (needsEndpoint || waitsForModel))
   const reason =
-    input.step === 'connection' && waitsForModel
-      ? tr(input.oauth ? 'accounts.modelLockedOAuth' : 'accounts.saveNeedsModel')
-      : ''
+    input.step === 'connection' && needsEndpoint
+      ? tr('accounts.saveNeedsEndpoint')
+      : input.step === 'connection' && waitsForModel
+        ? tr(input.oauth ? 'accounts.modelLockedOAuth' : 'accounts.saveNeedsModel')
+        : ''
   return { disabled, reason }
 }
 

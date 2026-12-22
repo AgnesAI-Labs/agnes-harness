@@ -85,6 +85,7 @@ export type SandboxExecResult = Readonly<{
   truncated: boolean
   timedOut: boolean
   signal?: string
+  sandboxDenial?: string
   stoppedProcesses?: number
   /** Actual confinement, never inferred from a provider id. */
   enforcement: SandboxEnforcement

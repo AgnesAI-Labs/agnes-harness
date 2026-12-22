@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto'
 import { dirname } from 'node:path'
-import { type ApprovalGrantsPort, type HookPort, Kernel, type SessionImpl } from '@agnes/core'
+import {
+  type ApprovalGrantsPort,
+  type HookEngine,
+  type HookPort,
+  Kernel,
+  type SessionImpl,
+  setChildAgentAllowlist,
+} from '@agnes/core'
 import {
   type LeaseView,
   type MemorySession,
@@ -15,6 +22,7 @@ import { resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { HostPluginTreeBase } from '@agnes/host-extensions/assemble/seams-cordis'
 import { leaseFor, ROW_BOUND_LEASE_TTL_MS } from '@agnes/host-extensions/ext-host/lease'
 import { ExtensionSessions } from '@agnes/host-extensions/ext-host/session-bindings'
+import { SESSION_CHANNEL_SOURCE } from '@agnes/host-extensions/profile/session-channel-hub'
 import { createPublicFetch } from '@agnes/host-infrastructure/adapters/public-fetch/index'
 import { SystemPromptSettingsStore } from '@agnes/host-infrastructure/system-prompt-settings'
 import { assembleCompaction } from '@agnes/host-providers/assemble/compaction'
@@ -23,7 +31,8 @@ import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { createNetFetch } from '../adapters/index.js'
 import type { ComputerUseHost } from '../computer-use/index.js'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
-import { createSessionHookPort, readTelemetryConsent } from '../sessions/session-hooks.js'
+import { createSessionHookPort, hookSessionRef, readTelemetryConsent } from '../sessions/session-hooks.js'
+import { createSessionPrincipal, type SessionPrincipal } from '../sessions/session-principal.js'
 import { scopeWithGeneration } from './child-agents.js'
 import { hostCommandPathScope } from './command-path-scope.js'
 import type { AssemblyContext } from './context.js'
@@ -34,6 +43,7 @@ import type { ProviderStage } from './provider-stage.js'
 import type { RefinementHost } from './refinement.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 import type { SeamSet } from './seam-set.js'
+import { createSessionRuntimePorts } from './session-runtime-lookup.js'
 import type { SkillState } from './skills.js'
 
 /** Hook leases an extension host registers once it exists; the kernel asks them per hook source. */
@@ -157,6 +167,67 @@ function sessionMemory(
   }
 }
 
+function createSessionChannelLease() {
+  return leaseFor(
+    {
+      id: SESSION_CHANNEL_SOURCE,
+      version: '1.0.0',
+      apiRange: '^5.0.0',
+      entry: './session-channels',
+      capabilities: { hooks: ['tool_call', 'approval_request'] },
+    },
+    { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
+  )
+}
+
+function createKernelHooksFactory(
+  ctx: AssemblyContext,
+  presets: PresetCatalog,
+  extensionSessions: ExtensionSessions<HookPort>,
+  discoveredResources: WeakMap<SessionImpl, readonly ResourceEntry[]>,
+  sessionPrincipal: SessionPrincipal,
+) {
+  const { deps } = ctx
+  const { publicationDispatch } = ctx.gates
+  return extensionSessions.factory(
+    (session: SessionImpl) =>
+      hookSessionRef(session, {
+        telemetryConsent: readTelemetryConsent(
+          resolvePreset(session.preset.name, presets.presets, { limits: ctx.profile.limits }).doc,
+        ),
+        telemetryConsentPendingAudit: presets.profileConsent !== undefined,
+        principal: sessionPrincipal(session.key),
+      }),
+    (session: SessionImpl, sessionRef, engine: HookEngine) => {
+      // Track even unrestricted sessions to keep a same-key session in another Host independent.
+      setChildAgentAllowlist(session.key, undefined, { session, owner: '' })
+      return createSessionHookPort(
+        session,
+        engine,
+        () => session.currentResources().snapshot(),
+        sessionRef.telemetryConsent,
+        sessionRef,
+        publicationDispatch,
+        (resources) => {
+          discoveredResources.set(session, resources)
+          deps.onCapabilityInputChanged?.(session.key)
+          const capabilities = ctx.live.sessionCapabilities.get()(session.key, undefined, {
+            session,
+            resources,
+          })
+          return resources.filter((entry) =>
+            entry.kind === 'mcp'
+              ? capabilityEnabled(capabilities.mcp, entry.id)
+              : entry.kind === 'skill'
+                ? capabilityEnabled(capabilities.skills, entry.id)
+                : true,
+          )
+        },
+      )
+    },
+  )
+}
+
 /**
  * Step `kernel` - the repository's single Kernel.create call site. The seams, session
  * capabilities and extension leases are read through `ctx.live` / `extensionLeases` because the
@@ -187,7 +258,6 @@ export async function createKernel(
   const { adapters } = proc
   const { models, view } = providerStage
   const { pluginTree, bindRuntimeSession } = runtimeTarget
-  const runtimeTargetPublisher = runtimeTarget.publisher
   // 8 kernel - the repository's single Kernel.create call site
   const observabilityLease = leaseFor(
     {
@@ -212,7 +282,10 @@ export async function createKernel(
         { ttlMs: ROW_BOUND_LEASE_TTL_MS, now: Date.now() },
       )
     : undefined
+  const sessionChannelLease = createSessionChannelLease()
   const extensionSessions = new ExtensionSessions<HookPort>()
+  // One owner lookup per profile: hooks read it once as the session opens, tools on every call.
+  const sessionPrincipal = createSessionPrincipal(ctx.profile.dataDir)
   const { compaction, loop, systemPromptProvider } = await selectCoreProviders(ctx, pluginTree, view)
   const memory = sessionMemory(ctx, pluginTree, input.refinement, input.pkgs.grants)
   const toolProviderCatalog = (kind: 'tool-runtime' | 'tool-policy') =>
@@ -222,6 +295,13 @@ export async function createKernel(
         .filter((entry) => entry.kind === kind)
         .map(({ id, version, sourcePackage }) => Object.freeze({ id, version, sourcePackage })),
     )
+  const hooksFactory = createKernelHooksFactory(
+    ctx,
+    presets,
+    extensionSessions,
+    discoveredResources,
+    sessionPrincipal,
+  )
   const kernel = Kernel.create({
     ...(deps.childRoles ? { childRoles: deps.childRoles } : {}),
     ...input.refinement.kernelOptions,
@@ -259,16 +339,16 @@ export async function createKernel(
       catalog: () => toolProviderCatalog('tool-policy'),
     },
     loopEvents: {
+      hasHandlers: (event) => pluginTree.root.loopEvents.hasHandlers?.(event) ?? true,
       on: (event, handler) => pluginTree.root.loopEvents.on(event, handler),
-      dispatch: (event, payload, context) => pluginTree.root.loopEvents.dispatch(event, payload, context),
+      dispatch: (...args) => pluginTree.root.loopEvents.dispatch(...args),
     },
     seams: input.seamSet.seams,
     provider: models.provider,
     withModelSnapshot: (operation) => models.run(operation),
     operations,
-    currentRuntime: deps.currentRuntime ?? {
-      current: (sessionKey) => runtimeTargetPublisher.current().value.sessionScopes.get(sessionKey)?.runtime,
-    },
+    ...createSessionRuntimePorts(ctx, runtimeTarget.publisher, skillState.scopeTools, hooksFactory),
+    fallbackToolView: ctx.media.view,
     sessionOverlay: {
       apply: (sessionKey, overlay) => bindRuntimeSession(sessionKey, overlay.preset),
     },
@@ -304,12 +384,15 @@ export async function createKernel(
       }),
     clock,
     agnesVersion: deps.agnesVersion ?? '0.0.0',
+    sessionPrincipal,
     hookLeaseFor: (source) =>
       source === 'agnes/observability'
         ? observabilityLease.view()
         : source === 'agnes/composition'
           ? compositionLease?.view()
-          : extensionLeases.current?.(source),
+          : source === SESSION_CHANNEL_SOURCE
+            ? sessionChannelLease.view()
+            : extensionLeases.current?.(source),
     retainSessionRefIdentity: (sessionRef) => extensionSessions.owns(sessionRef),
     ...(deps.requestMedia !== undefined ? { requestMedia: deps.requestMedia } : {}),
     ...(deps.requestMedia !== undefined
@@ -321,42 +404,6 @@ export async function createKernel(
     // A spawned child's run is its own turn: activation waits for it, and one started while an
     // activation holds the gate queues behind it.
     detachedChildRun: async (run) => (await activationBarrier.enqueue('turn').start()).run(run),
-    hooksFactory: extensionSessions.factory(
-      (session) =>
-        Object.freeze({
-          key: session.key,
-          lane: session.lane,
-          workspaceRoot: session.workspaceRoot,
-          telemetryConsent: readTelemetryConsent(
-            resolvePreset(session.preset.name, presets.presets, { limits: ctx.profile.limits }).doc,
-          ),
-          telemetryConsentPendingAudit: presets.profileConsent !== undefined,
-        }),
-      (session, sessionRef, engine) =>
-        createSessionHookPort(
-          session,
-          engine,
-          () => session.currentResources().snapshot(),
-          sessionRef.telemetryConsent,
-          sessionRef,
-          publicationDispatch,
-          (resources) => {
-            discoveredResources.set(session, resources)
-            deps.onCapabilityInputChanged?.(session.key)
-            const capabilities = ctx.live.sessionCapabilities.get()(session.key, undefined, {
-              session,
-              resources,
-            })
-            return resources.filter((entry) =>
-              entry.kind === 'mcp'
-                ? capabilityEnabled(capabilities.mcp, entry.id)
-                : entry.kind === 'skill'
-                  ? capabilityEnabled(capabilities.skills, entry.id)
-                  : true,
-            )
-          },
-        ),
-    ),
     ...(compaction ? { compaction } : {}),
     ...(ctx.profile.limits['lease.ttl_ms'] !== undefined
       ? { leaseTtlMs: ctx.profile.limits['lease.ttl_ms'] }
@@ -367,5 +414,13 @@ export async function createKernel(
   ctx.live.kernel.set(kernel)
   rollback.push('kernel', () => kernel.close())
   input.refinement.bindKernel(kernel)
-  return { kernel, extensionSessions, compositionLease, systemPromptProvider, memory: memory.open }
+  return {
+    kernel,
+    extensionSessions,
+    compositionLease,
+    sessionChannelLease,
+    sessionChannelHub: proc.sessionChannelHub,
+    systemPromptProvider,
+    memory: memory.open,
+  }
 }

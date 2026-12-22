@@ -101,13 +101,14 @@ describe('a signal arriving during a live turn', () => {
   // the 130 the run had already decided on. Both routes now name the same number.
   it('the ladder and the run agree on the number, rather than racing to different ones', async () => {
     const h = harness(scratch())
-    const run = main(['-p', 'take your time'], h.io, h.boot)
+    const run = main(['-p', 'take your time', '--mode', 'json'], h.io, h.boot)
     await h.turnStarted
     h.signals.emit('SIGTERM')
     const returned = await run
     await settle(50)
     expect(returned).toBe(143)
     expect(h.exits).toEqual([143])
+    expect(JSON.parse(h.out())).toMatchObject({ v: 'agnes-cli-result/v1', reason: 'aborted', exitCode: 143 })
   }, 20_000)
 
   it('a second signal leaves at once, without waiting for the first shutdown', async () => {

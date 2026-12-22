@@ -1,3 +1,4 @@
+export { readPackageUiEpoch } from './additive-ui-epoch.js'
 export * from './application-assets.js'
 export * from './application-contract.js'
 export { type PackageAuditEvent, type PackageAuditSink, readRemovedPackageIds } from './audit.js'
@@ -67,6 +68,7 @@ export * from './lockfile.js'
 export * from './manager.js'
 export { mcpImportError, readImportJson, readMcpImport } from './mcp-import-format.js'
 export { assertCurrentPackageFormat } from './package-format.js'
+export { type PackageIncludes, summarizePackageIncludes } from './package-includes.js'
 export * from './package-plugin-loader.js'
 export * from './plugin-capabilities.js'
 export * from './plugin-manifest.js'
@@ -106,10 +108,12 @@ export {
   type RuntimeGenerationResourceInput,
   type RuntimeGenerationResourceSnapshot,
 } from './runtime-snapshots-resources.js'
-export { selectSkillSource } from './skill-source.js'
+export * from './shared-tools-contract.js'
+export { type BundleMainSkill, readBundleMainSkill, selectSkillSource } from './skill-source.js'
 export * from './skin-assets.js'
 export * from './sources.js'
 export type { PackageCommitPoint, RuntimeSnapshotCommitPoint } from './store.js'
+export { transactionJournalPending } from './transaction-journal.js'
 export * from './trust-gate.js'
 export {
   invalidatePackageVerification,

@@ -1,34 +1,41 @@
 import { Badge } from '@agnes/web-ui'
+import { channelText } from '../channels/channel-locale.js'
 
 export function channelConnectionState(connection: { channel: string; daemon: string } | null) {
   if (!connection) return 'stopped'
   return connection.channel === 'connected' ? connection.daemon : connection.channel
 }
 
+const STATUS_KEYS: Record<string, string> = {
+  ready: 'channel.status.ready',
+  connected: 'channel.status.connected',
+  starting: 'channel.status.connecting',
+  connecting: 'channel.status.connecting',
+  reconnecting: 'channel.status.reconnecting',
+  degraded: 'channel.status.degraded',
+  'auth-expired': 'channel.status.authExpired',
+  failed: 'channel.status.failed',
+  disconnected: 'channel.status.disconnected',
+  stopped: 'channel.status.disconnected',
+  closed: 'channel.status.disconnected',
+}
+
 export function ChannelStatus({ state, zh }: { state: string; zh: boolean }) {
-  const labels: Record<string, [string, string]> = {
-    ready: ['就绪', 'Ready'],
-    connected: ['已连接', 'Connected'],
-    starting: ['连接中', 'Connecting'],
-    connecting: ['连接中', 'Connecting'],
-    reconnecting: ['重连中', 'Reconnecting'],
-    failed: ['连接失败', 'Failed'],
-    stopped: ['未连接', 'Disconnected'],
-    closed: ['未连接', 'Disconnected'],
-  }
+  const lang = zh ? 'zh-CN' : 'en'
+  const key = STATUS_KEYS[state] ?? 'channel.status.loading'
   return (
     <Badge
       tone={
         ['ready', 'connected'].includes(state)
           ? 'ok'
-          : state === 'failed'
+          : state === 'failed' || state === 'auth-expired'
             ? 'bad'
-            : ['starting', 'connecting', 'reconnecting'].includes(state)
+            : ['starting', 'connecting', 'reconnecting', 'degraded'].includes(state)
               ? 'warn'
               : 'off'
       }
     >
-      {labels[state]?.[zh ? 0 : 1] ?? (zh ? '读取中' : 'Loading')}
+      {channelText(key, undefined, lang)}
     </Badge>
   )
 }

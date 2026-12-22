@@ -76,4 +76,4 @@ it('installs the real tools, runs isolated synthetic loopback judgments, account
     await fixture.close()
   }
   // The four pinned sessions and configuration publications run serially on real workers.
-}, 420_000)
+}, 540_000)

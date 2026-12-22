@@ -6,6 +6,7 @@ import { type AppServerParams, FILE_UPLOAD_PATH } from '@agnes/protocol'
 import { noncanonicalAssetPath } from './asset-path.js'
 import { serveDeliverablePreview } from './deliverable-preview-frame.js'
 import { HISTORY_SEARCH_PATH, handleHistorySearch } from './history-route.js'
+import { serveMermaidPreview } from './mermaid-preview-frame.js'
 import { servePdfPreview } from './pdf-preview-frame.js'
 import type { PluginRebuiltEvent, WebServer, WebServerOptions } from './server-types.js'
 import { serveUiComponentFrame, UI_COMPONENT_MODULE_BYTES } from './ui-component-frame.js'
@@ -238,6 +239,7 @@ export async function createWebServer(options: WebServerOptions): Promise<WebSer
       if (await handleWebhook?.(request, response)) return
       if (serveDeliverablePreview(request, response)) return
       if (servePdfPreview(request, response)) return
+      if (serveMermaidPreview(request, response)) return
       if (serveUiComponentFrame(request, response)) return
       if (requestUrl.pathname === FILE_UPLOAD_PATH) {
         await handleFileUpload(request, response)
@@ -566,6 +568,7 @@ void poll();\n`,
   let closing: Promise<void> | undefined
   return {
     url: actualOrigin,
+    cloudFrameOrigin: cloudFrames.origin,
     reloadDevelopmentClients: () => {
       developmentRevision++
       for (const response of developmentReloadClients) writeSseEvent(response, 'reload', {})

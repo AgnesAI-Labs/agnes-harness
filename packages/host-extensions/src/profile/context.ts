@@ -4,9 +4,10 @@ import { createNetFetch } from '@agnes/host-infrastructure/adapters/net'
 import { rpcError } from '@agnes/protocol'
 import { frozenJson } from '../ext-host/frozen-json.js'
 import type { ServiceRegistration } from '../ext-host/services.js'
+import { profileSessionModels, type SessionModelBackend } from '../ext-host/session-model-control.js'
 import { ownedStore } from './owned-store.js'
 
-export function profileServiceContext(input: {
+type ProfileServiceContextInput = {
   profileId: string
   activationId: string
   entry: ServiceRegistration
@@ -19,7 +20,22 @@ export function profileServiceContext(input: {
   sessionReads?: readonly string[]
   networkAllow: readonly string[]
   admission?: ServiceContext['admission']
-}): ServiceContext {
+  modelCatalog?: SessionModelBackend['catalog']
+}
+
+export async function withProfileServiceContext<T>(
+  input: ProfileServiceContextInput,
+  run: (context: ServiceContext) => Promise<T>,
+): Promise<T> {
+  let active = true
+  try {
+    return await run(profileServiceContext(input, () => active))
+  } finally {
+    active = false
+  }
+}
+
+function profileServiceContext(input: ProfileServiceContextInput, active: () => boolean): ServiceContext {
   const { entry, identity } = input
   const alive = () => {
     identity.signal.throwIfAborted()
@@ -28,8 +44,21 @@ export function profileServiceContext(input: {
   const refuse = (): never => {
     throw rpcError('CAPABILITY_DENIED')
   }
+  const grant = entry.sessionModelGrant
+  const sessionModel =
+    input.modelCatalog && grant?.()
+      ? profileSessionModels(
+          input.modelCatalog,
+          () => {
+            if (!active()) refuse()
+            alive()
+          },
+          grant,
+        )
+      : undefined
   return Object.freeze({
     ...identity,
+    ...(sessionModel ? { sessionModel } : {}),
     scope: Object.freeze({
       kind: 'profile' as const,
       profileId: input.profileId,

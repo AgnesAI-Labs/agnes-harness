@@ -7,6 +7,8 @@ export type ModelPickerOption = {
   name?: string
   input?: readonly ('text' | 'image')[]
   inputLimits?: ModelInputLimits
+  /** Explicit provenance for contributed choices whose backend row may already be withdrawn. */
+  authority?: 'backend' | 'cloud'
   label?: string
   /** Model-declared effort-to-provider-value mapping; absence means the model offers no effort selection. */
   thinkingLevelMap?: Record<string, string>

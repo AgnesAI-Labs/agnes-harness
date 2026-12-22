@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
 import type { WorkspaceCatalog } from '@agnes/daemon-foundation/storage/workspaces'
-import { sessionKey as canonicalSessionKey } from '@agnes/host'
+import { sessionKey as canonicalSessionKey, HANDOFF_SESSION_PREFIX } from '@agnes/host'
 import { parseAgentRef, parseLoopSelection, parseSessionBundles, rpcError } from '@agnes/protocol'
 import type { LocalContext } from './methods/acp.js'
 import { admitSessionEnvironment } from './methods/session-environment.js'
 import { admitSystemPromptAppend } from './methods/session-prompt-append.js'
 import { applyOpenToolFilter, parseOpenToolFilter } from './methods/session-switches.js'
 import { throwWorkspaceRpcError } from './methods/workspaces.js'
-import { reserveOwnedSession, SessionAdmissionDenied } from './session-admission.js'
+import { reserveOwnedSession, SessionAdmissionDenied, unfinishedNewSession } from './session-admission.js'
 import type { SessionEntry } from './sessions.js'
 
 const pocket = (o: unknown): Record<string, unknown> =>
@@ -21,11 +21,12 @@ const SESSION_PERMISSIONS: ReadonlySet<string> = new Set([
 ])
 
 export type InternalSessionOrigin = {
+  handoff?: true
   validateWorkspace(
     cwd: string,
     sessionKey: string,
   ): Promise<Awaited<ReturnType<WorkspaceCatalog['validate']>>>
-  afterBind(sessionKey: string): void
+  afterBind(sessionKey: string): void | Promise<void>
 }
 
 /** The authenticated session/new admission path, also used by trusted daemon launchers. */
@@ -133,12 +134,18 @@ export async function createSessionWithAdmission(
           await cx.resolveNewSessionActor(c.conn.credential, 'session'),
           workspace.path,
         )}${agent ? `:agent:${randomUUID()}` : loop ? `:loop:${randomUUID()}` : bundles !== undefined ? `:composition:${randomUUID()}` : extraRoots.length ? `:dirs:${randomUUID()}` : ''}`
+  if (
+    requestedKey.startsWith(HANDOFF_SESSION_PREFIX) &&
+    !origin?.handoff &&
+    cx.sessionOwnership?.resolve(requestedKey)?.principalId !== c.conn.principalId
+  )
+    return denyOwnership('session/new', requestedKey)
   const hasSessionFact =
     cx.registry.get(requestedKey) !== undefined ||
     cx.workspaces.sessionPath(requestedKey) !== undefined ||
     cx.hasSessionFact?.(requestedKey) === true
   const systemPromptAppend = await admitSystemPromptAppend(h.systemPromptAppend, {
-    existingSession: hasSessionFact,
+    existingSession: hasSessionFact && !(await unfinishedNewSession(cx, requestedKey, c.conn.principalId)),
     context: c,
     configurationReadOnly: cx.configurationReadOnly,
   })
@@ -157,7 +164,11 @@ export async function createSessionWithAdmission(
       extraRoots,
       hasSessionFact,
       // Derived from the connection the auth gate verified, never from the request.
-      ...(c.conn.bundledApp === true ? { creator: 'bundled-app' as const } : {}),
+      ...(origin?.handoff
+        ? { creator: 'handoff' as const }
+        : c.conn.bundledApp === true
+          ? { creator: 'bundled-app' as const }
+          : {}),
     })
     reservedNew = reserved.reservedNew
     binding = reserved.envelope
@@ -165,13 +176,22 @@ export async function createSessionWithAdmission(
     if (error instanceof SessionAdmissionDenied) denyOwnership('session/new', requestedKey)
     throwSessionOpenRpcError(error, requestedKey)
   }
+  // Set when this request moved the reservation from pending to active, so a failure can move it back.
+  let activated = false
   try {
     c.signal.throwIfAborted()
     // Kept before the session opens, so its very first command already runs with it; the Host reads it on each command.
     if (environment) await cx.sessionEnvironment?.write(requestedKey, environment)
     if (origin) {
-      origin.afterBind(requestedKey)
+      await origin.afterBind(requestedKey)
       binding = await cx.workspaces.restoreBinding(requestedKey)
+    }
+    // Active before the session opens: a pinned context pipeline reads its own history through the
+    // owner/workspace binding while it starts, and that binding only counts once it is active.
+    if (reservedNew) {
+      const pending = ownership.resolve(requestedKey) === undefined
+      if (!ownership.activateNew(requestedKey, c.conn.principalId)) denyOwnership('session/new', requestedKey)
+      activated = pending
     }
     entry = await cx.registry.open({
       cwd: binding.canonicalRoot,
@@ -186,11 +206,17 @@ export async function createSessionWithAdmission(
       key: requestedKey,
       ...(c.conn.credential === undefined ? {} : { credential: c.conn.credential }),
     })
-    // Before activation: until the owner can reach the session, no prompt can run it unfiltered.
+    // Before session/new answers: the caller gets no session ID to prompt until the filter holds.
     if (toolFilter) await applyOpenToolFilter(cx, entry.key, toolFilter)
-    if (reservedNew && !ownership.activateNew(entry.key, c.conn.principalId))
-      denyOwnership('session/new', requestedKey)
   } catch (error) {
+    // A session/new that failed leaves the key as it found it: reserved, not reachable by its owner.
+    if (activated) {
+      try {
+        ownership.withdraw(requestedKey, c.conn.principalId)
+      } catch {
+        // The open failure is the answer; a failed withdrawal leaves the owner with a session it can retry.
+      }
+    }
     // A session that never came to be keeps no environment for the next one to open under this key.
     if (environment && reservedNew) await cx.sessionEnvironment?.release(requestedKey).catch(() => undefined)
     throwSessionOpenRpcError(error, requestedKey)

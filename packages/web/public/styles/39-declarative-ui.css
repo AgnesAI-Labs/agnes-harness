@@ -15,8 +15,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  #settings-content-slots:has(> .declarative-ui-settings-page) > :not(.declarative-ui-settings-page),
-  .home-page-host:has(> .declarative-ui-sidebar-page) > :not(.declarative-ui-sidebar-page),
+  #config-form[data-declarative-page] #settings-content-slots > :not(.declarative-ui-settings-page),
+  .home-page-host > :not(.declarative-ui-sidebar-page):has(~ .declarative-ui-sidebar-page),
   .workbench-panel-content[hidden] {
     display: none;
   }
@@ -67,11 +67,10 @@
     white-space: nowrap;
   }
   @media (max-width: 767px) {
-    #config-form.settings-shell:has(.declarative-ui-settings-page)
-      :is(.settings-rail, #settings-content-slots) {
+    #config-form.settings-shell[data-declarative-page] .settings-rail {
       display: none;
     }
-    #config-form.settings-shell:has(.declarative-ui-settings-page) #settings-content-slots {
+    #config-form.settings-shell[data-declarative-page] #settings-content-slots {
       display: flex;
     }
   }

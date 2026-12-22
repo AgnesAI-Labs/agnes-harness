@@ -1,8 +1,8 @@
 /**
  * GitHub as the agent's `gh` sees it, for the real-daemon flow: repository `acme/app`, Issue #12 by Alice asking the
- * agent to fix the login page, its comments, and PR #7 once the worker opened it. The world is the scripted fake `gh`
- * (`fake-gh.mjs`) as a real executable; each change of the world rewrites its script, which every call reads anew, and
- * every call is logged with its arguments. Calls nothing here scripts fail, as `gh` would on an unknown route.
+ * agent to fix the login page, its comments, and the PRs the worker opened, #7 and later #8. The world is the scripted
+ * fake `gh` (`fake-gh.mjs`) as a real executable; each change of the world rewrites its script, which every call reads
+ * anew, and every call is logged with its arguments. Calls nothing here scripts fail, as `gh` would on an unknown route.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -46,7 +46,10 @@ export function githubWorld(dir: string, opened: string) {
     html_url: `https://github.com/${REPOSITORY}/issues/${ISSUE}`,
     user: { login: 'alice', type: 'User' },
   }
-  const state: { comments: Comment[]; pull?: Record<string, unknown> } = { comments: [] }
+  const state: { comments: Comment[]; pulls: Map<number, Record<string, unknown>> } = {
+    comments: [],
+    pulls: new Map(),
+  }
   const write = () => {
     const notification = {
       id: 'n12',
@@ -99,21 +102,23 @@ export function githubWorld(dir: string, opened: string) {
       },
       { pattern: `${API}/issues/${ISSUE}$`, stdout: JSON.stringify(issue) },
       { pattern: '^pr create', stdout: `https://github.com/${REPOSITORY}/pull/${PR}\n` },
-      ...(state.pull
+      ...[...state.pulls].flatMap(([number, pull]) => [
+        { pattern: `${API}/pulls/${number}$`, stdout: JSON.stringify(pull) },
+        {
+          pattern: `${API}/issues/${number}$`,
+          stdout: JSON.stringify({
+            ...issue,
+            id: 1000 + number,
+            number,
+            title: pull.title,
+            pull_request: { url: 'x' },
+            user: { login: LOGIN, type: 'User' },
+          }),
+        },
+        { pattern: `${API}/(issues|pulls)/${number}/(comments|reviews)\\?.*--slurp`, stdout: '[[]]' },
+      ]),
+      ...(state.pulls.size
         ? [
-            { pattern: `${API}/pulls/${PR}$`, stdout: JSON.stringify(state.pull) },
-            {
-              pattern: `${API}/issues/${PR}$`,
-              stdout: JSON.stringify({
-                ...issue,
-                id: 1007,
-                number: PR,
-                title: state.pull.title,
-                pull_request: { url: 'x' },
-                user: { login: LOGIN, type: 'User' },
-              }),
-            },
-            { pattern: `${API}/(issues|pulls)/${PR}/(comments|reviews)\\?.*--slurp`, stdout: '[[]]' },
             {
               pattern: `${API}/commits/[0-9a-f]+/check-runs\\?.*--slurp`,
               stdout: '[{"total_count":0,"check_runs":[]}]',
@@ -148,16 +153,16 @@ export function githubWorld(dir: string, opened: string) {
       })
       write()
     },
-    /** PR #7, which the agent opened from `branch`, as GitHub reads it: open, or merged. */
-    pull(branch: string, merged = false) {
+    /** A PR the agent opened from `branch`, #7 unless `number` says another, as GitHub reads it: open, or merged. */
+    pull(branch: string, merged = false, number = PR) {
       const at = new Date().toISOString()
-      state.pull = {
-        number: PR,
+      state.pulls.set(number, {
+        number,
         title: 'Fix the login page',
         state: merged ? 'closed' : 'open',
         merged,
         ...(merged ? { merged_at: at, closed_at: at } : {}),
-        html_url: `https://github.com/${REPOSITORY}/pull/${PR}`,
+        html_url: `https://github.com/${REPOSITORY}/pull/${number}`,
         user: { login: LOGIN, type: 'User' },
         body: `Fixes #${ISSUE}`,
         created_at: at,
@@ -166,7 +171,7 @@ export function githubWorld(dir: string, opened: string) {
           ref: branch,
           repo: { full_name: REPOSITORY },
         },
-      }
+      })
       write()
     },
     /**

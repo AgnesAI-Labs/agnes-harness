@@ -30,6 +30,7 @@ export function registerStopDetection(
   const lifetime = new AbortController()
   const busy = new Set<string>()
   const projection = plugin.projections.register(createConversationProjection(plugin.self.extId))
+  const history = plugin.projections.register(createConversationProjection(plugin.self.extId, true))
   const hook = plugin.hooks.register(
     'turn_stopping',
     async (payload, ctx) => {
@@ -99,6 +100,7 @@ export function registerStopDetection(
   return () => {
     lifetime.abort()
     hook()
+    history()
     projection()
   }
 }

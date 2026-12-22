@@ -118,6 +118,9 @@ describe('DSH document preview renderers', () => {
     expect(pdfElement.querySelector<HTMLIFrameElement>('iframe')?.getAttribute('src')).toBe(
       '/__agnes/pdf-preview',
     )
+    pdfPreview.update({ kind: 'pdf', content: 'JVBERi0xLjQK' })
+    expect(pdfElement.dataset.previewError).toBeUndefined()
+    expect(pdfElement.querySelector<HTMLIFrameElement>('iframe')?.sandbox.value).toBe('allow-scripts')
     pdfPreview.dispose()
     preview.dispose()
     expect(element.childElementCount).toBe(0)

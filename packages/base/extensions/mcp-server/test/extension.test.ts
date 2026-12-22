@@ -5,7 +5,13 @@ import { describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../../../src/mcp/config.js'
 import { mcpPublicToolName, mcpStablePrefix } from '../../../src/mcp/naming.js'
 import type { McpConnection, RemoteToolIndexRow } from '../../../src/mcp/register.js'
-import type { McpCatalogAdjustment, McpCatalogHub, McpServerReadiness } from '../src/catalog-hub.js'
+import { MemFts } from '../../../testkit/mem-fts.js'
+import {
+  createMcpCatalogHub,
+  type McpCatalogAdjustment,
+  type McpCatalogHub,
+  type McpServerReadiness,
+} from '../src/catalog-hub.js'
 import { mcpServerExtension } from '../src/extension.js'
 
 function fakeApi() {
@@ -192,7 +198,7 @@ describe('mcpServerExtension', () => {
     await vi.waitFor(() => expect(failing.unready()).toEqual([{ name: 'gh', state: 'failed' }]))
   })
 
-  it('a non-deferred server never contributes rows to the catalog hub (eager tools are already disclosed directly)', async () => {
+  it('indexes eager tools under the same names that are registered for dispatch', async () => {
     const { api, tools } = fakeApi()
     const eagerCfg: McpServerConfig = { ...cfg, defer: false }
     const conn = fakeConnection('gh', ['ping'])
@@ -203,7 +209,7 @@ describe('mcpServerExtension', () => {
     extensionFactoryOf(factory)(api)
 
     await vi.waitFor(() => expect(tools).toHaveLength(1))
-    expect(catalogHub.upserts).toEqual([])
+    expect(catalogHub.upserts[0]?.rows.map((row) => row.name)).toEqual(tools.map((tool) => tool.name))
   })
 
   it('dispose closes the connection, unregisters the tools/resource, and releases the catalog hub claim', async () => {
@@ -256,27 +262,27 @@ describe('mcpServerExtension', () => {
     expect(catalogHub.removed).toEqual(['gh'])
   })
 
-  it('a tools/list_changed re-sync does not close the still-live connection (ownsConnection: false regression)', async () => {
-    // Design doc 2026-09-21-resource-rows-design.md line 33 literally says
-    // `registerRemoteToolsStrict(…, { ownsConnection: true })`. That is wrong for this wiring: the
-    // same connection is reused across repeated re-syncs, and `superviseConnection`'s `enqueueSync`
-    // disposes the *previous* registration only after the *next* one is already in place. If the
-    // previous registration owned the connection, disposing it would close the connection the new
-    // (still current) registration is actively using. `mcpServerExtension` deliberately passes
-    // `ownsConnection: false` instead -- this test is the regression guard for that deviation.
-    const { api, tools } = fakeApi()
-    const conn = fakeConnection('gh', ['ping'])
-    const connect = vi.fn(async () => conn)
-    const catalogHub = fakeCatalogHub()
-    const factory = mcpServerExtension(cfg, { catalogHub, connect })
-    extensionFactoryOf(factory)(api)
-    await vi.waitFor(() => expect(tools).toHaveLength(1))
-
-    conn.fireToolsChanged()
-
-    await vi.waitFor(() => expect(catalogHub.upserts).toHaveLength(2))
-    expect(conn.closed).toBe(false)
-    expect(conn.closeCount).toBe(0)
+  it('replaces live index rows and announces retired tools on tools/list_changed without reconnecting', async () => {
+    const { api, tools, disposed } = fakeApi()
+    const names = ['ping']
+    const conn = fakeConnection('gh', names)
+    const catalogHub = createMcpCatalogHub(new MemFts())
+    const dispose = extensionFactoryOf(mcpServerExtension(cfg, { catalogHub, connect: async () => conn }))(
+      api,
+    ) as () => Promise<void>
+    try {
+      await vi.waitFor(() => expect(tools).toHaveLength(1))
+      names.splice(0, 1, 'pong')
+      conn.fireToolsChanged()
+      await vi.waitFor(() => expect(catalogHub.get('mcp__gh__pong')).toBeDefined())
+      expect(catalogHub.get('mcp__gh__ping')).toBeUndefined()
+      expect(disposed).toContain('tool:mcp__gh__ping')
+      expect(catalogHub.retirements?.()).toEqual([{ name: 'mcp__gh__ping', server: 'gh' }])
+      expect(conn.closed).toBe(false)
+      expect(conn.closeCount).toBe(0)
+    } finally {
+      await dispose()
+    }
   })
 
   it('dispose waits for an in-flight tools/list_changed re-sync to finish before releasing the catalog hub claim', async () => {

@@ -37,13 +37,20 @@ export const trustCatalog: LocaleCatalog = {
     'provenance.bundledSignature':
       'Publisher signature not separately verified. Being provided with AGH does not change trust; review what it gets.',
 
-    'provenance.digest': 'Tree integrity (SHA256)',
+    'provenance.digest': 'Tree integrity',
+    'provenance.digest-with-alg': 'Tree integrity ({alg})',
+    'provenance.integrity': 'Integrity digest',
+    'provenance.integrity-with-alg': 'Integrity digest ({alg})',
+    'provenance.recordIntegrity': 'Provenance digest',
+    'provenance.recordIntegrity-with-alg': 'Provenance digest ({alg})',
+    'provenance.recordedSource': 'Provenance source',
+    'provenance.location': 'Resolved location',
     'provenance.installed': 'Installed',
     'provenance.publisher': 'Publisher',
     'provenance.source': 'Source',
     'provenance.unverified': 'Publisher evidence has not been verified. Review the source before trusting.',
     'provenance.verified':
-      'Verified publisher evidence. Plugin code still runs with its declared permissions.',
+      'Verified publisher evidence. Enabled plugins still run trusted code; review the declared capabilities below.',
     'provenance.title': 'Source verification',
     'capability.source.path': 'Folder or archive path',
     'capability.source.url': 'Archive HTTPS URL',
@@ -51,8 +58,18 @@ export const trustCatalog: LocaleCatalog = {
     'capability.undeclared':
       'No capabilities declared. Undeclared activity will be recorded when it can be observed.',
     'capability.none': 'No capabilities requested.',
+    'capability.builtin':
+      'Included with this AGH. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
+    'capability.official':
+      'Signed official package. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
+    'capability.authored':
+      'Locally authored plugin. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
+    'capability.local':
+      'Local source plugin. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
     'capability.community':
-      'Community plugins run trusted code. These declarations are a review aid; existing sandbox and network policies still apply.',
+      'Third-party plugin. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
+    'capability.unknown':
+      'Source not reported by the host. Enabled plugins run trusted code; these declarations are a review aid, and existing sandbox and network policies still apply to host-controlled operations.',
     'capability.docs': 'Fix guide',
     'capability.network': 'Network hosts',
     'capability.exec': 'Process commands',
@@ -80,9 +97,13 @@ export const trustCatalog: LocaleCatalog = {
     'detail.docsEmpty': 'No documentation is available in this package.',
     'detail.switch.enable': 'Enable {name}',
     'detail.switch.disable': 'Disable {name}',
+    'fact.package-id': 'Package ID',
     'fact.integrity': 'Integrity',
+    'fact.capability-hash': 'Capability summary hash',
     'fact.contribution': 'Contributions',
     'fact.license': 'License',
+    'fact.extension-entries': 'Extension entries',
+    'fact.declared-slots': 'Declared slots',
     'fact.browser-slots': 'Browser slots registered in this session',
     'fact.no-browser-slots': 'No browser slots are registered',
     'fact.failure': 'Failure reason',
@@ -127,19 +148,37 @@ export const trustCatalog: LocaleCatalog = {
     'provenance.bundled': '随当前 AGH 提供：内容与本版本随附的副本一致。',
     'provenance.bundledSignature': '发布者签名未单独验证。随 AGH 提供不改变信任；请审阅它会获得的能力。',
 
-    'provenance.digest': '文件树摘要（SHA256）',
+    'provenance.digest': '文件树摘要',
+    'provenance.digest-with-alg': '文件树摘要（{alg}）',
+    'provenance.integrity': '完整性摘要',
+    'provenance.integrity-with-alg': '完整性摘要（{alg}）',
+    'provenance.recordIntegrity': '溯源摘要',
+    'provenance.recordIntegrity-with-alg': '溯源摘要（{alg}）',
+    'provenance.recordedSource': '溯源来源',
+    'provenance.location': '解析位置',
     'provenance.installed': '安装时间',
     'provenance.publisher': '发布者',
     'provenance.source': '来源',
     'provenance.unverified': '发布者证据尚未验证。信任前请审阅来源。',
-    'provenance.verified': '发布者证据已验证。插件代码仍以其声明的权限运行。',
+    'provenance.verified': '发布者证据已验证。启用后仍会执行受信任的代码；请审阅下方声明的能力。',
     'provenance.title': '来源验证',
     'capability.source.path': '文件夹或归档路径',
     'capability.source.url': '归档 HTTPS 地址',
     'capability.title': '它会获得什么',
     'capability.undeclared': '尚未声明能力；可观察到的未声明活动会被记录。',
     'capability.none': '未请求额外能力。',
-    'capability.community': '社区插件执行受信任的代码。这些声明用于审核；现有沙箱和网络策略仍然适用。',
+    'capability.builtin':
+      '随当前 AGH 内置提供。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
+    'capability.official':
+      '官方签名包。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
+    'capability.authored':
+      '本地创作插件。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
+    'capability.local':
+      '本地来源插件。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
+    'capability.community':
+      '第三方插件。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
+    'capability.unknown':
+      '后台未报告来源。启用后会执行受信任的代码；以上声明用于审阅，现有沙箱和网络策略仍适用于宿主管控的操作。',
     'capability.docs': '修复指南',
     'capability.network': '网络主机',
     'capability.exec': '进程命令',
@@ -167,9 +206,13 @@ export const trustCatalog: LocaleCatalog = {
     'detail.docsEmpty': '此软件包没有可用文档。',
     'detail.switch.enable': '启用 {name}',
     'detail.switch.disable': '停用 {name}',
+    'fact.package-id': '包标识',
     'fact.integrity': '完整性',
+    'fact.capability-hash': '能力摘要哈希',
     'fact.contribution': '贡献',
     'fact.license': '许可证',
+    'fact.extension-entries': '扩展入口',
+    'fact.declared-slots': '声明槽位',
     'fact.browser-slots': '本浏览器会话实际注册槽位',
     'fact.no-browser-slots': '当前没有已注册的浏览器槽位',
     'fact.failure': '失败原因',

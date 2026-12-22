@@ -78,7 +78,7 @@ export async function openTestHost(
   o: Pick<
     TestHostOptions,
     'allowed' | 'approval' | 'packageDirs' | 'presets' | 'profileInputs' | 'provider' | 'script' | 'seams'
-  > = {},
+  > & { tempBase?: string } = {},
 ): Promise<{
   host: Host
   dataDir: string
@@ -87,7 +87,7 @@ export async function openTestHost(
   addWorkspace(path: string): Promise<void>
   close(): Promise<void>
 }> {
-  const dataDir = mkdtempSync(join(tmpdir(), 'agnesd-'))
+  const dataDir = mkdtempSync(join(o.tempBase ?? tmpdir(), 'agnesd-'))
   const { host } = await createTestHost({
     dataDir,
     script: o.script ?? [say('hello')],

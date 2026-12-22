@@ -414,7 +414,7 @@ describe('decode count on the request-media paths', () => {
     mediaLimits,
   }
 
-  it('decodes each window image once per first-send step and once per restore', async () => {
+  it('verifies source and sanitized delivery for each first-send and restored image', async () => {
     const prepared = await prepareRequestMediaFromSurface({
       ...common,
       surface,
@@ -423,7 +423,7 @@ describe('decode count on the request-media paths', () => {
       auxiliaryVisionAvailable: false,
     })
     expect(prepared.selected).toHaveLength(3)
-    expect(decodes.count).toBe(3)
+    expect(decodes.count).toBe(6)
     decodes.count = 0
     const restored = await restoreRequestMediaFromLedger({
       ...common,
@@ -431,7 +431,7 @@ describe('decode count on the request-media paths', () => {
       ledgerEvents: ledger(surface),
     })
     expect(canonicalJson(restored.hashMaterial)).toBe(canonicalJson(prepared.hashMaterial))
-    expect(decodes.count).toBe(3)
+    expect(decodes.count).toBe(6)
   })
 
   it('never reuses a decode for candidates handed out of Core, so in-place mutation is caught', async () => {
@@ -440,7 +440,7 @@ describe('decode count on the request-media paths', () => {
       surface,
       lookupToolCalls: toolCallLookup(ledger(surface)),
     })
-    expect(decodes.count).toBe(3)
+    expect(decodes.count).toBe(6)
     decodes.count = 0
     const input = {
       mainModelInput: ['text', 'image'] as const,

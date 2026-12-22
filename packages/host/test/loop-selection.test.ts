@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_LOOP, resetChildAgentAllowlists } from '@agnes/core'
+import { DEFAULT_LOOP, resetChildAgentAllowlists, setChildAgentAllowlist } from '@agnes/core'
 import {
   type ChildAgentPluginContext,
   type ChildAgentProvider,
@@ -464,8 +464,14 @@ it('binds a third-party loop to configured, parent-owned continuable children wi
         registry = ctx.childAgents
         ctx.providers.register(loopKind, loop)
         ctx.providers.register(childAgentKind, provider)
+        expect(() =>
+          ctx.childAgents.setSessionAllowlist('loop-parent', {
+            providers: ['public-fixture'],
+            models: ['fast'],
+          }),
+        ).toThrow('E_CLOSED')
         for (const key of ['loop-parent', 'other-parent'])
-          ctx.childAgents.setSessionAllowlist(key, { providers: ['public-fixture'], models: ['fast'] })
+          setChildAgentAllowlist(key, { providers: ['public-fixture'], models: ['fast'] })
       },
     },
   })
@@ -508,7 +514,8 @@ it('binds a third-party loop to configured, parent-owned continuable children wi
     const foreign = contexts.get(other.key)?.children
     expect(await own?.list()).toEqual([expect.objectContaining({ id: 'child-1' })])
     await expect(foreign?.sendMessage('child-1', 'intrude')).rejects.toThrow('not owned')
-    registry?.setSessionAllowlist(parent.key, { providers: [] })
+    expect(() => registry?.setSessionAllowlist(parent.key, { providers: [] })).toThrow('E_CLOSED')
+    setChildAgentAllowlist(parent.key, { providers: [] })
     await expect(own?.start('allowlist changed', { model: 'fast' })).rejects.toThrow('E_UNSUPPORTED')
     expect(received).toHaveLength(2)
     const closing = parent.close()

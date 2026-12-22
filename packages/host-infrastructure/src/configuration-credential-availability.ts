@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ConfigAccount } from '@agnes/protocol'
 import {
   type CredentialStore,
@@ -71,4 +72,58 @@ export async function telemetryCredentialValues(
       )
     return [credential.accessToken, credential.refreshToken, credential.grantId]
   })
+}
+
+export function accountRef(entry: { id: string }, profile: string, id: string, revision: number): string {
+  const key = createHash('sha256').update(`${profile}/${id}`).digest('hex').slice(0, 24)
+  return `secret://${entry.id}/account-${key}-r${revision}`
+}
+
+export function credentialRef(entry: { id: string }, profile: string, revision: number): string {
+  const profileId = createHash('sha256').update(profile).digest('hex').slice(0, 16)
+  return `secret://${entry.id}/profile-${profileId}-r${revision}`
+}
+
+/** A replacement key can repair an unreadable credential, but cannot inherit its model preferences. */
+export async function catalogueConnection(
+  row: { credentialRef: string; baseUrl: string } | undefined,
+  baseUrl: string,
+  apiKey: string | undefined,
+  read: ReturnType<typeof configurationCredentialReader>,
+) {
+  const storedCredential = !row
+    ? null
+    : apiKey === undefined
+      ? await read(row.credentialRef)
+      : row.baseUrl === baseUrl
+        ? await read(row.credentialRef).catch(() => null)
+        : null
+  const sameConnection =
+    row?.baseUrl === baseUrl &&
+    (apiKey === undefined || (storedCredential?.kind === 'api-key' && storedCredential.value === apiKey))
+  return { sameConnection, storedCredential }
+}
+
+/** Publish the validated config after its credential, undoing only new, unreferenced staged keys. */
+export async function commitAccountCredential(input: {
+  store: Pick<CredentialStore, 'putApiKey' | 'remove'>
+  ref: string
+  key: string | undefined
+  referenced: boolean
+  fail: (error: unknown) => Error
+  publish: () => Promise<void>
+}) {
+  if (input.key !== undefined) {
+    try {
+      await input.store.putApiKey(input.ref, input.key)
+    } catch (error) {
+      throw input.fail(error)
+    }
+  }
+  try {
+    await input.publish()
+  } catch (error) {
+    if (input.key !== undefined && !input.referenced) await input.store.remove(input.ref)
+    throw error
+  }
 }

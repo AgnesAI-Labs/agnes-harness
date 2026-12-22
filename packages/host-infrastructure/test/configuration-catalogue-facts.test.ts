@@ -45,16 +45,11 @@ it("takes the catalogue of the provider at the account's exact address and proto
   )
 })
 
-it('elsewhere takes, per id, the input types every catalogue that knows it agrees on', async () => {
+it('does not infer another endpoint’s input modalities from matching IDs', async () => {
   const inputs = factsInputs(
     await catalogueFacts(providers, read, 'openai-completions', 'https://api.llm.sg/v1'),
   )
-  expect(Object.fromEntries(inputs)).toEqual({
-    // Two catalogues disagree: only what both allow.
-    shared: ['text'],
-    seen: ['text', 'image'],
-    plain: ['text'],
-  })
+  expect(Object.fromEntries(inputs)).toEqual({})
   // A provider whose accounts declare their own models has no catalogue to lend; an unreadable
   // catalogue is skipped; an id nobody knows is absent and keeps the text fallback.
   expect(inputs.has('declared-only')).toBe(false)
@@ -66,13 +61,7 @@ it('elsewhere takes, per id, the input types every catalogue that knows it agree
 
 it('takes the smallest context window and output allowance the catalogues that know an id agree on', async () => {
   const facts = await catalogueFacts(providers, read, 'openai-completions', 'https://api.llm.sg/v1')
-  expect(facts.get('shared')).toEqual({ input: ['text'], contextWindow: 200_000, maxTokens: 64_000 })
-  expect(facts.get('seen')).toEqual({ input: ['text', 'image'], contextWindow: 200_000, maxTokens: 65_536 })
+  expect(facts.get('shared')).toEqual({ contextWindow: 200_000, maxTokens: 64_000 })
+  expect(facts.get('seen')).toEqual({ contextWindow: 200_000, maxTokens: 65_536 })
   expect(facts.has('unknown')).toBe(false)
-  const seen = facts.get('seen')
-  if (!seen?.input) throw new Error('Expected known model input facts')
-  seen.input.push('text')
-  const fresh = await catalogueFacts(providers, read, 'openai-completions', 'https://api.llm.sg/v1')
-  expect(fresh.get('seen')?.input).toEqual(['text', 'image'])
-  expect(catalogues.vision?.find((model) => model.id === 'seen')?.input).toEqual(['text', 'image'])
 })

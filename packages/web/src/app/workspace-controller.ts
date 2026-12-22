@@ -92,7 +92,8 @@ export function createWorkspaceController(
     const legacy =
       workspace?.managedRole === 'legacy' ||
       (!workspace && context.selectedWorkspace?.managedRole === 'legacy')
-    remember(draftWorkspace(context.workspaceRows, context.selectedWorkspace, workspace))
+    const next = draftWorkspace(context.workspaceRows, context.selectedWorkspace, workspace)
+    remember(next)
     if ((legacy || !context.selectedWorkspace) && !currentChats(context.workspaceRows))
       dialog.update({ error: context.t('app.newSession.currentChatsUnavailable') })
   }

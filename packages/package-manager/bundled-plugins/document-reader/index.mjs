@@ -154,7 +154,10 @@ export const documentReader = {
                 'DOCUMENT_IMAGE_UNAVAILABLE',
                 'This runtime cannot save page images. Use mode=text for text extraction.',
               )
-            const ref = await context.artifacts.put(result.image, { mime: 'image/png', name: 'pdf-page' })
+            const stage = context[Symbol.for('agnes.context.stageResultImage')]
+            const ref = stage
+              ? stage(result.image, 'image/png')
+              : await context.artifacts.put(result.image, { mime: 'image/png', name: 'pdf-page' })
             context.signal.throwIfAborted()
             if (closed) throw fail('DOCUMENT_READER_DISABLED', 'The document plugin is disabled.')
             content.push({ type: 'image', ref, mime: 'image/png' })

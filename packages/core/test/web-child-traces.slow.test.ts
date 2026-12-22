@@ -234,10 +234,12 @@ describe('web projections embed child traces on the owner span', () => {
     // Only the child's creation rows exist so far: no child turn is embedded yet.
     expect(subagentSpan(upserted(p1), handle.key)?.children ?? []).toEqual([])
 
-    // The child writes all its rows; the parent's only event after that is the child's cost row.
+    // The child's final batch advances the parent journal and drives the web patch.
     const before = parent.lastSeq
     await handle.run('child work')
-    expect(parent.lastSeq).toBe(before + 1)
+    expect(
+      (await parent.scan({ fromSeq: before + 1, toSeq: parent.lastSeq, limit: 3 })).map((row) => row.type),
+    ).toEqual(['subagent/cost', 'x/core/subagent-cost-detail'])
     const p2 = upserted(await parent.projectUIPatch(uptoOf(p1), undefined, { surface: 'web' }))
     const nested = subagentSpan(p2, handle.key)
     expect(nested?.children[0]?.status).toBe('completed')

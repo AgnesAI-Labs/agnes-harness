@@ -116,7 +116,7 @@ function safeBackendMessage(code: string): string {
           'The delete preflight failed, so the skill was not changed. Check the path, version, and local delete support. Windows network-share paths are not supported yet.',
         SKILL_STALE: 'The skill source has not refreshed successfully. Refresh it and try again.',
         SKILL_REMOVED: 'This skill is being permanently deleted and cannot be enabled again.',
-        RESOURCE_BUSY: 'This skill is already handling another operation. Wait for it to finish.',
+        RESOURCE_BUSY: 'This resource is already handling another operation. Wait for it to finish.',
         SKILL_DELETE_NOT_CANCELLABLE: 'A permanent delete cannot be cancelled after it starts.',
         REVISION_CONFLICT: 'Another operation updated this resource. Refresh and check the latest version.',
         MCP_NOT_FOUND: 'The MCP definition does not exist or has been removed.',

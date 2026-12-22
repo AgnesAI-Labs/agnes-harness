@@ -1,5 +1,10 @@
 import type { ArtifactRef, SessionDeliverableSource, UINode, UITimeline, UITurn } from '@agnes/protocol'
-import { validateAgainst } from '@agnes/protocol'
+import {
+  generatedMediaDeliverables,
+  isSessionDeliverableTool,
+  parseSessionDeliverableFiles,
+  validateAgainst,
+} from '@agnes/protocol'
 import {
   UiArtifactFileData,
   type UiArtifactStatus,
@@ -76,17 +81,10 @@ export function surfaceDeliverables(
 export function deliveredFiles(
   value: unknown,
 ): { name: string; description: string; artifact: ArtifactRef }[] {
-  if (!Array.isArray(value)) return []
-  return value.flatMap((item: unknown) => {
-    if (!item || typeof item !== 'object') return []
-    const file = item as Record<string, unknown>
-    const parsed = validateAgainst<UiArtifactFileData>(UiArtifactFileData, {
-      name: file.name,
-      description: file.description,
-      artifact: file.ref,
-    })
-    return parsed.ok ? [parsed.value] : []
-  })
+  return (parseSessionDeliverableFiles({ deliverables: value })?.files ?? []).map(({ ref, ...file }) => ({
+    ...file,
+    artifact: ref,
+  }))
 }
 
 type PresentResult = {
@@ -96,7 +94,7 @@ type PresentResult = {
   owner?: string
 }
 
-/** One durable present call with a result, in the order the projection lists tool calls. */
+/** One durable deliverable call with a result, in the order the projection lists tool calls. */
 type PresentSource = Readonly<{
   callSeq: number
   resultSeq: number
@@ -110,7 +108,7 @@ const DELIVERABLES_METHOD = '_agnes/v1/session.deliverables'
 /** A listed file surface the deliverables read cannot file under a turn; the projection can. */
 class SurfaceTurnUnknown extends Error {}
 
-/** Between refreshes only node identity, turn bounds and present calls are needed to apply patches. */
+/** Between refreshes only node identity, turn bounds and deliverable calls are needed to apply patches. */
 function retained(timeline: UITimeline): UITimeline {
   const { sessionId, generation, upto, opState } = timeline
   return {
@@ -119,7 +117,7 @@ function retained(timeline: UITimeline): UITimeline {
     upto,
     opState,
     nodes: timeline.nodes.map((node) =>
-      node.kind === 'tool' && node.name === 'present'
+      node.kind === 'tool' && isSessionDeliverableTool(node.name)
         ? ({
             id: node.id,
             kind: node.kind,
@@ -295,30 +293,36 @@ async function readPresent(
   resultSeq: number,
 ): Promise<PresentResult> {
   const detail = await session.readToolDetail(node.seq, resultSeq)
-  return presentResult(detail.result?.structured, node.toolUseId)
+  const name = node.name
+  const structured =
+    name === 'present'
+      ? detail.result?.structured
+      : detail.result && isSessionDeliverableTool(name) && name !== 'present'
+        ? generatedMediaDeliverables(name, detail.result, 'main', detail.result.artifactRefs ?? [])
+        : undefined
+  return presentResult(structured, node.toolUseId)
 }
 
-/** The display data a present result recorded; older results keep it only in their surface. */
+/** The display data a deliverable result recorded; older results keep it only in their surface. */
 async function presentResult(
   structured: SessionDeliverableSource['structured'],
   toolUseId: string,
 ): Promise<PresentResult> {
-  const data = structured && typeof structured === 'object' && !Array.isArray(structured) ? structured : {}
+  const data = parseSessionDeliverableFiles(structured)
   const surfaceId =
-    typeof data.surfaceId === 'string'
-      ? data.surfaceId
-      : 'card-' +
-        Array.from(
-          new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(toolUseId))),
-          (byte) => byte.toString(16).padStart(2, '0'),
-        )
-          .join('')
-          .slice(0, 48)
+    data?.surfaceId ??
+    'card-' +
+      Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(toolUseId))),
+        (byte) => byte.toString(16).padStart(2, '0'),
+      )
+        .join('')
+        .slice(0, 48)
   return {
     surfaceId,
-    rows: deliveredFiles(data.deliverables),
-    ...(typeof data.laneId === 'string' ? { laneId: data.laneId } : {}),
-    ...(typeof data.owner === 'string' ? { owner: data.owner } : {}),
+    rows: (data?.files ?? []).map(({ ref, ...file }) => ({ ...file, artifact: ref })),
+    ...(data?.laneId === undefined ? {} : { laneId: data.laneId }),
+    ...(data?.owner === undefined ? {} : { owner: data.owner }),
   }
 }
 
@@ -328,7 +332,7 @@ async function readDeliverables(
   presents: Map<string, PresentResult>,
 ): Promise<DeliverableRecord[]> {
   const sources = timeline.nodes.flatMap((node): PresentSource[] => {
-    if (node.kind !== 'tool' || node.name !== 'present' || !node.resultSeq) return []
+    if (node.kind !== 'tool' || !isSessionDeliverableTool(node.name) || !node.resultSeq) return []
     const key = `${timeline.generation}:${node.seq}:${node.resultSeq}`
     const resultSeq = node.resultSeq
     const turnId = turnOf(timeline.turns, node.seq)

@@ -20,18 +20,24 @@ export const isBuiltinHomeEntry = (entry: object): boolean => builtinEntries.has
 export const BUILTIN_HOME_ENTRIES: readonly string[] = ['plugins', 'agents', 'automation', 'mhs', 'rsi']
 
 /** Drafts waiting for review: the count beside the plugins entry. */
-function pendingReviewBadge(): HomeEntryBadge & { refresh(): void } {
+function pendingReviewBadge(): HomeEntryBadge & { refresh(): void; dispose(): void } {
   let count = 0
   let reading = false
+  let queued = false
+  let active = true
   const listeners = new Set<() => void>()
   const refresh = () => {
-    if (reading) return
+    if (!active) return
+    if (reading) {
+      queued = true
+      return
+    }
     reading = true
     void homeAdmin()
       .then(({ api }) => api.candidatesList())
       .then((list) => {
         const next = list.candidates.filter((item) => item.state === 'review').length
-        if (next === count) return
+        if (!active || queued || next === count) return
         count = next
         for (const listener of listeners) listener()
       })
@@ -39,10 +45,17 @@ function pendingReviewBadge(): HomeEntryBadge & { refresh(): void } {
       .catch(() => undefined)
       .finally(() => {
         reading = false
+        if (queued) {
+          queued = false
+          refresh()
+        }
       })
   }
   return {
     refresh,
+    dispose: () => {
+      active = false
+    },
     getSnapshot: () => count,
     subscribe(listener) {
       listeners.add(listener)
@@ -112,9 +125,17 @@ export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => vo
   const onVisible = () => {
     if (document.visibilityState === 'visible') pending.refresh()
   }
+  const reviewEvents = [
+    'agnes:candidate-count-changed',
+    'agnes:candidates-changed',
+    'agnes:plugins-invalidated',
+  ]
+  for (const event of reviewEvents) window.addEventListener(event, pending.refresh)
   document.addEventListener('visibilitychange', onVisible)
   pending.refresh()
   return () => {
+    pending.dispose()
+    for (const event of reviewEvents) window.removeEventListener(event, pending.refresh)
     document.removeEventListener('visibilitychange', onVisible)
     for (const dispose of disposers) dispose()
   }

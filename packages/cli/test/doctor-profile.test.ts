@@ -142,10 +142,10 @@ describe('profile and platform doctor', () => {
           headers: { 'content-type': 'application/json' },
         })) as typeof globalThis.fetch
       const configuration = createConfigurationService({ home: d.home, profile: 'local-dev', request })
-      model = (await configuration.test({ providerId: 'deepseek' })).models[0]?.id ?? ''
-      if (!model) throw new Error('deepseek catalogue is empty')
+      model = (await configuration.test({ providerId: 'openai' })).models[0]?.id ?? ''
+      if (!model) throw new Error('openai catalogue is empty')
       await configuration.save({
-        providerId: 'deepseek',
+        providerId: 'openai',
         apiKey: 'sk-test-value',
         model,
         expectedRevision: 0,

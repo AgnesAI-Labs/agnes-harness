@@ -6,7 +6,7 @@ export function usage(locale = 'en'): string {
     'agh [prompt] [--profile <p>] [--cwd <dir>] [--new | --continue | --resume <id>] [--no-alt-screen]',
     '      [--worktree[=<name>]] [--add-dir <dir>]... [--connect <t>] [--model <slot>=<route>/<model>] [--agent <package#agent> | --loop <id>@<version>]',
     'agh [prompt] [--tools <a,b>] [--disallowed-tools <c,d>]      limit the session to (or take away) exact tool names; a session can only be narrowed',
-    'agh -p [prompt] [--prompt <text>] [--mode text|json|stream-json] [--output-schema <file>] [--max-budget <credits>] [--max-turns <n>] [--timeout <seconds>] [--output-file <file>] [--ephemeral|--standalone]',
+    'agh -p [prompt] [--prompt <text>] [--mode text|json|stream-json] [--output-schema <file>] [--max-budget <credits>] [--max-turns <n>] [--timeout <seconds>] [--output-file <file>] [--ephemeral|--standalone|--keep-background-jobs]',
     'agh (--ephemeral|--standalone) [--safe-mode] [--ignore-rules] ...      private host that skips custom commands and installed plugins',
     'agh --mode acp [--profile <p> | --connect <t>] [--ephemeral]      agh acp ... (alias)',
     'agh runtime reconcile <resource> --extension <row-id> [--operation <id>] [--answer allow|reject]',
@@ -56,6 +56,7 @@ export function usage(locale = 'en'): string {
     'agh mcp list|get|add|update|remove|test|enable|disable|status|reconnect|tools|login|logout ...',
     'agh completion bash|zsh|fish        Print a shell completion script',
     'agh consent DISABLED|LOCAL|ANON|FULL',
+    'agh stats cache [--session <key>] [--since <iso>] [--json]',
     'agh stats deviation [--json]        agh config [--connect <t>]        agh conformance gateway [--json]',
     'agh web [--port <n>] [--home <dir>] [--profile <p>] [--cwd <dir>]   agh start (same stack)',
     'agh daemon start|stop|status [...]',
@@ -63,7 +64,7 @@ export function usage(locale = 'en'): string {
     locale === 'zh-CN'
       ? '高级：运行配置与组合（Bundle / Preset）'
       : 'Advanced: run configuration and composition (Bundle / Preset)',
-    'agh [prompt] --preset <name> [--permission <level>]     agh config dump [--profile <name>] [--preset <name>]',
+    'agh [prompt] [--bundle <package#id>]... [--preset <name>] [--permission <level>]     agh config dump [--profile <name>] [--preset <name>]',
     'agh [prompt] --append-system-prompt <text> | --append-system-prompt-file <file>   (new sessions only)',
     'agh run --bundle <package#id|path> --input <file|-> --json [--batch]',
   ].join('\n')

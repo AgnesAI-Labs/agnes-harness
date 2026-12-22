@@ -65,12 +65,8 @@ export function nodeView(host: NodeViewHost): (node: UINode) => Component {
     if (node.kind === 'assistant') return assistantView(node, ansi, locale)
     if (node.kind === 'user') {
       const text = nodeText(node)
-      const message = new UserMessage(
-        text.startsWith('you: ') ? text.slice('you: '.length) : text,
-        ansi,
-        host.theme,
-        host.accent,
-      )
+      if (!text.startsWith('you: ')) return new Text(escapeControl(text))
+      const message = new UserMessage(text.slice('you: '.length), ansi, host.theme, host.accent)
       const pictures = host.images?.blocks(node) ?? []
       return pictures.length > 0 ? new WithImages(message, pictures) : message
     }

@@ -178,3 +178,16 @@ it('supports frozen factory ports without bypassing startup or losing close clea
   expect(bindings.entries()).toEqual([])
   expect(Object.isFrozen(port)).toBe(true)
 })
+
+it('accepts a non-empty session owner in the canonical reference and refuses an empty or non-string one', () => {
+  const bindings = new ExtensionSessions()
+  const session = { key: 's', lane: 'main', workspaceRoot: '/workspace' } as unknown as SessionImpl
+  const open = (principal: unknown) =>
+    bindings.factory(
+      () => Object.freeze({ key: 's', lane: 'main', workspaceRoot: '/workspace', principal }) as never,
+      () => ({ ...noopHooks }),
+    )(session)
+  expect(() => open('local')).not.toThrow()
+  expect(() => open('')).toThrow('invalid canonical session reference')
+  expect(() => open(7)).toThrow('invalid canonical session reference')
+})

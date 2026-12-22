@@ -8,8 +8,14 @@ import {
 } from '@agnes/protocol'
 import { BundleLaunch as LaunchSchema } from '@agnes/protocol/gen/extension-manifest'
 import { CompositionPatch as PatchSchema } from '@agnes/protocol/gen/profile'
+import { invalidManifestField } from './authoring-diagnostics.js'
+import { PackageError } from './errors.js'
 
 export type PackageBundleDocument = {
+  /** Names of instruction-only skills under skills/<name>/SKILL.md, scoped to main sessions. */
+  mainSkills?: string[]
+  /** When true, sessions cannot switch into or out of this bundle's custom launch preset mid-session. */
+  lockPreset?: boolean
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
@@ -44,10 +50,24 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
     if (
       !ID.test(name) ||
       !map(raw) ||
-      Object.keys(raw).some((k) => !['extends', 'profile', 'presets', 'launch'].includes(k))
+      Object.keys(raw).some(
+        (k) => !['extends', 'profile', 'presets', 'launch', 'mainSkills', 'lockPreset'].includes(k),
+      )
     )
       fail(`invalid bundle ${name}`)
     const doc = raw as Record<string, unknown>
+    if (doc.lockPreset !== undefined && typeof doc.lockPreset !== 'boolean')
+      fail(`invalid lockPreset in ${name}`)
+    if (
+      doc.mainSkills !== undefined &&
+      (!Array.isArray(doc.mainSkills) ||
+        doc.mainSkills.length > 64 ||
+        new Set(doc.mainSkills).size !== doc.mainSkills.length ||
+        doc.mainSkills.some(
+          (id) => typeof id !== 'string' || id.length > 128 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id),
+        ))
+    )
+      fail(`invalid mainSkills in ${name}: use unique kebab-case Skill names`)
     if (
       doc.extends !== undefined &&
       (!Array.isArray(doc.extends) ||
@@ -69,12 +89,20 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
       if (p.composition?.providers) fail(`preset ${id}: select providers in the preset's providers table`)
     }
     if (doc.launch !== undefined) {
-      if (!validateAgainst(LaunchSchema, doc.launch).ok) fail(`invalid launch in ${name}`)
+      if (!validateAgainst(LaunchSchema, doc.launch).ok)
+        throw invalidManifestField(`agnes.bundles.${name}.launch`)
       const launch = doc.launch as BundleLaunch
       for (const value of Object.values(launch.prompt?.text ?? {}))
         if (new TextEncoder().encode(value).byteLength > 16384 || /secret:\/\//i.test(value))
           fail(`invalid draft prompt in ${name}`)
     }
+    if (
+      doc.lockPreset === true &&
+      (!(doc.launch as BundleLaunch | undefined)?.preset ||
+        !map(doc.presets) ||
+        !Object.hasOwn(doc.presets, (doc.launch as BundleLaunch).preset))
+    )
+      fail(`lockPreset in ${name} requires launch.preset defined in presets`)
     const id = `${packageId}#${name}`
     result[id] = Object.freeze({
       id,
@@ -88,6 +116,7 @@ export function parsePackageBundleContract(packageId: string, input: unknown): P
 export type StaticPreflight = {
   level: 'structural' | 'static-references' | 'deployment-dependent' | 'refused'
   reasons: string[]
+  diagnostics?: unknown[]
   next: 'resolve-static-references' | 'validate-deployment' | 'review-trust' | 'fix-declaration'
 }
 
@@ -208,6 +237,9 @@ export function preflightPackageBundles(input: {
     return {
       level: 'refused',
       reasons: [error instanceof Error ? error.message : 'invalid declaration'],
+      ...(error instanceof PackageError && Array.isArray(error.detail.diagnostics)
+        ? { diagnostics: error.detail.diagnostics }
+        : {}),
       next: 'fix-declaration',
     }
   }

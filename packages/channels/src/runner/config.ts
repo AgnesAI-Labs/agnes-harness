@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import type { ChannelUnboundPolicy } from '@agnes/extension-api'
 import type { ChannelManifest } from '@agnes/protocol'
 import { windowsReadPrivateTextSync } from '@agnes/system-node'
 import { parse as parseYaml } from 'yaml'
@@ -23,6 +24,7 @@ export type RunnerConfig = {
   requireMention: boolean
   ackReaction: 'all' | 'direct' | 'group-all' | 'group-mentions' | 'off'
   workspace: string
+  unboundPolicy?: ChannelUnboundPolicy
   outbound: { costLine: boolean; webUrl?: string }
   directory: { sync: string | false }
   healthz: { enabled: boolean; port: number }

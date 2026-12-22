@@ -142,6 +142,13 @@ describe('remote-catalog-source', () => {
     expect(selected.directory).toBeTruthy()
     expect(isSkillBundlePath('references/模板.md')).toBe(true)
     expect(isSkillBundlePath('references/../escape.md')).toBe(false)
+    expect(isSkillBundlePath('notes/Quick Start (中文).md')).toBe(true)
+    expect(isSkillBundlePath('My Notes (1).vue')).toBe(true)
+    expect(isSkillBundlePath('file .md')).toBe(false)
+    expect(isSkillBundlePath(' leading.md')).toBe(false)
+    expect(isSkillBundlePath('trailing.md ')).toBe(false)
+    expect(isSkillBundlePath('.hidden.md')).toBe(false)
+    expect(isSkillBundlePath('hidden.md.')).toBe(false)
     // Non-contentOnly plugin extraction still requires package.json.
     await expect(
       fetchSource(parseSource(`file:${archive.replaceAll('\\', '/')}`), join(dir, 'as-plugin'), { cwd: dir }),

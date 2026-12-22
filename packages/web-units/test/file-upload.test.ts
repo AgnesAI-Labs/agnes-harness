@@ -108,6 +108,25 @@ it.each([
   expect(fetch).not.toHaveBeenCalled()
 })
 
+it.each(['start', 'finish'])('rejects a file-only %s receipt for a requested image', async (stage) => {
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    const { operation } = JSON.parse(String(init.body))
+    return response(operation === stage ? { attachment } : { offset: 0 })
+  })
+  await expect(
+    uploadFile(
+      new File([], 'image.png', { type: 'image/png' }),
+      'session',
+      'upload',
+      { ...limits, allowedMimeTypes: [] },
+      new AbortController().signal,
+      () => undefined,
+      'original',
+      'image',
+    ),
+  ).rejects.toMatchObject({ code: 'ATTACHMENT_MODEL_UNSUPPORTED' })
+})
+
 it('retries a busy chunk on 250, 500, 1000 and 2000 ms, then surfaces the error', async () => {
   vi.useFakeTimers()
   let chunks = 0

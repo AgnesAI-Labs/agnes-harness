@@ -176,6 +176,7 @@ async function mountExtensions(ctx: AssemblyContext, f: Foundation, t: Tree, c: 
     proc: f.proc,
     kernel,
     kernelStage: c.kernelStage,
+    providerStage: c.providerStage,
     rowHosts: t.rowHosts,
     runtimeTarget: t.runtimeTarget,
     ecosystem: t.ecosystem,
@@ -222,8 +223,6 @@ function publish(
   e: Extensions,
   timing: Readonly<{ reason: string; durationMs: number; stages: Readonly<Record<string, number>> }>,
 ): Assembled {
-  const { deps } = ctx
-  const { adapters } = f.proc
   const { pluginTree, publisher } = t.runtimeTarget
   const { rowExtensions } = t.rowHosts
   const { managed, builtinRows } = e.host
@@ -234,21 +233,23 @@ function publish(
       rowExtensions.replacedBy,
     )
   ctx.say('host.ready', { hash: ctx.profile.hash, extensions: extensionStatus().length, ...timing })
-  const { servicesInvocation, sessionConfiguration, profileServices, pairing } = createHostServices(ctx, {
-    proc: f.proc,
-    kernel: c.kernelStage.kernel,
-    host: e.host,
-    publishProfileCurrent: t.runtimeTarget.publishProfileCurrent,
-    seams: t.seams,
-    refinement: t.ecosystem.refinement,
-  })
+  const { servicesInvocation, sessionConfiguration, profileServices, pairing, bindingApprovals } =
+    createHostServices(ctx, {
+      proc: f.proc,
+      kernel: c.kernelStage.kernel,
+      host: e.host,
+      modelCatalog: c.providerStage.sessionModelCatalog,
+      publishProfileCurrent: t.runtimeTarget.publishProfileCurrent,
+      seams: t.seams,
+      refinement: t.ecosystem.refinement,
+    })
   return {
     memory: c.kernelStage.memory,
     savedParagraphs: t.ecosystem.refinement.workspace.paragraphs,
     activationBarrier: ctx.activationBarrier,
     approvalGrants: t.approvalGrantControl.management,
     profileServices,
-    ...channelControls(f.proc, ctx.profile.name, pairing, ctx.deps.log),
+    ...channelControls(ctx, f.proc, { pairing, bindingApprovals }, c.kernelStage.kernel, t),
     serviceBinding: (names) => e.host.services.binding(names),
     callService: servicesInvocation.call,
     inspectService: servicesInvocation.inspect,
@@ -272,7 +273,7 @@ function publish(
     },
     observeSession: c.hooks.observeSession,
     ...(c.hooks.observability ? { observability: c.hooks.observability } : {}),
-    ...(deps.referenceLimits ? { referenceLimits: deps.referenceLimits } : {}),
+    ...(ctx.deps.referenceLimits ? { referenceLimits: ctx.deps.referenceLimits } : {}),
     providers: { catalog: () => pluginTree.root.providers.catalog() },
     seamBindings: () => t.bootRows.boundSeams(),
     modelAdapterCatalog: () => modelAdapterCatalog(pluginTree.root),
@@ -286,10 +287,10 @@ function publish(
     sessionCapabilities: c.capabilities.sessionCapabilities,
     captureSessionCapabilities: c.capabilities.captureSessionCapabilities,
     applyModelProfile: c.providerStage.applyModelProfile,
-    presets: f.presets.presets,
+    ...f.presets.published,
     ...(ctx.deps.retainedModelBootstrap ? { retainedModelBootstrap: true } : {}),
     runtimes: c.runtimes,
-    adapters,
+    adapters: f.proc.adapters,
     lockedPackageMutations: f.proc.lockedPackageMutations,
     computerUse: t.computerUse.status,
     get computerUseArtifactGc() {

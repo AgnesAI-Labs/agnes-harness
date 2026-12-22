@@ -20,7 +20,7 @@ type LedgerReader = {
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8')
 
 /**
- * One page of `present` sources whose result is after `afterSeq`, read at the head inside the process
+ * One page of durable deliverable sources whose result is after `afterSeq`, read at the head inside the process
  * that holds the ledger. A page holds at most `limit` items and one tool-detail page of JSON; a cut
  * page ends at its last item's result, which is where the next page starts.
  */

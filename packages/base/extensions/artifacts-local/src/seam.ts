@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ArtifactRef, ArtifactsSeam } from '@agnes/core'
+import type { AttachmentReceipt, AttachmentScope } from '@agnes/extension-api'
+import type { ResultImageHold } from '@agnes/extension-api/seams'
 import { AttachmentError } from '@agnes/protocol'
 import type { SeamFactory } from '../../../src/seam-init.js'
 import { createAttachmentStore } from './attachments.js'
@@ -53,6 +55,38 @@ export const artifactsLocal: SeamFactory<ArtifactsSeam> = async (ctx) => {
     `${ctx.profile.dataDir}/${ARTIFACTS}/${sha256.slice(0, 2)}/${sha256}`
   const jobs = createJobRunner(ctx)
   const seam: ArtifactsSeam = {
+    resultImages(session, lane) {
+      const scope = createHash('sha256')
+        .update(JSON.stringify([session, lane]))
+        .digest('hex')
+      const holds = ctx.adapters.storage.namespace('result-image-holds-' + scope)
+      const pending = () => (holds.get('pending') as ResultImageHold[] | undefined) ?? []
+      return {
+        hold(batch, images) {
+          holds.transaction(() => {
+            const existing = pending()
+            if (existing.some((b) => b.id === batch.id)) throw new Error('duplicate result image hold')
+            for (const [i, image] of images.entries())
+              holds.set(batch.id + '/' + i, Buffer.from(image).toString('base64'))
+            holds.set('pending', [...existing, batch])
+          })
+        },
+        pending,
+        read(id, index) {
+          const data = holds.get(id + '/' + index)
+          if (typeof data !== 'string') throw new Error('missing result image bytes')
+          return Buffer.from(data, 'base64')
+        },
+        release(batch) {
+          holds.transaction(() => {
+            for (const i of batch.refs.keys()) holds.delete(batch.id + '/' + i)
+            const remaining = pending().filter((b) => b.id !== batch.id)
+            if (remaining.length) holds.set('pending', remaining)
+            else holds.delete('pending')
+          })
+        },
+      }
+    },
     async put(bytes, meta) {
       const sha256 = createHash('sha256').update(bytes).digest('hex')
       const at = pathOf(sha256)
@@ -107,6 +141,16 @@ export const artifactsLocal: SeamFactory<ArtifactsSeam> = async (ctx) => {
       }
       return ref
     },
+    async available(ref) {
+      const identity = snapshotArtifactIdentity(ref)
+      try {
+        const stat = await fs.stat(pathOf(identity.sha256))
+        return stat.kind === 'file' && stat.size === identity.size
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ENOENT') return false
+        throw error
+      }
+    },
     async get(ref) {
       // The digest is also a path component. Reject malformed identities before touching dataFs so
       // a caller cannot turn an ArtifactRef into an alternate path within the data directory.
@@ -151,11 +195,29 @@ export const artifactsLocal: SeamFactory<ArtifactsSeam> = async (ctx) => {
       ? (artifact, source, signal) => putStream(artifact.sha256, artifact.size, source, signal)
       : undefined,
   )
-  attachments.imageVersion = imageVersions(
-    attachments,
-    seam,
-    ctx.adapters.storage.namespace('attachment-images-v1'),
-  )
-  Object.assign(seam, { attachments })
+  const derived = createAttachmentStore(ctx.adapters.storage.namespace('attachment-renditions-v1'), seam)
+  const delivery = {
+    ...attachments,
+    imageVersion: imageVersions(derived, seam, ctx.adapters.storage.namespace('attachment-images-v1')),
+    async confirm(scope: AttachmentScope, id: string) {
+      await attachments.confirm(scope, id)
+      await derived.confirm(scope, id)
+    },
+    async discard(scope: AttachmentScope, id: string) {
+      await attachments.discard(scope, id)
+      await derived.discard(scope, id)
+    },
+    async authorize(scope: AttachmentScope, receipt: AttachmentReceipt, signal: AbortSignal) {
+      return (
+        (await attachments.authorize(scope, receipt, signal)) || derived.authorize(scope, receipt, signal)
+      )
+    },
+    async pendingRoots() {
+      const a = await attachments.pendingRoots(),
+        b = await derived.pendingRoots()
+      return { complete: a.complete && b.complete, roots: [...a.roots, ...b.roots] }
+    },
+  }
+  Object.assign(seam, { attachments: delivery })
   return seam
 }

@@ -88,6 +88,9 @@
   "packages/sdk/src/branding.ts": {
     "color:#5e57fe": 1
   },
+  "packages/desktop/src/main.mjs": {
+    "color:#00000000": 1
+  },
   "packages/web/public/styles/01-tokens.css": {
     "color:#ffffff": 1,
     "color:#fbfaf8": 1,

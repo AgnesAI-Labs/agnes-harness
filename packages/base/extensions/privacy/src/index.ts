@@ -82,6 +82,7 @@ export function createSessionEgressGate(
     paths: rules.paths === undefined ? DEFAULT_RULES.paths : rules.paths,
     custom: rules.custom ?? DEFAULT_RULES.custom,
   }
+  redact('', resolvedRules) // Reject unsupported expressions before admitting any egress.
   const gate: EgressGate = {
     get active() {
       return state.active

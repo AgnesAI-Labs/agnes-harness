@@ -1,4 +1,5 @@
 import { CoreError } from '@agnes/core-common/types'
+import { processReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import {
   SLOT_NAMES,
   validateAgainst,
@@ -6,16 +7,33 @@ import {
   type RequestMessage as WireMessage,
 } from '@agnes/protocol'
 import { RequestBody as WireSchema } from '@agnes/protocol/gen/model'
+import { inheritDelegatedModelMessages, markHighResolutionToolImage } from '@agnes/protocol/input-author'
 import {
   auxiliaryVisionSettledForProvider,
   requestMediaForProvider,
   requestMemoryRevision,
 } from './derive.js'
+import { legacyImageIndex, legacyImageLabel } from './legacy-image-surface.js'
 import { isLedgerRequest, type LedgerRequest, type RequestMessage } from './mint.js'
 
 type ProviderMediaBlock =
   | Readonly<{ type: 'text'; text: string }>
   | Readonly<{ type: 'image'; data: string; mimeType: string }>
+
+type MediaPair = { index: number; blocks: ProviderMediaBlock[] }
+
+// This evidence stays in process. A copied wire, extra occurrence or replaced block cannot
+// turn arbitrary inline pixels into an exemption from the artifact manifest check.
+const legacyWires = new WeakMap<
+  WireBody,
+  { session: string; hash: string; images: readonly (object | undefined)[] }
+>()
+export function isVerifiedInlineToolImage(wire: WireBody, ordinal: number, block: object) {
+  const proof = legacyWires.get(wire)
+  return (
+    proof?.session === wire.sessionKey && proof.hash === wire.derivedHash && proof.images[ordinal] === block
+  )
+}
 
 /**
  * The one conversion from the request core derives to the request the model seam takes.
@@ -46,13 +64,13 @@ export function toProviderRequest(
     !auxiliaryVisionSettledForProvider(req, o.sessionKey, o.derivedHash)
   )
     throw new CoreError('E_ENVELOPE', 'auxiliary request media requires Core image-slot settlement')
-  const mediaBySeq = new Map<number, ProviderMediaBlock[]>()
+  const mediaBySeq = new Map<number, MediaPair[]>()
   for (const image of requestMedia?.header.route === 'native-image' ? requestMedia.selected : []) {
     const blocks = mediaBySeq.get(image.nodeSeq) ?? []
-    blocks.push(
-      { type: 'text', text: image.untrustedLabel },
-      { type: 'image', data: image.data, mimeType: image.mimeType },
-    )
+    const pixels = { type: 'image' as const, data: image.data, mimeType: image.mimeType }
+    if (image.sourceTool !== 'computer_use' && Math.max(image.width, image.height) > 1456)
+      markHighResolutionToolImage(pixels)
+    blocks.push({ index: image.blockIndex, blocks: [{ type: 'text', text: image.untrustedLabel }, pixels] })
     mediaBySeq.set(image.nodeSeq, blocks)
   }
   // Not silently rewritten to 'primary': the slot decides which model answers and which budget the
@@ -96,7 +114,7 @@ export function toProviderRequest(
     messages: req.messages.map((message) => {
       const media = mediaBySeq.get(message.seq) ?? []
       if (media.length > 0) mediaBySeq.delete(message.seq)
-      return toWireMessage(message, media)
+      return toWireMessage(message, media, o.sessionKey)
     }),
     tools: req.tools.map((t) => ({
       name: t.name,
@@ -110,10 +128,20 @@ export function toProviderRequest(
     throw new CoreError('E_ENVELOPE', 'request media has no matching tool-result message')
   const checked = validateAgainst<WireBody>(WireSchema, body)
   if (!checked.ok) throw new CoreError('E_ENVELOPE', 'derived request does not match provider wire schema')
+  inheritDelegatedModelMessages(req.messages, checked.value.messages)
+  const images = checked.value.messages.flatMap((m) =>
+    m.content.flatMap((b) =>
+      b.type === 'image'
+        ? [m.role === 'tool_result' && legacyImageIndex(b) !== undefined ? Object.freeze(b) : undefined]
+        : [],
+    ),
+  )
+  if (images.some(Boolean))
+    legacyWires.set(checked.value, { session: o.sessionKey, hash: o.derivedHash, images })
   return checked.value
 }
 
-function toWireMessage(m: RequestMessage, media: readonly ProviderMediaBlock[]): WireMessage {
+function toWireMessage(m: RequestMessage, media: readonly MediaPair[], session: string): WireMessage {
   if (m.role === 'tool') {
     // Core carries one tool result per message; the wire shape names the call on the message
     // itself, and the text — envelope and all — becomes its single content block.
@@ -122,15 +150,21 @@ function toWireMessage(m: RequestMessage, media: readonly ProviderMediaBlock[]):
     // shown a result that answers nothing is worse than a turn that stops with a reason.
     if (first?.type !== 'tool_result')
       throw new CoreError('E_ENVELOPE', 'tool message without a tool_result block', { seq: m.seq })
-    if (m.content.length !== 1)
-      throw new CoreError('E_ENVELOPE', 'tool-result content lacks provider media authority', {
-        seq: m.seq,
-      })
+    const legacy = m.content.slice(1).map((b): MediaPair => {
+      const index = b.type === 'image' ? legacyImageIndex(b, session, m.seq) : undefined
+      if (b.type !== 'image' || index === undefined)
+        throw new CoreError('E_ENVELOPE', 'tool-result content lacks provider media authority', {
+          seq: m.seq,
+        })
+      return { index, blocks: [{ type: 'text', text: legacyImageLabel }, b] }
+    })
+    const pairs = legacy.length ? [...media, ...legacy].sort((a, b) => a.index - b.index) : media
     return {
       role: 'tool_result',
       toolUseId: first.toolUseId,
-      content: [{ type: 'text', text: first.text }, ...media],
+      content: [{ type: 'text', text: first.text }, ...pairs.flatMap((pair) => pair.blocks)],
       isError: first.isError,
+      ...processReceipt(first),
     }
   }
   if (m.role === 'assistant') {

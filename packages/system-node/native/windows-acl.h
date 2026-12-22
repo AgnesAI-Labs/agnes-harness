@@ -363,8 +363,9 @@ static bool aclOpenRoot(const std::wstring& input, bool mutate, AclRoot& root, A
   for (size_t end = 6; end < input.size(); ++end) {
     if (input[end] != L'\\') continue;
     const std::wstring prefix = input.substr(0, end == 6 ? 7 : end);
-    // The parent's descriptor decides what the root inherits; a change compares the two.
-    const DWORD access = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | (mutate && end == last ? READ_CONTROL : 0);
+    // Keep metadata handles to the ancestors. Windows checks traversal when opening descendants.
+    // The direct parent's descriptor is also needed to compare the root's inherited entries.
+    const DWORD access = FILE_READ_ATTRIBUTES | (mutate && end == last ? READ_CONTROL : 0);
     auto ancestor = std::make_unique<Handle>(CreateFileW(prefix.c_str(), access, kAclHoldShare, nullptr,
       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!holdable(ancestor->value, prefix, "open workspace ancestor", "a workspace ancestor is a link")) return false;

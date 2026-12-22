@@ -6,11 +6,12 @@ import { fileURLToPath } from 'node:url'
 import { operations, runtimes } from '@agnes/code'
 import { createTestHost } from '@agnes/host/testkit'
 import type { Actor, InferenceEvent } from '@agnes/protocol'
+import { runHeadless } from '@agnes/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import { parseArgs } from '../src/args.js'
 import { bootLocal } from '../src/boot/local.js'
-import { runPrint } from '../src/modes/print.js'
+import { runPrint } from '../src/run-print.js'
 import { testDeps } from './boot-host.js'
 
 const presetDirs = ['../../base/presets/', '../../code/presets/'].map((p) => new URL(p, import.meta.url))
@@ -114,6 +115,45 @@ describe('shell approvals through the real stack', () => {
     }
   }, 30_000)
 
+  it.each(['print', 'SDK'] as const)(
+    'records an unattended refusal through the %s entry',
+    async (entry) => {
+      const home = mkdtempSync(join(tmpdir(), 'agnes-unattended-'))
+      const host = await stack(home, () => [shellCall('git status'), done('approval unavailable')])()
+      let booted: Awaited<ReturnType<typeof bootLocal>> | undefined
+      try {
+        const args = parseArgs(['-p', 'status', '--mode', 'json'])
+        booted = await bootLocal(args, testDeps(home, { createHostImpl: async () => host }))
+        let sessionId: string
+        if (entry === 'print') {
+          const output = printIo(home)
+          expect(await runPrint(booted, args, output)).toBe(0)
+          const result = JSON.parse(output.out())
+          expect(result).toMatchObject({ reason: 'completed', text: 'approval unavailable' })
+          sessionId = result.sessionId
+        } else {
+          const result = await runHeadless(booted.client, {
+            cwd: home,
+            input: 'status',
+            unattendedApproval: 'refuse',
+            write: () => {},
+          })
+          expect(result.reason).toBe('completed')
+          sessionId = result.sessionId
+        }
+        const backend = host.kernel.get(sessionId)!
+        expect(await backend.scan({ type: 'x/core/unattended-refused', limit: 2 })).toHaveLength(1)
+        const [tool] = await backend.scan({ type: 'tool/result', limit: 1 })
+        expect(tool?.data).toMatchObject({ code: 'UNATTENDED_APPROVAL_REFUSED', isError: true })
+      } finally {
+        if (booted) await booted.close()
+        else await host.close()
+        rmSync(home, { recursive: true, force: true })
+      }
+    },
+    30_000,
+  )
+
   // The loopback provider would happily take a second step; the cap is what ends the turn.
   it.each([
     [['--max-turns', '1'], 5],
@@ -127,7 +167,9 @@ describe('shell approvals through the real stack', () => {
       try {
         const argv = ['-p', 'go', '--preset', 'standard', '--permission', 'full-access', ...extra]
         booted = await bootLocal(parseArgs(argv), testDeps(home, { createHostImpl }))
-        expect(await runPrint(booted, parseArgs(argv), printIo(home))).toBe(exit)
+        const output = printIo(home)
+        expect(await runPrint(booted, parseArgs([...argv, '--mode', 'json']), output)).toBe(exit)
+        expect(JSON.parse(output.out())).toMatchObject({ v: 'agnes-cli-result/v1', text: 'finished' })
       } finally {
         await booted?.close()
         rmSync(home, { recursive: true, force: true })
@@ -148,9 +190,9 @@ describe('shell approvals through the real stack', () => {
     let second: Awaited<ReturnType<typeof bootLocal>> | undefined
     try {
       first = await bootLocal(parseArgs(['-p', 'status']), testDeps(home, { createHostImpl }))
-      const output = printIo(home)
-      expect(await runPrint(first, parseArgs(['-p', 'status']), output)).toBe(3)
-      const sessionId = /session=(\S+)/.exec(output.out())?.[1] as string
+      const initial = await first.client.session.new({ cwd: home })
+      expect((await initial.prompt('status')).reason).toBe('parked')
+      const sessionId = initial.id
       const pending = (await first.client.approval.list(sessionId)).decisions.find(
         (value) => value.request.owner === 'core/tool-permission' && !value.result,
       )

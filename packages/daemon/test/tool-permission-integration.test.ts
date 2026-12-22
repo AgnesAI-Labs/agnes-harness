@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -88,7 +88,8 @@ it.each(['allow', 'reject', 'disconnect'])('real write approval over SDK/daemon:
         throw new Error(`turn ended before approval: ${JSON.stringify(value)}`)
       }),
     ])
-    expect(title).toBe('Write file · receipt.txt — The tool declares an action requiring approval')
+    const file = join(realpathSync.native(root), 'receipt.txt')
+    expect(title).toBe(`Write file · ${file} — The tool declares an action requiring approval`)
     expect(rawInput).toEqual({ content: 'approved', path: 'receipt.txt' })
     if (mode === 'disconnect') await client.close()
     const outcome = await result
@@ -98,7 +99,6 @@ it.each(['allow', 'reject', 'disconnect'])('real write approval over SDK/daemon:
       late({ verdict: 'allowed-once' })
     } else expect(outcome).toMatchObject({ reason: 'completed' })
     expect(count).toBe(1)
-    const file = join(root, 'receipt.txt')
     if (mode === 'allow') {
       expect(existsSync(file), JSON.stringify(seen)).toBe(true)
       expect(readFileSync(file, 'utf8')).toBe('approved')

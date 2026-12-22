@@ -130,6 +130,8 @@ it("syncs a Source's list from where the Source keeps it, but not while a Policy
   expect(
     server.requests.some((request) => request.path === 'policy-sync/feishu' && request.method === 'POST'),
   ).toBe(true)
+  // The saved list says whom the sync added and whom it removed.
+  expect(document.querySelector('.dt-toast')?.textContent).toBe('新增 1 人、移除 1 人：+Bob、−ou_carol')
   await type(all('.dt-part select')[0] as HTMLSelectElement, 'oc_other')
   const before = server.requests.length
   await click(find('立即同步', '.dt-part button'))

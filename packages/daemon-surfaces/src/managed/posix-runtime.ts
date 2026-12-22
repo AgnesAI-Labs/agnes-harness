@@ -40,6 +40,19 @@ export function spawnManagedPosix(
     signalCode = report?.signal ?? signal
     events.emit('exit', exitCode, signalCode)
   })
+  // macOS refuses a group signal with EPERM once every member has exited but the guardian is not reaped yet, and
+  // ESRCH follows the reap. Neither leaves a process to stop: the caller still waits for the exit event, which is
+  // what confirms the stop.
+  const signalGroup = (pid: number, signal: NodeJS.Signals): boolean => {
+    try {
+      process.kill(-pid, signal)
+      return true
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'ESRCH') return false
+      throw error
+    }
+  }
   return {
     ...(child.pid === undefined ? {} : { pid: child.pid }),
     get exitCode() {
@@ -52,19 +65,17 @@ export function spawnManagedPosix(
     removeListener: events.removeListener.bind(events),
     kill(signal) {
       if (exited || !child.pid) return false
-      if (signal === 'SIGTERM') {
-        if (child.connected)
-          child.send({ type: 'stop' }, (error) => {
-            if (error && !exited && child.pid) {
-              try {
-                process.kill(-child.pid, 'SIGKILL')
-              } catch {
-                /* The guardian may have just exited. */
-              }
-            }
-          })
-        else process.kill(-child.pid, 'SIGKILL')
-      } else process.kill(-child.pid, signal)
+      if (signal !== 'SIGTERM') return signalGroup(child.pid, signal)
+      if (!child.connected) return signalGroup(child.pid, 'SIGKILL')
+      child.send({ type: 'stop' }, (error) => {
+        if (error && !exited && child.pid) {
+          try {
+            process.kill(-child.pid, 'SIGKILL')
+          } catch {
+            /* The guardian may have just exited. */
+          }
+        }
+      })
       return true
     },
   }

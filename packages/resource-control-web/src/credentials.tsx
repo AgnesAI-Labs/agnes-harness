@@ -272,9 +272,7 @@ export function CredentialsPage({
         </StatusMessage>
       )}
       {listLoading && !items && <Loadable loading hasData={false} shape="rows" />}
-      {items?.length === 0 && (
-        <EmptyState icon={<Icon name="key-round" />} title={t('empty')} description={t('emptyHelp')} />
-      )}
+      {items?.length === 0 && <EmptyState icon={<Icon name="key-round" />} title={t('empty')} />}
       {!!items?.length && (
         <SettingsList>
           {items.map((item) => (

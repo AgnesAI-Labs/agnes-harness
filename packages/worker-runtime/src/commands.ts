@@ -24,21 +24,23 @@ import {
   type WorkerResourceBootstrapInput,
   type WorkerResourceState,
 } from '@agnes/resource-control-worker'
-import { readDeliverablesPage } from './deliverables.js'
+import { explicitTurnTools, turnCatalogEvidence } from './explicit-turn-tools.js'
 import { sessionFileUpload } from './file-upload.js'
 import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
 import { GRANT_COMMANDS, grantCommand } from './grant-commands.js'
+import { deliverSessionSystemInput } from './handoff-input.js'
 import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
 import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
+import { sessionProviderSelections } from './provider-selections.js'
+import { RECORD_READ_COMMANDS, recordReadCommand } from './record-read-commands.js'
 import { commandReferences } from './references.js'
 import { sessionServiceCommand } from './service-commands.js'
 import { auditSessionHistory } from './session-integrity.js'
 import { SIDE_CALL_COMMANDS, workerSideCall } from './side-question.js'
 import { refreshSkills } from './skills-refresh.js'
-import { readToolDetailPage } from './tool-detail.js'
 import { sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
@@ -327,7 +329,8 @@ export async function handleCommand(
   },
 ): Promise<unknown> {
   const p = cmd.params
-  if (cmd.method in GRANT_COMMANDS) return grantCommand(o.host, session, cmd)
+  if (Object.hasOwn(GRANT_COMMANDS, cmd.method)) return grantCommand(o.host, session, cmd)
+  if (Object.hasOwn(RECORD_READ_COMMANDS, cmd.method)) return recordReadCommand(session, cmd)
   if (Object.hasOwn(SIDE_CALL_COMMANDS, cmd.method)) return workerSideCall(session, cmd, o.aborts)
   switch (cmd.method) {
     case 'ui.action': {
@@ -444,7 +447,9 @@ export async function handleCommand(
         String(p.admissionId),
       )
     case 'deliverSystemInput':
-      return deliverBoundSystemInput(session, o.host, p)
+      return deliverSessionSystemInput(session, o.host, p)
+    case 'inspectHandoffInput':
+      return (await session.inspectFirstInput()) ?? null
     case 'enqueue':
       return session.enqueue(p.target as 'next-turn' | 'next-step', p.msg as never, {
         dedupeByCommandId: p.dedupeByCommandId === true,
@@ -467,7 +472,11 @@ export async function handleCommand(
       let releaseResources: (() => void) | undefined
       try {
         releaseResources = await admitResourceRun(o, ac.signal)
-        await o.resources?.mcpRows?.prepareTurn?.(ac.signal)
+        await o.resources?.mcpRows?.prepareTurn?.(
+          ac.signal,
+          () => explicitTurnTools(session, o.host),
+          turnCatalogEvidence(session),
+        )
         await noticeConnectingMcp(session, o.resources?.mcpRows)
         // A run cancelled while it waited for admission still reaches the core, with its signal
         // already aborted: the prompt it was sent for is queued, and the core ends that turn as
@@ -509,15 +518,6 @@ export async function handleCommand(
       const capabilities = o.host?.sessionCapabilities?.(session.key)
       return { ...session.toolCatalog(), ...(capabilities ? { capabilities } : {}) }
     }
-    case 'readToolDetail':
-      return readToolDetailPage(session, {
-        callSeq: Number(p.callSeq),
-        ...(p.resultSeq === undefined ? {} : { resultSeq: Number(p.resultSeq) }),
-        offset: Number(p.offset),
-        maxBytes: Number(p.maxBytes),
-      })
-    case 'readDeliverables':
-      return readDeliverablesPage(session, { afterSeq: Number(p.afterSeq), limit: Number(p.limit) })
     case 'previewSnapshot':
       return session.previewSnapshot()
     case 'latest':
@@ -882,6 +882,8 @@ export async function handleServiceCommand(
       if (!host?.resolveAgent || typeof p.ref !== 'string') throw new Error('agent resolution unavailable')
       return host.resolveAgent(p.ref)
     }
+    case 'session.providerSelections':
+      return sessionProviderSelections(host)
     case 'session.runtime': {
       if (!host?.sessionRuntime) throw new Error('Session runtime requires an assembled Host')
       if (typeof p.sessionId !== 'string') throw new TypeError('invalid session key')

@@ -2,63 +2,101 @@
 
 [English](ui-coverage.md) | 简体中文
 
-一个设置外壳管理导航、布局、键盘标签页和 `?settings=<section-id>` 深链；`/admin/plugins` 转到同一外壳。日常页为通用、模型、权限和应用；模型包含运行配置，高级包含作业与运行诊断，插件和自动化使用各自页面。模型 → 运行配置提供运行方式，技术详情中保留附加组合与预设；插件页管理已安装插件、市场与示例。技能和 MCP 各出现一次，原账户及资源控制器通过注册桥接保留。参见[注册接口](ui-extension-registries.zh-CN.md)和[术语表](ui-glossary.zh-CN.md)。
+本清单覆盖当前插件架构、共享工作台与设置控件，并将界面已暴露的操作与后端支持、浏览器验收证据区分记录。产品仍处于开发者预览阶段。参见[架构](architecture.zh-CN.md)、[provider 架构](architecture-plugins.zh-CN.md)、[源码导航](source-map.zh-CN.md)与 [Web 指南](../guide/web.zh-CN.md)。
 
-| 能力 | 界面 | 边界 |
+一个设置外壳管理分组导航、布局、键盘标签页和 `?settings=<section-id>` 深链；`/admin/plugins` 重定向到同一外壳。日常页为通用、模型、权限和应用；模型下包含运行配置，作业从高级与诊断打开；插件和自动化使用各自页面。原账户与资源控制器通过注册桥接保留。参见[注册接口](ui-extension-registries.zh-CN.md)和[术语表](ui-glossary.zh-CN.md)。
+
+| 架构能力 | 界面暴露与操作 | 边界与仍需的验收证据 |
 | --- | --- | --- |
-| 插件生命周期 | 来源检查、能力审阅、安装、信任并启用、更新、回滚、移除 | 保留权限与确认；操作完成和实际状态分别展示 |
-| 插件实现与类型 | 插件页类型筛选；高级 → 运行诊断 → 技术详情查看 provider 类型、能力、版本、来源、作用域、重启要求 | 真实目录的描述，不授予执行权限 |
-| 插件版本代数、发布、迁移 | 高级 → 运行诊断 → 技术详情中的绑定、发布状态、孤立绑定释放、迁移确认 | 后端决定兼容性及拒绝；不伪造成功 |
-| 默认运行方式、模型、组合及预设 | 修订检查保存，继承结果和来源，友好名称与次级版本 | 新会话采用默认值，旧会话保持绑定；单项不重复下拉 |
-| 输入区 | 智能体／运行方式芯片包含 Loop、有序组合及预设，权限单独选择 | 保留模型、工作区和权限行为 |
-| 会话能力 | SessionToolsPanel 展示 SessionCapabilitySet 有效选择、启用/禁用项和 source/rule 来源 | 后端拥有数据形状；兼容旧 toolGroups，不改变授权 |
-| 技能、MCP | 插件页的技能／连接（MCP）页签，保留原控制器及工作区作用域 | 信任、认证、启用和移除仍由后端处理 |
-| 产品应用与开发者教学示例 | 智能体页推广已打包的 showcase 应用；五个教学包保留在插件目录，显式安装后才能在智能体页使用。 | 旗舰包缺失时无占位；仍走正常来源审阅、信任、启用和启动准入。 |
-| 工具、上下文、自动化 | 搜索、上下文、作业、日程、终端使用共享卡片、字段及状态 | 服务缺失、失败、加载和只读状态明确 |
-| 安全、诊断、历史、Computer Use | 沙箱事实、权限级别、历史和归档，原 Computer Use 控制器 | 不增加权限和探测，宽表内部滚动 |
-| 对话卡片 | 问题、计划、交付物、作业、子代理、工作流、目标、日程、插件通过注册 API 渲染 | 保留槽位生命周期、文件授权及审批身份 |
-| 主题与语言 | en/zh 目录、令牌、弹窗联动、区域化日期和安全失败提示 | 机器 ID 与诊断数据不翻译 |
+| 插件类型：`tool`、`loop`、`model-adapter`、`mcp`、`skills`、`ui`、`bundle`、`service`、`channel` | 插件页：类型标签与筛选、已安装/发现搜索、详情视图 | 类型来自包声明；运行时已注册的 provider 类型由 provider 目录单独描述。 |
+| 真实生命周期：已安装、已启用、运行中、排空中、需重启、失败 | 插件页：后端状态标签、排空中的会话数、失败原因与修复提示；浏览器模块状态独立展示 | 不做乐观激活成功展示；通过操作轮询与对账确认变更。 |
+| 安装前审阅 | 来源检查与目录审阅展示来源、完整性摘要、许可证、能力哈希、声明权限、警告和阻断项 | 安装与信任/启用保持独立确认闸门；后端插件运行受信代码。 |
+| 安装 npm、路径/目录、tgz/归档、Git、HTTPS 归档与工作区扩展 | 插件 → 添加插件：按来源安装；目录使用 `path`，归档使用 `file`，Git 使用 `git` | 后端来源校验决定受支持的引用；严禁在来源中粘贴凭据；本地扫描引用由所有者生成。 |
+| 信任审阅与启用/禁用、更新、回滚、移除 | 现有插件详情操作与确认流程 | 所有操作均受既有包管理权限和恢复检查约束。 |
+| 运行时版本代数与会话固定（pin） | 高级 → 运行诊断 → 技术详情：运行时版本代数列出 ID、实际状态、包含包与绑定会话数；展示排空汇总与孤立 pin 释放 | 会话代码跨关闭和恢复保持固定；新默认值不会静默更改既有绑定。 |
+| 逐容器发布状态 | 高级 → 运行诊断 → 技术详情：展示发布操作及各 composition 哈希的已应用/失败状态，并附重试同一输入的恢复提示 | 只读取脱敏后的 Host 发布事实，不暴露容器异常原文或凭据。 |
+| 显式会话迁移 | 高级 → 运行诊断 → 技术详情 → 运行时版本代数：输入会话键、确认迁移到当前插件并查看新旧版本代数；后端拒绝时保留原绑定 | 接入 `PluginAdminApi.migrateSession(sessionId)`（`POST /admin/plugins/api/sessions/migrate`）；忙碌检查、兼容性、幂等回执与不重绑拒绝由后端负责。 |
+| 本地插件目录与热重载 | 高级 → 运行诊断 → 技术详情：本地插件展示实际 home/工作区根目录；重新扫描本地插件触发既有监听器 | 扫描完成不等于激活成功，须检查最终插件状态；自动监听重载与历史会话共存仍需集成浏览器门禁验证。 |
+| 插件生成器 | 插件页：让智能体构建插件会以可审阅提示词打开新任务 | 不会自动发送草稿；须在配置档启用生成器工具才可通过智能体生成脚手架。 |
+| 全部 provider 类型：`loop`、`model-adapter`、`compaction`、`persistence`、`sandbox`、`tool-runtime`、`tool-policy`、`child-agent`、`memory` | 高级 → 运行诊断 → 技术详情 → 插件类型：每种类型均有独立分区（空时也保留），展示身份/版本、来源、能力、选择作用域、生命周期作用域与重启要求 | 读取真实的 Host 组合注册表；active 表示在所报作用域中被选中，不代表运行中会话数；仅启动期生效的类型通过 profile/bundle 合同配置。 |
+| Agent Loop 管理默认值 | 模型 → 运行配置：选择精确 ID/版本或继承 profile，带修订号校验保存 | 缺失或有歧义的版本由后端拒绝。 |
+| 新会话 Loop 与既有会话身份 | 输入区：新会话 Loop 选择器；会话信息展示持久化的 Loop | Loop 身份不可变；恢复保留原绑定版本，缺失身份的旧会话不会被当前默认值替换。 |
+| 模型适配器默认项、模型目录、账户/路由选择 | 模型 → 运行配置：适配器/模型默认项；配置模型账户打开原账户设置；输入区提供单会话模型/思考/上下文控制 | Wire API 与凭据仍由模型配置后端拥有；账户变更遵循后端生效/重启状态。 |
+| Bundle 组合与排序 | 高级与诊断 → 新会话默认组合：展示已安装 bundle 目录及来源包、有序开关、上移/下移与带修订号校验的保存 | 期望 bundle 变更需遵循后端报告的生效要求（当前需重启）；界面不宣称运行中的 Host 已改变。 |
+| 新会话选择预设 | 高级与诊断 → 新会话默认组合 → 技术详情：查看预设的有效配置；在权限页选择默认权限或使用输入区权限控件 | 仅提供 Host 允许的预设；选中 bundle 贡献的预设在后端装配后生效。 |
+| 单会话指定 Bundle | 输入区：智能体芯片内的有序 bundle 选择；bundle 设置页也可按所选 bundle 开启新任务 | `session.new({bundles})` 在部署、预设与管理层之后应用会话 bundle，显式 Loop 优先；Host 校验并固定组合，恢复时保持不变。 |
+| 配置转储与来源溯源 | 高级与诊断 → 新会话默认组合 → 技术详情：按预设查看配置选择及来源表、安全 JSON 转储与实时会话绑定 | 明确区分静态期望配置与实时会话；不暴露密钥或私密配置快照。 |
+| 权限级别：只读 / 工作区写入 / 完全访问 | 权限页：Host 可用性与发起会话入口；管理默认项包含独立于默认预设的默认权限；新草稿依次继承管理与 profile 默认值并显示继承结果 | 不允许只读时会直接拒绝，而不只是隐藏审批；旧的权限冒充预设别名被拒绝，须分别选择配方与权限；权限执行由后端安全层负责。 |
+| 沙箱选择与状态 | 权限页：展示最新平台 L1 探测、权限要求，以及打开会话的规范工作区路径、提供者、就绪度、实测约束与策略摘要 | `Host.securityStatus()` 只读取已有探测与绑定事实，刷新不执行探测命令；关闭或未实测的工作区绝不暗示隔离成立。 |
+| MCP 服务器：安装/创建、编辑、启停、状态、认证、工具与移除 | 插件 → 连接（MCP），原控制器保留工作区作用域 | 动态定义在下一轮生效并受 composition 过滤；按工作区的操作保留在现有资源界面。 |
+| Skills：清单、安装/复制、信任、启停、刷新、移除与根目录诊断 | 插件 → 技能 | 动态资源行为由后端管理，独立于固定的插件代码。 |
+| 智能体画廊与开发者示例 | 已打包的 showcase 应用在智能体页展示；五个教学 bundle 保留在插件目录，显式安装后才作为智能体出现 | 缺失 showcase 包时不显示占位项；仍遵循正常的来源审阅、信任、激活与启动准入。 |
+| 共享会话、持久历史、流式输出、附件、取消、跟进/排队输入 | 现有对话工作台与工作区选择器 | 在会话工作台中可用。 |
+| 审批、轨迹、恢复、诊断、会话搜索/归档/分叉/导出 | 现有工作台控件、轨迹与诊断面板 | 后端拥有授权、效果回执与会话事实。 |
+| 前端插件面板、公开槽位、皮肤、主题/语言、Computer Use 管理 | 现有客户端模块对账、设置与工作台区域 | 保留共享 `@agnes/web-ui` 原语、令牌、CSP 与皮肤钩子。 |
+| `ask_user_question` 卡片 | 回合结束、过程历史折叠后原生中英问题表单仍保持可见；保留选项/自由输入/提交 ID | 通过真实适配器与合成会话端口验证了多选提交和已答状态；真实会话验收仍待完成。 |
+| 交付物卡片 | 经授权的文件链接留在折叠过程历史之外；保留打开/下载 ID 与产物哈希 | 已测试浏览器下载与原生卡片清理；真实产物授权仍由后端门禁把关。 |
+| 后台作业卡片 | 现有 `job_list`、`job_output`、`job_kill` 结果卡片与后台 shell 回执保持可见；保留稳定卡片/详情 ID | 工具调用状态与详情中捕获的作业状态/输出分离；布局不伪造轮询、终止或生命周期状态。 |
+| 计划模式卡片 | `/plan` 输入命令与共享实时审批区；计划预览和后端提供的允许/拒绝操作保留稳定 ID | 待审批项留在折叠过程历史之外；浏览器夹具覆盖允许/拒绝展示，真实写入/执行门禁仍由后端拥有。 |
+| 子代理卡片 | 现有 `subagent_*` 结果卡片保持可见并保留稳定详情 ID；provider 元数据留在插件类型页 | 子代理身份与状态来自后端结果文本，工具完成不代表子代理完成；真实续接/中断/取消留待最终门禁。 |
+| 无头运行、JSONL、回放、批处理 | 有意放在 Web UI 之外 | 参见[无头模式指南](../guide/headless.zh-CN.md)。 |
 
 ## 维护中的合并门禁
 
 `pnpm e2e:web` 构建或校验可复用的本地构建，从仓库根目录启动真实 daemon/Web launcher，使用全新隔离 home 和缓存 Chromium 离线运行 SDK 与基于角色/test ID 的 UI 规格。UI 矩阵覆盖 en/zh-CN、浅色/深色及所有设置分区；变更流程通过公开 SDK/CLI 核验持久化结果。未解析翻译键、axe 违规、console error 和 pageerror 均使门禁失败。任何操作系统上都没有像素门禁，也不保存基线：macOS 与 Linux 运行相同的功能、无障碍与布局断言，每个页面（包括插件类型行间距及 Discover 分组版本选择）的截图只作为证据随运行上传。覆盖范围、产物路径与 CI 必需状态见[门禁说明](../../tools/e2e-web/README.md)。
 
+## 管理胶水层
+
+启动器的私有 Node SDK 连接提供以下固定 HTTP 路由，附带精确的 Origin/Host 检查、服务端确立的授权以及 `no-store` 响应：
+
+- `GET /admin/api/runtime → RuntimeAdminSnapshot`：仅含描述信息的 `providers`、允许的 `presets` 与 `localPluginFolders`，以及可选的脱敏 `publication`，不包含 provider 工厂、预设配置、源码字节或凭据。可选 `workspaceDeployments` 列出 `packages.trustWorkspace` 为当前 profile 接受的部署目录，结构为 `{ deployDir, path, manifestId, trustHash, state }`：即位于 profile 目录下 1 至 2 层、带有当前构建有效部署清单的真实目录。`deployDir` 是提交用的绝对路径，`trustHash` 是作为 `expectedHash` 提交的当前目录哈希，`state` 为 `untrusted`、`trusted`，或在已信任目录的文件不再匹配签名哈希时为 `changed`。策略拒绝工作区包时该列表为空。信任部署目录时会拒绝与其他来源重复的扩展 ID；传入 `expectedHash` 时须与目录当前哈希一致，否则以 `E_PACKAGE_PREVIEW_STALE` 拒绝。
+- `POST /admin/api/reload-local {}`：执行激活权限与恢复检查，请求既有所有者配置的监听器重新扫描。响应确认扫描请求已结束，插件状态仍以实际激活结果为准。
+- 私有 daemon 方法为 `_agnes/v1/sessionSelection.runtime({})` 与 `_agnes/v1/sessionSelection.reloadLocal({})`。浏览器 SDK 的控制面阻断与 daemon 授权检查覆盖整个 `sessionSelection` 方法族。
+- 既有的 Loop/模型默认值、bundle 选择、按预设的 composition 转储、包生命周期与资源端点直接复用，不新增 Core/Host provider 实现。适配器目录要求提供 `wireApi`，并按已注册的 wire API 匹配已配置模型。
+
+官方示例使用只读随包目录，本地工作区发现保持独立。运行时目录需要生产 supervisor；未装配该管理端口的嵌入式宿主会收到不可用状态，而不会伪造目录。
+
 ## 浏览器验收
+
+显式 smoke 层在 Vitest 之外运行：
 
 ```sh
 AGH_WEB_URL=http://127.0.0.1:PORT pnpm test:web-smoke
 pnpm test:web-smoke --list
 ```
 
-权限级别与配方独立：在输入区或“设置 → 权限”选择默认权限。旧的 `read-only`、`workspace-write`、`full-access` 配方别名已拒绝，不能当作 `standard` 的别名。
+运行器使用仓库锁定的 Playwright 和已安装的 Chromium，不下载浏览器。`AGH_CHROMIUM_PATH` 可指定已有 Chromium 可执行文件；输出默认写入临时目录，可用 `AGH_WEB_TEST_OUTPUT` 覆盖。变更性用例仅用于隔离合成 home/server。
 
-运行器使用仓库锁定的 Playwright 和已安装的 Chromium，不下载浏览器。`AGH_CHROMIUM_PATH` 指定浏览器，`AGH_WEB_TEST_OUTPUT` 指定跟踪目录。变更性用例仅用于隔离合成 home/server。
+`navigation.spec.ts` 覆盖双语导航、provider 类型、旧路由别名及窄屏键盘可滚动表格。`ui-quality.spec.ts` 在 1440×900 与 1280×800、浅色/深色与 en/zh 组合下覆盖首页、真实 demo 会话与卡片、全部设置目的地以及账户/来源安装弹窗，并检查每屏的未解析翻译键、视口溢出与未捕获错误。`locale-catalogs.test.ts` 递归校验四个前端包与资源设置包的 en/zh 键一致。
 
-- `navigation.spec.ts`：双语导航、插件实现目录、旧路由、375px 和宽表键盘滚动。可选 `AGH_MIGRATION_SESSION` 启用迁移确认。
-- `ui-quality.spec.ts`：1440×900、1280×800，浅色/深色，en/zh 共 8 个组合；覆盖空首页、真实 demo 会话及卡片、全部设置目的地、账户及来源安装弹窗。每屏检查未解析键、溢出和异常。
-- `examples.spec.ts`：显式 `AGH_INSTALL_EXAMPLES=1` 才运行审阅、安装、信任启用、打开弹窗时切换语言、新会话 Loop 选择。
-- `locale-catalogs.test.ts`：递归检查四个前端包的 en/zh 键一致、文案非空。
+设置 `AGH_UI_AXE=1` 可在两种主题与语言下对每个 1440 像素截屏执行 WCAG A/AA 审计。`AGH_UI_REPORT` 保存截图，`AGH_UI_WORKSPACE` 指定合成工作区，可选 `AGH_UI_DELIVERABLE` 指定合成文件。`examples.spec.ts` 需设置 `AGH_INSTALL_EXAMPLES=1` 针对一次性真实 daemon 运行，覆盖审阅、安装、信任启用、弹窗语言切换与新会话 Loop 选择。`AGH_MIGRATION_SESSION` 开启迁移验收。
 
-`AGH_UI_REPORT` 保存截图；`AGH_UI_WORKSPACE` 指向合成工作区；可选 `AGH_UI_DELIVERABLE` 指定合成文件。报告记录实际命令与结果；截图不能替代沙箱拒绝、更新/回滚、资源变更和业务集成验收。
+稳定导航 ID 与角色见[注册接口](ui-extension-registries.zh-CN.md)。既有的 provider、安全、版本代数、发布、迁移与 composition ID 保持不变。输入区 ID：`composer-agent`、`agent-options`、`new-session-loop` 或 `new-session-loop-readonly`、`new-session-bundles`、`new-session-preset` 或 `new-session-preset-readonly`。仅有一个已安装选项时采用只读展示；继承选项展示解析后的名称/版本与来源。
 
-设置 ID 和角色见[注册接口](ui-extension-registries.zh-CN.md)。输入区保留 `composer-agent`、`agent-options`、`new-session-loop` / `new-session-loop-readonly`、`new-session-bundles`、`new-session-preset` / `new-session-preset-readonly`。其他 ID 包括 `providers-*`、`security-*`、`plugin-generations`、`composition-publication`、`bundle-order`、`config-dump`、`config-choice-sources`。
+会话信息隔离在 `SessionToolsPanel` 中，消费后端拥有的 `SessionCapabilitySet`：展示有效选择、启用/禁用能力与 source/rule 来源；旧响应通过兼容的 `toolGroups` 回退支持。界面不修改该数据结构或授权决策。沙箱拒绝、更新/回滚、资源变更与业务集成验收仍属后端门禁。
+
+会话创建 SDK 新增 `bundles?: readonly string[]`，经由 ACP `ai.agnes.harness` 元数据传递，最多包含 64 个来自可用 bundle 目录的唯一 ID，不携带包来源或配置；未知 bundle 由 Host 拒绝。运行时目录新增可选 `bundles: {id,sourcePackage}[]`。
+
+运行时管理目录新增可选 `security: RuntimeSecurityStatus`，跨 composition 容器与代码版本代数聚合，暴露最近一次平台探测、允许预设的规范化沙箱/审批/网络要求以及工作区约束快照，不含 seam、工厂、执行权限、配置或凭据。
+
+对话夹具使用生产组件与样式及合成会话/资源端口。真实 daemon demo 回合另外覆盖问答/交付物 surface 与作业卡片。对话夹具验证作业/子代理展开与计划允许/拒绝展示；`question-surfaces.spec.ts` 挂载生产 surface 表单以覆盖共享草稿、提交、待执行恢复、陈旧 revision 与拒绝，但不代表后端授权。每次交付报告均记录实际命令与结果。
 
 ## 对话布局验收
+
+构建 Web 资源后启动隔离组件夹具：
 
 ```sh
 pnpm --filter @agnes/web build
 node tools/e2e-web/serve-conversation-fixture.mjs
-# 使用打印的回环地址
+# 两个环境变量均使用打印的回环地址：
 AGH_WEB_URL=http://127.0.0.1:PORT AGH_CONVERSATION_FIXTURE_URL=http://127.0.0.1:PORT pnpm test:web-smoke conversation.spec.ts
 ```
 
-对话夹具使用生产组件及样式、合成 session/resource 端口，验证作业/子代理详情、过程折叠和计划允许/拒绝。`question-surfaces.spec.ts` 使用生产 surface 表单覆盖共享草稿、提交、待执行恢复、陈旧 revision 与拒绝。真实 daemon demo 回合另外覆盖问答/交付物 surface 及作业卡片。组件夹具不能证明后端授权。
+稳定 ID：`ui-surface-<id>`、`ui-form-<id>`、`ui-action-<id>`、`ui-option-<field>-<index>`、`ui-free-<field>`、`background-job-card`、`child-agent-card`、`tool-detail-toggle`、`tool-detail-text`、`turn-process-toggle`、`plan-approval-card`、`approval-card`、`approval-preview`、`approval-action`。重复 ID 用 `[data-node-id]`、`[data-surface-id]` 或 `[data-tool-name]` 限定。审批操作在 `data-approval-action` 中保留后端身份，不按位置选择。原生作业与子代理 surface 仅展示既有工具结果，不引入新的管理协议。
 
-稳定 ID：`ui-surface-<id>`、`ui-form-<id>`、`ui-action-<id>`、`ui-option-<field>-<index>`、`ui-free-<field>`、`background-job-card`、`child-agent-card`、`tool-detail-toggle`、`tool-detail-text`、`turn-process-toggle`、`plan-approval-card`、`approval-card`、`approval-preview`、`approval-action`。重复 ID 用 `[data-node-id]`、`[data-surface-id]` 或 `[data-tool-name]` 限定。审批保留 `data-approval-action`，不按位置选择。
+增量共享展示合同包括 `ConversationMessagesProps.keepNodeVisible?: (node: UINode) => boolean` 与 `ApprovalView.kind?: 'plan'`。既有消费方保持默认的过程折叠行为；协议、provider 与授权 API 均未改动。
 
-设置 `AGH_UI_AXE=1` 后，截图矩阵会检查中英文、浅深色的每个 1440 像素页面及弹窗的 WCAG A/AA 问题。递归语言键集检查还覆盖资源设置包。测试使用仓库锁定的 Playwright 和本机已安装的 Chromium。
-
-设置 `AGH_UI_ISOLATED=1` 后，每个矩阵用例会启动独立的真实 daemon 和合成工作区，并自动创建用于交付物卡片的文件。
+设置 `AGH_UI_ISOLATED=1` 可为每个矩阵用例启动全新真实 daemon 与合成工作区，并自动提供合成交付物。
 
 ## Schema 配置合同
 

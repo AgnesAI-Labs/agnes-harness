@@ -193,6 +193,10 @@ function watchSession(
   const generation = input.sessionGeneration?.(key)
   const resource: ObservabilitySession = {
     workspace: session.workspaceRoot,
+    incompleteHistory: session.lastSeq > (session.d.log?.parent?.boundarySeq ?? 0) + 1,
+    ...(session.d.log?.parent
+      ? { parentSessionKey: session.d.log.parent.key, forkBoundarySeq: session.d.log.parent.boundarySeq }
+      : {}),
     ...(generation ? { generation, pin: generation } : { pin: input.profileHash }),
     privateRoots: [
       input.home,
@@ -206,11 +210,25 @@ function watchSession(
     ],
   }
   const release = observability.bindSession(key, resource)
+  // The reducer's persistent map is restored with the budget and is immutable across commits.
+  // Keep the previous root until this committed batch is classified, including on a cold bind.
+  let priorEffects = session.state.budgetEffects
   const stop = session.onAppended((events) => {
+    const batchEffects = new Set<string>()
+    const admitted = events.filter((event) => {
+      if (event.type !== 'cost/ledger' || event.lane === 'refinement') return true
+      if (event.seq <= (resource.forkBoundarySeq ?? 0)) return false
+      const { effectId } = event.data as { effectId?: string }
+      if (!effectId) return true
+      if (priorEffects.has(effectId) || batchEffects.has(effectId)) return false
+      batchEffects.add(effectId)
+      return true
+    })
+    priorEffects = session.state.budgetEffects
     deliverCommittedEvents(
       (sessionKey, event) => observability.observe(sessionKey, event),
       key,
-      events,
+      admitted,
       Boolean(session.d.memory),
     )
   })

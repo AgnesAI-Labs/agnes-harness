@@ -11,6 +11,7 @@ import type {
 import { bindExtensionInvocations } from '@agnes/host-extensions/assemble/extension-ports'
 import { buildExtensionAPI } from '@agnes/host-extensions/ext-host/api-proxy'
 import { DisposerBag } from '@agnes/host-extensions/ext-host/disposers'
+import { ExtensionInvocation } from '@agnes/host-extensions/ext-host/invocation'
 import { leaseFor } from '@agnes/host-extensions/ext-host/lease'
 import type { JsonValue } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -158,6 +159,87 @@ describe('P4/P5 production Projection ports', () => {
     expect(await saved.readOwn('count')).toMatchObject({ status: 'unavailable' })
     await expect(saved.readOwn('../other')).rejects.toThrow('E_CAPABILITY_UNDECLARED')
   })
+  it('returns each concurrent reader its captured horizon', async () => {
+    const h = await setup(),
+      { api } = h.author()
+    api.registerProjection(counter())
+    let snapshots: unknown
+    api.registerSlot('status.line', async (ctx) => {
+      await api.events.append('count', {})
+      const old = [ctx.projections.readOwn('count'), ctx.projections.readOwn('count')]
+      await api.events.append('count', {})
+      const concurrent = await Promise.all([...old, ctx.projections.readOwn('count')])
+      await h.session.d.log.append([
+        {
+          type: 'x/fixture/projection/count',
+          data: {},
+          actor: h.session.d.actor,
+          origin: 'ext:fixture/projection',
+          trust: 'untrusted',
+          lane: 'other',
+          ignorable: true,
+        },
+      ])
+      snapshots = [
+        ...concurrent,
+        await ctx.projections.readOwn('count', { currentLaneOnly: true }),
+        await ctx.projections.readOwn('count'),
+      ]
+      return null
+    })
+    await h.runSlot()
+    expect(snapshots).toMatchObject([
+      { status: 'available', value: 1 },
+      { status: 'available', value: 1 },
+      { status: 'available', value: 2 },
+      { status: 'available', value: 2 },
+      { status: 'available', value: 3 },
+    ])
+  })
+
+  it('lets a healthy reader finish while a concurrent waiter is cancelled', async () => {
+    const h = await setup(),
+      { api } = h.author()
+    api.registerProjection(counter())
+    const owner = 'fixture/projection',
+      invocation = new ExtensionInvocation()
+    let entered!: () => void, resume!: () => void
+    const firstScan = new Promise<void>((resolve) => {
+        entered = resolve
+      }),
+      release = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+    const scan = h.session.scan.bind(h.session)
+    vi.spyOn(h.session, 'scan').mockImplementationOnce(async (q) => {
+      entered()
+      await release
+      return scan(q)
+    })
+    const read = (signal: AbortSignal) =>
+      invocation.run(
+        h.session,
+        signal,
+        () =>
+          invocation.readProjection(
+            h.registry,
+            owner + '/count',
+            { source: owner, trust: 'trusted' },
+            () => {},
+          ),
+        owner,
+      )
+    const controller = new AbortController()
+    const stopped = read(controller.signal)
+    await firstScan
+    const healthy = await read(new AbortController().signal)
+    controller.abort()
+    resume()
+    expect(healthy.unit).toMatchObject({ state: 0 })
+    await expect(stopped).rejects.toThrow('unavailable')
+    expect(h.registry.failures()).toEqual([])
+  })
+
   it('binds reads to the current extension owner and rejects a borrowed reader', async () => {
     const h = await setup(),
       a = h.author(),
@@ -209,8 +291,12 @@ describe('P4/P5 production Projection ports', () => {
       })
       api.registerProjection({ ...counter(), name: 'other' })
       let result: unknown, good: unknown
+      const scan = vi.spyOn(h.session, 'scan')
+      const reads: number[] = []
       api.registerSlot('status.line', async (ctx) => {
+        const before = scan.mock.calls.length
         result = await ctx.projections.readOwn('count')
+        reads.push(scan.mock.calls.length - before)
         good = await ctx.projections.readOwn('other')
         return null
       })
@@ -226,6 +312,8 @@ describe('P4/P5 production Projection ports', () => {
         await h.session.scan({ type: 'x/core/projection-failed', toSeq: h.session.lastSeq }),
       ).toHaveLength(1)
       await h.runSlot()
+      expect(reads).toEqual([1, 0])
+      scan.mockRestore()
       expect(
         await h.session.scan({ type: 'x/core/projection-failed', toSeq: h.session.lastSeq }),
       ).toHaveLength(1)
@@ -319,8 +407,21 @@ describe('P4/P5 production Projection ports', () => {
         waiting = new Promise<void>((r) => {
           resume = r
         })
+      await h.session.d.log.append(
+        Array.from({ length: 600 }, () => ({
+          type: 'x/fixture/projection/count',
+          data: {},
+          actor: h.session.d.actor,
+          origin: 'ext:fixture/projection' as const,
+          trust: 'untrusted' as const,
+          lane: h.session.lane,
+          ignorable: true,
+        })),
+      )
       const scan = h.session.scan.bind(h.session)
-      vi.spyOn(h.session, 'scan').mockImplementationOnce(async (query) => {
+      const storageReads = vi.spyOn(h.session, 'scan').mockImplementationOnce(async (query) => {
+        expect(query.type).toEqual(['x/fixture/projection/count'])
+        expect(query.limit).toBe(256)
         enter()
         await waiting
         return scan(query)
@@ -343,6 +444,7 @@ describe('P4/P5 production Projection ports', () => {
       resume()
       await done
       await pending
+      expect(storageReads).toHaveBeenCalledTimes(1)
       vi.restoreAllMocks()
       expect(init).not.toHaveBeenCalled()
     },
@@ -370,7 +472,8 @@ describe('P4/P5 production Projection ports', () => {
     vi.restoreAllMocks()
     const [first, second, third] = reads
     expect(reads.map((read) => read.value)).toEqual([3, 6, 9])
-    expect(first?.rows).toBe(first?.through)
+    expect(first?.rows).toBe(3)
+    expect(first!.rows).toBeLessThan(first!.through)
     expect(second?.rows).toBe((second?.through ?? 0) - (first?.through ?? 0))
     expect(third?.rows).toBe((third?.through ?? 0) - (second?.through ?? 0))
   })

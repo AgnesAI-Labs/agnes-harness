@@ -199,6 +199,9 @@ it('an aged live writer remains exclusive and a waiting operation can cancel', a
     () => null,
     (error) => error,
   )
+  const third = withLock(root, async () => {
+    events.push('third')
+  })
   await new Promise((r) => setTimeout(r, 40))
   abort.abort()
   const result = await second
@@ -209,6 +212,8 @@ it('an aged live writer remains exclusive and a waiting operation can cancel', a
   } finally {
     release()
     await first
+    await third
   }
+  expect(events).toEqual(['first', 'released', 'third'])
   expect(existsSync(lock)).toBe(false)
 })

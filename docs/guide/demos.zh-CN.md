@@ -42,7 +42,7 @@ node examples/demos/growing-skills/run.mjs
 mise exec -- node tools/toolchain/run.mjs exec vitest run tools/e2e-web/agent-sweep.e2e.test.ts --maxWorkers=1
 ```
 
-测试枚举所有带 `launch` 的示例 Bundle，通过 Web UI 安装、信任、启用，检查模型、权限、来源包和草稿审阅，确认草稿入框且未发送，再显式提交每个示例提示词。默认使用离线 Demo 模型。测试检查持久化工具结果、完成状态和报告卡片，并通过正常控件回答模拟业务问题及工具授权。
+测试枚举所有带 `launch` 的示例 Bundle，通过 Web UI 安装、信任、启用，检查模型、权限、来源包和草稿审阅，确认草稿入框且未发送，再显式提交每个示例提示词。默认使用离线 Demo 模型。测试检查持久化工具结果、完成状态和报告卡片，并通过正常控件回答模拟业务问题及工具授权。在 Windows 上，ops-runbook 改为验证已说明的 POSIX 诊断边界：人工审批通过后，后端以 `SHELL_JOB_BACKEND_UNAVAILABLE` 拒绝，既不启动后台任务也不执行重启，并在证据中记录这一预期拒绝。
 
 真实推理须显式设置 `AGH_REAL_AGENT_SWEEP=1`，并通过安全的 shell 凭据处理提供 `AGH_DEMO_API_KEY`。测试通过公开配置 API 保存 DeepSeek 账号（`deepseek-flash`）。真实 home 保留在 `~/agh-real-eval/sweep-*`，端口在本机回环随机分配。每个智能体运行限时六分钟；AGH 记录的费用超过 $5 后取消并停止巡检。可用 `AGH_AGENT_FILTER` 按逗号分隔的智能体引用子串做聚焦重跑，用 `AGH_WEB_TEST_OUTPUT` 分开保留每轮报告。JSON 证据和截图属于测试产物，不是源码文件，应按运行证据保护。脚本模型通过不代表真实模型回答质量通过。
 

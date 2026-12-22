@@ -302,7 +302,9 @@ it('shows the section in Chinese', async () => {
   const host = await mount(fakeApi())
   expect(query(host, 'voice-privacy')?.textContent).toBe('录音和回复文字会发给所选服务商')
   expect(options(host, 'voice-account')[0]).toEqual(['', '自动（唯一的语音账户）'])
-  expect(host.textContent).toContain('用哪个语音模型；在上方「语音模型」里添加。')
+  const help = '用哪个语音模型；在上方「语音模型」里添加。'
+  expect(host.textContent).not.toContain(help)
+  expect(host.querySelector(`[role="note"][aria-label="${help}"]`)).not.toBeNull()
 })
 
 it('reloads after a revision conflict and says so', async () => {

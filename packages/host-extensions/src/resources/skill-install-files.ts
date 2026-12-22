@@ -118,7 +118,45 @@ export function unlinked(path: string): string {
   return target
 }
 
-export function boundedInstallFile(path: string, maxBytes = 1024 * 1024): Buffer {
+const LEGACY_FILE_BYTES = 1024 * 1024
+/** Matches `skill_read_file`'s relativePath bound. Selection may see a longer bundle path. */
+const SKILL_RELATIVE_PATH_MAX = 512
+/** The import diagnostic's file field. Longer labels are shortened; acceptance uses its own limit. */
+const SKILL_DISPLAY_PATH_MAX = 2048
+type SkillMeasureUnit = 'bytes' | 'depth' | 'entries' | 'files' | 'path'
+
+function shownSkillFile(name: string): string | undefined {
+  if (!name || name.includes('\\') || name.includes('\0') || name.startsWith('/') || /^[A-Za-z]:/.test(name))
+    return undefined
+  for (const char of name) if (char.charCodeAt(0) < 32) return undefined
+  if (name.split('/').some((segment) => segment === '' || segment === '.' || segment === '..'))
+    return undefined
+  if (name.length <= SKILL_DISPLAY_PATH_MAX) return name
+  return `${name.slice(0, 96)}…${name.slice(-96)}`
+}
+
+function bundleLimit(
+  code: string,
+  extra: { skillFile?: string; actual?: number; limit?: number; unit?: SkillMeasureUnit },
+): never {
+  const skillFile = extra.skillFile ? shownSkillFile(extra.skillFile) : undefined
+  throw Object.assign(installError(code), {
+    ...(skillFile ? { skillFile } : {}),
+    ...(extra.actual !== undefined && extra.limit !== undefined
+      ? { actual: extra.actual, limit: extra.limit, ...(extra.unit ? { unit: extra.unit } : {}) }
+      : {}),
+  })
+}
+
+function refusedBundleFile(name: string, extra?: { actual: number; limit: number }): never {
+  bundleLimit('SKILL_FILE_REFUSED', {
+    skillFile: name,
+    ...extra,
+    ...(extra ? { unit: 'bytes' as const } : {}),
+  })
+}
+
+export function boundedInstallFile(path: string, maxBytes = LEGACY_FILE_BYTES): Buffer {
   unlinked(path)
   const before = lstatSync(path)
   if (!before.isFile() || before.nlink !== 1 || before.size > maxBytes)
@@ -198,44 +236,74 @@ export async function readInstallBundle(
   const real = realpathSync(source)
   if (relative(real, source) !== '') throw installError('SKILL_LINK_REFUSED')
   const directoryName = basename(source)
-  if (!safeName(directoryName)) throw installError('SKILL_NAME_INVALID')
+  if (complete) {
+    if (!isSkillBundlePath(directoryName)) throw installError('SKILL_NAME_INVALID')
+  } else if (!safeName(directoryName)) throw installError('SKILL_NAME_INVALID')
   if (!lstatSync(source).isDirectory()) throw installError('SKILL_SOURCE_NOT_DIRECTORY')
   const files = new Map<string, Buffer>()
   let bytes = 0
   let entries = 0
+  const relativeName = (full: string) => relative(source, full).split(sep).join('/')
   const walk = (path: string, depth: number) => {
-    if (depth > (complete ? SKILL_BUNDLE_LIMITS.depth - 1 : 4)) throw installError('SKILL_SIZE_LIMIT')
+    const maxDepth = complete ? SKILL_BUNDLE_LIMITS.depth - 1 : 4
+    if (depth > maxDepth)
+      bundleLimit('SKILL_SIZE_LIMIT', {
+        skillFile: relativeName(path),
+        actual: depth,
+        limit: maxDepth,
+        unit: 'depth',
+      })
     const directory = opendirSync(path)
     try {
       for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
-        if (++entries > (complete ? SKILL_BUNDLE_LIMITS.entries : 128)) throw installError('SKILL_SIZE_LIMIT')
+        const maxEntries = complete ? SKILL_BUNDLE_LIMITS.entries : 128
+        if (++entries > maxEntries)
+          bundleLimit('SKILL_SIZE_LIMIT', { actual: entries, limit: maxEntries, unit: 'entries' })
         if (complete && isSkillBundleIgnored(entry.name)) continue
-        if (!(complete ? isSkillBundlePath(entry.name) : safeName(entry.name)))
-          throw installError('SKILL_FILE_REFUSED')
         const full = join(path, entry.name)
+        const name = relativeName(full)
+        if (!(complete ? isSkillBundlePath(entry.name) : safeName(entry.name)))
+          bundleLimit('SKILL_FILE_REFUSED', { skillFile: name })
+        if (complete && name.length > SKILL_RELATIVE_PATH_MAX)
+          bundleLimit('SKILL_PATH_INVALID', {
+            skillFile: name,
+            actual: name.length,
+            limit: SKILL_RELATIVE_PATH_MAX,
+            unit: 'path',
+          })
         checkPath(full)
         if (entry.isSymbolicLink()) throw installError('SKILL_LINK_REFUSED')
         if (entry.isDirectory()) {
           unlinked(full)
           walk(full, depth + 1)
         } else if (entry.isFile()) {
-          const name = relative(source, full).split(sep).join('/')
-          if (files.size >= (complete ? SKILL_BUNDLE_LIMITS.files - 1 : MAX_FILES))
-            throw installError('SKILL_SIZE_LIMIT')
-          if (complete && !skillBundleFileKind(name)) throw installError('SKILL_FILE_REFUSED')
-          const content = boundedInstallFile(full, complete ? SKILL_BUNDLE_LIMITS.fileBytes : undefined)
+          const maxFiles = complete ? SKILL_BUNDLE_LIMITS.files - 1 : MAX_FILES
+          if (files.size >= maxFiles)
+            bundleLimit('SKILL_SIZE_LIMIT', {
+              skillFile: name,
+              actual: files.size + 1,
+              limit: maxFiles,
+              unit: 'files',
+            })
+          if (complete && !skillBundleFileKind(name)) refusedBundleFile(name)
+          const limit = complete ? SKILL_BUNDLE_LIMITS.fileBytes : LEGACY_FILE_BYTES
+          const before = lstatSync(full)
+          if (before.isFile() && before.nlink === 1 && before.size > limit)
+            refusedBundleFile(name, { actual: before.size, limit })
+          const content = boundedInstallFile(full, limit)
           if (complete && name === SKILL_BUNDLE_MARKER) {
             if (content.length > 256 || !isSkillBundleMarker(JSON.parse(content.toString('utf8'))))
               throw installError('SKILL_FILE_REFUSED')
             continue
           }
           bytes += content.length
-          if (bytes > (complete ? SKILL_BUNDLE_LIMITS.bytes - 256 : MAX_BYTES))
-            throw installError('SKILL_SIZE_LIMIT')
+          const byteCap = complete ? SKILL_BUNDLE_LIMITS.bytes - 256 : MAX_BYTES
+          if (bytes > byteCap)
+            bundleLimit('SKILL_SIZE_LIMIT', { skillFile: name, actual: bytes, limit: byteCap, unit: 'bytes' })
           if ([...files.keys()].some((path) => path.toLowerCase() === name.toLowerCase()))
             throw installError('SKILL_FILE_CONFLICT')
           files.set(name, content)
-        } else throw installError('SKILL_FILE_REFUSED')
+        } else bundleLimit('SKILL_FILE_REFUSED', { skillFile: name })
       }
     } finally {
       directory.closeSync()

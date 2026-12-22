@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
 import type { Locator, Page } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { settled } from './quality.js'
 import { command, complete, install, prompt } from './sdk.js'
-import { closeSettings, homePage, pluginTab, preferences, section, settings } from './ui.js'
+import { closeSettings, homePage, openWorkspace, pluginTab, preferences, section, settings } from './ui.js'
 
 const profile = 'local-dev'
 const galleryId = '@community/deliverables-gallery'
@@ -113,7 +117,7 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
 
   await settings(page)
   await section(page, 'application')
-  await page.getByRole('button', { name: 'Advanced interface choices', exact: true }).click()
+  await page.getByRole('button', { name: /^Advanced interface (bindings|choices)$/ }).click()
   const role = page.getByRole('region', { name: 'Deliverables', exact: true })
   await role
     .locator('p')
@@ -193,24 +197,32 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const reloadLegacy = page
     .getByTestId('presentation-reload-required')
     .getByRole('button', { name: 'Reload', exact: true })
-  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
-    let measured = expected
+  const verifyLegacyPresentation = async (verify: () => Promise<void>) => {
     let reloaded = false
     await expect(async () => {
       // The existing native UI gate can require a clean document while a package generation changes.
       if (!reloaded && (await reloadLegacy.isVisible())) {
+        await expect(gallery).toHaveCount(0)
+        await expect(page.getByTestId('turn-deliverables')).toContainText('Legacy handoff evidence')
         await Promise.all([page.waitForEvent('domcontentloaded'), reloadLegacy.click()])
         reloaded = true
         info.annotations.push({
           type: 'legacy-presentation-reload',
           description: 'Used the existing workbench recovery without changing the saved approval.',
         })
-        await expect(gallery).toBeVisible()
-        await oldSelection()
       }
+      expect(await reloadLegacy.isVisible()).toBe(false)
+      expect(await gallery.isVisible()).toBe(true)
+      expect(await selectedLegacyTab.getAttribute('aria-selected', { timeout: 500 })).toBe('true')
+      await verify()
+    }).toPass({ timeout: 12_000 })
+  }
+  const compareNativeLayout = async (expected: Awaited<ReturnType<typeof nativeLayout>>) => {
+    let measured = expected
+    await verifyLegacyPresentation(async () => {
       measured = await nativeLayout(page)
       expect(measured).toEqual(expected)
-    }).toPass({ timeout: 12_000 })
+    })
     return measured
   }
   await rightToggle.click()
@@ -311,11 +323,30 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   await expect(page.getByRole('img', { name: 'Route diagram' })).toHaveCount(0)
   await dispatchSettings.click()
   await expect(page.getByText('Set the name of the secondary dispatch queue.', { exact: true })).toBeVisible()
+  // Make the modal exit overlap a fast configuration read, even on a lightly loaded machine.
+  const settingsDialog = page.locator('#config')
+  await settingsDialog.evaluate((dialog) => dialog.style.setProperty('--motion-layer-exit', '800ms'))
   await page.getByRole('button', { name: 'Configure', exact: true }).click()
   await expect(configName).toHaveValue('Secondary dispatch')
+  expect(await settingsDialog.evaluate((dialog: HTMLDialogElement) => dialog.open)).toBe(false)
+  await settingsDialog.evaluate((dialog) => dialog.style.removeProperty('--motion-layer-exit'))
   await expect(configPanel.getByTestId('plugin-config-entry')).toHaveCount(0)
+  await expect(configPanel.getByTestId('plugin-config-exact-row')).toHaveText('ext:e2e/dispatch-secondary')
+  const save = configPanel.getByTestId('plugin-config-save')
+  await expect(save).toBeEnabled()
+  const nextRequest = (action: 'validate' | 'save') =>
+    page.waitForRequest((request) => {
+      if (new URL(request.url()).pathname !== `/admin/plugins/api/config/${action}`) return false
+      const body = request.postDataJSON()
+      return body.id === dispatch.id && body.rowId === 'ext:e2e/dispatch-secondary'
+    })
+  const validated = nextRequest('validate')
   await configName.fill('Prepared dispatch')
-  await configPanel.getByTestId('plugin-config-save').click()
+  await expect(configName).toHaveValue('Prepared dispatch')
+  expect((await validated).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
+  const saved = nextRequest('save')
+  await save.click()
+  expect((await saved).postDataJSON().value).toEqual({ name: 'Prepared dispatch' })
   await expect
     .poll(async () => {
       const { entries } = await client.packages.config.get({ profile, id: dispatch.id })
@@ -367,6 +398,8 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   if (!(await right.isVisible())) await rightToggle.click()
   await oldSelection()
   await fitCompactDock(page)
+  // Observe the settled legacy presentation before starting the next package mutation.
+  await compareNativeLayout(beforeCompact)
   await openChoice(page, rightMore, 'Dispatch reference')
   await expect(right.getByText('Look up the receiving team first.', { exact: true })).toBeVisible()
   await complete(client, await client.packages.disable({ ...(await command(client)), id: dispatch.id }))
@@ -378,8 +411,9 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   const { packages } = await client.packages.list({ profile })
   expect(packages).not.toContainEqual(expect.objectContaining({ id: dispatch.id }))
 
-  await expect(gallery).toBeVisible()
-  expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  await verifyLegacyPresentation(async () => {
+    expect((await galleryRow())?.documentAdmission).toEqual(approved.documentAdmission)
+  })
   expect(await legacyGrants()).toEqual(beforeGrants)
   expect((await config()).entries).toEqual(savedLegacy.entries)
   expect((await client.session.runtime(session.id)).generation.id).toBe(pinnedGeneration)
@@ -402,4 +436,394 @@ test('declarative plugin entries coexist with reviewed legacy UI and preserve na
   await settings(page)
   await expect(fieldSettings).toHaveCount(0)
   await expect(dispatchSettings).toHaveCount(0)
+})
+
+const packSidebarFixture = promisify(execFile)
+
+async function additiveSidebarFixture(
+  workspace: string,
+  number: number,
+  options: { omitApplication?: boolean } = {},
+) {
+  const id = `sidebar-fixture-${number}`
+  const packageId = `@fixture/${id}`
+  const clientId = `${id}-client`
+  const rowId = `ext:fixture/${id}`
+  const label = `Sidebar fixture ${number}`
+  const content = `Local page from ${packageId}`
+  const root = join(workspace, id)
+  const directory = join(root, 'package')
+  const path = join(root, `${id}.tgz`)
+  const homeEntries = [{ id, placement: 'primary' }]
+  const manifest = {
+    name: packageId,
+    version: '1.0.0',
+    type: 'module',
+    license: 'MIT',
+    exports: './index.mjs',
+    agnes: {
+      provides: ['ui'],
+      plugins: [
+        { id: rowId, export: 'main', apiRange: '^5.0.0', runtime: 'in-process', capabilities: { ui: true } },
+      ],
+      clientDescriptors: [{ rowId, path: './agnes.client.json' }],
+      ...(options.omitApplication
+        ? {}
+        : { application: { id, presentation: { navigation: { entries: [`${packageId}#${id}`] } } } }),
+    },
+  }
+  const descriptor = {
+    client: {
+      id: clientId,
+      entry: './client.mjs',
+      lifetime: 'profile',
+      supportsAdditiveUi: true,
+      homeEntries,
+    },
+  }
+  const catalog = { en: { title: label }, 'zh-CN': { title: `侧栏测试 ${number}` } }
+  const registration = { ...homeEntries[0], titleKey: 'title', icon: 'file', order: 10 - number }
+  const module = `import { createElement } from 'react';
+export function apply(ctx) {
+  ctx.locale.register('sidebar-fixture', ${JSON.stringify(catalog)});
+  ctx.homeEntries.register({ ...${JSON.stringify(registration)}, component: () => createElement('main', null, ${JSON.stringify(content)}) });
+}\n`
+  await mkdir(directory, { recursive: true })
+  await Promise.all([
+    writeFile(join(directory, 'package.json'), JSON.stringify(manifest)),
+    writeFile(join(directory, 'index.mjs'), 'export const main = { apply() {} }\n'),
+    writeFile(join(directory, 'agnes.client.json'), JSON.stringify(descriptor)),
+    writeFile(join(directory, 'client.mjs'), module),
+  ])
+  await packSidebarFixture('tar', ['-czf', path, '-C', root, 'package'])
+  return { packageId, clientId, id, label, content, path }
+}
+
+function sidebarRows(nav: Locator) {
+  return nav.evaluate((element) => {
+    const viewport = element.getBoundingClientRect()
+    const top = viewport.top + element.clientTop
+    const bottom = top + element.clientHeight
+    const rows = [...element.querySelectorAll('button')].flatMap((button) => {
+      const box = button.getBoundingClientRect()
+      if (!box.height || !box.width) return []
+      // Some official entries only mount when there is work to review and do not have a test ID.
+      const id = button.dataset.testid ?? button.getAttribute('aria-controls') ?? button.textContent
+      return [{ id, box, full: box.top >= top - 0.5 && box.bottom <= bottom + 0.5 }]
+    })
+    return {
+      ids: rows.map(({ id }) => id),
+      gaps: rows.flatMap(({ box }, index) => {
+        const previous = rows[index - 1]
+        return previous ? [box.top - previous.box.bottom] : []
+      }),
+      visible: rows.filter(({ full }) => full).map(({ id }) => id),
+      offset: element.scrollTop,
+      remaining: element.scrollHeight - element.clientHeight - element.scrollTop,
+    }
+  })
+}
+
+test.describe('official additive sidebar', () => {
+  // This journey needs the candidate on both sides of the restart, even when testing a legacy upgrade.
+  test.use({ hasTouch: true, runtimeSetup: {} })
+
+  test('scrolls ten independently approved pages and withdraws only the selected approval', async ({
+    page,
+    runtime,
+  }) => {
+    test.setTimeout(180_000)
+    await page.setViewportSize(desktop)
+    let client = await runtime.connect()
+    const fixtures =
+      await test.step('Inspect, install, trust and enable ten distinct local archives', async () => {
+        const installed = []
+        for (let number = 1; number <= 10; number++) {
+          const fixture = await additiveSidebarFixture(runtime.workspace, number)
+          const preview = await install(client, fixture.path)
+          expect(preview).toMatchObject({ id: fixture.packageId, provenance: { sourceKind: 'tarball' } })
+          installed.push({ ...fixture, integrity: preview.integrity })
+        }
+        return installed
+      })
+    const [target, ...survivors] = fixtures
+    const survivor = survivors.at(-1)
+    if (!target || !survivor) throw new Error('Expected separate withdrawal and survival fixtures')
+    const fixtureIds = new Set(fixtures.map(({ packageId }) => packageId))
+    const installed = async () =>
+      (await client.packages.list({ profile })).packages
+        .filter(({ id }) => fixtureIds.has(id))
+        .map(({ id, integrity, actual, desired, trusted }) => ({ id, integrity, actual, desired, trusted }))
+        .sort((a, b) => a.id.localeCompare(b.id))
+    const expectedInstalled = fixtures
+      .map(({ packageId, integrity }) => ({
+        id: packageId,
+        integrity,
+        actual: 'running',
+        desired: 'enabled',
+        trusted: true,
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id))
+    const receipts = async () =>
+      (await client.request('_agnes/v1/additiveUi.list', { profile })).approvals
+        .filter(({ packageId }) => fixtureIds.has(packageId))
+        .sort((a, b) => a.packageId.localeCompare(b.packageId))
+    const roster = async () =>
+      (await client.clientModules.listAdditive(profile)).rows.filter(
+        (row) =>
+          row.packageId &&
+          fixtureIds.has(row.packageId) &&
+          row.documentAdmission?.kind === 'approved-additive',
+      )
+    await expect.poll(installed).toEqual(expectedInstalled)
+    expect(await receipts()).toEqual([])
+    expect(await roster()).toEqual([])
+
+    await openWorkspace(page, runtime)
+    await homePage(page, 'plugins')
+    await settled(page)
+    const nav = page.getByTestId('home-entries')
+    const layout = () => sidebarRows(nav)
+    const { ids: official, gaps: officialGaps } = await layout()
+    const visibleLimit = 8
+    const entryId = (id: string) => `home-entry-${id}`
+    const entry = (id: string) => nav.getByTestId(entryId(id))
+    const noOrderingControls = async () => {
+      await expect(nav.getByRole('button', { name: /^(More$|Sort\b|Reorder\b)/i })).toHaveCount(0)
+      await expect(nav.locator('[draggable="true"]')).toHaveCount(0)
+    }
+    const detail = page.getByTestId('additive-ui-detail')
+    const confirm = page.locator('#plugin-confirm')
+    const openDetail = async (packageId: string) => {
+      await page.locator(`.plugin-row[data-plugin-id="${packageId}"] .plugin-details-button`).click()
+      await expect(detail).toBeVisible()
+    }
+    const closeDetail = async () => {
+      await page.getByTestId('push-back').click()
+      await expect(detail).toBeHidden()
+    }
+    const expectedRows = (pages: typeof fixtures) => [...official, ...pages.map(({ id }) => entryId(id))]
+    await noOrderingControls()
+    await test.step('Approve each exact installed package and cross the eight-row boundary', async () => {
+      const approvedPages: typeof fixtures = []
+      for (const fixture of fixtures) {
+        await expect(entry(fixture.id)).toHaveCount(0)
+        await openDetail(fixture.packageId)
+        await detail.getByRole('button', { name: 'Review and add interface', exact: true }).click()
+        await expect(confirm).toContainText(`${fixture.packageId} · 1.0.0`)
+        await expect(confirm).toContainText(fixture.clientId)
+        await expect(confirm.getByText(fixture.id, { exact: true })).toBeVisible()
+        await confirm.getByRole('button', { name: 'Allow this plugin UI to run', exact: true }).click()
+        await expect(detail.getByTestId('additive-ui-revoke')).toBeVisible()
+        await closeDetail()
+
+        approvedPages.push(fixture)
+        const ids = expectedRows(approvedPages)
+        await expect.poll(layout, { message: `Sidebar after approving ${fixture.packageId}` }).toMatchObject({
+          ids,
+          visible: ids.slice(0, visibleLimit),
+          offset: 0,
+        })
+        await expect(entry(fixture.id)).toHaveAccessibleName(fixture.label)
+        const { gaps, remaining } = await layout()
+        expect(gaps.slice(0, officialGaps.length)).toEqual(officialGaps)
+        expect(Math.min(...gaps)).toBeGreaterThan(0)
+        expect(remaining > 1).toBe(ids.length > visibleLimit)
+      }
+    })
+    const approved = await receipts()
+    expect(approved).toHaveLength(10)
+    expect(new Set(approved.map(({ approvalId }) => approvalId)).size).toBe(10)
+    expect(new Set(approved.map(({ rowId }) => rowId)).size).toBe(10)
+    const expectRoster = async (pages: typeof fixtures, approvals: typeof approved) => {
+      const rows = await roster()
+      expect(rows).toHaveLength(pages.length)
+      for (const fixture of pages) {
+        const receipt = approvals.find(({ packageId }) => packageId === fixture.packageId)
+        expect(receipt).toMatchObject({ moduleClientId: fixture.clientId })
+        expect(rows.find(({ packageId }) => packageId === fixture.packageId)).toMatchObject({
+          rowId: receipt?.rowId,
+          clientId: fixture.clientId,
+          phase: 'ready',
+          entryUrl: expect.stringMatching(/^\/plugins\//),
+          documentAdmission: { kind: 'approved-additive', approvedAt: receipt?.approvedAt },
+          binding: { profileId: profile, integrity: fixture.integrity, availability: 'active' },
+          homeEntries: [{ id: fixture.id, placement: 'primary' }],
+        })
+      }
+    }
+    await expectRoster(fixtures, approved)
+    await noOrderingControls()
+
+    const expectPage = async (fixture: (typeof fixtures)[number]) => {
+      await expect(page.getByText(fixture.content, { exact: true })).toBeVisible()
+      await expect(entry(fixture.id)).toHaveAttribute('aria-current', 'page')
+      await expect(page).toHaveURL(
+        (url) =>
+          url.searchParams.get('page') === fixture.id &&
+          url.searchParams.get('pagePackage') === fixture.packageId,
+      )
+    }
+    const wheel = async (delta: number) => {
+      await nav.hover()
+      await page.mouse.wheel(0, delta)
+    }
+    const atTop = async () => {
+      await wheel(-2_000)
+      await expect.poll(async () => (await layout()).offset).toBe(0)
+    }
+    const traverse = async (advance: () => Promise<void>, activate: (button: Locator) => Promise<void>) => {
+      for (const fixture of fixtures) {
+        const id = entryId(fixture.id)
+        if (!(await layout()).visible.includes(id)) await advance()
+        // Do not let Playwright's click or tap auto-scroll a clipped entry into view.
+        await expect.poll(async () => (await layout()).visible).toContain(id)
+        const before = (await layout()).offset
+        await activate(entry(fixture.id))
+        await expectPage(fixture)
+        await expect.poll(async () => Math.abs((await layout()).offset - before)).toBeLessThanOrEqual(1)
+      }
+    }
+    await test.step('Wheel through all entries and retain the scroll offset on navigation', async () => {
+      await traverse(
+        () => wheel(144),
+        (button) => button.click(),
+      )
+      await expect.poll(layout).toMatchObject({
+        remaining: 0,
+        visible: expectedRows(fixtures).slice(-visibleLimit),
+      })
+    })
+    await test.step('Tab to all ten entries and open each with Enter', async () => {
+      await atTop()
+      await nav
+        .getByRole('button')
+        .nth(official.length - 1)
+        .focus()
+      for (const fixture of fixtures) {
+        await page.keyboard.press('Tab')
+        await expect(entry(fixture.id)).toBeFocused()
+        await expect.poll(async () => (await layout()).visible).toContain(entryId(fixture.id))
+        await page.keyboard.press('Enter')
+        await expectPage(fixture)
+      }
+    })
+    await test.step('Swipe the same sidebar and tap all ten entries in Chromium', async () => {
+      await atTop()
+      const cdp = await page.context().newCDPSession(page)
+      try {
+        await traverse(
+          async () => {
+            const box = await nav.boundingBox()
+            if (!box) throw new Error('Expected a visible sidebar to swipe')
+            await cdp.send('Input.synthesizeScrollGesture', {
+              x: box.x + box.width / 2,
+              y: box.y + box.height - 16,
+              yDistance: -144,
+              gestureSourceType: 'touch',
+              preventFling: true,
+            })
+          },
+          (button) => button.tap(),
+        )
+      } finally {
+        await cdp.detach()
+      }
+    })
+
+    await test.step('Revoke one receipt and prove the other exact receipts and pages survive restart', async () => {
+      const survivorUrl = page.url()
+      await homePage(page, 'plugins')
+      await openDetail(target.packageId)
+      await detail.getByTestId('additive-ui-revoke').click()
+      await expect(confirm).toContainText(`${target.packageId} · ${target.clientId} · ${profile}`)
+      await confirm.getByRole('button', { name: 'Revoke interface approval', exact: true }).click()
+      await expect(detail).toContainText('Interface approval revoked.')
+      await closeDetail()
+
+      const keptReceipts = approved.filter(({ packageId }) => packageId !== target.packageId)
+      await expect.poll(receipts).toEqual(keptReceipts)
+      await expect.poll(async () => (await layout()).ids).toEqual(expectedRows(survivors))
+      await expectRoster(survivors, keptReceipts)
+      expect(await installed()).toEqual(expectedInstalled)
+
+      await page.goto('about:blank')
+      await runtime.restart()
+      client = await runtime.connect('local', false)
+      await page.goto(survivorUrl)
+      await expectPage(survivor)
+      await expect.poll(layout).toMatchObject({
+        ids: expectedRows(survivors),
+        visible: expectedRows(survivors).slice(0, visibleLimit),
+      })
+      await noOrderingControls()
+      await expect.poll(receipts).toEqual(keptReceipts)
+      await expectRoster(survivors, keptReceipts)
+      await expect.poll(installed).toEqual(expectedInstalled)
+    })
+  })
+
+  test('approves a sidebar-only plugin omitting application, keeps it out of Application settings, and opens or revokes it from plugin detail', async ({
+    page,
+    runtime,
+  }) => {
+    test.setTimeout(120_000)
+    await page.setViewportSize(desktop)
+    const client = await runtime.connect()
+    const sidebarOnly = await additiveSidebarFixture(runtime.workspace, 99, { omitApplication: true })
+    const preview = await install(client, sidebarOnly.path)
+    expect('application' in preview).toBe(false)
+    await install(client, 'examples/acme')
+
+    const apps = await client.request('_agnes/v1/applications.get', { profile })
+    expect(apps.candidates.map((candidate) => candidate.packageId)).toContain('@acme/operations')
+    expect(apps.candidates.map((candidate) => candidate.packageId)).not.toContain(sidebarOnly.packageId)
+
+    await openWorkspace(page, runtime)
+    await homePage(page, 'plugins')
+    await settled(page)
+    const detail = page.getByTestId('additive-ui-detail')
+    const confirm = page.locator('#plugin-confirm')
+    await page
+      .locator(`.plugin-row[data-plugin-id="${sidebarOnly.packageId}"] .plugin-details-button`)
+      .click()
+    await expect(detail).toBeVisible()
+    await detail.getByRole('button', { name: 'Review and add interface', exact: true }).click()
+    await expect(confirm).toContainText(`${sidebarOnly.packageId} · 1.0.0`)
+    await confirm.getByRole('button', { name: 'Allow this plugin UI to run', exact: true }).click()
+    await expect(detail.getByTestId('additive-ui-revoke')).toBeVisible()
+
+    const openPage = detail.getByRole('button', { name: `Open ${sidebarOnly.id}`, exact: true })
+    await expect(openPage).toBeVisible()
+    await openPage.click()
+    const pluginPage = page.getByText(sidebarOnly.content, { exact: true })
+    await expect(pluginPage).toBeVisible()
+    // The workbench frame belongs to the shell, even when a plugin renders its own main.
+    await expect(pluginPage).toHaveCSS('margin-top', '0px')
+    await expect(pluginPage).toHaveCSS('border-top-width', '0px')
+    await expect(page.getByTestId(`home-entry-${sidebarOnly.id}`)).toHaveAttribute('aria-current', 'page')
+
+    await settings(page)
+    await section(page, 'application')
+    const settingsDialog = page.getByRole('dialog')
+    await expect(
+      settingsDialog.getByRole('heading', { name: 'Available applications', exact: true }),
+    ).toBeVisible()
+    await expect(
+      settingsDialog.getByText('Preview its changes before adopting.', { exact: true }),
+    ).toBeVisible()
+    await expect(settingsDialog.getByText(sidebarOnly.packageId)).toHaveCount(0)
+    await expect(settingsDialog.getByText(sidebarOnly.label)).toHaveCount(0)
+    await closeSettings(page)
+
+    await homePage(page, 'plugins')
+    await page
+      .locator(`.plugin-row[data-plugin-id="${sidebarOnly.packageId}"] .plugin-details-button`)
+      .click()
+    await expect(detail).toBeVisible()
+    await detail.getByTestId('additive-ui-revoke').click()
+    await confirm.getByRole('button', { name: 'Revoke interface approval', exact: true }).click()
+    await expect(detail).toContainText('Interface approval revoked.')
+    await expect(page.getByTestId(`home-entry-${sidebarOnly.id}`)).toHaveCount(0)
+  })
 })

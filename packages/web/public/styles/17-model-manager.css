@@ -1,0 +1,242 @@
+@layer app {
+  .account-model-manager {
+    min-width: 0;
+    font-size: var(--font-size-sm);
+    overflow-anchor: none;
+    container-type: inline-size;
+  }
+
+  .account-model-tools,
+  .account-model-actions,
+  .account-model-summary,
+  .account-model-create,
+  .account-discovery-footer {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    min-width: 0;
+  }
+
+  .account-model-tools {
+    flex-wrap: wrap;
+    margin-block: var(--s16) var(--s12);
+  }
+  .account-model-actions {
+    flex-wrap: wrap;
+  }
+  .account-model-tools > strong {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--agnes-text-primary);
+  }
+  .account-model-tools > small,
+  .account-model-summary small,
+  .account-discovery-list small,
+  .account-discovery-footer small {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+  }
+  .account-model-tools > small {
+    padding-inline: 6px;
+    line-height: 19px;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-fill);
+  }
+  .account-model-tools > .agh-search-bar {
+    flex: 1;
+    min-width: 0;
+    max-width: 310px;
+    margin-inline: auto var(--s4);
+  }
+
+  .account-model-list {
+    overflow: clip;
+    border-radius: var(--radius-panel);
+    background: var(--agnes-bg-canvas);
+    box-shadow: 0 0 0 1px var(--agnes-line-subtle);
+  }
+  .account-model-row {
+    scroll-margin-block: var(--s8);
+  }
+  .account-model-row + .account-model-row {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .account-model-summary {
+    gap: 5px;
+    padding-inline-end: var(--s12);
+    transition: background-color var(--transition-model);
+  }
+  .account-model-summary:hover {
+    background: var(--agnes-bg-hover);
+  }
+  .account-model-summary button:disabled {
+    opacity: 0.48;
+  }
+  .account-model-row[data-open="true"] > .account-model-summary {
+    background: var(--agnes-action-soft-bg);
+  }
+  .account-model-summary .account-model-toggle {
+    --press-scale: 1;
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    justify-content: start;
+    gap: 10px;
+    padding-inline: 14px var(--s8);
+    border-radius: 0;
+    font-weight: 400;
+    color: var(--agnes-text-primary);
+    text-align: start;
+    background: transparent;
+  }
+  .account-model-toggle:focus-visible {
+    outline: 2px solid var(--agnes-action-indicator);
+    outline-offset: -3px;
+  }
+  .account-model-toggle > .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--agnes-text-tertiary);
+    transition: transform var(--transition-model);
+  }
+  .account-model-toggle[aria-expanded="true"] > .icon {
+    transform: rotate(90deg);
+  }
+  .account-model-row[data-open="true"] .account-model-toggle {
+    font-weight: 600;
+    color: var(--agnes-action-soft-text);
+  }
+  .account-model-name,
+  .account-model-id,
+  .account-discovery-list label > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .account-model-id {
+    max-width: 40%;
+  }
+  .account-model-capacity {
+    flex: none;
+    min-width: 46px;
+    margin-inline-start: auto;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+  .account-model-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--agnes-action-indicator);
+  }
+  .account-model-list .agh-expand-track {
+    transition:
+      grid-template-rows var(--transition-model),
+      opacity var(--transition-model);
+  }
+  .account-model-list .agh-expand-track[data-expanded="false"] > .agh-expand-clip {
+    content-visibility: visible;
+  }
+  .account-model-list .agh-disclosure-summary {
+    --press-scale: 1;
+  }
+  .account-model-list .agh-disclosure-chevron {
+    transition: transform var(--transition-model);
+  }
+  .account-model-empty {
+    color: var(--agnes-text-tertiary);
+    padding: var(--s24);
+    text-align: center;
+  }
+  .account-model-error {
+    color: var(--agnes-status-danger-text);
+    overflow-wrap: anywhere;
+    font-size: var(--font-size-xs);
+  }
+  .account-model-create,
+  .account-model-row .agh-expand-clip > .account-model-error {
+    padding: 0 var(--s24) var(--s16) 41px;
+  }
+  .account-model-create {
+    flex-wrap: wrap;
+  }
+  .account-model-create small,
+  .account-discovery-footer small {
+    margin-inline-end: auto;
+  }
+  .account-discovery-footer {
+    justify-content: end;
+  }
+  .account-model-removals {
+    max-height: 35dvh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    margin: 0 0 var(--s12);
+    padding: 0;
+    list-style: none;
+  }
+  .account-model-removals li + li {
+    margin-block-start: var(--s8);
+  }
+  .account-model-removals small {
+    color: var(--agnes-text-tertiary);
+  }
+  .account-discovery-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 45dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-top: 10px;
+  }
+  .account-discovery-list label {
+    min-width: 0;
+    min-height: 37px;
+    padding-inline: var(--s8);
+  }
+  .account-discovery-list label:hover {
+    background: var(--agnes-bg-hover);
+  }
+  .account-discovery-missing {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .account-discovery-missing legend {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    width: 100%;
+    padding: var(--s8);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+  }
+  .account-discovery-missing:not(:first-child) legend {
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  @container (max-width: 610px) {
+    .account-model-tools > .agh-search-bar {
+      order: 3;
+      min-width: 100%;
+      margin-inline: 0;
+    }
+    .account-model-tools > small {
+      margin-inline-end: auto;
+    }
+    .account-model-id {
+      display: none;
+    }
+    .account-model-create,
+    .account-model-row .agh-expand-clip > .account-model-error {
+      padding-inline: var(--s12);
+    }
+  }
+}

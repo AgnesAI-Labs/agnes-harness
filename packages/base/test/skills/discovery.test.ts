@@ -482,8 +482,17 @@ describe('frontmatter bounds agree with the protocol schema', () => {
     const descriptor = JSON.parse(
       readFileSync(new URL('../../../protocol/schema/resource-control.json', import.meta.url), 'utf8'),
     ).$defs.SkillDescriptor.properties
-    expect(descriptor.description.maxLength).toBe(1024)
+    expect(descriptor.description.maxLength).toBe(2048)
     expect(MAX_DESCRIPTION_LENGTH).toBe(descriptor.description.maxLength)
+    const accepted = 'a'.repeat(MAX_DESCRIPTION_LENGTH)
+    expect(
+      parseSkillFrontmatter(`---\nname: review\ndescription: ${accepted}\n---\nbody\n`)?.description,
+    ).toBe(accepted)
+    expect(
+      parseSkillFrontmatter(
+        `---\nname: review\ndescription: ${'a'.repeat(MAX_DESCRIPTION_LENGTH + 1)}\n---\nbody\n`,
+      ),
+    ).toBeUndefined()
     expect(descriptor.name.maxLength).toBe(128)
     expect(MAX_NAME_LENGTH).toBe(descriptor.name.maxLength)
   })

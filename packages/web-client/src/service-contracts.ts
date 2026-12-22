@@ -1,12 +1,23 @@
-import type { ArtifactRef, ContributionBinding, HomeContributionDeclaration } from '@agnes/protocol'
+import type {
+  ArtifactRef,
+  ClientModuleHandoffParams,
+  ClientModuleHandoffResult,
+  ContributionBinding,
+  HomeContributionDeclaration,
+} from '@agnes/protocol'
 
 export type HostAgnesClient = import('@agnes/sdk/browser').Client
 
 /** The only backend-service entry point available to a browser module. */
 export type ClientServiceApi = Readonly<{
   call(name: string, input: Record<string, unknown>): Promise<unknown>
-  /** Stable ID retries reconcile the native session effect; never mint a new ID for uncertain work. */
-  effect(name: string, input: Record<string, unknown>, options: { operationId: string }): Promise<unknown>
+  /** Stable ID retries reconcile the native session effect. Profile contributions may name a sessionId;
+   * native dispatch still checks the target service grant. Omission uses the ready selected session. */
+  effect(
+    name: string,
+    input: Record<string, unknown>,
+    options: { operationId: string; sessionId?: string },
+  ): Promise<unknown>
 }>
 
 export type AgnesClient = HostAgnesClient & Readonly<{ services: ClientServiceApi }>
@@ -29,7 +40,7 @@ export type ClientImageLoader = Readonly<{
 export type ClientDocumentResource = Readonly<{
   artifact: ClientImageArtifact
   kind: ClientDocumentKind
-  /** UTF-8 text for text kinds; authorized base64 bytes for PDF rasterization. */
+  /** UTF-8 text for text kinds. PDF keeps this transport base64 and does not also publish an object URL. */
   content?: string
   url?: string
   release(): void
@@ -124,6 +135,7 @@ export type CommandAuthorizer = (
  */
 export interface ModuleIdentity {
   clientId?: string
+  additiveUi?: Readonly<{ bindingDigest: string; approvedAt: string }>
   /** Host-verified identity of the actual client and its consented dependency closure. */
   presentationRoleBindings?: Readonly<Partial<Record<import('@agnes/protocol').PresentationRole, string>>>
   presentationRoles?: readonly import('@agnes/protocol').PresentationRole[]
@@ -146,6 +158,7 @@ export interface ModuleIdentity {
   publicConfig?: Readonly<Record<string, unknown>>
   /** Immutable manifest allow-list for own-extension query services. */
   services?: readonly string[]
+  handoffActions?: readonly string[]
   /** Exact same-row backend owner and stream allowlist from the verified roster. */
   backendOwner?: string
   streams?: readonly string[]
@@ -155,8 +168,32 @@ export type ClientProfileCaller = (
   module: ModuleIdentity,
   service: string,
   input: Record<string, unknown> | undefined,
-  options?: { operationId?: string; read?: boolean; sessionReads?: readonly string[] },
+  options?: ClientProfileCallOptions,
+  signal?: AbortSignal,
 ) => Promise<unknown>
+
+export type ClientProfileCallOptions = {
+  operationId?: string
+  read?: boolean
+  sessionReads?: readonly string[]
+  includeApprovalStatus?: true
+}
+
+export type ClientHandoffCaller = (
+  request: Omit<ClientModuleHandoffParams, 'profile'>,
+  signal: AbortSignal,
+) => Promise<ClientModuleHandoffResult>
+
+type ClientHandoffReceipt = Omit<ClientModuleHandoffResult, 'workspaceId'>
+
+export interface ClientProfileHandoffs {
+  start(
+    actionId: string,
+    input: { taskRef: string },
+    options: { operationId: string },
+  ): Promise<ClientHandoffReceipt>
+  readOperation(actionId: string, operationId: string): Promise<ClientHandoffReceipt>
+}
 
 export interface ClientProfileServices {
   query(
@@ -165,5 +202,9 @@ export interface ClientProfileServices {
     options?: { sessionReads?: readonly string[] },
   ): Promise<unknown>
   effect(service: string, input: Record<string, unknown>, options: { operationId: string }): Promise<unknown>
-  readOperation(service: string, operationId: string): Promise<unknown>
+  readOperation(
+    service: string,
+    operationId: string,
+    options?: { includeApprovalStatus?: true },
+  ): Promise<unknown>
 }

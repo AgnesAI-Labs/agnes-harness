@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { assertHostPublication, type HostPublicationReport } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { RuntimeGenerationSnapshotStore } from '@agnes/package-manager'
 import {
@@ -239,6 +240,28 @@ describe('runtime target latest-wins slot', () => {
 
     await expect(failedA).resolves.toMatchObject({ status: 'failed', error: failure })
     expect(runtimeTargetFailureMessage(failure)).toBe('plugin refused new value')
+    const publication: HostPublicationReport = {
+      operation: 'runtime-target',
+      ok: false,
+      recovery: 'retry-same-input',
+      containers: [{ compositionHash: 'c1', status: 'failed', error: String(failure) }],
+    }
+    try {
+      const { publishToCompositions } = await import(
+        '../../host/src/runtime/profile/composition-publication.js'
+      )
+      const recorded = await publishToCompositions(
+        [{ tree: { hash: 'c1' } } as never],
+        'runtime-target',
+        async () => {
+          throw failure
+        },
+      )
+      expect(Object.keys(recorded.report)).toEqual(Object.keys(publication))
+      assertHostPublication(recorded.report)
+    } catch (publicationError) {
+      expect(runtimeTargetFailureMessage(publicationError)).toBe('plugin refused new value')
+    }
     await expect(appliedB).resolves.toMatchObject({
       status: 'applied',
       changed: true,

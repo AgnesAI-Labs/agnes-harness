@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -632,6 +632,51 @@ it.each(['@agnes/base', '@agnes/code'])(
   },
 )
 
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'records a fenced workspace write refused before opening the readonly file',
+  async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-readonly-write-')))
+    homes.push(home)
+    const workspace = join(home, 'workspace')
+    await mkdir(workspace)
+    const file = join(workspace, 'state.txt')
+    await writeFile(file, 'keep these bytes')
+    await chmod(file, 0o444)
+    const { host } = await createTestHost({
+      dataDir: home,
+      workspaceRoot: workspace,
+      disableSessionTitle: true,
+      allowed: ['standard'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      packages: { '@agnes/base': { plugins } },
+      script: [
+        () => call('read', { path: 'state.txt' }),
+        () => call('write', { path: 'state.txt', content: 'replace the contents' }),
+        () => done,
+      ],
+    })
+    try {
+      const session = await host.createSession({ cwd: workspace, preset: 'standard' })
+      await session.enqueue('next-turn', {
+        actor: session.d.actor,
+        content: [{ type: 'text', text: 'Update state.txt' }],
+      })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const results = await session.scan({ type: 'tool/result', limit: 3 })
+      expect(results[1]?.data).toMatchObject({
+        isError: true,
+        structured: { code: 'FS_OS_WRITE_FAILED', errno: 'EACCES', path: 'state.txt' },
+      })
+      expect(await readFile(file, 'utf8')).toBe('keep these bytes')
+    } finally {
+      await chmod(file, 0o644)
+      await host.close()
+    }
+  },
+)
+
 it('records the official provider’s pre-commit refusals for ordinary write and edit tools', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-protected-memory-')))
   homes.push(home)
@@ -764,6 +809,57 @@ it('a session opened with memory writes off can recall a preference and cannot o
     ])
     expect(results[2]?.data).toMatchObject({ isError: true })
     expect((await inspection.readFile('MEMORY.md')).content).toBe(saved)
+  } finally {
+    await inspection?.close?.()
+    await host.close()
+  }
+})
+
+it('refuses a memory_recall query over 4096 characters before the provider runs', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'agh-memory-recall-limit-'))
+  homes.push(home)
+  const workspace = join(home, 'workspace')
+  await mkdir(workspace)
+  // The keyword of the long query sits past character 4096, where the index used to cut it off.
+  const tooLong = `${'x'.repeat(4090)} alpine`
+  const atLimit = `${'x '.repeat(2045)}alpine`
+  const { host } = await createTestHost({
+    dataDir: home,
+    workspaceRoot: workspace,
+    disableSessionTitle: true,
+    allowed: ['standard'],
+    packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+    packages: { '@agnes/base': { plugins } },
+    script: [
+      // The first call discloses the deferred tool for the next request.
+      () => call('memory_recall', { query: 'alpine' }),
+      () => call('memory_recall', { query: 'alpine' }),
+      () => call('memory_recall', { query: tooLong }),
+      () => call('memory_recall', { query: atLimit }),
+      () => done,
+    ],
+  })
+  let inspection: import('@agnes/extension-api').MemorySession | undefined
+  try {
+    inspection = host.memory(workspace, 'human')
+    if (!inspection) throw new Error('Memory unavailable')
+    await inspection.configure({ mode: 'auto' })
+    const saved = 'Use alpine for the build.'
+    await inspection.editFile('MEMORY.md', saved, (await inspection.readFile('MEMORY.md')).hash)
+    const session = await host.createSession({ cwd: workspace, preset: 'standard' })
+    await session.enqueue('next-turn', {
+      actor: session.d.actor,
+      content: [{ type: 'text', text: 'Recall the build preference.' }],
+    })
+    await session.run({ until: 'turn-end', signal: AbortSignal.timeout(15000) })
+    const results = await session.scan({ type: 'tool/result', limit: 10 })
+    expect([tooLong.length, atLimit.length]).toEqual([4097, 4096])
+    expect(results).toHaveLength(4)
+    expect(JSON.stringify(results[1]?.data)).toContain(saved)
+    expect(results[2]?.data).toMatchObject({ code: 'TOOL_ARGS_INVALID', isError: true })
+    expect(JSON.stringify(results[2]?.data)).toContain('maxLength=4096')
+    expect(JSON.stringify(results[2]?.data)).not.toContain('Agent memory')
+    expect(JSON.stringify(results[3]?.data)).toContain(saved)
   } finally {
     await inspection?.close?.()
     await host.close()

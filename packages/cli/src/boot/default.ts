@@ -49,7 +49,7 @@ async function selectBoot(
         'A daemon is already running for this home/profile. Omit --standalone to connect, or use --ephemeral for an isolated run.',
       )
   }
-  if (options.useEmbedded || p.standalone || p.ephemeral) return bootLocal(p, deps)
+  if ((options.useEmbedded && !p.keepBackgroundJobs) || p.standalone || p.ephemeral) return bootLocal(p, deps)
 
   const started = performance.now()
   const backend = await ensureLocalBackend({

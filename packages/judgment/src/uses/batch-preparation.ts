@@ -89,10 +89,9 @@ export async function batchInput(
       if (id === undefined) return null
       const overhead = encoder.encode(JSON.stringify({ id, state: null })).length - 4
       const raw = await snapshot(value.items[index].state, RAW_BYTES - overhead, scope)
-      const masked = await maskCredentialValues(raw.value, scope)
+      const state = await maskCredentialValues(raw.value, scope)
       scope.check()
-      const text = await cleanText(JSON.stringify(masked), scope)
-      const state = JSON.parse(text) as JsonValue
+      const text = JSON.stringify(state)
       for (const [id, question] of encoded) {
         const waiting = scope.step()
         if (waiting) await waiting

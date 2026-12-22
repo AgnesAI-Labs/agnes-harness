@@ -4,17 +4,18 @@
 
 标准预设通过官方 `defineTool` 插件披露以下工具。部署能力和文件系统策略仍然生效。新的 local-dev 和 enterprise 模板允许问答与交付物需要的投影能力；现有托管配置需要显式允许该能力。
 
-标准预设直接提供 `ui_render`、`ui_update`、`ui_close` 和 `ui_guide`。构造界面前调用 `ui_guide` 获取完整组件 schema、数据契约和示例；render/update 的模型参数采用精简结构，服务仍在发布前执行完整协议、动作和数据校验。插件/Skill 创作、Skill 管理、MCP 连接管理、文档读取与 Computer Use 通过 `tool_search` 与 `tool_describe` 按意图加载。创作指引由版本匹配的指南工具返回，不再注入普通会话。`ui_submit` 是内部界面动作目标，不进入模型工具 schema 或发现目录。历史会话工具（`session_search`、`session_trace`、`session_event_search`、`session_event_read`、`session_event_trace`）与 MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）按需加载，每类在列表中占一行。MCP 服务器的工具遵循该服务器的工具加载方式（见 [MCP](../guide/mcp.zh-CN.md#mcp-工具如何提供给模型)）。延迟工具在每次请求的 `available_deferred_tools` 提示段中按名称排序，每项一句话，或每个 `discoveryGroup` 一行并附工具数量；描述最多 250 个字符，目录最多 8 KiB，省略项通过 `tool_search` 查找。通过 `tool_describe` 加载匹配工具后，schema 会进入后续模型请求；加载状态跨压缩和会话重开保留，工具调用仍受会话目录、模型能力、参数验证和授权约束。`ask_user_question` 和四个界面工具声明了 `requiresUser`，无人值守的轮次（`agh -p`、`agh run`）不提供它们（见[无人值守的轮次](../guide/headless.zh-CN.md#无人值守的轮次)）。业务 Loop 可通过 `prepareRequest({ tools: [...] })` 选择模型工具，或通过受控工具端口执行。
+标准预设直接提供 `ui_render`、`ui_update`、`ui_close` 和 `ui_guide`。构造界面前调用 `ui_guide` 获取完整组件 schema、数据契约和示例；render/update 的模型参数采用精简结构，服务仍在发布前执行完整协议、动作和数据校验。`generate_image` 和 `generate_video`（`agnes/media-gen`）也包含在 `standard.yaml` 的 `tools.core` 中（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 在每轮按已配置媒体模型和凭据的实时可用性控制是否提供。插件/Skill 创作、Skill 管理、MCP 连接管理、文档读取与 Computer Use 通过 `tool_search` 与 `tool_describe` 按意图加载。创作指引由版本匹配的指南工具返回，不再注入普通会话。`ui_submit` 是内部界面动作目标，不进入模型工具 schema 或发现目录。7 个历史会话工具（`agnes/session-query`：`session_search`、`session_recall`、`session_event_search`、`session_trace`、`session_event_trace`、`session_event_read`、`session_ref_read`）、MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）、记忆工具（`memory_recall`、`memory_delete`）、子代理工具（`subagent_*`、`list_subagent_models`）、工作流工具（`workflow`、`workflow_status`）与延迟加载的 harness 精调工具（`harness_inspect`、`harness_propose`）均按需加载。MCP 服务器的工具遵循该服务器的工具加载方式（见 [MCP](../guide/mcp.zh-CN.md#mcp-工具如何提供给模型)）。延迟工具在每次请求的 `available_deferred_tools` 提示段中按名称排序，每项一句话，或每个 `discoveryGroup` 一行并附工具数量；描述最多 250 个字符，目录最多 8 KiB，省略项通过 `tool_search` 查找。通过 `tool_describe` 加载匹配工具后，schema 会进入后续模型请求；加载状态跨压缩和会话重开保留，工具调用仍受会话目录、模型能力、参数验证和授权约束。`ask_user_question` 和四个界面工具声明了 `requiresUser`，无人值守的轮次（`agh -p`、`agh run`）不提供它们（见[无人值守的轮次](../guide/headless.zh-CN.md#无人值守的轮次)）。业务 Loop 可通过 `prepareRequest({ tools: [...] })` 选择模型工具，或通过受控工具端口执行。
 
 把独立的读取、搜索和状态查询放在同一模型回复中；只读调用并发执行，其他调用保持给定顺序。依赖前一步结果的工作须先检查结果。见[程序化批处理](../guide/code-workflows.zh-CN.md#批量调用独立工具)。
 
 | 工具 | 输入与行为 |
 | --- | --- |
 | `read` | 读取受工作区权限约束的文本、会话附件及原图。对支持视觉的模型，本地单帧 PNG/JPEG 通过 artifact 成为模型图片输入；输入上限为 20 MiB、6400 万像素与 256 MiB 解码采样内存；渐进或隔行输入限制为 1600 万像素与 64 MiB 解码采样内存。进程最多同时解码两张图片，整个准备流程共享 30 秒时限；可选的原生 codec 只在读取图片时加载。按当前模型/运行时的字节、尺寸及像素限制等比例缩小，并去掉元数据。Web 沿用工具图片卡片；非视觉模型收到明确未检查像素的文字说明。`max_edge`（8–1456）可进一步降低输出尺寸。对单个 session-file/session-image 原件使用 `save_to`，可在正常写授权下通过独占、不跟随符号链接的创建能力复制到新的工作区相对路径，禁止覆盖。每份最多 100 MiB，每会话同时一份、每进程两份；更大的原件需客户端按字节窗口下载。其他格式需相应工具。 |
-| `web_search` | `{"queries":["主题"]}`；一至四条非空查询。宿主提供搜索标题、链接和摘要。只有选定了搜索提供方且所需密钥已配置时才提供给模型；否则模型看不到这个工具，仍可用 `web_fetch` 抓取搜索结果页，或站点自己的搜索、API 地址。会话中途配置的提供方从下一轮开始提供。没有可用提供方却仍被调用时返回 `WEB_SEARCH_UNAVAILABLE`。 |
-| `ask_user_question` | `{"questions":[{"id":"route","question":"请选择路线","options":["A","B"]}]}`。省略 options 使用自由文本；`multiple:true` 允许多选，`allowFreeText:true` 允许补充答案。一至四个问题，id 必须唯一。`timeoutMs` 默认为 0（立即继续），1–60000 可选择等待至持久化截止时间。同批其他工具仍可执行；晚答作为新输入送达。 |
-| `present` | `{"files":[{"path":"report.pdf","name":"Report.pdf","description":"供审阅"}]}`。注册已存在、可读取的普通文件，将内容复制为会话产物。新登记的展示及下载名称保留源文件后缀：`name: "报告"` 会登记为 `报告.pdf`；已有相同后缀时忽略大小写、不重复添加，名称超过 256 字符时裁剪主体并保留后缀。不重命名工作区文件，已有登记记录保留原名称。最多十六个文件，每个文件和总量都不超过 32 MiB。surface 列出名称、说明及产物身份；工具结果保留需授权读取的 artifact 引用。 |
-| `shell` | `{"command":"npm run build","background":true}` 启动会话任务。`timeoutMs` 设置前台等待时间；超时或等满 5 分钟（取较早者）后，同一个进程作为后台任务继续运行，结果会给出任务 ID。未指定 `timeoutMs` 时等待预设默认值（随包预设为 2 分钟）。`timeoutToBackground:false` 则在 `timeoutMs` 时终止进程，不受 5 分钟上限约束。结果只提及该次请求中完整提供的任务工具。在有时间上限的回合（`agh -p --timeout`）中，前台等待还会在回合截止前结束，预留 15 秒与上限 5% 中的较大者；此时结果会说明回合时间即将用完以及还剩多少。后台任务不受此限制。在 macOS（Seatbelt）或 Linux（bubblewrap）沙箱中运行的命令以非零状态退出、且输出含 `Operation not permitted`、`Permission denied` 或 `Read-only file system` 时，结果会附一条说明：沙箱可能拦截了会话允许范围之外的路径，并建议改用工作区内的路径；只有本轮能向用户提问时（`agh -p` 不能）才建议请用户授予访问权限，否则建议说明这一限制。`Permission denied (publickey)` 这类 ssh 或登录拒绝不会触发该说明；没有可用的操作系统沙箱后端时运行的命令也不会触发，因为此时 shell 不受任何限制。 |
+| `web_search` | 传入一至四条非空查询，例如 `{"queries":["主题"]}`。宿主配置的搜索服务返回标题、链接和摘要。只有选定了搜索提供方且所需密钥已配置时才提供给模型；会话中途配置的提供方从下一轮开始提供。没有可用提供方却仍被调用时返回 `WEB_SEARCH_UNAVAILABLE`。搜索不可用或失败时停止搜索。不要猜测搜索引擎或站内搜索地址，也不要改用 `web_fetch`、`curl` 或 shell 搜索。`web_fetch` 只用于读取用户给出的链接、有效的搜索结果链接，或抓取这些链接时由 `web_fetch` 返回的确切重定向地址。如果已有上下文足以作答，直接按用户要求的格式回答。仅在需要实时核实时说明搜索受限。 |
+| `ask_user_question` | `{"questions":[{"id":"route","question":"请选择路线","options":["A","B"]}]}`。省略 options 使用自由文本；`multiple:true` 允许多选，`allowFreeText:true` 允许补充答案；可选的 `label`（最多 32 个字符）用于在步骤卡和回答摘要中标识该问题。一至四个问题，id 必须唯一。Web 端在输入框上方以步骤卡展示问题，并在对话中显示已提交的回答；工具结果会提示模型不要重复复述这些回答。`timeoutMs` 默认为 0（立即继续），1–60000 可选择等待至持久化截止时间。同批其他工具仍可执行；晚答作为新输入送达。 |
+| `present` | `{"files":[{"path":"report.pdf","name":"Report.pdf","description":"供审阅"}]}`。注册已存在、可读取的普通文件，将内容复制为会话产物。新登记的展示及下载名称保留源文件后缀：`name: "报告"` 会登记为 `报告.pdf`；已有相同后缀时忽略大小写、不重复添加，名称超过 256 字符时裁剪主体并保留后缀。不重命名工作区文件，已有登记记录保留原名称。普通文件最多 16 个，单个和总量都不超过 32 MiB；视频文件（`video/*`、`.mp4`、`.webm`）单个和单次调用不超过 100 MiB；设置 `bundle: true` 可将首个文件所在目录下显式列出的最多 64 个文件打包为单个不超过 100 MiB 的 ZIP。surface 列出名称、说明及产物身份；工具结果保留需授权读取的 artifact 引用。 |
+| `generate_image` / `generate_video` | 由 `agnes/media-gen` 提供，列入 `standard.yaml` 的 `tools.core`（`deferLoading: false`、`requiresApproval: 'never'`），由 Host 每轮按已配置媒体模型与凭据的实时可用性控制是否提供。`generate_image` 用于生成或编辑图片（`prompt`、可选最多 4 张 `referenceImages`、`aspectRatio`、`size`、`model`、`outputPath`）；`generate_video` 用于生成短视频（`prompt`、可选 `referenceImage`、`aspectRatio`、`size`、`durationSec` 1 到 60、`model`、`outputPath`）。结果自动保存为会话产物并在对话中内联展示，无需再调用 `present` 或 `ui_render`。 |
+| `shell` | `{"command":"npm run build","background":true}` 立即启动后台会话任务。`timeoutMs` 设置前台等待时间（随包预设默认 2 分钟）。默认情况下，前台等待超时后会终止该任务及进程组并返回退出码 `124`（`SHELL_TIMEOUT`），不受 5 分钟上限限制。传入 `timeoutToBackground: true`（前台等待上限 5 分钟）或在预设中配置 `tools.shell_observation_ms`（1000–30000 毫秒，除非 `timeoutToBackground: false` 请求终止）时，超时后同一个进程会转为后台任务继续运行，并在结果中给出任务 ID。结果只提及该次请求中完整提供的任务工具。在有时间上限的回合（`agh -p --timeout`）中，前台等待还会在回合截止前结束，预留 15 秒与上限 5% 中的较大者；此时结果会说明回合时间即将用完以及还剩多少。后台任务不受此限制。在 macOS（Seatbelt）或 Linux（bubblewrap）沙箱中运行的命令以非零状态退出、且输出含 `Operation not permitted`、`Permission denied` 或 `Read-only file system` 时，结果会附一条说明：沙箱可能拦截了会话允许范围之外的路径，并建议改用工作区内的路径；只有本轮能向用户提问时（`agh -p` 不能）才建议请用户授予访问权限，否则建议说明这一限制。`Permission denied (publickey)` 这类 ssh 或登录拒绝不会触发该说明；没有可用的操作系统沙箱后端时运行的命令也不会触发，因为此时 shell 不受任何限制。 |
 | `job_list` | `{}` 列出当前会话与分支的运行中和已完成任务。 |
 | `job_output` | `{"jobId":"返回的任务ID","waitMs":1000}` 读取输出和状态，可选等待最多 5 分钟，任务一结束即返回；等待受工具期限限制（随包 base 预设给 `job_output` 310 秒），在有时间上限的回合中，等待也像前台 `shell` 一样在回合截止前结束。运行中的任务状态会写明已运行时长（`[running for 4m20s; exit pending]`），因此反复查询无新输出的任务不会被当作循环。长输出存为可读取产物。 |
 | `job_kill` | `{"jobId":"返回的任务ID"}` 终止当前会话拥有的任务及进程组。命令放入独立会话的进程不会被终止；若它仍占用输出，结果会说明。 |
@@ -23,7 +24,12 @@
 | `schedule_list` | 列出当前会话创建或接收的有效定时任务、运行位置、下次运行和最近的运行记录。 |
 | `schedule_update` | 修改当前会话创建或接收的定时任务。`after_seconds` 只能在创建时使用；不传 `target` 则保持不变。运行过程中修改提示、日程或运行位置返回 `schedule_conflict`。 |
 | `schedule_delete` | 归档定时任务。未知或已归档的 id 返回 `deleted: false`。已经排队的消息不会撤回。 |
-| `grep` / `find` | 使用固定版本的内置 ripgrep，跳过依赖、构建目录、禁止路径和符号链接。超过请求行数的输出存为 `artifact://…?size=…`；将完整定位符交给 `read`，使用 `offset`/`limit` 分页。`ls`、`find` 和 `grep` 还会把它们显示的工作区路径（最多 100 条）作为给循环的 `structured` 数据返回（schema 为 `agh.path-references/1`）；文本不变。 |
+| `grep` / `find` / `ls` | `grep` 和 `find` 使用固定版本的内置 ripgrep，跳过依赖、构建目录、禁止路径和符号链接；`ls` 列出受工作区约束的目录条目。超过请求行数的输出存为 `artifact://…?size=…`；将完整定位符交给 `read`，使用 `offset`/`limit` 分页。`ls`、`find` 和 `grep` 还会把它们显示的工作区路径（最多 100 条）作为给循环的 `structured` 数据返回（schema 为 `agh.path-references/1`）；文本不变。 |
+| `web_fetch` | 抓取用户给出的链接、有效的搜索结果链接或抓取期间返回的确切重定向地址（`base.yaml` 默认超时 30 秒，使用独立公网访问策略）。 |
+| `todo` / `update_plan` | 管理会话待办列表与结构化执行计划（`standard.yaml` 核心工具）。 |
+| `compact` / `exit_plan_mode` / `harness_refine` | 来自 `agnes/compaction`、`agnes/plan-mode` 与 `agnes/refine` 的直接加载生态工具，分别用于由 Agent 触发会话压缩、带着计划退出规划模式等待批准，以及启动工作区 harness 精调。 |
+| `skill_read` / `skill_read_file` | 来自 `agnes/skills` 的直接加载工具，用于读取已准入 Skill 的说明及其随附文件。 |
+| 延迟加载工具族 | 通过 `tool_search` 和 `tool_describe` 按需加载：记忆（`memory_recall`、`memory_delete`）、子代理（`subagent_fork`、`subagent_spawn`、`subagent_collect`、`subagent_cancel`、`subagent_list`、`subagent_send_message`、`subagent_interrupt`、`subagent_pause`、`subagent_resume`、`subagent_close`、`subagent_recap`、`list_subagent_models`）、工作流（`workflow`、`workflow_status`）、harness 精调（`harness_inspect`、`harness_propose`）、历史会话检索（7 个 `session_*` 工具）与 MCP 资源（3 个 `*_mcp_resource*` 工具）。 |
 
 搜索路径可以直接指定一个文件，包括可读取的文件符号链接；显式指定文件时 grep 不应用 glob。目录遍历不跟随符号链接。无法启动搜索程序时，使用同一工作区策略下的有界文件系统回退。结果会列出有限数量的不可读路径及原因，并统计跳过的二进制文件；无法搜索任何可读文本时返回错误，正常的无匹配仍是成功结果。
 
@@ -31,13 +37,19 @@
 
 `structured` 里的路径相对于工作区根目录、以 `/` 分隔，只取自文本显示出来的内容：`ls` 在 `limit` 之内列出的条目、`find` 显示的文件、`grep` 显示的行里有匹配的文件。显示出来但在工作区之外的路径、写成 JSON 字符串后超过 1024 字节的路径，以及在分隔符是 `/` 的系统上名字里含反斜杠的路径不会列入；`total` 计入工具找到的每条路径，包括这些路径和超出行数限制后找到的路径。因策略拒绝而跳过的路径既不列入也不计数，也不会让列表标记为 truncated。列表比 `total` 短、搜索本身不完整，或输出防护截断了文本时，`truncated` 为 true；截断之后，只有完整名字仍显示在文本里的路径保留引用。失败的结果和对已存产物的 `grep` 不带 `structured`。任何工具的结果只要 `structured` 带这个 schema，`run_code` 脚本拿到的就是它的文本。
 
-使用 `write` 或 `edit` 修改已有文本文件之前，必须在同一会话读取该文件。缺少观察记录时返回 `FS_NOT_OBSERVED`；成功修改会记录新版本。新文件可以直接创建。观察记录有数量上限，且仅在当前进程有效：宿主重启或记录被淘汰后需要重新读取。二进制读取、失败读取和产物读取不会解锁工作区修改。过期版本检查仍然生效。`write` 还会拒绝看起来被截断的覆盖写入（`FS_TRUNCATION_GUARD`）：新内容不足原内容的 40%，或较短的改写留下原文件没有的未闭合括号。文件末尾未闭合的双引号字符串在文件增长时仍会检查。括号配对只是启发式信号，因此等长或增长的改写不检查此项，避免语言特有引号和普通文本造成误拦。确实要大幅缩小文件（包括清空文件）时，用 `allowShrink: true` 确认；它只豁免大小检查，不会绕过先读后写和过期版本检查。`edit` 不做截断检查，因为删除的每个字节都由精确匹配的 `oldText` 指明。`write` 为 `.bat`/`.cmd` 使用 CRLF，并保留已有文件一致的 CRLF；`edit` 可用 LF 文本匹配并替换一致 CRLF 文件中的多行内容。两者保留已有 UTF-8 BOM；版本记录、字节数和审阅回执均对应实际写入字节。
+用 `write` 可以直接新建文件或填充空文件。覆盖非空文件前，须先在本会话读取文本或成功修改该文件。缺少观察记录的覆盖会返回 `FS_NOT_OBSERVED`。观察记录有数量上限，仅在当前进程有效；二进制读取、失败读取和产物读取均不能建立工作区文本观察记录。文件自上次观察后发生变化时，首次覆盖返回 `FS_STALE_VERSION`。如果同会话近期运行过 shell，拒绝结果可能以 JSON 字符串展示完整的当前文本。核对后可直接提交合并后的内容。期间若文件再次变化，须再次核对。文件过大或需要脱敏时，请使用 `read` 或根据唯一匹配的文本调用 `edit`。
 
-精确编辑失败时，`FS_EDIT_NOT_FOUND` 最多返回三个候选区域、从 1 开始的行号与 JSON 转义的短摘录；可检测时说明空白/缩进、换行、引号/Unicode 差异、同次调用中前项已替换，或读取后文件已变更。诊断不会自动应用模糊替换。候选扫描上限为文件 256 Ki 字符/20,000 行、查找块 8,192 字符/80 行；超限时建议先 grep，再读取小范围。歧义匹配返回 `FS_AMBIGUOUS_EDIT` 及前 20 个匹配起始行号。任一编辑失败，整批均未写入；修正后须重新发送整批。失败摘录先脱敏，再经过既有输出防护。文件系统拒绝返回稳定错误码及恢复动作，不回显底层原始异常。
+新内容不足原长度的 40% 且有截断迹象时，可能触发 `FS_TRUNCATION_GUARD`，例如清空文件、只保留原文件开头一小段，或以省略占位符结尾。确实需要这样的删减时，用 `allowShrink: true` 确认。较短改写新增未闭合的定界符，或文件末尾留下未闭合的双引号字符串，仍须修正内容；双引号检查也适用于增长的改写。`write` 为 `.bat` 和 `.cmd` 使用 CRLF，并保留已有文件一致的 CRLF。两种工具均保留已有 UTF-8 BOM。版本记录、字节数和审阅回执均对应实际写入的字节。
+
+`edit` 替换当前 UTF-8 文本中唯一命中的片段。支持条件写入的提供方允许通过其他工具查看后直接编辑，其他提供方仍要求本会话先观察文件。`edits` 的每一项接受 `oldText` 和 `newText`，也接受别名 `old_string` 和 `new_string`；单次替换时可将一对别名与 `path` 放在同一层。每项编辑均在前一项的结果上继续匹配。工具优先精确匹配，然后按整行检查行尾空白、换行和缩进差异。容错替换沿用目标区域的缩进和换行风格。
+
+本地工作区的文件系统在打开文件写入前拒绝请求时，`write` 和 `edit` 返回 `FS_OS_WRITE_FAILED`，包含请求路径和操作系统错误码（如 `EACCES` 或 `EROFS`）。写入前版本不匹配时返回 `FS_STALE_VERSION`。截断后磁盘空间不足，或校验时目录项发生变化，`write` 会报告 `FS_WRITE_OUTCOME_UNKNOWN`。重试前请检查当前路径及可能已移名的文件。
+
+查找文本未命中时，`FS_EDIT_NOT_FOUND` 最多返回三个候选区域、从 1 开始的行号与 JSON 转义的短摘录；可检测时说明空白/缩进、换行、引号/Unicode 差异、同次调用中前项已替换，或读取后文件已变更。候选扫描上限为文件 256 Ki 字符/20,000 行、查找块 8,192 字符/80 行；超限时建议先 grep，再读取小范围。歧义匹配返回 `FS_AMBIGUOUS_EDIT` 及前 20 个匹配起始行号。任一编辑失败，整批均未写入；修正后须重新发送整批。失败摘录先脱敏，再经过既有输出防护。文件系统拒绝返回稳定错误码及恢复动作，不回显底层原始异常。
 
 Web 问答使用同一个预设 surface 表单，提供单选、多选与自由文本控件。TUI 读取同一批 surface：单个问题可输入标签或编号，多选使用逗号分隔标签或编号，多个问题使用以问题 id 为键的 JSON 对象。两者均通过 `ui.action` 进入普通 deferred `ui_submit` 收集工具。无效、陈旧回答及普通工具策略拒绝保留表单；成功回答关闭表单，经 SC1 保留认证 actor 与 untrusted 内容送达 Agent。回答不授予工具权限。`timeoutMs` 只限制等待，晚答仍有效。重新加载从账本恢复表单与动作回执。渠道显示编号选项，通过需认证的 Web 链接回答；`outbound.webUrl` 应配置为可访问的 Web 基址。
 
-Shell 命令默认获得 `PYTHONUNBUFFERED=1` 和 `PYTHONUTF8=1`。PowerShell 使用 Host 选定的解释器；5.1 以命令文本启动，避免序列化 CLIXML。非 UTF-8 输出按行回退到受支持的实测控制台代码页。超时结果说明空输出和重复超时次数，不猜测原因；命令自己放到后台的进程（`server &`、`nohup server &`、`setsid server &`）作为该命令的任务继续运行：命令本身结束时调用即返回，带上它的退出码，并说明任务仍在运行。任务的 shell 退出时，进程组中其余仍在运行的进程（例如子 shell 启动的）会被停止，结果会说明停止了几个并提示改用 `background: true`。Linux 上从 `/proc` 计数，因此没有 `ps` 的镜像同样会报告。离开进程组的进程（自行守护化的程序）不会被停止；它若仍占用命令的输出，AGH 会在命令的 shell 退出约一秒后停止收集该输出，调用和任务随即结束而不再等它；该进程继续运行（之后的输出仍被读取并丢弃，因此不会因管道关闭而退出，但不再收集），结果、`job_output` 和 `job_kill` 会说明这一点。命令的 shell 被并非 AGH 发出的信号终止时，结果会说明；命令里用了 `pkill -f` 或 `killall` 时，还会说明它们会匹配到自己所在 shell 的命令行。输出中出现 apt 的 `E: Unable to locate package` 行时，结果会附一条说明，提示先运行 `apt-get update` 再重试：新建的容器往往还没有软件包列表。
+Shell 命令默认获得 `PYTHONUNBUFFERED=1`、`PYTHONUTF8=1`，以及均指向 `ctx.cwd` 的 `WORKSPACE` 和 `AGH_WORKSPACE`。PowerShell 使用 Host 选定的解释器；5.1 以命令文本启动，避免序列化 CLIXML。非 UTF-8 输出按行回退到受支持的实测控制台代码页。超时结果说明空输出和重复超时次数，不猜测原因；命令自己放到后台的进程（`server &`、`nohup server &`、`setsid server &`）作为该命令的任务继续运行：命令本身结束时调用即返回，带上它的退出码，并说明任务仍在运行。任务的 shell 退出时，进程组中其余仍在运行的进程（例如子 shell 启动的）会被停止，结果会说明停止了几个并提示改用 `background: true`。Linux 上从 `/proc` 计数，因此没有 `ps` 的镜像同样会报告。离开进程组的进程（自行守护化的程序）不会被停止；它若仍占用命令的输出，AGH 会在命令的 shell 退出约一秒后停止收集该输出，调用和任务随即结束而不再等它；该进程继续运行（之后的输出仍被读取并丢弃，因此不会因管道关闭而退出，但不再收集），结果、`job_output` 和 `job_kill` 会说明这一点。命令的 shell 被并非 AGH 发出的信号终止时，结果会说明；命令里用了 `pkill -f` 或 `killall` 时，还会说明它们会匹配到自己所在 shell 的命令行。输出中出现 apt 的 `E: Unable to locate package` 行时，结果会附一条说明，提示先运行 `apt-get update` 再重试：新建的容器往往还没有软件包列表。
 
 后台任务跨轮次保留，但不跨宿主重启。会话关闭时终止并清理全部所属任务。活跃进程句柄会阻止会话因空闲而休眠。清理失败保持可见，并保留句柄供后续重试关闭。每个任务最多捕获 4 MiB 输出，达到上限时会提示。每个会话与分支最多保留 128 个任务，优先淘汰已完成项。进程由选定沙箱提供方负责；缺失交互进程入口时明确拒绝，不回退本地执行。前台调用取消会终止任务；成功返回后台任务的工具调用结束不会终止任务。
 
@@ -46,6 +58,10 @@ Shell 命令默认获得 `PYTHONUNBUFFERED=1` 和 `PYTHONUTF8=1`。PowerShell �
 文件搜索对进程捕获量和累计匹配文本设有上限，累计匹配文本最多 4 MiB。达到捕获上限会明确标记结果不完整；产物包含全部已捕获行，不包含未捕获数据。文件访问仍通过公开上下文与受约束执行器检查。发行包携带固定版本的平台可执行文件及许可声明，无须系统安装 `rg`。
 
 本地 artifact 存储接受零到 100 MiB 的配置读取上限，硬上限为 100 MiB。daemon 授权最多 100 MiB 的原件下载；交付物和工具输出读取仍保留各自的 32 MiB 上限。有界窗口读取先按 64 KiB 窗口核验整份原件摘要，再返回请求的响应范围。ripgrep 保留独立的捕获输出上限。Computer Use 图片仍单独受 4 MiB 上限约束，RPC 响应分块也有独立限制。
+
+自动反馈工具图片时，每次请求最多检查 8 个候选，原件单张最多 20 MiB，累计最多 40 MiB、6400 万像素。
+默认最多向模型发送 4 张工具图片，合计最多 16 MiB、8,479,744 像素。模型和截图限制可进一步收紧这些上限。
+详见[会话中的工具图片](../guide/sessions.zh-CN.md)。
 
 问答、提醒/工作流表格和交付物列表使用统一的 Intelligent UI surface 投影，同时显示在会话与工作台中，不再填充专用 `tool.card.inline` 载荷。交付物采用既有 text 预设，不增加专用下载控件或新组件。
 
@@ -66,11 +82,11 @@ const searchProvider: SearchProvider = {
 
 提供方负责凭据、传输和厂商选择。工具不接收密钥，也不选择厂商。「插件 → 内置 → 网页搜索」可配置 Brave、Tavily、Exa、Perplexity 或自建 SearXNG。端点、结果上限、超时和速率限制保存在配置档数据目录。保存启用的连接或新密钥前，会先用候选配置进行一次最小搜索；验证失败会保留原配置和密钥。停用或移除密钥不需要联网。验证、工具调用和设置页测试共用同一速率窗口，也可能消耗服务商额度。API 密钥只写入 `secret://search/<provider>`，位于主目录的 secrets（`<home>/secrets`）。配置档未指定其他路径时，文件适配器也读取该目录。没有就绪的默认提供方时，不向模型提供该工具。部署方传入的 `SearchProvider` 会替换该注册表。规范化摘要包含 Citations 列表。页面区分“已配置，尚未验证”和本次页面中“测试通过”的状态。失败按认证、权限、付费、限流、超时和连接问题显示固定提示，不在日志中泄露凭据。官方结果行通过可选的 `SearchResult.provider` 字段声明实际使用的服务；全部结果都标明同一服务时，工具会在 `Search service` 标题和 `details.provider` 中明确返回。空结果、混合服务结果或未声明身份的自定义提供方不推断服务名称。
 
-`shell` 默认每次调用都在新的 shell 中运行：`cd`、导出的环境变量和其他 shell 状态不会带到下一次调用，切换目录请传 `cwd`，不要运行 `cd`。持久 shell：为 `shell` 设置 `persistent:true`，可选择 `shell:"bash"|"zsh"|"pwsh"`。返回命令的 `jobId` 与解释器的 `sessionId`，后续调用保留 cwd、环境变量和解释器变量。可传 `sessionId` 选择现有解释器；忙碌时拒绝另一条命令，终止命令会关闭解释器。交互式 stdin 请使用 PTY。
+POSIX 下的前台 `shell` 调用（未设 `background: true`、`timeoutToBackground: true` 或预设 `tools.shell_observation_ms`）默认复用持久会话解释器（`persistent !== false`，默认 `bash`，缺少 `bash` 时回退到新 shell），跨调用保留 `cwd`、导出的环境变量、shell 选项与目录栈。传入 `persistent: false` 则在全新 shell 中运行，不保留 `cd` 等状态。在非 POSIX 宿主或转后台场景下，可为 `shell` 设置 `persistent: true` 并选择 `shell: "bash" | "zsh" | "pwsh"`。返回命令的 `jobId` 与解释器的 `sessionId`，可传 `sessionId` 选择现有解释器；忙碌时拒绝另一条命令，终止命令会关闭解释器。交互式 stdin 请使用 PTY。
 
 PTY 工具：`pty_open/read/send/signal/resize/list/close` 分别负责打开、读取、发送原始文本、发信号、调整尺寸、列出和关闭。所有操作按返回的 `jobId` 定位。统一 `job_list/output/kill` 也支持 PTY、持久解释器和子代理（`child:<id>`），任务结束后，模型的下一次请求会带一条 `Jobs completed: ID: STATUS (exit CODE)` 实时上下文提示，每个任务只提示一次；工具结果已显示结束的任务（前台命令、对已结束任务的 `job_output` 读取、`job_kill`）不再提示。Web 作业面板列出全部完成记录。任务跨轮次保留，Host 重启不恢复。
 
-本地 PTY 支持构建原生助手后的 macOS/Linux；Windows 支持管道执行，PTY 需提供方实现。Shell 必须已安装。远端和其他沙箱提供方必须实现公共 process 入口，缺失时明确拒绝，不回退本地执行。捕获上限 4 MiB，每会话/分支最多保留 128 个作业。
+macOS 和 Linux 构建原生助手后支持本地 PTY。Windows 本地后端通过 ConPTY 运行已授权的 PTY，`pwsh` 使用 Host 选定的 PowerShell。`read-only` 权限级别（`permission-read-only`）拒绝 `pty_open`。Shell 必须已安装。远端和其他沙箱提供方必须实现公共 process 入口，缺失时明确拒绝，不回退本地执行。捕获上限 4 MiB，每会话/分支最多保留 128 个作业。
 
 ## 持久目标工具
 
@@ -78,4 +94,6 @@ goal_get {} 读取会话目标、续轮与额度用量。没有目标时，它�
 
 已存附件在 inbox 和消息中保留 artifact 引用。Core 在接纳前核验精确的 session/lane 授权、MIME、大小和摘要；fork 只能读取父会话的可见前缀。普通 CAS 对象至少保留 24 小时，只有在持锁核验完整 ledger 与回执根、确认不可达后才可回收。原件、缩略图与派生产物引用都作为根保留；索引损坏或不完整时禁止删除。
 
-编辑失败保留原错误码，并附结构化 `category`、`index`、`written` 和 `hint`。相同的短 JSON 也放入 content，让标准模型请求与程序调用方都能读取。分类为 `not_read`、`not_found`、`ambiguous`、`invalid_args`、`write_failed`；`index` 从 0 开始，文件或整批失败时为 `null`。匹配失败不会落盘，即使前面的编辑已在内存中匹配成功；写入后端失败且不能排除部分写入时，返回 `written: "unknown"`，重试前须重新读取。意外 I/O 错误仍向上传播，在错误结果文本中携带这些安全 JSON 反馈。执行前的 schema 拒绝使用 `invalid_args` 和首个失败数组项索引（或 `null`）；嵌套调用的错误文本也包含相同反馈的 JSON。精确唯一匹配和针对中间态的顺序语义保持不变。
+编辑失败保留原错误码，并附结构化 `category`、`index`、`written` 和 `hint`。相同的短 JSON 也放入 content，让标准模型请求与程序调用方都能读取。分类为 `not_read`、`not_found`、`ambiguous`、`invalid_args`、`write_failed`；`index` 从 0 开始，文件或整批失败时为 `null`。匹配失败不会落盘，即使前面的编辑已在内存中匹配成功；写入后端失败且不能排除部分写入时，返回 `written: "unknown"`，重试前须重新读取。意外 I/O 错误仍向上传播，在错误结果文本中携带这些安全 JSON 反馈。执行前的 schema 拒绝使用 `invalid_args` 和首个失败数组项索引（或 `null`）；嵌套调用的错误文本也包含相同反馈的 JSON。
+
+内置 `write` 在写入前通过同一文件描述符校验版本，创建新文件时使用独占模式。文件系统提供方不支持条件写入时，工具会拒绝操作。在 POSIX 上，其他已经持有同一 inode 的进程仍可能在写入期间修改内容。

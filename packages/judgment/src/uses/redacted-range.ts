@@ -1,25 +1,48 @@
-import { redactSecrets } from '@agnes/extension-api'
+import { redactionEdits } from '@agnes/extension-api'
 
-/** Mask full available context once, then clip in original UTF-16 source coordinates. */
+const high = (c: number) => c >= 0xd800 && c <= 0xdbff
+const low = (c: number) => c >= 0xdc00 && c <= 0xdfff
+
+/** The output budget is in UTF-16 units. A marker that cannot fit is omitted atomically. */
 export function redactedRanges(
   text: string,
-  redacted = redactSecrets(text),
-): (start: number, end: number) => string {
-  let left = 0
-  let right = text.length
-  if (redacted !== text) {
-    while (left < text.length && left < redacted.length && text[left] === redacted[left]) left++
-    let redactedRight = redacted.length
-    while (right > left && redactedRight > left && text[right - 1] === redacted[redactedRight - 1]) {
-      right--
-      redactedRight--
+  edits: ReturnType<typeof redactionEdits> = redactionEdits(text),
+) {
+  return (start: number, end: number, budget = end - start) => {
+    let lo = Math.max(0, start)
+    let hi = Math.min(end, text.length)
+    if (low(text.charCodeAt(lo)) && high(text.charCodeAt(lo - 1))) lo++
+    if (high(text.charCodeAt(hi - 1)) && low(text.charCodeAt(hi))) hi--
+    if (hi <= lo || budget <= 0) return ''
+    let a = 0,
+      b = edits.length
+    while (a < b) {
+      const mid = Math.floor((a + b) / 2)
+      if (edits[mid]!.to <= lo) a = mid + 1
+      else b = mid
     }
-  } else left = right
-  return (start, end) => {
-    const from = Math.max(start, left)
-    const to = Math.min(end, right)
-    if (from >= to) return text.slice(start, end)
-    // Conservatively mask the whole changed span. Shortening must never expose outside bytes.
-    return text.slice(start, from) + '[REDACTED]'.slice(0, to - from) + text.slice(to, end)
+    const pieces: { value: string; marker: boolean }[] = []
+    let cursor = lo,
+      spare = budget
+    for (let i = a; i < edits.length; i++) {
+      const e = edits[i]!
+      if (e.from >= hi) break
+      if (e.from > cursor) pieces.push({ value: text.slice(cursor, e.from), marker: false })
+      if (e.replacement.length <= spare) {
+        pieces.push({ value: e.replacement, marker: true })
+        spare -= e.replacement.length
+      }
+      cursor = Math.max(cursor, e.to)
+    }
+    if (cursor < hi) pieces.push({ value: text.slice(cursor, hi), marker: false })
+    return pieces
+      .map(({ value, marker }) => {
+        if (marker) return value
+        let n = Math.min(spare, value.length)
+        if (high(value.charCodeAt(n - 1)) && low(value.charCodeAt(n))) n--
+        spare -= n
+        return value.slice(0, n)
+      })
+      .join('')
   }
 }

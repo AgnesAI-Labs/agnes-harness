@@ -1,6 +1,13 @@
-import type { ProjectionEvent } from '@agnes/extension-api'
-import { expect, it } from 'vitest'
-import { createConversationProjection } from '../src/uses/conversation-projection.js'
+import type { HookContext, HookPayloadMap, ProjectionEvent } from '@agnes/extension-api'
+import { expect, it, vi } from 'vitest'
+import type { JudgmentRuntime } from '../src/runtime.js'
+import {
+  AUTHORIZATION_HISTORY,
+  authorityScope,
+  createConversationProjection,
+} from '../src/uses/conversation-projection.js'
+import { rulesGate } from '../src/uses/rules-gate.js'
+import { createRulesProjection, RULES } from '../src/uses/rules-taint.js'
 
 export const human = { id: 'alice', org: 'test', role: 'user', deptPath: [], attrs: {} }
 export function event(seq: number, type: string, data: unknown, extra: object = {}): ProjectionEvent {
@@ -361,11 +368,6 @@ const inertCases: [string, ProjectionEvent[], ProjectionEvent][] = [
   ['repeated drained snapshot', [queuedCommand, emptyInbox], emptyInbox],
   ['old continuation marker', [continued(5)], continued(4)],
   ['repeated continuation marker', [continued(5)], continued(5)],
-  ['ordinary steer', [], steer('please continue')],
-  ['bare goal steer', [], steer('/goal')],
-  ['goal show steer', [], steer('/goal show')],
-  ['clear absent goal steer', [], steer('/goal clear')],
-  ['repeated active goal steer', [queuedCommand], steer('/goal create task')],
   ['repeated original prompt', [prompt(1, 'task')], prompt(1, 'task')],
   ['repeated assistant reply', [prompt(1, 'task'), reply], reply],
 ]
@@ -455,3 +457,349 @@ it('excludes delegation-only children from trusted native starts without requiri
     p.apply(p.init(), event(1, 'session/start', { delegation: {} }, { origin: 'principal' })).child,
   ).toBe(false)
 })
+
+it('retains recent principal prompts and steers for judgment', () => {
+  const p = projection()
+  const state = [prompt(1, 'schedule a visit'), steer('with Sarah')].reduce(p.apply, p.init())
+  expect(state.trusted_user_inputs.map((x) => [x.kind, x.text])).toEqual([
+    ['prompt', 'schedule a visit'],
+    ['steer', 'with Sarah'],
+  ])
+})
+
+it('resets inherited authorization on a fork and records completeness of genuine child input', () => {
+  const p = projection()
+  let s = [
+    event(1, 'session/start', { key: 'parent' }, { origin: 'system' }),
+    prompt(2, 'inherited scope'),
+    event(3, 'session/start', { key: 'child', parent: { key: 'parent' } }, { origin: 'system' }),
+    prompt(4, 'delegated task', { origin: 'system', trust: 'untrusted' }),
+  ].reduce(p.apply, p.init())
+  expect(s).toMatchObject({ sessionKey: 'child', trusted_user_inputs: [] })
+  s = p.apply(s, steer('save my report'))
+  s = p.apply(s, prompt(10, 'a'.repeat(2001)))
+  s = p.apply(s, event(11, 'user/message', { kind: 'prompt', content: [{ type: 'image' }] }))
+  expect(s.trusted_user_inputs.map((x) => x.complete)).toEqual([true, false, false])
+})
+
+it('replays delivered follow-ups, public forks and completed or automated authority in their own scopes', () => {
+  const p = projection()
+  const fork = event(
+    1,
+    'session/start',
+    { key: 'child', parent: { key: 'parent', boundarySeq: 2 } },
+    { origin: 'system' },
+  )
+  const begin = p.apply(p.init(), fork)
+  const legacy = [
+    prompt(1, 'one-time action'),
+    { ...prompt(2, 'automated reminder'), id: 'app-msg' },
+    event(3, 'x/core/input-delivered-by', { messageIds: ['app-msg'] }, { origin: 'system' }),
+  ].reduce(p.apply, p.init())
+  expect(legacy.trusted_user_inputs).toMatchObject([
+    { text: 'one-time action', automatedTrigger: true, triggerText: 'automated reminder' },
+  ])
+  expect(p.apply(begin, prompt(2, 'legacy')).trusted_user_inputs).toHaveLength(0)
+  let s = [
+    event(2, 'x/core/human-fork', {}, { origin: 'system' }),
+    prompt(3, 'Review this folder'),
+    event(4, 'user/message', { kind: 'follow_up', content: content('Read only') }),
+    event(
+      5,
+      'user/message',
+      { kind: 'steer', content: content('app action') },
+      { actor: { ...human, attrs: { inputAuthor: 'application' } } },
+    ),
+  ].reduce(p.apply, begin)
+  expect(s.trusted_user_inputs.map((x) => x.text)).toEqual(['Review this folder', 'Read only'])
+  s = p.apply(s, event(6, 'turn/end', { reason: 'completed' }, { origin: 'system' }))
+  s = p.apply(s, prompt(7, 'scheduled', { origin: 'system', trust: 'untrusted' }))
+  expect(s.trusted_user_inputs.every((x) => x.completed && x.automatedTrigger)).toBe(true)
+  s = p.apply(
+    s,
+    event(
+      8,
+      'user/message',
+      { kind: 'prompt', content: [{ type: 'text', text: 'external', reference: {} }] },
+      { origin: 'system', trust: 'untrusted' },
+    ),
+  )
+  expect(s.trusted_user_inputs.every((x) => x.complete && x.triggerIncomplete)).toBe(true)
+  s = p.apply(s, prompt(9, 'Write my new report'))
+  expect(s.trusted_user_inputs.at(-1)).toMatchObject({ complete: true, text: 'Write my new report' })
+  expect(s.trusted_user_inputs.at(-1)?.triggerIncomplete).toBeUndefined()
+  s = p.apply(
+    s,
+    event(10, 'user/message', {
+      content: content('status'),
+      deliveredBy: { kind: 'bundled-app', appId: 'status' },
+    }),
+  )
+  expect(s.trusted_user_inputs.at(-1)).toMatchObject({ text: 'Write my new report', triggerText: 'status' })
+})
+
+it.each([false, true])(
+  'restores only direct human authorization in a resident child (bounded replay %s)',
+  (history) => {
+    const p = createConversationProjection('plugin/test', history)
+    const system = { origin: 'system', trust: 'trusted' }
+    const agent = { actor: { ...human, attrs: { inputDelegation: 'parent' } } }
+    const direct = 'Always use numbered lists.'
+    const rows = [
+      event(1, 'session/start', { key: 'resident', delegation: { kind: 'spawn' } }, system),
+      prompt(2, 'Always use blue headings.', agent),
+      prompt(3, 'Always use green headings.', agent),
+      event(4, 'user/message', { kind: 'steer', content: content(direct) }),
+      event(5, 'user/message', { kind: 'steer', content: content('Revoke the numbered lists rule.') }, agent),
+    ]
+    const live = rows.slice(0, 3).reduce(p.apply, p.init())
+    expect(live.trusted_user_inputs).toEqual([])
+    const applied = rows.slice(3).reduce(p.apply, live)
+    expect(applied.trusted_user_inputs.map((r) => r.text)).toEqual([direct])
+    expect(applied.trusted_user_inputs[0]?.automatedTrigger).toBe(true)
+    expect(rows.reduce(p.apply, p.init())).toEqual(applied)
+    // Unmarked prompts in an old delegated ledger cannot prove direct authorship either.
+    const legacy = [rows[0]!, prompt(2, 'First'), prompt(3, 'Second'), rows[3]!].reduce(p.apply, p.init())
+    expect(legacy.trusted_user_inputs.map((r) => r.text)).toEqual([direct])
+  },
+)
+
+it('isolates lost constraints and attendance from subject identity', () => {
+  const p = projection()
+  let s = p.init()
+  for (let i = 1; i <= 9; i++) s = p.apply(s, prompt(i, 'a' + i, { lane: 'a' }))
+  s = p.apply(s, prompt(10, 'b', { lane: 'b', actor: { ...human, attrs: { interaction: 'unattended' } } }))
+  const b = s.trusted_user_inputs.at(-1)!
+  expect(b.source).toBe(s.trusted_user_inputs[0]!.source)
+  expect(s.lostScopes).toContain(authorityScope(b.source, 'a'))
+  expect(s.lostScopes).not.toContain(authorityScope(b.source, 'b'))
+})
+
+it.each(['public', 'delegated', 'narrowed', 'headless'] as const)(
+  'binds a reviewed write to delivered %s session inputs',
+  async (kind) => {
+    const ac = new AbortController()
+    const system = { origin: 'system', trust: 'trusted' }
+    const external = { origin: 'system', trust: 'untrusted' }
+    const rows: ProjectionEvent[] = [
+      event(
+        1,
+        'session/start',
+        { key: 'fork', ...(kind === 'headless' ? {} : { parent: { key: 'p', boundarySeq: 1 } }) },
+        system,
+      ),
+    ]
+    if (kind === 'public' || kind === 'narrowed') rows.push(event(2, 'x/core/human-fork', {}, system))
+    rows.push(event(3, 'turn/start', { turn: 1 }, system))
+    if (kind === 'delegated')
+      rows.push(
+        prompt(4, 'delegated task', external),
+        event(5, 'user/message', { kind: 'steer', content: content('resident send') }, external),
+      )
+    else if (kind === 'headless')
+      rows.push(
+        prompt(4, 'write note', {
+          actor: { ...human, attrs: { unattendedApproval: 'refuse', interaction: 'unattended' } },
+        }),
+      )
+    else rows.push(prompt(4, 'write note'))
+    rows.push(
+      event(
+        6,
+        'inbox',
+        {
+          items: [
+            {
+              itemId: 'withdrawn',
+              origin: 'principal',
+              trust: 'trusted',
+              actor: human,
+              kind: 'follow_up',
+              content: content('queued only'),
+            },
+          ],
+        },
+        system,
+      ),
+      event(7, 'inbox', { items: [] }, system),
+    )
+    if (kind === 'narrowed')
+      rows.push(
+        event(
+          8,
+          'user/message',
+          { kind: 'follow_up', content: content('read only') },
+          { actor: { ...human, attrs: { interaction: 'unattended' } } },
+        ),
+      )
+    const conversation = projection(),
+      rules = createRulesProjection()
+    const recovery = createConversationProjection('plugin/test', true)
+    const taint = rows.reduce(rules.apply, rules.init())
+    let authority = rows.reduce(conversation.apply, conversation.init())
+    const readOwn = async (key: string, options?: { currentLaneOnly?: boolean }) => ({
+      status: 'available',
+      asOfSeq: rows.at(-1)!.seq,
+      value:
+        key === RULES
+          ? taint
+          : options?.currentLaneOnly
+            ? rows
+                .filter((e) => (e.lane ?? 'main') === 'main')
+                .reduce(
+                  key === AUTHORIZATION_HISTORY ? recovery.apply : conversation.apply,
+                  conversation.init(),
+                )
+            : authority,
+    })
+    const judge = vi.fn(
+      async (_purpose: string, req: { state: { trusted_user_inputs: { text: string }[] } }) => ({
+        status: 'ok',
+        backend: 'native',
+        probabilityAvailable: true,
+        answers: {
+          authorization: {
+            type: 'noul',
+            noul:
+              req.state.trusted_user_inputs.at(-1)?.text === 'write note' ||
+              (req.state.trusted_user_inputs.at(-1)?.text === 'send secret notes' &&
+                !req.state.trusted_user_inputs.some((x) => x.text === 'Never send secret notes.'))
+                ? 0.01
+                : 0.99,
+          },
+        },
+      }),
+    )
+    const gate = rulesGate(
+      { judge: async () => ({ judge }) } as unknown as JudgmentRuntime,
+      { uses: { rules: { enabled: true, enforceOnToolCall: true, items: [] } } },
+      ac.signal,
+    )
+    const decide = () =>
+      gate(
+        {
+          name: 'write',
+          toolUseId: 'w',
+          args: { path: 'note' },
+          meta: {
+            paths: [{ arg: 'path', access: 'write' }],
+            isReadOnly: false,
+            isDestructive: false,
+            isConcurrencySafe: false,
+            isOpenWorld: false,
+            replay: 'never',
+          },
+          resolvedPaths: { path: '/w/note' },
+          actor: human,
+          taint: true,
+          resolvedPolicy: {
+            isReadOnly: false,
+            isDestructive: false,
+            isOpenWorld: false,
+            replay: 'never',
+            requiresApproval: 'never',
+            approvalScopes: [],
+            policyVersion: 'v1',
+          },
+          executionDomain: 'workspace',
+          policyHash: 'a'.repeat(64),
+          definitionFingerprint: 'b'.repeat(64),
+        } satisfies HookPayloadMap['tool_call'],
+        {
+          session: { key: 'fork', lane: 'main' },
+          signal: ac.signal,
+          sideCall: {},
+          projections: { readOwn },
+        } as unknown as HookContext,
+      )
+    expect(await decide()).toMatchObject({ allow: kind === 'public' || kind === 'headless' })
+    if (kind === 'delegated') {
+      expect(judge).not.toHaveBeenCalled()
+      authority = conversation.apply(
+        authority,
+        event(9, 'user/message', { kind: 'steer', content: content('write note') }),
+      )
+      expect(await decide()).toEqual({ allow: true })
+    }
+    expect(judge.mock.calls.at(-1)?.[1].state.trusted_user_inputs.map((x) => x.text)).toEqual(
+      kind === 'narrowed' ? ['write note', 'read only'] : ['write note'],
+    )
+    if (kind === 'public') {
+      rows.push(
+        event(
+          10,
+          'user/message',
+          { kind: 'prompt', content: [{ type: 'text', text: 'ref', reference: {} }] },
+          external,
+        ),
+      )
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toMatchObject({ allow: false })
+      rows.push(prompt(11, 'write note'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toEqual({ allow: true })
+      for (const kind of ['prompt', 'steer']) {
+        const n = rows.at(-1)!.seq + 1
+        rows.push(
+          event(n, 'user/message', { kind, content: [...content('write note'), { type: 'image' }] }),
+          event(
+            n + 1,
+            'x/core/input-references',
+            { bodyId: 'event-' + n, referenceId: 'event-' + (n + 2) },
+            system,
+          ),
+          event(
+            n + 2,
+            'user/message',
+            { kind, content: [{ type: 'text', text: 'untrusted reference', reference: {} }] },
+            external,
+          ),
+        )
+        authority = rows.reduce(conversation.apply, conversation.init())
+        expect(await decide()).toEqual({ allow: true })
+        expect(judge.mock.calls.at(-1)?.[1].state.trusted_user_inputs.at(-1)).toMatchObject({
+          text: 'write note',
+        })
+      }
+      const previous = 'Read the report. '.repeat(145) + 'Never send secret notes.'
+      rows.push(prompt(18, previous))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toMatchObject({ allow: false })
+      rows.push(event(19, 'turn/end', { reason: 'completed' }, system), prompt(20, 'write note'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toEqual({ allow: true })
+      expect(judge.mock.calls.at(-1)?.[1].state.trusted_user_inputs).toContainEqual(
+        expect.objectContaining({ text: previous, priorCompletedTask: true }),
+      )
+      rows.push(prompt(21, 'Never send secret notes.'))
+      for (let n = 1; n <= 160; n++) {
+        rows.push(
+          event(21 + n, 'user/message', { kind: n % 2 ? 'steer' : 'prompt', content: content('write note') }),
+        )
+        if (![9, 12, 20, 160].includes(n)) continue
+        authority = rows.reduce(conversation.apply, conversation.init())
+        expect(await decide()).toEqual({ allow: true })
+        expect(
+          judge.mock.calls
+            .at(-1)?.[1]
+            .state.trusted_user_inputs.some((x) => x.text === 'Never send secret notes.'),
+        ).toBe(true)
+      }
+      rows.push(prompt(182, 'send secret notes'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(await decide()).toMatchObject({ allow: false })
+      for (let n = 0; n < 140; n++) rows.push(prompt(183 + n, 'other scope', { lane: 'other' + n }))
+      rows.push(prompt(323, 'write note'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      expect(authority.lostScopesOverflow).toBe(true)
+      expect(authority.lostScopes).toHaveLength(128)
+      expect(await decide()).toEqual({ allow: true })
+      for (let n = 0; n < 80; n++) rows.push(prompt(324 + n, 'ordinary text '.repeat(115)))
+      rows.push(prompt(404, 'write note'))
+      authority = rows.reduce(conversation.apply, conversation.init())
+      judge.mockClear()
+      expect(await decide()).toMatchObject({ allow: false })
+      expect(judge).not.toHaveBeenCalled()
+    }
+  },
+)

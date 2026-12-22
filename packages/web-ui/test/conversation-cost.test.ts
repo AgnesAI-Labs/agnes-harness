@@ -8,7 +8,7 @@ import {
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { costDetails } from '../src/conversation/cost-format.js'
+import { costDetails, costSummary } from '../src/conversation/cost-format.js'
 import { fallbackT } from '../src/locales/index.js'
 import { zhT } from './locale.js'
 
@@ -196,4 +196,11 @@ it('classifies judgment only by side-call and exact caller, and shows unknown us
   ])
     expect(costDetails(node, zhT).some(([, value]) => value === '判断')).toBe(false)
   expect(costDetails({ ...judgment, label: 'judgment.made-up' }, zhT)).toContainEqual(['判断用途', '未知'])
+})
+
+it('shows token counts and absent billing for a call with an unknown tariff', () => {
+  const { billing: _billing, credits: _credits, ...base } = call
+  const summary = costSummary({ ...base, source: 'unknown' }, fallbackT)
+  expect(summary).toContain(fallbackT('cost.summary.noBilling'))
+  expect(summary).not.toContain('credits')
 })

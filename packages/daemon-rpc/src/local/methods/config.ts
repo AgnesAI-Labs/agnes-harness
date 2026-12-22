@@ -8,6 +8,7 @@ import { CONFIGURATION_ERROR_CODES } from '@agnes/host'
 import {
   type ConfigAccountInput,
   type ConfigOAuthInput,
+  type ConfigProvidersParams,
   type ConfigSaveInput,
   type ConfigSnapshot,
   type ConfigTestInput,
@@ -15,6 +16,10 @@ import {
   rpcError,
   validateAgainst,
 } from '@agnes/protocol'
+
+function supportsModelRemovals(service: ConfigurationService): boolean {
+  return service.modelEditor === true && service.explicitModelRemovals === true
+}
 
 export type PublishChildEngines = (
   engines: ChildEnginesSnapshot['engines'],
@@ -68,6 +73,7 @@ export function registerConfiguration(
           'CONFIG_AUTH_CANCELLED',
           'CONFIG_AUTH_EXPIRED',
           'CONFIG_AUTH_FAILED',
+          'CONFIG_APPLY_PENDING',
           'CONFIG_FAILED',
         ].includes(code)
           ? code
@@ -168,12 +174,56 @@ export function registerConfiguration(
         }
         throw Object.assign(new Error('model unavailable'), { code: 'CONFIG_MODEL_UNAVAILABLE' })
       }
-      return s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      const saved = await s.saveModelSlots({ ...input, slots: sanitizedSlots })
+      if (applied) {
+        // Retry a pending publication even when the saved slots already match the request.
+        const snapshot = await s.get()
+        if (!present || status(snapshot).effect === 'restart-required') {
+          const result = await apply(snapshot)
+          if (result.effect === 'restart-required')
+            throw Object.assign(new Error('Saved configuration is pending activation'), {
+              code: 'CONFIG_APPLY_PENDING',
+            })
+        }
+      }
+      return saved
     }),
   )
-  endpoint.register('_agnes/v1/config.providers', (_params, context) => invoke(context, (s) => s.providers()))
+  endpoint.register('_agnes/v1/config.providers', (params, context) =>
+    invoke(context, async (service) => {
+      const options = params as ConfigProvidersParams
+      const { providers } = await service.providers()
+      const editor = options.modelEditor && service.modelEditor
+      const removals = editor && options.explicitModelRemovals && supportsModelRemovals(service)
+      return {
+        providers: providers.map(({ modelEditor: _editor, explicitModelRemovals: _removals, ...row }) => ({
+          ...row,
+          ...(editor ? { modelEditor: true } : {}),
+          ...(removals ? { explicitModelRemovals: true } : {}),
+        })),
+      }
+    }),
+  )
   endpoint.register('_agnes/v1/config.test', (params, context) =>
-    invoke(context, (s) => s.test(params as ConfigTestInput)),
+    invoke(context, async (s) => {
+      let catalogueEffect: 'new-sessions' | 'restart-required' | undefined
+      const input = params as ConfigTestInput
+      if (input.includeRetainedModels && !supportsModelRemovals(s))
+        throw Object.assign(new Error('Retained models unavailable'), { code: 'CONFIG_INVALID_INPUT' })
+      const { retainedModels, ...result } = await s.test(input, context.signal, async () => {
+        const state = await apply(await s.get())
+        catalogueEffect = state.effect === 'restart-required' ? 'restart-required' : 'new-sessions'
+        if (catalogueEffect === 'restart-required')
+          throw Object.assign(new Error('Configuration activation pending'), {
+            code: 'CONFIG_APPLY_PENDING',
+          })
+      })
+      return {
+        ...result,
+        ...(input.includeRetainedModels && retainedModels ? { retainedModels } : {}),
+        ...(catalogueEffect ? { catalogueEffect } : {}),
+      }
+    }),
   )
   const apply = async (snapshot: ConfigSnapshot): Promise<ConfigSnapshot> => {
     let result: ConfigSnapshot
@@ -186,7 +236,15 @@ export function registerConfiguration(
     return result
   }
   endpoint.register('_agnes/v1/config.save', (params, context) =>
-    invoke(context, async (s) => apply(await s.save(params as ConfigSaveInput))),
+    invoke(context, async (s) => {
+      const input = params as ConfigSaveInput
+      if (input.removedModelIds !== undefined && !supportsModelRemovals(s))
+        throw Object.assign(new Error('Explicit removals unavailable'), { code: 'CONFIG_INVALID_INPUT' })
+      const saved = await s.save(input)
+      const result = await apply(saved)
+      if (result.effect !== 'restart-required') s.savedCatalogueApplied?.(saved)
+      return result
+    }),
   )
   endpoint.register('_agnes/v1/config.account', (params, context) =>
     invoke(context, async (s) => apply(await s.account(params as ConfigAccountInput))),

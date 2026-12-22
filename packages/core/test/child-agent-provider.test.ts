@@ -7,6 +7,7 @@ import { externalChildren, trackExternalChild } from '@agnes/core-child-control/
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildAgentResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
+import { isDelegatedModelMessage } from '@agnes/protocol/input-author'
 import { Type } from '@sinclair/typebox'
 import { expect, it, vi } from 'vitest'
 import { type InProcessChildBackend, inProcessChildAgentProvider } from '../src/child/provider.js'
@@ -98,7 +99,9 @@ it('tracks an external child until it is released', () => {
 })
 
 it.each([false, true])('keeps a real background child open for another turn (fork=%s)', async (fork) => {
-  const { k, parent } = await setupWith(scripted(['first answer', 'second answer']), Kernel.create)
+  const model = scripted(['first answer', 'second answer'])
+  const infer = vi.spyOn(model, 'infer')
+  const { k, parent } = await setupWith(model, Kernel.create)
   const provider = inProcessChildAgentProvider()
   const handle = await provider.start('task', {
     sessionKey: parent.key,
@@ -116,6 +119,10 @@ it.each([false, true])('keeps a real background child open for another turn (for
     await expect
       .poll(async () => (await k.get(handle.id)?.scan({ type: 'assistant/message', limit: 2 }))?.length)
       .toBe(2)
+    const steer = infer.mock.lastCall?.[0].messages.find((message) =>
+      message.content.some((part) => part.type === 'text' && part.text.includes('follow up')),
+    )
+    expect(steer && isDelegatedModelMessage(steer)).toBe(true)
     await expect
       .poll(async () => (await provider.list?.(parent.key))?.find((child) => child.id === handle.id)?.status)
       .toBe('idle')

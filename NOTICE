@@ -22,6 +22,13 @@ following material retains its original notices and license terms:
   Copyright 2026 JevLoop contributors. Apache License 2.0. See packages/loop-jev/NOTICE for
   provenance and changes; the bundled package carries an identical NOTICE, and packaged builds
   also include it as THIRD-PARTY-NOTICES/jevloop.txt.
+- Knowledge base plugin in packages/knowledge, shipped as the optional bundled package in
+  packages/package-manager/bundled-plugins/knowledge (its bundle is generated from the source):
+  src/html/render.ts and src/html/depth.ts are copies of the tools-web converter; depth.ts is
+  adapted from DeepSeek Harness, Copyright (c) 2026 DeepSeek, MIT License (see
+  packages/knowledge/DEEPSEEK-LICENSE.txt and the source-file notice). The bundle also
+  contains turndown (MIT), @mixmark-io/domino (BSD-2-Clause) and @joplin/turndown-plugin-gfm
+  (MIT); the bundled package's NOTICE carries their full license texts.
 - Bundled Skill Helper in packages/package-manager/bundled-plugins/skill-helper:
   Copyright (c) 2026 2812348473. MIT License. See its local LICENSE.
 - Superagent in packages/superagent: ported from dsh-superagent
@@ -45,6 +52,9 @@ following material retains its original notices and license terms:
 - XMarkdown in the generated Web UI vendor and stylesheet:
   Copyright (c) 2015-present Ant UED. MIT License. The build copies its
   license to web/THIRD-PARTY-NOTICES/ant-design-x-markdown.txt.
+- Mermaid in the offline conversation diagram viewer:
+  Copyright (c) 2014 - 2022 Knut Sveidqvist. MIT License.
+  The generated Web THIRD-PARTY-NOTICES includes Mermaid and its bundled dependencies.
 - The ACP schema in packages/protocol/schema/acp is derived from the Agent
   Client Protocol project under Apache License 2.0. See UPSTREAM.md for the
   exact source revision and scope.

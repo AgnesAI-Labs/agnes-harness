@@ -70,8 +70,8 @@ it('agh queue from another process runs after the current turn ends', async () =
     await exec(
       process.execPath,
       ['--import', 'tsx', resolve('packages/cli/tools/build-local.ts'), '--output-dir', distribution],
-      // Compilation needs the prepared headers/toolchain; daemon children keep the isolated env above.
-      { env: { ...process.env, ...env }, timeout: 90_000, maxBuffer: 16 * 1024 * 1024 },
+      // Compilation needs the prepared headers/toolchain; cold Linux glibc228 Docker builds can exceed 90s.
+      { env: { ...process.env, ...env }, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 },
     )
     await new Promise<void>((done, fail) => {
       provider.once('error', fail)
@@ -144,4 +144,4 @@ it('agh queue from another process runs after the current turn ends', async () =
     await new Promise<void>((done) => provider.close(() => done()))
     await rm(root, { recursive: true, force: true })
   }
-}, 180_000)
+}, 240_000)

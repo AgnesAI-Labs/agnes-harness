@@ -10,6 +10,20 @@ describe('knownModel', () => {
     expect(knownModel('deepseek-v4-pro')).toEqual(DEEPSEEK)
     expect(knownModel('deepseek-v4-flash')).toEqual(DEEPSEEK)
   })
+  it('resolves catalogued families, vendor namespaces and dated builds', () => {
+    for (const id of ['z-ai/glm-5.3-20261201', 'moonshotai/kimi-k3', 'Qwen/Qwen3.8-VL']) {
+      expect(knownModel(id)?.maxTokens).toBeGreaterThanOrEqual(131_072)
+      expect(knownModel(id)).toMatchObject({ thinkingReplay: 'native', input: ['text', 'image'] })
+    }
+    for (const id of ['anthropic/claude-opus-5-5', 'google/gemini-3.7-flash', 'gpt-6.2-astra', 'gpt-5']) {
+      expect(knownModel(id)?.input).toEqual(['text', 'image'])
+    }
+    for (const id of ['deepseek/deepseek-v4.1-pro', 'glm-5', 'kimi-k2-thinking', 'qwen3-32b']) {
+      expect(knownModel(id)?.thinkingReplay).toBe('native')
+    }
+    expect(knownModel('other/gpt-5')).toBeUndefined()
+  })
+
   it('does not match other ids', () => {
     expect(knownModel('deepseek-v4.10-flash')).toBeUndefined()
     expect(knownModel('deepseek-v4-pro-max')).toBeUndefined()

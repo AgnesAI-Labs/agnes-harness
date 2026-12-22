@@ -28,28 +28,35 @@ describe('batch plugin connector', () => {
       await mkdir(join(root, 'inputs'))
       await writeFile(join(root, 'inputs/a.txt'), 'alpha')
       await writeFile(join(root, 'inputs/b.txt'), 'beta')
-      let values = new Map<string, unknown>()
-      const namespace: PersistenceMetadataNamespace = {
-        get: (key) => structuredClone(values.get(key)),
-        set: (key, value) => {
-          values.set(key, structuredClone(value))
-        },
-        delete: (key) => {
-          values.delete(key)
-        },
-        entries: () => [...values].map(([key, value]) => ({ key, value: structuredClone(value) })),
-        transaction(work) {
-          const before = structuredClone(values)
-          try {
-            return work()
-          } catch (e) {
-            values = before
-            throw e
-          }
-        },
+      const namespaces = new Map<string, PersistenceMetadataNamespace>()
+      const getNamespace = (name: string): PersistenceMetadataNamespace => {
+        const existing = namespaces.get(name)
+        if (existing) return existing
+        let values = new Map<string, unknown>()
+        const namespace: PersistenceMetadataNamespace = {
+          get: (key) => structuredClone(values.get(key)),
+          set: (key, value) => {
+            values.set(key, structuredClone(value))
+          },
+          delete: (key) => {
+            values.delete(key)
+          },
+          entries: () => [...values].map(([key, value]) => ({ key, value: structuredClone(value) })),
+          transaction(work) {
+            const before = structuredClone(values)
+            try {
+              return work()
+            } catch (e) {
+              values = before
+              throw e
+            }
+          },
+        }
+        namespaces.set(name, namespace)
+        return namespace
       }
       const init = fakeSeamInit()
-      init.adapters.storage.namespace = () => namespace
+      init.adapters.storage.namespace = getNamespace
       const seam = await BASE_SEAM_PROVIDERS.artifacts.create(init, init.signal)
       const store = createOwnedStore(database, 'profile:synthetic/batch'),
         executor = new FakeExecutor()

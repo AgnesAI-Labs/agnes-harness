@@ -8,6 +8,7 @@ import {
   executionRecordRefusal,
   planWindowsExecution,
   type SessionExecutionGeneration,
+  verifyTemporaryWindowsExecution,
   type WindowsExecutionVerification,
   type WindowsWorkspaceBinding,
   windowsWorkspaceBinding,
@@ -63,7 +64,81 @@ export class SessionSandboxStore {
   release(key: string): void {
     removeFileDurablySync(this.file(key))
   }
-  verify(key: string, execution: SandboxExecutionRecord, hasHistory: boolean): void {
+  /** The Host first verifies the original recipe, then fits the new policy inside that filesystem ceiling.
+   * Provider identity and actual enforcement must still match the durable execution evidence. */
+  verifyTemporary(key: string, execution: SandboxExecutionRecord): void {
+    let record: { execution?: Partial<SandboxExecutionRecord> } | null
+    try {
+      record = JSON.parse(readFileSync(this.file(key), 'utf8'))
+    } catch {
+      throw refusal()
+    }
+    if (
+      typeof record?.execution?.policyDigest !== 'string' ||
+      typeof record.execution.staticConfigHash !== 'string'
+    )
+      throw refusal()
+    const expected = {
+      version: 1,
+      sessionKey: key,
+      execution: {
+        ...execution,
+        policyDigest: record?.execution?.policyDigest,
+        staticConfigHash: record?.execution?.staticConfigHash,
+      },
+    }
+    if (isDeepStrictEqual(record, expected)) return
+    const prior = record.execution
+    if (
+      prior.backend === 'none' &&
+      !prior.enforcement?.boundary &&
+      execution.backend === 'l1' &&
+      execution.probeState === 'ready' &&
+      execution.enforcement.level === 'full' &&
+      execution.enforcement.scope.includes('file') &&
+      (execution.implementation === 'implemented' ||
+        (execution.provider !== 'local' && execution.implementation === 'unknown')) &&
+      prior.enforcement?.scope.every((scope) => execution.enforcement.scope.includes(scope)) &&
+      isDeepStrictEqual(record, {
+        ...expected,
+        execution: {
+          ...expected.execution,
+          backend: prior.backend,
+          implementation: prior.implementation,
+          probeState: prior.probeState,
+          enforcement: prior.enforcement,
+        },
+      })
+    )
+      return
+    throw refusal()
+  }
+  /** Verifies a temporary permission downgrade against a Windows v2 (or legacy v1) record without modifying it. */
+  verifyTemporaryWindows(
+    key: string,
+    execution: SandboxExecutionRecord,
+    rootIdentity?: WindowsWorkspaceBinding['rootIdentity'],
+  ): string {
+    let bytes: string
+    try {
+      bytes = readFileSync(this.file(key), 'utf8')
+    } catch {
+      throw refusal()
+    }
+    return verifyTemporaryWindowsExecution({
+      key,
+      bytes,
+      execution,
+      ...(rootIdentity ? { rootIdentity } : {}),
+    })
+  }
+  verify(
+    key: string,
+    execution: SandboxExecutionRecord,
+    hasHistory: boolean,
+    permission?: string,
+    previousFullAccessHash?: string,
+  ): void {
     const file = this.file(key)
     const expected = { version: 1, sessionKey: key, execution }
     const read = (): unknown => {
@@ -76,7 +151,38 @@ export class SessionSandboxStore {
     }
     const existing = read()
     if (existing !== undefined) {
-      if (!isDeepStrictEqual(existing, expected)) throw refusal()
+      if (isDeepStrictEqual(existing, expected)) return
+      // Only the optional memory probe may have changed. Match every other saved fact,
+      // including workspace, provider version, path policy and platform, before replacing it.
+      if (
+        !hasHistory ||
+        permission !== 'full-access' ||
+        !previousFullAccessHash ||
+        execution.provider !== 'local' ||
+        (execution.target !== 'darwin' && execution.target !== 'linux') ||
+        execution.backend !== 'none' ||
+        execution.probeState !== 'unprobed' ||
+        !isDeepStrictEqual(execution.enforcement, { level: 'partial', scope: ['file'] })
+      )
+        throw refusal()
+      const previous = { ...execution, staticConfigHash: previousFullAccessHash }
+      const ready = {
+        ...previous,
+        backend: 'l1',
+        probeState: 'ready',
+        enforcement: { level: 'full', scope: ['file', 'network', 'process'] },
+      }
+      const unavailable = {
+        ...previous,
+        probeState: execution.implementation === 'implemented' ? 'failed' : 'unprobed',
+      }
+      if (
+        !isDeepStrictEqual(existing, { ...expected, execution: ready }) &&
+        !isDeepStrictEqual(existing, { ...expected, execution: unavailable })
+      )
+        throw refusal()
+      publishFileDurablySync(file, JSON.stringify(expected), { replace: true })
+      if (!isDeepStrictEqual(read(), expected)) throw refusal()
       return
     }
     if (hasHistory && !canAdoptHistory(execution)) throw refusal()

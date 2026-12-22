@@ -5,6 +5,7 @@ import type { ChildRole, ToolPolicy } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
 import type { SessionOptions } from '../kernel.js'
 import type { RegistrySnapshot } from '../registry/tools.js'
+import { freezeMcpCatalogScope, type McpCatalogScopeSession } from '../runtime/mcp-catalog-scope.js'
 import type { SessionImpl } from '../step/session.js'
 import { roleAuthority } from './role-authority.js'
 
@@ -77,8 +78,17 @@ export async function recordedChildRole(
   }
 }
 
-/** Session-local descriptions; shared ToolDefs and their execution fingerprints stay unchanged. */
-export function roleToolSnapshot(snapshot: RegistrySnapshot, roles: readonly ChildRole[]): RegistrySnapshot {
+/**
+ * Session-local descriptions; shared ToolDefs and their execution fingerprints stay unchanged.
+ * `session` is passed only when a turn freezes its snapshot, so the mounted MCP catalog fact is
+ * recorded then and kept until the first request. Callers that only rewrite role text omit it.
+ */
+export function roleToolSnapshot(
+  snapshot: RegistrySnapshot,
+  roles: readonly ChildRole[],
+  session?: McpCatalogScopeSession,
+): RegistrySnapshot {
+  if (session) freezeMcpCatalogScope(session)
   const original = snapshot.byName.get('subagent_spawn')
   if (!original || !roles.length) return snapshot
   const heading =

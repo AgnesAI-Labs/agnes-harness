@@ -12,15 +12,22 @@ describe('looksTruncated', () => {
     expect(looksTruncated('a'.repeat(100), 'b'.repeat(40))).toEqual({ truncated: false })
   })
 
-  it('rejects < 40% of original and says how much is left', () => {
-    expect(looksTruncated('a'.repeat(100), 'b'.repeat(30))).toMatchObject({
+  it('accepts complete short implementations and refuses severe cuts with evidence of lost content', () => {
+    const old = 'def score(value):\n' + '    value += 1\n'.repeat(150) + '    return value\n'
+    expect(looksTruncated(old, 'def score(x):\n    return x + 150\n')).toEqual({ truncated: false })
+    expect(looksTruncated(old, '#include "score.h"\n', { path: 'score.c' })).toEqual({ truncated: false })
+    expect(looksTruncated(old, 'scores = 1,\n', { path: 'score.py' })).toEqual({ truncated: false })
+    for (const cut of ['# no changes\n', 'x =', 'def score(x):\n    ...', '']) {
+      expect(looksTruncated(old, cut, { path: 'score.py' })).toMatchObject({ kind: 'shrink' })
+    }
+    expect(looksTruncated('a'.repeat(100), 'a'.repeat(30))).toMatchObject({
       truncated: true,
       reason: expect.stringContaining('30%'),
     })
   })
 
   it('lets allowShrink waive the size signal, emptying included, and nothing else', () => {
-    expect(looksTruncated('a'.repeat(100), 'b'.repeat(30), { allowShrink: true })).toEqual({
+    expect(looksTruncated('a'.repeat(100), 'a'.repeat(30), { allowShrink: true })).toEqual({
       truncated: false,
     })
     expect(looksTruncated('hello', '', { allowShrink: true })).toEqual({ truncated: false })
@@ -29,7 +36,7 @@ describe('looksTruncated', () => {
       kind: 'unbalanced',
       reason: 'unbalanced {',
     })
-    expect(looksTruncated('a'.repeat(100), 'b'.repeat(30))).toMatchObject({ kind: 'shrink' })
+    expect(looksTruncated('a'.repeat(100), 'a'.repeat(30))).toMatchObject({ kind: 'shrink' })
   })
 
   it.each([

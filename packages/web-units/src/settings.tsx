@@ -183,7 +183,235 @@ function SettingsBuiltinImpl(
     if (options.sections) {
       const navigationEntries = () => options.sections?.entries() ?? []
       const tabs = root.querySelector<HTMLElement>('#settings-section-tabs')
-      const navigate = (requested: string, notify = true, preserveRoute = false) => {
+      let pendingNav: (() => void) | undefined
+      let pendingNavUpdate: number | undefined
+      const cancelPendingNavUpdate = (): boolean => {
+        if (pendingNavUpdate === undefined) return false
+        cancelAnimationFrame(pendingNavUpdate)
+        pendingNavUpdate = undefined
+        return true
+      }
+      type ReturnFocusTarget = {
+        element: HTMLElement
+        selector?: string
+        buttonText?: string
+      }
+      const returnFocusMap = new Map<string, ReturnFocusTarget>()
+      let pendingFocusRestore: (() => void) | undefined
+      let lastContentClick: { el: HTMLElement; at: number } | undefined
+      let lastInputModality: 'pointer' | 'keyboard' = 'keyboard'
+      const onPointerModality = () => {
+        lastInputModality = 'pointer'
+      }
+      const onKeyboardModality = (event: KeyboardEvent) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return
+        lastInputModality = 'keyboard'
+        for (const el of root.querySelectorAll<HTMLElement>('[data-pointer-focus="true"]')) {
+          delete el.dataset.pointerFocus
+        }
+      }
+      const focusWithModality = (el: HTMLElement | null | undefined, modality: 'pointer' | 'keyboard') => {
+        if (!el) return
+        if (modality === 'pointer') {
+          // Clear any prior keyboard :focus-visible chain in Blink before pointer-initiated programmatic focus.
+          if (document.activeElement instanceof HTMLElement && root.contains(document.activeElement)) {
+            document.activeElement.blur()
+          }
+          el.dataset.pointerFocus = 'true'
+          el.addEventListener(
+            'blur',
+            () => {
+              delete el.dataset.pointerFocus
+            },
+            { once: true },
+          )
+        } else {
+          delete el.dataset.pointerFocus
+        }
+        try {
+          el.focus({ preventScroll: true, focusVisible: modality === 'keyboard' } as FocusOptions)
+        } catch {
+          el.focus({ preventScroll: true })
+        }
+      }
+      const onCaptureClick = (event: Event) => {
+        const clicked = (event.target as Element | null)?.closest<HTMLElement>('button, a[href]')
+        if (!clicked || !root.contains(clicked)) return
+        if (clicked.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')) {
+          lastContentClick = undefined
+          return
+        }
+        lastContentClick = { el: clicked, at: Date.now() }
+      }
+      root.addEventListener('pointerdown', onPointerModality, true)
+      root.addEventListener('mousedown', onPointerModality, true)
+      root.addEventListener('touchstart', onPointerModality, true)
+      window.addEventListener('keydown', onKeyboardModality, true)
+      root.addEventListener('click', onCaptureClick, true)
+      listeners.push(() => {
+        root.removeEventListener('pointerdown', onPointerModality, true)
+        root.removeEventListener('mousedown', onPointerModality, true)
+        root.removeEventListener('touchstart', onPointerModality, true)
+        window.removeEventListener('keydown', onKeyboardModality, true)
+        root.removeEventListener('click', onCaptureClick, true)
+      })
+      const cssEscape = (value: string) =>
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(value)
+          : value.replace(/["\\]/g, '\\$&')
+      const captureReturnFocus = (originRoute: string, originSection: string, candidate: Element | null) => {
+        if (!(candidate instanceof HTMLElement) || !root.contains(candidate)) return
+        if (candidate.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')) return
+        let selector: string | undefined
+        if (candidate.id) selector = `#${cssEscape(candidate.id)}`
+        else if (candidate.getAttribute('data-testid'))
+          selector = `[data-testid="${cssEscape(candidate.getAttribute('data-testid') ?? '')}"]`
+        else if (candidate.getAttribute('data-settings-drill'))
+          selector = `[data-settings-drill="${cssEscape(candidate.getAttribute('data-settings-drill') ?? '')}"]`
+        else if (candidate instanceof HTMLAnchorElement && candidate.getAttribute('href'))
+          selector = `a[href="${cssEscape(candidate.getAttribute('href') ?? '')}"]`
+        const buttonText =
+          candidate.tagName === 'BUTTON' ? candidate.textContent?.trim() || undefined : undefined
+        const target: ReturnFocusTarget = {
+          element: candidate,
+          ...(selector ? { selector } : {}),
+          ...(buttonText ? { buttonText } : {}),
+        }
+        if (originRoute) returnFocusMap.set(originRoute, target)
+        if (originSection) returnFocusMap.set(originSection, target)
+      }
+      const isFocusLost = (): boolean => {
+        const active = document.activeElement
+        return (
+          !active ||
+          active === document.body ||
+          active === document.documentElement ||
+          !active.isConnected ||
+          Boolean(active.closest('[hidden]'))
+        )
+      }
+      const resolveReturnFocus = (entry: ReturnFocusTarget): HTMLElement | null => {
+        if (entry.element.isConnected && root.contains(entry.element) && !entry.element.closest('[hidden]'))
+          return entry.element
+        if (entry.selector) {
+          const found = root.querySelector<HTMLElement>(entry.selector)
+          if (found && !found.closest('[hidden]')) return found
+        }
+        if (entry.buttonText) {
+          for (const button of root.querySelectorAll<HTMLButtonElement>('.settings-content button')) {
+            if (!button.closest('[hidden]') && button.textContent?.trim() === entry.buttonText) return button
+          }
+        }
+        return null
+      }
+      const focusHeadingFallback = (panel: Element | null) => {
+        const heading =
+          panel?.querySelector<HTMLElement>('h2:not([hidden]), h3:not([hidden])') ??
+          root.querySelector<HTMLElement>('#settings-group-title')
+        if (!heading || heading.closest('[hidden]')) return
+        if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1
+        heading.focus({ preventScroll: true })
+      }
+      const isTransientAutoFocus = (): boolean => {
+        const active = document.activeElement
+        if (!(active instanceof HTMLElement)) return false
+        if (active.id === 'settings-back') return true
+        return (
+          active.tabIndex === -1 &&
+          /^H[1-6]$/.test(active.tagName) &&
+          Boolean(active.closest('.agh-push-header, .agnes-settings-page-top'))
+        )
+      }
+      const scheduleReturnFocus = (
+        routeKey: string,
+        sectionId: string,
+        panel: Element | null,
+        nativeBrowser: boolean,
+        priorActive: Element | null,
+        fallbackFocus: () => void = () => focusHeadingFallback(panel),
+      ) => {
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
+        const modal = root.closest('dialog')
+        if (modal && !modal.open) return
+        const saved = returnFocusMap.get(routeKey) ?? returnFocusMap.get(sectionId)
+        const canRestore = () =>
+          isFocusLost() || document.activeElement === priorActive || isTransientAutoFocus()
+        const tryRestoreSaved = (): boolean => {
+          if (modal && !modal.open) return true
+          if (!saved) return false
+          if (!canRestore()) return true
+          const match = resolveReturnFocus(saved)
+          if (match && match !== priorActive) {
+            returnFocusMap.delete(routeKey)
+            returnFocusMap.delete(sectionId)
+            match.focus({ preventScroll: true })
+            return true
+          }
+          return false
+        }
+        const begin = () => {
+          if (saved) {
+            if (tryRestoreSaved()) return
+            // Destination React panel may mount asynchronously after route commit; wait for the opener.
+            const observer = new MutationObserver(() => {
+              if (!tryRestoreSaved()) return
+              stop()
+            })
+            const timer = setTimeout(() => {
+              stop()
+              if (canRestore() && (!modal || modal.open)) fallbackFocus()
+            }, 1500)
+            const stop = () => {
+              observer.disconnect()
+              clearTimeout(timer)
+              if (pendingFocusRestore === stop) pendingFocusRestore = undefined
+            }
+            pendingFocusRestore = stop
+            observer.observe(root, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['hidden'],
+            })
+            return
+          }
+          if (isFocusLost() && (!modal || modal.open)) fallbackFocus()
+        }
+        if (nativeBrowser) {
+          // Wait two frames when no saved opener is pending so React finishes unmounting the prior section.
+          let frame2: number | undefined
+          const frame1 = requestAnimationFrame(() => {
+            if (saved && tryRestoreSaved()) {
+              if (pendingFocusRestore === cancelFrames) pendingFocusRestore = undefined
+              return
+            }
+            frame2 = requestAnimationFrame(() => {
+              if (pendingFocusRestore === cancelFrames) pendingFocusRestore = undefined
+              begin()
+            })
+          })
+          const cancelFrames = () => {
+            cancelAnimationFrame(frame1)
+            if (frame2 !== undefined) cancelAnimationFrame(frame2)
+          }
+          pendingFocusRestore = cancelFrames
+        } else {
+          begin()
+        }
+      }
+      const navigate = (
+        requested: string,
+        notify = true,
+        preserveRoute = false,
+        inputModality?: 'pointer' | 'keyboard',
+      ) => {
+        pendingNav?.()
+        pendingNav = undefined
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
+        const priorActive = document.activeElement
+        const hadPendingNavUpdate = cancelPendingNavUpdate()
         const route = settingsRoute(requested)
         const id = route.id
         requestedPage.current = requested
@@ -211,7 +439,21 @@ function SettingsBuiltinImpl(
         }
         const address = searchParamRoute('settings')
         const levels = address.read()
-        const changeAddress = notify && (levels[0] !== id || (!preserveRoute && levels.length > 1))
+        const originSection = root.dataset.settingsSection ?? levels[0] ?? ''
+        const changeAddress =
+          notify && (levels[0] !== id || ((!preserveRoute || Boolean(route.anchor)) && levels.length > 1))
+        if (changeAddress && originSection && originSection !== id) {
+          const recentClick =
+            lastContentClick && Date.now() - lastContentClick.at < 1500 ? lastContentClick.el : null
+          const opener =
+            recentClick ??
+            (priorActive instanceof HTMLElement &&
+            root.contains(priorActive) &&
+            !priorActive.closest('.settings-rail, #settings-section-tabs, .agh-push-crumbs')
+              ? priorActive
+              : null)
+          captureReturnFocus(levels.join('/'), originSection, opener)
+        }
         if (changeAddress) history.pushState(null, '', address.href([id]))
         const target = settingsEntryPane(selected)
         const pane = target === 'sections' ? activePane.current : target
@@ -243,29 +485,48 @@ function SettingsBuiltinImpl(
               : `settings-section-tab-${id}`,
           )
         } else panel?.removeAttribute('aria-labelledby')
-        for (const button of root.querySelectorAll<HTMLElement>(
-          '.settings-nav-group button[data-settings-group]',
-        )) {
-          const active =
-            button.dataset.settingsGroup === settingsGroup(selected.group) &&
-            (!listedSettingsGroup(selected.group) || button.dataset.settingsSection === id)
-          button.classList.toggle('active', active)
-          if (active) button.setAttribute('aria-current', 'page')
-          else button.removeAttribute('aria-current')
+        const currentNav = navigation.snapshot()
+        const previousNav = entries.find((entry) => entry.id === currentNav.selected)
+        const groupChanged = !previousNav || settingsTabGroup(previousNav) !== settingsTabGroup(selected)
+        const entriesChanged =
+          currentNav.entries.length !== entries.length ||
+          currentNav.entries.some((entry, index) => entry !== entries[index])
+        if (entriesChanged || groupChanged || hadPendingNavUpdate) {
+          for (const button of root.querySelectorAll<HTMLElement>(
+            '.settings-nav-group button[data-settings-group]',
+          )) {
+            const active =
+              button.dataset.settingsGroup === settingsGroup(selected.group) &&
+              (!listedSettingsGroup(selected.group) || button.dataset.settingsSection === id)
+            button.classList.toggle('active', active)
+            if (active) button.setAttribute('aria-current', 'page')
+            else button.removeAttribute('aria-current')
+          }
         }
+        const nativeBrowser =
+          typeof requestAnimationFrame === 'function' &&
+          typeof navigator === 'object' &&
+          !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+          /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
         if (tabs) {
-          const current = navigation.snapshot()
-          // The initial layout effect already has this snapshot; later controller events commit
-          // synchronously so keyboard focus and controller ID lookups observe the next tabs.
-          if (
-            current.selected !== id ||
-            current.entries.length !== entries.length ||
-            current.entries.some((entry, index) => entry !== entries[index])
-          )
+          // Flush synchronously only when the visible tab set changes on an active dialog; initial opens and same-group clicks stay async under 16ms.
+          if ((entriesChanged || groupChanged || hadPendingNavUpdate) && (notify || !nativeBrowser))
             flushSync(() => navigation.update({ entries, selected: id }))
+          else if (entriesChanged || groupChanged || hadPendingNavUpdate || currentNav.selected !== id) {
+            if (!notify && nativeBrowser) {
+              pendingNavUpdate = requestAnimationFrame(() => {
+                pendingNavUpdate = undefined
+                navigation.update({ entries, selected: id })
+              })
+            } else navigation.update({ entries, selected: id })
+          }
         }
         if (notify) {
-          if (target !== 'sections') options.onChange?.({ pane })
+          if (target !== 'sections') {
+            if (nativeBrowser && !groupChanged && root.closest('dialog')?.open)
+              requestAnimationFrame(() => options.onChange?.({ pane }))
+            else options.onChange?.({ pane })
+          }
           if (!selected.nativePane)
             root.dispatchEvent(new CustomEvent('agnes:settings-page', { detail: id, bubbles: true }))
         }
@@ -275,8 +536,8 @@ function SettingsBuiltinImpl(
           const reveal = () => {
             // Once its subsection is on screen the link is spent: a later route to this page (a
             // back step, the hub's echo) is the page itself and must not open the subsection again.
-            if (document.getElementById(anchor) && requestedPage.current === requested)
-              requestedPage.current = id
+            if (requestedPage.current !== requested || !document.getElementById(anchor)) return
+            requestedPage.current = id
             revealSettingsAnchor(anchor)
           }
           requestAnimationFrame(() => {
@@ -301,22 +562,55 @@ function SettingsBuiltinImpl(
             observer.observe(document.body, { childList: true, subtree: true })
           })
         }
-        if (notify && !tabFocused && window.matchMedia('(max-width: 767px)').matches)
-          root.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
-        if (tabFocused)
-          tabs?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true })
+        const isMobile = window.matchMedia('(max-width: 767px)').matches
+        if (notify && !tabFocused && isMobile) {
+          const destRouteKey = searchParamRoute('settings').read().join('/')
+          const modality = inputModality ?? lastInputModality
+          const focusBack = () => {
+            const backBtn = root.querySelector<HTMLButtonElement>('#settings-back')
+            if (backBtn && !backBtn.closest('[hidden]')) focusWithModality(backBtn, modality)
+            else focusHeadingFallback(panel)
+          }
+          if (!route.anchor && (returnFocusMap.has(destRouteKey) || returnFocusMap.has(id))) {
+            scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser, priorActive, focusBack)
+          } else if (nativeBrowser) {
+            requestAnimationFrame(focusBack)
+          } else {
+            focusBack()
+          }
+        } else if (notify && !tabFocused && !route.anchor) {
+          const destRouteKey = searchParamRoute('settings').read().join('/')
+          scheduleReturnFocus(destRouteKey, id, panel, nativeBrowser, priorActive)
+        }
+        if (tabFocused) {
+          const nextTab = [...(tabs?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])].find(
+            (el) => el.dataset.settingsSection === id,
+          )
+          if (nextTab && document.activeElement !== nextTab) nextTab.focus({ preventScroll: true })
+        }
       }
       navigateRef.current = navigate
       const back = root.querySelector<HTMLButtonElement>('#settings-back')
-      const onBack = () => {
+      const onBack = (event: Event) => {
+        pendingNav?.()
+        pendingNav = undefined
+        cancelPendingNavUpdate()
         const shell = form()
         if (shell) shell.dataset.settingsView = 'list'
-        root
-          .querySelector<HTMLButtonElement>('.settings-nav-group [aria-current="page"]')
-          ?.focus({ preventScroll: true })
+        const modality: 'pointer' | 'keyboard' =
+          event instanceof MouseEvent && event.detail > 0 ? 'pointer' : lastInputModality
+        focusWithModality(
+          root.querySelector<HTMLButtonElement>('.settings-nav-group [aria-current="page"]'),
+          modality,
+        )
       }
       back?.addEventListener('click', onBack)
       listeners.push(() => {
+        pendingNav?.()
+        pendingNav = undefined
+        pendingFocusRestore?.()
+        pendingFocusRestore = undefined
+        cancelPendingNavUpdate()
         back?.removeEventListener('click', onBack)
         navigateRef.current = undefined
         pendingReveal.current?.()
@@ -331,8 +625,27 @@ function SettingsBuiltinImpl(
           'button[data-settings-section], a[href]',
         )
         if (target?.dataset.settingsSection) {
-          if (interceptNavigation(target.dataset.settingsSection, event)) return
-          navigate(target.dataset.settingsSection)
+          const section = target.dataset.settingsSection
+          if (interceptNavigation(section, event)) return
+          pendingNav?.()
+          pendingNav = undefined
+          const pointer = event instanceof MouseEvent && event.detail > 0
+          const clickModality: 'pointer' | 'keyboard' = pointer ? 'pointer' : lastInputModality
+          const nativeBrowser =
+            typeof requestAnimationFrame === 'function' &&
+            typeof navigator === 'object' &&
+            !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+            /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+          if (pointer && nativeBrowser && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            // Paint the press before switching panes so the click frame stays under 16ms.
+            const frame = requestAnimationFrame(() => {
+              pendingNav = undefined
+              navigate(section, true, false, clickModality)
+            })
+            pendingNav = () => cancelAnimationFrame(frame)
+          } else {
+            navigate(section, true, false, clickModality)
+          }
           return
         }
         if (!(target instanceof HTMLAnchorElement) || !(event instanceof MouseEvent)) return
@@ -352,6 +665,12 @@ function SettingsBuiltinImpl(
         if (!id) return
         event.preventDefault()
         if (interceptNavigation(id, event)) return
+        const currentLevels = searchParamRoute('settings').read()
+        captureReturnFocus(
+          currentLevels.join('/'),
+          root.dataset.settingsSection ?? currentLevels[0] ?? '',
+          target,
+        )
         history.pushState(null, '', url)
         const page = searchParamRoute('settings').read()[0]
         if (page) navigate(page, true, true)
@@ -367,7 +686,11 @@ function SettingsBuiltinImpl(
         requestAnimationFrame(() => revealSettingsAnchor(fragment))
       }
       const onRoute = (event: Event) => {
-        const id = String((event as CustomEvent).detail)
+        const raw = (event as CustomEvent).detail
+        const id =
+          typeof raw === 'object' && raw !== null && 'id' in raw
+            ? String((raw as { id: unknown }).id)
+            : String(raw)
         // The embedded hub echoes its canonical page after mounting. Keep the
         // requested subsection through that echo.
         const requested = requestedPage.current
@@ -394,11 +717,12 @@ function SettingsBuiltinImpl(
                   : -1
         if (next < 0) return
         event.preventDefault()
-        const id = choices[next]?.dataset.settingsSection
+        const nextTab = choices[next]
+        const id = nextTab?.dataset.settingsSection
         if (id) {
           if (interceptNavigation(id, event)) return
           navigate(id)
-          tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
+          nextTab?.focus()
         }
       }
       root.addEventListener('click', onClick)
@@ -410,6 +734,7 @@ function SettingsBuiltinImpl(
         document.removeEventListener('keydown', onKeys)
       })
       const syncEntries = () => {
+        cancelPendingNavUpdate()
         const rail = root.querySelector<HTMLElement>('.settings-rail')
         if (!rail) return
         const focused = root.querySelector<HTMLButtonElement>('button[data-settings-section]:focus')
@@ -432,6 +757,10 @@ function SettingsBuiltinImpl(
       }
       listeners.push(options.sections.subscribe(syncEntries))
       navigate('model', false)
+      if (searchParamRoute('settings').read().length > 0) {
+        const shell = form()
+        if (shell) shell.dataset.settingsView = 'detail'
+      }
     } else {
       bind('model-settings', { pane: 'model' })
       bind('appearance-settings', { pane: 'appearance' })
@@ -478,11 +807,14 @@ export const SettingsBuiltin = forwardRef(SettingsBuiltinImpl)
 export function SettingsPaneBuiltin({
   pane,
   translate,
+  primaryModel,
   extras,
 }: {
   translate?: (key: string) => string
   pane: SettingsPane
-  /** More groups for the General page, owned by the host: they sit above the advanced switch. */
+  /** Everyday default model selector placed directly beneath Accounts on the Model pane. */
+  primaryModel?: ReactNode
+  /** Host-owned everyday groups for the General and Model panes. */
   extras?: ReactNode
 }) {
   return (
@@ -491,6 +823,7 @@ export function SettingsPaneBuiltin({
         <SettingsModelPane
           {...(translate ? { t: translate } : {})}
           beforeAccounts={<SettingsDshHost name="settings.models.provider-card" />}
+          primaryModel={primaryModel}
           afterAccounts={<SettingsDshHost name="settings.models.footer" />}
           extras={extras}
         />

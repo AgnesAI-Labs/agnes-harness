@@ -1,10 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { getApiKeyProvider } from '@agnes/ai'
 import {
   assertLoopbackOnly,
   type FakeSystemOne,
@@ -78,6 +77,8 @@ const settledWith = <T>(work: Promise<T>): Promise<{ value?: T; error?: unknown 
 
 const SIDE = Object.freeze({ route: 'side', model: 'side-model' })
 const ANSWER = '{"verdict":"yes"}'
+const fixtureTokens = { input: 120, output: 4, cacheRead: 0, cacheWrite: 0 }
+const payloadBody = (request: RequestBody) => JSON.stringify(request.payload ?? null)
 const ENDPOINT_HOST = 'models.example.com'
 const ADAPTER_ID = 'side-payload'
 const LOOP = Object.freeze({ id: 'test.side-call', version: '1.0.0' })
@@ -139,21 +140,28 @@ class Endpoint {
     for (const waiter of this.waiters.filter((w) => w.count <= this.entered)) waiter.done()
     this.waiters = this.waiters.filter((w) => w.count > this.entered)
     if (behaviour === 'hold-before-send') await aborted(options.signal)
+    const sentHash = createHash('sha256').update(payloadBody(request)).digest('hex')
+    const check = await options.beforePhysicalSend?.({
+      attemptId: randomUUID(),
+      route: request.route,
+      model: request.model,
+      outputTokens: fixtureTokens.output,
+      sentHash,
+    })
+    check?.()
     this.hits.push(request)
+    options.reportDispatch?.()
     options.reportSent?.({
-      sentHash: createHash('sha256')
-        .update(JSON.stringify(request.payload ?? null))
-        .digest('hex'),
+      sentHash,
       transforms: [{ event: 'payload_body', ext: ADAPTER_ID }],
     })
-    options.reportDispatch?.()
     if (behaviour === 'stall') await aborted(options.signal)
     if (behaviour === 'gate') await Promise.race([this.gate.promise, aborted(options.signal)])
     if (behaviour === 'ignore-abort') await this.gate.promise
     yield { type: 'text_delta' as const, delta: ANSWER }
     yield {
       type: 'usage' as const,
-      tokens: { input: 120, output: 4, cacheRead: 0, cacheWrite: 0 },
+      tokens: { ...fixtureTokens },
       creditSource: 'estimated' as const,
       billing: { usdMicros: 420, source: 'gateway' as const, subscription: false },
     }
@@ -171,6 +179,12 @@ function payloadAdapter(endpoint: Endpoint): ModelAdapter {
     create(config) {
       return {
         id: `${ADAPTER_ID}-instance`,
+        physicalSendGate: true,
+        localBounds: (_route, request) => ({
+          requestBytes: Buffer.byteLength(payloadBody(request)),
+          inputTokens: fixtureTokens.input,
+          outputTokens: fixtureTokens.output,
+        }),
         routes: () => [...config.routes],
         models: (route) => config.routes.find((candidate) => candidate.route === route)?.models ?? [],
         bindCredential() {},
@@ -589,11 +603,12 @@ describe('a process that dies around a side call', () => {
     }
   })
 
-  it('(d) after the tree budget hold and before the intent: the hold stays held until the same id runs', async () => {
+  it('(d) after the tree budget hold and before the intent: reopen releases the unsent hold', async () => {
     const dataDir = scratch()
     const endpoint = new Endpoint()
     const reserved = deferred<ReserveResult>()
     const held = deferred()
+    let retry: SideCallResult | undefined
     let result: SideCallResult | undefined
     const plan = script(
       async (port, signal) => {
@@ -601,7 +616,8 @@ describe('a process that dies around a side call', () => {
         throw new Error('process ended')
       },
       async (port, signal) => {
-        result = await call(port, 'd-1', signal)
+        retry = await call(port, 'd-1', signal)
+        result = await call(port, 'd-2', signal)
         return undefined
       },
     )
@@ -632,13 +648,24 @@ describe('a process that dies around a side call', () => {
       const reopened = await second.open('crash-d')
       const reservations = reopened.d.log.storage as unknown as Reservations
       expect(second.recovered).toEqual([])
-      // Known limitation, as for auxiliary vision: the orphaned hold stays held after the reopen.
-      expect((await reservations.peekReservation(hold.permitId))?.status).toBe('held')
+      expect((await reservations.peekReservation(hold.permitId))?.status).toBe('released')
+      expect(endpoint.hits).toHaveLength(0)
+      const reserveFresh = reservations.reserve.bind(reservations)
+      let fresh: string | undefined
+      reservations.reserve = async (request) => {
+        const permit = await reserveFresh(request)
+        if (request.effectId === 'side:d-2' && permit.ok) fresh = permit.permitId
+        return permit
+      }
       expect((await continueTurn(reopened)).reason).toBe('completed')
+      expect(retry).toMatchObject({ status: 'refused', reason: 'budget' })
       expect(result).toMatchObject({ status: 'ok', text: ANSWER, replayed: false })
       expect(endpoint.hits).toHaveLength(1)
-      // Calling the same id again adopts the hold and settles it with the recorded spend.
-      expect((await reservations.peekReservation(hold.permitId))?.status).toBe('settled')
+      expect((await reservations.peekReservation(hold.permitId))?.status).toBe('released')
+      expect(fresh).toBeDefined()
+      expect((await reservations.peekReservation(fresh!))?.status).toBe('settled')
+      expect(sideBilled(second.billed, 'd-1')).toHaveLength(0)
+      expect(sideBilled(second.billed, 'd-2')).toHaveLength(1)
       await nextTurnFinishes(reopened, plan)
       expect(violations(await rowsOf(reopened))).toEqual([])
     } finally {
@@ -1948,9 +1975,12 @@ describe('side model calls through the built-in typesafe-systemone adapter', () 
       ])
       const rows = await rowsOf(session)
       const binding = bindingOf(rows, 'decide-1')
+      const body = { model: JEV.model, state: { step: 1 }, questions: QUESTIONS }
+      expect(fake.seen[0]?.body).toEqual(body)
       expect(binding.binding).toMatchObject({ effectId: 'side:decide-1', route: JEV.route, model: JEV.model })
       expect(binding.audit).toMatchObject({
         label: 'test.decide',
+        inputTokens: Buffer.byteLength(JSON.stringify(body)),
         adapter: { id: 'typesafe-systemone', version: '1.0.0' },
         api: 'typesafe-systemone',
         endpointHost: new URL(fake.url).host,
@@ -2388,10 +2418,8 @@ describe('side model calls through the built-in typesafe-systemone adapter', () 
     it('serves side calls from the saved account and stays out of every conversation surface', async () => {
       const fake = await startJev({ answers: CONFIDENT })
       const dataDir = join(scratch(), 'home')
-      const openai = getApiKeyProvider('openai')
-      if (!openai) throw new Error('openai registry entry missing')
-      const chatModel = (await openai.createAdapter()).models('openai')[0]?.id
-      if (!chatModel) throw new Error('openai catalogue is empty')
+      // A relay without a reviewed tariff can still offer a light-tier model for the fast slot.
+      const chatModel = 'gpt-4o-mini'
       // The chat account's save probe asks the provider's models endpoint; a loopback stand-in serves it.
       const server = createServer((request, response) => {
         if (request.url !== '/v1/models') {

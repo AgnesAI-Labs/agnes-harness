@@ -9,7 +9,7 @@ English | [简体中文](frontend.zh-CN.md)
 
 Use the [client-panel/v1](../../examples/packages/client-panel/v1/package.json) fixture to learn how to declare and implement a browser contribution. The fixture adds a version label to the `workbench.panel` slot when loaded by a test. This is a browser contribution path, distinct from slot registration through Host `ctx.slots`.
 
-The official workbench loads native JavaScript and CSS only from verified clients shipped with the current AGH release or an exact client approved through [application adoption or a presentation role](../extend/applications.md). The shipped navigation, conversation and composer, goals, interactions, and deliverables clients do not need separate approval. Installing, trusting, and enabling a third-party plugin does not approve its native UI. Tools, backend services, configuration, and readable session history keep their existing permissions. Intelligent UI renderers run in a separate sandboxed frame.
+The official workbench loads native JavaScript and CSS through three paths: verified clients shipped with the current AGH release, an exact client approved through [application adoption or a presentation role](../extend/applications.md), or approved additive UI (`supportsAdditiveUi: true`, `_agnes/v1/additiveUi.*`, `documentAdmission.kind === 'approved-additive'`) that loads reviewed sidebar pages and contextual right-dock workbench panels alongside the official workbench or an adopted application. The shipped navigation, conversation and composer, goals, interactions, and deliverables clients do not need separate approval. Installing, trusting, and enabling a third-party plugin does not approve its native UI. Tools, backend services, configuration, and readable session history keep their existing permissions. Intelligent UI renderers run in a separate sandboxed frame.
 
 ## Add a host-rendered plugin entry
 
@@ -112,7 +112,7 @@ Implementation: [loading coordination](../../packages/web/src/client-modules/rec
 
 ## Consistent interfaces
 
-Follow the [short UI author guide](ui-author-guide.md): shared components and `.agh-btn*` contracts, contextual workbench tabs, settings groups and Intelligent UI summaries. Settings has four everyday groups (General, Models, Permissions and Application), optional Extensions and Advanced. Run configuration is under Models; Jobs and Run diagnostics are under Advanced. Registries control presentation; backend facts and authorization remain with their services.
+Follow the [short UI author guide](ui-author-guide.md): shared components and `.agh-btn*` contracts, contextual workbench tabs, settings groups and Intelligent UI summaries. Settings has four everyday groups (General, Models, Permissions and Application), optional Extensions and Advanced. Run configuration is under Models. Jobs is a subpage of Advanced & diagnostics. Registries control presentation; backend facts and authorization remain with their services.
 
 
 Client stylesheets load in the `app` cascade layer through a native CSS import. Author ordinary CSS; relative imports and asset URLs remain relative to the package stylesheet. Shared `@agnes/web-ui` CSS uses the canonical layer order from `@agnes/web-ui/layers.css`. See [skin precedence](skins.md#23-特异性为什么用钩子选择器就够不需要-important).

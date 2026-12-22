@@ -1,10 +1,12 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
-import { describe, expect, it } from 'vitest'
+import { defaultLoopFactory } from '@agnes/loop-default'
+import { describe, expect, it, vi } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { REQUEST_NOTE_CLOSE, REQUEST_NOTE_OPEN } from '../src/request/derive.js'
 import { NOTE_LANGUAGE, noteLanguageLine } from '../src/request/note-language.js'
-import { turnTimeLimit } from '../src/step/time-limit.js'
-import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
+import { requestTimeout, turnTimeLimit } from '../src/step/time-limit.js'
+import { turnRefusesApproval } from '../src/step/turn-restore.js'
+import { fakeProvider, sent, sentFor, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession, readTool } from './helpers/open-session.js'
 
 const T0 = 1_757_203_200_000 // 2025-09-07 00:00:00 UTC
@@ -47,7 +49,15 @@ async function clocked(deltasMs: number[], preset = presetDefaults()) {
     textTurn('next'),
   ])
   const opened = await openSession({ provider, registry, preset, clock: () => now })
-  return { ...opened, provider, seen, timeouts }
+  return {
+    ...opened,
+    provider,
+    seen,
+    timeouts,
+    advance: (ms: number) => {
+      now += ms
+    },
+  }
 }
 
 const signal = new AbortController().signal
@@ -77,10 +87,10 @@ async function noteRows(log: Log): Promise<number> {
 
 const at = (used: string, left: string) =>
   `${used} of this turn's 1m40s time limit used, ${left} left. Measured at this request, it replaces any earlier time figure: do not conclude that the time limit is reached unless this note says so. The time left is a ceiling, not a budget: once the requested result works and its check passes, end the turn.\n${ENGLISH}`
-/** The figures sent at 0, 30, 55, 60, 80, 95 and 97 s into a 100 s limit. */
-const MEASURED = [
-  at('0s', 'about 1m40s'),
-  at('30s', 'about 1m10s'),
+/** The figures sent at 0, 30, 55, 60, 80, 95 and 97 s into a 100 s limit (only once <= 50 s remain). */
+const MEASURED: Array<string | undefined> = [
+  undefined,
+  undefined,
   at('50s', 'about 40s'),
   at('1m00s', 'about 40s'),
   at('1m20s', 'about 20s'),
@@ -131,7 +141,7 @@ describe('turn limits the model is told about', () => {
     expect(provider.requests.at(-1)?.system).toBe(provider.requests[0]?.system)
   })
 
-  it('tells every request of a timed turn its measured time, as a request-only note history never keeps', async () => {
+  it('tells requests of a timed turn its measured time only once in the low-time window, as a request-only note history never keeps', async () => {
     // Seconds into the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97.
     const { session, log, provider, seen } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
     await session.enqueue('next-turn', {
@@ -146,7 +156,11 @@ describe('turn limits the model is told about', () => {
     expect(seen).toHaveLength(6)
 
     expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    for (const request of provider.requests) {
+    for (const [i, request] of provider.requests.entries()) {
+      if (MEASURED[i] === undefined) {
+        expect(request.requestOnlyMessages).toBeUndefined()
+        continue
+      }
       // The figure is the request's last message, framed as harness context the user did not
       // write, and the request says it is not history.
       expect(request.messages.at(-1)).toMatchObject({
@@ -164,12 +178,12 @@ describe('turn limits the model is told about', () => {
     // Nothing of it is written: the only notes on the ledger are the threshold notes.
     expect(await timeNotes(log)).toEqual([])
     expect(await noteRows(log)).toBe((await limitNotes(log)).length)
-    // Each request's history is the start of the next one's, and the system prompt never changes,
-    // so the provider's cached prefix survives every new figure.
+    // Before the low-time window, each request's whole message list is an exact prefix of the next
+    // one's; inside it, the history before the request-only note stays an exact prefix.
     for (const [i, request] of provider.requests.entries()) {
       expect(request.system).toBe(provider.requests[0]?.system)
       const next = provider.requests[i + 1]
-      const history = request.messages.slice(0, -1)
+      const history = request.messages.slice(0, request.messages.length - (request.requestOnlyMessages ?? 0))
       if (next) expect(next.messages.slice(0, history.length)).toEqual(history)
     }
 
@@ -202,8 +216,9 @@ describe('turn limits the model is told about', () => {
   })
 
   it('a long timed turn adds no more history rows than its threshold notes', async () => {
-    // Forty requests 10 s apart in a 500 s limit: every figure differs, and it reaches 80%.
-    const { session, log, provider } = await clocked(Array.from({ length: 39 }, () => 10_000))
+    // Fifty requests 10 s apart in a 500 s limit: silent for the first 440 s (> 60 s left), then
+    // six distinct request-only countdown figures in the final minute (440 s .. 490 s).
+    const { session, log, provider } = await clocked(Array.from({ length: 49 }, () => 10_000))
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'do it' }],
       actor,
@@ -211,10 +226,20 @@ describe('turn limits the model is told about', () => {
     })
     await session.acceptInput()
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(provider.requests).toHaveLength(40)
-    expect(new Set(provider.requests.map(lastTime)).size).toBe(40)
-    // The opening note, then 50% and 75%: three rows for forty requests.
-    expect(await noteRows(log)).toBe(3)
+    expect(provider.requests).toHaveLength(50)
+    // First 44 requests (0..430 s elapsed, > 60 s left) carry no ephemeral tail note at all.
+    for (let i = 0; i < 44; i++) {
+      expect(lastTime(provider.requests[i])).toBeUndefined()
+      expect(provider.requests[i]?.requestOnlyMessages).toBeUndefined()
+      expect(provider.requests[i + 1]?.messages.slice(0, provider.requests[i]!.messages.length)).toEqual(
+        provider.requests[i]!.messages,
+      )
+    }
+    const lowTime = provider.requests.slice(44).map(lastTime)
+    expect(lowTime.every((text) => typeof text === 'string')).toBe(true)
+    expect(new Set(lowTime).size).toBe(6)
+    // The opening note, then 50%, 75% and 90%: four rows for fifty requests.
+    expect(await noteRows(log)).toBe(4)
     expect(await timeNotes(log)).toEqual([])
   })
 
@@ -228,9 +253,440 @@ describe('turn limits the model is told about', () => {
     await session.acceptInput()
     await session.run({ until: 'turn-end', signal })
     // "go" names no language the script can tell, so the note keeps the wording that names none.
+    expect(provider.requests[1]?.tools).toEqual([])
     expect(lastTime(provider.requests[1])).toBe(
       `This turn's 1m40s time limit is reached. End now with a short reply saying what is done, how it was checked and what remains.\n${NOTE_LANGUAGE}`,
     )
+  })
+
+  it('honours the hard deadline at the exact boundary before another request', async () => {
+    const { session, provider, log } = await clocked([100])
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      timeLimitMs: 100,
+      hardTimeLimit: true,
+    })
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('aborted')
+    expect(provider.requests).toHaveLength(1)
+    expect((await log.scan({ type: 'turn/end', limit: 100 }))[0]?.data).toMatchObject({
+      error: { code: 'TIMEOUT' },
+    })
+    await session.close()
+  })
+
+  it.each(['provider', 'tool', 'preparation'] as const)(
+    'cancels an in-flight %s at a hard deadline',
+    async (phase) => {
+      let started!: () => void
+      const entered = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const registry = new ToolRegistry()
+      const waitForDeadline = async (abort: AbortSignal) => {
+        started()
+        await new Promise<void>((resolve) => abort.addEventListener('abort', () => resolve(), { once: true }))
+      }
+      registry.add(
+        readTool(async (_args, ctx) => {
+          await waitForDeadline(ctx.signal)
+          return { content: [{ type: 'text', text: 'cancelled' }] }
+        }),
+        { source: 'test', trust: 'builtin' },
+      )
+      const provider = fakeProvider([toolTurn('read', {})])
+      if (phase === 'provider')
+        provider.infer = async function* (request, options) {
+          yield sentFor(request)
+          await waitForDeadline(options.signal)
+        }
+      let now = T0
+      const { session, log } = await openSession({ provider, registry, clock: () => now })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      if (phase === 'preparation') {
+        const before = session.hooks.beforeRequest.bind(session.hooks)
+        session.hooks = {
+          ...session.hooks,
+          beforeRequest: async (...args) => {
+            await waitForDeadline(session.ac.signal)
+            return before(...args)
+          },
+        }
+      }
+      try {
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'go' }],
+          timeLimitMs: 10_000,
+          hardTimeLimit: true,
+        })
+        const running = session.run({ until: 'turn-end', signal })
+        await entered
+        now += 10_000
+        await vi.advanceTimersByTimeAsync(10_000)
+        expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+        if (phase === 'preparation') expect(provider.calls).toBe(0)
+        const [end] = await log.scan({ type: 'turn/end', limit: 1 })
+        expect(end?.data).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+        expect(
+          (await log.scan({ type: 'x/core/op-mark', limit: 100 })).some(
+            (row) => (row.data as { control?: string } | null)?.control === 'cancel_requested',
+          ),
+        ).toBe(true)
+      } finally {
+        vi.useRealTimers()
+        await session.close()
+      }
+    },
+  )
+
+  it('binds the unattended trigger to its committed sequence across a concurrent diagnostic', async () => {
+    const { session, log } = await openSession({ provider: fakeProvider([]) })
+    await session.enqueue('next-turn', {
+      actor: { ...actor, attrs: { interaction: 'unattended', unattendedApproval: 'refuse' } },
+      content: [{ type: 'text', text: 'go' }],
+    })
+    const get = log.deliveryMarkers.get.bind(log.deliveryMarkers)
+    vi.spyOn(log.deliveryMarkers, 'get').mockImplementationOnce(async (id) => {
+      await session.diag('invariant', { kind: 'fixture-diagnostic' })
+      return get(id)
+    })
+    await session.acceptInput()
+    const op = session.op()!
+    const [trigger] = await log.scan({ fromSeq: op.meta.triggerSeq, toSeq: op.meta.triggerSeq, limit: 1 })
+    expect(trigger).toMatchObject({
+      type: 'user/message',
+      actor: { attrs: { unattendedApproval: 'refuse' } },
+    })
+    session.turn = null
+    await session.rehydrateTurn(op)
+    expect(turnRefusesApproval(session.turn)).toBe(true)
+    await session.close()
+  })
+
+  it('enforces a hard deadline while the loop waits for a retry', async () => {
+    const preset = presetDefaults()
+    preset.model.retry.baseDelayMs = 2200
+    const provider = fakeProvider([
+      [{ type: 'error', reason: 'error', code: 'TRANSPORT', message: 'disconnected', retryable: true }],
+    ])
+    vi.useFakeTimers()
+    const { session } = await openSession({ provider, preset, clock: Date.now })
+    try {
+      let sleeping!: () => void
+      const waiting = new Promise<void>((resolve) => {
+        sleeping = resolve
+      })
+      const sleep = session.sleep.bind(session)
+      vi.spyOn(session, 'sleep').mockImplementation((ms) => {
+        sleeping()
+        return sleep(ms)
+      })
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        timeLimitMs: 1000,
+        hardTimeLimit: true,
+      })
+      const running = session.run({ until: 'turn-end', signal })
+      await waiting
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+      expect(provider.calls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      await session.close()
+    }
+  })
+
+  it('arms the deadline when an independent driver claims input during its first step', async () => {
+    let claim!: () => void
+    const claimed = new Promise<void>((resolve) => {
+      claim = resolve
+    })
+    const create = (ctx: Parameters<typeof defaultLoopFactory.create>[0]) => ({
+      dispose() {},
+      cancel() {},
+      checkpoint: () => defaultLoopFactory.codec.encode(null),
+      async step(signal: AbortSignal) {
+        await ctx.input.claim('next-turn')
+        claim()
+        await new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        )
+        return ctx.turn.finishCancelled()
+      },
+    })
+    vi.useFakeTimers()
+    const { session } = await openSession({
+      provider: fakeProvider([]),
+      clock: Date.now,
+      loopFactory: { ...defaultLoopFactory, create, resume: create },
+    })
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        timeLimitMs: 150,
+        hardTimeLimit: true,
+      })
+      const running = session.run({ until: 'turn-end', signal })
+      await claimed
+      await vi.advanceTimersByTimeAsync(150)
+      expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+    } finally {
+      vi.useRealTimers()
+      await session.close()
+    }
+  })
+
+  it.each(['run', 'custom'])('checks the hard deadline after the final %s stop hook', async (driver) => {
+    const { session, advance, log } = await clocked([])
+    const hook = session.hooks.turnStopping.bind(session.hooks)
+    session.hooks = {
+      ...session.hooks,
+      turnStopping: async (...args) => {
+        advance(2000)
+        return hook(...args)
+      },
+    }
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      timeLimitMs: 1000,
+      hardTimeLimit: true,
+    })
+    if (driver === 'custom') {
+      const { createLoopContext } = await import('../src/loop/ports.js')
+      await session.acceptInput()
+      const ctx = await createLoopContext(session)
+      expect(await ctx.events.finish('completed')).toMatchObject({ reason: 'aborted' })
+    } else {
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+        reason: 'aborted',
+        error: { code: 'TIMEOUT' },
+      })
+    }
+    expect((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+      reason: 'aborted',
+      error: { code: 'TIMEOUT' },
+    })
+    await session.close()
+  })
+  it('refuses an inference intent when composition outlasts its deadline', async () => {
+    const { session, provider, log } = await clocked([])
+    const diag = session.diag.bind(session)
+    session.diag = async (kind, ...args) => {
+      if (kind === 'context-breakdown') await requestTimeout(session)
+      return diag(kind, ...args)
+    }
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      timeLimitMs: 1000,
+      hardTimeLimit: true,
+    })
+    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+      reason: 'aborted',
+      error: { code: 'TIMEOUT' },
+    })
+    expect(provider.calls).toBe(0)
+    expect(await log.scan({ type: 'effect/intent', limit: 1 })).toEqual([])
+    await session.close()
+  })
+  it('times out while the host holds the step boundary', async () => {
+    let entered!: () => void
+    const boundary = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const { session } = await openSession({
+      provider: fakeProvider([textTurn('ok')]),
+      clock: () => Date.now(),
+      quiet: {
+        enter() {},
+        leave() {},
+        yieldPoint(kind) {
+          if (kind === 'step' || kind === 'turn') {
+            entered()
+            return new Promise<void>(() => {})
+          }
+          return Promise.resolve()
+        },
+      },
+    })
+    vi.useFakeTimers()
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        timeLimitMs: 200,
+        hardTimeLimit: true,
+      })
+      const running = session.run({ until: 'turn-end', signal })
+      await boundary
+      await vi.advanceTimersByTimeAsync(201)
+      expect(await running).toMatchObject({ reason: 'aborted', error: { code: 'TIMEOUT' } })
+    } finally {
+      vi.useRealTimers()
+      await session.close()
+    }
+  })
+  it('includes preparation in the soft-closing grace', async () => {
+    const { session, provider, advance } = await clocked([2000])
+    const before = session.hooks.beforeRequest.bind(session.hooks)
+    let requests = 0
+    session.hooks = {
+      ...session.hooks,
+      beforeRequest: async (...args) => {
+        if (++requests === 2) advance(7000)
+        return before(...args)
+      },
+    }
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }], timeLimitMs: 1000 })
+    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+      reason: 'aborted',
+      error: { code: 'TIMEOUT' },
+    })
+    expect(provider.calls).toBe(1)
+    await session.close()
+  })
+  it.each([false, true])('rejects a length-truncated closing answer (soft deadline %s)', async (soft) => {
+    const { session, provider, log } = await clocked([soft ? 2000 : 0])
+    const infer = provider.infer.bind(provider)
+    provider.infer = async function* (request, opts) {
+      for await (const e of infer(request, opts))
+        yield !request.tools.length && e.type === 'done' ? { ...e, reason: 'length' } : e
+    }
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      ...(soft ? { timeLimitMs: 1000 } : { maxSteps: 1, wrapUpOnMaxSteps: true }),
+    })
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe(soft ? 'aborted' : 'max_steps')
+    const [last] = await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 })
+    if (!soft) expect(last?.origin).toBe('system')
+    await session.close()
+  })
+  it('allows a delayed final answer within the soft closing window', async () => {
+    const { session, provider, advance } = await clocked([120_000])
+    const infer = provider.infer.bind(provider)
+    provider.infer = async function* (request, options) {
+      if (request.tools.length === 0) {
+        advance(400)
+        await vi.advanceTimersByTimeAsync(400)
+        options.signal.throwIfAborted()
+      }
+      yield* infer(request, options)
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        timeLimitMs: 100_000,
+      })
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'completed' })
+      expect(provider.requests.at(-1)?.tools).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      await session.close()
+    }
+  })
+
+  it('aborts a soft deadline closing request that still asks for a tool', async () => {
+    const { session, provider, seen, log } = await clocked([100_000, 0])
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      timeLimitMs: 100_000,
+    })
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('aborted')
+    expect(provider.requests.map((request) => request.tools.length).at(-1)).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect((await log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+      error: { code: 'TIMEOUT' },
+    })
+    await session.close()
+  })
+
+  it('opens no closing request for a zero-step preset, even when wrap-up is enabled', async () => {
+    const preset = presetDefaults()
+    preset.budget.maxSteps = 0
+    preset.budget.wrapUpOnMaxSteps = true
+    const { session, provider } = await clocked([0], preset)
+    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('max_steps')
+    expect(provider.requests).toHaveLength(0)
+    await session.close()
+  })
+
+  it.each([1, 2])(
+    'allows one tool-free summary outside a one-step cap (%i scripted tool calls)',
+    async (count) => {
+      const { session, provider, seen, log } = await clocked(Array(count).fill(0))
+      await session.enqueue('next-turn', {
+        actor,
+        content: [{ type: 'text', text: 'go' }],
+        maxSteps: 1,
+        wrapUpOnMaxSteps: true,
+      })
+      expect((await session.run({ until: 'turn-end', signal })).reason).toBe('max_steps')
+      expect(provider.requests).toHaveLength(2)
+      expect(provider.requests[1]?.tools).toEqual([])
+      expect(seen).toHaveLength(1)
+      expect(await log.scan({ type: 'cost/ledger', limit: 100 })).toHaveLength(2)
+      expect((await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 }))[0]?.data).toMatchObject(
+        {
+          content: [expect.objectContaining({ type: 'text', text: expect.stringMatching(/\S/) })],
+        },
+      )
+      await session.close()
+    },
+  )
+
+  it('uses a Core summary when the closing request fails after emitting partial text', async () => {
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'fixture', trust: 'builtin' })
+    const provider = fakeProvider([
+      toolTurn('read', {}),
+      [
+        sent(),
+        { type: 'text_delta', delta: 'unfinished claim' },
+        { type: 'error', reason: 'error', code: 'TRANSPORT', message: 'connection closed', retryable: false },
+      ],
+    ])
+    const { session, log } = await openSession({ provider, registry })
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      maxSteps: 1,
+      wrapUpOnMaxSteps: true,
+    })
+    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'max_steps' })
+    const [summary] = await log.scan({ type: 'assistant/message', order: 'desc', limit: 1 })
+    expect(summary).toMatchObject({
+      origin: 'system',
+      data: { content: [{ type: 'text', text: expect.stringContaining('1 tool results') }] },
+    })
+    await session.close()
+  })
+
+  it('honors a per-turn opt-out of preset wrap-up after recovery', async () => {
+    const preset = presetDefaults()
+    preset.budget.wrapUpOnMaxSteps = true
+    const { session, provider } = await clocked([0], preset)
+    await session.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: 'go' }],
+      maxSteps: 1,
+      wrapUpOnMaxSteps: false,
+    })
+    await session.acceptInput()
+    session.turn = null
+    await session.rehydrateTurn(session.op()!)
+    expect(await session.run({ until: 'turn-end', signal })).toMatchObject({ reason: 'max_steps' })
+    expect(provider.requests).toHaveLength(1)
+    await session.close()
   })
 
   it('counts steps against the step cap and still ends the turn at the cap', async () => {

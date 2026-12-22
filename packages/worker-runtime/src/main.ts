@@ -11,11 +11,17 @@ import {
   syncManagedMcpExecutableAllowlist,
   type WorkerResourceBootstrapInput,
 } from '@agnes/resource-control-worker'
-import { decodeArtifactMediaResponse } from './artifact-media-response.js'
+import { workerArtifactReader } from './artifact-media-response.js'
 import { bestEffort } from './best-effort.js'
 import { reportWorkerBootFailure } from './boot-failure.js'
+import { createMcpInitialCatalogs } from './mcp-initial-catalogs.js'
 import { requestPluginManage } from './plugin-manage.js'
 import { profileSessionPorts } from './profile-session-producer.js'
+import {
+  dispatchStreamInvalidation,
+  invalidateProfileStreamAuthority,
+  profileBackendRows,
+} from './profile-stream-server.js'
 import { generationExtensionRestorer } from './runtime-generation-restore.js'
 import { scanWorkspaceSkillRequest } from './skill-scan.js'
 import { runtimeSkillView } from './skill-view.js'
@@ -27,7 +33,6 @@ export { decodeArtifactMediaResponse } from './artifact-media-response.js'
 
 import {
   agnesHome,
-  composeProductionRequestMedia,
   composeSecrets,
   createExtensionActivationBarrier,
   createHost,
@@ -36,6 +41,7 @@ import {
   createMcpOAuthStore,
   createSecretsEnv,
   createSecretsFile,
+  createToolMediaRuntime,
   DEFAULT_COMPUTER_USE,
   type ExtensionIsolationOptions,
   type Host,
@@ -73,7 +79,6 @@ import type {
   SessionOpenFrame,
   SessionReplyFrame,
   SupervisorToWorker,
-  WorkerCommandFrame,
   WorkerHello,
   WorkerReplyFrame,
 } from './frames.js'
@@ -96,6 +101,7 @@ import {
   createRuntimeTargetSlot,
   hostRuntimeTargetPort,
   runtimeTargetFailureMessage,
+  runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
@@ -340,38 +346,12 @@ export async function runWorker(
   // browser surface-service calls. Pass this through both default and packaged/custom Host assembly
   // paths; otherwise a packaged launcher silently drops the authority at its buildHost boundary.
   const workerServiceAuthority = workerKind === 'session' ? createWorkerServiceAuthority() : undefined
-  const dimension = computerUse.capture.maxImageDimension
-  const imageBytes = computerUse.capture.maxBytesPerImage
-  const requestMedia = composeProductionRequestMedia({
-    readArtifact: async ({ sessionKey, lane, nodeSeq, sha256, signal }) => {
-      try {
-        const response = await sharedChannel.run(sessionKey, () =>
-          sharedChannel.request('artifact-media-read', { lane, nodeSeq, sha256 }, signal),
-        )
-        return decodeArtifactMediaResponse(response, sha256, imageBytes)
-      } catch {
-        return undefined
-      }
-    },
-    surfaceLimits: {
-      maxLedgerEvents: 10_000,
-      maxSurfaceNodes: 2_048,
-      maxContentBlocks: 4_096,
-      maxManifestEntries: computerUse.retention.maxRecentPerSession,
-      maxCandidateBytes: computerUse.retention.maxRecentPerSession * imageBytes,
-      maxCandidatePixels: computerUse.retention.maxRecentPerSession * dimension * dimension,
-    },
-    mediaLimits: {
-      maxManifestEntries: computerUse.retention.maxRecentPerSession,
-      maxSelectedImages: computerUse.capture.maxImagesPerModelRequest,
-      maxSelectedBlocks: computerUse.capture.maxImagesPerModelRequest * 2,
-      maxBytesPerImage: imageBytes,
-      maxDimensionPerImage: dimension,
-      maxPixelsPerImage: dimension * dimension,
-      maxSelectedBytes: computerUse.capture.maxImagesPerModelRequest * imageBytes,
-      maxSelectedPixels: computerUse.capture.maxImagesPerModelRequest * dimension * dimension,
-    },
-  })
+  const readArtifact = workerArtifactReader(
+    sharedChannel,
+    workerGeneration,
+    computerUse.capture.maxBytesPerImage,
+  )
+  const requestMedia = createToolMediaRuntime(computerUse, readArtifact, 'worker')
 
   const skillContribution = bootResources ? createSkillCordisService(bootResources.runtime.skills) : undefined
   // Explicit profile packages can supply presets at assembly time. Admit only active immutable
@@ -392,6 +372,13 @@ export async function runWorker(
     env.AGNES_RUNTIME_BOOT_SOURCE,
     !!bootResources?.mcpEntries.length,
   )
+  const initialMcpCatalogs = createMcpInitialCatalogs()
+  const restoreGenerationExtension = generationExtensionRestorer(
+    workerResourcesInput,
+    sharedMcpOpener,
+    initialMcpCatalogs,
+  )
+  const settleRecoveryTools = (signal?: AbortSignal) => initialMcpCatalogs.settle(signal)
   const hostCandidate: Promise<WorkerHostLike | undefined> = resourceLifecycleWorker
     ? Promise.resolve(undefined)
     : deps.buildHost
@@ -399,7 +386,8 @@ export async function runWorker(
           ...(deps.channelRuntime ? { channelRuntime: deps.channelRuntime } : {}),
           ...(deps.bundledAppClient ? { bundledAppClient: deps.bundledAppClient } : {}),
           decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
-          restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
+          restoreGenerationExtension,
+          settleRecoveryTools,
           ...profilePorts,
           scheduling,
           skillInstall,
@@ -436,7 +424,8 @@ export async function runWorker(
             ...(deps.channelRuntime ? { channelRuntime: deps.channelRuntime } : {}),
             ...(deps.bundledAppClient ? { bundledAppClient: deps.bundledAppClient } : {}),
             decisionsChanged: (detail) => send({ kind: 'decisionsChanged', detail }),
-            restoreGenerationExtension: generationExtensionRestorer(workerResourcesInput, sharedMcpOpener),
+            restoreGenerationExtension,
+            settleRecoveryTools,
             dataDir: profile.dataDir,
             profileDir,
             workspaceRoot: cwd,
@@ -489,6 +478,7 @@ export async function runWorker(
     const mcpRows = createMcpRowRuntime({
       host,
       opener: sharedMcpOpener,
+      initialCatalogs: initialMcpCatalogs,
       beforeApply: (entries) =>
         syncManagedMcpExecutableAllowlist(
           entries,
@@ -503,7 +493,7 @@ export async function runWorker(
     })
     resourceSlot.mcpRows = mcpRows
     try {
-      await mcpRows.apply(bootResources.mcpEntries)
+      await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })
     } catch (error) {
       console.error('agnes worker: MCP rows failed to mount, will retry on the next run:', error)
       resourceSlot.staleMarks++
@@ -593,6 +583,7 @@ export async function runWorker(
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
     if ('type' in frame) {
       if (!runtimeTargetSlot) throw new Error('runtime.stale is unavailable in this worker')
+      if (host) invalidateProfileStreamAuthority(host)
       const outcome = await runtimeTargetSlot.offer(frame)
       if (outcome.status === 'applied') {
         if (bootSource && !hostedSessions) {
@@ -626,7 +617,7 @@ export async function runWorker(
           generation: workerGeneration,
           digest: outcome.artifact.digest,
           identity: outcome.artifact.identity,
-          phase: 'apply',
+          phase: runtimeTargetFailurePhase(outcome.error),
           message: runtimeTargetFailureMessage(outcome.error),
         })
       }
@@ -646,6 +637,7 @@ export async function runWorker(
       return
     }
     try {
+      if (dispatchStreamInvalidation(host, frame, send)) return
       const result = await admitWorkerCommand(localGate, async () => {
         if (frame.kind === 'session.open') {
           if (!hostedSessions) throw new Error('runtime boot is not ready')
@@ -666,7 +658,9 @@ export async function runWorker(
           return hostedSessions.dispatch(frame as SessionCommandFrame)
         }
         const resources = resourceSlot.generation
-        const command = frame as WorkerCommandFrame
+        const command = frame
+        if (command.method === 'profileAdditive.backendRows')
+          return profileBackendRows(host, workerGeneration, command.params)
         if (command.method === 'resource.stale') {
           resourceSlot.skillControlRevision = (
             (command.params ?? {}) as { skillControlRevision?: string }
@@ -850,6 +844,7 @@ export async function runWorker(
 
   const hello: WorkerHello = {
     kind: 'hello',
+    ...(workerKind === 'session' ? { artifactMedia: 1 as const } : {}),
     token,
     workerKey,
     workerGeneration,

@@ -1,0 +1,17 @@
+{
+  "name": "@agnes/desktop",
+  "productName": "Agnes Harness",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  },
+  "license": "Apache-2.0"
+}

@@ -152,6 +152,17 @@ export class FakeEndpoint implements RpcEndpoint {
 
 const ACTOR = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 export const FAKE_SESSION_ID = 'agnes:local:default:cli:dm:main'
+export function runtimeWithPreset(name: string, bundles: string[] = []) {
+  return {
+    sessionKey: FAKE_SESSION_ID,
+    loaded: false,
+    generation: { current: true, state: 'active' as const },
+    preset: { name, bundles },
+    providers: [],
+    seams: [],
+    restartRequired: [],
+  }
+}
 
 /**
  * Pushes the rows a moment after the caller has its answer. The two directions race in the real
@@ -189,6 +200,7 @@ export function scriptedEndpoint(
     /** The `error` a failed turn's turn/end row carries. */
     turnEndError?: { code: string; message: string }
     /** A review may end after an assistant message containing only tool calls. */
+    continuationOrigin?: 'system' | 'model'
     trailingEmptyAssistant?: boolean
     /** A review tool request may carry progress text after the earlier candidate. */
     trailingAssistantText?: string
@@ -246,9 +258,11 @@ export function scriptedEndpoint(
   return new FakeEndpoint()
     .on('initialize', () => ({
       protocolVersion: 1,
-      agentCapabilities: opts.harnessCapabilities
-        ? { _meta: { 'ai.agnes.harness': opts.harnessCapabilities } }
-        : {},
+      agentCapabilities: {
+        _meta: {
+          'ai.agnes.harness': { unattendedRefusal: true, hardTimeLimit: true, ...opts.harnessCapabilities },
+        },
+      },
       _meta: { agnes: { agnesVersion: '0.0.0-fake' } },
     }))
     .on('_agnes/v1/apis.list', () => ({
@@ -304,6 +318,16 @@ export function scriptedEndpoint(
           }),
           meta('responseBoundary'),
         )
+        if (opts.continuationOrigin)
+          ep.pushEvent(
+            FAKE_SESSION_ID,
+            {
+              ...ev('x/core/output-continuation', { step: 1, thinkingOnly: false }),
+              ignorable: true,
+              origin: opts.continuationOrigin,
+            },
+            meta('event'),
+          )
         if (opts.trailingEmptyAssistant || opts.trailingAssistantText !== undefined) {
           ep.pushEvent(
             FAKE_SESSION_ID,

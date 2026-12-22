@@ -29,7 +29,16 @@ export interface ServiceAuthority {
 /** A daemon-owned proof that an effect has already entered the durable command journal. This is
  * intentionally not part of ExtensionCallParams: a wire caller may name commandId, but cannot mint
  * the matching trusted admission. */
-export type ServiceEffectAdmission = Readonly<{ commandId: string }>
+export type ServiceEffectAdmission = Readonly<{
+  commandId: string
+  handoff?: Pick<NonNullable<ServiceContext['handoff']>, 'sessionId' | 'taskRef'>
+}>
+export type ServiceDispatchGuard = (
+  entry: Pick<ServiceRegistration, 'owner' | 'packageId' | 'integrity'> & {
+    capability: Pick<ServiceRegistration['capability'], 'name'>
+  },
+  source: string,
+) => void
 export type ServiceInspection = Readonly<{ kind: 'query' | 'effect' }>
 export type PreparedServiceInvocation = Readonly<{
   params: ExtensionCallParams
@@ -49,6 +58,13 @@ export type ServiceInvocationDeps = {
     workspace: WorkspaceInvocationView,
     signal: AbortSignal,
   ) => Promise<void>
+  /** Only journal-admitted effects of a row declaring wake receive this bound port. */
+  bindWake?(
+    entry: ServiceRegistration,
+    session: NonNullable<ServiceContext['session']>,
+    commandId: string,
+    handoff?: true,
+  ): Promise<import('@agnes/extension-api').WakeTarget>
   context(
     entry: ServiceRegistration,
     identity: Pick<
@@ -93,7 +109,7 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
     mode:
       | Readonly<{ kind: 'inspect' }>
       | Readonly<{ kind: 'control'; operationId: string }>
-      | Readonly<{ kind: 'call'; admission?: ServiceEffectAdmission }> = {
+      | Readonly<{ kind: 'call'; admission?: ServiceEffectAdmission; guard?: ServiceDispatchGuard }> = {
       kind: 'call',
     },
   ): Promise<ExtensionCallResult | ServiceInspection | ReturnType<typeof controls.authorize>> => {
@@ -190,9 +206,17 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       if (cap.kind === 'effect') {
         if (!params.commandId) throw fail('INVALID_PARAMS')
         if (mode.admission?.commandId !== params.commandId) throw fail('CAPABILITY_DENIED')
+        if (
+          mode.admission?.handoff &&
+          (!mode.guard ||
+            mode.admission.handoff.sessionId !== params.sessionId ||
+            entry.declaredCapabilities?.wake !== true ||
+            !deps.bindWake)
+        )
+          throw fail('CAPABILITY_DENIED')
       } else if (mode.admission) throw fail('CAPABILITY_DENIED')
       const control = cap.kind === 'effect' ? controls.prepare(entry, params, actor, sourceId!) : undefined
-      const context = deps.context(
+      const baseContext = deps.context(
         entry,
         {
           actor,
@@ -207,8 +231,35 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
         workspace,
       )
       alive()
+      try {
+        mode.guard?.(entry, source.source)
+      } catch {
+        throw fail('CAPABILITY_DENIED')
+      }
       entry.consume()
       admitted = true
+      const bindWake = deps.bindWake
+      const targetSession = baseContext.session
+      const effectCommandId = params.commandId
+      const handoff = mode.admission?.handoff
+      const bind =
+        cap.kind === 'effect' &&
+        entry.declaredCapabilities?.wake === true &&
+        bindWake &&
+        targetSession &&
+        effectCommandId
+          ? async (first?: true) => {
+              alive()
+              const target = await bindWake(entry, targetSession, effectCommandId, first)
+              alive()
+              return target
+            }
+          : undefined
+      const context: ServiceContext = Object.freeze({
+        ...baseContext,
+        ...(bind ? { wake: Object.freeze({ bind: () => bind() }) } : {}),
+        ...(handoff && bind ? { handoff: Object.freeze({ ...handoff, bindWake: () => bind(true) }) } : {}),
+      })
       const value = await entry.handler(input.value, context)
       alive()
       const output = inspectJsonData(value, cap.maxResultBytes)
@@ -282,10 +333,12 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       workspace: WorkspaceInvocationView,
       signal?: AbortSignal,
       admission?: ServiceEffectAdmission,
+      guard?: ServiceDispatchGuard,
     ): Promise<ExtensionCallResult> =>
       invoke(prepared, credential, workspace, signal, {
         kind: 'call',
         ...(admission ? { admission } : {}),
+        ...(guard ? { guard } : {}),
       }) as Promise<ExtensionCallResult>,
     inspectPrepared: (
       prepared: PreparedServiceInvocation,
@@ -300,12 +353,14 @@ export function serviceInvoker(deps: ServiceInvocationDeps) {
       workspace: WorkspaceInvocationView,
       signal?: AbortSignal,
       admission?: ServiceEffectAdmission,
+      guard?: ServiceDispatchGuard,
     ): Promise<ExtensionCallResult> =>
       Promise.resolve().then(
         () =>
           invoke(prepare(params), credential, workspace, signal, {
             kind: 'call',
             ...(admission ? { admission } : {}),
+            ...(guard ? { guard } : {}),
           }) as Promise<ExtensionCallResult>,
       ),
     inspect: (

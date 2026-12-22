@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { satisfiesApiRange } from '@agnes/extension-api'
 import { validatePluginMetadata } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { OPTIONAL_BUNDLED_PACKAGES } from '../src/bundled-plugin-source.js'
@@ -19,8 +20,11 @@ import { buildJudgmentPayload } from '../tools/build-judgment-payload.mjs'
 import { ensureJudgmentPayload } from '../tools/ensure-judgment-payload.mjs'
 
 const payload = new URL('../bundled-plugins/judgment/', import.meta.url)
-it('mirrors the source row with API 5.20 and exports the real plugin', async () => {
+it('mirrors the source row with API 5.28 and exports the real plugin', async () => {
   const source = JSON.parse(readFileSync(new URL('../../judgment/package.json', import.meta.url), 'utf8'))
+  expect(readFileSync(new URL('README.md', payload), 'utf8')).toContain(
+    'Extension API ' + source.agnes.plugins[0].apiRange.slice(1),
+  )
   const manifest = JSON.parse(readFileSync(new URL('package.json', payload), 'utf8'))
   expect(OPTIONAL_BUNDLED_PACKAGES.find((item) => item.id === manifest.name)).toMatchObject({
     id: manifest.name,
@@ -34,10 +38,11 @@ it('mirrors the source row with API 5.20 and exports the real plugin', async () 
   expect(row).toMatchObject({
     export: 'judgmentPlugin',
     id: 'ext:agnes.judgment/main',
-    apiRange: '^5.20.0',
+    apiRange: '^5.28.0',
     configReload: 'next-session',
     inject: ['hooks', 'projections', 'eventLog', 'sideCall', 'services', 'self', 'tools', 'sessionWork'],
   })
+  expect(satisfiesApiRange(row.apiRange, '5.27.0')).toBe(false)
   expect(row.capabilities.tools).toEqual({ prefix: '', names: ['find_relevant', 'judge_batch'] })
   expect(row.capabilities.filesystem).toEqual({ read: ['**'] })
   expect(row.capabilities.projections).toContainEqual({
@@ -46,8 +51,14 @@ it('mirrors the source row with API 5.20 and exports the real plugin', async () 
     maxStateBytes: 256,
   })
   expect(row.configSchema.properties.uses.properties.stop.properties.enabled.default).toBe(false)
-  expect(row.configSchema.properties.uses.properties.rules.properties.enabled.default).toBe(false)
-  expect(row.capabilities.hooks).toContain('tool_result')
+  expect(row.configSchema.properties.uses.properties.rules.properties).toMatchObject({
+    enabled: { default: false },
+    enforceOnToolCall: { default: false },
+    resultThreshold: { minimum: 0, maximum: 1 },
+    denyThreshold: { minimum: 0, maximum: 1 },
+    budgetMs: { maximum: 3500 },
+  })
+  expect(row.capabilities.hooks).toEqual(expect.arrayContaining(['tool_result', 'tool_call']))
   expect(row.capabilities.services).toContainEqual(
     expect.objectContaining({ name: 'judgment.status', scope: 'profile', kind: 'query' }),
   )

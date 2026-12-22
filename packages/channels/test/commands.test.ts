@@ -67,6 +67,33 @@ describe('runCommand', () => {
     expect(result).not.toContain('abcdef123')
   })
 
+  it('shows queued work and keeps /new from abandoning it', async () => {
+    const client = createFakeClient()
+    const session = await client.session.attach('k')
+    client.setTimeline('k', {
+      sessionId: 'k',
+      upto: 6,
+      generation: 1,
+      opState: null,
+      pendingInputs: [{ itemId: 'queued', preview: 'next request' }],
+      turns: [],
+      nodes: [],
+    })
+    const newSession = vi.fn(async () => {})
+    const context = { session, newSession }
+
+    expect(await runCommand({ name: 'status', args: [] }, context)).toContain('待处理消息 1 条')
+    expect(await runCommand({ name: 'new', args: [] }, context)).toContain('当前会话仍有排队任务')
+    expect(newSession).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicitly bound conversation attached when it receives /new', async () => {
+    const client = createFakeClient()
+    const session = await client.session.attach('k')
+
+    expect(await runCommand({ name: 'new', args: [] }, { session })).toContain('机器人已绑定专属会话')
+  })
+
   it('dispatches cancel, new, help, and preset to their real ports', async () => {
     const client = createFakeClient()
     const session = await client.session.attach('k')

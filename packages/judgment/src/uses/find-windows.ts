@@ -15,7 +15,11 @@ const MAX_BYTES = 8192
 const encoder = new TextEncoder()
 
 /** Complete original lines; overlong lines are split only at Unicode code point boundaries. */
-export function findWindows(text: string, query: string): FindWindow[] {
+export function* findWindows(
+  text: string,
+  query: string,
+  edits?: Parameters<typeof redactedRanges>[1],
+): Generator<void, FindWindow[]> {
   const spans: Span[] = []
   let pending: Span | undefined
   const flush = () => {
@@ -25,6 +29,7 @@ export function findWindows(text: string, query: string): FindWindow[] {
   let line = 1
   let start = 0
   while (start < text.length) {
+    if ((line & 127) === 1) yield
     const newline = text.indexOf('\n', start)
     const end = newline < 0 ? text.length : newline + 1
     const bytes = encoder.encode(text.slice(start, end)).length
@@ -44,6 +49,7 @@ export function findWindows(text: string, query: string): FindWindow[] {
         const cp = text.codePointAt(cursor) ?? 0
         const size = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4
         if (fragmentBytes + size > MAX_BYTES) {
+          yield
           spans.push({
             start: fragmentStart,
             end: cursor,
@@ -72,14 +78,14 @@ export function findWindows(text: string, query: string): FindWindow[] {
   }
   flush()
   const terms = findTerms(query)
-  const ranked = spans
-    .map((span) => {
-      const lower = text.slice(span.start, span.end).toLowerCase()
-      return { span, rank: terms.filter((term) => lower.includes(term)).length }
-    })
-    .sort((a, b) => b.rank - a.rank || a.span.start - b.span.start)
-    .slice(0, 24)
-  const redact = redactedRanges(text)
+  const scores = []
+  for (const span of spans) {
+    yield
+    const lower = text.slice(span.start, span.end).toLowerCase()
+    scores.push({ span, rank: terms.filter((term) => lower.includes(term)).length })
+  }
+  const ranked = scores.sort((a, b) => b.rank - a.rank || a.span.start - b.span.start).slice(0, 24)
+  const redact = redactedRanges(text, edits)
   return ranked.map(({ span: { bytes: _bytes, ...span } }) => {
     let summaryEnd = Math.min(span.end, span.start + 256)
     if (summaryEnd < span.end && /[\uD800-\uDBFF]/.test(text[summaryEnd - 1] ?? '')) summaryEnd--

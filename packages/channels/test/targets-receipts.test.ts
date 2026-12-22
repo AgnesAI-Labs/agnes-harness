@@ -219,8 +219,8 @@ it('approval clicks in a paired chat keep claim.once and the session approval pa
   expect(targets.delivered[0]).toMatchObject({ kind: 'action', actionId: 'pick:1', receiptId: 'r-pick' })
 })
 
-it('session-bound chats still use claim.once', async () => {
-  const { targets, adapter, client, claimed, runtime, root } = await paired()
+it('delivers a session-bound message once without creating a service receipt', async () => {
+  const { targets, adapter, client, runtime, root } = await paired()
   adapter.emit(dm('first contact', { eventId: 'contact', chat: { id: 'other-chat', type: 'dm' } }))
   const session = { id: 'web-session', workspace: root }
   await vi.waitFor(async () => {
@@ -245,9 +245,10 @@ it('session-bound chats still use claim.once', async () => {
     { instanceId: row.id, targetId: target.id, expectedVersion: row.version },
     session,
   )
-  adapter.emit(dm('to the session', { eventId: 's1', chat: { id: 'other-chat', type: 'dm' } }))
-  await vi.waitFor(() => expect(client.calls.some((call) => call.method === 'followUp')).toBe(true))
-  expect(claimed('s1')).toBe(true)
+  const message = dm('to the session', { eventId: 's1', chat: { id: 'other-chat', type: 'dm' } })
+  await adapter.emit(message)
+  await adapter.emit(message)
+  expect(client.calls.filter((call) => call.method === 'followUp')).toHaveLength(1)
   expect(targets.received).toEqual([])
   expect(targets.attempts).toEqual([])
 })

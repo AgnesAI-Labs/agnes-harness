@@ -34,6 +34,7 @@
     "./storage/session-preferences": "./src/storage/session-preferences.ts",
     "./storage/source-auth-rotation": "./src/storage/source-auth-rotation.ts",
     "./storage/table": "./src/storage/table.ts",
+    "./storage/task-handoffs": "./src/storage/task-handoffs.ts",
     "./storage/workspaces": "./src/storage/workspaces.ts",
     "./workspace-binding": "./src/workspace-binding.ts",
     "./jobs/bound-wakes": "./src/jobs/bound-wakes.ts",

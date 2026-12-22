@@ -17,6 +17,13 @@
 - `session/new`
 - `_agnes/v1/session.open`
 - `session/load`
+- `_agnes/v1/session.promptWithPermission`
+- `_agnes/v1/session.resumePermission`
+- `_agnes/v1/session.share.audit`
+- `_agnes/v1/session.share.create`
+- `_agnes/v1/session.share.open`
+- `_agnes/v1/session.share.revoke`
+- `_agnes/v1/session.treeUsage`
 - `session/set_mode`
 - `_agnes/v1/session.attach`
 - `_agnes/v1/session.detach`
@@ -24,6 +31,7 @@
 - `_agnes/v1/session.groups`
 - `_agnes/v1/session.activity`
 - `_agnes/v1/session.fork`
+- `_agnes/session/btw`
 - `_agnes/v1/session.btw`
 - `_agnes/v1/session.refine`
 - `_agnes/v1/session.refine.rollback`
@@ -48,6 +56,7 @@
 - `_agnes/v1/participant.list`
 - `_agnes/v1/workspace.list`
 - `_agnes/v1/workspace.add`
+- `_agnes/v1/workspace.ensure`
 - `_agnes/v1/workspace.reveal`
 - `_agnes/v1/workspace.remove`
 
@@ -63,6 +72,10 @@
 `session.voice.speak` 把最多 120 个 UTF-16 码元的文本（基本多文种平面之外的字符，如表情符号，计为 2）朗读成 base64 mp3。两者都只对会话所有者开放，并使用语音设置所指定的辅助模型账号。
 `voice.status` 报告每项功能是否可用及不可用的原因（没有账号、没有对应角色的模型、凭据缺失、账号不唯一）以及已保存的设置。
 `voice.settings.get` 与 `voice.settings.save`（管理层，按版本比较并交换）读取和写入这些设置。
+
+本地会话所有者可通过 `session.share.create` 为已加载的会话创建不可变脱敏快照。返回结果包含预览、SHA-256 摘要、过期时间和访问令牌。已认证的读取者使用分享 ID 和令牌调用 `session.share.open`。所有者可以撤销分享或查看审计记录。默认有效期为一小时，最长七天。单份快照上限为 10 MiB，每个 daemon 配置最多保存 100 份，总计 256 MiB。
+
+常规 UI 投影显示会话自身用量。用会话 ID 显式请求 `session.treeUsage` 可以取得全树用量、计费完整性和各子会话的最新结算明细。
 
 ### 提交与回合控制
 
@@ -101,6 +114,7 @@
 - `_agnes/v1/session.integrity`
 - `_agnes/v1/session.readToolDetail`
 - `_agnes/v1/session.deliverables`
+- `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
@@ -217,6 +231,11 @@
 - `_agnes/v1/applications.preview`
 - `_agnes/v1/applications.adopt`
 - `_agnes/v1/applications.clear`
+- `_agnes/v1/additiveUi.preview`
+- `_agnes/v1/additiveUi.confirm`
+- `_agnes/v1/additiveUi.approve`
+- `_agnes/v1/additiveUi.list`
+- `_agnes/v1/additiveUi.revoke`
 - `_agnes/v1/packages.list`
 - `_agnes/v1/packages.inspect`
 - `_agnes/v1/packages.install`
@@ -233,17 +252,21 @@
 - `_agnes/v1/packages.pins.release`
 - `_agnes/v1/packages.trustWorkspace`
 
+追加界面的批准方法要求受信的管理通道。浏览器客户端模块连接不能更改批准。
+
 ### 客户端模块与皮肤
 
 - `_agnes/v1/skins.list`
 - `_agnes/v1/skins.read`
 - `_agnes/v1/skins.select`
 - `_agnes/v1/clientModules.list`
+- `_agnes/v1/clientModules.listAdditive`
 - `_agnes/v1/clientModules.read`
 - `_agnes/v1/clientModules.uiEntries`
 - `_agnes/v1/clientModules.frontendPublication`
 - `_agnes/v1/clientModules.callService`
 - `_agnes/v1/clientModules.callEffect`
+- `_agnes/v1/clientModules.handoff`
 
 ### 资源控制
 
@@ -284,6 +307,14 @@
 - `_agnes/v1/extension.call`
 - `_agnes/v1/channels.catalog`
 - `_agnes/v1/channels.pairing`
+- `_agnes/v1/channels.auth.start`
+- `_agnes/v1/channels.auth.poll`
+- `_agnes/v1/channels.auth.submitCode`
+- `_agnes/v1/channels.auth.cancel`
+- `_agnes/v1/session.channels.list`
+- `_agnes/v1/session.channels.bind`
+- `_agnes/v1/session.channels.update`
+- `_agnes/v1/session.channels.unbind`
 - `_agnes/v1/directory.upsert`
 - `_agnes/v1/apis.list`
 - `_agnes/v1/pluginRuntime.status`

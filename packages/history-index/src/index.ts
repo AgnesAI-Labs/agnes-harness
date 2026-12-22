@@ -1,4 +1,4 @@
-export { historyIndexPath, searchHistoryDirectory } from './directory.js'
+export { historyIndexPath, openHistoryIndex, searchHistoryDirectory } from './directory.js'
 export {
   HISTORY_DENIED,
   HISTORY_FAILED,
@@ -9,17 +9,19 @@ export {
   HISTORY_UNMOUNTED,
   HistoryIndexError,
 } from './errors.js'
-export {
-  type EventTrace,
-  type HistoryAccess,
-  HistoryIndex,
-  type HistoryItem,
-  type HistoryPage,
-  type HistoryQuery,
-  type LineageNode,
-  openHistoryIndex,
-  type SessionTrace,
-  type StoredEvent,
-  type StoredSession,
-} from './store.js'
+export { historyIdentity, readSideTables, type SideTables } from './ledger.js'
+export { modelEventBody } from './model-body.js'
+export type { HistoryView } from './recall.js'
+export { HistoryIndex } from './store.js'
 export { HISTORY_PAGE_MAX, HISTORY_PAGE_SIZE } from './text.js'
+export type {
+  EventTrace,
+  HistoryAccess,
+  HistoryItem,
+  HistoryPage,
+  HistoryQuery,
+  LineageNode,
+  SessionTrace,
+  StoredEvent,
+  StoredSession,
+} from './types.js'

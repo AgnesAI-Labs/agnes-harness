@@ -4,6 +4,7 @@ import { formatUsdMicros } from '../tui/format-usage.js'
 export type HtmlExportMeta = {
   sessionId: string
   exportedAt: string
+  redactText?: (text: string) => string
   redacted: boolean
 }
 
@@ -36,10 +37,20 @@ function contentBlock(block: ContentBlock): string {
   }
 }
 
-function renderNode(node: UINode): string {
+function renderNode(node: UINode, redactText?: (text: string) => string): string {
   switch (node.kind) {
-    case 'user':
-      return `<section class="node user"><div class="label">User${node.actorLabel ? ` · ${escapeHtml(node.actorLabel)}` : ''}</div><div class="content">${node.content.map(contentBlock).join('\n')}</div></section>`
+    case 'user': {
+      const joined = node.content
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('')
+      const safe = redactText?.(joined)
+      const blocks =
+        safe !== undefined && safe !== joined
+          ? [{ type: 'text' as const, text: safe }, ...node.content.filter((block) => block.type !== 'text')]
+          : node.content
+      return `<section class="node user"><div class="label">User${node.actorLabel ? ` · ${escapeHtml(node.actorLabel)}` : ''}</div><div class="content">${blocks.map(contentBlock).join('\n')}</div></section>`
+    }
     case 'assistant':
       return `<section class="node assistant"><div class="label">Assistant</div><div class="content">${escapeHtml(node.text)}</div></section>`
     case 'tool': {
@@ -116,7 +127,7 @@ function renderNode(node: UINode): string {
 export function renderHtml(timeline: UITimeline, meta: HtmlExportMeta): string {
   const status = meta.redacted ? 'redacted' : 'raw'
   const nodes = timeline.nodes
-    .map(renderNode)
+    .map((node) => renderNode(node, meta.redactText))
     .filter((section) => section !== '')
     .join('\n')
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(meta.sessionId)}</title><style>${CSS}</style></head><body><header class="meta">${escapeHtml(meta.sessionId)} · ${escapeHtml(meta.exportedAt)} · ${status} · ${timeline.nodes.length} items</header><main>${nodes}</main></body></html>`

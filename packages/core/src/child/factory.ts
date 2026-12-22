@@ -1,5 +1,4 @@
 import { admitBudgetMode, admitGeneration } from '@agnes/core-child-control/child/admission'
-import { setChildAgentAllowlist } from '@agnes/core-child-control/child/allowlist'
 import { capToMicrocredits } from '@agnes/core-child-control/child/credits'
 import { requireChildControl, trackChildAttempt } from '@agnes/core-child-control/child/store'
 import {
@@ -7,6 +6,7 @@ import {
   type ChildTaskRecord,
   isTerminalChildState,
 } from '@agnes/core-child-control/child/types'
+import { DEFAULT_CONTEXT_PIPELINE_PINS } from '@agnes/core-common/context-pipeline'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import type { ChildHandle, ChildrenFactory, ChildStatus } from '@agnes/core-effects/effects/tool-context'
@@ -14,15 +14,17 @@ import type { ChildWorkspaceLifecycle } from '@agnes/core-effects/workspace/runt
 import { forkChecks } from '@agnes/core-ledger/log/fork-seed'
 import type { ChildAgentListing, ChildAgentResult, ChildAgentStatus } from '@agnes/extension-api'
 import type { Actor } from '@agnes/protocol'
+import { parentAgentInput } from '@agnes/protocol/input-author'
 import { bestEffort } from '../best-effort.js'
 import { listUncertainEffects } from '../execution/turn/unknown-outcome-fence.js'
 import type { Kernel } from '../kernel.js'
-import { childFirstInputActor } from '../step/opening-input.js'
+import { delegationAttendance, enqueueDelegatedTask } from '../step/opening-input.js'
 import type { SessionImpl } from '../step/session.js'
+import { appendChildCost, childNoticeCredits } from './child-cost-summary.js'
 import { bindChildPrompt } from './child-prompt-budget.js'
 import { recordChildResultCollected } from './collected-result.js'
 import { type ChildCompletionOptions, isBackgroundChild } from './completion-notice.js'
-import { generationDepthOf, rootTaskIdOf } from './creation.js'
+import { generationDepthOf, recordChildDispatch, rootTaskIdOf } from './creation.js'
 import { type ChildEnd, childEnd, lastChildText, thrownChildEnd } from './failure.js'
 import { attachChildHeartbeat, childEventStreamFor } from './heartbeat.js'
 import {
@@ -45,7 +47,7 @@ import {
 import { bindIdleChild, noteChildIdle, withChildAdmission } from './idle-retirement.js'
 import { bindChildLifecycle, childLifecycle } from './lifecycle.js'
 import { recoverChildren } from './lost-children.js'
-import { childModels, requireChildModel, resolveChildModel } from './model-scope.js'
+import { sessionChildModels, sessionChildTarget } from './model-scope.js'
 import { runChildTurn } from './non-interruptible-receipt.js'
 import { deliverCoalescedChildCompletion as deliverNotice, expectChildNotice } from './notice-coalescer.js'
 import { openDelegatedSession } from './open-session.js'
@@ -135,7 +137,7 @@ export class KernelChildren implements ChildrenFactory {
     this.controls().pauseChild(key, opts?.reason ?? 'parent_pause')
   close = (key: string) => this.controls().closeChild(key)
   recap = (opts?: { childKey?: string }) => buildChildRecap(this.parent(), opts)
-  observedState = (key: string, state: 'waiting_approval', rev: number) =>
+  observedState = (key: string, state: 'waiting_approval' | 'paused' | 'disconnected', rev: number) =>
     recordChildStateObserved(this.parent(), key, state, rev)
 
   async create(opts: Parameters<ChildrenFactory['create']>[0]): Promise<ChildHandle> {
@@ -143,10 +145,19 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   createWithKind(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
-    return withChildAdmission(this.parent(), () => this.createAdmitted(kind, opts))
+    const parent = this.parent()
+    const attendance = delegationAttendance(parent)
+    const boundary =
+      opts.forkAt ?? (kind === 'fork' ? parent.op()?.meta.triggerSeq : undefined) ?? parent.lastSeq
+    return withChildAdmission(parent, () => this.createAdmitted(kind, opts, attendance, boundary))
   }
 
-  private async createAdmitted(kind: ChildKind, opts: CreateOpts): Promise<ChildHandle> {
+  private async createAdmitted(
+    kind: ChildKind,
+    opts: CreateOpts,
+    attendance: ReturnType<typeof delegationAttendance>,
+    boundarySeq: SessionImpl['lastSeq'],
+  ): Promise<ChildHandle> {
     const parent = this.parent()
     const lifecycle = childLifecycle(parent)
     lifecycle.assertActive()
@@ -187,33 +198,28 @@ export class KernelChildren implements ChildrenFactory {
         row.inputHash === inputHash &&
         !(opts.role && !opts.parentEffectId && isTerminalChildState(row.state)),
     )
-    if (reused) {
-      const cached = this.handles.get(reused.childKey)
+    const reuse = (record: ChildTaskRecord) => {
+      const target = sessionChildTarget(parent, opts.model, 'existing')
+      const cached = this.handles.get(record.childKey)
       if (cached) return cached
-      if (opts.start === false && reused.creationPhase === 'deferred')
-        return this.defer(kind, parent, reused, opts)
-      return this.open(kind, parent, reused, opts)
+      return opts.start === false && record.creationPhase === 'deferred'
+        ? this.defer(kind, parent, record, opts, target)
+        : this.open(kind, parent, record, opts, target)
     }
+    if (reused) return reuse(reused)
     const ordinal = await store.nextOrdinal(parent.key, effectId)
     const creationId = `${prefix}${ordinal}`
     const existing = await store.lookupByCreationId(creationId)
     if (existing) {
       if (existing.inputHash !== inputHash)
         throw new CoreError('E_CHILD_CONFLICT', 'creationId reused with different input', { creationId })
-      const cached = this.handles.get(existing.childKey)
-      if (cached) return cached
-      if (opts.start === false && existing.creationPhase === 'deferred')
-        return this.defer(kind, parent, existing, opts)
-      return this.open(kind, parent, existing, opts)
+      return reuse(existing)
     }
 
     const childKey = `${parent.key}/${this.kernel.ids.ulid()}`
     if (childKey.length > 512)
       throw new CoreError('E_CHILD_LIMIT', 'child session key exceeds protocol limit')
-    const boundarySeq =
-      opts.forkAt ?? (kind === 'fork' ? parent.op()?.meta.triggerSeq : undefined) ?? parent.lastSeq
-    const modelTarget =
-      opts.model === undefined ? undefined : requireChildModel(parent.d.provider, parent.preset, opts.model)
+    const modelTarget = sessionChildTarget(parent, opts.model)
 
     const rootTaskId = rootTaskIdOf(parent)
     const treeCap = capToMicrocredits(parent.preset.treeBudgetCredits ?? parent.turnBudgetCap() ?? 20)
@@ -225,10 +231,17 @@ export class KernelChildren implements ChildrenFactory {
     const guard = await ChildAdmissionGuard.reserve(
       store,
       {
-        ...(opts.role ? { fresh: true } : {}),
+        ...(opts.role
+          ? {
+              fresh: true,
+              // Named roles use their own composition and start without the parent's history.
+              ...(parent.d.log.contextIdentity ? { contextPipeline: DEFAULT_CONTEXT_PIPELINE_PINS } : {}),
+            }
+          : {}),
         childKey,
         parentKey: parent.key,
         boundarySeq,
+        admissionSeq: parent.lastSeq,
         creationId,
         attemptId,
         attemptStartedAt: parent.d.clock(),
@@ -240,6 +253,7 @@ export class KernelChildren implements ChildrenFactory {
         maxFanOut: parent.preset.maxFanOut,
         inputHash,
         inputText: opts.input,
+        attendance,
         cwd: opts.cwd,
         actorId: parent.d.actor.id,
         isolation: opts.isolation ?? 'shared',
@@ -297,7 +311,6 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   private async dropLocalChild(childKey: string, child: SessionImpl): Promise<void> {
-    setChildAgentAllowlist(childKey, undefined)
     this.handles.delete(childKey)
     this.residents.delete(childKey)
     this.continued.delete(childKey)
@@ -326,11 +339,7 @@ export class KernelChildren implements ChildrenFactory {
   }
 
   models(): readonly { id: string; route: string; selector: string }[] {
-    return childModels(this.parent().d.provider).map((model) => ({
-      id: model.id,
-      route: model.route,
-      selector: `${model.route}/${model.id}`,
-    }))
+    return sessionChildModels(this.parent())
   }
 
   private completionOf(childKey: string): Promise<ChildAgentResult> {
@@ -685,6 +694,7 @@ export class KernelChildren implements ChildrenFactory {
     this.childSessions.set(child.key, child)
     await bindChildLifecycle(child, parent)
     await attachChildHeartbeat(parent, child)
+    await recordChildDispatch(child, record, opts.dispatchSeq, parent.lane, opts.parentEffectId)
     const lifecycle = childLifecycle(parent)
     const notify = async (outcome: Parameters<typeof deliverNotice>[2], options: ChildCompletionOptions) => {
       const uncertainEffects = await listUncertainEffects(child)
@@ -696,63 +706,59 @@ export class KernelChildren implements ChildrenFactory {
     const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
     const body = opts.input ?? record.inputText
     if (!opts.recovering && body && !inbox?.items?.length) {
-      await child.enqueue('next-turn', {
-        content: [
-          {
-            type: 'text',
-            text: 'You are a delegated child agent. Complete the task below in this session using its disclosed tools and working directory. Return your result to the delegating agent; do not repeat the parent orchestration. Any inherited conversation is background, not your task.',
-          },
-          { type: 'text', text: body },
-        ],
-        actor: await childFirstInputActor(parent, child),
-        ...(parent.preset.budget.maxSteps === null ? { maxSteps: 40 } : {}),
-      })
+      await enqueueDelegatedTask(parent, child, record, body, true)
       checkParent()
     }
 
     let state: 'ready' | 'running' | 'done' | 'error' | 'cancelled' =
       record.state === 'running' && !opts.recovering ? 'running' : 'ready'
-    let ended = false
+    let ending: Promise<void> | undefined
     let cachedText = ''
     const lastText = () => lastChildText(child)
-    const emitEnd = async (outcome: 'completed' | 'cancelled' | 'failed'): Promise<void> => {
-      if (ended) return
-      ended = true
-      const live = await store.lookupByKey(record.childKey)
-      if (live && !isTerminalChildState(live.state)) {
+    const settleEnd = async (outcome: 'completed' | 'cancelled' | 'failed'): Promise<void> => {
+      let live = await store.lookupByKey(record.childKey)
+      while (live && !isTerminalChildState(live.state)) {
         const locked = live.state === 'cancelling'
         await store.casState(
           record.childKey,
           live.stateRevision,
           locked || outcome === 'cancelled' ? 'cancelled' : outcome === 'completed' ? 'completed' : 'failed',
         )
+        live = await store.lookupByKey(record.childKey)
       }
       // Hooks and the cost row report what was stored, which an earlier settlement may have decided.
-      const stored = (await store.lookupByKey(record.childKey))?.state
+      const stored = live?.state
       if (stored && isTerminalChildState(stored)) outcome = stored as typeof outcome
+      let credits: number | undefined
+      const settle = () =>
+        appendChildCost(
+          parent,
+          child,
+          record.childKey,
+          Math.max(1, live?.stateRevision ?? 1),
+          outcome === 'completed',
+        )
+      try {
+        let settlement = await settle()
+        if (!settlement.detailed) settlement = await settle()
+        credits = settlement.credits
+      } catch (error) {
+        if (outcome === 'completed' || (!parent.closingOrClosed && !parent.d.log.faulted)) throw error
+        bestEffort(parent.d.logger, 'child-settlement-parent-unavailable')(error)
+      }
+      const priced = credits === undefined ? {} : { credits }
       await parent.hooks
         .subagentEnd?.({ childKey: record.childKey, outcome, credits: Math.max(0, child.state.creditsUsed) })
         .catch(bestEffort(parent.d.logger, 'child-end-hook'))
-      const cost = (await child.scan({ type: 'cost/ledger', order: 'desc', limit: 1 }).catch(() => []))[0]
-      const credits = Math.max(0, child.state.creditsUsed)
-      await parent.d.log
-        .append([
-          parent.ev('subagent/cost', {
-            childKey: record.childKey,
-            originSessionKey: child.key,
-            originCostSeq: Math.max(1, cost?.seq ?? child.lastSeq),
-            settlementRevision: Math.max(1, live?.stateRevision ?? 1),
-            complete: outcome === 'completed',
-            ...(outcome === 'completed'
-              ? { credits, creditSource: 'estimated' as const }
-              : { creditSource: 'unknown' as const }),
-          }),
-        ])
-        .catch(bestEffort(parent.d.logger, 'child-cost-write')) // Only after the terminal state is durable; a missed delivery is repaired by the parent's recovery scan.
-      await notify(outcome, { credits, end: this.ends.get(record.childKey) }).catch(
+      await notify(outcome, { ...priced, end: this.ends.get(record.childKey) }).catch(
         bestEffort(parent.d.logger, 'child-completion-delivery'),
       )
     }
+    const emitEnd = (outcome: Parameters<typeof settleEnd>[0]) =>
+      (ending ??= settleEnd(outcome).catch((error) => {
+        ending = undefined
+        throw error
+      }))
     const handle: ChildHandle = {
       key: record.childKey,
       ...(child.d.roleDelegation ? { role: child.d.roleDelegation.role } : {}),
@@ -786,12 +792,8 @@ export class KernelChildren implements ChildrenFactory {
         try {
           lifecycle.assertActive()
           const inbox = child.latest('inbox') as { items?: unknown[] } | undefined
-          if (!inbox?.items?.length && !child.op()) {
-            await child.enqueue('next-turn', {
-              content: [{ type: 'text', text: input ?? '' }],
-              actor: await childFirstInputActor(parent, child),
-            })
-          }
+          if (!inbox?.items?.length && !child.op())
+            await enqueueDelegatedTask(parent, child, record, input ?? '', false)
           if (opts.recovering && child.op()) await child.resume()
           let result = await runChildTurn(child, {
             until: 'turn-end',
@@ -851,7 +853,7 @@ export class KernelChildren implements ChildrenFactory {
             this.markIdle(record.childKey, status === 'idle')
             if (status === 'idle')
               await notify('completed', {
-                credits: Math.max(0, child.state.creditsUsed),
+                ...(await childNoticeCredits(child)),
                 continuable: true,
               }).catch(bestEffort(parent.d.logger, 'child-continuation-delivery'))
             queueMicrotask(() => this.pump(record.childKey))
@@ -933,6 +935,7 @@ export class KernelChildren implements ChildrenFactory {
         const live = await store.lookupByKey(record.childKey)
         if (live && live.state !== 'cancelled' && live.state !== 'completed' && live.state !== 'failed')
           await store.casState(record.childKey, live.stateRevision, idle ? 'cancelled' : 'cancelling')
+        await this.runningTasks.get(record.childKey)?.catch(() => undefined)
         await emitEnd('cancelled')
         // Unstarted children never enter run.finally; release now. An in-flight run still owns the
         // session until that path ends — aborting is not proof it has stopped writing.
@@ -1039,10 +1042,7 @@ export class KernelChildren implements ChildrenFactory {
       ...(input.budget === undefined ? {} : { budget: input.budget }),
       ...(input.toolFilter ? { toolFilter: input.toolFilter } : {}),
     }
-    const model =
-      input.model === undefined ? undefined : resolveChildModel(parent.d.provider, parent.preset, input.model)
-    if (input.model !== undefined && !model)
-      throw new CoreError('E_UNSUPPORTED', 'Child model is unavailable')
+    const model = sessionChildTarget(parent, input.model, 'recovering')
     const needsInitialTurn = record.creationPhase !== 'committed'
     const handle = await this.open(record.kind, parent, record, opts, model)
     const resident = this.residents.get(record.childKey)!
@@ -1093,6 +1093,7 @@ export class KernelChildren implements ChildrenFactory {
     admissionId: string,
     text?: string,
     onPending?: (pending: PendingPauseSettlement) => void,
+    origin: 'principal' | 'system' = 'principal',
   ): Promise<number> {
     this.controls()
     if (action === 'pause' || action === 'resume' || action === 'close' || action === 'retain')
@@ -1126,6 +1127,7 @@ export class KernelChildren implements ChildrenFactory {
         actor,
         admissionId,
         text,
+        origin,
       ),
     )
   }
@@ -1174,7 +1176,15 @@ export class KernelChildren implements ChildrenFactory {
     if (!resident) return this.missingContinuable(childKey)
     return this.controls().admitMessage(childKey, async () => {
       const messageId = this.kernel.ids.ulid()
-      await this.humanControl(childKey, 'continue', resident.child.d.actor, messageId, text)
+      await this.humanControl(
+        childKey,
+        'continue',
+        parentAgentInput(resident.child.d.actor),
+        messageId,
+        text,
+        undefined,
+        'system',
+      )
       return { messageId }
     })
   }

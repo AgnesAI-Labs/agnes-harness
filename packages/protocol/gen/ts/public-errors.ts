@@ -160,6 +160,16 @@ const PUBLIC_ERROR_COPY = {
       "action": "请检查剩余预算和上限后再重试。"
     }
   },
+  "contextOverflow": {
+    "en": {
+      "reason": "The input is too large for the model context window.",
+      "action": "Split the message and try again."
+    },
+    "zh-CN": {
+      "reason": "输入超出了模型的上下文窗口。",
+      "action": "请拆分消息后重试。"
+    }
+  },
   "providerQuota": {
     "en": {
       "reason": "The model provider account has run out of quota.",
@@ -382,11 +392,11 @@ const PUBLIC_ERROR_COPY = {
   },
   "sessionOlder": {
     "en": {
-      "reason": "This session needs an older plugin version.",
+      "reason": "The runtime required by this session is unavailable.",
       "action": "Read its history or start a new session; an administrator can migrate it."
     },
     "zh-CN": {
-      "reason": "此会话需要旧版插件。",
+      "reason": "此会话所需的运行环境不可用。",
       "action": "可查看历史或新开会话；管理员可以迁移会话。"
     }
   },
@@ -552,12 +562,12 @@ const PUBLIC_ERROR_COPY = {
   },
   "mcpUnavailable": {
     "en": {
-      "reason": "Before this agent can start, these MCP connections must be configured, enabled and trusted.",
-      "action": "Configure, trust and enable them under Plugins → Connections (MCP), then try again."
+      "reason": "These MCP connections need attention before this agent can start.",
+      "action": "Open Plugins → Connections (MCP) to set them up or resolve the reported issues, then try again."
     },
     "zh-CN": {
-      "reason": "启动此智能体前，需要先配置、启用并信任这些 MCP 连接。",
-      "action": "请在「插件 → 连接（MCP）」中配置、信任并启用后重试。"
+      "reason": "启动此智能体前，需要先处理这些 MCP 连接。",
+      "action": "请在「插件 → 连接（MCP）」中配置连接或解决已报告的问题，然后重试。"
     }
   },
   "sandboxUnavailable": {
@@ -568,6 +578,36 @@ const PUBLIC_ERROR_COPY = {
     "zh-CN": {
       "reason": "必需的执行隔离不可用。",
       "action": "请选择可用的沙箱，或复核必需隔离设置。"
+    }
+  },
+  "windowsConPtyUnavailable": {
+    "en": {
+      "reason": "This Windows backend could not start a ConPTY terminal.",
+      "action": "Check that Windows supports ConPTY and the AGH native module and process broker are up to date. You can still use the session's shell tool for commands."
+    },
+    "zh-CN": {
+      "reason": "当前 Windows 执行后端无法启动 ConPTY 终端。",
+      "action": "请检查 Windows 是否支持 ConPTY，并确认 AGH 原生模块和进程代理已同步更新。也可使用会话的 shell 工具运行命令。"
+    }
+  },
+  "windowsAclAccessDenied": {
+    "en": {
+      "reason": "Windows denied setup of the write restriction.",
+      "action": "Check permissions with agh doctor windows-acl --cwd <workspace> before retrying."
+    },
+    "zh-CN": {
+      "reason": "Windows 拒绝建立写限制。",
+      "action": "请先运行 agh doctor windows-acl --cwd <工作区> 检查权限，再重试。"
+    }
+  },
+  "windowsAclStaleInheritance": {
+    "en": {
+      "reason": "Windows found inherited permissions that do not match the parent.",
+      "action": "Use agh doctor windows-acl --cwd <workspace> and review the parent permissions before retrying."
+    },
+    "zh-CN": {
+      "reason": "Windows 发现继承的权限与父目录不匹配。",
+      "action": "请运行 agh doctor windows-acl --cwd <工作区> 并核对父目录权限，再重试。"
     }
   },
   "cleanHome": {
@@ -641,10 +681,10 @@ export const PUBLIC_ERROR_CONTRACT = {
   "E_PACKAGE_PROVENANCE": { rpc: "CAPABILITY_DENIED", messageKey: "appServer.errors.forbidden", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["publication"], reasons: {  } },
   "E_PACKAGE_SOURCE_POLICY": { rpc: "CAPABILITY_DENIED", messageKey: "appServer.errors.forbidden", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["publication"], reasons: {  } },
   "E_PROVIDER_DUPLICATE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
-  "E_PROVIDER_INCOMPATIBLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
+  "E_PROVIDER_INCOMPATIBLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: true, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
   "E_PROVIDER_INVALID": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: true, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
   "E_PROVIDER_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
-  "E_PROVIDER_UNKNOWN": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
+  "E_PROVIDER_UNKNOWN": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.provider", boot: true, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
   "E_SANDBOX_WORKSPACE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: { "session-execution-record-invalid": PUBLIC_ERROR_COPY["sessionSandbox"], "workspace-ancestor-not-directory": PUBLIC_ERROR_COPY["unavailable"], "workspace-ancestor-unavailable": PUBLIC_ERROR_COPY["unavailable"] } },
   "MEMORY_APPROVAL_REJECTED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["rejected"], reasons: {  } },
   "MEMORY_BUSY": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.busy", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["busy"], reasons: {  } },
@@ -773,7 +813,7 @@ export const PUBLIC_ERROR_CONTRACT = {
   "PLUGIN_REQUEST_LIMIT": { rpc: "OVERLOADED", messageKey: "appServer.errors.busy", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["busy"], reasons: {  } },
   "HELPER_MANAGEMENT_FAILED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "QUOTA": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["providerQuota"], reasons: {  } },
-  "OVERFLOW": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["budget"], reasons: {  } },
+  "OVERFLOW": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.rejected", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["contextOverflow"], reasons: {  } },
   "TIMEOUT": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.timeout", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["timeout"], reasons: {  } },
   "NO_MODEL": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "NO_ADAPTER": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.provider", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["provider"], reasons: {  } },
@@ -810,7 +850,7 @@ export const PUBLIC_ERROR_CONTRACT = {
   "PROVIDER_UNCONFIGURED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["providerUnconfigured"], reasons: {  } },
   "LOOP_MISSING": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["loopMissing"], reasons: {  } },
   "MCP_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["mcpUnavailable"], reasons: {  } },
-  "SANDBOX_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["sandboxUnavailable"], reasons: {  } },
+  "SANDBOX_UNAVAILABLE": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["sandboxUnavailable"], reasons: { "windows-conpty-unavailable": PUBLIC_ERROR_COPY["windowsConPtyUnavailable"], "windows-acl-access-denied": PUBLIC_ERROR_COPY["windowsAclAccessDenied"], "windows-acl-stale-inheritance": PUBLIC_ERROR_COPY["windowsAclStaleInheritance"] } },
   "E_RESOURCE_UNSUPPORTED": { rpc: "INTERNAL_ERROR", messageKey: "appServer.errors.unavailable", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["unavailable"], reasons: {  } },
   "REVISION_CONFLICT": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.conflict", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["conflict"], reasons: {  } },
   "WORKSPACE_PATH_DENIED": { rpc: "SEMANTIC_REJECTED", messageKey: "appServer.errors.forbidden", boot: false, skillInstall: false, localized: PUBLIC_ERROR_COPY["forbidden"], reasons: {  } },

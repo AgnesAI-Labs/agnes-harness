@@ -123,6 +123,9 @@
                     },
                     "delivery": {
                       "enum": ["next-turn", "follow-steer"]
+                    },
+                    "navigationCard": {
+                      "$ref": "navigation-card.json#/$defs/NavigationCardPayload"
                     }
                   },
                   "required": ["bindingId", "event"]

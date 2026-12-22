@@ -85,6 +85,7 @@ export function runtimePluginSnapshotsFromInventory(
           contributions: pkg.contributions,
           ...(pkg.entry.agents ? { agents: pkg.entry.agents } : {}),
           ...(pkg.entry.application ? { application: pkg.entry.application } : {}),
+          ...(pkg.entry.sharedTools ? { sharedTools: [...pkg.entry.sharedTools] } : {}),
         }),
         generation: 1,
         trusted: pkg.trusted,
@@ -107,6 +108,7 @@ export function runtimePluginSnapshotsFromInventory(
             capabilityHash: previous.capabilityHash,
             directory: previous.directory,
             contributions: previous.contributions,
+            ...(previous.sharedTools ? { sharedTools: [...previous.sharedTools] } : {}),
           }),
           generation: 1,
           trusted: pkg.trusted,
@@ -198,12 +200,7 @@ export function runtimePluginSnapshotsFromPins(
       key,
       Object.freeze({
         snapshot: Object.freeze({ ...pin.snapshot, snapshotId: pin.snapshot.integrity }),
-        enabled: inventory.packages.some(
-          (pkg) =>
-            pkg.id === pin.snapshot.packageId &&
-            pkg.enabled &&
-            pkg.entry.integrity === pin.snapshot.integrity,
-        ),
+        enabled: current?.enabled === true,
         generation: 1,
         trusted: true,
       }),

@@ -28,7 +28,7 @@
     gap: var(--s12);
   }
 
-  /* A table sits in its own grouped card and scrolls sideways inside it. */
+  /* A table sits in its own grouped card; desktop fits naturally, narrow viewports scroll sideways. */
   .runtime-table-scroll {
     overflow-x: auto;
     min-width: 0;
@@ -36,12 +36,56 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    box-shadow: var(--shadow-card);
   }
   .runtime-table-scroll table {
-    min-width: 48rem;
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
   }
-  .runtime-table-scroll th {
-    white-space: nowrap;
+  .runtime-table-scroll :is(th, td) {
+    padding: var(--s8);
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .runtime-table-scroll thead th {
+    border-bottom: 1px solid var(--agnes-line-primary);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-weight: var(--font-weight-semibold);
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+  .runtime-table-scroll tbody td {
+    border-top: 1px solid var(--agnes-line-subtle);
+    color: var(--agnes-text-primary);
+  }
+  .runtime-table-scroll tbody tr:first-child td {
+    border-top: 0;
+  }
+  @media (max-width: 640px) {
+    .runtime-table-scroll table {
+      min-width: 34rem;
+    }
+  }
+  .security-details-panel {
+    padding: var(--s16);
+  }
+  .security-details-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s8);
+    min-width: 0;
+  }
+  .security-details-heading {
+    margin: 0;
+    padding-inline-start: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-caption);
+    font-weight: var(--font-weight-semibold);
   }
 
   /* Native interaction cards share the transcript width and remain readable beside tool history. */
@@ -327,6 +371,8 @@
     }
     #config-form.settings-shell[data-settings-view="list"] .settings-rail {
       max-height: none;
+      z-index: 1;
+      background: var(--agnes-bg-app-content);
     }
     #config-form.settings-shell #settings-content-slots {
       grid-column: 1;
@@ -334,9 +380,9 @@
     }
     #config-form.settings-shell[data-settings-view="list"] #settings-content-slots,
     #config-form.settings-shell[data-settings-view="detail"] .settings-rail {
-      display: none;
+      visibility: hidden;
+      pointer-events: none;
     }
-    .settings-shell #settings-back,
     .runtime-settings .settings-back {
       display: flex;
       flex: 0 0 auto;

@@ -1,6 +1,8 @@
 import type { SkillImportParams, SkillImportResult } from '@agnes/protocol'
 import {
   Button,
+  CopyableValue,
+  FactList,
   MetaText,
   SettingsCheckbox,
   SettingsDetails,
@@ -215,10 +217,51 @@ export function McpImportReview({
         <MetaText key={warning}>{t(`mcp.import.warning.${warning}`)}</MetaText>
       ))}
       <SettingsDetails title={t('mcp.import.source')}>
-        <MetaText>{preview.configurationFiles.join(' · ')}</MetaText>
-        <MetaText>{result.resolvedSource?.ref}</MetaText>
-        <MetaText>{result.sourceDigest}</MetaText>
-        <MetaText>{result.digest}</MetaText>
+        <FactList
+          flat
+          rows={[
+            ...(preview.configurationFiles.length
+              ? [
+                  {
+                    key: 'configFiles',
+                    label: t('mcp.import.configFiles'),
+                    value: preview.configurationFiles.join(' · '),
+                    mono: true,
+                    layout: 'stacked' as const,
+                  },
+                ]
+              : []),
+            ...(result.resolvedSource?.ref
+              ? [
+                  {
+                    key: 'source',
+                    label: t('external.sourceRef'),
+                    value: (
+                      <CopyableValue label={t('external.sourceRef')} value={result.resolvedSource.ref} />
+                    ),
+                  },
+                ]
+              : []),
+            ...(result.sourceDigest
+              ? [
+                  {
+                    key: 'sourceDigest',
+                    label: t('external.sourceDigest'),
+                    value: <CopyableValue label={t('external.sourceDigest')} value={result.sourceDigest} />,
+                  },
+                ]
+              : []),
+            ...(result.digest
+              ? [
+                  {
+                    key: 'digest',
+                    label: t('external.digest'),
+                    value: <CopyableValue label={t('external.digest')} value={result.digest} />,
+                  },
+                ]
+              : []),
+          ]}
+        />
       </SettingsDetails>
     </section>
   )

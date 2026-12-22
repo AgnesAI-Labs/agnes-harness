@@ -12,7 +12,7 @@ An ordinary plugin lists `loopEvents` in its `agnes.plugins` entry's `inject`. `
 | `after_model_response` | Assistant text/thinking content and stop reason; observe only | — |
 | `before_tool_call` | Call, actor, metadata and resolved policy; return `{ allow: true }` or `{ allow: false, reason }` | `tool_call` |
 | `after_tool_result` | Call, result and enforcement; return `{ result? }` | `tool_result` |
-| `turn_end` | Turn number and committed ending reason; observe only | — |
+| `turn_end` | Turn number and committed ending reason; observe only | `turn_end` (observe-only hook in `HOOK_TABLE` since 5.23.0, carrying `{ turn, reason, endSeq }`) |
 
 ```ts
 import type { LoopEventsPluginContext } from '@agnes/extension-api'
@@ -31,6 +31,8 @@ Aliases run the existing hook pipeline once and then event listeners in registra
 The default loop emits response events after a successful stream and before assistant persistence, and ending events after the ledger commits `turn/end`. These are runtime callbacks rather than additional ledger rows. Usage, cancellation, park and recovery facts remain on the session ledger.
 
 Custom loops receive the same handling automatically through `LoopContext.model`, `tools` and `events.finish()`. The `before_step` and `turn_stopping` hooks, the verifier and the repair decision are platform edges too: they run for every loop, at the step a port opens and at `events.finish('completed')`. The runtime also supplies `events.dispatch(name, payload, signal)` for explicit boundaries. Avoid manually dispatching an event around an operation that already emits it. The field is optional in the type for compatibility with older test ports. Custom wire requests support protocol sampling fields and `maxTokens`; unsupported sampling or metadata patches fail explicitly.
+
+When a loop dispatches `before_tool_call` directly, Core looks up the registered tool, validates its arguments and checks the session policy and captured role ceilings before invoking listeners. Core preflights declared paths and supplies the resolved identities to reviewers. Both call and result hooks receive the names of schema-declared authentication arguments. A policy refusal returns `allow: false`.
 
 ## Human controls
 

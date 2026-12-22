@@ -152,40 +152,49 @@ export function ScheduleRecords({
   return (
     <section data-testid={id ? 'schedule-history-page' : 'schedule-results'} className="schedule-records">
       {/* The filter, the note and the refresh sit on one row above the records they act on. */}
-      <div className="schedule-records-toolbar">
-        {!id && (
-          <Segmented
-            label={ux('resultFilter')}
-            value={unread ? 'unread' : 'all'}
-            onChange={(value) => setUnread(value === 'unread')}
-            options={[
-              { value: 'all', label: ux('allResults'), testId: 'schedule-results-all' },
-              { value: 'unread', label: ux('unreadResults'), testId: 'schedule-results-unread' },
-            ]}
-          />
-        )}
-        <MetaText>{ux('historyRetained')}</MetaText>
-        <Button
-          size="small"
-          data-testid="schedule-records-refresh"
-          disabled={loading || !!pending}
-          onClick={() => {
-            browsingOlder.current = false
-            void read()
-          }}
-        >
-          {ux('refreshRecords')}
-        </Button>
-      </div>
+      {(!id || rows.length > 0 || !!error || invalidCursor) && (
+        <div className="schedule-records-toolbar">
+          {!id && (
+            <Segmented
+              label={ux('resultFilter')}
+              value={unread ? 'unread' : 'all'}
+              onChange={(value) => setUnread(value === 'unread')}
+              options={[
+                { value: 'all', label: ux('allResults'), testId: 'schedule-results-all' },
+                { value: 'unread', label: ux('unreadResults'), testId: 'schedule-results-unread' },
+              ]}
+            />
+          )}
+          <MetaText>{ux('historyRetained')}</MetaText>
+          <Button
+            size="small"
+            data-testid="schedule-records-refresh"
+            disabled={loading || !!pending}
+            onClick={() => {
+              browsingOlder.current = false
+              void read()
+            }}
+          >
+            {ux('refreshRecords')}
+          </Button>
+        </div>
+      )}
       {(error || invalidCursor) && (
         <StatusMessage kind="error" data-testid="schedule-records-error">
           {ux(invalidCursor ? 'historyCursorInvalid' : 'historyError')}
         </StatusMessage>
       )}
       {loading && <StatusMessage kind="pending">{ux('historyLoading')}</StatusMessage>}
-      {!loading && !error && !invalidCursor && !rows.length && !cursor && (
-        <EmptyState icon={<Icon name="clock" size={20} />} title={ux('recordsEmpty')} />
-      )}
+      {!loading &&
+        !error &&
+        !invalidCursor &&
+        !rows.length &&
+        !cursor &&
+        (id ? (
+          <MetaText>{ux('noRunHistory')}</MetaText>
+        ) : (
+          <EmptyState icon={<Icon name="clock" size={20} />} title={ux('recordsEmpty')} />
+        ))}
       <SettingsList>
         {rows.map((run) => (
           <RunReceipt

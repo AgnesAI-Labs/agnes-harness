@@ -21,9 +21,11 @@ export function useHostedDialog({
   open,
   ready,
   returnFocus,
+  enabled = true,
 }: {
   /** The host's element id. */
   id: string
+  enabled?: boolean
   /** The segment for what the open host shows, read from its controller. */
   pageOf(host: HTMLDialogElement): string | undefined
   owns(segment: string): boolean
@@ -43,6 +45,7 @@ export function useHostedDialog({
   const shown = useRef<string>()
   const [restoreFocus, setRestoreFocus] = useState(false)
   useLayoutEffect(() => {
+    if (!enabled) return
     const element = document.getElementById(id)
     if (!(element instanceof HTMLDialogElement)) return
     const owner = (segment: string) => latest.current.owns(segment)
@@ -85,12 +88,12 @@ export function useHostedDialog({
       // Leaving the page leaves its pages: the host is a modal again for anyone else.
       if (element.open) cancelDialogHost(element)
     }
-  }, [id])
+  }, [id, enabled])
   const top = nav.stack.at(-1)
   const levels = nav.stack.join('/')
   // biome-ignore lint/correctness/useExhaustiveDependencies: a change of the stack or of the controller's data is what makes this check again.
   useEffect(() => {
-    if (!host) return
+    if (!enabled || !host) return
     if (host.open) {
       // Back, a breadcrumb or the browser left this page: close it as its own Escape would. A host
       // that has just opened and is not in the stack yet is the controller's, not a step back.
@@ -121,7 +124,7 @@ export function useHostedDialog({
     return () => {
       current = false
     }
-  }, [host, top, levels, ready])
+  }, [enabled, host, top, levels, ready])
   useEffect(() => {
     if (!restoreFocus) return
     if (!isHosted(top)) latest.current.returnFocus?.()?.focus({ preventScroll: true })

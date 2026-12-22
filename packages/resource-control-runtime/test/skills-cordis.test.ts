@@ -4,6 +4,7 @@ import { createSkillCandidateRegistry } from '../src/skills.js'
 import {
   bindSkillRuntimeRows,
   createSkillCordisService,
+  MAX_DESCRIPTION_LENGTH,
   skillRuntimeOwnerMatches,
 } from '../src/skills-cordis.js'
 
@@ -109,7 +110,11 @@ describe('cordis skill contribution', () => {
   it('rejects an over-long description or body without publishing the skill', async () => {
     const { registry, root } = tree()
     const longDescription = root.plugin((ctx) => {
-      ctx.skills.register({ name: 'too-long', description: 'd'.repeat(1025), body: 'body' })
+      ctx.skills.register({
+        name: 'too-long',
+        description: 'd'.repeat(MAX_DESCRIPTION_LENGTH + 1),
+        body: 'body',
+      })
     })
     await expect(longDescription).rejects.toThrow('runtime skill description is empty or too long')
     const longBody = root.plugin((ctx) => {

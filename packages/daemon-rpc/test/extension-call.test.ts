@@ -20,6 +20,7 @@ function endpoint(
   kind: 'query' | 'effect' = 'effect',
   journal: CommandJournal = new MemoryJournal(() => 1_700_000_000_000),
   resolveServiceSession = vi.fn(async (sessionId: string) => sessionId),
+  isArchived = (_sessionId: string) => false,
 ) {
   const activationBarrier = createExtensionActivationBarrier()
   const ep = new LocalEndpoint({ clock: () => 1_700_000_000_000, principalId: 'transport' })
@@ -47,6 +48,7 @@ function endpoint(
     callService: callService as never,
     inspectService: vi.fn(async () => ({ kind })),
     resolveServiceSession,
+    isArchived,
   })
   return { ep, queue, journal, activationBarrier }
 }
@@ -78,7 +80,8 @@ const ackRequest = (id: number, commandId: string) => ({
 describe('S5 extension.call daemon boundary', () => {
   it('admits only local channel binding facades, retains session ownership and journals effects', async () => {
     const service = vi.fn(async () => ({ output: { ok: true } })) as unknown as Host['callService']
-    const local = endpoint(service, false)
+    let archived = false
+    const local = endpoint(service, false, 'effect', undefined, undefined, () => archived)
     local.ep.conn.authKind = 'local'
     local.ep.conn.credentialKind = 'local'
     const call = {
@@ -102,8 +105,16 @@ describe('S5 extension.call daemon boundary', () => {
     await expect(local.ep.handle(request(3, {}, 'other-effect'))).resolves.toMatchObject({
       error: { data: { code: 'CAPABILITY_DENIED' } },
     })
+    archived = true
+    const rebind = { ...call, id: 4, params: { ...call.params, commandId: 'rebind-1' } }
+    await expect(local.ep.handle(rebind)).resolves.toMatchObject({
+      error: { data: { code: 'SESSION_ARCHIVED' } },
+    })
+    expect(service).toHaveBeenCalledTimes(1)
+    archived = false
+    await expect(local.ep.handle(rebind)).resolves.toMatchObject({ result: { output: { ok: true } } })
     local.ep.conn.authKind = 'jwt'
-    await expect(local.ep.handle({ ...call, id: 4 })).resolves.toMatchObject({
+    await expect(local.ep.handle({ ...call, id: 5 })).resolves.toMatchObject({
       error: { data: { code: 'CAPABILITY_DENIED' } },
     })
     await local.queue.close()

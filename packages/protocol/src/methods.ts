@@ -46,6 +46,7 @@ import {
   SchedulesUpsertParams,
   SchedulesUpsertResult,
 } from './schedules.js'
+import { ScopedPromptRequest } from './scoped-prompt.js'
 import { validateExtensionCall } from './services.js'
 import { SessionIntegrityParams, SessionIntegrityStatus } from './session-integrity.js'
 import { SessionRuntimeDescriptor, SessionRuntimeParams } from './session-runtime.js'
@@ -107,6 +108,13 @@ export type MethodName =
   | '_agnes/v1/autoReview.save'
   | '_agnes/v1/systemPrompt.get'
   | '_agnes/v1/systemPrompt.save'
+  | '_agnes/v1/session.share.create'
+  | '_agnes/v1/session.share.open'
+  | '_agnes/v1/session.share.revoke'
+  | '_agnes/v1/session.share.audit'
+  | '_agnes/v1/session.resumePermission'
+  | '_agnes/v1/session.promptWithPermission'
+  | '_agnes/v1/session.treeUsage'
   | '_agnes/v1/session.factChain'
   | '_agnes/v1/managedInput.list'
   | '_agnes/v1/managedInput.get'
@@ -166,7 +174,9 @@ export type MethodName =
   | '_agnes/v1/session.undo'
   | '_agnes/v1/session.readToolDetail'
   | '_agnes/v1/session.deliverables'
+  | '_agnes/v1/session.navigationCards'
   | '_agnes/v1/session.fork'
+  | '_agnes/session/btw'
   | '_agnes/v1/session.btw'
   | '_agnes/v1/session.refine'
   | '_agnes/v1/session.refine.rollback'
@@ -191,6 +201,7 @@ export type MethodName =
   | '_agnes/v1/session.activity'
   | '_agnes/v1/session.groups'
   | '_agnes/v1/workspace.list'
+  | '_agnes/v1/workspace.ensure'
   | '_agnes/v1/workspace.add'
   | '_agnes/v1/workspace.reveal'
   | '_agnes/v1/workspace.remove'
@@ -278,6 +289,13 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/systemPrompt.get': clientRequest(A.SystemPromptGetParams, A.SystemPromptSnapshot),
   '_agnes/v1/systemPrompt.save': clientRequest(A.SystemPromptSaveParams, A.SystemPromptSnapshot),
   '_agnes/v1/trace.clear': clientRequest(A.ModelRequestClearParams, A.ModelRequestClearResult),
+  '_agnes/v1/session.share.create': clientRequest(A.ShareCreateParams, A.ShareCreateResult),
+  '_agnes/v1/session.share.open': clientRequest(A.ShareOpenParams, A.ShareSnapshot),
+  '_agnes/v1/session.share.revoke': clientRequest(A.ShareRevokeParams, A.Empty),
+  '_agnes/v1/session.share.audit': clientRequest(A.SessionIdParams, A.ShareAuditResult),
+  '_agnes/v1/session.resumePermission': clientRequest(A.ResumePermissionParams, A.PermissionAdmission),
+  '_agnes/v1/session.promptWithPermission': clientRequest(ScopedPromptRequest, Acp.PromptResponse),
+  '_agnes/v1/session.treeUsage': clientRequest(A.SessionIdParams, A.TreeUsageResult),
   '_agnes/v1/session.factChain': clientRequest(A.FactChainParams, A.FactChainResult),
   '_agnes/v1/managedInput.list': clientRequest(A.ManagedInputListParams, A.ManagedInputListResult),
   '_agnes/v1/managedInput.get': clientRequest(A.ManagedInputGetParams, A.ManagedInputGetResult),
@@ -285,7 +303,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/trace.request': clientRequest(A.ModelRequestParams, A.ModelRequestResult),
   '_agnes/v1/config.get': clientRequest(A.ConfigEmptyParams, A.ConfigSnapshot),
   '_agnes/v1/config.oauth': clientRequest(A.ConfigOAuthInput, A.ConfigOAuthResult),
-  '_agnes/v1/config.providers': clientRequest(A.ConfigEmptyParams, A.ConfigProvidersResult),
+  '_agnes/v1/config.providers': clientRequest(A.ConfigProvidersParams, A.ConfigProvidersResult),
   '_agnes/v1/config.test': clientRequest(A.ConfigTestInput, A.ConfigTestResult),
   '_agnes/v1/config.save': clientRequest(A.ConfigSaveInput, A.ConfigSnapshot),
   '_agnes/v1/config.account': clientRequest(A.ConfigAccountInput, A.ConfigSnapshot),
@@ -443,12 +461,17 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     A.SessionReadToolDetailResult,
   ),
   '_agnes/v1/session.deliverables': clientRequest(A.SessionDeliverablesParams, A.SessionDeliverablesResult),
+  '_agnes/v1/session.navigationCards': clientRequest(
+    A.SessionNavigationCardsParams,
+    A.SessionNavigationCardsResult,
+  ),
   '_agnes/v1/session.fork': {
     kind: 'request',
     direction: 'c2s',
     params: A.SessionForkParams,
     result: A.SessionIdParams,
   },
+  '_agnes/session/btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.btw': clientRequest(A.SessionBtwParams, A.SessionBtwResult),
   '_agnes/v1/session.refine': clientRequest(A.SessionRefineParams, A.SessionRefineResult),
   '_agnes/v1/session.refine.save': clientRequest(A.SessionRefineSaveParams, A.SessionRefineSaveResult),
@@ -484,6 +507,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.activity': clientRequest(A.SessionActivityParams, A.SessionActivityResult),
   '_agnes/v1/session.groups': clientRequest(A.SessionGroupsParams, A.SessionGroupsResult),
   '_agnes/v1/workspace.list': clientRequest(A.WorkspaceListParams, A.WorkspaceListResult),
+  '_agnes/v1/workspace.ensure': clientRequest(A.WorkspaceEnsureParams, A.WorkspaceAddResult),
   '_agnes/v1/workspace.add': clientRequest(A.WorkspaceAddParams, A.WorkspaceAddResult),
   '_agnes/v1/workspace.reveal': clientRequest(A.WorkspaceRevealParams, A.WorkspaceRevealResult),
   '_agnes/v1/workspace.remove': clientRequest(A.WorkspaceRemoveParams, A.WorkspaceRemoveResult),

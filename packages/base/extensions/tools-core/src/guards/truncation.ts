@@ -1,20 +1,10 @@
-// The guard against the most expensive failure a writing tool has: a model that meant to rewrite a
-// file and emitted only part of it. The two signals are cheap and independent - the new content is
-// a small fraction of what it replaces, or a shorter rewrite closes fewer brackets than the
-// original did (an unfinished double-quoted literal also signals a cut at EOF). Both are refusals
-// rather than repairs, because the tool cannot know what was dropped.
-// It belongs to whole-file rewrites only: `edit` names every byte it removes, so nothing can go
-// missing there without the model having written it down.
-
 const PAIRS: Array<[string, string]> = [
   ['{', '}'],
   ['[', ']'],
   ['(', ')'],
 ]
 
-// Below this fraction of the original, a rewrite is treated as a suspected truncation. Sitting
-// exactly on it is accepted: shrinking a file by well over half is a normal edit, and the threshold
-// only has to catch the case where most of the file is simply gone.
+// A large reduction triggers inspection for an incomplete copy.
 const MIN_RATIO = 0.4
 
 // A conservative lexical scan, not a language parser. Literal contents cannot establish missing
@@ -93,11 +83,27 @@ function unbalanced(s: string): string[] {
     code += ch
   }
   const bad: string[] = []
-  for (const [open, close] of PAIRS) if (code.split(open).length !== code.split(close).length) bad.push(open)
+  for (const [open, close] of PAIRS) if (code.split(open).length > code.split(close).length) bad.push(open)
   // Single apostrophes and unmatched backticks are ordinary prose too. Preserve the original
   // double-quote signal without introducing a new language-specific quote refusal.
   if (quote.startsWith('"')) bad.push('"')
   return bad
+}
+
+function suspiciousShrink(oldText: string, newText: string, path = '') {
+  const trimmed = newText.trim()
+  if (!trimmed || oldText.trimStart().startsWith(trimmed)) return true
+  const last = trimmed.split('\n').at(-1)!.trim()
+  if (
+    /^(?:(?:#|\/\/|\/\*)\s*)?(?:\.{3}|…|(?:rest|remainder) (?:of (?:the )?file )?(?:unchanged|omitted))\s*(?:\*\/)?$/i.test(
+      last,
+    )
+  )
+    return true
+  if (!/\.(?:py|[cm]?[jt]sx?|c|cpp|h|rs|go)$/i.test(path)) return false
+  if (/[=\\]$/.test(last)) return true
+  const comment = /\.py$/i.test(path) ? /^\s*#/ : /^\s*\/\//
+  return trimmed.split('\n').every((line) => !line.trim() || comment.test(line))
 }
 
 export type Truncation =
@@ -107,21 +113,15 @@ export type Truncation =
 export function looksTruncated(
   oldText: string,
   newText: string,
-  opts: { allowShrink?: boolean } = {},
+  opts: { allowShrink?: boolean; path?: string } = {},
 ): Truncation {
   // Nothing to compare against: writing into a file that is empty or absent cannot lose anything.
   if (oldText.length === 0) return { truncated: false }
-  // Emptying a file is not exempt. It is the shortest kind of short, and an exemption for it let
-  // an empty string overwrite any file in the workspace with the guard looking on. Someone who
-  // genuinely wants a file emptied says so twice - the content and an explicit `allowShrink` - or
-  // removes the content with `edit`; the other direction costs the whole file with no way to tell
-  // it happened.
-  //
-  // `allowShrink` waives the size signal and nothing else. A shrink the model meant (a section
-  // deleted, one side of a merge conflict dropped) is still well-formed text, whereas output that
-  // stopped part-way is what the balance signal below catches, so a confirmed shrink is still held
-  // to it.
-  if (!opts.allowShrink && newText.length < MIN_RATIO * oldText.length)
+  if (
+    !opts.allowShrink &&
+    newText.length < MIN_RATIO * oldText.length &&
+    suspiciousShrink(oldText, newText, opts.path)
+  )
     return {
       truncated: true,
       kind: 'shrink',

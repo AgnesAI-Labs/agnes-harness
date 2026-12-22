@@ -13,6 +13,7 @@ import {
   validatePluginMetadata,
 } from '@agnes/protocol'
 
+import { invalidManifestField } from './authoring-diagnostics.js'
 import { freezeData } from './integrity.js'
 import { assertCurrentPackageFormat } from './package-format.js'
 
@@ -138,7 +139,7 @@ function serviceNames(
       })
     )
       fail(`entry ${index} ${field}`, 'names contain unsupported characters')
-    if (field === 'services' && !/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)*$/.test(name))
+    if (field === 'services' && !/^[a-z][a-z0-9]*(?:\.[a-z][a-zA-Z0-9]*)*$/.test(name))
       fail(`entry ${index} services`, 'must use Surface service name syntax')
     if (seen.has(name)) fail(`entry ${index} ${field}`, `duplicate ${name}`)
     seen.add(name)
@@ -308,6 +309,7 @@ export const AGNES_PLUGIN_PROVIDES = [
   'ui',
   'bundle',
   'service',
+  'channel',
 ] as const
 export type AgnesPluginProvide = (typeof AGNES_PLUGIN_PROVIDES)[number]
 export function parseAgnesPluginProvides(value: unknown): readonly AgnesPluginProvide[] | undefined {
@@ -318,7 +320,7 @@ export function parseAgnesPluginProvides(value: unknown): readonly AgnesPluginPr
     value.some((kind) => !AGNES_PLUGIN_PROVIDES.includes(kind)) ||
     new Set(value).size !== value.length
   )
-    throw new TypeError('invalid agnes.provides: expected unique supported plugin provides')
+    throw invalidManifestField('agnes.provides')
   return Object.freeze([...value]) as readonly AgnesPluginProvide[]
 }
 

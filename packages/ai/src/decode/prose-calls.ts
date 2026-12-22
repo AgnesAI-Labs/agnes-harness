@@ -17,6 +17,6 @@ export function nativeToolCallFormats(modelId: string): ModelRecord['toolCallFor
 }
 
 /** The rules whose captures may become calls: the text formats a record lists, and nothing else. */
-export function proseCallRules(formats: ModelRecord['toolCallFormats']): DecodeRule[] {
-  return formats.filter((f): f is DecodeRule => f !== 'native')
+export function proseCallRules(formats: ModelRecord['toolCallFormats'] | undefined): DecodeRule[] {
+  return (formats ?? []).filter((f): f is DecodeRule => f !== 'native')
 }

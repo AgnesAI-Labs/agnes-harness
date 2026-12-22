@@ -238,6 +238,9 @@ export interface LoopToolCall {
 
 /** Options of `tools.execute` and `tools.batch`. */
 export interface LoopToolCallOptions {
+  /** For a call independently chosen by this Loop, the exact request already sent this turn.
+   * Omit for a model selection. The tool must still be offered and authorized at dispatch. */
+  readonly chooseFrom?: LoopRequest
   /**
    * Record the call, or the whole batch, as one new assistant message that asked for it, written in
    * the same ledger transaction as the call rows and before anything runs. `true`: an assistant

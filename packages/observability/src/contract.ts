@@ -2,6 +2,9 @@ import { defineKind, type ProviderIdentity, type ServicePorts } from '@agnes/ext
 import type { EventEnvelope } from '@agnes/protocol'
 
 export interface ObservabilitySession {
+  incompleteHistory?: boolean
+  forkBoundarySeq?: number
+  parentSessionKey?: string
   workspace?: string
   generation?: string
   pin?: string
@@ -13,6 +16,7 @@ export interface ObservabilitySession {
 export interface ObservabilityHealth {
   status: 'disabled' | 'idle' | 'ok' | 'backoff' | 'rejected' | 'closed'
   queued: number
+  seriesDropped?: number
   dropped: number
   failures: number
   lastExportAt?: string

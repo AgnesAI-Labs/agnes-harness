@@ -1,3 +1,5 @@
 export * from './authoring.js'
+export { sanitizeGitUrl } from './credential-scanner.js'
+export { redactDiagnostic, redactDiagnosticArguments, redactDiagnosticText } from './diagnostics-redact.js'
 export * from './redact.js'
 export * from './secret-shapes.js'

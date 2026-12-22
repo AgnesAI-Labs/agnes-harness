@@ -3,8 +3,10 @@ import type * as Wire from '@agnes/protocol/gen/hooks'
 import type { AiErrorCode } from '@agnes/protocol/gen/model'
 import type { Actor, JsonValue } from '@agnes/protocol/gen/session-v1'
 import type { LeaseView, Logger, PlatformFacts, Seq, SessionRef, WindowsWriteBoundary } from './common.js'
+import type { OwnedStore } from './profile-services.js'
 import type { ProjectionReader } from './projections.js'
 import type { ResourceEntry } from './resources.js'
+import type { SessionModelControlPort } from './session-model.js'
 import type { PlanItem, ToolMeta, ToolResult } from './tool.js'
 import type { HookInvocationSnapshot } from './workspace-hooks.js'
 
@@ -79,7 +81,8 @@ export interface HookPayloadMap {
   }
   request_error: Readonly<Omit<Wire.RequestErrorPayload, 'code'>> & { readonly code: AiErrorCode }
   tool_call: Readonly<Omit<Wire.ToolCallPayload, 'meta'>> & { readonly meta: ToolMeta }
-  tool_result: Readonly<Omit<Wire.ToolResultPayload, 'result' | 'enforcement'>> & {
+  tool_result: Readonly<Omit<Wire.ToolResultPayload, 'result' | 'originalResult' | 'enforcement'>> & {
+    readonly originalResult?: ToolResult
     readonly result: ToolResult
     readonly enforcement: {
       readonly level: 'full' | 'partial' | 'none'
@@ -130,7 +133,7 @@ export interface HookReturnMap {
   // biome-ignore lint/suspicious/noConfusingVoidType: observe handler return type
   request_error: void
   tool_call: { allow: true } | { allow: false; reason: string }
-  tool_result: { result?: ToolResult }
+  tool_result: Omit<Wire.ToolResultReturn, 'result'> & { result?: ToolResult }
   turn_stopping: { action: 'stop' } | { action: 'continue'; note: string }
   /**
    * A returned `risk` only raises what the person is shown (`budget` < `destructive` < `always`); a
@@ -154,6 +157,11 @@ export interface HookReturnMap {
 }
 
 export interface HookContext {
+  readonly sessionModel?: SessionModelControlPort
+  /** Own profile store, only for granted session_start handlers that declare storage. */
+  readonly store?: OwnedStore
+  /** Session-scoped permission to disclose MCP catalog metadata to this model request. */
+  readonly canDescribeMcp?: (serverId: string, publicToolName?: string) => boolean
   /** Invocation-scoped side calls, present only with Host authorization. */
   readonly sideCall?: import('./side-call.js').SideCallPort
   /** Only available at turn_stopping. Competing input wins; false means nothing was queued.

@@ -19,6 +19,7 @@ import { promisify } from 'node:util'
 import type { ResolvedComputerUseProfile } from '@agnes/host-common/profile/types'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createPrivateFileSync } from '@agnes/system-node'
+import { driverAuthorization } from './dispatch-authorization.js'
 import { connectComputerUseDriver } from './fake/connection.js'
 import { type ComputerUseDriverConnection, createComputerUseSessionRuntime } from './fake/session-runtime.js'
 import { macosLiveAppIdentitySync } from './macos-live-app-identity.js'
@@ -119,6 +120,8 @@ async function waitForDaemon(executable: string, socket: string, signal?: AbortS
   let lastError: unknown
   do {
     signal?.throwIfAborted()
+    const check = await driverAuthorization(false)
+    check?.()
     try {
       await run(executable, ['status', '--socket', socket], signal)
       return
@@ -188,7 +191,11 @@ export function createMacOSComputerUseSessionRuntime(
           throw error
         }
         try {
-          await launch('/usr/bin/open', serve, signal)
+          const check = await driverAuthorization(false)
+          check?.()
+          signal.throwIfAborted()
+          // Once submitted, wait for LaunchServices to finish so cancellation cannot race the stop.
+          await launch('/usr/bin/open', serve)
         } catch (error) {
           cleanupDirectory()
           throw error
@@ -201,6 +208,9 @@ export function createMacOSComputerUseSessionRuntime(
         try {
           // Without this gate `cua-driver mcp --socket` can observe the launch race and auto-start a
           // second default-mode daemon. That would silently discard bounded/unrestricted startup.
+          const check = await driverAuthorization(false)
+          check?.()
+          signal.throwIfAborted()
           await (options.ready ?? waitForDaemon)(driver.executablePath, socket, signal)
           const connection = await (options.connect ?? connectComputerUseDriver)(
             { ...command, args: ['mcp', '--socket', socket] },

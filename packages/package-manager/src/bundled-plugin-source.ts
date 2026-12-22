@@ -23,7 +23,7 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'plugin-helper',
     id: '@agnes/plugin-helper',
-    version: '0.2.47',
+    version: '0.2.56',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/plugin-helper',
   },
@@ -46,14 +46,14 @@ export const BUNDLED_HELPERS = Object.freeze([
   {
     name: 'document-reader',
     id: '@agnes/document-reader',
-    version: '0.1.4',
+    version: '0.1.5',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/document-reader',
   },
   {
     name: 'browser',
     id: '@agnes/browser',
-    version: '0.1.24',
+    version: '0.1.25',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/browser',
     optionalUnderCeiling: true,
@@ -86,11 +86,21 @@ export const OPTIONAL_BUNDLED_PACKAGES: readonly BundledPackage[] = Object.freez
   {
     name: 'judgment',
     id: '@agnes/judgment',
-    version: '0.1.6',
+    version: '0.1.8',
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/judgment',
     sourcePath: 'package-manager/bundled-plugins/judgment',
     build: 'pnpm --filter @agnes/package-manager build:judgment-payload',
+  },
+  {
+    name: 'knowledge',
+    id: '@agnes/knowledge',
+    version: '0.1.0',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/knowledge',
+    // index.mjs is generated from packages/knowledge and is not committed.
+    sourcePath: 'package-manager/bundled-plugins/knowledge',
+    build: 'pnpm --filter @agnes/package-manager build:knowledge-payload',
   },
 ])
 
@@ -110,7 +120,7 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
   {
     name: 'superagent',
     id: '@agnes/superagent',
-    version: '0.2.5',
+    version: '0.2.6',
     // The payload is Apache-2.0; its NOTICE carries the MIT license of the ported code and of zod.
     license: 'Apache-2.0',
     ref: 'file:./bundled-plugins/superagent',
@@ -118,6 +128,21 @@ export const DEFAULT_ENABLED_BUNDLED_PACKAGES: readonly (BundledPackage & {
     sourcePath: 'package-manager/bundled-plugins/superagent',
     build: 'pnpm --filter @agnes/package-manager build:superagent-payload',
     freshOnly: false,
+    optionalUnderCeiling: true,
+    removable: true,
+  },
+  {
+    name: 'fusion-x',
+    id: '@agnes/fusion-x',
+    version: '0.1.19',
+    license: 'Apache-2.0',
+    ref: 'file:./bundled-plugins/fusion-x',
+    // The entry and skills are generated from packages/fusion-x. Only new profiles get it;
+    // existing profiles install it from the built-in catalogue. The fusion-x bundle itself is
+    // never activated globally — sessions opt in per session with the bundle reference.
+    sourcePath: 'package-manager/bundled-plugins/fusion-x',
+    build: 'pnpm --filter @agnes/package-manager build:fusion-x-payload',
+    freshOnly: true,
     optionalUnderCeiling: true,
     removable: true,
   },

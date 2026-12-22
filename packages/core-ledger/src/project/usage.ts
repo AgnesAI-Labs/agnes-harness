@@ -11,7 +11,22 @@ import type {
 import { contextAnchorOf } from '../reduce/anchor.js'
 import type { CostLedger } from '../reduce/shapes.js'
 import { applyCacheHealthEvent, cacheHealthView, initialCacheHealthState } from './cache-health.js'
+import { addCredits } from './credits-math.js'
 import { computeSurface } from './surface.js'
+
+/** Historical adjustment rows sometimes reused their original effect ID. Identify those rows
+ * by their immutable ledger position while retaining effect-based deduplication for new writers. */
+export function recordCostRow(
+  row: Pick<CostLedger, 'effectId' | 'adjustment'>,
+  seq: number,
+  seen: Map<string, number>,
+) {
+  const id =
+    row.adjustment && seen.get(row.effectId) === row.adjustment.of ? '@adjustment:' + seq : row.effectId
+  if (seen.has(id)) return
+  seen.set(id, seq)
+  return id
+}
 
 export type UsageProjectionInput = {
   events: Iterable<Event>
@@ -56,9 +71,18 @@ const emptyTotals = (): UsageView['totals'] => ({
 })
 
 /** One lane's share of the session's spend: its tokens, and its credits and dollars when any row named them. */
-export type UsageTotals = UsageView['totals'] & { credits?: number; usdMicros?: number }
+export type UsageTotals = UsageView['totals'] & { credits?: number | string; usdMicros?: number }
 
-/** Adds one first-seen cost row to its lane's share; an adjustment moves only the credits. */
+export function adjustUsageTokens(
+  totals: UsageView['totals'],
+  adjustment: NonNullable<CostLedger['adjustment']>,
+) {
+  if (adjustment.tokensDelta)
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const)
+      totals[key] += adjustment.tokensDelta[key]
+}
+
+/** Adds one first-seen cost row to its lane's share; an adjustment contributes the recorded differences. */
 export function addLaneShare(
   byLane: Map<string, UsageTotals>,
   lane: string,
@@ -67,12 +91,15 @@ export function addLaneShare(
   const share: UsageTotals = byLane.get(lane) ?? emptyTotals()
   byLane.set(lane, share)
   if (row.adjustment) {
-    if (share.credits !== undefined) share.credits += row.adjustment.delta
+    adjustUsageTokens(share, row.adjustment)
+    if (row.adjustment.fillsCredits) share.credits ??= 0
+    if (row.adjustment.fillsBilling) share.usdMicros ??= 0
+    if (share.credits !== undefined) share.credits = addCredits(share.credits, row.adjustment.delta)
     if (share.usdMicros !== undefined && row.adjustment.usdMicrosDelta !== undefined)
       share.usdMicros += row.adjustment.usdMicrosDelta
     return
   }
-  if (row.credits !== undefined) share.credits = (share.credits ?? 0) + row.credits
+  if (row.credits !== undefined) share.credits = addCredits(share.credits ?? 0, row.credits)
   if (row.billing) share.usdMicros = (share.usdMicros ?? 0) + row.billing.usdMicros
   share.input += row.tokens.input
   share.output += row.tokens.output
@@ -89,12 +116,12 @@ export function laneShares(
   if (![...byLane.keys()].some((other) => other !== lane)) return {}
   return {
     byLane: Object.fromEntries(
-      [...byLane].map(([name, share]) => [
+      [...byLane].map(([name, { credits, usdMicros, ...counts }]) => [
         name,
         {
-          ...share,
-          ...(share.credits === undefined ? {} : { credits: Math.max(0, share.credits) }),
-          ...(share.usdMicros === undefined ? {} : { usdMicros: Math.max(0, share.usdMicros) }),
+          ...counts,
+          ...(credits === undefined ? {} : { credits: Math.max(0, Number(credits)) }),
+          ...(usdMicros === undefined ? {} : { usdMicros: Math.max(0, usdMicros) }),
         },
       ]),
     ),
@@ -107,22 +134,23 @@ export function laneShares(
  * The spend of `lanes` counts toward the totals too, and once one of them has spent anything the
  * view breaks the totals down by lane; the context, the model and the cache stay the main lane's.
  */
-export function projectUsage(input: UsageProjectionInput): UsageView {
+type SpendInput = Pick<UsageProjectionInput, 'events' | 'lane' | 'lanes' | 'upto'> & { forkBoundary?: Seq }
+export function projectSpend(input: SpendInput): Omit<UsageView, 'context' | 'model'> {
   const counted = new Set([input.lane, ...(input.lanes ?? [])])
   const byLane = new Map<string, UsageTotals>()
   const totals = emptyTotals()
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   let usdMicros = 0
-  let credits = 0
+  let credits: number | string = 0
   let hasCredits = false
-  let creditsComplete = true
+  let missingCredits = 0
   let creditsGateway = true
   let hasBilling = false
   let reasoningComplete = true
-  let incompleteBilling = false
+  let missingBilling = 0
   let allGateway = true
   let allSubscription = true
-  let forkBoundary: Seq | undefined
+  let forkBoundary = input.forkBoundary
   let cacheHealth = initialCacheHealthState()
 
   for (const event of input.events) {
@@ -136,11 +164,11 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       usdMicros = 0
       credits = 0
       hasCredits = false
-      creditsComplete = true
+      missingCredits = 0
       creditsGateway = true
       hasBilling = false
       reasoningComplete = true
-      incompleteBilling = false
+      missingBilling = 0
       allGateway = true
       allSubscription = true
       continue
@@ -149,22 +177,33 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
     if (!counted.has(lane)) continue
     if (event.type !== 'cost/ledger') continue
     const row = event.data as CostLedger
-    if (seen.has(row.effectId)) continue
-    seen.add(row.effectId)
+    if (recordCostRow(row, event.seq, seen) === undefined) continue
     if (!row.adjustment || forkBoundary === undefined || row.adjustment.of > forkBoundary)
       addLaneShare(byLane, lane, row)
     if (row.adjustment) {
       if (forkBoundary !== undefined && row.adjustment.of <= forkBoundary) continue
-      if (hasCredits) credits += row.adjustment.delta
+      adjustUsageTokens(totals, row.adjustment)
+      if (row.adjustment.fillsCredits) {
+        hasCredits = true
+        missingCredits--
+        creditsGateway &&= row.creditSource === 'gateway'
+      }
+      if (row.adjustment.fillsBilling) {
+        hasBilling = true
+        missingBilling--
+        allGateway &&= row.billing?.source === 'gateway'
+        allSubscription &&= row.billing?.subscription === true
+      }
+      if (hasCredits) credits = addCredits(credits, row.adjustment.delta)
       if (hasBilling && row.adjustment.usdMicrosDelta !== undefined)
         usdMicros += row.adjustment.usdMicrosDelta
       continue
     }
     if (row.credits !== undefined) {
       hasCredits = true
-      credits += row.credits
+      credits = addCredits(credits, row.credits)
       creditsGateway &&= row.creditSource === 'gateway'
-    } else creditsComplete = false
+    } else missingCredits++
     totals.input += row.tokens.input
     totals.output += row.tokens.output
     totals.cacheRead += row.tokens.cacheRead
@@ -176,13 +215,13 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       usdMicros += row.billing.usdMicros
       allGateway &&= row.billing.source === 'gateway'
       allSubscription &&= row.billing.subscription
-    } else incompleteBilling = true
+    } else missingBilling++
   }
 
   const cost: Billing | undefined = hasBilling
     ? {
         usdMicros: Math.max(0, usdMicros),
-        source: allGateway && !incompleteBilling ? 'gateway' : 'estimated',
+        source: allGateway && missingBilling === 0 ? 'gateway' : 'estimated',
         subscription: allSubscription,
       }
     : undefined
@@ -191,15 +230,23 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
     ...(hasCredits
       ? {
           credits: {
-            amount: Math.max(0, credits),
-            source: creditsGateway && creditsComplete ? ('gateway' as const) : ('estimated' as const),
-            complete: creditsComplete,
+            amount: Math.max(0, Number(credits)),
+            source: creditsGateway && missingCredits === 0 ? ('gateway' as const) : ('estimated' as const),
+            complete: missingCredits === 0,
           },
         }
       : {}),
     reasoningComplete: seen.size > 0 && reasoningComplete,
-    billingComplete: hasBilling && !incompleteBilling,
+    billingComplete: hasBilling && missingBilling === 0,
     ...(cost ? { cost } : {}),
+    ...(Object.keys(cacheHealthView(cacheHealth)).length > 0 ? { cache: cacheHealthView(cacheHealth) } : {}),
+    ...laneShares(byLane, input.lane),
+  }
+}
+
+export function projectUsage(input: UsageProjectionInput): UsageView {
+  return {
+    ...projectSpend(input),
     context: {
       source: 'estimated',
       tokens: input.contextTokens,
@@ -214,7 +261,7 @@ export function projectUsage(input: UsageProjectionInput): UsageView {
       ...(input.settings ? { settings: input.settings } : {}),
       ...(input.model.maxTokens ? { maxTokens: input.model.maxTokens } : {}),
     },
-    ...(Object.keys(cacheHealthView(cacheHealth)).length > 0 ? { cache: cacheHealthView(cacheHealth) } : {}),
-    ...laneShares(byLane, input.lane),
   }
 }
+
+export { projectTreeSpend } from './tree-spend.js'

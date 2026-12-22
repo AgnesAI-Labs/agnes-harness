@@ -184,11 +184,18 @@ async function settingsHome(o: {
   let revision = 0
   for (const chat of o.chat ?? []) {
     const saved = await service.save({
-      providerId: 'deepseek',
+      providerId: 'openai-compatible',
       ...(chat.accountId ? { accountId: chat.accountId } : {}),
       baseUrl: chat.baseUrl,
       apiKey: TEST_KEY,
       model: 'deepseek-flash',
+      models: [
+        {
+          id: 'deepseek-flash',
+          name: 'DeepSeek Flash',
+          cost: { input: 0.27, output: 1.1, cacheRead: 0.07, cacheWrite: 0 },
+        },
+      ],
       expectedRevision: revision,
     })
     revision = saved.revision
@@ -418,7 +425,7 @@ describe('bench runner', () => {
     expect(report.routes).toEqual({
       source: 'settings',
       jev: { route: 'account-jev-side', model: JEV_MODEL.id },
-      chat: { route: 'deepseek', model: 'deepseek-flash' },
+      chat: { route: 'openai-compatible', model: 'deepseek-flash' },
     })
     const records = readRecords(dir)
     expect(records.map((x) => x.lane).sort()).toEqual(['default', 'jev'])
@@ -472,14 +479,14 @@ describe('bench runner', () => {
     // Other side calls never reach the cost the gates compare.
     const configured = await createConfigurationService({ home, profile: 'local-dev' }).profileInput()
     const chatPrice = configured.provider?.routes
-      ?.find((route) => route.route === 'deepseek')
+      ?.find((route) => route.route === 'openai-compatible')
       ?.models?.find((model) => model.id === 'deepseek-flash')?.cost
     if (!chatPrice) throw new Error('Saved chat model has no catalogue price')
     const ledgerCost = (lane: string) =>
       sideCalls(lane)
         .filter((e) => e.data.route !== 'account-jev-side')
         .reduce((sum, e) => {
-          expect(e.data).toMatchObject({ route: 'deepseek', model: 'deepseek-flash' })
+          expect(e.data).toMatchObject({ route: 'openai-compatible', model: 'deepseek-flash' })
           // Shutdown may interrupt a hint before usage arrives. The report prices its durable
           // token estimate with the saved model catalogue instead of treating missing billing as free.
           const tokens = e.data.tokens

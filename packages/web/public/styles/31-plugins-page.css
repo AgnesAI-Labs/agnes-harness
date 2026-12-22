@@ -75,17 +75,21 @@
     font-weight: normal;
   }
   .plugin-source-filter {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     display: flex;
     align-items: center;
   }
   .plugin-source-filter > select {
     width: auto;
-    min-width: 9rem;
-    padding-inline-end: 2.25rem;
+    min-width: 7.5rem;
+    max-width: 100%;
+    padding-inline-end: 2rem;
   }
   .plugins-page-resources[data-resource-tab="skills"] {
     align-content: start;
+    overflow-x: clip;
   }
   .plugins-page-resources[data-resource-tab="skills"] > .plugin-list {
     flex: none;
@@ -95,33 +99,33 @@
     min-height: 0;
     padding-block: var(--s16);
   }
-  /* The plugins page: tabs under the header, grouped rows, the catalog as a gallery. */
-  .plugins-page-tabs > .ant-tabs-nav {
+  /* The plugins page: opaque sticky tabs stay reachable while browsing long lists and preserve scroll per tab. */
+  .plugins-page-tabs {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .plugins-page-tabs > .agh-scroll-tabs-viewport {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: var(--agnes-bg-page);
+    border-bottom: 1px solid var(--agnes-line-subtle);
     margin-bottom: var(--s20, 1.25rem);
   }
-  .plugins-page-tabs .ant-tabs-tab-btn {
-    white-space: nowrap;
-  }
-  /* Keep six section labels readable; rc-tabs owns overflow rather than squeezing each label. */
-  @media (max-width: 767px) {
-    .plugins-page-tabs > .ant-tabs-nav .ant-tabs-nav-list {
-      flex: 0 0 auto;
-      width: max-content;
-      min-width: 0;
-    }
-    .plugins-page-tabs > .ant-tabs-nav .ant-tabs-tab {
-      flex: none;
-    }
-    .plugins-page-tabs > .ant-tabs-nav .ant-tabs-tab-btn {
-      width: auto;
-      overflow-wrap: normal;
-    }
-  }
   .plugins-page-panel {
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
+    max-width: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 1.75rem;
+    gap: 1.5rem;
+    overflow-x: clip;
+  }
+  .plugins-page-panel > [data-testid="plugin-browser"] {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
   .home-page-section-heading small,
   .plugins-page-summary {
@@ -141,6 +145,45 @@
   }
   .plugins-page-capability .agh-list-row-actions {
     color: var(--agnes-text-tertiary);
+    padding-inline-end: var(--s4);
+  }
+  .plugins-page-capability:hover .agh-list-row-actions {
+    color: var(--agnes-text-secondary);
+  }
+  .plugins-capability-status-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .plugins-capability-sep {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.125rem;
+  }
+  .plugins-capability-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.125rem;
+  }
+  .plugins-capability-status[data-attention="true"] {
+    color: var(--agnes-status-warning-text);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugins-capability-status[data-attention="true"]::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--agnes-status-warning-solid);
+  }
+  .plugins-capability-status[data-attention="true"]::after {
+    content: none;
   }
   .plugins-page-alias {
     margin-inline-start: var(--s8);
@@ -167,21 +210,23 @@
     padding: 0;
     font-size: inherit;
   }
-  /* A primary action with its alternatives: one button, split by a hairline. */
-  .plugins-page-split {
-    display: inline-flex;
+  /* Hold the action position as the active tab changes. */
+  .plugins-page-action-slot {
+    display: flex;
+    justify-content: end;
+    flex: 0 0 10rem;
+    inline-size: 10rem;
   }
-  .plugins-page-split > .agnes-ui-button:first-child {
-    border-start-end-radius: 0;
-    border-end-end-radius: 0;
+  .plugins-page-action-slot > *,
+  .plugins-page-action-slot .agh-menu-anchor,
+  .plugins-page-action-slot .agnes-ui-button {
+    inline-size: 100%;
   }
-  .plugins-page-split > :last-child .agnes-ui-button,
-  .plugins-page-split > .agnes-ui-button:last-child {
-    min-width: 0;
-    padding-inline: calc(var(--s4) * 1.5);
-    border-inline-start: 0.5px solid color-mix(in srgb, currentColor 35%, transparent);
-    border-start-start-radius: 0;
-    border-end-start-radius: 0;
+  .plugins-page-skill-action-slot:not([hidden]) {
+    display: contents;
+  }
+  .plugins-page-panel[hidden] {
+    display: none;
   }
   .plugins-page-toolbar {
     display: flex;
@@ -198,14 +243,17 @@
     flex: 1;
     margin: 0;
   }
-  /* The capability shortcuts read as one row and wrap instead of overflowing a narrow page. */
-  .plugins-page-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s8);
+  @media (max-width: 760px) {
+    .plugins-page-action-slot {
+      flex: 0 1 auto;
+      inline-size: auto;
+    }
   }
   .plugins-page-resources {
+    box-sizing: border-box;
+    width: 100%;
     min-width: 0;
+    max-width: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s16);
@@ -214,34 +262,38 @@
   .plugins-page-resources > .admin-notice[hidden] {
     display: none;
   }
-  .plugins-page-callout {
-    display: flex;
-    align-items: center;
-    gap: var(--s12);
-    padding: var(--s12) var(--s16);
-    border: 1px solid color-mix(in srgb, var(--agnes-brand-primary) 25%, var(--agnes-line-primary));
-    border-radius: var(--radius-card);
-    background: color-mix(in srgb, var(--agnes-brand-primary) 8%, var(--agnes-bg-surface));
+  /* Installed rows already speak through their live switch and the list-level retained-version note:
+     quiet the built-in origin label and visually suppress nominal ready/disabled/ready-with-history
+     status pills (without actions) while keeping historical-only and actionable or attention states visible. */
+  .plugin-row[data-tab="installed"] .agnes-plugin-source-badge--builtin {
+    padding-inline: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--agnes-text-tertiary);
+    font-weight: var(--font-weight-regular);
   }
-  .plugins-page-callout > div {
-    min-width: 0;
-    flex: 1;
-    display: grid;
-    gap: var(--s2);
-  }
-  .plugins-page-callout strong {
-    color: var(--agnes-text-primary);
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-medium, 500);
-  }
-  .plugins-page-callout span {
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-caption);
+  .plugin-row[data-tab="installed"]
+    .agnes-plugin-primary-status:is(
+      [data-reason="ready"],
+      [data-reason="disabled"],
+      [data-reason="ready-with-history"]
+    ):not([data-has-action="true"]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .plugins-page-gallery {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.875rem), 1fr));
     gap: var(--s12);
+    contain: layout style;
+  }
+  /* Keep native wheel scrolling smooth as cards pass beneath a stationary pointer. */
+  [data-plugin-tab="market"][data-wheel-scrolling] * {
+    transition-duration: 0s !important;
   }
   .plugins-page-gallery-tail {
     height: 1px;
@@ -254,7 +306,9 @@
     gap: var(--s8);
   }
   .plugins-page-card.community-market-card {
-    height: 16.5rem;
+    height: 14.5rem;
+    content-visibility: auto;
+    contain-intrinsic-block-size: 14.5rem;
     grid-template-rows: auto minmax(0, 1fr) auto auto;
     overflow: hidden;
   }
@@ -263,8 +317,8 @@
     align-self: start;
     overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow-wrap: anywhere;
   }
   .community-market-card > .agh-meta-text,
@@ -281,47 +335,67 @@
     white-space: normal;
   }
   .community-market-description {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    line-height: 1.7;
+    line-height: 1.65;
   }
-  .community-market-facts {
-    display: grid;
-    gap: var(--s12);
-    margin-block: var(--s24);
-  }
-  .community-market-facts > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-    gap: var(--s12);
-  }
-  .community-market-facts dt {
-    color: var(--agnes-text-secondary);
-  }
-  .community-market-facts dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .community-market-facts .community-market-verdict {
+  .community-market-version-picker {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s12);
+    padding: var(--s10, 0.625rem) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .community-market-version-picker > .agnes-ui-select {
+    min-width: 8rem;
+  }
+  .community-market-verdict {
+    display: inline-flex;
+    align-items: center;
     flex-wrap: wrap;
     gap: var(--s8);
   }
   .community-market-compatibility {
-    margin-block-start: var(--s24);
-    color: var(--agnes-text-secondary);
+    display: grid;
+    gap: 0.375rem;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
   }
-  /* Header, summary, footer, and the optional failed-check line under the footer. */
+  .community-market-compatibility > p {
+    margin: 0;
+  }
+  /* App-Store / Raycast-Store Sequoia Market Card: squircle icon, crisp 2-line summary, tucked footer meta & soft-tinted install pill. */
   .plugins-page-card {
     min-width: 0;
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
-    gap: var(--s10, 0.625rem);
-    padding: var(--s16);
-    border: 1px solid var(--agnes-line-primary);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    gap: 0.6875rem;
+    padding: 1.0625rem 1.125rem;
+    border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    transition:
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast);
+  }
+  .plugins-page-card:hover {
+    border-color: var(--agnes-line-primary);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card-hover);
   }
   .plugins-page-card > header {
     min-width: 0;
@@ -329,15 +403,27 @@
     align-items: center;
     gap: var(--s12);
   }
+  .plugins-page-card > header > .agh-icon-tile {
+    width: 2.375rem;
+    height: 2.375rem;
+    border-radius: var(--radius-md);
+  }
+  .plugins-page-card > header > .agh-icon-tile > svg {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
   .plugins-page-card > header > div {
     min-width: 0;
     display: grid;
+    gap: 1px;
   }
   .plugins-page-card h3 {
     min-width: 0;
     margin: 0;
-    font-size: var(--font-size-body);
+    font-size: 0.90625rem;
     font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.015em;
+    line-height: 1.35;
   }
   /* The title is a button: as a block it can clip one line and keep the ellipsis, like an agent
      card's heading. An inline-flex button would clip the text without drawing the ellipsis. */
@@ -354,19 +440,107 @@
   .plugins-page-card > p {
     margin: 0;
     display: -webkit-box;
+    align-self: start;
     overflow: hidden;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
-    line-height: 1.6;
+    line-height: 1.55;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
   .plugins-page-card > footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--s8);
+    padding-top: var(--s2);
+  }
+  .plugins-page-card > footer:has(.plugins-page-version-chip[data-open="true"]) {
+    flex-wrap: wrap;
+    align-items: flex-end;
+  }
+  .plugins-page-card-footer-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem var(--s8);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .plugins-page-version-chip {
+    display: inline-flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .plugins-page-version-chip[data-open="true"] {
+    width: 100%;
+  }
+  .plugins-page-version-chip > .agh-disclosure-summary {
+    width: fit-content;
+    max-width: 100%;
+    min-height: 1.5rem;
+    padding: 0 var(--s8);
+    gap: var(--s4);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-pill);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    transition:
+      background-color var(--transition-fast),
+      color var(--transition-fast);
+  }
+  .plugins-page-version-chip > .agh-disclosure-summary:hover {
+    background: var(--agnes-bg-hover);
+    color: var(--agnes-text-primary);
+  }
+  .plugins-page-version-chip > .agh-expand-track > .agh-expand-clip > .agh-disclosure-body {
+    padding-top: var(--s8);
+  }
+  .plugins-page-version-chip label {
+    display: flex;
+    align-items: center;
+    gap: var(--s8);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .plugins-page-version-chip .plugin-version-picker {
+    flex: 1 1 auto;
+    min-width: 6.5rem;
+  }
+  .plugins-page-install-pill.agh-btn {
+    flex: 0 0 auto;
+    height: 1.75rem;
+    min-height: 1.75rem;
+    padding: 0 0.875rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill);
+    background: var(--agnes-action-soft-bg);
+    color: var(--agnes-action-soft-text);
+    box-shadow: none;
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+  }
+  .plugins-page-install-pill.agh-btn:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--agnes-action-soft-hover);
+    color: var(--agnes-action-soft-text);
+    box-shadow: none;
+  }
+  .plugins-page-install-pill.agh-btn:disabled {
+    border-color: transparent;
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-tertiary);
+    box-shadow: none;
+  }
+  @supports (corner-shape: squircle) {
+    .plugins-page-install-pill.agh-btn {
+      corner-shape: round;
+    }
   }
   .dialog-step,
   .form-hint {
@@ -394,7 +568,175 @@
   .plugin-detail-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: var(--s8);
+  }
+  .plugin-detail-actions > .agh-tooltip-anchor {
+    display: inline-flex;
+    align-items: center;
+  }
+  .plugin-detail-actions > .agh-btn,
+  .plugin-detail-actions > .agh-tooltip-anchor > .agh-btn {
+    height: var(--control-height-form);
+    min-height: var(--control-height-form);
+    padding-inline: var(--s12);
+  }
+  .plugin-overview-capabilities {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8) var(--s16);
+    min-height: var(--row-min-height);
+    box-sizing: border-box;
+    padding: var(--s10) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-overview-capabilities > h3 {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugin-overview-capability-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s8);
+  }
+  .plugin-overview-capability-empty {
+    margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+  }
+  /* Unified Apple-style review sections, notes, detail cards, and source forms. */
+  .plugin-review-section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.375rem;
+    min-width: 0;
+  }
+  .plugin-review-heading {
+    margin: 0;
+    padding-inline-start: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugin-review-link {
+    justify-self: start;
+    padding-inline: var(--s4);
+    color: var(--agnes-brand-primary);
+    font-size: var(--font-size-xs);
+    text-decoration: none;
+  }
+  .plugin-review-link:hover {
+    text-decoration: underline;
+  }
+  .plugin-review-callout {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--s10);
+    padding: var(--s10) var(--s12);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-control);
+    background: var(--agnes-bg-subtle);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.55;
+  }
+  .plugin-review-callout[data-tone="verified"] {
+    border-color: var(--agnes-status-success-border);
+    background: var(--agnes-status-success-bg);
+    color: var(--agnes-status-success-text);
+  }
+  .plugin-review-callout[data-tone="warning"] {
+    border-color: var(--agnes-status-warning-border);
+    background: var(--agnes-status-warning-bg);
+    color: var(--agnes-status-warning-text);
+  }
+  .plugin-review-callout-icon {
+    margin-top: 2px;
+    color: var(--agnes-text-tertiary);
+  }
+  .plugin-review-callout[data-tone="verified"] > .plugin-review-callout-icon,
+  .plugin-review-callout[data-tone="warning"] > .plugin-review-callout-icon {
+    color: currentColor;
+  }
+  .plugin-review-callout-body {
+    display: grid;
+    gap: var(--s4);
+    min-width: 0;
+  }
+  .plugin-review-callout-body > p {
+    margin: 0;
+    padding-inline: 0;
+    color: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    overflow-wrap: anywhere;
+  }
+  .plugin-review-callout-body > .plugin-review-link {
+    padding-inline: 0;
+  }
+  .plugin-review-note,
+  .plugin-review-footnote {
+    margin: 0;
+    padding-inline: var(--s4);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .plugin-review-footnote {
+    color: var(--agnes-text-tertiary);
+  }
+  .plugin-review-empty {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+  }
+  .plugin-detail-copy-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8);
+    padding-top: var(--s8);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .plugin-docs-summary {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.65;
+  }
+  .plugin-purpose-card {
+    display: grid;
+    gap: var(--s8);
+    padding: var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .plugin-purpose-card > h3 {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+  }
+  .plugin-purpose-card > p {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
   }
   .admin-detail-actions[hidden] {
     display: none;
@@ -468,6 +810,22 @@
     padding: 0;
     border: 0;
   }
+  .capability-editor-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .capability-editor-card .agh-field,
+  .capability-editor-card .agnes-settings-input {
+    width: 100%;
+    max-width: none;
+  }
   .capability-form-columns {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -476,35 +834,35 @@
   /* Plugin and capability details share one field grid: one field per row, its label beside its
      value. Some markup wraps each pair in a div and some leaves dt/dd bare; a wrapper spans both
      tracks and repeats them, so neither shape nests a value inside the label column. */
-  :is(.plugin-facts, .capability-facts) {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) {
     display: grid;
     grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr);
     gap: var(--s8) var(--s12);
   }
-  :is(.plugin-facts, .capability-facts) > div {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) > div {
     grid-column: 1 / -1;
     display: grid;
     grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr);
     gap: var(--s12);
     min-width: 0;
   }
-  .capability-facts {
+  .capability-facts:not(.agh-fact-list) {
     margin: 0;
     font-size: var(--font-size-sm);
   }
-  :is(.plugin-facts, .capability-facts) dt {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) dt {
     min-width: 0;
     overflow-wrap: anywhere;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
-  :is(.plugin-facts, .capability-facts) dd {
+  :is(.plugin-facts, .capability-facts):not(.agh-fact-list) dd {
     margin: 0;
     min-width: 0;
     overflow-wrap: anywhere;
   }
   /* Monospace belongs to the secret reference only; ordinary prose keeps the body face. */
-  .capability-facts dd[translate="no"] {
+  .capability-facts:not(.agh-fact-list) dd[translate="no"] {
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
   }
@@ -567,9 +925,6 @@
     .plugins-page-summary {
       display: none;
     }
-    .plugins-page-callout {
-      flex-wrap: wrap;
-    }
     .capability-form-columns {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -626,13 +981,13 @@
   .plugins-page-hosted > dialog[data-presentation="page"] .plugin-dialog-form > .dialog-heading {
     display: none;
   }
-  /* With the title in the page header, the main switch sits at the end of the version line. */
+  /* With the title in the page header, version metadata, toggle switch and summary read as one cohesive header block. */
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    column-gap: var(--s12);
-    padding-top: 0;
+    gap: 0.375rem var(--s16);
+    padding: 0 0 var(--s16);
   }
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > * {
     grid-column: 1 / -1;
@@ -640,11 +995,35 @@
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-heading {
     grid-column: 2;
     grid-row: 1;
+    display: flex;
+    align-items: center;
   }
   .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-version {
     grid-column: 1;
     grid-row: 1;
     margin: 0;
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+  }
+  .plugins-page-hosted
+    > dialog[data-presentation="page"]
+    .admin-detail-head
+    > p:not(.plugin-detail-version):not(.plugin-detail-state) {
+    margin: 0;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.55;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-head > .plugin-detail-state {
+    margin: 0;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .admin-detail-scroll {
+    padding: 0;
+  }
+  .plugins-page-hosted > dialog[data-presentation="page"] .ant-tabs-nav {
+    margin-bottom: var(--s16);
   }
 
   /* A check that stopped: one line under the card, with its retry. */
@@ -702,7 +1081,25 @@
   .install-review .agnes-settings-item-description {
     overflow-wrap: anywhere;
   }
-  .install-review-technical :is(dd, li, p, code) {
+  .install-review-data-use-card {
+    margin: 0;
+    padding: var(--s12) var(--s16);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .install-review-technical-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+  }
+  .install-review-technical :is(code, pre) {
     min-width: 0;
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--font-size-xs);
@@ -726,7 +1123,7 @@
     position: sticky;
     bottom: 0;
     flex-wrap: wrap;
-    background: var(--agnes-bg-app-content);
+    background: var(--agnes-bg-page);
   }
 }
 /* The explicit install window shares the same theme and content review primitives. */
@@ -758,6 +1155,9 @@
   .skill-import-files {
     max-height: 16rem;
     overflow: auto;
+    margin: 0;
+    padding: 0;
+    list-style: none;
     overflow-wrap: anywhere;
   }
   .skill-candidates {
@@ -791,6 +1191,16 @@
   }
   .skill-candidates-list > li {
     min-width: 0;
+  }
+  .skill-import-files > li {
+    padding: 0.375rem 0;
+    color: var(--agnes-text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  .skill-import-files > li + li {
+    border-top: 1px solid var(--agnes-line-subtle);
   }
   .agh-btn.skill-candidate {
     width: 100%;
@@ -864,5 +1274,31 @@
   .external-lifecycle-launch {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .source-dialog-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s12);
+    min-width: 0;
+    padding: var(--s16) var(--s20);
+    border: 1px solid var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: var(--agnes-bg-group);
+    box-shadow: var(--agnes-card-highlight), var(--shadow-card);
+  }
+  .source-dialog-card .form-field {
+    display: grid;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+  .source-dialog-card .form-field > span {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+  .source-dialog-card .agh-field,
+  .source-dialog-card .agnes-settings-input {
+    width: 100%;
+    max-width: none;
   }
 }

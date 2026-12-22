@@ -2,6 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PARSER_VERSION as HOST_PARSER_VERSION } from '@agnes/ai'
 import { loadPrompt, operations, presets } from '@agnes/code'
 import { fakeProvider, textTurn } from '@agnes/core/testkit'
 import { createTestHost, runOnce } from '@agnes/host/testkit'
@@ -9,9 +10,6 @@ import type { RequestBody, RouteDecl } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 
 const dirs: string[] = []
-// createTestHost binds the production AI parser contract. Core's lower-level fakeProvider defaults
-// to its own parser fixture, so Host integration cases must name the contract they are exercising.
-const HOST_PARSER_VERSION = '3'
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })

@@ -6,7 +6,7 @@ const fence = (language: string, body: string): string => `\`\`\`${language}\n${
 /** Converts a redacted Agnes ledger to the portable ShareGPT conversation document. */
 export function exportShareGpt(
   events: EventEnvelope[],
-  opts: { tools?: 'role' | 'inline'; id?: string } = {},
+  opts: { tools?: 'role' | 'inline'; id?: string; redactText?: (text: string) => string } = {},
 ): Uint8Array {
   const mode = opts.tools ?? 'role'
   const transcript = toTranscript(events)
@@ -46,6 +46,9 @@ export function exportShareGpt(
         conversations.push({ from: 'system', value: item.text })
         break
     }
+  }
+  if (opts.redactText) {
+    for (const row of conversations) row.value = opts.redactText(row.value)
   }
   return new TextEncoder().encode(
     `${JSON.stringify({ id: opts.id ?? transcript.sessionKey, conversations }, null, 2)}\n`,

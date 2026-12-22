@@ -4,6 +4,11 @@ import type { PageSessionMeta, WorkspaceEntry } from '@agnes/protocol'
 import { mountRegion } from '@agnes/web-ui'
 import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  type ChannelCaller,
+  registerChannelCaller,
+  resetChannelBindingsRuntime,
+} from '../src/channels/draft-channel-state.js'
 import { SessionNavigation } from '../src/navigation.js'
 import { bindNavigationHistory } from '../src/navigation-history.js'
 import {
@@ -28,6 +33,7 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
   document.body.replaceChildren()
   sessionInventory.reset()
+  resetChannelBindingsRuntime()
   sidebarGrouping.reset()
   resetCollapsedGroups()
   resetExpandedGroups()
@@ -244,13 +250,37 @@ describe('session navigation', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('flattens the list, drops the group headings and reads the whole list once', async () => {
+  it('flattens the list, keeps the channel icon before its title, and reads the whole list once', async () => {
     sidebarGrouping.setGrouping('list')
     const { list } = bind([row('one'), row('two')])
+    const provider = { extension: 'fixture/feishu', manifest: { id: 'feishu', displayName: 'Feishu' } }
+    const channelCall = async (method: string) => {
+      if (method === 'channels.availability') return { providers: [provider] }
+      if (method !== 'channels.overview') throw new Error(`unexpected ${method}`)
+      return {
+        channels: [
+          {
+            provider,
+            instances: [
+              {
+                bindings: [
+                  { sessionId: 'two', sessionTitle: '会话 two', label: 'Feishu peer', state: 'active' },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    cleanups.push(registerChannelCaller(channelCall as ChannelCaller))
     const host = mount(
       <SessionNavigation options={options([row('one')], [workspace('/workspace', '主工作区')])} t={zhT} />,
     )
-    await vi.waitFor(() => expect(host.querySelector('[data-session="two"]')).not.toBeNull())
+    await vi.waitFor(() => {
+      const icon = host.querySelector('[data-session="two"] [data-testid="session-channel-badge"]')
+      expect(icon?.getAttribute('aria-label')).toBe('Feishu')
+      expect(icon?.nextElementSibling?.classList.contains('session-title')).toBe(true)
+    })
     expect(host.querySelector('[data-testid="session-inventory"]')).not.toBeNull()
     expect(host.querySelector('.workspace-group')).toBeNull()
     expect(host.querySelector('.session-workspace-label')?.textContent).toBe('主工作区')
@@ -283,28 +313,64 @@ describe('session navigation', () => {
     ).toEqual(['active-later', 'created-later'])
   })
 
-  it('renders pinned and chats as peer sections inside the workspace list', async () => {
+  it('groups pinned, temporary and channel chats in the full-list view', async () => {
     const chats: WorkspaceEntry = { ...workspace('/chats', 'chats'), kind: 'chats' }
+    const provider = { extension: 'fixture/feishu', manifest: { id: 'feishu', displayName: 'Feishu' } }
+    const channelCall = async (method: string) => {
+      if (method === 'channels.availability') return { providers: [provider] }
+      if (method !== 'channels.overview') throw new Error(`unexpected ${method}`)
+      return {
+        channels: [
+          {
+            provider,
+            instances: [
+              {
+                bindings: [
+                  {
+                    sessionId: 'channel',
+                    sessionTitle: '会话 channel',
+                    label: 'Feishu peer',
+                    state: 'active',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+    }
+    cleanups.push(registerChannelCaller(channelCall as ChannelCaller))
     sessionInventory.setMode('all')
     bind([
       row('pinned', { cwd: '/workspace', pinnedAt: '2026-10-02T00:00:00.000Z' }),
       row('chat', { cwd: '/chats' }),
+      row('channel', { cwd: '/chats' }),
+      row('archived', { cwd: '/workspace', archived: true }),
       row('one', { cwd: '/workspace' }),
     ])
     const input = options([], [workspace('/workspace', '主工作区'), chats])
     const leading = mount(<SessionNavigation leading options={input} t={zhT} />)
     const main = mount(<SessionNavigation options={input} t={zhT} />)
-    await vi.waitFor(() => expect(main.querySelector('[data-session="chat"]')).not.toBeNull())
+    await vi.waitFor(() =>
+      expect(main.querySelector('[data-section="channel-chats"] [data-session="channel"]')).not.toBeNull(),
+    )
+    expect(main.querySelector('[data-section="chats"] [data-session="chat"]')).not.toBeNull()
+    expect(main.querySelectorAll('[data-session="channel"]')).toHaveLength(1)
     // 分组视图的前置槽位不再渲染第二份列表。
     expect(leading.innerHTML).toBe('')
     expect(main.querySelector('[data-testid="session-inventory"]')).not.toBeNull()
     const sections = [...main.querySelectorAll<HTMLElement>('.sidebar-section')]
-    expect(sections.map((section) => section.dataset.section)).toEqual(['pinned', 'workspaces', 'chats'])
+    expect(sections.map((section) => section.dataset.section)).toEqual([
+      'pinned',
+      'workspaces',
+      'chats',
+      'channel-chats',
+    ])
     expect(
       [...main.querySelectorAll('.sidebar-section > .workspace-heading-row .workspace-name')].map(
         (node) => node.textContent,
       ),
-    ).toEqual(['置顶', '项目', '临时会话'])
+    ).toEqual(['置顶', '项目', '临时会话', '渠道会话'])
     expect(
       [...main.querySelectorAll('.workspace-group .workspace-name')].map((node) => node.textContent),
     ).toEqual(['主工作区'])
@@ -313,6 +379,10 @@ describe('session navigation', () => {
     expect(projects.querySelector('[data-session="pinned"]')).toBeNull()
     expect(projects.querySelector('[data-session="chat"]')).toBeNull()
     expect(projects.querySelector('[data-session="one"]')).not.toBeNull()
+
+    sessionInventory.setMode('archived')
+    await vi.waitFor(() => expect(main.querySelector('[data-section="channel-chats"]')).toBeNull())
+    expect(main.querySelector('[data-session="archived"]')).not.toBeNull()
   })
 
   it('keeps pinned and chats rows above the flat list in single-list mode', async () => {

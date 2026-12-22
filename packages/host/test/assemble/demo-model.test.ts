@@ -52,6 +52,7 @@ it('runs the fresh local-dev demo through registry and provider without credenti
   })
   try {
     expect(built.provider.models().some((model) => model.id === 'demo-model')).toBe(true)
+    expect(built.provider.catalogPricing?.('demo', 'demo-model')).toBeUndefined()
     for (let turn = 0; turn < 2; turn++) {
       const events = []
       for await (const event of built.provider.infer(fakeRequest({ route: 'demo', model: 'demo-model' }), {

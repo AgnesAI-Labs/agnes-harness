@@ -1,4 +1,4 @@
-import { revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
+import { homeNavigation, revokeContributionOwner, updateContributionAvailability } from '@agnes/web-client'
 import {
   normalizeRuntimeError,
   type PluginRuntimeError,
@@ -18,10 +18,12 @@ import type {
 } from './reconcile/contracts.js'
 import { createReconcileLifecycle } from './reconcile/lifecycle.js'
 import { createRosterNavigation } from './reconcile/navigation.js'
+import { activationPlan, isRealBrowser, isSidebarModule, orderedModules } from './reconcile/priority.js'
 import { validDocumentAdmission } from './reconcile/roster.js'
 import { prepareDocumentStyles } from './reconcile/styles.js'
 
 const DEFAULT_TIMEOUTS = { import: 15_000, styles: 15_000, apply: 15_000, dispose: 5_000 }
+const AUTHORITY_RETRY_DELAYS = [1000, 2000, 5000]
 type ReloadHint = { packageId: string; revision: string }
 type ReloadPlan = {
   hints: ReadonlyMap<string, ReloadHint>
@@ -75,10 +77,14 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   let generation = 0
   let disposed = false
   const startedExceptions = new Map<string, ReadyClientModule>()
+  const startedAdditive = new Map<string, ReadyClientModule>()
+  const retiredAdditive = new Set<string>()
+  let additiveReloadNotice = false
   let reloadRequired = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryIdentity: string | undefined
-  let retryAttempt = 0
+  let presentationRetryAttempt = 0
+  let additiveRetryAttempt = 0
   const pendingReloads = new Map<string, ReloadHint>()
   let blockedPackages = new Set<string>()
   ctx.effect(() => () => {
@@ -146,6 +152,11 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
   function fail(rowId: string, state: PackageState, stage: RuntimeErrorStage): void {
     navigation.remove(rowId)
     revokeContributionOwner(registrationOwner(rowId, state))
+    if (startedAdditive.has(rowId) && state.target?.documentAdmission.kind === 'approved-additive') {
+      stopVisibleStyles(state)
+      retiredAdditive.add(rowId)
+      source.reloadRequired?.('mount-failed')
+    }
     setPhase(rowId, state, 'failed', {
       ...normalizeRuntimeError(stage, undefined, (key) => locale?.t(key) ?? key),
       ...(state.target?.presentationRoles ? { roles: [...state.target.presentationRoles] } : {}),
@@ -181,6 +192,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     identity: () => source.identity?.(),
     beginImport(rowId, target) {
       if (target.documentAdmission.kind === 'approved-presentation') startedExceptions.set(rowId, target)
+      if (target.documentAdmission.kind === 'approved-additive') startedAdditive.set(rowId, target)
     },
     ctx,
     registry,
@@ -308,9 +320,46 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       })
       if (reloadRequired) source.reloadRequired?.()
     }
-    if (!reloadRequired && !roster.presentationUnavailable) return { ...roster, modules }
+    if (!roster.additiveUnavailable && startedAdditive.size) {
+      const byRow = new Map(modules.map((mod) => [rowKey(mod), mod]))
+      for (const [rowId, previous] of startedAdditive) {
+        if (retiredAdditive.has(rowId)) continue
+        const next = byRow.get(rowId)
+        if (
+          next?.documentAdmission.kind !== 'approved-additive' ||
+          previous.documentAdmission.kind !== 'approved-additive' ||
+          next.documentAdmission.bindingDigest !== previous.documentAdmission.bindingDigest ||
+          next.documentAdmission.approvedAt !== previous.documentAdmission.approvedAt ||
+          next.contentDigest !== previous.contentDigest ||
+          next.clientId !== previous.clientId ||
+          next.binding?.activationId !== previous.binding?.activationId ||
+          next.binding?.profileId !== previous.binding?.profileId ||
+          next.revision !== previous.revision ||
+          next.entryUrl !== previous.entryUrl ||
+          JSON.stringify(next.styleUrls) !== JSON.stringify(previous.styleUrls) ||
+          JSON.stringify(next.homeEntries) !== JSON.stringify(previous.homeEntries)
+        ) {
+          retiredAdditive.add(rowId)
+          additiveReloadNotice = true
+        }
+      }
+    }
+    const selected = modules.filter((mod) => {
+      if (retiredAdditive.has(rowKey(mod))) return false
+      switch (mod.documentAdmission.kind) {
+        case 'release':
+          return true
+        case 'approved-additive':
+          return !roster.additiveUnavailable
+        case 'approved-presentation':
+          return !reloadRequired && !roster.presentationUnavailable
+        default:
+          return false
+      }
+    })
+    if (!reloadRequired && !roster.presentationUnavailable) return { ...roster, modules: selected }
     const { application: _application, ...facts } = roster
-    return { ...facts, modules: modules.filter((mod) => mod.documentAdmission.kind === 'release') }
+    return { ...facts, modules: selected }
   }
 
   function projectBlockedStatuses(roster: ClientRoster): void {
@@ -340,9 +389,18 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
    * returns as soon as the work is enqueued: planning never awaits an import, a stylesheet fetch,
    * an apply or a teardown, so one slow module cannot delay another module's change.
    */
-  function plan(roster: ClientRoster, reloads?: ReloadPlan): Promise<void>[] {
+  function plan(roster: ClientRoster, reloads?: ReloadPlan, additiveOnly = false): Promise<void>[] {
     const wanted = new Map(roster.modules.map((mod) => [rowKey(mod), mod]))
-    const blockedRows = migrateRosterAliases(roster.rowAliases, wanted)
+    const aliases = new Map(Object.entries(roster.rowAliases ?? {}))
+    const additiveAliases = new Set<string>()
+    for (const [oldId, newId] of aliases) {
+      if (wanted.get(newId)?.documentAdmission.kind === 'approved-additive') additiveAliases.add(newId)
+      if (wanted.get(oldId)?.documentAdmission.kind === 'approved-additive') additiveAliases.add(oldId)
+      if (additiveAliases.has(newId) || additiveAliases.has(oldId) || startedAdditive.has(oldId))
+        aliases.delete(oldId)
+    }
+    const blockedRows = migrateRosterAliases(Object.fromEntries(aliases), wanted)
+    for (const id of additiveAliases) blockedRows.add(id)
     // A generation rebuild can withdraw executable rows before their replacement is ready.
     // Keep only their host-owned declarations; old module authority is still revoked below.
     const transitioning = new Set(
@@ -361,10 +419,13 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
         )
         .map(([id]) => id),
     )
-    navigation.retain(new Set([...wanted.keys(), ...suspended].filter((id) => !blockedRows.has(id))))
+    if (!additiveOnly)
+      navigation.retain(new Set([...wanted.keys(), ...suspended].filter((id) => !blockedRows.has(id))))
     const waits: Promise<void>[] = []
     // Packages removed from the roster: dispose, cascading registration removal; keep the module record resident.
     for (const [rowId, state] of packages) {
+      if (additiveOnly && (state.active ?? state.target)?.documentAdmission.kind !== 'approved-additive')
+        continue
       if (
         (!wanted.has(rowId) || blockedRows.has(rowId)) &&
         (state.rosterPresent || state.cleanupPending) &&
@@ -372,8 +433,12 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       ) {
         state.rosterPresent = false
         const removalEpoch = ++state.epoch
+        const preserveFailure = retiredAdditive.has(rowId) && state.phase === 'failed'
         const previous = state.active ?? state.target
-        const declaration = previous && navigation.describe(previous)
+        const declaration =
+          previous?.documentAdmission.kind !== 'approved-additive' && previous
+            ? navigation.describe(previous)
+            : undefined
         state.target = undefined
         stopVisibleStyles(state)
         state.cleanup = {
@@ -384,7 +449,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
         state.fiber = undefined
         state.styles = undefined
         state.active = undefined
-        setPhase(rowId, state, 'stopping')
+        if (!preserveFailure) setPhase(rowId, state, 'stopping')
         // Revoke immediately. The disposer below may be slow or reject, and neither case may
         // leave a stale module registration rendering in the page.
         try {
@@ -395,7 +460,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           console.warn('[client-modules] 名册撤回时回收模块注册项失败')
         }
         if (!state.cleanupPending) {
-          setPhase(rowId, state, 'idle')
+          if (!preserveFailure) setPhase(rowId, state, 'idle')
           continue
         }
         state.cleanupQueued = true
@@ -403,6 +468,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           state.cleanupQueued = false
           const cleaned = await disposeCleanup(rowId, state)
           if (state.epoch !== removalEpoch) return
+          if (preserveFailure) return
           if (cleaned)
             blockedRows.has(rowId) ? fail(rowId, state, 'row-alias') : setPhase(rowId, state, 'idle')
           else fail(rowId, state, 'dispose')
@@ -417,7 +483,13 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       fail(rowId, state, 'row-alias')
     }
     if (!reloads) return waits
-    for (const [rowId, mod] of wanted) {
+    let previousAdditive: Promise<void> | undefined
+    const prioritizeNav = isRealBrowser()
+    const entries = orderedModules(wanted, prioritizeNav)
+    const homeEntryWaits: Promise<void>[] = []
+    const navWaits: Promise<void>[] = []
+    for (const [rowId, mod] of entries) {
+      const isAdditive = mod.documentAdmission.kind === 'approved-additive'
       if (blockedRows.has(rowId)) continue
       const state = stateOf(rowId)
       state.rosterPresent = true
@@ -444,7 +516,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           (previous.revision !== mod.revision || previous.contentDigest !== mod.contentDigest))
       )
         importUrls.invalidate(mod.entryUrl)
-      const declaration = navigation.describe(mod)
+      const declaration = isAdditive ? undefined : navigation.describe(mod)
       if (
         mod.binding &&
         state.active?.binding &&
@@ -464,6 +536,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           if (state.active) removeOwner(registrationOwner(rowId, state))
         }
         if (
+          declaration &&
           state.phase !== 'failed' &&
           navigation.prepare(
             rowId,
@@ -483,9 +556,19 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       }
       // Exact same-authority HMR can keep the mounted release until replacement is ready.
       state.retainsMountedDuringAttempt = unchanged
-      const applied = applyTarget(rowId, state, mod)
+      const { gates, deferOffscreen } = activationPlan(mod, forced, prioritizeNav, homeEntryWaits, navWaits)
+      // Start code/style preparation independently, but assign global registration seats in order.
+      if (isAdditive) previousAdditive ??= Promise.allSettled(waits).then(() => {})
+      const applied = applyTarget(rowId, state, mod, gates, isAdditive ? previousAdditive : undefined)
+      if (isAdditive) previousAdditive = Promise.allSettled([previousAdditive, applied]).then(() => {})
       if (forced) reloads.work.set(mod, applied)
-      waits.push(applied)
+      // Additive registration already waits for the release modules. Never feed it back into their gates.
+      if (prioritizeNav && !isAdditive) {
+        if (mod.homeEntries?.length) homeEntryWaits.push(applied)
+        else if (isSidebarModule(mod)) navWaits.push(applied)
+      }
+      if (!deferOffscreen) waits.push(applied)
+      else void applied.catch(() => undefined)
     }
     return waits
   }
@@ -536,6 +619,7 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
           // An unreadable grant is not a withdrawal. Suspend exceptions and pending targets,
           // retaining their imported identities for verification when authority can be read again.
           presentationUnavailable: 'roster',
+          additiveUnavailable: 'unavailable',
           modules: [...packages.values()].flatMap(({ active, phase }) =>
             phase === 'active' && active?.documentAdmission.kind === 'release' ? [active] : [],
           ),
@@ -544,10 +628,27 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
       )
       const reloads: ReloadPlan = { hints: new Map(pendingReloads), deferred: new Set(), work: new Map() }
       const waits = plan(roster, raw ? reloads : undefined)
+      if (additiveReloadNotice) {
+        additiveReloadNotice = false
+        const page = homeNavigation.getSnapshot()
+        if (page) {
+          for (const rowId of retiredAdditive) {
+            const row = startedAdditive.get(rowId)
+            if (
+              row &&
+              (!page.pageRef || page.pageRef === `${row.packageId}#${page.id}`) &&
+              row.homeEntries?.some(({ id }) => id === page.id)
+            ) {
+              homeNavigation.close()
+              break
+            }
+          }
+        }
+        source.reloadRequired?.()
+      }
       source.commit?.(roster)
       projectBlockedStatuses(roster)
-      if (raw && !raw.presentationUnavailable) retryAttempt = 0
-      else retryAuthorityRead(request, identity)
+      retryAuthorityRead(request, identity, raw)
       return raw && reloads.hints.size ? [...waits, settleReloads(request, identity, roster, reloads)] : waits
     })
     planning = commit.then(
@@ -599,11 +700,25 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     )
   }
 
-  function retryAuthorityRead(request: number, identity: string | undefined): void {
-    if (reloadRequired || source.available?.() !== true) return
-    const delay = [1000, 2000, 5000][retryAttempt]
+  function retryAuthorityRead(
+    request: number,
+    identity: string | undefined,
+    roster: ClientRoster | undefined,
+  ): void {
+    const presentationUnavailable = !roster || roster.presentationUnavailable !== undefined
+    const additiveUnavailable = !roster || roster.additiveUnavailable === 'unavailable'
+    if (!presentationUnavailable) presentationRetryAttempt = 0
+    if (!additiveUnavailable) additiveRetryAttempt = 0
+    if (source.available?.() !== true) return
+    const presentationDelay = presentationUnavailable
+      ? AUTHORITY_RETRY_DELAYS[presentationRetryAttempt]
+      : undefined
+    const additiveDelay = additiveUnavailable ? AUTHORITY_RETRY_DELAYS[additiveRetryAttempt] : undefined
+    // One read checks both authorities. Keep the legacy cadence when both need a retry.
+    const delay = presentationDelay ?? additiveDelay
     if (delay === undefined) return
-    retryAttempt++
+    if (presentationDelay !== undefined) presentationRetryAttempt++
+    if (additiveDelay !== undefined) additiveRetryAttempt++
     retryTimer = setTimeout(() => {
       retryTimer = undefined
       if (disposed || request !== generation || identity !== source.identity?.() || !source.available?.())
@@ -637,7 +752,8 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
     const identity = source.identity?.()
     if (identity !== retryIdentity) {
       retryIdentity = identity
-      retryAttempt = 0
+      presentationRetryAttempt = 0
+      additiveRetryAttempt = 0
       pendingReloads.clear()
     }
     if (reload) pendingReloads.set(reload.packageId, reload)
@@ -684,6 +800,10 @@ export function createReconciler(options: ReconcilerOptions): ClientReconciler {
 
   return {
     retirePending,
+    suspendAdditive() {
+      retirePending()
+      void Promise.allSettled(plan({ revision: '', statuses: [], modules: [] }, undefined, true))
+    },
     reconcileNow: () => runDiff(undefined, true),
     invalidate: () => runDiff(),
     reload: (packageId, revision) => runDiff({ packageId, revision }),

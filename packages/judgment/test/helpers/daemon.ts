@@ -28,6 +28,8 @@ const stopSourceDaemon = fileURLToPath(
 )
 const exec = promisify(execFile)
 const WORKER_STARTUP_MS = 120_000
+/** Covers both worker hello and boot_ready phases (each bounded by WORKER_STARTUP_MS) on loaded Windows runners. */
+const WORKER_READY_MS = WORKER_STARTUP_MS * 2
 
 export async function bounded<T>(promise: Promise<T>, label: string, ms = 120_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -96,13 +98,15 @@ export async function judgmentDaemon(
   let delayedUntil = 0
   let behaviour: FakeSystemOneBehaviour = {}
   let probability = 0.1
+  let authorizationProbability = 0.1
   let closing: Promise<void> | undefined
   const fake = await startFakeSystemOne((_n, seen) => {
     if (behaviour.delayMs) delayedUntil = Math.max(delayedUntil, Date.now() + behaviour.delayMs)
     const questions = (seen.body as { questions?: Record<string, unknown> })?.questions ?? {}
     const answers = answersFor(questions)
     for (const [id, value] of Object.entries(questions)) {
-      if ((value as { type?: string }).type === 'noul') answers[id] = { type: 'noul', noul: probability }
+      if ((value as { type?: string }).type === 'noul')
+        answers[id] = { type: 'noul', noul: id === 'authorization' ? authorizationProbability : probability }
     }
     return { answers, ...behaviour }
   })
@@ -187,6 +191,8 @@ export async function judgmentDaemon(
             reply(DONE_REPLY),
             toolReply('read', { path: 'synthetic-rule.txt' }, 'read-two'),
             reply(DONE_REPLY),
+            toolReply('write', { path: 'authorized-note.txt', content: 'Approved note' }, 'write-three'),
+            reply(DONE_REPLY),
           ]
         : [reply(PROMISE_REPLY), reply(DONE_REPLY)]
     writeFileSync(
@@ -245,6 +251,10 @@ export async function judgmentDaemon(
       env: {
         ...windowsTestHostEnv(join(root, 'windows-user')),
         PATH: process.env.PATH,
+        GOMAXPROCS: process.env.GOMAXPROCS,
+        RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS,
+        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE,
+        USER: 'judgment-test-owner',
         TMPDIR: tmpdir(),
         AGH_HOME: home,
         NO_PROXY: '127.0.0.1,localhost',
@@ -274,7 +284,7 @@ export async function judgmentDaemon(
     socketDirectory = pipe ? undefined : dirname(owner.socketPath)
     sdk = createClient({
       journal: memoryJournal(),
-      timeouts: { request: WORKER_STARTUP_MS },
+      timeouts: { request: WORKER_READY_MS },
       transport: {
         kind: 'unix',
         path: owner.socketPath,
@@ -291,7 +301,7 @@ export async function judgmentDaemon(
     await bounded(client.initialize(), 'SDK initialize')
     async function operation(receipt: PackageOperationReceipt, stage = 'package-operation') {
       // Enabling the package waits for a replacement @shared worker to mount.
-      const deadline = Date.now() + WORKER_STARTUP_MS
+      const deadline = Date.now() + WORKER_READY_MS
       let last: Awaited<ReturnType<Sdk['packages']['operation']['get']>> | undefined
       let previous = ''
       const stages: { stage: string; operation: string; state: string; progress: number }[] = []
@@ -337,10 +347,12 @@ export async function judgmentDaemon(
       operation,
       fake,
       close,
-      respond(next: FakeSystemOneBehaviour = {}, yes = 0.1) {
+      respond(next: FakeSystemOneBehaviour = {}, yes = 0.1, authorization = yes) {
+        authorizationProbability = authorization
         behaviour = next
         probability = yes
       },
+      workspace,
       session: (name: string) => client.session.new({ cwd: workspace, sessionKey: `judgment-${name}` }),
       async configure(value: Parameters<Sdk['packages']['config']['save']>[0]['value']) {
         const common = { profile: PROFILE, clientId: await client.clientId() }
@@ -399,12 +411,14 @@ export async function judgmentDaemon(
         const iterator = session
           .events({
             types: [
-              'x/plugin/524280817e87343c/rules.reminded',
+              'x/core/tool-reminder',
               'user/message',
               'tool/call',
               'tool/result',
               'assistant/message',
               'cost/ledger',
+              'effect/intent',
+              'approval/asked',
               'effect/settled',
               'x/core/side-call-intent',
               'turn/end',

@@ -44,12 +44,22 @@ export type JevAdapterOptions = PayloadAdapterOptions
  * and no error message quotes the reply, the key or the vendor's account fields.
  */
 export abstract class SystemOneAdapter extends PayloadWireAdapter<JevPayload> {
+  override readonly physicalSendGate = true
+
   protected constructor(api: string, opts: PayloadAdapterOptions) {
     super({ api, target: endpointFor, keepAliveMs: KEEP_ALIVE_MS }, opts)
   }
 
   protected readPayload(req: RequestBody): JevPayload | string {
     return readPayload(req)
+  }
+
+  override localBounds(route: string, req: RequestBody) {
+    const payload = this.readPayload(req)
+    if (route !== req.route || req.contractId !== null || typeof payload === 'string') return
+    // Include every UTF-8 byte of the framed input. The wire has no output limit.
+    const requestBytes = Buffer.byteLength(vendorBody(req.model, payload))
+    return { requestBytes, inputTokens: requestBytes, outputTokens: null }
   }
 
   protected prepare(url: URL, req: RequestBody, payload: JevPayload): PayloadRequest {

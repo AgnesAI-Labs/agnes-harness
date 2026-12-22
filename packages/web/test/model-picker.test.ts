@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { ModelSettings } from '@agnes/protocol'
 import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
-import { createRegionRenderer, installFeedbackSink, type RegionRenderer } from '@agnes/web-ui'
+import { createRegionRenderer, groupModels, installFeedbackSink, type RegionRenderer } from '@agnes/web-ui'
 import { createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { contributedModelCatalog } from '../src/model-picker/catalog-source.js'
-import { groupModels, namedModels } from '../src/model-picker/state.js'
+import { namedModels } from '../src/model-picker/state.js'
 import {
   ModelPickerControl,
   type ModelPickerOption,
@@ -139,11 +139,10 @@ async function custom() {
 }
 
 async function chooseAuxiliary(slot: 'fast' | 'verifier', label: string) {
-  document
-    .querySelector<HTMLElement>(`#session-model-slot-${slot}`)
-    ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-  await vi.waitFor(() => expect(document.querySelector('.ant-select-dropdown')).not.toBeNull())
-  const row = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find((el) =>
+  document.querySelector<HTMLButtonElement>(`#session-model-slot-${slot}-trigger`)?.click()
+  const list = `#session-model-slot-${slot}-listbox`
+  await vi.waitFor(() => expect(document.querySelector(list)).not.toBeNull())
+  const row = [...document.querySelectorAll<HTMLElement>(`${list} [role="option"]`)].find((el) =>
     el.textContent?.includes(label),
   )
   if (!row) throw new Error(`missing auxiliary model: ${label}`)
@@ -220,7 +219,7 @@ describe('model picker', () => {
     const { trigger, onSelect } = mountPicker({ options: [named], selected: undefined })
     await open(trigger)
     const entry = row('Full model name')
-    expect(entry.getAttribute('title')).toBe(currentModel.id)
+    expect(entry.getAttribute('title')).toBe(`${named.name}\n${currentModel.id}`)
     entry.click()
     await vi.waitFor(() => expect(onSelect).toHaveBeenCalledWith(named))
     expect(named.id).toBe(currentModel.id)
@@ -603,7 +602,7 @@ describe('model picker', () => {
   it('explains why the trigger is locked while a reply is running', () => {
     const { trigger } = mountPicker({ disabled: true, disabledReason: '回复结束后可以切换模型' })
     expect(trigger.disabled).toBe(true)
-    expect(trigger.title).toBe('回复结束后可以切换模型')
+    expect(trigger.closest('[title]')).toBeNull()
     expect(trigger.closest('.agh-tooltip-anchor')?.getAttribute('aria-label')).toBe('回复结束后可以切换模型')
   })
 
@@ -873,6 +872,21 @@ it('keeps contributed catalogs isolated and preserves capabilities without addin
     { ...currentModel, label: 'Cloud models' },
     { route: 'another-cloud', id: currentModel.id },
   ])
+  const fresh = contributedModelCatalog()
+  fresh.set([
+    { ...currentModel, authority: 'backend' },
+    { route: 'cloud', id: 'standalone', authority: 'cloud' },
+  ])
+  expect(fresh.visible([]).map((m) => m.id)).toEqual(['standalone'])
+  const scoped = contributedModelCatalog(undefined, 'synthetic-profile')
+  scoped.set([{ ...currentModel, input: ['text', 'image'] }])
+  expect(scoped.visible([{ ...currentModel, input: ['text'] }])[0]?.input).toEqual(['text'])
+  const reopened = contributedModelCatalog(undefined, 'synthetic-profile')
+  reopened.set([currentModel, { route: 'independent', id: 'external' }])
+  expect(reopened.visible([])).toEqual([{ route: 'independent', id: 'external' }])
+  const withdrawn = cloud.visible([])
+  expect(withdrawn).toEqual([{ route: 'another-cloud', id: currentModel.id }])
+  expect(cloud.available(withdrawn, currentModel)).toBe(false)
   expect(native[0]).toEqual(currentModel)
   const selected = visible[0]
   if (!selected?.contextWindow) throw new Error('backend capacity was lost')
@@ -887,4 +901,21 @@ it('keeps contributed catalogs isolated and preserves capabilities without addin
   await enter('context')
   choose('session-model-budget', '中等')
   await vi.waitFor(() => expect(onSettingsChange).toHaveBeenCalledWith({ contextWindow: 64000 }))
+})
+
+it('shares backend withdrawals across concurrent tabs and a later reopened picker', () => {
+  const open = () => contributedModelCatalog(undefined, 'round2-tab-test')
+  const a = open(),
+    b = open()
+  const cloud = { id: 'independent', route: 'cloud', authority: 'cloud' as const }
+  for (const tab of [a, b]) {
+    tab.set([currentModel, cloud])
+    tab.visible([])
+  }
+  a.visible([currentModel])
+  expect(a.visible([])).toEqual([cloud])
+  expect(b.visible([])).toEqual([cloud])
+  const c = open()
+  c.set([currentModel, cloud])
+  expect(c.visible([])).toEqual([cloud])
 })

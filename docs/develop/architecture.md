@@ -16,7 +16,7 @@ Clients present state, the daemon manages sessions and the control plane, Host a
 
 Business Loops, tools, model adapters and personas are replaceable plugins composed by Host. The official default Loop lives in [loop-default](../../packages/loop-default/src/index.ts), using public LoopContext ports; Core owns authorization, durable facts and recovery. [File memory](../guide/memory.md) stores learned preferences, while the ledger retains execution history.
 
-Jev remains an exploratory structured-decision integration, without an installed Jev adapter.
+For structured-decision runs, `@agnes/ai` includes the built-in `typesafe-systemone` (`JevAdapter`) payload-only adapter, and `@agnes/jev-loop` ([loop-jev](../../packages/loop-jev/src) and [bundled jev-loop](../../packages/package-manager/bundled-plugins/jev-loop)) ships as an optional bundled plugin.
 
 ## Runtime request path
 
@@ -36,6 +36,16 @@ flowchart LR
   K --> L[Event ledger and storage]
   H --> R[Plugin and resource snapshots]
 ```
+
+For tool images, Host supplies the reader and limits. Core selects eligible references for
+the active model and records the original digest separately from the digest of any derived
+image. Token counting uses the bytes delivered to the model. A retry follows the recorded
+selection, even when empty, and verifies the original again before sending any selected image.
+
+The daemon authorizes reads against the session and lane. It limits concurrent original
+image reads across workers and reclaims permits when a worker exits. During cancellation,
+an active worker holds its permit until native image processing finishes. The CLI serializes
+these reads locally.
 
 <a id="web-的两条通信路径"></a>
 

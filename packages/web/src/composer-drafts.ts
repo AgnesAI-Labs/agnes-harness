@@ -1,3 +1,5 @@
+import { parseSideQuestion } from './app/side-question.js'
+
 export type ComposerDraftReferences = Readonly<{
   files: readonly Readonly<{ path: string; name: string; directory: boolean }>[]
   skills: readonly Readonly<{
@@ -56,22 +58,20 @@ export class ComposerDrafts {
     return `agnes-web-composer-draft:${JSON.stringify([this.origin, 'local', profile, id ?? null])}`
   }
   read(): string {
-    if (this.memory.has(this.selected)) return this.memory.get(this.selected) ?? ''
+    const text = this.readStored(this.selected)
+    return parseSideQuestion(text) === undefined ? text : ''
+  }
+  private readStored(key: string): string {
+    if (this.memory.has(key)) return this.memory.get(key) ?? ''
     try {
-      return this.storage.getItem(this.selected) ?? ''
+      return this.storage.getItem(key) ?? ''
     } catch {
       return ''
     }
   }
   /** Reads only local file paths and skill metadata; never file content or authorization state. */
   readReferences(): ComposerDraftReferences {
-    const key = referencesKey(this.selected)
-    if (this.memory.has(key)) return readReferences(this.memory.get(key) ?? null)
-    try {
-      return readReferences(this.storage.getItem(key))
-    } catch {
-      return EMPTY_REFERENCES
-    }
+    return readReferences(this.readStored(referencesKey(this.selected)))
   }
   /** Stores reference locators separately so ordinary drafts remain plain text. */
   setReferences(references: ComposerDraftReferences): void {
@@ -88,12 +88,18 @@ export class ComposerDrafts {
     text: string,
     options: { preserve?: boolean; carry?: boolean } = {},
   ): string {
-    this.persist(this.selected, text)
+    const previous = this.selected
     this.selected = this.keyFor(profile, id)
+    if (parseSideQuestion(text) !== undefined) {
+      this.persist(previous, '')
+      return this.read()
+    }
     if (options.carry) {
       this.persist(this.selected, text)
+      if (previous !== this.selected) this.persist(previous, text)
       return text
     }
+    this.persist(previous, text)
     return options.preserve ? text : this.read()
   }
   /**
@@ -106,9 +112,10 @@ export class ComposerDrafts {
     current: Readonly<{ text: string; references: ComposerDraftReferences }>,
     options: { preserve?: boolean; carry?: boolean } = {},
   ): { text: string; references: ComposerDraftReferences } {
-    this.setReferences(current.references)
+    const aside = parseSideQuestion(current.text) !== undefined
+    this.setReferences(aside ? EMPTY_REFERENCES : current.references)
     const text = this.select(profile, id, current.text, options)
-    if (options.carry) this.setReferences(current.references)
+    if (options.carry && !aside) this.setReferences(current.references)
     // A lone `@` only opens the reference picker; it is not meaningful draft content to carry into
     // a later new session when the picker was dismissed before any reference was selected.
     if (text === '@') {

@@ -87,15 +87,14 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
 }
 
 /**
- * Builds the before-inference operation that puts this package's prompt into the request. The
- * operation itself claims no work of its own — applicable() and run() below are a fixed no-op pair
- * — so everything it does happens through contribute(), documented at its own declaration.
+ * Builds the contribution that puts this package's prompt into the request. It has no
+ * before-inference effects and can be composed against a frozen primary request.
  */
 export function createPromptOperation(deps: PromptDeps): Operation {
   const sdk = createSdkRenderer({})
   return {
     name: 'code:prompts',
-    slot: 'before-inference',
+    slot: 'core',
     order: 10,
     replay: 'safe',
     // This operation exists for contribute(). It claims no work of its own, so it reports itself

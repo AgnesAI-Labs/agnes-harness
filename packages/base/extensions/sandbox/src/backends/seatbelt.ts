@@ -1,4 +1,5 @@
 import { seatbeltDenyNetworkArgv } from '../../../../src/sandbox-seatbelt.js'
+import { seatbeltBuildCommand } from './dotnet.js'
 import type { ClosedNetworkConfineOptions } from './shared.js'
 import { validateArgv, validateClosedNetworkOptions } from './shared.js'
 
@@ -14,7 +15,7 @@ export function seatbeltConfine(
 ): string[] {
   const command = validateArgv(argv)
   const policy = validateClosedNetworkOptions(options)
-  return seatbeltDenyNetworkArgv(command, {
+  return seatbeltDenyNetworkArgv(policy.network === 'allow' ? command : seatbeltBuildCommand(command), {
     allowPaths: policy.allowPaths,
     ...(policy.loopbackServe ? { loopbackServe: true } : {}),
     denyPaths: policy.denyPaths,

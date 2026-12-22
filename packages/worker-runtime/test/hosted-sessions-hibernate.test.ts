@@ -77,6 +77,32 @@ async function setup() {
 }
 
 describe('HostedSessions hibernates idle sessions and wakes them on demand', () => {
+  it.each(['commit', 'lease'])(
+    'evicts a failed %s writer and permits reopening while its peer stays active',
+    async (fault) => {
+      const t = await setup()
+      const failed = await t.open('failed')
+      await t.open('healthy')
+      const storage = failed.d.log.storage
+      if (fault === 'lease') {
+        await storage.release(failed.key, failed.writerRunId)
+        await storage.open(failed.key, { writerRunId: 'takeover', ttlMs: 60000 })
+      } else vi.spyOn(storage, 'commit').mockRejectedValueOnce(new Error('unknown commit'))
+      await expect(
+        failed.enqueue('next-turn', { content: [{ type: 'text', text: 'input' }], actor: failed.d.actor }),
+      ).rejects.toThrow()
+      await vi.waitFor(() => expect(t.hibernated('failed')).toBe(true))
+      await expect(t.ping('healthy')).resolves.toMatchObject({ ok: true })
+      if (fault === 'lease') await storage.release(failed.key, 'takeover')
+      const fresh = await t.open('failed')
+      expect(fresh).not.toBe(failed)
+      await fresh.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'new writer' }],
+        actor: fresh.d.actor,
+      })
+    },
+  )
+
   it('hibernates a session idle for T and releases its writer lease', async () => {
     const t = await setup()
     const session = await t.open('idle')
@@ -277,14 +303,6 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     await pending
     await t.idle()
     expect(t.hibernated('prompter')).toBe(true)
-  })
-
-  it('stays open once its log has faulted', async () => {
-    const t = await setup()
-    const session = await t.open('faulted')
-    ;(session.d.log as unknown as { markFaulted(e: unknown): void }).markFaulted(new Error('sealed'))
-    await t.idle(10 * T)
-    expect(t.hibernated('faulted')).toBe(false)
   })
 
   it('wakes for a session-scoped worker command and holds the session open while it runs', async () => {

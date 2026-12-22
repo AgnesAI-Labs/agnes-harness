@@ -12,7 +12,9 @@ import type {
 it('keeps projection handlers synchronous and without a context', () => {
   expectTypeOf<Parameters<ProjectionDef['apply']>>().toEqualTypeOf<[Readonly<JsonValue>, ProjectionEvent]>()
   expectTypeOf<ReturnType<ProjectionDef['init']>>().toEqualTypeOf<JsonValue>()
-  expectTypeOf<Parameters<ProjectionReader['readOwn']>>().toEqualTypeOf<[string]>()
+  type ReadArgs = Parameters<ProjectionReader['readOwn']>
+  expectTypeOf<ReadArgs[0]>().toEqualTypeOf<string>()
+  expectTypeOf<ReadArgs[1]>().toEqualTypeOf<{ currentLaneOnly?: boolean } | undefined>()
   expectTypeOf<ProjectionReader>().not.toHaveProperty('list' as never)
 })
 it('keeps Service separate from session/model/UI and exposes both register methods', () => {

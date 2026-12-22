@@ -1,4 +1,5 @@
 import { runQueued } from '@agnes/daemon-rpc/local/command-queue'
+import { sessionArchiveQueueKey } from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { type ScanRead, scanPages } from '@agnes/host'
 import type { Actor, EventEnvelope } from '@agnes/protocol'
 
@@ -21,7 +22,8 @@ export interface ManagedInputSessionPorts {
   submitInput(
     sessionId: string,
     input: { text: string; actor: Actor; commandId: string; dedupe: boolean },
-  ): Promise<{ state: 'submitted'; seq: number } | { state: 'busy' }>
+    options?: { checkArchive: false },
+  ): Promise<{ state: 'submitted'; seq: number } | { state: 'busy' } | { state: 'archived' }>
   /** The platform `user/message` for `commandId` at or after `fromSeq`, with the turn it opened. */
   findUserMessage(
     sessionId: string,
@@ -36,7 +38,7 @@ export interface ManagedInputSessionPorts {
   queued?(sessionId: string, commandId: string): Promise<boolean>
   /** Removes the queued input; `taken` when a turn already took it, `absent` when it never ran. */
   withdraw(sessionId: string, commandId: string): Promise<'withdrawn' | 'taken' | 'absent'>
-  /** The daemon's archive state for the session, so an owner archiving it in the Web counts. */
+  /** The latest archive state, whether set by the session manager or the owner in the Web. */
   archived(sessionId: string): boolean
   /** The newest `turn/end`, its reason, and whether a `turn/start` came after it. */
   lastTurnEnd(sessionId: string): Promise<{ seq: number; reason: string; laterStart: boolean } | undefined>
@@ -77,7 +79,7 @@ export function managedInputPorts<E extends ManagedInputEntry>(deps: {
   open(sessionId: string): Promise<E>
   commandQueue: Parameters<typeof runQueued>[0]
   continueTurn(entry: E): void
-  preferences: { get(sessionId: string): { archived: boolean } }
+  archived(sessionId: string): boolean
   /** The ledger read; with it, consumption and turn-end reads never load a session worker. */
   sessionFactRead?: (sessionId: string) => ScanRead<EventEnvelope>
 }): Omit<ManagedInputSessionPorts, 'onIdle'> {
@@ -107,33 +109,42 @@ export function managedInputPorts<E extends ManagedInputEntry>(deps: {
     async queued(sessionId, commandId) {
       return (await inboxItem(await deps.open(sessionId), commandId)) !== undefined
     },
-    async submitInput(sessionId, input) {
+    async submitInput(sessionId, input, options) {
       const entry = await deps.open(sessionId)
-      if (entry.inflight) return { state: 'busy' }
-      let seq: number
-      try {
-        seq = await runQueued(deps.commandQueue, entry.key, entry.ac.signal, () =>
-          entry.session.enqueue(
-            'next-turn',
-            {
-              content: [{ type: 'text', text: input.text }],
-              actor: input.actor,
-              origin: 'system',
-              trust: 'untrusted',
-              // The follow-up runner only starts a turn for a backend-minted follow_up or steer item.
-              kind: 'follow_up',
-              commandId: input.commandId,
-              ifEmpty: true,
-            },
-            input.dedupe ? { dedupeByCommandId: true } : {},
-          ),
+      const checkArchive = options?.checkArchive !== false
+      if (!checkArchive && entry.inflight) return { state: 'busy' }
+      const enqueue = async () => {
+        const seq = await entry.session.enqueue(
+          'next-turn',
+          {
+            content: [{ type: 'text', text: input.text }],
+            actor: input.actor,
+            origin: 'system',
+            trust: 'untrusted',
+            // The follow-up runner only starts a turn for a backend-minted follow_up or steer item.
+            kind: 'follow_up',
+            commandId: input.commandId,
+            ifEmpty: true,
+          },
+          input.dedupe ? { dedupeByCommandId: true } : {},
         )
+        deps.continueTurn(entry)
+        return { state: 'submitted', seq } as const
+      }
+      try {
+        return await runQueued(deps.commandQueue, entry.key, entry.ac.signal, (signal) => {
+          if (!checkArchive) return enqueue()
+          return runQueued(deps.commandQueue, sessionArchiveQueueKey(sessionId), signal, async () => {
+            // A sweep can finish checking its gates after the owner archives the session.
+            if (deps.archived(sessionId)) return { state: 'archived' }
+            if (entry.inflight) return { state: 'busy' }
+            return enqueue()
+          })
+        })
       } catch (error) {
         if (failed(error, /continuation input competed with pending input/u)) return { state: 'busy' }
         throw error
       }
-      deps.continueTurn(entry)
-      return { state: 'submitted', seq }
     },
     findUserMessage,
     async withdraw(sessionId, commandId) {
@@ -154,7 +165,7 @@ export function managedInputPorts<E extends ManagedInputEntry>(deps: {
       // Rare (revoke and uninstall only), so the whole message history is read.
       return (await findUserMessage(sessionId, commandId, 1)) ? 'taken' : 'absent'
     },
-    archived: (sessionId) => deps.preferences.get(sessionId).archived,
+    archived: deps.archived,
     async lastTurnEnd(sessionId) {
       const scan = read(sessionId)
       const [end] = await scan({ type: 'turn/end', lane: 'main', order: 'desc', limit: 1 })

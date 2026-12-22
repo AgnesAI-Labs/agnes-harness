@@ -1,7 +1,10 @@
 import type { ApplicationPreview, ApplicationState, PresentationRole } from '@agnes/protocol'
 import { presentationRoles, STANDARD_PRESENTATION_ROLES, selectPresentationRoles } from '@agnes/web-client'
 import {
+  Banner,
   Button,
+  CopyableValue,
+  FactList,
   reportSuccess,
   SettingsBlock,
   SettingsSubpage,
@@ -165,12 +168,31 @@ export function InterfaceImplementations({
                 ? tr('Application', '应用')
                 : tr('Default', '默认')
           return (
-            <section key={role} aria-label={tr(...labels[role])}>
-              <h4>{tr(...labels[role])}</h4>
-              <p>
-                {sourceLabel} ·{' '}
-                {effective ? `${effective.packageId}#${effective.clientId}` : tr('Host default', '宿主默认')}
-              </p>
+            <section className="interface-role-card" key={role} aria-label={tr(...labels[role])}>
+              <div className="interface-role-head">
+                <div>
+                  <h4>{tr(...labels[role])}</h4>
+                  <p className="interface-role-effective">
+                    {sourceLabel} ·{' '}
+                    {effective
+                      ? `${effective.packageId}#${effective.clientId}`
+                      : tr('Host default', '宿主默认')}
+                  </p>
+                </div>
+                <Button
+                  size="small"
+                  disabled={!item?.selection || !canSave || busy || !api}
+                  onClick={() =>
+                    void run(async (current) => {
+                      if (!api) return
+                      const next = await api.clearRole(role, state.revision)
+                      if (current()) saved(next)
+                    })
+                  }
+                >
+                  {tr('Restore default', '恢复默认')}
+                </Button>
+              </div>
               {item?.selection && reason && (
                 <StatusMessage
                   kind="notice"
@@ -198,9 +220,12 @@ export function InterfaceImplementations({
                 </StatusMessage>
               )}
               {item?.candidates.map((candidate) => (
-                <p key={`${candidate.packageId}#${candidate.clientId}`}>
-                  {`${candidate.packageId}#${candidate.clientId}`} · {candidate.version}{' '}
+                <p className="interface-role-candidate" key={`${candidate.packageId}#${candidate.clientId}`}>
+                  <span>
+                    {`${candidate.packageId}#${candidate.clientId}`} · {candidate.version}
+                  </span>
                   <Button
+                    size="small"
                     disabled={!canSave || busy || !api}
                     onClick={() =>
                       void run(async (current) => {
@@ -216,18 +241,6 @@ export function InterfaceImplementations({
                   </Button>
                 </p>
               ))}
-              <Button
-                disabled={!item?.selection || !canSave || busy || !api}
-                onClick={() =>
-                  void run(async (current) => {
-                    if (!api) return
-                    const next = await api.clearRole(role, state.revision)
-                    if (current()) saved(next)
-                  })
-                }
-              >
-                {tr('Restore default', '恢复默认')}
-              </Button>
             </section>
           )
         })}
@@ -238,16 +251,27 @@ export function InterfaceImplementations({
           >
             <div className="agnes-settings-stack" data-testid="interface-preview-page">
               <ApplicationPreviewSummary preview={review.preview} />
-              <p>
+              <Banner tone="info">
                 {tr(
                   'Presentation only. No execution change. Trusted JavaScript is not a sandbox.',
                   '仅影响展示，不改变执行。受信 JavaScript 并非沙箱。',
                 )}
-              </p>
-              <p>
-                {tr('Recovery', '恢复方法')}: <a href={recoveryPath}>{recoveryPath}</a> ·{' '}
-                <code>{clearCommand}</code>
-              </p>
+              </Banner>
+              <FactList
+                rows={[
+                  {
+                    key: 'recovery-url',
+                    label: tr('Recovery', '恢复方法'),
+                    value: <a href={recoveryPath}>{recoveryPath}</a>,
+                    mono: true,
+                  },
+                  {
+                    key: 'recovery-cmd',
+                    label: tr('CLI command', '命令行恢复'),
+                    value: <CopyableValue value={clearCommand} />,
+                  },
+                ]}
+              />
               <div className="home-push-actions">
                 <Button disabled={busy} onClick={cancelReview}>
                   {tr('Cancel', '取消')}

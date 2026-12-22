@@ -420,6 +420,12 @@
         "meta": { "$ref": "#/$defs/ToolMeta" },
         "actor": { "$ref": "#/$defs/Actor" },
         "taint": { "type": "boolean" },
+        "authenticationArgs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "resolvedPaths": { "type": "object", "additionalProperties": { "type": "string" } },
         "resolvedPolicy": { "$ref": "#/$defs/ResolvedToolCallPolicy" },
         "executionDomain": { "$ref": "#/$defs/ExecutionDomain" },
         "definitionFingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -461,6 +467,13 @@
         "name": { "type": "string" },
         "args": { "$ref": "#/$defs/JsonValue" },
         "result": { "$ref": "#/$defs/ToolResult" },
+        "authenticationArgs": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 64 }
+        },
+        "originalResult": { "$ref": "#/$defs/ToolResult" },
+        "builtinReadPage": { "const": true },
         "enforcement": {
           "type": "object",
           "additionalProperties": false,
@@ -487,7 +500,28 @@
     "ToolResultReturn": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "result": { "$ref": "#/$defs/ToolResult" } }
+      "properties": {
+        "result": { "$ref": "#/$defs/ToolResult" },
+        "reminder": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reasonCode", "ruleIds"],
+          "properties": {
+            "reasonCode": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+              "maxLength": 64
+            },
+            "ruleIds": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$", "maxLength": 64 }
+            },
+            "secretRedacted": { "type": "boolean" }
+          }
+        }
+      }
     },
 
     "TurnStoppingPayload": {

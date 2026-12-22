@@ -6,6 +6,7 @@ export type ProcessExit = Readonly<{
   code: number | null
   signal?: string
   error?: Error
+  sandboxDenial?: string
   stoppedProcesses?: number
   /**
    * The process exited, but something outside the process tree it stopped (such as a daemon that
@@ -20,7 +21,13 @@ export type SandboxProcessRequest = SandboxExecRequest &
     pty?: Readonly<{ columns: number; rows: number }>
   }>
 export interface SandboxProcess {
+  /** PID of the supervised process when the provider exposes one. */
+  readonly pid?: number
+  /** Launch supplied all input and closed stdin. */
+  readonly stdinSealed?: true
   readonly enforcement: SandboxEnforcement
+  /** Resolves after the PTY output stream ends, even if its process is still alive. */
+  readonly ptyOutputEnded?: Promise<void>
   readonly exited: Promise<ProcessExit>
   onOutput(listener: (chunk: ProcessOutput) => void): () => void
   write(text: string): Promise<void>

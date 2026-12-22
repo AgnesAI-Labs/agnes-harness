@@ -192,16 +192,19 @@ function configurationWizardInput(io: MainIO): { io: ConfigWizardIO; close(): vo
 }
 
 type DaemonCommand = 'start' | 'status' | 'stop'
+const DAEMON_PROFILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 
-function daemonCommandArgs(
-  rest: readonly string[],
-  io: MainIO,
-): {
+export type DaemonCommandArgs = {
   command: DaemonCommand
   args: Parameters<typeof runDaemonControl>[0]
-} {
+}
+
+export function parseDaemonCommandArgs(
+  rest: readonly string[],
+  io: Pick<MainIO, 'env' | 'cwd'>,
+): DaemonCommandArgs {
   let command: DaemonCommand | undefined
-  let profile = io.env.AGNES_PROFILE || 'local-dev'
+  let profile = io.env.AGNES_PROFILE?.trim() || 'local-dev'
   let home: string | undefined
   let workspace = io.cwd
   let dataDir: string | undefined
@@ -214,7 +217,8 @@ function daemonCommandArgs(
     }
     const next = rest[index + 1]
     if (value === '--profile' || value === '--home' || value === '--workspace' || value === '--data-dir') {
-      if (next === undefined || next.startsWith('-')) throw new UsageError(`${value} needs a value`)
+      if (next === undefined || next.trim() === '' || next.startsWith('-'))
+        throw new UsageError(`${value} needs a value`)
       index += 1
       if (value === '--profile') profile = next
       else if (value === '--home') home = next
@@ -225,11 +229,13 @@ function daemonCommandArgs(
     throw new UsageError(`unknown daemon argument ${value}`)
   }
   if (command === undefined) throw new UsageError('daemon expects start, status or stop')
+  if (!DAEMON_PROFILE_RE.test(profile)) throw new UsageError(`invalid profile name ${profile}`)
+  const resolvedHome = home ? resolve(io.cwd, home) : undefined
   return {
     command,
     args: {
       profile,
-      ...(home ? { home } : {}),
+      ...(resolvedHome ? { home: resolvedHome } : {}),
       ...(workspace ? { workspace } : {}),
       ...(dataDir ? { dataDir } : {}),
       command,
@@ -254,9 +260,12 @@ export async function readConfigurationSnapshot(booted: Booted) {
   }
 }
 
-export async function runDaemonBranch(p: CommandArgs, ctx: BranchContext): Promise<number> {
+export async function runDaemonBranch(
+  p: CommandArgs,
+  ctx: BranchContext,
+  parsed: DaemonCommandArgs = parseDaemonCommandArgs(p.rest, ctx.io),
+): Promise<number> {
   const { io } = ctx
-  const parsed = daemonCommandArgs(p.rest, io)
   if (parsed.command === 'start') {
     const webOrigin = io.env.AGNES_WEB_ORIGIN ?? 'http://127.0.0.1:4177'
     await ensureLocalBackend({

@@ -3,7 +3,12 @@ import type {
   LoopCatalogEntry,
   ModelAdapterCatalogEntry,
 } from '@agnes/extension-api'
-import { parsePackageBundleContract, RELEASE_DEFAULTS } from '@agnes/package-manager'
+import {
+  type BundleMainSkill,
+  parsePackageBundleContract,
+  RELEASE_DEFAULTS,
+  validSharedToolsDeclaration,
+} from '@agnes/package-manager'
 import type { BundleLaunch, JsonValue, LoopSelection } from '@agnes/protocol'
 import { inspectJsonData } from '@agnes/protocol'
 import { HostError } from '../errors.js'
@@ -33,7 +38,7 @@ export type CompositionPatch = {
   providers?: CompositionProviders
   packages?: PackageRef[]
   plugins?: Record<string, { enabled?: boolean; config?: JsonValue }>
-  toolPolicy?: { readOnly?: boolean; allow?: string[]; deny?: string[] }
+  toolPolicy?: { readOnly?: boolean; eager?: boolean; allow?: string[]; deny?: string[] }
   tools?: string[]
   mcp?: string[]
   skills?: string[]
@@ -71,12 +76,20 @@ export function bindProviderSelections(patch: CompositionPatch): ResolvedComposi
 }
 
 export type BundleDocument = {
+  mainSkills?: string[]
+  lockPreset?: boolean
   launch?: BundleLaunch
   extends?: string[]
   profile?: CompositionPatch
   presets?: Record<string, PresetDoc>
 }
-export type BundleCatalogEntry = Readonly<{ id: string; sourcePackage: string; document: BundleDocument }>
+export type BundleCatalogEntry = Readonly<{
+  id: string
+  sourcePackage: string
+  document: BundleDocument
+  /** Private, integrity-checked package instructions. Not a manifest input. */
+  mainSkills?: readonly BundleMainSkill[]
+}>
 export type BundleCatalog = Readonly<Record<string, BundleCatalogEntry>>
 export type CompositionRow = Readonly<{ id: string; packageId: string; enabled: boolean; config?: JsonValue }>
 export type CompositionCatalog = Readonly<{
@@ -88,6 +101,11 @@ export type CompositionCatalog = Readonly<{
   tools?: readonly string[]
   uiModules?: readonly string[]
 }>
+export type CompositionToolScope = Readonly<{
+  bundlePackages: readonly string[]
+  activePackages: readonly string[]
+  sharedTools?: Readonly<Record<string, readonly string[]>>
+}>
 export type ResolvedComposition = Readonly<{
   profile: string
   preset: string
@@ -97,7 +115,7 @@ export type ResolvedComposition = Readonly<{
   sources: Readonly<Record<string, CompositionSource>>
   rows: readonly CompositionRow[]
   /** Compiled ownership, pinned with the composition; absent on pre-isolation bindings. */
-  toolScope?: Readonly<{ bundlePackages: readonly string[]; activePackages: readonly string[] }>
+  toolScope?: CompositionToolScope
   hash: string
 }>
 
@@ -112,6 +130,53 @@ function fail(message: string): never {
 const list = (value: unknown): value is string[] =>
   Array.isArray(value) && value.length <= 256 && value.every(text) && new Set(value).size === value.length
 const safeKey = (key: string) => !['__proto__', 'constructor', 'prototype'].includes(key)
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+const TOOL_SCOPE_KEYS = new Set(['bundlePackages', 'activePackages', 'sharedTools'])
+
+/** Validate and canonically sort a package -> sharedTools map; omit when empty. */
+export function normalizePackageSharedTools(
+  value: unknown,
+  failFn: (message: string) => never = fail,
+): Readonly<Record<string, readonly string[]>> | undefined {
+  if (value === undefined) return undefined
+  if (!map(value)) failFn('invalid packageSharedTools')
+  const entries = Object.entries(value)
+  if (entries.length === 0) return undefined
+  const normalized: Record<string, readonly string[]> = {}
+  for (const [pkgId, toolNames] of entries.sort(([a], [b]) => compare(a, b))) {
+    if (!safeKey(pkgId) || !text(pkgId)) failFn('invalid packageSharedTools')
+    if (!Array.isArray(toolNames) || !validSharedToolsDeclaration(toolNames))
+      failFn('invalid packageSharedTools')
+    normalized[pkgId] = [...toolNames].sort(compare)
+  }
+  return normalized
+}
+
+/** Validate a compiled tool ownership scope with a closed key set. */
+export function checkCompositionToolScope(scope: unknown, failFn: (message: string) => never = fail): void {
+  if (
+    !map(scope) ||
+    Object.keys(scope).some((key) => !TOOL_SCOPE_KEYS.has(key)) ||
+    !Array.isArray(scope.bundlePackages) ||
+    !Array.isArray(scope.activePackages)
+  )
+    failFn('invalid composition tool scope')
+  if (![...scope.bundlePackages, ...scope.activePackages].every(text))
+    failFn('invalid composition tool scope')
+  if (Object.hasOwn(scope, 'sharedTools')) {
+    const shared = scope.sharedTools
+    if (!map(shared)) failFn('invalid composition tool scope sharedTools')
+    const entries = Object.entries(shared)
+    if (entries.length === 0) failFn('invalid composition tool scope sharedTools')
+    const bundleSet = new Set(scope.bundlePackages as string[])
+    for (const [pkgId, toolNames] of entries) {
+      if (!safeKey(pkgId) || !text(pkgId) || !bundleSet.has(pkgId))
+        failFn('invalid composition tool scope sharedTools')
+      if (!Array.isArray(toolNames) || !validSharedToolsDeclaration(toolNames))
+        failFn('invalid composition tool scope sharedTools')
+    }
+  }
+}
 const PROVIDER_FIELDS = ['loop', 'model-adapter', 'compaction', 'persistence', 'sandbox'] as const
 const fields = new Set([
   'providers',
@@ -215,7 +280,8 @@ export function checkCompositionPatch(value: unknown): CompositionPatch {
     const policy = value.toolPolicy
     if (
       !map(policy) ||
-      Object.keys(policy).some((key) => !['readOnly', 'allow', 'deny'].includes(key)) ||
+      Object.keys(policy).some((key) => !['readOnly', 'eager', 'allow', 'deny'].includes(key)) ||
+      (policy.eager !== undefined && typeof policy.eager !== 'boolean') ||
       (policy.readOnly !== undefined && typeof policy.readOnly !== 'boolean') ||
       (policy.allow !== undefined && !list(policy.allow)) ||
       (policy.deny !== undefined && !list(policy.deny))
@@ -360,13 +426,7 @@ export function checkResolvedComposition(value: unknown): ResolvedComposition {
   for (const row of value.rows)
     if (!map(row) || !text(row.id) || !text(row.packageId) || typeof row.enabled !== 'boolean')
       fail('invalid composition row')
-  const scope = value.toolScope
-  if (scope !== undefined) {
-    if (!map(scope) || !Array.isArray(scope.bundlePackages) || !Array.isArray(scope.activePackages))
-      fail('invalid composition tool scope')
-    if (![...scope.bundlePackages, ...scope.activePackages].every(text))
-      fail('invalid composition tool scope')
-  }
+  if (value.toolScope !== undefined) checkCompositionToolScope(value.toolScope)
   if (`sha256-${sha256hex(canonicalJson(content))}` !== hash)
     fail('composition hash does not match its content')
   return value as ResolvedComposition
@@ -579,11 +639,25 @@ export function resolveComposition(
       entry.document.profile?.providers?.loop?.provider === selection.loop?.id &&
       entry.document.profile?.providers?.loop?.version === selection.loop?.version,
   )
-  const toolScope = profile.compositionToolScope ?? {
-    bundlePackages: [...new Set(entries.map((entry) => entry.sourcePackage))].sort(),
-    activePackages: [
-      ...new Set([...selectedBundles, ...loopBundles].map((entry) => entry.sourcePackage)),
-    ].sort(),
+  const bundlePackages = [...new Set(entries.map((entry) => entry.sourcePackage))].sort()
+  const activePackages = [
+    ...new Set([...selectedBundles, ...loopBundles].map((entry) => entry.sourcePackage)),
+  ].sort()
+  const sharedTools: Record<string, readonly string[]> = {}
+  if (profile.packageSharedTools) {
+    for (const pkgId of bundlePackages) {
+      if (!safeKey(pkgId) || !Object.hasOwn(profile.packageSharedTools, pkgId)) continue
+      const declared = profile.packageSharedTools[pkgId]
+      if (declared === undefined || (Array.isArray(declared) && declared.length === 0)) continue
+      if (!Array.isArray(declared) || !validSharedToolsDeclaration(declared))
+        fail(`invalid sharedTools for ${pkgId}`)
+      sharedTools[pkgId] = [...declared].sort(compare)
+    }
+  }
+  const toolScope: CompositionToolScope = profile.compositionToolScope ?? {
+    bundlePackages,
+    activePackages,
+    ...(Object.keys(sharedTools).length ? { sharedTools } : {}),
   }
   const tree = {
     profile: profile.name,

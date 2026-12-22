@@ -157,9 +157,8 @@ export function normalizeSandboxStaticConfig(
  * - `none`: no constraint (no provider, or a trusted local backend without OS isolation that the
  *   preset explicitly permits to run unconfined).
  * - `preferred`: request the OS boundary and deny the memory tree where it can be enforced, but run
- *   unconfined when it cannot. Only the explicit full-access permission selects this: like other
- *   agent harnesses' full-access modes, it trusts the user and their environment, so memory stays
- *   enabled and is an ordinary file to an unconfined shell.
+ *   unconfined when it cannot. Used for full-access recipes outside the ordinary local permission
+ *   path. A normal local Full Access selection keeps its explicit L0 before reaching this helper.
  * - `required`: refuse unconfined execution. `required: true` always lands here.
  * Only the trusted local caller supplies an unimplemented fact.
  */
@@ -337,6 +336,12 @@ export async function compileWorkspacePolicy(
       effect: 'deny',
       path: await below(dataDir, 'secrets', 'data secrets directory'),
       source: 'data-secrets',
+      hard: true,
+    },
+    {
+      effect: 'deny',
+      path: await below(dataDir, 'shares', 'session share storage'),
+      source: 'host-integrity',
       hard: true,
     },
     {

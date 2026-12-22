@@ -5,6 +5,7 @@ import {
   CopyButton,
   fallbackT,
   IconButton,
+  MetaText,
   reportSuccess,
   Select,
   SettingsBlock,
@@ -14,6 +15,9 @@ import {
   SettingsTag,
   SettingsTechnicalDetails,
   StateSwitch,
+  scopedResourceKey,
+  useResource,
+  useSettingsSubpages,
   useUiText,
 } from '@agnes/web-ui'
 import { type DragEvent, useEffect, useState } from 'react'
@@ -39,25 +43,26 @@ export function reorder<T>(list: readonly T[], from: number, to: number): T[] {
   return next
 }
 
-/**
- * Agent FDE (formerly bundles): the business agents applied to every new session, in order. The row
- * states how many are on; its subpage lists them by name with a switch each, reorders them by
- * dragging (or Alt+↑/↓ on the handle), marks ones whose plugin is gone, and shows the composed
- * result. The order only takes effect after the background service restarts, so it is applied with
- * one explicit 「Apply」.
- */
 export function BundlesPanel({
   api,
   canSave,
   t,
-  presets = [],
 }: {
   api: PluginAdminApi | undefined
   canSave: boolean
   t: Text
-  presets?: readonly { id: string }[]
 }) {
   const { t: settingsText, locale } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
+  const { stack } = useSettingsSubpages()
+  const [visited, setVisited] = useState(false)
+  const read = visited || stack.includes('bundles')
+  const capability = useResource(
+    read && api ? scopedResourceKey(api, 'settings:bundle-presets') : undefined,
+    async () => {
+      if (!api) throw new Error('Admin unavailable')
+      return api.runtime()
+    },
+  )
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<PluginAdminApi['bundles']>>>()
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
@@ -72,6 +77,8 @@ export function BundlesPanel({
   const [installed, setInstalled] = useState<readonly PackageInstalledDescriptor[]>([])
   // biome-ignore lint/correctness/useExhaustiveDependencies: reload explicitly rereads desired bundle selection.
   useEffect(() => {
+    if (!read) return
+    setVisited(true)
     let current = true
     setFailed('')
     if (!api) return
@@ -101,7 +108,7 @@ export function BundlesPanel({
     return () => {
       current = false
     }
-  }, [api, reload])
+  }, [api, read, reload])
   const dirty =
     !!snapshot &&
     (selected.length !== snapshot.bundles.length ||
@@ -194,186 +201,189 @@ export function BundlesPanel({
     if (from >= 0 && to >= 0 && from !== to) edit(reorder(selected, from, to))
   }
   return (
-    <SettingsBlock data-testid="bundles-row">
-      <SettingsDrill
-        id="bundles"
-        data-testid="settings-drill-bundles"
-        label={t('bundles.title')}
-        hint={t('bundles.scope')}
-        value={snapshot ? t('bundles.count', { on: selected.length, total: rows.length }) : undefined}
-        description={t('bundles.description')}
-      >
-        <div className="agnes-settings-stack" aria-busy={busy} data-testid="bundles-panel">
-          {failed && (
-            <Banner
-              tone="error"
-              role="alert"
-              action={
-                <Button size="small" disabled={!api || busy} onClick={() => setReload((value) => value + 1)}>
-                  {t('defaults.reload')}
-                </Button>
-              }
-            >
-              {t(failed)}
-            </Banner>
+    <SettingsDrill
+      id="bundles"
+      data-testid="settings-drill-bundles"
+      label={settingsText('compositionDetailsTitle')}
+      onClick={() => setVisited(true)}
+    >
+      <div className="agnes-settings-stack" aria-busy={busy} data-testid="bundles-panel">
+        <p>{settingsText('compositionDetailsHelp')}</p>
+        {failed && (
+          <Banner
+            tone="error"
+            role="alert"
+            action={
+              <Button size="small" disabled={!api || busy} onClick={() => setReload((value) => value + 1)}>
+                {t('defaults.reload')}
+              </Button>
+            }
+          >
+            {t(failed)}
+          </Banner>
+        )}
+        <SettingsBlock
+          label={t('bundles.title')}
+          actions={
+            snapshot && <MetaText>{t('bundles.count', { on: selected.length, total: rows.length })}</MetaText>
+          }
+          state={busy && !snapshot ? 'loading' : undefined}
+        >
+          {snapshot && rows.length === 0 && (
+            <SettingsItem label={t('bundles.empty')} data-testid="bundles-empty">
+              <Button size="small" href="/?page=plugins">
+                {t('bundles.install')}
+              </Button>
+            </SettingsItem>
           )}
-          <SettingsBlock state={busy && !snapshot ? 'loading' : undefined}>
-            {snapshot && rows.length === 0 && (
-              <SettingsItem label={t('bundles.empty')} data-testid="bundles-empty">
-                <Button size="small" href="/?page=plugins">
-                  {t('bundles.install')}
+          {rows.map(({ id, entry }) => {
+            const position = selected.indexOf(id)
+            const on = position >= 0
+            const { name, version } = describe(id)
+            const label = name ?? id
+            return (
+              <SettingsItem
+                key={id}
+                data-bundle={id}
+                data-selected={on || undefined}
+                data-missing={!entry || undefined}
+                data-dragging={dragging === id || undefined}
+                draggable={on && !locked}
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = 'move'
+                  setDragging(id)
+                }}
+                onDragEnd={() => setDragging(undefined)}
+                onDragOver={(event) => {
+                  if (on && dragging) event.preventDefault()
+                }}
+                onDrop={(event) => drop(event, id)}
+                leading={
+                  <>
+                    {/* Drag the handle, or move with ↑/↓ while it has focus. */}
+                    <IconButton
+                      name="grip-vertical"
+                      className="agnes-settings-drag"
+                      data-testid="bundle-drag"
+                      label={t('bundles.move', { name: label })}
+                      disabled={locked || !on || selected.length < 2}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                          event.preventDefault()
+                          move(id, event.key === 'ArrowUp' ? -1 : 1)
+                        }
+                      }}
+                    />
+                    <span className="agnes-settings-logo" data-hue={hue(id)} aria-hidden="true">
+                      {(label.replace(/^@[^/]+\//, '').trim()[0] ?? '?').toUpperCase()}
+                    </span>
+                  </>
+                }
+                label={
+                  <>
+                    {on && <span className="agnes-settings-order">{position + 1}</span>}
+                    {name ? (
+                      <span data-testid="bundle-name">{name}</span>
+                    ) : (
+                      <code className="agnes-settings-id" data-testid="bundle-name">
+                        {id}
+                      </code>
+                    )}
+                    {!entry && <SettingsTag tone="warn">{t('bundles.missing')}</SettingsTag>}
+                  </>
+                }
+                description={
+                  <>
+                    {entry ? version : t('bundles.missing-help')}{' '}
+                    <SettingsTechnicalDetails title={settingsText('technicalDetails')}>
+                      <code>{id}</code>{' '}
+                      <CopyButton
+                        text={id}
+                        label={settingsText('copyId')}
+                        copiedLabel={settingsText('copiedId')}
+                      />
+                    </SettingsTechnicalDetails>
+                  </>
+                }
+              >
+                <StateSwitch
+                  id={`bundle-default-${encodeURIComponent(id)}`}
+                  label={label}
+                  checked={on}
+                  disabled={locked}
+                  onToggle={(checked) =>
+                    edit(checked ? [...selected, id] : selected.filter((entry) => entry !== id))
+                  }
+                />
+              </SettingsItem>
+            )
+          })}
+        </SettingsBlock>
+        <SettingsBlock>
+          <SettingsDrill
+            id="bundles-effective"
+            data-testid="bundles-technical"
+            label={settingsText('technicalDetails')}
+            description={settingsText('dumpHelp')}
+          >
+            <SettingsBlock>
+              <SettingsItem label={settingsText('presets')}>
+                <Select<string>
+                  aria-label={settingsText('presets')}
+                  data-testid="config-dump-preset"
+                  value={dumpPreset ?? ''}
+                  popupMatchSelectWidth={false}
+                  onChange={(value) => setDumpPreset(value || undefined)}
+                  options={[
+                    { value: '', label: t('defaults.configured') },
+                    ...(capability.data?.presets.map((entry) => ({
+                      value: entry.id,
+                      label: choiceName(entry, settingsText),
+                    })) ?? []),
+                  ]}
+                />
+                <Button data-testid="config-dump" disabled={!api || busy} onClick={() => void explain()}>
+                  {t('bundles.explain-action')}
                 </Button>
               </SettingsItem>
-            )}
-            {rows.map(({ id, entry }) => {
-              const position = selected.indexOf(id)
-              const on = position >= 0
-              const { name, version } = describe(id)
-              const label = name ?? id
-              return (
-                <SettingsItem
-                  key={id}
-                  data-bundle={id}
-                  data-selected={on || undefined}
-                  data-missing={!entry || undefined}
-                  data-dragging={dragging === id || undefined}
-                  draggable={on && !locked}
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = 'move'
-                    setDragging(id)
-                  }}
-                  onDragEnd={() => setDragging(undefined)}
-                  onDragOver={(event) => {
-                    if (on && dragging) event.preventDefault()
-                  }}
-                  onDrop={(event) => drop(event, id)}
-                  leading={
-                    <>
-                      {/* Drag the handle, or move with ↑/↓ while it has focus. */}
-                      <IconButton
-                        name="grip-vertical"
-                        className="agnes-settings-drag"
-                        data-testid="bundle-drag"
-                        label={t('bundles.move', { name: label })}
-                        disabled={locked || !on || selected.length < 2}
-                        onKeyDown={(event) => {
-                          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-                            event.preventDefault()
-                            move(id, event.key === 'ArrowUp' ? -1 : 1)
-                          }
-                        }}
-                      />
-                      <span className="agnes-settings-logo" data-hue={hue(id)} aria-hidden="true">
-                        {(label.replace(/^@[^/]+\//, '').trim()[0] ?? '?').toUpperCase()}
+            </SettingsBlock>
+            {dump && (
+              <>
+                <SettingsBlock label={settingsText('origin')} data-testid="config-choice-sources">
+                  {origins.map((origin) => (
+                    <SettingsItem key={origin.choice} label={origin.choice}>
+                      <span className="agnes-settings-value">
+                        {origin.name} · {origin.layer}
                       </span>
-                    </>
-                  }
-                  label={
-                    <>
-                      {on && <span className="agnes-settings-order">{position + 1}</span>}
-                      {name ? (
-                        <span data-testid="bundle-name">{name}</span>
-                      ) : (
-                        <code className="agnes-settings-id" data-testid="bundle-name">
-                          {id}
-                        </code>
-                      )}
-                      {!entry && <SettingsTag tone="warn">{t('bundles.missing')}</SettingsTag>}
-                    </>
-                  }
-                  description={
-                    <>
-                      {entry ? version : t('bundles.missing-help')}{' '}
-                      <SettingsTechnicalDetails title={settingsText('technicalDetails')}>
-                        <code>{id}</code>{' '}
-                        <CopyButton
-                          text={id}
-                          label={settingsText('copyId')}
-                          copiedLabel={settingsText('copiedId')}
-                        />
-                      </SettingsTechnicalDetails>
-                    </>
-                  }
-                >
-                  <StateSwitch
-                    id={`bundle-default-${encodeURIComponent(id)}`}
-                    label={label}
-                    checked={on}
-                    disabled={locked}
-                    onToggle={(checked) =>
-                      edit(checked ? [...selected, id] : selected.filter((entry) => entry !== id))
-                    }
-                  />
-                </SettingsItem>
-              )
-            })}
-          </SettingsBlock>
-          <SettingsBlock>
-            <SettingsDrill
-              id="bundles-effective"
-              data-testid="bundles-technical"
-              label={settingsText('technicalDetails')}
-              description={settingsText('dumpHelp')}
+                    </SettingsItem>
+                  ))}
+                </SettingsBlock>
+                <SettingsCode label={t('bundles.explain')} copy={dump}>
+                  {dump}
+                </SettingsCode>
+              </>
+            )}
+            <SessionToolsPanel value={sessionInfo} t={settingsText} />
+          </SettingsDrill>
+        </SettingsBlock>
+        {snapshot && rows.length > 0 && (
+          <div className="agnes-settings-apply" data-testid="bundles-footer">
+            <span role="status" data-testid="bundles-status">
+              {!applied && t('bundles.restart')}
+            </span>
+            <Button
+              appearance="primary"
+              data-testid="bundles-save"
+              onClick={() => void apply()}
+              loading={busy && dirty}
+              disabled={!dirty || busy || !canSave}
             >
-              <SettingsBlock>
-                <SettingsItem label={settingsText('presets')}>
-                  <Select<string>
-                    aria-label={settingsText('presets')}
-                    data-testid="config-dump-preset"
-                    value={dumpPreset ?? ''}
-                    popupMatchSelectWidth={false}
-                    onChange={(value) => setDumpPreset(value || undefined)}
-                    options={[
-                      { value: '', label: t('defaults.configured') },
-                      ...presets.map((entry) => ({
-                        value: entry.id,
-                        label: choiceName(entry, settingsText),
-                      })),
-                    ]}
-                  />
-                  <Button data-testid="config-dump" disabled={!api || busy} onClick={() => void explain()}>
-                    {t('bundles.explain-action')}
-                  </Button>
-                </SettingsItem>
-              </SettingsBlock>
-              {dump && (
-                <>
-                  <SettingsBlock label={settingsText('origin')} data-testid="config-choice-sources">
-                    {origins.map((origin) => (
-                      <SettingsItem key={origin.choice} label={origin.choice}>
-                        <span className="agnes-settings-value">
-                          {origin.name} · {origin.layer}
-                        </span>
-                      </SettingsItem>
-                    ))}
-                  </SettingsBlock>
-                  <SettingsCode label={t('bundles.explain')} copy={dump}>
-                    {dump}
-                  </SettingsCode>
-                </>
-              )}
-              <SessionToolsPanel value={sessionInfo} t={settingsText} />
-            </SettingsDrill>
-          </SettingsBlock>
-          {snapshot && rows.length > 0 && (
-            <div className="agnes-settings-apply" data-testid="bundles-footer">
-              <span role="status" data-testid="bundles-status">
-                {!applied && t('bundles.restart')}
-              </span>
-              <Button
-                appearance="primary"
-                data-testid="bundles-save"
-                onClick={() => void apply()}
-                loading={busy && dirty}
-                disabled={!dirty || busy || !canSave}
-              >
-                {t('bundles.save')}
-              </Button>
-            </div>
-          )}
-          <p className="agnes-settings-note">{t('bundles.single')}</p>
-        </div>
-      </SettingsDrill>
-    </SettingsBlock>
+              {t('bundles.save')}
+            </Button>
+          </div>
+        )}
+        <p className="agnes-settings-note">{t('bundles.single')}</p>
+      </div>
+    </SettingsDrill>
   )
 }

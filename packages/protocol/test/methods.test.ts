@@ -160,6 +160,11 @@ describe('methods (I1 set)', () => {
   it('lists the I1 methods with kind and direction', () => {
     expect(Object.keys(METHODS).sort()).toEqual(
       [
+        '_agnes/v1/additiveUi.approve',
+        '_agnes/v1/additiveUi.confirm',
+        '_agnes/v1/additiveUi.list',
+        '_agnes/v1/additiveUi.preview',
+        '_agnes/v1/additiveUi.revoke',
         '_agnes/v1/admin.feedback',
         '_agnes/v1/admin.triggers',
         '_agnes/v1/admin.managedWorkspaces.list',
@@ -184,8 +189,23 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/autoReview.save',
         '_agnes/v1/channels.catalog',
         '_agnes/v1/channels.pairing',
+        '_agnes/v1/channels.auth.start',
+        '_agnes/v1/channels.auth.poll',
+        '_agnes/v1/channels.auth.submitCode',
+        '_agnes/v1/channels.auth.cancel',
+        '_agnes/v1/session.channels.list',
+        '_agnes/v1/session.channels.bind',
+        '_agnes/v1/session.channels.update',
+        '_agnes/v1/session.channels.unbind',
         '_agnes/v1/systemPrompt.get',
         '_agnes/v1/systemPrompt.save',
+        '_agnes/v1/session.share.create',
+        '_agnes/v1/session.share.open',
+        '_agnes/v1/session.share.revoke',
+        '_agnes/v1/session.share.audit',
+        '_agnes/v1/session.resumePermission',
+        '_agnes/v1/session.promptWithPermission',
+        '_agnes/v1/session.treeUsage',
         '_agnes/v1/session.factChain',
         '_agnes/v1/managedInput.list',
         '_agnes/v1/managedInput.get',
@@ -229,7 +249,9 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/clientModules.callEffect',
         '_agnes/v1/clientModules.callService',
         '_agnes/v1/clientModules.frontendPublication',
+        '_agnes/v1/clientModules.handoff',
         '_agnes/v1/clientModules.list',
+        '_agnes/v1/clientModules.listAdditive',
         '_agnes/v1/clientModules.read',
         '_agnes/v1/clientModules.uiEntries',
         '_agnes/v1/computerUse.doctor',
@@ -333,6 +355,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/schedules.upsert',
         '_agnes/v1/session.archive',
         '_agnes/v1/session.attach',
+        '_agnes/session/btw',
         '_agnes/v1/session.btw',
         '_agnes/v1/session.refine',
         '_agnes/v1/session.refine.rollback',
@@ -342,6 +365,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.bookmarks.set',
         '_agnes/v1/session.budget',
         '_agnes/v1/session.deliverables',
+        '_agnes/v1/session.navigationCards',
         '_agnes/v1/session.detach',
         '_agnes/v1/session.event',
         '_agnes/v1/session.loading',
@@ -408,6 +432,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/refinement.save',
         '_agnes/v1/refinement.skills',
         '_agnes/v1/workspace.add',
+        '_agnes/v1/workspace.ensure',
         '_agnes/v1/workspace.list',
         '_agnes/v1/workspace.reveal',
         '_agnes/v1/workspace.remove',
@@ -529,6 +554,79 @@ describe('methods (I1 set)', () => {
           sessionId: 'session-a',
           upto: 5,
           items: Array.from({ length: 201 }, () => item),
+        }),
+      ),
+    ).not.toEqual([])
+  })
+
+  it('bounds navigation card pages and keeps tool/wake sources closed', () => {
+    const method = '_agnes/v1/session.navigationCards'
+    expect(METHOD_TIERS[method]).toBe('client')
+    expect(validateMethod(method, 'params', { sessionId: 'session-a', afterSeq: 0, limit: 100 }).ok).toBe(
+      true,
+    )
+    expect(validateMethod(method, 'params', { sessionId: 'session-a' }).ok).toBe(true)
+    expect(errorsOf(validateMethod(method, 'params', { sessionId: 'session-a', limit: 0 }))).toContainEqual(
+      expect.objectContaining({ path: '/limit', code: 'RANGE' }),
+    )
+    expect(errorsOf(validateMethod(method, 'params', { sessionId: 'session-a', limit: 101 }))).toContainEqual(
+      expect.objectContaining({ path: '/limit', code: 'RANGE' }),
+    )
+    expect(
+      errorsOf(validateMethod(method, 'params', { sessionId: 'session-a', afterSeq: -1 })),
+    ).toContainEqual(expect.objectContaining({ path: '/afterSeq', code: 'RANGE' }))
+    const surface = {
+      id: 'card-1',
+      revision: 1,
+      title: 'Summary',
+      placement: { inline: true, workbench: false },
+      components: [
+        { id: 'detail', kind: 'detail-card', dataKey: 'item', fields: [{ key: 'status', label: 'Status' }] },
+      ],
+      data: { item: { status: 'ok' } },
+      actions: [],
+    }
+    const toolItem = {
+      seq: 3,
+      completedSeq: 5,
+      turnId: 'turn:1',
+      packageId: 'acme/board',
+      source: { kind: 'tool', toolUseId: 'call-1', callSeq: 3 },
+      surface,
+      navigation: { label: 'Open', pageId: 'acme.board', selection: { id: '1' } },
+    }
+    const wakeItem = {
+      seq: 8,
+      completedSeq: 8,
+      turnId: 'turn:2',
+      packageId: 'acme/board',
+      source: { kind: 'wake', commandId: 'cmd-1', messageId: 'msg-1' },
+      surface,
+      navigation: { label: 'Inspect', pageId: 'acme.board' },
+    }
+    expect(
+      validateMethod(method, 'result', {
+        sessionId: 'session-a',
+        upto: 8,
+        items: [toolItem, wakeItem],
+        nextAfterSeq: 8,
+      }).ok,
+    ).toBe(true)
+    expect(
+      errorsOf(
+        validateMethod(method, 'result', {
+          sessionId: 'session-a',
+          upto: 8,
+          items: [{ ...toolItem, extra: true }],
+        }),
+      ),
+    ).toContainEqual(expect.objectContaining({ code: 'UNKNOWN_KEY' }))
+    expect(
+      errorsOf(
+        validateMethod(method, 'result', {
+          sessionId: 'session-a',
+          upto: 8,
+          items: Array.from({ length: 101 }, () => toolItem),
         }),
       ),
     ).not.toEqual([])
@@ -1340,4 +1438,15 @@ describe('methods (I1 set)', () => {
       }).ok,
     ).toBe(true)
   })
+})
+
+it('publishes explicit snapshot sharing and tree usage contracts', () => {
+  for (const name of [
+    'session.share.create',
+    'session.share.open',
+    'session.share.revoke',
+    'session.share.audit',
+    'session.treeUsage',
+  ])
+    expect(Object.hasOwn(METHODS, '_agnes/v1/' + name)).toBe(true)
 })

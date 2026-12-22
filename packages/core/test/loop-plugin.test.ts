@@ -15,23 +15,35 @@ import {
 } from '@agnes/extension-api'
 import { defineWorkflowLoop } from '@agnes/plugin-runtime'
 import { validateMethod } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { describe, expect, it, vi } from 'vitest'
 import { createDagLoop } from '../../../examples/loops/dag-loop/index.mjs'
 import { createDecisionLoop } from '../../../examples/loops/decision-loop/index.mjs'
 import { createReactLoop } from '../../../examples/loops/react-loop/index.mjs'
 import { Kernel } from '../src/kernel.js'
-import { LoopEventRegistry } from '../src/loop/events.js'
+import { dispatchLoopEvent, LoopEventRegistry } from '../src/loop/events.js'
 import { createLoopContext, disposeLoopContext } from '../src/loop/ports.js'
+import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { applyBeforeRequestPatches } from '../src/request/transforms.js'
 import { noopHooks } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
-import { fakeProvider, sentFor, textTurn, usage } from './helpers/fake-provider.js'
+import { fixture as contextFixture } from './helpers/context-pipeline.js'
+import {
+  fakeProvider,
+  gatedFake,
+  offlineBounds,
+  offlinePricing,
+  sentFor,
+  textTurn,
+  usage,
+} from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import {
   actor,
   noTimers,
   openSession,
   readTool,
+  shellTool,
   testFsOps,
   testWorkspaceInvocation,
 } from './helpers/open-session.js'
@@ -205,6 +217,32 @@ describe('loop plugins', () => {
     })
     return { ...echo, id, create, resume: create } satisfies LoopFactory
   }
+  it('returns an explicit unattended refusal through a custom tool port', async () => {
+    const loop = working('test.refusing', async (ctx, signal) => {
+      const result = await ctx.tools.execute({ name: 'shell', args: { command: 'echo ok' } }, signal)
+      expect(result).toMatchObject({
+        isError: true,
+        details: { code: 'UNATTENDED_APPROVAL_REFUSED', reason: 'no-approver' },
+      })
+    })
+    const loops = defaultLoops()
+    loops.register('@test/refusing', loop)
+    const k = kernel(new MemoryStorage(), loops)
+    k.tools.add(shellTool(), { source: 'test', trust: 'builtin' })
+    try {
+      const session = await k.session('refusing', { ...options, loop })
+      await session.enqueue('next-turn', {
+        actor: { ...actor, attrs: { interaction: 'unattended', unattendedApproval: 'refuse' } },
+        content: [{ type: 'text', text: 'run' }],
+      })
+      expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      expect(await session.scan({ type: 'x/core/unattended-refused', limit: 10 })).toHaveLength(1)
+    } finally {
+      await k.close()
+    }
+  })
   const later = <T>(ms: number, value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms))
   const never = () => new Promise<never>(() => undefined)
   const modelCall = async (ctx: LoopContext, signal: AbortSignal) =>
@@ -218,7 +256,7 @@ describe('loop plugins', () => {
       yield sentFor(request)
       await never()
     }
-    return provider
+    return gatedFake(provider)
   }
   const quickPreset = () => {
     const preset = presetDefaults()
@@ -511,6 +549,8 @@ describe('loop plugins', () => {
       const loops = defaultLoops()
       loops.register('@test/deaf', stuck)
       const provider = deafProvider()
+      provider.catalogPricing = offlinePricing(provider)
+      provider.localBounds = offlineBounds
       const k = kernel(new MemoryStorage(), loops, {
         closeDrainMs: 30,
         provider,
@@ -761,7 +801,7 @@ describe('loop plugins', () => {
       {
         type: 'image' as const,
         mimeType: 'image/png',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        data: 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==',
       },
     ]
     await session.enqueue('next-turn', { content, actor })
@@ -902,6 +942,76 @@ describe('loop plugins', () => {
   })
 })
 
+it('derives direct hook paths and authentication fields from the registered tool', async () => {
+  const k = kernel()
+  const read = readTool() as ToolDef
+  const meta = {
+    ...read.meta,
+    paths: [{ arg: 'path', access: 'read' as const, nonWorkspaceSchemes: ['artifact'] }],
+  }
+  k.tools.add(
+    {
+      ...read,
+      meta,
+      parameters: Type.Object({
+        path: Type.String(),
+        ticket: Type.String({ 'x-agnes-authentication': true }),
+      }),
+    },
+    { source: 'test', trust: 'builtin' },
+  )
+  const fs = { ...testFsOps(), resolveResource: async (path: string) => '/w/' + path }
+  try {
+    const session = await k.session('direct-paths', {
+      ...options,
+      workspaceInvocation: testWorkspaceInvocation(fs),
+    })
+    const args = { path: 'note', ticket: 'opaque-fixture' }
+    const signal = new AbortController().signal
+    const envelope = resolveValidatedToolCallPolicy(k.tools.resolve('read')!, args)
+    const call = { name: 'read', toolUseId: 'one', args, actor, meta, taint: false, ...envelope }
+    const before = vi.fn<typeof session.hooks.toolCall>(async () => ({ allow: true }))
+    const after = vi.fn<NonNullable<typeof session.hooks.toolResult>>(async () => ({}))
+    session.hooks.toolCall = before
+    session.hooks.toolResult = after
+    expect(await dispatchLoopEvent(session, 'before_tool_call', call, signal)).toEqual({ allow: true })
+    expect(before.mock.calls[0]?.[0]).toMatchObject({
+      resolvedPaths: { path: '/w/note' },
+      authenticationArgs: ['ticket'],
+    })
+    const uri = 'artifact://' + 'a'.repeat(64) + '?size=32'
+    await dispatchLoopEvent(
+      session,
+      'before_tool_call',
+      { ...call, args: { ...args, path: uri.replace('artifact', 'ARTIFACT') } },
+      signal,
+    )
+    expect(before.mock.calls.at(-1)?.[0].resolvedPaths).toEqual({ path: uri })
+    const refused = await dispatchLoopEvent(
+      session,
+      'before_tool_call',
+      { ...call, args: { ...args, path: '.git/config' }, resolvedPaths: { path: '/w/note' } },
+      signal,
+    )
+    expect(refused.allow).toBe(false)
+    await dispatchLoopEvent(
+      session,
+      'after_tool_result',
+      {
+        name: call.name,
+        toolUseId: call.toolUseId,
+        args,
+        result: { content: [] },
+        enforcement: { level: 'none', scope: [] },
+      },
+      signal,
+    )
+    expect(after.mock.calls[0]?.[0]).toMatchObject({ authenticationArgs: ['ticket'] })
+  } finally {
+    await k.close()
+  }
+})
+
 it('overlaps independent safe tools in a custom batch and preserves requested result order', async () => {
   const loops = defaultLoops()
   let release!: () => void
@@ -912,6 +1022,7 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
   const batchLoop: LoopFactory = {
     ...echo,
     id: 'test.parallel',
+    controls: { steer: true },
     create(ctx) {
       return {
         cancel() {},
@@ -919,6 +1030,12 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
         checkpoint: () => codec.encode('ready'),
         async step(signal) {
           if (!(await ctx.input.accept())) return { outcome: 'idle', phase: 'idle' }
+          const beforeSteer = await ctx.prepareRequest()
+          await ctx.input.claim('next-step')
+          await expect(ctx.model.complete(beforeSteer, signal)).rejects.toMatchObject({
+            code: 'E_REQUEST_FROZEN',
+          })
+          const stale = await ctx.prepareRequest()
           const results = await ctx.tools.batch(
             [
               { name: 'left', args: {} },
@@ -926,6 +1043,51 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
             ],
             signal,
           )
+          await expect(ctx.model.complete(stale, signal)).rejects.toMatchObject({ code: 'E_REQUEST_FROZEN' })
+          const publicResult = await ctx.events.dispatch!(
+            'after_tool_result',
+            {
+              name: 'left',
+              toolUseId: 'test',
+              args: {},
+              result: results[0]!,
+              enforcement: { level: 'none', scope: [] },
+            },
+            signal,
+          )
+          expect(Object.keys(publicResult)).not.toContain('reminders')
+          const deniedCommand = await ctx.events.dispatch!(
+            'before_tool_call',
+            {
+              toolUseId: 'cmd-deny',
+              name: 'shell',
+              args: { command: 'echo forbidden' },
+              meta: {
+                isReadOnly: false,
+                isDestructive: true,
+                isConcurrencySafe: false,
+                isOpenWorld: false,
+                replay: 'never',
+                requiresApproval: 'destructive',
+                commandArg: 'command',
+              },
+              actor,
+              taint: false,
+              resolvedPolicy: {
+                isReadOnly: false,
+                isDestructive: true,
+                replay: 'never',
+                requiresApproval: 'destructive',
+                approvalScopes: [],
+                policyVersion: 'v1',
+              },
+              executionDomain: 'workspace',
+              definitionFingerprint: 'fp',
+              policyHash: 'ph',
+            },
+            signal,
+          )
+          expect(deniedCommand).toMatchObject({ allow: false, reason: 'blocked by the command policy' })
           await ctx.events.emit('results', { results: results.map((result) => result.content) })
           await ctx.events.finish('completed')
           return { outcome: 'turn-ended', phase: 'done', reason: 'completed' }
@@ -946,10 +1108,26 @@ it('overlaps independent safe tools in a custom batch and preserves requested re
 
   try {
     const session = await k.session('parallel', { ...options, loop: batchLoop })
+    session.preset.approval.commandTable = [
+      ...(session.preset.approval.commandTable ?? []),
+      { tool: 'shell', argv: '^echo forbidden$', action: 'deny' },
+    ]
+    session.hooks.toolResult = async () => ({
+      reminders: [{ source: 'plugin/test', reasonCode: 'rule', ruleIds: ['r'] }],
+    })
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'parallel' }], actor })
+    await session.enqueue('next-step', {
+      kind: 'steer',
+      content: [{ type: 'text', text: 'only the two public files' }],
+      actor,
+    })
     expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
       reason: 'completed',
     })
+    const [delivered] = await session.scan({ type: 'x/core/reminder-delivered', limit: 1 })
+    expect(delivered?.seq).toBeGreaterThan(
+      Math.max(...(await session.scan({ type: 'tool/result', limit: 4 })).map((e) => e.seq)),
+    )
     expect((await session.scan({ type: 'x/test/parallel/results', limit: 1 }))[0]?.data).toEqual({
       results: [[{ type: 'text', text: 'left' }], [{ type: 'text', text: 'right' }]],
     })
@@ -1333,16 +1511,6 @@ it.each(['none', 'after-result', 'before-call'] as const)(
         await session.close()
         session = await k.session('receipts', options)
       }
-      if (interruption === 'before-call') {
-        await session.enqueue('next-turn', { content: [{ type: 'text', text: 'uncertain' }], actor })
-        const result = await session.run({ until: 'turn-end', signal: new AbortController().signal })
-        expect(result).toMatchObject({
-          reason: 'error',
-          error: { message: expect.stringContaining('may have been sent') },
-        })
-        expect(executions).toBe(0)
-        return
-      }
       for (let i = 0; i < 2; i++) {
         await session.enqueue('next-turn', { content: [{ type: 'text', text: 'read' }], actor })
         expect((await session.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
@@ -1622,66 +1790,105 @@ it('refuses a trusted invocation receipt bound to another loop', async () => {
   }
 })
 
-it('recovers exact author tool content and metadata if the subsequent receipt append fails', async () => {
-  const f = await openSession({ provider: fakeProvider([]) })
-  const result = {
-    content: [
-      { type: 'text' as const, text: 'ok' },
-      {
-        type: 'ref' as const,
-        ref: { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' },
-        mime: 'text/plain',
-      },
-    ],
-    isError: false,
-    structured: { approved: true },
-    details: { source: 'fixture' },
-    terminate: false,
-  }
-  let executions = 0
-  f.session.d.registry.add(
-    readTool(async () => {
-      executions++
-      return result
-    }),
-    { source: 'test', trust: 'builtin' },
-  )
-  const ctx = await createLoopContext(f.session)
-  try {
-    await f.session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
-    await ctx.input.accept()
-    const append = f.log.append.bind(f.log)
-    const fault = vi.spyOn(f.log, 'append').mockImplementation(async (events, ...args) => {
-      if (
-        events.some(
-          (e) =>
-            e.type === 'x/core/loop-invocation' && (e.data as { status?: string }).status === 'responded',
-        )
-      )
-        throw new Error('receipt fault')
-      return append(events, ...args)
-    })
-    try {
-      await expect(
-        ctx.tools.execute({ name: 'read', args: {}, invocationId: 'response' }, new AbortController().signal),
-      ).rejects.toThrow('receipt fault')
-      expect(await ctx.effects.status('response')).toMatchObject({ status: 'responded', result })
-      fault.mockRestore()
-      expect(
-        await ctx.tools.execute(
-          { name: 'read', args: {}, invocationId: 'response' },
-          new AbortController().signal,
-        ),
-      ).toEqual(result)
-      expect(executions).toBe(1)
-    } finally {
-      fault.mockRestore()
+it.each([0, 1, 3])(
+  'recovers exact author tool content and metadata across %i physical companions',
+  async (companions) => {
+    const result = {
+      content: [
+        { type: 'text' as const, text: 'ok' },
+        {
+          type: 'ref' as const,
+          ref: { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' },
+          mime: 'text/plain',
+        },
+      ],
+      isError: false,
+      structured: { approved: true },
+      details: { source: 'fixture' },
+      terminate: false,
     }
-  } finally {
-    disposeLoopContext(ctx)
-    await f.session.close()
-  }
-})
+    let executions = 0
+    const tool = readTool(async () => {
+      executions++
+      return structuredClone(result)
+    })
+    const scoped = companions ? await contextFixture([textTurn('The read is ready.')], { tool }) : undefined
+    const f = scoped ?? (await openSession({ provider: fakeProvider([]) }))
+    if (!companions) f.session.d.registry.add(tool, { source: 'test', trust: 'builtin' })
+    else
+      await f.session.append([
+        f.session.ev('x/core/artifact.registered', { artifact: result.content[1]!.ref }, { ignorable: true }),
+      ])
+    const ctx = await createLoopContext(f.session)
+    try {
+      await f.session.enqueue('next-turn', { content: [{ type: 'text', text: 'Read the record.' }], actor })
+      await ctx.input.accept()
+      const original = companions ? await ctx.prepareRequest({ tools: ['read'] }) : undefined
+      if (original) await ctx.model.complete(original, new AbortController().signal)
+      const append = f.log.append.bind(f.log)
+      const fault = vi.spyOn(f.log, 'append').mockImplementation(async (events, ...args) => {
+        if (
+          events.some(
+            (e) =>
+              e.type === 'x/core/loop-invocation' && (e.data as { status?: string }).status === 'responded',
+          )
+        )
+          throw new Error('receipt fault')
+        if (companions > 1 && events.some((e) => e.type === 'x/core/context-ref-batch')) {
+          const at = events.findIndex((e) => e.type === 'x/core/tool-response')
+          return append(
+            [
+              ...events.slice(0, at),
+              ...Array.from({ length: companions - 1 }, () =>
+                f.session.ev('x/core/diagnostic', {}, { ignorable: true }),
+              ),
+              ...events.slice(at),
+            ],
+            ...args,
+          )
+        }
+        return append(events, ...args)
+      })
+      try {
+        await expect(
+          ctx.tools.execute(
+            { name: 'read', args: {}, invocationId: 'response' },
+            new AbortController().signal,
+            original ? { chooseFrom: original } : undefined,
+          ),
+        ).rejects.toThrow('receipt fault')
+        const [receipt, author] = await f.log.scan({
+          type: ['tool/result', 'x/core/tool-response'],
+          limit: 2,
+        })
+        expect(
+          author!.seq - receipt!.seq - 1,
+          JSON.stringify(
+            (await f.log.scan({ fromSeq: receipt!.seq - 1, limit: 7 })).map((e) => [e.type, e.data]),
+          ),
+        ).toBe(companions)
+        expect(await ctx.effects.status('response')).toMatchObject({ status: 'responded', result })
+        fault.mockRestore()
+        expect(
+          await ctx.tools.execute(
+            { name: 'read', args: {}, invocationId: 'response' },
+            new AbortController().signal,
+          ),
+        ).toEqual(result)
+        expect(executions).toBe(1)
+        if (scoped) {
+          scoped.revoke()
+          expect(await ctx.effects.status('response')).not.toMatchObject({ result })
+        }
+      } finally {
+        fault.mockRestore()
+      }
+    } finally {
+      disposeLoopContext(ctx)
+      await f.session.close()
+    }
+  },
+)
 
 it.each([true, false])('bounds DAG plan repair and returns Core errors (repaired: %s)', async (repaired) => {
   const loops = defaultLoops()

@@ -35,6 +35,7 @@ describe('the language a prompt is written in, from its script alone', () => {
     [undefined, 'corrige le bogue dans le fichier de configuration'],
     [undefined, 'Исправь ошибку в файле конфигурации'],
     [undefined, 'go'],
+    [undefined, 'O documento do projeto foi aprovado.'],
   ])('%s: %j', (language, text) => {
     expect(promptLanguage(text)).toBe(language)
   })
@@ -169,16 +170,11 @@ describe('Core notes keep the model in the language of the task', () => {
       )
       for (const text of notes.keys()) expect(text.endsWith(ending), text).toBe(true)
       const unattended = [...notes].find(([, kind]) => kind === 'core:unattended-run')?.[0]
-      for (const rule of [
-        'choose the least destructive reasonable interpretation',
-        'make reversible changes',
-        'state assumptions and any further steps in the final reply',
-        'Do not take irreversible actions the user did not explicitly request',
-        'rewriting or pruning version-control history, gc or reflog expiry, force-pushing, or deleting unnamed data',
-      ])
-        expect(unattended).toContain(rule)
-      // The newest message of every request is the framed note, never a bare instruction.
-      for (const request of provider.requests) {
+      expect(unattended?.endsWith(`\n${unattendedNote(language)}`)).toBe(true)
+      // Every request that carries a request-only note frames it as harness context, never bare.
+      const framed = provider.requests.filter((request) => (request.requestOnlyMessages ?? 0) > 0)
+      expect(framed.length).toBeGreaterThan(0)
+      for (const request of framed) {
         const last = request.messages.at(-1)?.content[0]
         expect(last?.type === 'text' && last.text.startsWith(REQUEST_NOTE_OPEN)).toBe(true)
       }

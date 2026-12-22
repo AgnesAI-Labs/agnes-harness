@@ -24,7 +24,8 @@
               "session_event_search",
               "session_trace",
               "session_event_trace",
-              "session_event_read"
+              "session_event_read",
+              "session_ref_read"
             ]
           },
           "hooks": [

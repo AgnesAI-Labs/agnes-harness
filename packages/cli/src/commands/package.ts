@@ -1,3 +1,4 @@
+import { escapeControl } from '@agnes/cli-tui'
 import type {
   PackageInstalledDescriptor,
   PackageOperation,
@@ -8,11 +9,13 @@ import type { NodeClient } from '@agnes/sdk'
 import { UsageError } from '../errors.js'
 import {
   activateReviewedPackage,
+  formatPackageOperation as formatOperation,
   formatPreview,
   inspectPackage,
   installPreview,
   newPackageCommandId,
   parsePackageSource,
+  rollbackReviewed,
   waitForPackageOperation,
 } from '../tui/package-admin.js'
 import type { ParsedArgs } from '../types.js'
@@ -30,7 +33,7 @@ export type PackageCommandIO = {
   write(text: string): void
   confirm(
     preview: Pick<PackagePreview, 'id' | 'version' | 'integrity'>,
-    action?: 'install' | 'trust' | 'enable' | 'update source and enable',
+    action?: 'install' | 'trust' | 'enable' | 'update source and enable' | 'rollback',
   ): Promise<boolean>
   confirmEnable?(installed: PackageInstalledDescriptor, action?: 'trust' | 'enable'): Promise<boolean>
 }
@@ -44,6 +47,18 @@ async function confirmPreview(
   return p.yes === true || io.confirm(preview, action)
 }
 
+/** A preview with blockers installs nothing. A shipped plugin taken from another path is named by the
+ * command that installs it from the source provided with this AGH. */
+function refuseBlocked(preview: PackagePreview): void {
+  if (preview.blockers.length === 0) return
+  const reserved = preview.blockers.find((b) => b.references[0] === 'bundled-origin-required')?.references[1]
+  throw new UsageError(
+    reserved
+      ? `${preview.id} runs only from the copy provided with this AGH, not from another source; install or upgrade it with agh plugins add ${reserved}`
+      : 'package preview has blockers; resolve the blockers above and inspect again',
+  )
+}
+
 async function confirmInstalled(
   p: ParsedArgs,
   io: PackageCommandIO,
@@ -54,17 +69,12 @@ async function confirmInstalled(
   return io.confirmEnable ? io.confirmEnable(installed, action) : io.confirm(installed, action)
 }
 
-function formatOperation(operation: PackageOperation): string {
-  const installed = operation.installed
-  return [
-    `${operation.operation} ${operation.state} (${operation.progress}%)`,
-    ...(installed
-      ? [
-          `${installed.id}@${installed.version}`,
-          `desired ${installed.desired}; actual ${installed.actual}; trusted ${String(installed.trusted)}`,
-        ]
-      : []),
-  ].join('\n')
+function formatInstalled(entry: PackageInstalledDescriptor): string {
+  const summary = `${entry.id}@${entry.version} desired=${entry.desired} actual=${entry.actual} trusted=${entry.trusted}`
+  const status = entry.primaryStatus
+  return status?.reasonCode === 'dependency-missing'
+    ? `${summary} — ${escapeControl(status.reason.en).replace(/\s+/g, ' ')}`
+    : summary
 }
 
 function requireArg(args: readonly string[], index: number, usage: string): string {
@@ -76,7 +86,7 @@ function requireArg(args: readonly string[], index: number, usage: string): stri
 async function directOperation(
   client: NodeClient,
   profile: string,
-  kind: 'enable' | 'disable' | 'rollback' | 'remove',
+  kind: 'enable' | 'disable' | 'remove',
   id: string,
   expectedInstalledIntegrity?: string,
 ): Promise<PackageOperation> {
@@ -116,8 +126,7 @@ async function updateInstalled(
         ? `${formatPreview(preview, { activate: true, repair: true })}\n`
         : `${formatPreview(preview, { activate: true, installedVersion: current.version })}\n`,
   )
-  if (preview.blockers.length > 0)
-    throw new UsageError('package preview has blockers; resolve the blockers above and inspect again')
+  refuseBlocked(preview)
   if (
     !(await confirmPreview(
       p,
@@ -131,11 +140,6 @@ async function updateInstalled(
   }
   const operation = await activateReviewedPackage(client, profile, preview, current, { reenable: true })
   if (operation) io.write(`${formatOperation(operation)}\n`)
-  const after = operation?.installed
-  if (after?.actual === 'failed')
-    throw new Error(
-      `${after.id}@${after.version} is installed but did not start: ${after.actualReason ?? after.failureHint ?? 'activation failed'}. Inspect it with agh plugins status; roll back with agh package rollback ${after.id}`,
-    )
 }
 
 /** A package id as the catalog names it, such as `@agnes/superagent`. */
@@ -179,12 +183,7 @@ export async function runPackageCommand(
       io.write(
         result.packages.length === 0
           ? 'No packages installed.'
-          : result.packages
-              .map(
-                (entry) =>
-                  `${entry.id}@${entry.version} desired=${entry.desired} actual=${entry.actual} trusted=${entry.trusted}`,
-              )
-              .join('\n'),
+          : result.packages.map(formatInstalled).join('\n'),
       )
       return
     }
@@ -227,8 +226,7 @@ export async function runPackageCommand(
         return
       }
       io.write(`${formatPreview(preview, { activate: p.command === 'plugins' })}\n`)
-      if (preview.blockers.length > 0)
-        throw new UsageError('package preview has blockers; resolve the blockers above and inspect again')
+      refuseBlocked(preview)
       if (!(await confirmPreview(p, io, preview))) {
         io.write('Installation cancelled.\n')
         return
@@ -286,9 +284,25 @@ export async function runPackageCommand(
       io.write(`${formatOperation(await waitForPackageOperation(client, receipt))}\n`)
       return
     }
+    case 'rollback': {
+      const id = requireArg(args, 1, 'agh plugins rollback <id>')
+      const installed = (await client.packages.list({ profile })).packages.find((entry) => entry.id === id)
+      if (!installed) throw new UsageError(`package ${id} is not installed; run agh plugins status`)
+      const target = installed.rollbackTarget
+      if (!target) throw new UsageError(`package ${id} has no verified rollback target`)
+      io.write(
+        `Rollback ${id} to ${target.version}\nintegrity ${target.integrity}\ncapabilityHash ${target.capabilityHash}\n`,
+      )
+      if (!p.yes && !(await io.confirm({ ...target, id }, 'rollback'))) {
+        io.write('Rollback cancelled.\n')
+        return
+      }
+      io.write(`${formatOperation(await rollbackReviewed(client, profile, installed, target))}\n`)
+      if (!installed.trusted) io.write('Trust and enable this version before using it.\n')
+      return
+    }
     case 'enable':
     case 'disable':
-    case 'rollback':
     case 'remove': {
       const id = requireArg(args, 1, `agh package ${action} <id>`)
       let reviewedIntegrity: string | undefined

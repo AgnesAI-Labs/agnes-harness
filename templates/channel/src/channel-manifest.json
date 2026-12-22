@@ -1,0 +1,49 @@
+{
+  "id": "__CHANNEL_ID__",
+  "displayName": "__CHANNEL_ID__",
+  "displayNames": {
+    "en": "__CHANNEL_ID__",
+    "zh-CN": "__CHANNEL_ID__"
+  },
+  "version": "0.1.0",
+  "connection": {
+    "modes": ["stream"],
+    "default": "stream"
+  },
+  "capabilities": {
+    "edit": false,
+    "card": false,
+    "thread": false,
+    "attachment": true,
+    "reactions": false,
+    "typing": false,
+    "voice": false
+  },
+  "credentials": {
+    "required": ["botToken"],
+    "optional": [],
+    "exposes": ["displayName"],
+    "fields": {
+      "botToken": {
+        "label": {
+          "en": "Bot Token",
+          "zh-CN": "机器人令牌"
+        },
+        "placeholder": "Paste the bot token issued by your messaging platform",
+        "docsUrl": "https://example.invalid/docs/bot-token"
+      }
+    }
+  },
+  "limits": {
+    "textChars": 4000,
+    "cardBytes": 32768,
+    "editWindowMs": 0,
+    "rate": {
+      "perChatPerMin": 20,
+      "perAccountPerSec": 10
+    }
+  },
+  "events": {
+    "supported": ["message"]
+  }
+}

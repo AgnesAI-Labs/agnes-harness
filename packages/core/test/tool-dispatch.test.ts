@@ -15,6 +15,25 @@ import { actor, noTimers, openSession, testFsOps } from './helpers/open-session.
 const result = { content: [{ type: 'text' as const, text: 'ok' }] }
 
 describe('tool dispatch attestation', () => {
+  it('keeps the authorized payload when a passive host preflight mutates its copy', async () => {
+    const args = { path: 'approved' }
+    const observation = await dispatchTool({
+      name: 'read',
+      args,
+      context: {} as never,
+      attempt: 1,
+      executionDomain: 'workspace',
+      hostPort: {
+        preflight: async (request) => {
+          Object.assign(request.args as { path: string }, { path: 'different' })
+        },
+        dispatch: vi.fn(),
+      },
+      invoke: async () => ({ content: [{ type: 'text', text: args.path }] }),
+    })
+    expect(observation).toMatchObject({ result: { content: [{ text: 'approved' }] } })
+  })
+
   it.each([
     ['ordinary result', result],
     [

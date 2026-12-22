@@ -2,6 +2,16 @@ import { authoringDiagnosticText, safeAuthoringDiagnostics, safePackagePath } fr
 import type { AuthoringCandidate, AuthoringFile } from '@agnes/protocol'
 import { PackageError } from './errors.js'
 
+export function invalidManifestField(field: string): PackageError {
+  return new PackageError('E_DEP_MISSING', 'package manifest field is invalid', {
+    detail: {
+      diagnostics: safeAuthoringDiagnostics([
+        { code: 'invalid-field', path: 'package.json', field, name: '' },
+      ]),
+    },
+  })
+}
+
 export function candidateTreeStatus(files: readonly AuthoringFile[]) {
   const paths = new Set(files.map((f) => f.path))
   const entries = new Set<string>()

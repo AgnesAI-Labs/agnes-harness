@@ -26,15 +26,26 @@ import {
 import { windowsProcessStartTimeSync, withNodeMemoryFlags } from '@agnes/system-node'
 import { bestEffort } from './best-effort.js'
 import type { DaemonConfig } from './config.js'
-import type { RequestFrame } from './frames.js'
 import type {
   CompositeRuntimeDelivery,
   RuntimeBootDelivery,
 } from './publication/composite-runtime-delivery.js'
 import { workerStderrEvidence } from './runtime-log.js'
 import { WorkerBootFailures } from './worker-boot-failures.js'
-import { type SessionOpenParams, WorkerLink, type WorkerSessionChannel } from './worker-link.js'
-import { waitForWorkerExit, workerSpawnOptions } from './worker-process-exit.js'
+import {
+  type SessionOpenParams,
+  sessionOpenFrame,
+  WorkerLink,
+  type WorkerSessionChannel,
+} from './worker-link.js'
+import { bindWorkerRequests, type WorkerRequestHandler } from './worker-media-permits.js'
+import {
+  closeUnpublishedSession,
+  fenceWorker,
+  isWorkerChildAlive,
+  waitForWorkerExit,
+  workerSpawnOptions,
+} from './worker-process-exit.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -147,7 +158,7 @@ export class WorkerPool {
       /** Safe live resource observations are fenced by the resource adapter's active worker key. */
       onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
       /** `shared`: the frame came over the claimed, live shared session worker link. */
-      onRequest: (key: string, f: RequestFrame, signal: AbortSignal, shared: boolean) => Promise<unknown>
+      onRequest: WorkerRequestHandler
       onLog?: (input: {
         sessionKey: string
         level: 'debug' | 'info' | 'warn' | 'error'
@@ -188,7 +199,7 @@ export class WorkerPool {
       onResourceStatus: (serverId, status) =>
         this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
       // A worker can send before its hello is claimed (a service starting with the Host); wait for it.
-      onRequest: (f, signal) => admitted.then(() => this.o.onRequest(f.sessionKey, f, signal, sharedLink())),
+      onRequest: (f, signal) => admitted.then(() => dispatch(f, signal, sharedLink())),
       onLog: (sessionKey, level, message, correlation) =>
         this.o.onLog?.({ sessionKey, level, message, ...correlation }),
       onActivity: (sessionKey) => this.touch(sessionKey),
@@ -198,10 +209,9 @@ export class WorkerPool {
         this.retire([sessionKey], 'session-projection-failed')
         this.o.onSessionFailure?.(sessionKey, error)
       },
-      onRuntimeFrame: (frame) => {
-        this.o.runtimeDelivery?.handleWorkerFrame(generation, frame)
-      },
+      onRuntimeFrame: (frame) => this.o.runtimeDelivery?.handleWorkerFrame(generation, frame),
     })
+    const dispatch = bindWorkerRequests(link, () => this.slots.get('@shared'), this.o.onRequest)
     const admitted = link.hello.then(async (h) => {
       generation = workerGeneration(h.workerGeneration)
       workerKey = h.workerKey
@@ -254,25 +264,13 @@ export class WorkerPool {
     if (!slot) throw new Error('shared worker slot disappeared')
     const existing = slot.channels.get(sessionKey)
     if (existing?.alive) {
-      if (opts.outwardCommandRules && !existing.outwardCommandRules)
-        throw rpcError('CAPABILITY_DENIED', { reason: 'OUTWARD_COMMAND_RULES_OFF', sessionId: sessionKey })
+      existing.assertReusable(opts)
       return existing
     }
+    const processGeneration = slot.child
     const channel: WorkerSessionChannel = link.session(
       sessionKey,
-      {
-        binding: opts.binding,
-        ...(opts.preset ? { preset: opts.preset } : {}),
-        ...(opts.permission ? { permission: opts.permission } : {}),
-        ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
-        ...(opts.agentDigest !== undefined ? { agentDigest: opts.agentDigest } : {}),
-        ...(opts.bundles !== undefined ? { bundles: opts.bundles } : {}),
-        ...(opts.systemPromptAppend !== undefined ? { systemPromptAppend: opts.systemPromptAppend } : {}),
-        ...(opts.loop ? { loop: opts.loop } : {}),
-        ...(opts.resume ? { resume: true } : {}),
-        ...(opts.parent ? { parent: opts.parent } : {}),
-        ...(opts.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
-      },
+      sessionOpenFrame({ ...opts, binding: opts.binding }),
       () => {
         if (slot.channels.get(sessionKey) !== channel) return
         slot.channels.delete(sessionKey)
@@ -280,6 +278,7 @@ export class WorkerPool {
       },
       opts.onHistoryProgress,
       opts.historySignal,
+      fenceWorker(link, processGeneration),
     )
     slot.channels.set(sessionKey, channel)
     try {
@@ -287,6 +286,7 @@ export class WorkerPool {
       slot.sessions.add(sessionKey)
       return channel
     } catch (error) {
+      if (channel.permissionScoped) await closeUnpublishedSession(channel, processGeneration)
       if (slot.channels.get(sessionKey) === channel) slot.channels.delete(sessionKey)
       throw error
     }
@@ -333,7 +333,7 @@ export class WorkerPool {
     }
     if (cur?.starting) return cur.starting
     if (cur?.child?.exitCode === null && cur.child.signalCode === null) {
-      await new Promise<void>((resolve) => cur.child?.once('exit', () => resolve()))
+      await waitForWorkerExit(cur.child)
       await cur.exitRecovery
       return this.startWorker(workerKey, opts)
     }
@@ -576,6 +576,7 @@ export class WorkerPool {
         bootFailure.observe(message)
       })
       spawnedChild.once('error', (error) => {
+        if (spawnedChild.pid === undefined && slot.child === spawnedChild) delete slot.child
         if (!slot.link)
           failStarting(
             new Error(
@@ -733,13 +734,13 @@ export class WorkerPool {
     this.activationOperation = undefined
   }
 
-  /** After beginActivation prevents new starts, wait for already-admitted handshakes to either
-   * become live or fail so the publisher can enumerate a closed worker set. */
-  async waitForStarting(): Promise<void> {
-    const starting = [...this.slots.values()].flatMap((slot) => (slot.starting ? [slot.starting] : []))
-    const settled = await Promise.allSettled(starting)
-    const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
-    if (failed) throw failed.reason
+  /** Wait for admitted handshakes. A deployment activation waits for all workers after
+   * beginActivation, while a credential refresh needs only the shared Host. */
+  async waitForStarting(workerKey?: string): Promise<void> {
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    const starting = slots.flatMap((slot) => (slot?.starting ? [slot.starting] : []))
+    for (const result of await Promise.allSettled(starting))
+      if (result.status === 'rejected') throw result.reason
   }
 
   /** Used by configuration activation to reject a default change while a worker is still live. */
@@ -753,6 +754,13 @@ export class WorkerPool {
     return slots.some(
       (slot) => slot && !slot.resourceControl && (slot.link?.alive || slot.starting !== undefined),
     )
+  }
+
+  /** Includes retiring/exiting Host-bearing child processes after their IPC link closes. */
+  hasLiveHostProcess(workerKey?: string): boolean {
+    if (this.hasHostActivity(workerKey)) return true
+    const slots = workerKey === undefined ? [...this.slots.values()] : [this.slots.get(workerKey)]
+    return slots.some((slot) => Boolean(slot && !slot.resourceControl && isWorkerChildAlive(slot.child)))
   }
 
   isQuarantined(workerKey: string): boolean {
@@ -941,8 +949,6 @@ export class WorkerPool {
   }
 
   private hasLiveChildren(): boolean {
-    return [...this.slots.values()].some(
-      (slot) => slot.child?.exitCode === null && slot.child.signalCode === null,
-    )
+    return [...this.slots.values()].some((slot) => isWorkerChildAlive(slot.child))
   }
 }

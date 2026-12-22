@@ -99,16 +99,15 @@ it.each(['win32', 'darwin'])(
 
 it('offers a compose shortcut and ordered project actions with a separated danger action', async () => {
   const { host, open, newSession, action } = render()
-  host.querySelector<HTMLButtonElement>('.workspace-new-session')?.click()
-  expect(newSession).toHaveBeenCalledOnce()
-  expect(host.querySelector('.workspace-new-session svg')?.getAttribute('width')).toBe('16')
+  expect(host.querySelector('.workspace-new-session')).toBeNull()
   const items = await open()
   expect(items.map((item) => item.textContent)).toEqual(['新建会话', '在访达中打开', '移除项目…'])
+  expect(items[0]?.querySelector('svg')?.getAttribute('width')).toBe('16')
   expect(document.querySelectorAll('.agh-menu-separator')).toHaveLength(1)
   expect(items[2]?.getAttribute('data-danger')).toBe('true')
   expect(items.every((item) => item.closest('.agh-menu-popup--neutral'))).toBe(true)
   flushSync(() => items[0]?.click())
-  expect(newSession).toHaveBeenCalledTimes(2)
+  expect(newSession).toHaveBeenCalledOnce()
   await vi.waitFor(() =>
     expect(host.querySelector('.workspace-menu-trigger')?.getAttribute('aria-expanded')).toBe('false'),
   )

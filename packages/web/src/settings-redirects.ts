@@ -24,6 +24,39 @@ export function redirectFrameSettingsLink(
   return true
 }
 
+/** Keep old bookmarks pointing at the panels that moved into Advanced & diagnostics. */
+function relocatedSettings(levels: readonly string[], bundleAnchor = false): readonly string[] {
+  const [page, panel, ...rest] = levels
+  if (page === 'bundles' || page === 'agent-fde' || page === 'additional-combinations')
+    return ['diagnostics', 'bundles', ...levels.slice(1)]
+  if (page === 'background-jobs') return ['diagnostics', 'background-jobs', ...levels.slice(1)]
+  if (page === 'diagnostics') {
+    if (!panel && bundleAnchor) return ['diagnostics', 'bundles']
+    if (panel === 'runtime-details' && rest[0] === 'bundles') return ['diagnostics', ...rest]
+  }
+  return (page === 'security' && panel === 'isolation') || (page === 'models' && panel === 'bundles')
+    ? ['diagnostics', panel, ...rest]
+    : levels
+}
+
+export function needsSettingsSectionRoute(form: HTMLFormElement | null, section: string): boolean {
+  if (section !== 'model' || form?.dataset.settingsSection !== 'model') return true
+  form.dataset.settingsView = 'detail'
+  if (window.matchMedia('(max-width: 767px)').matches) {
+    const focusBack = () =>
+      form.querySelector<HTMLButtonElement>('#settings-back')?.focus({ preventScroll: true })
+    if (
+      typeof requestAnimationFrame === 'function' &&
+      typeof navigator === 'object' &&
+      !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+      /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
+    )
+      requestAnimationFrame(focusBack)
+    else focusBack()
+  }
+  return false
+}
+
 function normalizeSettingsLevels(levels: readonly string[]): string[] {
   const [head, ...rest] = levels
   if (!head) return []
@@ -38,7 +71,7 @@ function normalizeSettingsLevels(levels: readonly string[]): string[] {
 }
 
 export function applySettingsSectionRoute(section: string): string {
-  const rawLevels = section.split('/').filter(Boolean)
+  const rawLevels = relocatedSettings(section.split('/').filter(Boolean))
   const normalized = normalizeSettingsLevels(rawLevels)
   const [head = section, ...subpages] = normalized
   if (subpages.length) {
@@ -160,16 +193,21 @@ export function consumeSettingsLink(): { id: string; anchor: string } {
   const deferred = isDeferredCloudSettings()
   const address = searchParamRoute('settings')
   const url = localLocationUrl()
-  const levels = deferred
-    ? (url.searchParams.get('settings')?.split('/').filter(Boolean) ?? [])
-    : address.read()
+  const bundleAnchor =
+    url.hash === '#settings-subsection-composition' || url.hash === '#settings-subsection-bundles'
+  const levels = relocatedSettings(
+    deferred ? (url.searchParams.get('settings')?.split('/').filter(Boolean) ?? []) : address.read(),
+    bundleAnchor,
+  )
   const requested = levels[0] ?? ''
   const route = settingsRoute(requested)
-  const subsection = url.hash.startsWith('#settings-subsection-')
+  const consumeAnchor = bundleAnchor && requested === 'diagnostics' && levels[1] === 'bundles'
+  const subsection = !consumeAnchor && url.hash.startsWith('#settings-subsection-')
   const anchor = requested ? (subsection ? url.hash.slice(1) : (route.anchor ?? '')) : ''
   const currentHref = `${location.pathname}${location.search}${location.hash}`
   if (!deferred && requested) {
-    const nextHref = address.href(normalizeSettingsLevels(levels))
+    const href = address.href(normalizeSettingsLevels(levels))
+    const nextHref = consumeAnchor ? href.slice(0, -url.hash.length) : href
     if (nextHref !== currentHref) {
       history.replaceState(history.state, '', nextHref)
       window.dispatchEvent(new Event(SETTINGS_ROUTE_EVENT))

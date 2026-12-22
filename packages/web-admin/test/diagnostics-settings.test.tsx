@@ -88,8 +88,9 @@ it.each([false, true])(
           checks: [
             { id: 'node', status: 'ok', fixHintKey: 'doctor.fix.node' },
             { id: 'accounts', status: 'ok', fixHintKey: 'doctor.fix.accounts' },
+            { id: 'sandbox', status: 'warn', fixHintKey: 'doctor.fix.sandbox' },
           ],
-          status: 'ok',
+          status: 'warn',
         })
       return Response.json(init?.method ? bundle : { bundle, doctorAvailable })
     })
@@ -169,6 +170,10 @@ it.each([false, true])(
       )
       const selfCheck = host.querySelector('[data-testid="diagnostics-doctor"]')
       if (!selfCheck) throw new Error('Missing self-check block')
+      const fixes = [...selfCheck.querySelectorAll('[data-testid="doctor-fix"]')]
+      expect(
+        fixes.find((fix) => fix.textContent?.includes('Local command isolation'))?.textContent,
+      ).toContain('agh doctor windows-acl --cwd')
       expect(selfCheck.querySelector('[data-testid="doctor-check-node"]')?.textContent).toBe(
         'Node.js runtimeReady24',
       )

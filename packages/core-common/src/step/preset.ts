@@ -37,6 +37,7 @@ export type PresetView = {
     perRequestCap: number | null
     onExceed: 'quote' | 'deny'
     /** null disables the cumulative per-turn step ceiling. */
+    wrapUpOnMaxSteps?: boolean
     maxSteps: number | null
   }
   approval: {
@@ -93,10 +94,16 @@ export function presetDefaults(): PresetView {
       route: { primary: 'default' },
       thinking: {},
       id: {},
-      retry: { maxAttempts: 2, baseDelayMs: 1000 },
+      retry: { maxAttempts: 3, baseDelayMs: 1000 },
       timeoutMs: 600000,
     },
-    budget: { preflight: 'estimate', perRequestCap: null, onExceed: 'quote', maxSteps: null },
+    budget: {
+      preflight: 'estimate',
+      perRequestCap: null,
+      onExceed: 'quote',
+      maxSteps: null,
+      wrapUpOnMaxSteps: false,
+    },
     // A timed-out approval reads as a rejection and nothing else: an unanswered prompt must never
     // be the path by which a destructive call proceeds.
     approval: { ...APPROVAL_DEFAULTS },
@@ -118,7 +125,7 @@ export function presetDefaults(): PresetView {
     deferred: { pollMs: 2000 },
     depthLimit: 2,
     generationLimit: 1,
-    maxFanOut: 8,
+    maxFanOut: 16,
     budgetInherit: 'aggregate',
     treeBudgetCredits: null,
     isolation: 'shared',
@@ -210,6 +217,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       perRequestCap: pick(raw, 'budget.per_request_cap', d.budget.perRequestCap),
       onExceed: pick(raw, 'budget.on_exceed', d.budget.onExceed),
       maxSteps: pick(raw, 'budget.max_steps', d.budget.maxSteps),
+      wrapUpOnMaxSteps: false,
     },
     approval: {
       // Not readable from the document: see presetDefaults.

@@ -33,9 +33,6 @@ import {
   type MethodSpec,
   type PageSessionMeta,
   parseAgentRef,
-  parseLoopSelection,
-  parseSessionBundles,
-  parseSystemPromptAppend,
   projectClientModuleRows,
   rpcError,
   type SessionApprovalGrant,
@@ -58,21 +55,24 @@ import type {
   ConnectionState,
   CreateClientOptions,
   InitializeInfo,
+  InitializeResponseBody,
   NewSessionOptions,
   SessionLoadOptions,
   TransportOption,
 } from './client-types.js'
 import { JsonRpcError, ProtocolViolation, RequestTimeout, TransportClosed, Unsupported } from './errors.js'
 import { type Disposer, Emitter } from './events.js'
-import { untilAborted } from './initialize-wait.js'
+import { transportOptions, untilAborted } from './initialize-wait.js'
 import { type JournalStore, memoryJournal } from './journal.js'
-import { loadHistory, MAX_TIMER_DELAY_MS, validateLoadTimeouts } from './load-history.js'
+import { MAX_TIMER_DELAY_MS, validateLoadTimeouts } from './load-history.js'
 import { type PermissionRequest, unansweredPermission } from './permission.js'
 import { Reconnector } from './reattach.js'
 import { RpcConnection } from './rpc.js'
+import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
-import { newSessionMeta, openSessionMeta } from './session-new.js'
+import { loadSessionHistory } from './session-history-request.js'
+import { newSessionMeta } from './session-new.js'
 import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
@@ -92,11 +92,7 @@ export type {
   TransportOption,
 } from './client-types.js'
 
-type InitializeResponseBody = {
-  protocolVersion: number
-  agentCapabilities?: Record<string, unknown>
-  _meta?: { agnes?: { agnesVersion?: string; platform?: string; features?: unknown } }
-}
+type ProviderOptions = AppServerParams<'_agnes/v1/config.providers'> & { modelEditor: true }
 
 function knownMethod(method: string): method is MethodName {
   return Object.hasOwn(METHODS, method)
@@ -158,6 +154,7 @@ export class Client {
   private closePromise: Promise<void> | null = null
   private closedPromise: Promise<void> | null = null
   private clientIdCache: string | null = null
+  private readonly scopedHandles = new Map<string, Session>()
   private readonly sessionTable = new Map<string, Session>()
   private readonly reconnector: Reconnector
   private brandingCache: BrandingCache | null = null
@@ -231,9 +228,10 @@ export class Client {
       }
       if (clean.deadlineMs !== undefined && !Number.isFinite(clean.deadlineMs))
         return unansweredPermission('invalid-answer')
-      return (
-        this.sessionTable.get(clean.sessionId)?.answerPermission(clean) ?? unansweredPermission('no-handler')
-      )
+      const handle = this.scopedHandles.get(clean.sessionId)
+      const receiver =
+        handle && scoped.hasActivePromptReceipt(handle) ? handle : this.sessionTable.get(clean.sessionId)
+      return receiver?.answerPermission(clean) ?? unansweredPermission('no-handler')
     })
     this.claim = makeClaim(this, opts.claimStrict ?? false)
   }
@@ -361,7 +359,14 @@ export class Client {
     account: (input: ConfigAccountInput): Promise<ConfigSnapshot> =>
       this.call('_agnes/v1/config.account', input),
     get: (): Promise<ConfigSnapshot> => this.call('_agnes/v1/config.get', {}),
-    providers: (): Promise<ConfigProvidersResult> => this.call('_agnes/v1/config.providers', {}),
+    providers: async (options?: ProviderOptions): Promise<ConfigProvidersResult> => {
+      try {
+        return await this.call('_agnes/v1/config.providers', options ?? {})
+      } catch (error) {
+        if (!options?.modelEditor || !(error instanceof JsonRpcError) || error.code !== -32602) throw error
+        return this.config.providers(options.explicitModelRemovals ? { modelEditor: true } : undefined)
+      }
+    },
     test: (input: ConfigTestInput): Promise<ConfigTestResult> =>
       this.call(
         '_agnes/v1/config.test',
@@ -395,6 +400,8 @@ export class Client {
 
   readonly workspace = {
     list: (): Promise<WorkspaceListResult> => this.call('_agnes/v1/workspace.list', {}),
+    /** Reuse a named project or create it under the daemon-managed chats directory. */
+    ensure: (name: string): Promise<WorkspaceAddResult> => this.call('_agnes/v1/workspace.ensure', { name }),
     add: (path: string): Promise<WorkspaceAddResult> => this.call('_agnes/v1/workspace.add', { path }),
   }
 
@@ -439,6 +446,8 @@ export class Client {
       projectClientModuleRows(
         await this.call('_agnes/v1/clientModules.list', { profile, ...(sessionId ? { sessionId } : {}) }),
       ) as ClientModuleListResult & { rows: ClientModuleRosterRow[] },
+    listAdditive: (profile: string, sessionId?: string) =>
+      this.request('_agnes/v1/clientModules.listAdditive', { profile, ...(sessionId ? { sessionId } : {}) }),
     read: (
       profile: string,
       path: string,
@@ -496,7 +505,10 @@ export class Client {
       // Install before the request goes on the wire. A daemon may answer a permission request
       // while session/load is still replaying history; creating the handle only after load used to
       // make that request take the automatic reject path in the client-level server handler.
-      const session = this.sessionHandle(id)
+      const previous = this.scopedHandles.get(id)
+      const subscription = this.sessionHandle(id)
+      const session = o.permission ? new Session(this, id, o.cwd) : subscription
+      if (o.permission) scoped.bindPromptReceipt(session, null)
       const offPermission = o.onPermissionRequest
         ? session.onPermissionRequest(o.onPermissionRequest)
         : undefined
@@ -509,21 +521,36 @@ export class Client {
         }
       }
       try {
-        await this.loadSessionHistory(
-          id,
-          o.cwd ?? '',
-          o.onProgress,
-          o.history === 'none',
-          o.signal,
-          o.environment,
-        )
+        if (o.permission) {
+          await scoped.resumePermission(this, session, id, o, this.timeouts.loadHard)
+        } else {
+          await loadSessionHistory(
+            this,
+            this.conn,
+            id,
+            o.cwd ?? '',
+            o.onProgress,
+            o.history === 'none',
+            o.signal,
+            o.environment,
+          )
+        }
+        if (previous && previous !== session) scoped.invalidatePromptReceipt(previous)
+        if (o.permission) this.scopedHandles.set(id, session)
+        else this.scopedHandles.delete(id)
         this.sessionHistory.set(id, o.history ?? 'full')
         if (o.cwd) session.rememberWorkspace(o.cwd)
-        return session
+        return o.permission
+          ? scoped.scopedSession(session, subscription, () => {
+              if (this.scopedHandles.get(id) === session) this.scopedHandles.delete(id)
+            })
+          : session
       } catch (error) {
         // A failed load did not establish a usable caller-owned session. Do not leave its handler
         // installed to answer a later request for the same cached handle by accident.
         offPermission?.()
+        if (o.permission && error instanceof JsonRpcError && error.code === -32601)
+          throw new Unsupported('One-turn session permission override')
         throw error
       }
     },
@@ -628,18 +655,17 @@ export class Client {
     decide: (
       command: import('@agnes/protocol').ApprovalDecideParams,
       bridge?: { sourceCredential: Credential },
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
     ): Promise<import('@agnes/protocol').DecisionCommandReceipt> =>
-      this.call(
-        '_agnes/v1/approval.decide',
-        command,
-        bridge
-          ? {
-              metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } },
-            }
-          : {},
-      ),
-    list: (sessionId: string): Promise<import('@agnes/protocol').DecisionListResult> =>
-      this.call('_agnes/v1/decision.list', { sessionId }),
+      this.call('_agnes/v1/approval.decide', command, {
+        ...options,
+        ...(bridge ? { metadata: { [META_KEY]: { sourceCredential: bridge.sourceCredential } } } : {}),
+      }),
+    list: (
+      sessionId: string,
+      options: Pick<CallOptions, 'signal' | 'timeoutMs'> = {},
+    ): Promise<import('@agnes/protocol').DecisionListResult> =>
+      this.call('_agnes/v1/decision.list', { sessionId }, options),
     listGrants: (
       sessionId: string,
       binding: { toolId: string; scope: string; policyVersion: string },
@@ -663,58 +689,21 @@ export class Client {
    * client transport stayed open. Session owns the retry/cursor policy; Client keeps the validated
    * wire call in the same place as an explicit session.load.
    */
-  restoreSession(id: string, cwd: string): Promise<unknown> {
-    return this.loadSessionHistory(
+  restoreSession(id: string, cwd: string, options?: { exportWorkspacePaths?: boolean }): Promise<unknown> {
+    if (this.scopedHandles.has(id))
+      return Promise.reject(new Error('Permission-bound session must be explicitly reopened'))
+    return loadSessionHistory(
+      this,
+      this.conn,
       id,
       cwd,
       undefined,
-      (this.sessionHistory.get(id) ?? this.restoreHistory) === 'none',
+      options?.exportWorkspacePaths !== true &&
+        (this.sessionHistory.get(id) ?? this.restoreHistory) === 'none',
+      undefined,
+      undefined,
+      options?.exportWorkspacePaths,
     )
-  }
-
-  private async loadSessionHistory(
-    id: string,
-    cwd: string,
-    onProgress?: (progress: import('@agnes/protocol').SessionLoadingParams) => void,
-    admissionOnly = false,
-    signal?: AbortSignal,
-    environment?: SessionLoadOptions['environment'],
-  ): Promise<unknown> {
-    const info = signal ? await untilAborted(() => this.initialize(), signal) : await this.initialize()
-    signal?.throwIfAborted()
-    const capabilities = info.capabilities._meta as
-      | Record<string, { sessionOpen?: boolean; sessionLoadPreparation?: boolean }>
-      | undefined
-    const meta = capabilities?.[META_KEY]
-    const open = admissionOnly && meta?.sessionOpen === true
-    const requestId = open ? crypto.randomUUID() : undefined
-    return loadHistory({
-      ...(signal ? { signal } : {}),
-      ...(meta?.sessionLoadPreparation === true ? { preparationMs: this.timeouts.loadPreparation } : {}),
-      sessionId: id,
-      idleMs: this.timeouts.loadIdle,
-      hardMs: this.timeouts.loadHard,
-      subscribe: (fn) => this.conn.onNotification(fn),
-      request: async (signal) => {
-        try {
-          return await this.call(
-            open ? '_agnes/v1/session.open' : 'session/load',
-            open
-              ? { sessionId: id, cwd, requestId, ...openSessionMeta(environment) }
-              : { sessionId: id, cwd, mcpServers: [], ...openSessionMeta(environment) },
-            { timeoutMs: null, signal },
-          )
-        } catch (error) {
-          if (signal.aborted && (!admissionOnly || requestId))
-            await this.notify('_agnes/v1/session.loadingCancel', {
-              sessionId: id,
-              ...(requestId ? { requestId } : {}),
-            }).catch(() => undefined)
-          throw error
-        }
-      },
-      ...(onProgress ? { onProgress } : {}),
-    })
   }
 
   private sessionHandle(id: string, cwd?: string): Session {
@@ -731,10 +720,14 @@ export class Client {
   private dispatchNotification(method: string, params: unknown): void {
     const p = (params ?? {}) as Record<string, unknown>
     if (method === '_agnes/v1/approval.withdraw') {
-      if (validateMethod('_agnes/v1/approval.withdraw', 'params', params).ok)
+      if (validateMethod('_agnes/v1/approval.withdraw', 'params', params).ok) {
+        this.scopedHandles
+          .get(p.sessionId as string)
+          ?.withdrawPermission(p.requestId as string, p.reason as 'stopped' | 'deadline' | 'detached')
         this.sessionTable
           .get(p.sessionId as string)
           ?.withdrawPermission(p.requestId as string, p.reason as 'stopped' | 'deadline' | 'detached')
+      }
       return
     }
     if (method === '_agnes/v1/daemon.notice') {
@@ -753,7 +746,10 @@ export class Client {
       return
     }
     const sessionId = typeof p.sessionId === 'string' ? p.sessionId : null
-    if (sessionId) this.sessionTable.get(sessionId)?.onNotification(method, p)
+    if (sessionId) {
+      this.scopedHandles.get(sessionId)?.onNotification(method, p)
+      this.sessionTable.get(sessionId)?.onNotification(method, p)
+    }
   }
 
   async clientId(): Promise<string> {
@@ -817,10 +813,11 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
+      const features = r._meta?.agnes?.features
       return {
         agnesVersion: r._meta?.agnes?.agnesVersion ?? 'unknown',
-        ...(Array.isArray(r._meta?.agnes?.features)
-          ? { features: r._meta.agnes.features.filter((value): value is string => typeof value === 'string') }
+        ...(Array.isArray(features) && features.every((value) => typeof value === 'string')
+          ? { features }
           : {}),
         ...(typeof r._meta?.agnes?.platform === 'string' ? { platform: r._meta.agnes.platform } : {}),
         capabilities: r.agentCapabilities ?? {},
@@ -845,17 +842,19 @@ export class Client {
     // initialize() -> connect() -> a brand new transport, and the client the caller (or
     // the daemon) shut down is quietly alive again on a connection nobody is watching.
     if (this.isClosed) throw new TransportClosed({ reason: 'closed' })
-    if (!o.skipInit) await this.initialize()
+    if (!o.skipInit) {
+      let generation = this.initialize()
+      let info = await generation
+      while (generation !== this.initPromise) {
+        generation = this.initialize()
+        info = await generation
+      }
+      o.checkCapabilities?.(info)
+    }
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }
-    const result = await this.conn.request<T>(method, params, {
-      // Omitted, not undefined: leaving the key off is what lets the connection apply
-      // its own default deadline, while an explicit null means "no deadline".
-      ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}),
-      ...(o.signal ? { signal: o.signal } : {}),
-      ...(o.metadata === undefined ? {} : { metadata: o.metadata }),
-    })
+    const result = await this.conn.request<T>(method, params, transportOptions(o))
     this.checkResult(method, result)
     return result
   }
@@ -956,6 +955,8 @@ export class Client {
   // consumer mid-`for await` on `events()` simply stalls until recover() lets it resume -
   // it must not be handed a stream that looks like it ended for good.
   private onTransportClose(info: CloseInfo): void {
+    for (const s of this.scopedHandles.values()) scoped.invalidatePromptReceipt(s)
+    this.scopedHandles.clear()
     this.initAbort?.abort(new TransportClosed(info))
     this.initPromise = null
     if (this.isClosed) {

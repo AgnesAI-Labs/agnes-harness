@@ -10,6 +10,7 @@ vi.mock('node:child_process', async () => {
 const path = 'C:\\private-location\\powershell.exe'
 const descriptor = { path, version: '5.1.26100.9444', edition: 'Desktop', nativeArguments: 'Legacy' }
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   execute.mockReset()
@@ -89,7 +90,7 @@ it('reports successful stage durations without shell facts and preserves the exe
   expect(await probePowerShell(path)).toEqual(descriptor)
   expect(execute.mock.calls[0]?.[2]).toEqual({
     encoding: 'utf8',
-    timeout: 10_000,
+    timeout: 30_000,
     maxBuffer: 16_384,
     windowsHide: true,
   })
@@ -107,6 +108,42 @@ it('reports successful stage durations without shell facts and preserves the exe
   expect(JSON.stringify(records().map(({ durationMs: _, ...record }) => record))).not.toMatch(
     /private|26100|Desktop|Legacy/,
   )
+})
+it('accepts a healthy shell whose cold start outlasts 10s and still refuses one that never answers', async () => {
+  vi.useFakeTimers()
+  vi.stubEnv('AGNES_POWERSHELL_PROBE_TRACE', '')
+  // Like execFile: a positive `timeout` kills the child and fails the call once it elapses.
+  const shell = (answerAfterMs?: number) =>
+    execute.mockImplementationOnce(
+      (_file: string, _args: string[], { timeout }: { timeout: number }) =>
+        new Promise((resolve, reject) => {
+          const deadline =
+            timeout > 0
+              ? setTimeout(
+                  () => reject(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' })),
+                  timeout,
+                )
+              : undefined
+          if (answerAfterMs !== undefined)
+            setTimeout(() => {
+              clearTimeout(deadline)
+              resolve({ stdout: JSON.stringify(descriptor), stderr: '' })
+            }, answerAfterMs)
+        }),
+    )
+  shell(20_000)
+  await Promise.all([
+    expect(probePowerShell(path)).resolves.toEqual(descriptor),
+    vi.advanceTimersByTimeAsync(20_000),
+  ])
+  shell()
+  await Promise.all([
+    expect(probePowerShell(path)).rejects.toMatchObject({
+      code: 'E_POWERSHELL_UNAVAILABLE',
+      attempts: [{ path, reason: 'probe-failed' }],
+    }),
+    vi.advanceTimersByTimeAsync(60_000),
+  ])
 })
 it.each([
   ['execute', { code: 'ENOENT', errno: -4058, signal: 'SIGTERM', killed: true }, 'ENOENT', 'SIGTERM'],

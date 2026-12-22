@@ -132,10 +132,16 @@
       "path": "packages/loop-jev"
     },
     {
+      "path": "packages/fusion-x"
+    },
+    {
       "path": "packages/lexical-search"
     },
     {
       "path": "packages/history-index"
+    },
+    {
+      "path": "packages/knowledge-store"
     },
     {
       "path": "packages/core/tsconfig.test.json"
@@ -318,6 +324,9 @@
       "path": "packages/loop-jev/tsconfig.test.json"
     },
     {
+      "path": "packages/fusion-x/tsconfig.test.json"
+    },
+    {
       "path": "packages/package-manager/bundled-plugins/conversation-ui/tsconfig.sources.json"
     },
     {
@@ -343,6 +352,12 @@
     },
     {
       "path": "packages/judgment-ui"
+    },
+    {
+      "path": "packages/knowledge"
+    },
+    {
+      "path": "packages/knowledge/tsconfig.test.json"
     },
     {
       "path": "packages/superagent"

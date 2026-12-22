@@ -22,7 +22,10 @@ export class SessionPermissionAuthority {
   private releaseParentBarrier: (() => void) | undefined
   private closed = false
 
-  constructor(actor: Actor) {
+  constructor(
+    actor: Actor,
+    private readonly ceiling?: string,
+  ) {
     this.snapshot = structuredClone(actor)
   }
 
@@ -33,7 +36,7 @@ export class SessionPermissionAuthority {
   context(sessionKey: string, policy: string): PermissionContext {
     const inherited = this.parent?.()
     const selected = this.selection
-    const effective = selected?.enabled ? 'full-access' : policy
+    const effective = selected?.enabled ? (this.ceiling ?? 'full-access') : policy
     return {
       sessionKey,
       sessionId: this.id,

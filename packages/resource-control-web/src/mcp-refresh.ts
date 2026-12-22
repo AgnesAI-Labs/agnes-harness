@@ -1,8 +1,9 @@
 import type { ResourceOperation } from '@agnes/protocol'
-/** Revalidate visible MCP panels on real invalidations or return to the panel, without a timer. */
-export function watchMcpPanel(options: {
+/** Revalidate visible resource panels on changes and focus, without a periodic read. */
+export function watchResourcePanel(options: {
   root: HTMLElement
   visible(): boolean
+  refreshOnReveal?(): boolean
   refresh(): Promise<void>
 }): () => void {
   let disposed = false
@@ -30,7 +31,7 @@ export function watchMcpPanel(options: {
   }
   const update = () => {
     const next = visible()
-    if (next && !active) invalidate()
+    if (next && !active && (dirty || options.refreshOnReveal?.() !== false)) invalidate()
     active = next
   }
   const observer = new MutationObserver(update)
@@ -39,7 +40,13 @@ export function watchMcpPanel(options: {
     subtree: true,
     attributeFilter: ['hidden', 'aria-selected'],
   })
-  const events = ['agnes:plugins-invalidated', 'agnes:packages-changed', 'agnes:resources-changed', 'online']
+  const events = [
+    'agnes:plugins-invalidated',
+    'agnes:packages-changed',
+    'agnes:resources-changed',
+    'online',
+    'focus',
+  ]
   for (const event of events) window.addEventListener(event, invalidate)
   document.addEventListener('visibilitychange', update)
   const dispose = () => {

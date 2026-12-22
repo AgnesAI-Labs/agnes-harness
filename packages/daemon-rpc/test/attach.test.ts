@@ -643,12 +643,20 @@ describe('AttachedFeed replay ordering', () => {
     feed.onEvent(row(2) as never)
     feed.onEvent(row(3) as never)
     feed.onEvent(row(4) as never)
+    feed.onEvent({
+      ...row(5),
+      type: 'turn/end',
+      data: { reason: 'error', error: { code: 'E_STEP_FAILED', message: 'boom' } },
+    } as never)
 
-    const seen: number[] = []
+    const seen: Array<{ seq: number; data: unknown }> = []
     await ep.close()
-    for await (const n of ep.notifications)
-      seen.push((n as { params: { event: { seq: number } } }).params.event.seq)
-    expect(seen).toEqual([4])
+    for await (const n of ep.notifications) {
+      const event = (n as { params: { event: { seq: number; data: unknown } } }).params.event
+      seen.push({ seq: event.seq, data: event.data })
+    }
+    expect(seen.map((item) => item.seq)).toEqual([4, 5])
+    expect(seen[1]?.data).toMatchObject({ error: { code: 'E_STEP_FAILED', message: 'boom' } })
   })
 })
 

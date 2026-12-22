@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fakeSeamInit } from '@agnes/base/testkit'
-import { assertFsEnforces, type FsOps } from '@agnes/core'
+import { assertFsEnforces, type FsOps, WorkspaceOpenRefusal } from '@agnes/core'
 import { fencedFs, testFsPolicy } from '@agnes/core/testkit'
 import { afterEach, describe, expect, it } from 'vitest'
 import { memoryFsIo } from '../../host/testkit/fs-io-memory.js'
@@ -425,3 +425,65 @@ describe('every file system in the repository is in the table above', () => {
       ).toBe(true)
   })
 })
+
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'attests local open and parent creation refusals before any file mutation',
+  async () => {
+    const { chmodSync } = await import('node:fs')
+    const root = realpathSync.native(scratch())
+    const fs = createFs(() => ({ policy: testFsPolicy(root), caseSensitive: true }))
+    const target = join(root, 'original')
+    writeFileSync(target, 'keep these bytes')
+    chmodSync(target, 0o444)
+    chmodSync(root, 0o555)
+    try {
+      for (const path of [target, join(root, 'missing', 'new')]) {
+        const failure = await fs.write(path, new Uint8Array([1])).catch((error: unknown) => error)
+        expect(failure).toBeInstanceOf(WorkspaceOpenRefusal)
+        expect(failure).toMatchObject({ code: 'EACCES' })
+      }
+      expect(readFileSync(target, 'utf8')).toBe('keep these bytes')
+      expect(readdirSync(root)).toEqual(['original'])
+    } finally {
+      chmodSync(root, 0o755)
+      chmodSync(target, 0o644)
+    }
+  },
+)
+
+it.each(['ENOSPC', 'EDQUOT'])('preserves a %s failure after truncate', async (code) => {
+  const root = realpathSync.native(scratch())
+  const target = join(root, 'state')
+  writeFileSync(target, 'original')
+  const { truncateSync } = await import('node:fs')
+  const { localFsIo } = await import('../src/adapters/fs-io-local.js')
+  const failure = Object.assign(new Error('write failed after truncate'), { code })
+  const fs = createFs(() => ({ policy: testFsPolicy(root), caseSensitive: true }), {
+    ...localFsIo,
+    async writeFile(path) {
+      truncateSync(path, 0)
+      throw failure
+    },
+  })
+  await expect(fs.write(target, new Uint8Array([1]))).rejects.toBe(failure)
+  expect(statSync(target).size).toBe(0)
+})
+
+it.skipIf(process.platform === 'win32')(
+  'refuses a reviewed path that now resolves to a different permitted destination at write time',
+  async () => {
+    const root = realpathSync.native(scratch())
+    const fs = createFs(() => ({ policy: testFsPolicy(root), caseSensitive: true }))
+    const reviewed = join(root, 'new')
+    const original = join(root, 'allowed.txt')
+    writeFileSync(original, 'ordinary')
+    const target = await fs.canonicalize(reviewed)
+    await expect(
+      fs.withReviewedResources!(new Map([[reviewed, target]]), async () => {
+        symlinkSync(original, reviewed)
+        await fs.write(reviewed, new Uint8Array([65]))
+      }),
+    ).rejects.toThrow(/reviewed destination changed/)
+    expect(readFileSync(original, 'utf8')).toBe('ordinary')
+  },
+)

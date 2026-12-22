@@ -44,6 +44,6 @@ Copy a line and change it — no code change is needed. Two rules:
 
 - **Register the file.** `DECODE_FIXTURE_FILES` in `src/decode/fixtures.ts` is the list a runner
   reads; the test asserts it equals what is on disk, so a new file that nobody registered is red.
-- **A new rule, a change to the order of the rules, or a change to when a capture is promoted, moves `PARSER_VERSION`.** Every
+- **A new rule, a change to the order of the rules, or a change to when a capture is promoted or reported as a deviation, moves `PARSER_VERSION`.** Every
   `format/deviation` ledger row carries that version, and a row written under one rule set that
   claims another is a row that cannot be read back.

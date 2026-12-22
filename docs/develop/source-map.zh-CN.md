@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | 参数/启动/运行目录 | [cli](../../packages/cli/src)、[启动资源](../../packages/cli/launch/resources.ts) | [CLI 参数](../../packages/cli/test/args.test.ts)、[共享本地验收](../../tools/acceptance/shared-local-delivery.e2e.test.ts) |
 | TUI | [cli-tui](../../packages/cli-tui/src) | [测试](../../packages/cli-tui/test) |
+| 桌面窗口、本地 Web 进程与打包 | [桌面端](../../packages/desktop/src)、[打包](../../packages/desktop/scripts/package.mjs) | [Web 启动测试](../../packages/cli/launch/web-command.test.ts)、[桌面启动](../guide/install.zh-CN.md#desktop) |
 | Web 展示与连接 | [web](../../packages/web/src)、[web-server](../../packages/web-server/src) | [Web 测试](../../packages/web/test) |
 | Web 外观与语言基础 | [web-foundation](../../packages/web-foundation/src) | [基础模块测试](../../packages/web-foundation/test) |
 | Web 会话展示 | [web-conversation](../../packages/web-conversation/src) | [模块测试](../../packages/web-conversation/test) |
@@ -26,21 +27,33 @@
 | UI 数据源解析 | [合同](../../packages/intelligent-ui-contract/src)、[解析器](../../packages/host/src/runtime/sessions/ui-data-source.ts) | [解析测试](../../packages/host/test/ui-data-source.test.ts) |
 | Git worktree kind 令牌 | [git-worktree-contract](../../packages/git-worktree-contract/src) | [服务绑定](../../packages/host/test/service-bindings.test.ts) |
 | 执行循环/恢复 | [core-common](../../packages/core-common/src), [core-child-control](../../packages/core-child-control/src), [core-ledger](../../packages/core-ledger/src), [core-effects](../../packages/core-effects/src), [Core artifacts](../../packages/core/src/artifacts), [core](../../packages/core/src) | [core tests](../../packages/core/test) |
+| Agent Loop（默认与 Jev） | [loop-default](../../packages/loop-default/src)、[loop-jev](../../packages/loop-jev/src) | [Loop 插件测试](../../packages/core/test/loop-plugin.test.ts)、[Jev loop 测试](../../packages/loop-jev/test) |
 | 状态权威、副本与恢复 | [状态归属](state-ownership.zh-CN.md) | [寄存器校验](../../packages/core-ledger/test/tracker.test.ts) |
 | provider 类型/统一生命周期/组合目录 | [类型合同](../../packages/extension-api/src/provider-kind.ts)、[服务合同](../../packages/extension-api/src/service-provider.ts)、[注册表](../../packages/host-common/src/assemble/provider-registry.ts)、[绑定](../../packages/host-common/src/assemble/service-binding.ts)、[选择](../../packages/host-providers/src/assemble/provider-selection.ts)、[provider 架构](architecture-plugins.zh-CN.md) | [注册与选择测试](../../packages/host/test/owners/host-common/test/assemble/provider-registry.test.ts)、[服务绑定](../../packages/host/test/service-bindings.test.ts)、[Host 装配](../../packages/host/test/assemble/tool-providers.test.ts) |
 | 配置/装配/凭据/平台 | [host-common](../../packages/host-common/src), [host-infrastructure](../../packages/host-infrastructure/src), [host-computer-use](../../packages/host-computer-use/src), [host-artifacts](../../packages/host-artifacts/src), [host-extensions](../../packages/host-extensions/src), [host-providers](../../packages/host-providers/src), [Host runtime](../../packages/host/src/runtime), [host](../../packages/host/src)、[system-node](../../packages/system-node/src) | [host tests](../../packages/host/test) |
-| 模型/流解析 | [ai](../../packages/ai/src) | [ai tests](../../packages/ai/test) |
+| 错误与密钥脱敏 | [error-sanitization](../../packages/error-sanitization/src) | [脱敏测试](../../packages/error-sanitization/test) |
+| 模型/流解析/可选适配器 | [ai](../../packages/ai/src)、[model-adapters](../../packages/model-adapters/src) | [ai tests](../../packages/ai/test)、[适配器测试](../../packages/model-adapters/test) |
 | 标准工具/接缝 | [base extensions](../../packages/base/extensions)、[base](../../packages/base/src) | [base tests](../../packages/base/test) |
-| Code 工作流 | [code](../../packages/code/src) | [code tests](../../packages/code/test) |
-| Cordis 生命周期 | [cordis](../../packages/cordis/src)、[cordis-loader](../../packages/cordis-loader/src)、[plugin-runtime](../../packages/plugin-runtime/src) | [增量调和](../../packages/host/test/assemble/incremental-apply.slow.test.ts) |
-| 发行装配 | [distribution](../../packages/distribution/src)、[发行策略及内置载荷](../../packages/package-manager/src/release-policy.ts)、[profile 模板](../../packages/package-manager/templates) | [Host 装配测试](../../packages/host/test/assemble) |
+| Code 工作流 / Python 运行时存根 | [code](../../packages/code/src)、[runtime-python](../../packages/runtime-python/src) | [code tests](../../packages/code/test)、[Python 存根测试](../../packages/runtime-python/test) |
+| 远程沙箱提供者 | [sandbox-remote](../../packages/sandbox-remote/src) | [远程沙箱测试](../../packages/sandbox-remote/test) |
+| 会话历史索引与检索 | [history-index](../../packages/history-index/src) | [历史索引测试](../../packages/history-index/test) |
+| 知识库插件与存储 | [knowledge](../../packages/knowledge/src)、[knowledge-store](../../packages/knowledge-store/src) | [知识库测试](../../packages/knowledge/test)、[存储测试](../../packages/knowledge-store/test) |
+| 评判插件与设置界面 | [judgment](../../packages/judgment/src)、[judgment-ui](../../packages/judgment-ui/src) | [评判测试](../../packages/judgment/test)、[评判 UI 测试](../../packages/judgment-ui/test) |
+| Fusion-X 模型选择插件 | [fusion-x](../../packages/fusion-x/src) | [Fusion-X 测试](../../packages/fusion-x/test) |
+| Superagent 仓库插件与面板 | [superagent](../../packages/superagent/src)、[superagent-ui](../../packages/superagent-ui/src) | [Superagent 测试](../../packages/superagent/test)、[Superagent UI 测试](../../packages/superagent-ui/test) |
+| 文件批处理 | [batch](../../packages/batch/src) | [批处理测试](../../packages/batch/test) |
+| Cordis 生命周期 | [cordis](../../packages/cordis/src)、[cosmokit](../../packages/cosmokit/src)、[cordis-loader](../../packages/cordis-loader/src)、[plugin-runtime](../../packages/plugin-runtime/src) | [增量调和](../../packages/host/test/assemble/incremental-apply.slow.test.ts) |
+| 发行装配与随包插件 | [distribution](../../packages/distribution/src)、[发行策略及内置载荷](../../packages/package-manager/src/release-policy.ts)、[随包插件](../../packages/package-manager/bundled-plugins)、[profile 模板](../../packages/package-manager/templates) | [Host 装配测试](../../packages/host/test/assemble) |
 | 包治理 | [package-manager](../../packages/package-manager/src)、[package-isolation](../../packages/package-isolation/src) | [package-manager tests](../../packages/package-manager/test) |
-| 资源治理 | [resource-control-store](../../packages/resource-control-store/src)、[resource-control-runtime](../../packages/resource-control-runtime/src)、[resource-control-worker](../../packages/resource-control-worker/src) | [Skills Cordis](../../packages/resource-control-runtime/test/skills-cordis.test.ts) |
+| 资源治理 | [resource-control-contracts](../../packages/resource-control-contracts/src)、[resource-control-daemon](../../packages/resource-control-daemon/src)、[resource-control-store](../../packages/resource-control-store/src)、[resource-control-runtime](../../packages/resource-control-runtime/src)、[resource-control-worker](../../packages/resource-control-worker/src) | [合同测试](../../packages/resource-control-contracts/test)、[Daemon 桥接测试](../../packages/resource-control-daemon/test)、[Skills Cordis](../../packages/resource-control-runtime/test/skills-cordis.test.ts) |
 | 资源 CLI/Web | [resource-control-cli](../../packages/resource-control-cli/src)、[resource-control-web](../../packages/resource-control-web/src) | [资源 CLI 测试](../../packages/resource-control-cli/test) |
 | 外部渠道/格式转换 | [通用 channels](../../packages/channels/README.md)、[bridges](../../packages/bridges/src)；IM 平台适配器通过独立插件安装 | [channels tests](../../packages/channels/test)、[bridges tests](../../packages/bridges/test) |
-| 工程约束 | [guards](../../tools/guards) | [scope 有效行报告（不阻断增长）](../../tools/guards/scope-line-count.json) |
+| 示例、脚手架与 Docker 浏览器验证 | [examples](../../examples)、[templates](../../templates)、[llmsg 集成](../../integrations/llmsg) | [脚手架测试](../../templates/scaffold.e2e.test.ts)、[文档示例测试](../../tools/public-docs/examples.test.ts) |
+| 仓库工具与工程约束 | [authoring](../../tools/authoring)、[ci](../../tools/ci)、[e2e-web](../../tools/e2e-web)、[guards](../../tools/guards)、[native](../../tools/native)、[package-load](../../tools/package-load)、[public-docs](../../tools/public-docs)、[release](../../tools/release)、[toolchain](../../tools/toolchain)、[upgrade](../../tools/upgrade) | [scope 有效行报告（不阻断增长）](../../tools/guards/scope-line-count.json)、[文档校验](../../tools/public-docs/verify.mjs) |
 
-包公开出口以各自 package.json 的 `exports` 为准。上表深链接用于读代码，应用和插件不应据此深导入其他包私有 src。Python runtime 与 Python thin client 尚不作为可用公开路线。
+[bundled-plugins](../../packages/package-manager/bundled-plugins) 包含 15 个随包发布的内置插件：`browser`、`conversation-ui`、`deliverables-ui`、`document-reader`、`fusion-x`、`goal-ui`、`interaction-ui`、`jev-loop`、`judgment`、`knowledge`、`mcp-helper`、`navigation-ui`、`plugin-helper`、`skill-helper` 与 `superagent`。
+
+包公开出口以各自 package.json 的 `exports` 为准。上表深链接用于读代码，应用和插件不应据此深导入其他包私有 src。[runtime-python](../../packages/runtime-python/README.md) 与 Python thin client 尚不作为可用公开路线。
 
 运行时包的生产源码、测试和共享 testkit 使用独立的 TypeScript 项目；根 `typecheck` 覆盖三者及工具脚本。
 

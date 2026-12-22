@@ -9,7 +9,14 @@ export type HostManagement = Readonly<
     Partial<
       Pick<
         Assembled,
-        'profileServices' | 'channelCatalog' | 'clearChannelState' | 'channelPairing' | 'channelReceipts'
+        | 'profileServices'
+        | 'channelCatalog'
+        | 'clearChannelState'
+        | 'channelPairing'
+        | 'channelAuth'
+        | 'channelReceipts'
+        | 'sessionChannels'
+        | 'detachSessionChannels'
       >
     >
 >
@@ -21,7 +28,10 @@ export const hostManagement = (a: Assembled): HostManagement => ({
   channelCatalog: a.channelCatalog,
   clearChannelState: a.clearChannelState,
   channelPairing: a.channelPairing,
+  channelAuth: a.channelAuth,
   channelReceipts: a.channelReceipts,
+  sessionChannels: a.sessionChannels,
+  detachSessionChannels: a.detachSessionChannels,
 })
 
 const sources = new WeakMap<Host, () => Host>()
@@ -87,11 +97,15 @@ export function createHostFacade(base: Host, overrides: HostFacadeOverrides, cur
   return facade
 }
 
+export type MissingServicesByRow = readonly (readonly [rowId: string, names: readonly string[]])[]
+
 /** Publication may converge independently across compositions; retry the same desired input. */
 export type HostPublicationReport = Readonly<{
   operation: 'runtime-target' | 'skills' | 'models' | 'extension-rows'
   ok: boolean
   recovery: 'retry-same-input'
+  failurePhase?: 'dependency-missing'
+  missingServices?: MissingServicesByRow
   containers: readonly Readonly<{
     compositionHash: string
     status: 'applied' | 'failed'
@@ -100,13 +114,30 @@ export type HostPublicationReport = Readonly<{
 }>
 export type HostConvergenceReport = RuntimeConvergenceReport & { publication?: HostPublicationReport }
 
+export class HostDependencyMissing extends Error {
+  constructor(readonly missingServices: MissingServicesByRow = []) {
+    super('Container did not converge; inspect ordinaryConvergence for row failures')
+  }
+}
+
+const publicationCauses = new WeakMap<HostPublicationReport, unknown>()
+
+export function recordPublicationCause(report: HostPublicationReport, cause: unknown): void {
+  if (cause !== undefined) publicationCauses.set(report, cause)
+}
+
 export class HostPublicationError extends Error {
-  constructor(readonly report: HostPublicationReport) {
+  constructor(
+    readonly report: HostPublicationReport,
+    options?: ErrorOptions,
+  ) {
+    const cause = options && 'cause' in options ? options.cause : publicationCauses.get(report)
     super(
       `E_COMPOSITION_PUBLICATION: ${report.operation} applied to ${report.containers.filter((row) => row.status === 'applied').length}/${report.containers.length} containers; retry the same input; ${report.containers
         .filter((row) => row.status === 'failed')
         .map((row) => row.error)
         .join('; ')}`,
+      cause !== undefined ? { cause } : undefined,
     )
   }
 }

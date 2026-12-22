@@ -6,7 +6,15 @@ import {
   USER_MESSAGE_ATTACHMENT_LIMITS,
   validateUserAttachments,
 } from '@agnes/protocol-validation'
-import { type ClipboardEvent, type DragEvent, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { attachmentErrorMessage } from '../composer-errors.js'
 import { useComposerUploads } from '../composer-uploads.js'
 import type { ComposerAttachmentBlock, ComposerImageBlock, ComposerProps, ComposerView } from './contracts.js'
@@ -27,9 +35,12 @@ export function useComposerAttachments({
   view,
   dependencies,
   prepareUploadSession,
+  draftUploads,
   onAttachmentsChange,
   onError,
-}: ComposerOptions<'dependencies' | 'prepareUploadSession' | 'onAttachmentsChange' | 'onError'> & {
+}: ComposerOptions<
+  'dependencies' | 'prepareUploadSession' | 'draftUploads' | 'onAttachmentsChange' | 'onError'
+> & {
   view: ComposerView
 }) {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([])
@@ -150,18 +161,27 @@ export function useComposerAttachments({
     // Prepare the draft's session before reading a mixed file/image batch: opening it clears the
     // composer generation. The host carries the typed text into the new session; this restores the
     // existing inline cards with fresh preview URLs after the clear.
-    if (prepareUploadSession && !view.hasSession && files.length > 0) {
+    if (prepareUploadSession && (view.workspace.visible ?? !view.hasSession) && files.length > 0) {
       const saved = attachmentsRef.current.map(
         ({ id: _id, size: _size, pixels: _pixels, previewUrl: _preview, ...block }) => block,
       )
       try {
         await prepareUploadSession()
-        if (saved.length) restoreAttachmentBlocks(saved)
       } catch (error) {
         onError(error)
         return
       }
+      const receive = draftUploads ? draftUploads.current : acceptFiles
+      return receive?.(files, saved)
     }
+    return acceptFiles(files)
+  }
+
+  const acceptFiles = async (
+    files: readonly File[],
+    saved: readonly ComposerAttachmentBlock[] = [],
+  ): Promise<void> => {
+    if (saved.length) restoreAttachmentBlocks(saved)
     const t = dependencies.translate
     const tooLargeMessage = t('composer.image.tooLarge')
     const accepted: File[] = []
@@ -191,19 +211,27 @@ export function useComposerAttachments({
           (block) => block.type === 'image' || (storedAttachment(block) && block.attachment.image),
         ).length +
           pendingImageCountRef.current +
+          uploads.countVisual(nativeImageFile) +
           acceptedImages >=
           policy.maxCount
       ) {
         onError(new Error(t('composer.image.tooMany', { count: policy.maxCount })))
         continue
       }
-      accepted.push(file)
+      accepted.push(
+        visual && !file.type
+          ? new File([file], file.name, {
+              type: /\.png$/iu.test(file.name) ? 'image/png' : 'image/jpeg',
+              lastModified: file.lastModified,
+            })
+          : file,
+      )
       if (visual) acceptedImages++
     }
     if (accepted.length === 0) return
 
     const streamed = uploads.available ? [...accepted] : []
-    uploads.add(streamed)
+    uploads.add(streamed, (file) => policy.supported && nativeImageFile(file))
     for (const file of streamed) accepted.splice(accepted.indexOf(file), 1)
     if (accepted.length === 0) return
 
@@ -218,14 +246,8 @@ export function useComposerAttachments({
       const visual = policy.supported && nativeImageFile(file)
       await (async () => {
         try {
-          const candidate =
-            !file.type && /\.(png|jpe?g)$/iu.test(file.name)
-              ? new File([file], file.name, { type: /\.png$/iu.test(file.name) ? 'image/png' : 'image/jpeg' })
-              : file
           const scaled =
-            visual && dependencies.downscaleImage
-              ? await dependencies.downscaleImage(candidate, policy)
-              : candidate
+            visual && dependencies.downscaleImage ? await dependencies.downscaleImage(file, policy) : file
           if (readGeneration !== generation.current) return
           // Refuse an oversized result before allocating its bytes and base64 copy. Sources may
           // still be large: the gate applies only after the downscaler has had a chance to run.
@@ -315,6 +337,8 @@ export function useComposerAttachments({
       })()
     }
   }
+
+  useImperativeHandle(draftUploads, () => acceptFiles)
 
   const removeImage = (id: string): void => {
     const removed = attachmentsRef.current.find((attachment) => attachment.id === id)

@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { startProviderFixture } from '../acceptance/provider-fixture.js'
+import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { firstRunSnapshots } from './first-run-snapshots.js'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, translated } from './quality.js'
@@ -53,9 +53,7 @@ for (const locale of ['en', 'zh-CN']) {
       await expect(page.locator('#account-dialog[open]')).toHaveCount(0)
       await quality('setup-add-account')
       const client = await runtime.connect()
-      const catalog = (await client.config.test({ providerId: 'deepseek' })).models
-      const model = catalog[0]?.id
-      if (!model) throw new Error('The provider catalog must declare a fixture model')
+      const model = FIXTURE_MODEL
       const provider = await startProviderFixture('FIRST_TASK_COMPLETED', undefined, model)
       try {
         await connection.locator('#config-provider-trigger').click()
@@ -113,6 +111,7 @@ for (const locale of ['en', 'zh-CN']) {
         // With the draft's catalogs read, the single-Loop agent chip offers only 「More」.
         await expect(page.getByTestId('composer-agent')).toHaveAttribute('aria-label', name('More', '更多'))
         await composer.fill('Complete my first task')
+        await expect(page.locator('#send')).toBeEnabled()
         await composer.press('Enter')
         await expect(page.getByTestId('conversation-turn')).toContainText('FIRST_TASK_COMPLETED')
         await expect(page.getByTestId('conversation-turn')).toHaveAttribute('data-status', 'completed')
@@ -134,6 +133,13 @@ for (const locale of ['en', 'zh-CN']) {
         await account.locator('#config-account-name').fill('Second account')
         await account.locator('#config-base-url').fill(provider.baseUrl)
         await account.getByRole('textbox', { name: 'API Key', exact: true }).fill(provider.apiKey)
+        await expect(account.locator('#config-state')).toHaveAttribute('data-tone', 'ok')
+        await account.locator('#config-account-model-manager').getByTestId('compatible-fetch-models').click()
+        const discovery = page.getByRole('dialog', { name: name('Choose models', '选择模型'), exact: true })
+        await discovery.locator(`.account-discovery-list input[value="${model}"]`).check()
+        await discovery.getByRole('button', { name: name('Update list', '更新列表'), exact: true }).click()
+        await expect(discovery).toBeHidden()
+        await expect(account.locator('#config-save')).toBeEnabled()
         await account.locator('#config-save').click()
         await expect(account).toBeHidden()
         await expect(page.locator('.config-account')).toHaveCount(2)

@@ -30,8 +30,10 @@ import { registerProfileServices } from '@agnes/daemon-rpc/local/methods/profile
 import { registerPromptTrace } from '@agnes/daemon-rpc/local/methods/prompt-trace'
 import { registerRefinement, registerSessionRefine } from '@agnes/daemon-rpc/local/methods/refinement'
 import { registerRuntimeVersion } from '@agnes/daemon-rpc/local/methods/runtime-version'
+import { sessionChannelQueueKey } from '@agnes/daemon-rpc/local/methods/session-channels'
 import * as sessionPrefs from '@agnes/daemon-rpc/local/methods/session-preferences'
 import { registerSessionSelection } from '@agnes/daemon-rpc/local/methods/session-selection'
+import { registerSessionSharing, ShareStore } from '@agnes/daemon-rpc/local/methods/session-share'
 import { registerVoice } from '@agnes/daemon-rpc/local/methods/session-voice'
 import { registerSurfaces } from '@agnes/daemon-rpc/local/methods/surfaces'
 import { registerWorkspaces } from '@agnes/daemon-rpc/local/methods/workspaces'
@@ -56,13 +58,14 @@ import type { RuntimeState } from './assembly-runtime.js'
 import type { SessionsState } from './assembly-session-services.js'
 import type { Conn, StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
+import { channelAuthEndpoints } from './channel-auth-endpoints.js'
 import { daemonDoctor } from './doctor.js'
 import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
-import { activateForkOwnership } from './registry-facade.js'
-import { registerSessionMethods } from './session-methods.js'
+import { activateForkBeforeStart, activateForkOwnership } from './registry-facade.js'
+import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
 
@@ -76,9 +79,12 @@ type EndpointInput = AssemblyBase &
   SessionsState &
   ClientsState
 
-export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetime) {
+export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime) {
   const { o, clock, pool, conns } = state
   const generations = new RuntimeGenerationSnapshotStore(o.profileDir)
+  const shares = new ShareStore(clock, o.config.dataDir, o.profile.name)
+  lifetime.own(shares)
+  const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
     const ep = new LocalEndpoint({
       clock,
@@ -87,7 +93,15 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       ...(o.audit ? { audit: o.audit } : {}),
     })
     registerRuntimeVersion(ep, o.runtimeVersion, transport === 'unix')
-    registerPluginRuntimeIngress(ep, pool, transport)
+    const releasePluginIngress = registerPluginRuntimeIngress(
+      ep,
+      pool,
+      transport,
+      o.profile.name,
+      state.effectivePackageAdmin?.service,
+      state.runtimeStore,
+    )
+    lifetime.own({ dispose: releasePluginIngress })
     registerSuperagentUpgrade(ep, transport, pool, state.registry, state.sessionOwnership, generations)
     ep.register('_agnes/v1/channels.catalog', async (_params, call) => {
       if (call.conn.authKind !== 'local' || call.conn.credentialKind !== 'local')
@@ -103,6 +117,13 @@ export function createEndpoints(state: EndpointInput, _lifetime: AssemblyLifetim
       return link.command('channels.pairing', params as Record<string, unknown>)
     })
     const context = createEndpointContext(state, transport, ep)
+    registerSessionSharing(ep, shares, {
+      registry: context.cx.registry,
+      owner: requireSessionOwner(context.cx),
+      workspaceRoot: (key) => context.cx.workspaces.sessionPath(key),
+      extraRoots: (key) => context.cx.workspaces.extraRoots(key),
+    })
+    registerChannelAuth(ep, context.cx)
     registerSessionEndpoints(state, transport, ep, context)
     registerEvidenceEndpoints(state, transport, ep, context)
     registerAdminEndpoints(state, transport, ep, context)
@@ -158,6 +179,8 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   const attached = new Map<string, AttachedFeed>()
   const factRead: (key: string) => ScanRead<import('@agnes/protocol').EventEnvelope> =
     o.sessionFactRead ?? ((key) => (query) => cx.registry.require(key).session.scan(query))
+  // The ledger workers decide create-or-resume by; this read reaches it only under the default persistence.
+  const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
@@ -200,6 +223,12 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     hasSessionFact: (sessionId: string) =>
       supervisorRegistry.get(sessionId) !== undefined ||
       workspaceCatalog.sessionPath(sessionId) !== undefined,
+    ...(ledgerRead
+      ? {
+          hasSessionLedger: async (sessionId: string) =>
+            (await ledgerRead(sessionId)({ limit: 1 })).length > 0,
+        }
+      : {}),
     configurationReadOnly: (context) =>
       configurationReadOnly(async () =>
         effectivePackageAdmin?.service.call(
@@ -238,6 +267,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
       if (!Number.isSafeInteger(at) || at < 1)
         throw rpcError('SEMANTIC_REJECTED', { reason: 'fork boundary must be a completed turn/end' })
       const ownedChildKey = childKey ?? `agnes:fork:${randomUUID()}`
+      let undoActivation = () => {}
       try {
         if (sessionOwnership.resolve(sessionId)?.principalId !== ownerPrincipal) denyFork()
         if (!sessionOwnership.inherit(sessionId, ownedChildKey, ownerPrincipal, at)) denyFork()
@@ -252,17 +282,25 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
           // The child keeps every directory the parent had; admission checks the union as a whole.
           [...new Set([...(parentBinding.extraRoots ?? []), ...(additionalDirectories ?? [])])],
         )
+        undoActivation = activateForkBeforeStart(
+          sessionOwnership,
+          sessionId,
+          ownedChildKey,
+          ownerPrincipal,
+          at,
+        )
         const created = await supervisorRegistry.fork({
           parent: sessionId,
           at,
           childKey: ownedChildKey,
           binding: childBinding,
-          // The durable fork exists before activation; history replay requires its active owner.
+          // History replay requires the active owner; this confirms it still holds.
           beforeHistoryReplay: (key) => {
             if (!sessionOwnership.activateFork(sessionId, key, ownerPrincipal, at)) denyFork()
           },
           ...(credential === undefined ? {} : { credential }),
         })
+        undoActivation = () => {}
         const entry = await activateForkOwnership(supervisorRegistry, created, () =>
           sessionOwnership.activateFork(sessionId, created.key, ownerPrincipal, at),
         )
@@ -270,6 +308,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
         o.telemetry?.sessionCreated(entry.key, telemetrySurface(ep.conn, entry.key))
         return { result: { sessionId: entry.key } }
       } catch (error) {
+        undoActivation()
         if ((error as { code?: unknown }).code === 'E_LANE_BUSY')
           throw rpcError('SESSION_BUSY', { sessionId, reason: 'fork requires an idle parent' })
         throw error
@@ -329,12 +368,54 @@ function registerSessionEndpoints(
       : denyPackageAdminAuthority,
     effectivePackageAdmin?.service,
   )
-  sessionPrefs.registerSessionPreferences(ep, lister, preferences)
-  registerSessionMethods(ep, pool, cx, o.sessionViewRead)
+  const detachArchived = (id: string) =>
+    detachArchivedSessionChannels(pool, id, workspaceCatalog.sessionPath(id), (event) => o.audit?.(event), {
+      detachPersistedChannels: o.detachPersistedChannels,
+      pendingDetaches: state.pendingChannelDetaches,
+      isArchived: (sessionId) => preferences.get(sessionId).archived,
+    })
+  const isManagedSession = (id: string) =>
+    state.managedSessionRecords?.get(id) !== undefined ||
+    state.managedSessionRecords?.opening.has(id) === true
+  sessionPrefs.registerSessionPreferences(
+    ep,
+    lister,
+    preferences,
+    {
+      commandQueue: cx.commandQueue,
+      serializeArchiveWithInput: isManagedSession,
+      onArchiving: async (sessionId) => {
+        if (!/^channel:[a-f0-9]{32}$/.test(sessionId)) return false
+        const workspace = workspaceCatalog.sessionPath(sessionId)
+        const worker = await pool.acquireSharedWorker()
+        await worker.command(
+          'channels.detachSession',
+          { sessionId, ...(workspace ? { workspace } : {}) },
+          { timeoutMs: 10_000 },
+        )
+        return true
+      },
+      onArchived: detachArchived,
+      onUnarchived: (id) => state.pendingChannelDetaches.remove(id),
+    },
+    async (key) => {
+      const [start] = await context.factRead(key)({ type: 'session/start', order: 'desc', limit: 1 })
+      return (start?.data as { key?: string } | undefined)?.key === key ? start?.id : undefined
+    },
+  )
+  registerSessionMethods(ep, pool, cx, o.sessionViewRead, state.pendingChannelDetaches, {
+    isArchived: (id) => preferences.get(id).archived,
+  })
   registerWorkspaces(ep, workspaceCatalog, {
-    running: (id) => Boolean(registry.get(id)?.inflight || registry.get(id)?.session.running),
+    running: (id) =>
+      Boolean(
+        registry.isBusy(id) ||
+          cx.commandQueue.busy(sessionChannelQueueKey(id)) ||
+          (cx.commandQueue.busy(id) && isManagedSession(id)),
+      ),
     archive: (id) => {
       preferences.archive(id, true)
+      void detachArchived(id)
     },
   })
   registerAcp(ep, cx, feeds, attached)
@@ -537,6 +618,10 @@ function registerAdminEndpoints(
   } = state
   const { cx } = context
   registerDiagnostics(ep, {
+    workspacePaths: (key) => ({
+      ...(cx.workspaces.sessionPath(key) ? { workspaceRoot: cx.workspaces.sessionPath(key)! } : {}),
+      extraRoots: cx.workspaces.extraRoots(key) ?? [],
+    }),
     ...(o.telemetry ? { administerTelemetry: o.telemetry.admin } : {}),
     authority:
       transport === 'unix'
@@ -607,6 +692,7 @@ function registerAdminEndpoints(
           o.config.localWeb
           ? (effectivePackageAdmin.webAuthority ?? localWebSkinReadAuthority)
           : (effectivePackageAdmin.webAuthority ?? denyPackageAdminAuthority),
+      transport === 'unix',
     )
   registerSessionSelection(
     ep,
@@ -650,7 +736,20 @@ function registerAdminEndpoints(
       ? (resourceControl.unixAuthority ?? localResourceAuthority())
       : (resourceControl.webAuthority ?? denyResourceAuthority),
   )
-  registerProfileServices(ep, profilePorts.services, boundWakes, activationBarrier, requireSessionOwner(cx))
+  registerProfileServices(
+    ep,
+    profilePorts.services,
+    boundWakes,
+    activationBarrier,
+    requireSessionOwner(cx),
+    transport === 'unix'
+      ? (input) => {
+          const admin = effectivePackageAdmin?.service
+          if (!admin?.authorizeAdditiveClient) throw rpcError('CAPABILITY_DENIED')
+          return admin.authorizeAdditiveClient({ ...input, profile: o.profile.name })
+        }
+      : undefined,
+  )
   registerManagedWorkspaceGrants(
     ep,
     transport === 'unix'
@@ -682,6 +781,7 @@ function registerExtensionEndpoints(
     commandQueue,
     callService: services.callService,
     inspectService: services.inspectService,
+    isArchived: (id) => state.preferences.get(id).archived,
     resolveServiceSession: async (sessionId, call) => {
       const userId = call.conn.credential?.userId
       const subjectPrincipal =

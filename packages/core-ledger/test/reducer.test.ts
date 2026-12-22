@@ -203,6 +203,16 @@ describe('reducer', () => {
     expect(s.registers.decisionStates.get('a1')?.value.request.lane).toBe('main')
     expect(s.taint.get('main')).toBe(true)
     expect(s.creditsUsed).toBe(2.5)
+    expect(
+      reduce(
+        s,
+        ev('cost/ledger', {
+          effectId: 'x',
+          credits: 2.5,
+          tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        }),
+      ).creditsUsed,
+    ).toBe(2.5)
     const contextAnchor = s.lastLedgerTokens
     s = reduce(
       s,
@@ -301,6 +311,25 @@ describe('reducer', () => {
     // the next turn is numbered 2.
     expect(s.lastStep.size).toBe(0)
     expect(s.lastTurn.get('main')).toBe(1)
+  })
+
+  it('tracks system-trusted x/core/human-fork and resets humanFork on every session/start', () => {
+    seq = 0
+    let s = reduce(initialState(), ev('session/start', { key: 'root', preset: 'standard' }))
+    expect(s.humanFork).toBe(false)
+    s = reduce(s, ev('x/core/human-fork', {}, { origin: 'principal', trust: 'untrusted', ignorable: true }))
+    expect(s.humanFork).toBe(false)
+    s = reduce(s, ev('x/core/human-fork', {}, { origin: 'system', trust: 'trusted', ignorable: true }))
+    expect(s.humanFork).toBe(true)
+    s = reduce(
+      s,
+      ev('session/start', {
+        key: 'child',
+        preset: 'standard',
+        parent: { key: 'root', boundarySeq: 3 },
+      }),
+    )
+    expect(s.humanFork).toBe(false)
   })
 
   it('records tool calls against the step they were issued in, and taints only inside a turn', () => {
@@ -511,7 +540,7 @@ describe('reducer', () => {
     ]
     const was = tables(s1)
     const now = tables(s2)
-    expect(was).toHaveLength(19)
+    expect(was).toHaveLength(22)
     expect(now.map(([n]) => n)).toEqual(was.map(([n]) => n))
     for (const [i, [name, table]] of was.entries()) {
       if (name === 'openStep' || name === 'lastStep') expect(now[i]?.[1], name).not.toBe(table)

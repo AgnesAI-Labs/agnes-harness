@@ -5,6 +5,7 @@ import {
   type ClientResourceService,
   conversationCards,
   type LocaleService,
+  NavigationCardsStore,
   type SessionService,
   type SlotRegistry,
 } from '@agnes/web-client'
@@ -13,6 +14,7 @@ import type { ReactNode } from 'react'
 import { IntelligentUiClient } from './client.js'
 import { answeredQuestions, foldedUserActions, renderedSurfaceIds } from './conversation.js'
 import type { CustomUiModuleSource } from './custom-host.js'
+import { attachNavigationCards } from './navigation-cards.js'
 import {
   hiddenSurfaces,
   IntelligentInline,
@@ -183,6 +185,8 @@ export function mountIntelligentUi(options: {
     component: ({ context }) => <IntelligentPanel binding={binding} context={context} />,
   })
   const detachTurns = attachIntelligentBinding(binding)
+  const navigationCards = new NavigationCardsStore(options.client, options.session)
+  const detachNavigationCards = attachNavigationCards(navigationCards, documentLocale.source)
   const removeTurns = options.contributions.conversationCards.register({
     id: 'intelligent-turn-views',
     order: 100,
@@ -243,6 +247,8 @@ export function mountIntelligentUi(options: {
     current = undefined
     removeInline()
     detachTurns()
+    detachNavigationCards()
+    navigationCards.dispose()
     removePanel()
     removeTurns()
     for (const off of removeQuestions) off()

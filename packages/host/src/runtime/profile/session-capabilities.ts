@@ -136,7 +136,24 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
         toolPolicy: {},
       }
     : declared
-  const scope = input.pin?.legacy ? undefined : (tree?.toolScope ?? input.scope)
+  const baseScope = tree?.toolScope ?? input.scope
+  const profileBundlePackages = input.profile
+    ? [
+        ...(input.profile.compositionToolScope?.bundlePackages ?? []),
+        ...Object.values(input.profile.bundleCatalog ?? {}).map((entry) => entry.sourcePackage),
+      ]
+    : []
+  const scope = input.pin?.legacy
+    ? undefined
+    : baseScope || profileBundlePackages.length
+      ? {
+          bundlePackages: [
+            ...new Set([...(baseScope?.bundlePackages ?? []), ...profileBundlePackages]),
+          ].sort(),
+          sharedTools: baseScope?.sharedTools,
+          activePackages: baseScope?.activePackages ?? [],
+        }
+      : undefined
   const sources = tree?.sources ?? {}
   const source = (field: string): CompositionSource =>
     (input.pin?.legacy && ['tools', 'mcp', 'skills', 'toolPolicy'].includes(field.split('.')[0]!)
@@ -211,7 +228,11 @@ export function resolveSessionCapabilities(input: SessionCapabilityInput): Capab
       ],
       [
         !scope?.bundlePackages.includes(tool.packageId ?? '') ||
-          scope.activePackages.includes(tool.packageId ?? ''),
+          scope.activePackages.includes(tool.packageId ?? '') ||
+          (!!tool.packageId &&
+            !!scope?.sharedTools &&
+            Object.hasOwn(scope.sharedTools, tool.packageId) &&
+            (scope.sharedTools[tool.packageId]?.includes(tool.name) ?? false)),
         'bundle-ownership',
         { layer: 'profile', name: 'bundle-scope' },
       ],

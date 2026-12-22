@@ -12,15 +12,15 @@ Implement [ChildAgentProvider](../../packages/extension-api/src/child-agent.ts) 
 
 `options` carries the parent `sessionKey`, an `AbortSignal`, and optional `cwd`, `model`, `isolation`, `budget`, `fork`, `toolFilter`, and `generation`. `sendMessage` resolves when the message is accepted, not when the child answers. `interrupt` stops the current turn and leaves a continuable child open. `result` settles when the child reaches a terminal state. `dispose` releases the child.
 
-Capabilities are `continuable`, `interrupt`, `modelSelection`, `inheritsParentContext`, and `worktree`, plus optional `budget` and `toolFilter` flags. An omitted optional flag means unsupported. A `false` flag is refused at start. Do not accept an option and ignore it.
+Capabilities are `continuable`, `interrupt`, `modelSelection`, `inheritsParentContext`, and `worktree`, plus optional `pause`, `budget`, and `toolFilter` flags. An omitted optional flag means unsupported. A `false` flag is refused at start. Do not accept an option and ignore it.
 
-| Provider | continuable | interrupt | modelSelection | inheritsParentContext | worktree | budget | toolFilter |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `in-process` | yes | yes | yes | yes | no | yes | yes |
-| `acp` | yes | yes | no | no | no | no | no |
-| `codex` | no | yes | no | no | no | no | no |
-| `claude-code` | no | yes | no | no | no | no | no |
-| `sdk` | no | yes | no | no | no | no | no |
+| Provider | continuable | interrupt | pause | modelSelection | inheritsParentContext | worktree | budget | toolFilter |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `in-process` | yes | yes | yes | yes | yes | no | yes | yes |
+| `acp` | yes | yes | no | no | no | no | no | no |
+| `codex` | no | yes | no | no | no | no | no | no |
+| `claude-code` | no | yes | no | no | no | no | no | no |
+| `sdk` | no | yes | no | no | no | no | no | no |
 
 The direct in-process provider refuses worktree isolation because it does not prepare git worktrees. The official fork/spawn tools prepare a worktree before resuming their deferred child; creation failure cancels that child and returns an error. Request `isolation: shared` explicitly to share the working directory.
 
@@ -69,7 +69,7 @@ retaining a child or collecting its result does not spend a lifetime quota. Alre
 work retains its reservation until drained. Approval waits retain the configured timeout; an unanswered
 request reports its actual unavailable reason.
 
-The default concurrent child cap is **8**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
+The default concurrent child cap is **16**, controlled by the selected preset’s `subagent.max_fan_out`; `subagent.max_depth` bounds nesting. The application roster limit of **64** `delegableAgents` is a catalogue limit, not permission to run 64 children concurrently.
 
 ## Tools
 
@@ -195,7 +195,7 @@ In-process events carry turn status and the turn's text. They are not a token st
 
 ## Codex, Claude Code, and the generic engine
 
-`@agnes/base` declares three ordinary plugin rows, each `default: false`, `apiRange: "^5.0.0"`, `inject: ["childAgents"]`, and `runtime: "in-process"`:
+`@agnes/base` declares three ordinary plugin rows, each `default: false`, `apiRange: "^5.0.0"`, `inject: ["providers"]`, and `runtime: "in-process"`:
 
 | Row | Export |
 | --- | --- |

@@ -17,14 +17,22 @@ export function projectionReader(
       ? names().includes(name)
       : names.includes(name) && lease.allows('projection', name)
   return Object.freeze({
-    async readOwn<T extends JsonValue = JsonValue>(name: string): Promise<ProjectionReadResult<T>> {
+    async readOwn<T extends JsonValue = JsonValue>(
+      name: string,
+      options?: { currentLaneOnly?: boolean },
+    ): Promise<ProjectionReadResult<T>> {
       alive()
       if (!allowed(name)) throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'projection not declared')
       try {
-        const { asOfSeq, unit } = await port.read(`${meta.source}/${name}`, meta, () => {
-          alive()
-          if (!allowed(name)) throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'projection not declared')
-        })
+        const { asOfSeq, unit } = await port.read(
+          `${meta.source}/${name}`,
+          meta,
+          () => {
+            alive()
+            if (!allowed(name)) throw new ExtensionError('E_CAPABILITY_UNDECLARED', 'projection not declared')
+          },
+          options?.currentLaneOnly === true,
+        )
         alive()
         if (!allowed(name)) throw new Error('projection registration expired')
         if ('error' in unit) throw new Error('unavailable')

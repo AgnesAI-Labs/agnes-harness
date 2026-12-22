@@ -431,12 +431,20 @@ export class SeamRuntime {
     return platformView(this.#seams.platform)
   }
 
+  resultImageStaging(session: string, lane: string) {
+    return this.#seams.artifacts.resultImages?.(session, lane)
+  }
+
   attachmentStore() {
     return this.#seams.artifacts.attachments
   }
 
   artifactPut(...args: Parameters<SeamImplementations['artifacts']['put']>) {
     return this.#seams.artifacts.put(...args)
+  }
+
+  async artifactAvailable(ref: Parameters<SeamImplementations['artifacts']['get']>[0]) {
+    return (await this.#seams.artifacts.available?.(ref)) === true
   }
 
   artifactGet(...args: Parameters<SeamImplementations['artifacts']['get']>) {

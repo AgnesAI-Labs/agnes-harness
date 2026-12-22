@@ -1,27 +1,33 @@
+import { homeNavigation } from '@agnes/web-client'
+import type { Provider } from './channel-types.js'
+
+export type BotReauthorization = { sessionId: string; instanceId: string }
 export type ChannelDialogRequest = {
-  sessionId?: string | undefined
-  extension?: string
-  instanceId?: string
-  rebind?: boolean
-  /** Create a connection that binds no session; the flow ends once it exists. */
-  dedicated?: boolean
+  provider: Provider
+  reauthorization?: BotReauthorization
 }
-// Composer and home pages can live in separate lazily bundled modules. The shell event joins them.
+
 const eventName = 'agnes-channel-dialog'
-let request: ChannelDialogRequest | undefined
-export function openChannelDialog(value: ChannelDialogRequest = {}) {
-  request = value
-  window.dispatchEvent(new CustomEvent(eventName, { detail: value }))
+type ChannelDialogSelection = ChannelDialogRequest & {
+  page: ReturnType<typeof homeNavigation.getSnapshot>
 }
+let request: ChannelDialogSelection | undefined
+
+export function openChannelPageDialog(value: ChannelDialogRequest) {
+  request = { ...value, page: homeNavigation.getSnapshot() }
+  window.dispatchEvent(new CustomEvent(eventName, { detail: request }))
+}
+
 export function closeChannelDialog() {
   request = undefined
-  window.dispatchEvent(new CustomEvent(eventName))
+  window.dispatchEvent(new Event(eventName))
 }
+
 export const channelDialogState = {
   getSnapshot: () => request,
   subscribe: (listener: () => void) => {
     const changed = (event: Event) => {
-      request = (event as CustomEvent<ChannelDialogRequest | undefined>).detail
+      request = (event as CustomEvent<ChannelDialogSelection | undefined>).detail ?? undefined
       listener()
     }
     window.addEventListener(eventName, changed)

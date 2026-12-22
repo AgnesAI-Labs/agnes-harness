@@ -5,6 +5,12 @@ import { saveText } from './save-text.js'
 export function nodeText(node: UINode): string {
   switch (node.kind) {
     case 'user':
+      if (
+        node.origin === 'system' &&
+        node.system?.source === 'agnes/core' &&
+        node.system.type === 'compaction-fallback'
+      )
+        return node.system.summary
       return `you: ${node.content.map((block) => (block.type === 'text' ? block.text : storedAttachment(block) ? `[${block.attachment.image ? 'image' : 'file'}: ${block.name} (${block.mimeType}, ${block.attachment.artifact.size} B)]` : block.type === 'file' ? `[file: ${block.name} (${block.mimeType})]` : `[${block.type}]`)).join('\n')}`
     case 'assistant':
       // An attempt whose streamed text died with its process has only that fact to show.

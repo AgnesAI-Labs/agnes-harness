@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
+import { promptWithPolicy } from '../src/prompt-policy.js'
 import { type SessionNotificationListener, toContentBlocks } from '../src/session.js'
 import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
@@ -642,6 +643,39 @@ describe('Session', () => {
     expect(await c.session.load('s1')).toBe(created)
   })
 
+  it('keeps an unused permission-bound handle denied after an ordinary load', async () => {
+    const f = fakeEndpoint({
+      initialize: init,
+      '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
+      '_agnes/v1/session.attach': () => ({ lastSeq: 0, generation: 1, resolvedProfileHash: null }),
+      '_agnes/v1/session.detach': () => ({}),
+      'session/load': () => ({}),
+      'session/prompt': () => ({ stopReason: 'end_turn' }),
+    })
+    const c = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const scoped = await c.session.load('s1', { permission: 'read-only' })
+      const attached = await c.session.attach('s1')
+      expect(attached).not.toBe(scoped)
+      expect(Object.getOwnPropertyDescriptor(scoped, 'client')).toBeUndefined()
+      expect(Reflect.set(scoped, 'id', 'other-session')).toBe(false)
+      const ordinary = await c.session.load('s1')
+      expect(ordinary).toBe(attached)
+      await expect(scoped.followUp('stale')).rejects.toMatchObject({ code: -32006 })
+      await expect(scoped.jobsRun('pwd')).rejects.toMatchObject({ code: -32006 })
+      expect(await c.journal.pending('s1')).toEqual([])
+      await expect(scoped.prompt('stale')).rejects.toMatchObject({ code: -32006 })
+      await expect(ordinary.prompt('ordinary')).resolves.toMatchObject({ reason: 'completed' })
+      expect(f.calls.filter((call) => call.method === 'session/prompt')).toHaveLength(1)
+    } finally {
+      await c.close()
+    }
+  })
+
   // The vendored request makes both mandatory, and an absent cwd fails validation
   // before the frame leaves, so the empty string is the value being pinned here.
   it('loads by session id alone, treating an explicit empty cwd as the same omission', async () => {
@@ -745,6 +779,12 @@ describe('Session', () => {
       await expect(session.prompt('bounded', { creditLimit: 1 })).rejects.toThrow(
         'server does not support hard turn budgets',
       )
+      await expect(promptWithPolicy(session, 'unattended', { unattendedApproval: 'refuse' })).rejects.toThrow(
+        'unattended refusal',
+      )
+      await expect(
+        promptWithPolicy(session, 'timed', { timeLimitMs: 100, hardTimeLimit: true }),
+      ).rejects.toThrow('hard turn deadlines')
       for (const creditLimit of [-1, Infinity, NaN])
         await expect(session.prompt('invalid', { creditLimit })).rejects.toThrow('invalid turn credit limit')
       await expect(session.prompt('capped', { maxSteps: 3 })).rejects.toThrow(
@@ -1558,4 +1598,52 @@ it('recovers an overload delivered during the initial attach replay', async () =
   await vi.waitFor(() => expect(attempts).toBe(2), { timeout: 2000 })
   expect(s.attached).toBe(true)
   await c.close()
+})
+
+it('cancels only the active permission receipt and keeps refused work out of replay', async () => {
+  const receipt = '00000000-0000-4000-8000-000000000001'
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const f = fakeEndpoint({
+    initialize: init,
+    '_agnes/v1/session.resumePermission': () => ({ receipt }),
+    '_agnes/v1/session.promptWithPermission': async () => {
+      await gate
+      return { stopReason: 'cancelled' }
+    },
+    'session/cancel': (params) => {
+      expect(params).toMatchObject({ _meta: { [META_KEY]: { permissionReceipt: receipt } } })
+      release()
+      return {}
+    },
+    'session/load': () => ({}),
+    'session/prompt': () => ({ stopReason: 'end_turn' }),
+  })
+  const c = createClient({
+    transport: { kind: 'inproc', endpoint: f.endpoint },
+    journal: memoryJournal(),
+    authProviders: providers,
+  })
+  try {
+    const s = await c.session.load('s1', { permission: 'read-only' })
+    const controller = new AbortController()
+    const running = s.prompt('scoped', { signal: controller.signal })
+    await vi.waitFor(() =>
+      expect(f.calls.some((c) => c.method === '_agnes/v1/session.promptWithPermission')).toBe(true),
+    )
+    controller.abort()
+    await expect(running).resolves.toMatchObject({ reason: 'aborted' })
+    await expect(s.followUp('later')).rejects.toMatchObject({ code: -32006 })
+    await expect(s.jobsRun('ignored')).rejects.toMatchObject({ code: -32006 })
+    const ordinary = await c.session.load('s1')
+    await s.cancel()
+    await expect(ordinary.prompt('next')).resolves.toMatchObject({ reason: 'completed' })
+    expect(f.calls.filter((c) => c.method === 'session/cancel')).toHaveLength(1)
+    expect(await c.journal.pending('s1')).toEqual([])
+  } finally {
+    release()
+    await c.close()
+  }
 })

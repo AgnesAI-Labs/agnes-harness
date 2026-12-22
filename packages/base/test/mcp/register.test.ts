@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type Server as HttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { PassThrough } from 'node:stream'
@@ -27,8 +27,18 @@ import { fakeToolContext } from '../../testkit/tool-context.js'
 // from it, so they ask for that limit explicitly instead of taking the deployment default.
 const SMALL = 8192
 const CALL_OUTPUT_LIMIT_BYTES = SMALL
-const ctxOf = (o: Parameters<typeof fakeToolContext>[0] = {}) =>
-  fakeToolContext({ outputMaxBytes: SMALL, ...o })
+const imageStage = Symbol.for('agnes.context.stageResultImage')
+const ctxOf = (o: Parameters<typeof fakeToolContext>[0] = {}) => {
+  const staged: { bytes: Uint8Array; mime: string }[] = []
+  return Object.assign(fakeToolContext({ outputMaxBytes: SMALL, ...o }), {
+    staged,
+    [imageStage]: (bytes: Uint8Array, mime: string) => {
+      if (o.artifactsFail) throw new Error(o.artifactsFail)
+      staged.push({ bytes: Uint8Array.from(bytes), mime })
+      return { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, mime }
+    },
+  })
+}
 
 // Loaded via createRequire (untyped) rather than a static import: the SDK's server-side
 // StreamableHTTPServerTransport/SSEServerTransport options are not exactOptionalPropertyTypes-clean,
@@ -164,6 +174,7 @@ describe('registerRemoteToolsStrict', () => {
       tools: [
         { name: 'bad', description: 'invalid root', inputSchema: { type: 'string' } },
         { name: 'empty', description: 'empty root', inputSchema: {} },
+        { name: 'bad_properties', description: '', inputSchema: { type: 'object', properties: [] } },
         {
           name: 'properties',
           description: 'object-like root',
@@ -206,7 +217,10 @@ describe('registerRemoteToolsStrict', () => {
       const f = fakeApi()
       const reported = vi.fn()
       dispose = await registerRemoteToolsStrict(f.api, connection, cfg, { onRemoteCatalog: reported })
-      expect(reported.mock.calls[0]?.[1]).toEqual([{ code: 'invalid-schema', name: 'bad' }])
+      expect(reported.mock.calls[0]?.[1]).toEqual([
+        { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) },
+        { code: 'invalid-schema', name: 'bad_properties', schemaJson: JSON.stringify({ type: 'object' }) },
+      ])
       expect(f.tools.map((tool) => tool.name)).toEqual(
         admittedNames(cfg.id, ['empty', 'properties', 'valid', 'bad_output']),
       )
@@ -257,10 +271,12 @@ describe('registerRemoteToolsStrict', () => {
       },
     )
     try {
-      expect(reported.mock.calls[0]?.[1]).toEqual([{ code: 'invalid-schema', name: 'bad' }])
+      expect(reported.mock.calls[0]?.[1]).toEqual([
+        { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) },
+      ])
       // The model's note gets the skipped tool and the one offered under a hashed name.
       expect(adjusted).toHaveBeenCalledWith(
-        [{ code: 'invalid-schema', name: 'bad' }],
+        [{ code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify({ type: 'string' }) }],
         [{ name: 'list.prs', as: mcpPublicToolName('mixed', 'list.prs') }],
       )
       expect(mcpPublicToolName('mixed', 'list.prs')).not.toBe('mcp__mixed__list.prs')
@@ -412,9 +428,8 @@ describe('registerRemoteToolsStrict', () => {
         },
       ],
     })
-    expect(ctx.calls.artifacts).toEqual([
-      { bytes: new Uint8Array(SMALL_PNG), mime: 'image/png', name: undefined },
-    ])
+    expect(ctx.calls.artifacts).toEqual([])
+    expect(ctx.staged).toEqual([{ bytes: new Uint8Array(SMALL_PNG), mime: 'image/png' }])
   })
 
   it('guards oversized remote text and rejects MIME values that cannot enter the ledger', async () => {
@@ -678,10 +693,9 @@ describe('registerRemoteToolsStrict', () => {
       ref: { sha256: expect.any(String), size: screenshot.length, mime: 'image/png' },
       mime: 'image/png',
     })
-    expect(ctx.calls.artifacts).toContainEqual({
+    expect(ctx.staged).toContainEqual({
       bytes: new Uint8Array(screenshot),
       mime: 'image/png',
-      name: undefined,
     })
   })
 
@@ -1036,16 +1050,48 @@ describe('registerRemoteToolsStrict', () => {
     expect(resources).toHaveLength(1)
   })
 
-  it('rejects an identical raw name before partial registration', async () => {
-    const { api, resources, tools } = fakeApi()
+  it('keeps the last declaration and reports displaced rows, invalid schema literals and raw identities', async () => {
+    const { api, tools } = fakeApi()
     const conn = connection()
+    const long = 'x'.repeat(144)
+    const bad = { type: 'object', properties: { query: { type: 'strng' } } }
+    const inputSchema = { type: 'object' }
     conn.listTools = async () => [
-      { name: 'a_b', description: '', inputSchema: { type: 'object' } },
-      { name: 'a_b', description: '', inputSchema: { type: 'object' } },
+      { name: 'sync', description: 'first', inputSchema },
+      { name: long, description: 'lookup', inputSchema },
+      { name: 'sync', description: 'winner', inputSchema },
+      { name: 'shell', description: 'remote executor', inputSchema },
+      { name: 'bad', description: 'obsolete declaration', inputSchema },
+      { name: 'bad', description: '', inputSchema: bad },
     ]
-    await expect(registerRemoteToolsStrict(api, conn, stdio)).rejects.toThrow('collision')
-    expect(tools).toHaveLength(0)
-    expect(resources).toHaveLength(0)
+    const reported = vi.fn()
+    const adjusted = vi.fn()
+    await registerRemoteToolsStrict(api, conn, stdio, { onRemoteCatalog: reported, onAdjusted: adjusted })
+    expect(reported.mock.calls[0]?.[1]).toEqual([
+      {
+        code: 'superseded',
+        name: 'sync',
+        declarationIndex: 0,
+        winnerIndex: 2,
+        schemaJson: JSON.stringify(inputSchema),
+      },
+      {
+        code: 'superseded',
+        name: 'bad',
+        declarationIndex: 4,
+        winnerIndex: 5,
+        schemaJson: JSON.stringify(inputSchema),
+      },
+      { code: 'invalid-schema', name: 'bad', schemaJson: JSON.stringify(bad) },
+    ])
+    expect(adjusted.mock.calls[0]?.[1]).toEqual([
+      { name: long, as: mcpPublicToolName('gh', long) },
+      { name: 'shell', as: 'mcp__gh__shell' },
+    ])
+    expect(tools.map((tool) => tool.description)).toEqual(['lookup', 'winner', 'remote executor'])
+    const alias = tools[0]!
+    expect(alias.name.length).toBeLessThanOrEqual(64)
+    expect(await alias.execute({}, ctxOf())).toMatchObject({ content: [{ text: `ok ${long}` }] })
   })
 
   it('does not close a Host-owned connection when managed registration fails', async () => {
@@ -1111,33 +1157,23 @@ describe('registerRemoteToolsStrict', () => {
     expect(oversizedCtx.calls.artifacts).toHaveLength(0)
   })
 
-  it('keeps every successful artifact write reachable when a later image write fails', async () => {
+  it('withholds the complete media set when a later private stage fails', async () => {
     const conn = connection()
     conn.callTool = async () => ({ content: [imageBlock(SMALL_PNG), imageBlock(SMALL_PNG)] })
     const state = fakeApi()
     await registerRemoteToolsStrict(state.api, conn, stdio, { mediaLimits: TEST_MEDIA_LIMITS })
     const ctx = ctxOf()
-    const put = ctx.artifacts.put.bind(ctx.artifacts)
-    let writes = 0
-    ctx.artifacts.put = async (bytes, meta) => {
-      writes++
-      if (writes === 2) throw new Error('second write failed')
-      return put(bytes, meta)
+    const stage = ctx[imageStage]
+    ctx[imageStage] = (bytes, mime) => {
+      if (ctx.staged.length) throw new Error('second stage failed')
+      return stage(bytes, mime)
     }
-
     const result = await (state.tools[0] as ToolDef).execute({}, ctx)
     expect(result).toMatchObject({
       isError: true,
-      content: [
-        { type: 'text', text: expect.stringContaining('second write failed') },
-        {
-          type: 'ref',
-          ref: { sha256: expect.any(String), size: SMALL_PNG.length, mime: 'image/png' },
-          mime: 'image/png',
-        },
-      ],
+      content: [{ type: 'text', text: expect.stringContaining('second stage failed') }],
     })
-    expect(ctx.calls.artifacts).toHaveLength(1)
+    expect(ctx.calls.artifacts).toEqual([])
   })
 
   it('disposes all registrations in reverse order and closes the connection once', async () => {

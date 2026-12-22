@@ -97,6 +97,8 @@ export function requestStop(home: string, tsx: string): Promise<void> {
 }
 const PROFILE = 'local-dev'
 const STEP_MS = 120_000
+/** Two-phase cold worker boot (hello + boot_ready) plus session.open on a loaded Windows runner. */
+const REQUEST_MS = STEP_MS * 2
 /** The whole of `startDaemon`, kept below the test timeout the e2e files use (240 s). */
 const START_MS = 180_000
 
@@ -304,6 +306,7 @@ function writeProfile(aghHome: string, baseUrl: string): void {
       name: PROFILE,
       cacheDir: sourceTranspileCache(),
       computerUse: { enabled: false },
+      limits: { 'worker.startup_ms': STEP_MS },
       adapters: { secrets: { kind: 'file', path: secrets } },
       provider: {
         package: '@agnes/ai',
@@ -433,7 +436,7 @@ export async function startDaemon(opts: {
         journal: memoryJournal(clientId),
         auth: { kind: 'local' },
         transport: daemonTransport(owner),
-        timeouts: { request: STEP_MS },
+        timeouts: { request: REQUEST_MS },
       })
       await current.initialize()
     } catch (error) {

@@ -24,7 +24,9 @@ it('opens an in-place row and focuses its toggle when a deep link points at it',
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
 })
 
-it('routes side-models to its block on the model page', () => {
-  // The side-model block became the decision-models block of the model page; old links follow it.
-  expect(settingsRoute('side-models')).toEqual({ id: 'model', anchor: 'decision-models' })
-})
+it.each(['side-models', 'decision-models'])(
+  'routes %s to the decision-models block on the model page',
+  (id) => {
+    expect(settingsRoute(id)).toEqual({ id: 'model', anchor: 'decision-models' })
+  },
+)

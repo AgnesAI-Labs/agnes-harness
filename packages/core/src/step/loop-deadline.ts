@@ -2,7 +2,10 @@ import { CoreError } from '@agnes/core-common/types'
 import { armTimeout } from '@agnes/core-effects/effects/wrap'
 import type { LoopDriver, LoopStepOutcome } from '@agnes/extension-api'
 import { bestEffort } from '../best-effort.js'
+import { publicOutcome } from '../loop/outcome.js'
+import { finishAborted } from './control.js'
 import type { SessionImpl } from './session.js'
+import { isDeadlineExceeded, requestTimeout, turnTimeLimit, withinTurnClock } from './time-limit.js'
 
 const DEFAULT_LOOP_STEP_IDLE_MS = 30 * 60_000
 
@@ -101,27 +104,34 @@ function loopStepIdleMs(s: SessionImpl): number {
 }
 
 /** One driver step of `s` under its idle deadline. */
-export function stepWithinLoopDeadline(s: SessionImpl, driver: LoopDriver): Promise<LoopStepOutcome> {
-  return withLoopDeadline({
-    loop: s.loop,
-    idleMs: loopStepIdleMs(s),
-    progress: () => s.lastSeq + s.loopScope.progress,
-    waiting: () => s.decisions.waiting > 0 || s.loopScope.waiting,
-    signal: s.ac.signal,
-    cancel: () => {
-      s.decisions.revokeScope()
-      s.loopScope.revoke()
-    },
-    run: () => driver.step(s.ac.signal),
-    expire: () => {
-      s.decisions.revokeScope()
-      s.ac.abort()
-      s.loopScope.expire()
-      void Promise.resolve()
-        .then(() => driver.cancel())
-        .catch(bestEffort(s.d.logger, 'expired-loop-cancel'))
-    },
-  })
+export async function stepWithinLoopDeadline(s: SessionImpl, driver: LoopDriver): Promise<LoopStepOutcome> {
+  const limit = turnTimeLimit(s.turn)
+  if (isDeadlineExceeded(limit, s.d.clock()) && (limit?.hardTimeLimit || s.op()?.phase.kind === 'tools')) {
+    await requestTimeout(s)
+    return publicOutcome(await finishAborted(s))
+  }
+  return withinTurnClock(s, () =>
+    withLoopDeadline({
+      loop: s.loop,
+      idleMs: loopStepIdleMs(s),
+      progress: () => s.lastSeq + s.loopScope.progress,
+      waiting: () => s.decisions.waiting > 0 || s.loopScope.waiting,
+      signal: s.ac.signal,
+      cancel: () => {
+        s.decisions.revokeScope()
+        s.loopScope.revoke()
+      },
+      run: () => driver.step(s.ac.signal),
+      expire: () => {
+        s.decisions.revokeScope()
+        s.ac.abort()
+        s.loopScope.expire()
+        void Promise.resolve()
+          .then(() => driver.cancel())
+          .catch(bestEffort(s.d.logger, 'expired-loop-cancel'))
+      },
+    }),
+  )
 }
 
 /**
@@ -149,11 +159,14 @@ export async function withLoopDeadline<T>(input: {
 }): Promise<T> {
   let disarm: (() => void) | undefined
   let onAbort = () => {}
+  let generation = 0
   let mark = input.progress()
   const expired = new Promise<never>((_, reject) => {
     // Not the injected timers: those drive the writer lease, which a held-lease test freezes.
     const arm = () => {
+      const expected = ++generation
       disarm = armTimeout(() => {
+        if (expected !== generation) return
         const seen = input.progress()
         if (input.waiting() || seen !== mark) {
           mark = seen
@@ -171,8 +184,10 @@ export async function withLoopDeadline<T>(input: {
       }, input.idleMs)
     }
     onAbort = () => {
+      const expected = ++generation
       disarm?.()
       disarm = armTimeout(() => {
+        if (expected !== generation) return
         input.cancel?.()
         reject(new CoreError('E_CLOSED', 'Loop step did not settle after cancellation'))
       }, 5000)
@@ -183,12 +198,13 @@ export async function withLoopDeadline<T>(input: {
       arm()
     }
   })
-  const stepped = input.run()
+  const stepped = Promise.resolve().then(input.run)
   // A step that settles after the deadline has nothing left to report to.
   stepped.catch(() => undefined)
   try {
     return await Promise.race([stepped, expired])
   } finally {
+    generation++
     disarm?.()
     input.signal?.removeEventListener('abort', onAbort)
   }

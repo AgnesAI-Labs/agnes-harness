@@ -15,6 +15,7 @@ export type {
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   clearImageEditStrategyCache,
   type ImageEditStrategy,
   KNOWN_IMAGE_MODELS,

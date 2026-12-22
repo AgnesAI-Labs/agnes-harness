@@ -128,3 +128,14 @@ export function normalizeWorkspacePath(input: string, workspaceRoot: string): No
   const rel = target.segs.slice(root.segs.length).join('/')
   return { rel: rel === '' ? '.' : rel, abs, inside: true }
 }
+
+/** Identify a declared URI before interpreting a tool argument as a filesystem path. */
+export function declaredReference(path: string | undefined, schemes?: readonly string[]) {
+  if (!path) return undefined
+  const prefix = /^([a-z][a-z0-9+.-]*):\/\//i.exec(path)
+  if (!prefix) return undefined
+  const scheme = prefix[1]!.toLowerCase()
+  if (!schemes?.includes(scheme)) return undefined
+  const remainder = path.slice(prefix[0].length)
+  return { scheme, remainder, uri: scheme + '://' + remainder }
+}

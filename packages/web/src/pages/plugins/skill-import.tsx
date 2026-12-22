@@ -1,5 +1,15 @@
 import type { PackageSource, SkillImportParams, SkillImportResult } from '@agnes/protocol'
-import { Button, Dialog, MetaText, SettingsDetails, SettingsState, SettingsToolbar } from '@agnes/web-ui'
+import {
+  Button,
+  CapabilityList,
+  CopyableValue,
+  Dialog,
+  FactList,
+  MetaText,
+  SettingsDetails,
+  SettingsState,
+  SettingsToolbar,
+} from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { McpImportReview } from './mcp-import-review.js'
@@ -7,6 +17,62 @@ import { SkillCandidates } from './skill-candidates.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
 const pending = (result?: SkillImportResult) => result?.state === 'running'
+const MEASURE_UNITS = ['bytes', 'depth', 'entries', 'files', 'path'] as const
+type MeasureUnit = (typeof MEASURE_UNITS)[number]
+
+function measureUnit(
+  code: string | undefined,
+  diagnostic: SkillImportResult['diagnostic'],
+): MeasureUnit | undefined {
+  const named = diagnostic && 'unit' in diagnostic ? diagnostic.unit : undefined
+  if (typeof named === 'string' && (MEASURE_UNITS as readonly string[]).includes(named))
+    return named as MeasureUnit
+  if (diagnostic?.actual === undefined || diagnostic.limit === undefined) return undefined
+  if (code === 'SKILL_PATH_INVALID') return 'path'
+  if (code === 'SKILL_SIZE_LIMIT' || code === 'SKILL_FILE_REFUSED') return 'bytes'
+  return undefined
+}
+
+/** Prefer the file, field and measured limit over the generic refusal sentence. */
+export function skillImportReason(
+  t: Text,
+  code: string | undefined,
+  diagnostic?: SkillImportResult['diagnostic'],
+): string {
+  const unit = measureUnit(code, diagnostic)
+  if (unit && diagnostic?.actual !== undefined && diagnostic.limit !== undefined)
+    return diagnostic.file
+      ? t(`skill.import.measure.${unit}`, {
+          file: diagnostic.file,
+          actual: diagnostic.actual,
+          limit: diagnostic.limit,
+        })
+      : t(`skill.import.measureTotal.${unit}`, { actual: diagnostic.actual, limit: diagnostic.limit })
+  if (diagnostic?.file && code === 'SKILL_FILE_REFUSED')
+    return t('skill.import.unsupportedFile', { file: diagnostic.file })
+  if (
+    code === 'SKILL_DESCRIPTION_TOO_LONG' &&
+    diagnostic?.actual !== undefined &&
+    diagnostic.limit !== undefined
+  )
+    return t('skill.import.descriptionLength', {
+      field: diagnostic.field ?? 'description',
+      file: diagnostic.file ?? 'SKILL.md',
+      actual: diagnostic.actual,
+      limit: diagnostic.limit,
+    })
+  if (code === 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED' && diagnostic?.field)
+    return t('skill.import.unsupportedField', {
+      field: diagnostic.field,
+      file: diagnostic.file ?? 'SKILL.md',
+    })
+  if (code === 'SKILL_DOCUMENT_INVALID' && diagnostic?.file)
+    return t('skill.import.invalidDocument', { file: diagnostic.file })
+  if (!code) return t('skill.import.failed')
+  const key = `skill.import.reason.${code}`
+  const reason = t(key)
+  return reason === key ? t('skill.import.failed') : reason
+}
 
 /** Explicit community-install progress is the scoped product exception to page-based editing. */
 function useSkillInstall({
@@ -261,8 +327,7 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
   const { t } = props
   const flow = useSkillInstall(props)
   const { result, busy, error, closeError, checking, phase, run, close } = flow
-  const reasonKey = `skill.import.reason.${result?.message}`
-  const reason = t(reasonKey) === reasonKey ? t('skill.import.failed') : t(reasonKey)
+  const reason = skillImportReason(t, result?.message, result?.diagnostic)
   return (
     <Dialog
       open
@@ -311,7 +376,11 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
             )}
             {result.description && <p>{result.description}</p>}
             {result.message && (
-              <SettingsState tone={result.state === 'failed' ? 'error' : 'empty'}>{reason}</SettingsState>
+              <SettingsState
+                tone={result.state === 'failed' || result.state === 'unsupported' ? 'error' : 'empty'}
+              >
+                {reason}
+              </SettingsState>
             )}
             {result.state === 'selection_required' && !result.candidates?.length && (
               <p>{t('skill.import.noSkills')}</p>
@@ -359,31 +428,56 @@ export function SkillInstallDialog(props: Parameters<typeof useSkillInstall>[0])
               <SettingsState tone="error">{t('mcp.import.rollbackHelp')}</SettingsState>
             )}
             {result.environment && (
-              <>
-                <h4>{t('skill.import.environment')}</h4>
-                <ul>
-                  {result.environment.map((item) => (
-                    <li key={`${item.name}-${item.evidence}`}>
-                      {item.name}
-                      {item.required ? ` ${item.required}` : ''}：{t(`skill.import.env.${item.state}`)}
-                      {item.actual ? ` (${item.actual})` : ''}
-                    </li>
-                  ))}
-                </ul>
+              <section className="plugin-review-section" aria-label={t('skill.import.environment')}>
+                <h4 className="plugin-review-heading">{t('skill.import.environment')}</h4>
+                <CapabilityList
+                  variant="rows"
+                  items={result.environment.map(
+                    (item) =>
+                      `${item.name}${item.required ? ` ${item.required}` : ''}：${t(`skill.import.env.${item.state}`)}${item.actual ? ` (${item.actual})` : ''}`,
+                  )}
+                />
                 <MetaText>{t('skill.import.unverified')}</MetaText>
-              </>
+              </section>
             )}
             {result.files && (
               <SettingsDetails
                 title={t('skill.import.files', { count: result.fileCount ?? result.files.length })}
               >
-                <ul className="skill-import-files">
+                {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+                <ul role="list" className="skill-import-files">
                   {result.files.map((file) => (
                     <li key={file}>{file}</li>
                   ))}
                 </ul>
-                <MetaText>{result.digest}</MetaText>
-                <MetaText>{result.resolvedSource?.ref}</MetaText>
+                <FactList
+                  flat
+                  rows={[
+                    ...(result.digest
+                      ? [
+                          {
+                            key: 'digest',
+                            label: t('external.digest'),
+                            value: <CopyableValue label={t('external.digest')} value={result.digest} />,
+                          },
+                        ]
+                      : []),
+                    ...(result.resolvedSource?.ref
+                      ? [
+                          {
+                            key: 'source',
+                            label: t('external.sourceRef'),
+                            value: (
+                              <CopyableValue
+                                label={t('external.sourceRef')}
+                                value={result.resolvedSource.ref}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               </SettingsDetails>
             )}
           </>

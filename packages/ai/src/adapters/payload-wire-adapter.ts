@@ -3,12 +3,14 @@
 // request each call makes (limits, reports, dispatch, status handling). A subclass supplies only what
 // differs: where a route's calls go, the payload it accepts, the request that payload becomes, how a
 // refused status is classified and how a successful reply is read.
-import type { ModelAdapterConfig } from '@agnes/extension-api'
+import { randomUUID } from 'node:crypto'
+import type { ModelAdapterAttemptObservation, ModelAdapterConfig } from '@agnes/extension-api'
 import type { ModelRecord, RequestBody, RouteDecl } from '@agnes/protocol'
 import { createDeploymentFetch } from '@agnes/system-node/deployment-network'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../adapter.js'
 import { AiSetupError } from '../errors.js'
 import { sha256Hex } from '../hash.js'
+import { retryHeadersRefused } from '../retry.js'
 import {
   type Classified,
   failureEvent,
@@ -19,6 +21,14 @@ import {
 
 type Network = { fetch: typeof globalThis.fetch; close(): Promise<void> }
 type RouteState = { decl: RouteDecl; url: URL; models: ModelRecord[]; network: Network }
+
+async function reportAttempt(opts: AdapterStreamOptions, attempt: ModelAdapterAttemptObservation) {
+  try {
+    await opts.reportAttempt?.({ ...attempt })
+  } catch {
+    /* Passive capture cannot authorize or prevent dispatch. */
+  }
+}
 
 export type PayloadAdapterOptions = {
   routes: ModelAdapterConfig['routes']
@@ -93,7 +103,12 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
   /** The payload a request carries, or why this is not a request the vendor can answer. */
   protected abstract readPayload(req: RequestBody): Payload | string
   /** The request a payload becomes. `url` is the route's target as `target` returned it. */
-  protected abstract prepare(url: URL, req: RequestBody, payload: Payload): PayloadRequest
+  protected abstract prepare(
+    url: URL,
+    req: RequestBody,
+    payload: Payload,
+    models: readonly ModelRecord[],
+  ): PayloadRequest
   /** What a refused status means. It may read the response body; it must not leave one unread and open. */
   protected abstract classify(response: Response, signal: AbortSignal): Promise<Classified>
   /** The vendor's id for a call, when a header holds something safe to record. */
@@ -105,7 +120,7 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
   protected abstract read(
     response: Response,
     payload: Payload,
-    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined },
+    ctx: { req: RequestBody; signal: AbortSignal; requestId: string | undefined; requestUrl: string },
   ): Promise<WireEvent[]>
 
   routes(): RouteDecl[] {
@@ -117,7 +132,44 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
   }
 
   async *stream(route: string, req: RequestBody, opts: AdapterStreamOptions): AsyncIterable<WireEvent> {
-    yield* await this.#exchange(route, req, opts)
+    if (!opts.beforePhysicalSend) {
+      yield* await this.#exchange(route, req, opts)
+      return
+    }
+    if (!this.physicalSendGate) {
+      yield failureEvent(this.id, 'AUTH', false)
+      return
+    }
+    const attempt: ModelAdapterAttemptObservation = {
+      attemptId: randomUUID(),
+      index: 0,
+      adapter: {
+        id: this.id,
+        api: this.id,
+        version: this.version ?? null,
+        endpoint: this.#routes.get(route)?.url.origin ?? null,
+      },
+      status: 'not-sent',
+    }
+    let finish!: () => void
+    const drained = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    // The exchange owns the entire response read, even if the consumer stops waiting.
+    const events = await this.#exchange(route, req, opts, {
+      drained,
+      attempt,
+      authorize: opts.beforePhysicalSend,
+    }).finally(finish)
+    const last = events.at(-1)
+    if (last?.type === 'error' && last.reason === 'aborted') attempt.status = 'cancelled'
+    else if (attempt.status === 'sent') attempt.status = last?.type === 'done' ? 'completed' : 'failed'
+    try {
+      yield* events
+    } finally {
+      // A slow trace must never delay a known usage event until after the call's deadline.
+      await reportAttempt(opts, attempt)
+    }
   }
 
   /** Ends calls in flight, then closes each route's connection pool. Safe to call again. */
@@ -131,7 +183,16 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
     return this.#closing
   }
 
-  async #exchange(route: string, req: RequestBody, opts: AdapterStreamOptions): Promise<WireEvent[]> {
+  async #exchange(
+    route: string,
+    req: RequestBody,
+    opts: AdapterStreamOptions,
+    gated?: {
+      drained: Promise<void>
+      attempt: ModelAdapterAttemptObservation
+      authorize: NonNullable<AdapterStreamOptions['beforePhysicalSend']>
+    },
+  ): Promise<WireEvent[]> {
     const state = this.#lifetime.signal.aborted ? undefined : this.#routes.get(route)
     if (!state) return [failureEvent(this.id, 'NO_ADAPTER', false)]
     const payload = this.readPayload(req)
@@ -152,28 +213,52 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
           : failureEvent(this.id, 'TRANSPORT', true)
     if (signal.aborted) return [interrupted()]
 
-    const wire = this.prepare(state.url, req, payload)
+    const wire = this.prepare(state.url, req, payload, state.models)
+    const sentHash = sha256Hex(wire.body)
+    if (gated) await reportAttempt(opts, gated.attempt)
     opts.reportSent?.({
-      sentHash: sha256Hex(wire.body),
+      sentHash,
       transforms: [{ event: 'payload_body', ext: this.id }],
     })
     try {
-      await opts.reportRequest?.(wire.report)
+      await opts.reportRequest?.(wire.report, gated?.attempt.attemptId)
     } catch {
       /* Request capture is passive and never decides whether to send. */
     }
     // The capture hook can take a while; a call that ended meanwhile is not dispatched or reported.
     if (signal.aborted) return [interrupted()]
-    opts.reportDispatch?.()
+    if (gated) {
+      try {
+        const check = await gated.authorize(
+          { attemptId: gated.attempt.attemptId, route, model: req.model, sentHash, outputTokens: null },
+          { drained: gated.drained, signal },
+        )
+        signal.throwIfAborted()
+        check?.()
+        signal.throwIfAborted()
+        if (this.credentialFor(route) !== key) throw new Error()
+      } catch {
+        return [signal.aborted ? interrupted() : failureEvent(this.id, 'AUTH', false)]
+      }
+    } else opts.reportDispatch?.()
     let response: Response
     try {
-      response = await state.network.fetch(wire.url, {
+      const pending = state.network.fetch(wire.url, {
         method: 'POST',
         headers: { authorization: `Bearer ${key}`, ...wire.headers },
         body: wire.body,
         redirect: 'error',
         signal,
       })
+      if (gated) {
+        gated.attempt.status = 'sent'
+        try {
+          opts.reportDispatch?.()
+        } catch {
+          /* The network owns the request. Keep reading its usage. */
+        }
+      }
+      response = await pending
     } catch {
       return [interrupted()]
     }
@@ -183,10 +268,11 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
     if (status < 200 || status >= 300) {
       const cause = await this.classify(response, signal)
       const retryAfterMs =
-        cause.code === 'RATE_LIMIT'
+        cause.code === 'RATE_LIMIT' || cause.code === 'TIMEOUT'
           ? parseRetryAfter(response.headers.get('retry-after'), this.#clock())
           : undefined
-      const failure = failureEvent(this.id, cause.code, cause.retryable, {
+      const retryable = cause.retryable && !retryHeadersRefused(response.headers)
+      const failure = failureEvent(this.id, cause.code, retryable, {
         status,
         word: cause.word,
         retryAfterMs,
@@ -195,7 +281,7 @@ export abstract class PayloadWireAdapter<Payload> extends WireAdapter {
       return cause.zeroUsage ? [zeroUsageEvent(status, requestId), failure] : [failure]
     }
     try {
-      const events = await this.read(response, payload, { req, signal, requestId })
+      const events = await this.read(response, payload, { req, signal, requestId, requestUrl: wire.url })
       return signal.aborted ? [interrupted()] : events
     } catch (error) {
       return [

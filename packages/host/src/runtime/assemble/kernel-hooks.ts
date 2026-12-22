@@ -2,6 +2,7 @@ import { dirname } from 'node:path'
 import type { Kernel } from '@agnes/core'
 import { createTrajectoryLifecycle } from '@agnes/host-artifacts/trajectory-lifecycle'
 import { assertCompositionCompatible } from '@agnes/host-common/profile/composition'
+import { SESSION_CHANNEL_SOURCE } from '@agnes/host-extensions/profile/session-channel-hub'
 import { capabilityEnabled } from '../profile/session-capabilities.js'
 import { startObservabilityFeed } from '../services/observability-feed.js'
 import { createSessionTasks } from '../sessions/session-tasks.js'
@@ -28,7 +29,7 @@ export async function startKernelHooks(
   const { deps, rollback, env, workspaceInvocationFor } = ctx
   const { publicationDispatch } = ctx.gates
   const { kernel, kernelStage, capabilities, ecosystem, runtimeTarget } = input
-  const { extensionSessions, compositionLease } = kernelStage
+  const { extensionSessions, compositionLease, sessionChannelLease, sessionChannelHub } = kernelStage
   const { compositionForPreset, sessionCapabilities } = capabilities
   const dataDir = ctx.dataDir
   const home = deps.homeDir ?? dirname(dirname(deps.profileDir))
@@ -80,6 +81,30 @@ export async function startKernelHooks(
       compositionLease?.revoke('host closed')
     })
   }
+  const stopChannelToolCall = kernel.hooks.on(
+    'tool_call',
+    (payload, context) => {
+      if (payload.name !== 'channel_post_message') return { allow: true }
+      const checked = sessionChannelHub.validatePostCall(context.session.key, payload.args)
+      return checked.ok ? { allow: true } : { allow: false, reason: checked.reason }
+    },
+    { source: SESSION_CHANNEL_SOURCE, trust: 'builtin', hookRank: 0 },
+  )
+  const stopChannelApproval = kernel.hooks.on(
+    'approval_request',
+    (payload, context) => {
+      if (payload.request.tool !== 'channel_post_message') return {}
+      const formatted = sessionChannelHub.formatPostApproval(context.session.key, payload.request.argv)
+      if (!formatted) throw new Error('Channel attachment is unavailable for approval.')
+      return { request: formatted }
+    },
+    { source: SESSION_CHANNEL_SOURCE, trust: 'builtin', hookRank: 0 },
+  )
+  rollback.push('session-channel-approval-hook', () => {
+    stopChannelToolCall()
+    stopChannelApproval()
+    sessionChannelLease.revoke('host closed')
+  })
   ecosystem.sessionTasks.current = createSessionTasks((ref) => extensionSessions.resolve(ref))
   ecosystem.privacyTrajectory.current = createTrajectoryLifecycle(
     {

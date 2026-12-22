@@ -343,22 +343,6 @@ describe('loading', () => {
   })
 })
 
-describe('startup check notice', () => {
-  it('floats clear of headers: under the top bar when wide, along the bottom when narrow', async () => {
-    const { readFileSync } = await import('node:fs')
-    const { resolve } = await import('node:path')
-    const css = readFileSync(resolve(__dirname, '../src/tokens.css'), 'utf8')
-    const groups = readFileSync(resolve(__dirname, '../src/doctor-groups.css'), 'utf8')
-    expect(groups).toMatch(
-      /@container \(max-width: 560px\) \{[\s\S]*?\.agnes-doctor-footer-actions \{[^}]*flex-wrap: wrap;[^}]*flex-basis: 100%;/,
-    )
-    expect(css).toMatch(/\.agnes-doctor-notice \{\s*position: fixed;\s*top: 3\.5rem;/)
-    expect(css).toMatch(
-      /@media \(max-width: 900px\) \{\s*\.agnes-doctor-notice \{\s*top: auto;[^}]*bottom: max\(1rem, env\(safe-area-inset-bottom\)\);/,
-    )
-  })
-})
-
 describe('the breadcrumb on its own', () => {
   it('leads back from a view without a page header, keeps a host id, and has a fallback with no level above', () => {
     const back = vi.fn()

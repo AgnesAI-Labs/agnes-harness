@@ -22,8 +22,8 @@ Union 诊断使用兼容分支的字段错误，或所有兼容分支共有的�
 | Node 客户端 | `@agnes/sdk` 的 Node 条件出口 | createClient、session、config、packages、resources、skills、mcp |
 | 浏览器宿主 | `@agnes/sdk/browser` | 会话与浏览器允许的协议，未提供 Node 管理能力 |
 | 浏览器插件 | 宿主传入的 ClientContext | slots、session、theme、locale、commands、agnes.services |
-| 后端 Cordis 插件行 | `@agnes/plugin-runtime` / Cordis Context | Config、inject/provide、effect、ctx.extension、ctx.skills、已验证行上的 ctx.services/slots/projections/resources |
-| 插件 context facet | `@agnes/extension-api` 的 `PluginContextFacets` | 工具、hooks（16 类全部）、账本事件、服务、槽位、投影、资源、providers 与插件自身身份 |
+| 后端 Cordis 插件行 | `@agnes/plugin-runtime` / Cordis Context | Config、inject/provide、effect，以及 `tools`/`hooks`/`projections`/`services`/`slots`/`resources`/`eventLog`/`providers`/`profileRuntime`/`sessionWork`/`self` facet（含仅声明的 `sideCall`） |
+| 插件 context facet | `@agnes/extension-api` 的 `PluginContextFacets` | 工具、hooks（17 类全部）、投影、服务、槽位、资源、账本事件（`eventLog`）、providers、`profileRuntime`、`sessionWork`、插件自身身份（`self`）与仅声明的 `sideCall` |
 
 SDK 的现行 Node 出口：[index.node.ts](../../packages/sdk/src/index.node.ts)；浏览器出口：[index.browser.ts](../../packages/sdk/src/index.browser.ts)。应用只能使用各包 exports 暴露的入口；源码深链接用于解释，不是鼓励消费者深导入。
 
@@ -65,6 +65,8 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 `client.session.btw(sessionId, question)` 基于当前对话回答一个旁问（1 至 4000 字符），不进 transcript：账本里只多一条 `side-call` 的费用行，模型不能调用工具；回合进行中只看到该回合之前已完成的部分。同一会话同时只能有一个旁问（`SESSION_BUSY`）；单次请求或树预算不足是 `SEMANTIC_REJECTED`（`reason: 'BUDGET'`），60 秒超时是 `REQUEST_TIMEOUT`。模型一旦被调用，超时或失败也会写入 `side-call` 费用行（标记为中断）。
 
+使用 ACP 时，先检查 `initialize` 返回的 `agentCapabilities._meta["ai.agnes.harness"].sessionBtw`。值为 `true` 时，可通过 `_agnes/session/btw` 发送 `{ sessionId, question }`，接收 `{ text, model, credits? }`。该请求和 SDK 共用会话归属校验、并发限制与预算。服务端不支持旁问时，请停用入口，避免把问题发到主对话。
+
 `_agnes/v1/session.voice.transcribe`（`sessionId`、`audio`，可选 `language`）把一段录音转成文字，`_agnes/v1/session.voice.speak`（`sessionId`、`text`，可选 `voice` 和 `speed`）返回 base64 的 `audio/mpeg`。两者都只对会话所有者开放，使用语音设置所选的语音账户；`language`、`voice` 和 `speed` 缺省时取已保存的设置。`_agnes/v1/voice.status` 不需要会话，返回 `transcribe` 和 `speech` 两项功能的状态（`available`、`unconfigured`、`no-model`、`credential-missing` 或 `ambiguous`）、所选的 `account`、没有可用账户时的 `reason`，以及已保存的 `settings`；`voice.settings.get` 和 `voice.settings.save` 读写这些设置，只接受本地所有者。见[和智能体说话](../guide/voice.zh-CN.md#费用与限制)。
 
 - **输入限制**：`audio` 是 base64 的 PCM WAV，16 kHz 单声道 16 位，长度 64 至 900,000 个 base64 字符；`text` 为 1 至 120 个 UTF-16 码元（表情符号计为 2）。超出这些 schema 边界的值是普通的 `INVALID_PARAMS`，带 `code`、`key` 和 `path`，没有 `reason`。通过 schema 之后，host 会把格式不对的 WAV 拒绝为 `INVALID_PARAMS`（`reason: 'VOICE_AUDIO_FORMAT'`），把超过 20 秒（容差半秒）的录音拒绝为 `INVALID_PARAMS`（`reason: 'VOICE_TOO_LARGE'`）。
@@ -92,7 +94,9 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 读取完整工具记录时，使用 `_agnes/v1/session.readToolDetail` 按需读取工具调用及其匹配的结果。传入 `sessionId`，并把工具节点的 `seq` 作为 `callSeq`；有 `resultSeq` 时一并传入。可选的 `offset` 和 `maxBytes` 按 UTF-8 字节分页，单次响应最多 262,144 字节。响应包含 base64 编码的 `data`、`totalBytes` 和 `nextOffset`（最后一块为 `null`）。先解码并拼接各块，再解析 `{call, result?}` JSON。daemon 读取事件前会校验会话访问权限。RPC 和 SDK 的 `Session.readToolDetail(callSeq, resultSeq?)` 都将完整序列化记录限制在 64 MiB；分页不能读取更大的记录。超限时 RPC 返回 `INVALID_PARAMS`，原因是 `detail-too-large`。常规 UI 投影仍使用长度受限的预览，工具节点新增可选 `resultSeq`。
 
-读取已交付文件时，使用 `_agnes/v1/session.deliverables` 获取交付物视图所需的来源，而不必拉取完整 UI 投影：即已有结果的 `present` 工具调用。传入 `sessionId`、不含边界的 `afterSeq`（默认 0）和 `limit`（1–200，默认 100）。每一项包含 `callSeq`、`resultSeq`、`toolUseId`、序号范围包含该调用的投影回合 `turnId`（有时才返回），以及 `structured`，即结果中按原样记录的结构化数据（结果没有时省略）；请像校验 `readToolDetail` 的结果一样校验它。调用与结果的配对方式与 UI 投影在会话主 lane 上配对工具节点完全一致，包括续写回合和分叉继承的回合；daemon 只读取工具行和回合行来查找它们。各项按 `resultSeq` 升序排列，`upto` 是本页覆盖到的账本序号。 被截断的页在结果边界停止，配对、结果替换和回合归属均截至该页的 `upto`；同一调用在后页出现新结果时会再次返回。重复结果也计入单页读取预算，因此一页可能少于 `limit` 项。单页最多 `limit` 项、JSON 不超过 262,144 字节；还有剩余时返回 `nextAfterSeq`（等于 `upto`），作为下一页的起点。要获取之后的新结果，把上一页的 `upto` 作为 `afterSeq` 传入：结果被替换的调用会带着新结果再次返回，因此请按 `callSeq` 保存各项。daemon 读取前会校验会话所有者。`afterSeq` 超过会话最后序号时返回 `INVALID_PARAMS`，原因是 `after-seq-out-of-range`；单项超过一页时原因是 `deliverable-too-large`，这类结果请改用 `readToolDetail` 读取。SDK 方法是 `Session.deliverables({ afterSeq?, limit? })`。
+读取会话交付物时，使用 `_agnes/v1/session.deliverables` 获取交付物视图所需的来源，而不必拉取完整 UI 投影：即已有结果的 `present`、`generate_image` 和 `generate_video` 工具调用。传入 `sessionId`、不含边界的 `afterSeq`（默认 0）和 `limit`（1–200，默认 100）。每一项包含 `callSeq`、`resultSeq`、`toolUseId`、序号范围包含该调用的投影回合 `turnId`（有时才返回），以及 `structured`，即结果中按原样记录的结构化数据（结果没有时省略）；请像校验 `readToolDetail` 的结果一样校验它。调用与结果的配对方式与 UI 投影在会话主 lane 上配对工具节点完全一致，包括续写回合和分叉继承的回合；daemon 只读取工具行和回合行来查找它们。各项按 `resultSeq` 升序排列，`upto` 是本页覆盖到的账本序号。 被截断的页在结果边界停止，配对、结果替换和回合归属均截至该页的 `upto`；同一调用在后页出现新结果时会再次返回。重复结果也计入单页读取预算，因此一页可能少于 `limit` 项。单页最多 `limit` 项、JSON 不超过 262,144 字节；还有剩余时返回 `nextAfterSeq`（等于 `upto`），作为下一页的起点。要获取之后的新结果，把上一页的 `upto` 作为 `afterSeq` 传入：结果被替换的调用会带着新结果再次返回，因此请按 `callSeq` 保存各项。daemon 读取前会校验会话所有者。`afterSeq` 超过会话最后序号时返回 `INVALID_PARAMS`，原因是 `after-seq-out-of-range`；单项超过一页时原因是 `deliverable-too-large`，这类结果请改用 `readToolDetail` 读取。SDK 方法是 `Session.deliverables({ afterSeq?, limit? })`。
+
+读取会话导航卡片时，使用 `_agnes/v1/session.navigationCards` 按页获取不含边界的 `afterSeq`（默认 0）之后记录的只读内联导航卡片（内置 `detail-card` 或已声明的只读自定义 Intelligent UI 组件），单页最多 `limit`（1–100，默认 100）项。每项包含 `seq`、`completedSeq`、`turnId`、`packageId`、`source`（`tool` 或 `wake`）、`surface` 和 `navigation`（`label`、`pageId`、可选 `selection`），按序号升序返回，并附带 `upto` 以及仍有剩余时的 `nextAfterSeq`。
 
 写操作通常通过 clientId/commandId、expected revision/integrity 返回持久化 operation receipt，再查询最终状态。不要收到 receipt 就记录效果成功；不要未知结果后换 commandId 重做外部效果。
 
@@ -118,7 +122,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 | 工具/扩展/hook | [tooldef](../../packages/protocol/schema/tooldef.json)、[extension-manifest](../../packages/protocol/schema/extension-manifest.json)、[hooks](../../packages/protocol/schema/hooks.json) |
 | 扩展服务/投影 | [extension-service](../../packages/protocol/schema/extension-service.json)、[projection](../../packages/protocol/schema/projection.json) |
 | 包/资源控制 | [package-admin](../../packages/protocol/schema/package-admin.json)、[resource-control](../../packages/protocol/schema/resource-control.json)、[lockfile](../../packages/protocol/schema/lockfile.json) |
-| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json) |
+| 身份/部署/Surface | [authz](../../packages/protocol/schema/authz.json)、[deploy-manifest](../../packages/protocol/schema/deploy-manifest.json)、[surface](../../packages/protocol/schema/surface.json)、[navigation-card](../../packages/protocol/schema/navigation-card.json) |
 | ACP 差异与来源 | [UPSTREAM](../../packages/protocol/schema/acp/UPSTREAM.md)、[DEVIATIONS](../../packages/protocol/schema/acp/DEVIATIONS.md) |
 
 生成类型在[gen/ts](../../packages/protocol/gen/ts)。Schema 通过只证明形状，跨对象关联、授权、事务和实际执行仍由相应实现验证。

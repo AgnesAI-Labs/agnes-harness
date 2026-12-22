@@ -100,6 +100,7 @@ export {
   type FsRuleSource,
   isDenial,
   validateFsPolicy,
+  WorkspaceOpenRefusal,
 } from '@agnes/core-effects/effects/fs-guard'
 export { platformFacts, platformView } from '@agnes/core-effects/effects/platform-facts'
 export { type RemoteTransport, RemoteTransportClosed } from '@agnes/core-effects/effects/remote-transport'
@@ -168,6 +169,7 @@ export {
   verifyLedger,
 } from '@agnes/core-ledger/log/integrity'
 export { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+export { isValidNavigationCardPackageId } from '@agnes/core-ledger/log/navigation-card'
 export { checkRelations, makeRelationCheck } from '@agnes/core-ledger/log/relations'
 export { type ScanRead, scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 export type { AppendOptions, OpenLogOptions, Timers } from '@agnes/core-ledger/log/session-log'
@@ -201,6 +203,12 @@ export { projectDeliverableSources } from '@agnes/core-ledger/project/deliverabl
 export { projectFactChain } from '@agnes/core-ledger/project/fact-chain'
 export type { ProjectionCacheLine, ProjectionDef, ProjectionSnapshot } from '@agnes/core-ledger/project/named'
 export { ProjectionRegistry } from '@agnes/core-ledger/project/named'
+export {
+  type NavigationCardsPage,
+  type NavigationCardsPageOptions,
+  type NavigationCardsRange,
+  projectNavigationCards,
+} from '@agnes/core-ledger/project/navigation-cards'
 export type { RlafDump, RlafRange } from '@agnes/core-ledger/project/rlaf'
 export { exportRlaf } from '@agnes/core-ledger/project/rlaf'
 export type { SurfaceNode } from '@agnes/core-ledger/project/surface'
@@ -218,7 +226,7 @@ export type {
 } from '@agnes/core-ledger/project/ui'
 export { boundedTimelinePage, projectUI } from '@agnes/core-ledger/project/ui'
 export type { UsageProjectionInput } from '@agnes/core-ledger/project/usage'
-export { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
+export { contextTokensAtCut, projectTreeSpend, projectUsage } from '@agnes/core-ledger/project/usage'
 export { foldEvents, initialState, reduce } from '@agnes/core-ledger/reduce/reducer'
 export type * from '@agnes/core-ledger/reduce/shapes'
 export type { EffectNode, EffectTree, LedgerState, RegisterCell } from '@agnes/core-ledger/reduce/state'
@@ -291,6 +299,7 @@ export {
   computeRemainingTreeCredits,
   formatSpawnBudgetRefusal,
 } from './child/tree-admission.js'
+export { surfaceProducers, surfaceToolCalls } from './execution/turn/message-producers.js'
 export {
   checkUncertainRetryFence,
   listUncertainEffects,
@@ -305,7 +314,7 @@ export { type SessionHookInputs, SessionHookPort } from './hooks/port.js'
 export type { CoreDiagName, KernelOptions, SessionOptions } from './kernel.js'
 export { CORE_DIAG_NAMES, Kernel, KernelChildren } from './kernel.js'
 export { createSessionWorkSideCall } from './loop/background-side-call.js'
-export { LoopEventRegistry } from './loop/events.js'
+export { type CoreLoopEventRegistry, LoopEventRegistry } from './loop/events.js'
 export {
   AUXILIARY_VISION_MAX_EDGE,
   AUXILIARY_VISION_PURPOSE,
@@ -335,7 +344,10 @@ export {
   authorizeAuxiliaryVisionExecution,
   executeAuxiliaryVision,
 } from './orchestrator/auxiliary-vision-executor.js'
-export { REQUEST_MEDIA_ARTIFACT_RECLAIMED } from './orchestrator/request-media-surface.js'
+export {
+  REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+} from './orchestrator/request-media-surface.js'
 export type { SideCallExecutionSource } from './orchestrator/side-call-executor.js'
 export type { ApplyLimits } from './refine/apply.js'
 // Applying a refinement is the facade's job alone, between turns under the session lock.
@@ -418,7 +430,9 @@ export { createEnvelopeCache } from './request/envelope-cache.js'
 // brand exists to withhold, which is the ability to present a request that was never derived.
 export type { LedgerRequest } from './request/mint.js'
 export { isLedgerRequest } from './request/mint.js'
-export { toProviderRequest } from './request/to-provider.js'
+export { sentPrefixOf } from './request/prefix-window.js'
+export { isVerifiedInlineToolImage, toProviderRequest } from './request/to-provider.js'
+export { requestMediaOriginIsValid } from './request/tool-image-policy.js'
 export type { BeforeRequestPatch, ContextResult } from './request/transforms.js'
 export {
   ADDITIONAL_CONTEXT_MAX_BYTES,
@@ -442,9 +456,16 @@ export {
   DecisionCommands,
   type DecisionSource,
 } from './step/decisions.js'
-export { budgetPreflight, checkpointRoutine, contextTokens, contextWindowFor, stopGate } from './step/gate.js'
+export {
+  budgetPreflight,
+  checkpointRoutine,
+  contextTokens,
+  contextWindowFor,
+  skillCatalogWindow,
+  stopGate,
+} from './step/gate.js'
 export type { EnqueueMsg } from './step/inbox.js'
-export { claimFrom, inboxEvent } from './step/inbox.js'
+export { claimFrom, inboxEvent, isUnattendedRefuse } from './step/inbox.js'
 export { estimateTokens } from './step/inference.js'
 export { modelAllowsTool } from './step/model-tools.js'
 export type { PreviewDelta, PreviewSnapshot } from './step/preview.js'

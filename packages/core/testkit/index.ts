@@ -10,6 +10,7 @@ export { applyRefine } from '../src/refine/apply.js'
 export {
   type FakeProvider,
   fakeProvider,
+  offlineBounds,
   type Script,
   sent,
   textTurn,
@@ -17,10 +18,18 @@ export {
   usage,
 } from '../test/helpers/fake-provider.js'
 export { fakeSeams } from '../test/helpers/fake-seams.js'
-export { actor, noTimers, openSession, readTool, shellTool } from '../test/helpers/open-session.js'
+export {
+  actor,
+  noTimers,
+  openSession,
+  probeUnattendedApproval,
+  readTool,
+  shellTool,
+} from '../test/helpers/open-session.js'
 export {
   gated as gatedSideCall,
   options as sideCallOptions,
+  record as testModelRecord,
   withSession as withSideCallSession,
 } from '../test/helpers/side-call-session.js'
 export { fencedFs, testFsPolicy } from './fenced-fs.js'

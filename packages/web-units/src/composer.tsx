@@ -31,6 +31,7 @@ import { FileMentionLayer, mentionTokens, useFileMentions } from './composer/fil
 import { useComposerHint } from './composer/hint.js'
 import type { ComposerAttachment } from './composer/image-files.js'
 import { renderComposerQueue } from './composer/queue.js'
+import { SideQuestionCard } from './composer/side-question.js'
 import { SkillMentionLayer, skillMentionTokens } from './composer/skill-mentions.js'
 import { SlashPicker } from './composer/slash-picker.js'
 import { ReferencePicker } from './reference-picker.js'
@@ -76,6 +77,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onCancel,
     onAttachmentsChange,
     prepareUploadSession,
+    draftUploads,
     onDraftChange,
     onError,
     onModelSelect,
@@ -84,6 +86,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onAuxiliarySelect,
     onModelSettingsChange,
     onPermissionSelect,
+    onSideQuestionClose,
     onSubmit,
     onChildControl,
     onPauseResume,
@@ -129,7 +132,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     removeImage,
     handlePaste,
     handleDrop,
-  } = useComposerAttachments({ view, dependencies, prepareUploadSession, onAttachmentsChange, onError })
+  } = useComposerAttachments({
+    view,
+    dependencies,
+    prepareUploadSession,
+    draftUploads,
+    onAttachmentsChange,
+    onError,
+  })
 
   const hasAttachments = attachments.length + pendingCount + uploads.chips.length > 0
   const slashCommands = !view.readOnly && !view.input.disabled && !view.loading && view.input.commands
@@ -455,6 +465,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </p>
       ) : null}
       {queueSection}
+      {view.side ? (
+        <SideQuestionCard
+          side={view.side}
+          t={t}
+          {...(onSideQuestionClose ? { onClose: onSideQuestionClose } : {})}
+        />
+      ) : null}
       <form
         ref={form}
         id="composer"

@@ -128,6 +128,7 @@ export function privateStateRoots(
       ),
       join(paths.dataDir, 'secrets'),
       join(paths.dataDir, 'daemon'),
+      join(paths.dataDir, 'shares'),
       ...(workspace ? WORKSPACE_SECRET_DIRS.map((leaf) => join(workspace, leaf)) : []),
       ...(paths.profileDir ? [paths.profileDir] : []),
       ...(paths.secretsDir ? [paths.secretsDir] : []),

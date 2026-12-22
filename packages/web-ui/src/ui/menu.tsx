@@ -104,6 +104,13 @@ function useMenuDismiss({ open, close, anchor, popup }: MenuDismissOptions) {
   return { fromPointer, cancelLeave, scheduleLeave }
 }
 
+/**
+ * antd mounts the popup at an off-screen parking spot and aligns it a frame later. A focus that
+ * scrolls would drag the dialog or page holding the portal toward that spot, and the anchor's move
+ * would then trip the scroll dismissal, closing the menu as it opens.
+ */
+const OPENING_FOCUS: FocusOptions = { preventScroll: true }
+
 type AntMenuItem = NonNullable<AntMenuProps['items']>[number]
 /** antd owns placement and menu semantics; this adapter preserves the existing keyboard contract. */
 export function Menu({
@@ -115,6 +122,11 @@ export function Menu({
   selectedLabel,
 }: MenuProps) {
   const [open, setOpen] = useState(false)
+  const [pointerMotion, setPointerMotion] = useState(false)
+  const changeOpen = (next: boolean) => {
+    if (next) setPointerMotion(document.documentElement.getAttribute('data-agnes-input') === 'pointer')
+    setOpen(next)
+  }
   const hold = useRef<ReturnType<typeof setTimeout>>()
   const held = useRef(false)
   useEffect(() => () => clearTimeout(hold.current), [])
@@ -185,9 +197,10 @@ export function Menu({
     return out
   }, [ordered, selectedLabel])
   const enabled = useMemo(() => ordered.flatMap((item, i) => (item.disabled ? [] : [i])), [ordered])
-  const focus = (index: number | undefined) => {
-    if (index !== undefined) popup.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]?.focus()
-    else popup.current?.querySelector<HTMLElement>('[role="menu"]')?.focus()
+  const focus = (index: number | undefined, options?: FocusOptions) => {
+    if (index !== undefined)
+      popup.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]?.focus(options)
+    else popup.current?.querySelector<HTMLElement>('[role="menu"]')?.focus(options)
   }
   useEffect(() => {
     if (!open) return
@@ -205,7 +218,7 @@ export function Menu({
         const menu = popup.current?.querySelector<HTMLElement>('[role="menu"]')
         const node =
           index === undefined ? menu : menu?.querySelectorAll<HTMLElement>('[role="menuitem"]')[index]
-        node?.focus()
+        node?.focus(OPENING_FOCUS)
       }
       endOnOpen.current = false
     }
@@ -220,12 +233,18 @@ export function Menu({
   return (
     <AntDropdown
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={changeOpen}
       trigger={[triggerMode]}
       placement="bottomRight"
       destroyOnHidden
       transitionName={reduce ? '' : 'ant-slide-up'}
-      rootClassName={`agh-menu-popup${tone === 'neutral' ? ' agh-menu-popup--neutral' : ''}`}
+      rootClassName={[
+        'agh-menu-popup',
+        tone === 'neutral' && 'agh-menu-popup--neutral',
+        pointerMotion && 'agh-menu-popup--pointer',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       menu={{
         id,
         'aria-label': label,
@@ -243,7 +262,7 @@ export function Menu({
         <div
           ref={(node) => {
             popup.current = node
-            if (node && open) focus(endOnOpen.current ? enabled.at(-1) : enabled[0])
+            if (node && open) focus(endOnOpen.current ? enabled.at(-1) : enabled[0], OPENING_FOCUS)
           }}
           onPointerEnter={cancelLeave}
           onPointerLeave={scheduleLeave}
@@ -315,7 +334,7 @@ export function Menu({
             if (triggerMode !== 'contextMenu' || event.pointerType === 'mouse') return
             hold.current = setTimeout(() => {
               held.current = true
-              setOpen(true)
+              changeOpen(true)
             }, 500)
           },
           onPointerUp: (event) => {
@@ -363,7 +382,7 @@ export function Menu({
             ) {
               event.preventDefault()
               endOnOpen.current = event.key === 'ArrowUp'
-              setOpen(true)
+              changeOpen(true)
             }
           },
         })}

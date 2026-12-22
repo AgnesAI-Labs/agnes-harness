@@ -18,11 +18,18 @@ export function pluginStreamProxy(input: {
     req.headers.host === new URL(input.origin).host &&
     req.headers.origin === input.origin &&
     (!req.headers['sec-fetch-site'] || req.headers['sec-fetch-site'] === 'same-origin')
-  const endpoint = async () => {
+  const endpoint = async (additive?: {
+    rowId: string
+    revision: string
+    contentDigest: string
+    bindingDigest: string
+    owner: string
+    name: string
+  }) => {
     await input.initialize()
     return input.client.call<{ host: '127.0.0.1'; port: number; proof: string }>(
       '_agnes/v1/pluginStreams.endpoint',
-      { origin: input.origin },
+      { origin: input.origin, ...(additive ? { additive } : {}) },
     )
   }
   return {
@@ -49,33 +56,49 @@ export function pluginStreamProxy(input: {
           parsed = validatePluginStreamOpen(body)
         if (!parsed.ok || !parsed.value.client) throw new Error('invalid-stream-open')
         const call = parsed.value
+        const identity = parsed.value.client
+        if (identity.bindingDigest !== undefined && call.scope.profileId !== input.profile)
+          throw new Error('stream-profile-refused')
         await input.initialize()
         if (closed || res.destroyed) {
           refuse()
           return true
         }
-        const row = (
-          await input.client.clientModules.list(
-            input.profile,
-            call.scope.kind === 'session' ? call.scope.sessionId : undefined,
+        const sessionId = call.scope.kind === 'session' ? call.scope.sessionId : undefined
+        let legacyRow: string | undefined
+        if (identity.bindingDigest === undefined) {
+          const roster = await input.client.clientModules.list(input.profile, sessionId)
+          const row = roster.rows.find((candidate) => candidate.rowId === identity.rowId)
+          if (
+            !row?.enabled ||
+            row.phase !== 'ready' ||
+            row.moduleName !== call.owner ||
+            row.revision !== identity.revision ||
+            row.contentDigest !== identity.contentDigest ||
+            row.documentAdmission?.kind === 'approved-additive' ||
+            !row.streams?.includes(call.name) ||
+            row.binding?.availability !== 'active' ||
+            row.binding.profileId !== input.profile
           )
-        ).rows.find((r) => r.rowId === call.client?.rowId)
+            throw new Error('stream-row-refused')
+          legacyRow = Buffer.from(JSON.stringify(row)).toString('base64url')
+        }
         if (closed || res.destroyed) {
           refuse()
           return true
         }
-        if (
-          !row?.enabled ||
-          row.phase !== 'ready' ||
-          row.moduleName !== call.owner ||
-          row.revision !== call.client?.revision ||
-          row.contentDigest !== call.client?.contentDigest ||
-          !row.streams?.includes(call.name) ||
-          row.binding?.availability !== 'active' ||
-          row.binding.profileId !== input.profile
+        const target = await endpoint(
+          identity.bindingDigest === undefined
+            ? undefined
+            : {
+                rowId: identity.rowId,
+                revision: identity.revision,
+                contentDigest: identity.contentDigest,
+                bindingDigest: identity.bindingDigest,
+                owner: call.owner,
+                name: call.name,
+              },
         )
-          throw new Error('stream-row-refused')
-        const target = await endpoint()
         if (closed || res.destroyed) {
           refuse()
           return true
@@ -92,7 +115,7 @@ export function pluginStreamProxy(input: {
               'content-type': 'application/json',
               'x-agnes-stream-open': '1',
               'x-agnes-stream-proof': target.proof,
-              'x-agnes-stream-row': Buffer.from(JSON.stringify(row)).toString('base64url'),
+              ...(legacyRow ? { 'x-agnes-stream-row': legacyRow } : {}),
             },
           },
           (reply) => {
@@ -114,6 +137,10 @@ export function pluginStreamProxy(input: {
     },
     async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
       if (req.url !== PLUGIN_STREAM_PATH) return false
+      let onSocketError: () => void = () => {
+        socket.destroy()
+      }
+      socket.on('error', () => onSocketError())
       const refuse = () => {
         if (!socket.destroyed) socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       }
@@ -143,11 +170,13 @@ export function pluginStreamProxy(input: {
         })
         upstream.setTimeout(5000, () => upstream.destroy())
         upstream.once('upgrade', (reply, peer, upstreamHead) => {
+          peer.on('error', () => socket.destroy())
           upstream.setTimeout(0)
           if (closed || socket.destroyed) {
             peer.destroy()
             return
           }
+          onSocketError = () => peer.destroy()
           socket.write(
             `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${String(reply.headers['sec-websocket-accept'])}\r\n\r\n`,
           )
@@ -164,8 +193,6 @@ export function pluginStreamProxy(input: {
             sockets.delete(peer)
             socket.destroy()
           })
-          socket.on('error', () => peer.destroy())
-          peer.on('error', () => socket.destroy())
         })
         upstream.once('response', () => {
           upstream.destroy()

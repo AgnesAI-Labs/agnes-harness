@@ -6,9 +6,10 @@ type ClaudeRow = Record<string, unknown>
 /** Converts a redacted Agnes ledger to Claude Code's transcript JSONL shape. */
 export function exportClaudeCode(
   events: EventEnvelope[],
-  opts: { cwd?: string; version?: string } = {},
+  opts: { cwd?: string; version?: string; redactText?: (text: string) => string } = {},
 ): Uint8Array {
   const transcript = toTranscript(events)
+  const scrub = opts.redactText ?? ((text: string) => text)
   const timestamps = new Map(events.map((event) => [event.seq, event.ts]))
   const ids = new Map(events.map((event) => [event.seq, event.id]))
   const cwd = opts.cwd ?? transcript.cwd
@@ -35,12 +36,12 @@ export function exportClaudeCode(
   for (const item of transcript.items) {
     switch (item.kind) {
       case 'user':
-        push({ type: 'user', ...base(item.seq), message: { role: 'user', content: item.text } })
+        push({ type: 'user', ...base(item.seq), message: { role: 'user', content: scrub(item.text) } })
         break
       case 'assistant': {
         const content: ClaudeRow[] = []
-        if (item.thinking) content.push({ type: 'thinking', thinking: item.thinking })
-        if (item.text) content.push({ type: 'text', text: item.text })
+        if (item.thinking) content.push({ type: 'thinking', thinking: scrub(item.thinking) })
+        if (item.text) content.push({ type: 'text', text: scrub(item.text) })
         for (const call of item.calls)
           content.push({ type: 'tool_use', id: call.toolUseId, name: call.name, input: call.args ?? {} })
         push({
@@ -65,7 +66,7 @@ export function exportClaudeCode(
               {
                 type: 'tool_result',
                 tool_use_id: item.toolUseId,
-                content: item.text,
+                content: scrub(item.text),
                 is_error: item.isError,
               },
             ],
@@ -74,7 +75,7 @@ export function exportClaudeCode(
         })
         break
       case 'summary':
-        rows.push({ type: 'summary', summary: item.text, leafUuid })
+        rows.push({ type: 'summary', summary: scrub(item.text), leafUuid })
         break
     }
   }

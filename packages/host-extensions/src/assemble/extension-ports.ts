@@ -1,17 +1,20 @@
 import { CoreError, type ProjectionRegistry, type SessionImpl } from '@agnes/core'
+import { checkToolResultDelivery } from '@agnes/core/delivery'
 import type { SessionRef } from '@agnes/extension-api'
 import type { PublicationDispatch } from '@agnes/host-common/publication-dispatch'
 import type { ExtensionActivationBarrier } from '../ext-host/activation-barrier.js'
 import { ExtensionInvocation, type SessionResolver } from '../ext-host/invocation.js'
 import type { KernelPorts } from '../ext-host/ports.js'
 import { ServiceRegistry } from '../ext-host/services.js'
+import { bindSessionModelBackend, type SessionModelBackend } from '../ext-host/session-model-control.js'
 
 type Context = { session: Parameters<SessionResolver>[0]; signal: AbortSignal }
 /** Assemble callback identities from core, never from a selector supplied by an extension. */
 export function bindExtensionInvocations(
-  ports: Omit<KernelPorts, 'extEvents' | 'projections' | 'services'> & {
+  ports: Omit<KernelPorts, 'extEvents' | 'projections' | 'services' | 'sessionModel'> & {
     projections: ProjectionRegistry
     services?: ServiceRegistry
+    sessionModel?: SessionModelBackend
   },
   resolve: SessionResolver,
   canonicalSession: (session: SessionImpl) => SessionRef = (session) => ({
@@ -28,6 +31,7 @@ export function bindExtensionInvocations(
   const invocation = new ExtensionInvocation(activationBarrier)
   if (invocationSink) invocationSink.current = invocation
   const services = ports.services ?? new ServiceRegistry()
+  const sessionWork = ports.sessionWork
   const wrap =
     <P, C extends Context, R>(callback: (payload: P, context: C) => R, owner: string) =>
     (payload: P, context: C) => {
@@ -69,14 +73,15 @@ export function bindExtensionInvocations(
       })
     }
   return {
-    ...(ports.sessionWork
+    ...(ports.sessionModel ? { sessionModel: bindSessionModelBackend(ports.sessionModel, invocation) } : {}),
+    ...(sessionWork
       ? {
           sessionWork: {
             register: (
               registration: import('@agnes/extension-api').SessionWorkRegistration,
               meta: import('../ext-host/ports.js').SessionWorkMeta,
             ) =>
-              ports.sessionWork!.register(
+              sessionWork.register(
                 {
                   ...registration,
                   run: (context) =>
@@ -148,6 +153,7 @@ export function bindExtensionInvocations(
                     },
                   }
                 : undefined
+            checkToolResultDelivery(payload)
             return handler(payload, { ...context, ...(input ? { input } : {}) })
           }, meta.source),
           meta,
@@ -177,12 +183,12 @@ export function bindExtensionInvocations(
     },
     projections: {
       register: ports.projections.register.bind(ports.projections),
-      read: (key, meta, beforeFold) =>
+      read: (key, meta, beforeFold, laneOnly) =>
         publication
           ? publication.ordinary(
-              () => () => invocation.readProjection(readProjections, key, meta, beforeFold),
+              () => () => invocation.readProjection(readProjections, key, meta, beforeFold, laneOnly),
             )
-          : invocation.readProjection(readProjections, key, meta, beforeFold),
+          : invocation.readProjection(readProjections, key, meta, beforeFold, laneOnly),
     },
     resources: ports.resources,
     registrations: (owner) => [...ports.registrations(owner), ...services.registrations(owner)].sort(),

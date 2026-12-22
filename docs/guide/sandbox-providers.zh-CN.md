@@ -64,6 +64,12 @@ macOS Seatbelt 配置仅为精确路径 `/dev/null` 允许读写，并为精确�
 
 Linux bubblewrap 已通过 `--dev /dev` 提供隔离的最小设备树，不暴露宿主原始设备；其设备权限与 Seatbelt 的精确路径规则并不完全相同。目前 Landlock 仅用于 ABI 诊断，不是另一套命令隔离后端。Windows 尚无已实现的本机 L1 后端，Windows 编译器拒绝隔离请求。只读和可修改工作区的命令改用 [Windows 写限制](#windows-写限制)，完全访问则直接运行。本次 macOS 缺陷无需调整 Linux 或 Windows 的设备策略。
 
+## macOS 下的 .NET 构建
+
+macOS 本机 Seatbelt 沙箱的网络模式为 `deny` 或 `loopback-serve` 时，直接启动的 `dotnet build`、`dotnet msbuild` 和 `dotnet restore`，以及在单次 POSIX Shell 命令中通过 `dotnet` 直接调用的这些子命令，默认使用单个 MSBuild 节点（`-m:1`）并设置 `UseSharedCompilation=false`。这样可以避免工作进程和共享编译器绑定套接字，其他 .NET 程序看到的处理器数量保持不变。显式指定的 MSBuild 节点参数和共享编译设置优先。
+
+如果 `TMPDIR` 未设置或不可写，构建会在当前目录内创建专用临时目录，正常退出时清理。Seatbelt 的写入限制保持不变。请使用可写的工作目录，并提前准备离线依赖。如果通过独立脚本或持久 Shell 构建，请显式提供可写的 `TMPDIR` 并为构建命令加上 `-m:1 -p:UseSharedCompilation=false`。
+
 ## 开放网络下的证书校验
 
 macOS Seatbelt 配置允许网络时，还允许查找系统证书信任服务 `com.apple.trustd.agent` 和 `com.apple.trustd`。`gh` 等 Go 程序以及其他通过 Security.framework 校验服务器证书的客户端需要它们才能完成 TLS；缺少时会报 `x509: OSStatus -26276` 或 TLS 错误。登录会话中的命令查询信任代理，LaunchDaemon 下的命令查询系统信任守护进程，因此两个名称都予以授权。证书校验保持开启，不授予其他 Mach 服务。trustd 会在配置的网络规则之外，为所校验的证书下载中间证书和吊销数据，因此只有完全开放网络时才授予此查找；禁止网络和仅提供回环服务的配置不获得任何 Mach 查找。
@@ -104,7 +110,9 @@ Windows 上，`local` 对 `read-only` 和 `workspace-write` 会话的命令使�
 
 Windows 自动选择 PowerShell 时会验证版本，并实际运行一条有限的探测命令：部署允许只读或可修改工作区时使用受限令牌；仅允许完全访问时保留普通令牌。不能加入受管 Job 或不能执行的安装会被跳过，再选择可用版本，不取消写限制。显式指定 `AGNES_POWERSHELL=7`、`5.1` 或绝对路径时不跨版本回退；实际启动不兼容时返回 `E_POWERSHELL_UNAVAILABLE`，受限启动的 attempt.reason 为 `restricted-execution-failed`，普通启动为 `execution-failed`。本机商店版 7.7 无法加入 Job，完全访问也会拒绝，以免取消和超时失效；`auto` 可选择通过探测的 5.1。改为 `auto` 或安装兼容版本后重启。探测结果在进程内缓存，选择或可执行文件变化时重新探测。
 
-所有 Windows 有限命令均在恢复执行前核验 Job 成员身份，失败时关闭尚未运行的目标；完全访问只取消文件隔离，不取消进程生命周期管理。此修复需要重新构建 Windows 原生模块及 broker，仅替换前端或 JavaScript 文件不足以生效。
+交互式终端也遵守会话的工具策略。内置只读预设拒绝打开终端。允许交互的 `workspace-write` 会话使用相同的受限令牌、工作区授权和私有临时目录。ConPTY 或所需的写限制不可用时，启动失败并保留原权限。Ctrl+C 向当前终端发送中断输入，结束终端会回收其进程树。
+
+Windows 命令和终端均在恢复执行前核验 Job 成员身份，失败时关闭尚未运行的目标。完全访问会取消文件隔离，仍保留进程生命周期管理。请配套构建和发布 Windows 原生模块及进程代理。
 
 对工作区的副作用：
 

@@ -3,7 +3,15 @@ import { defineTool } from '@agnes/plugin-runtime'
 import { guardedResult } from '../../../tools-core/src/guards/output.js'
 import { FindParams } from '../../../tools-core/src/tools/schemas.js'
 import { type FoundPath, referencedResult } from './references.js'
-import { globToRegExp, newWalkReport, SEARCH_META, searchPathError, walk, walkNotes } from './walk.js'
+import {
+  globToRegExp,
+  newWalkReport,
+  SEARCH_META,
+  searchPathError,
+  searchRoot,
+  walk,
+  walkNotes,
+} from './walk.js'
 
 /** Filesystem-only fallback when the Host cannot launch the bundled search executable. */
 export const findTool = defineTool({
@@ -12,7 +20,7 @@ export const findTool = defineTool({
   parameters: FindParams,
   meta: SEARCH_META,
   async execute(args, ctx) {
-    const root = args.path ?? ctx.cwd
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'find', root)
     if (denied) return denied
     const report = newWalkReport(),

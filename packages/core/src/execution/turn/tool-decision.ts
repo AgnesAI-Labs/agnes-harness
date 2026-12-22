@@ -5,6 +5,7 @@ import type { ApprovalRequest } from '@agnes/core-effects/effects/seams'
 import type { DecisionHandle, DecisionSnapshot } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
 import { childLifecycle } from '../../child/lifecycle.js'
+import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
 import type { AskRewrite } from '../../step/approval-ask.js'
 import type { DecisionSource } from '../../step/decisions.js'
 import type { SessionImpl } from '../../step/session.js'
@@ -17,7 +18,7 @@ export function toolDecisionSource(
   admitting = false,
 ): DecisionSource {
   const def = s.currentTools().resolve(call.name)
-  if (!def || def.definitionFingerprint !== call.definitionFingerprint)
+  if (!def || !persistedDefinitionMatches(def, call.definitionFingerprint))
     throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
   const signal = s.ac.signal
   const lifecycle = childLifecycle(s)
@@ -31,7 +32,8 @@ export function toolDecisionSource(
       lifecycle.assertActive()
       if (admitting && s.roleAuthority && !lifecycle.hasParent)
         throw new CoreError('E_CLOSED', 'Delegated effect requires a live owning session')
-      if (s.currentTools().resolve(call.name)?.definitionFingerprint !== call.definitionFingerprint)
+      const current = s.currentTools().resolve(call.name)
+      if (!current || !persistedDefinitionMatches(current, call.definitionFingerprint))
         throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
       signal.throwIfAborted()
     },
@@ -74,7 +76,7 @@ export async function requestToolDecision(
   const source = toolDecisionSource(s, call)
   const mcpServer = mcpServerOf(call.name)
   const def = s.currentTools().resolve(call.name)
-  if (!def || def.definitionFingerprint !== call.definitionFingerprint)
+  if (!def || !persistedDefinitionMatches(def, call.definitionFingerprint))
     throw new CoreError('E_RELATION', 'DECISION_SOURCE_CHANGED')
   const original = s.state.toolCalls.get(call.toolUseId)
   if (!original || original.seq !== call.argsSeq) throw new CoreError('E_RELATION', 'DECISION_CALL_MISSING')

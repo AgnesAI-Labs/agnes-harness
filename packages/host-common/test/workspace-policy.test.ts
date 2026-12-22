@@ -202,7 +202,7 @@ describe('Host workspace policy compiler', () => {
       hard: true,
     })
     expect(plan.policy.rules.some((rule) => rule.path === '/work/.agnes/secrets')).toBe(false)
-    expect(plan.policy.rules.filter((rule) => rule.source === 'host-integrity')).toHaveLength(2)
+    expect(plan.policy.rules.filter((rule) => rule.source === 'host-integrity')).toHaveLength(3)
     expect(plan.backendOptions.allowPaths).toContain('/work/vendor')
     expect(plan.backendOptions.denyPaths).toContain('/work/secret')
     expect(Object.isFrozen(plan.policy)).toBe(true)
@@ -438,4 +438,13 @@ describe('Explicit command network grant', () => {
     const hosts = await compile('/work', { sandbox: { network_allow: ['example.com'] } })
     expect(intersectWorkspacePlan(online, hosts.policy).policy.networkAllow).toEqual(['example.com'])
   })
+})
+
+it('hard-denies share databases and SQLite sidecars when the data directory is the full-access workspace', async () => {
+  const plan = await compile('/data', { access: 'full-access' })
+  for (const path of ['/data/shares', '/data/shares/state.sqlite', '/data/shares/state.sqlite-wal']) {
+    expect(decideFsPath(plan.policy, path, { caseSensitive: true })).toMatchObject({ effect: 'deny' })
+  }
+  expect(plan.backendOptions.denyPaths).toContain('/data/shares')
+  expect(plan.policy.rules.find((rule) => rule.path === '/data/shares')).toMatchObject({ hard: true })
 })

@@ -283,23 +283,23 @@ export function CloudWorkbenchStage({ children }: { children?: ReactNode } = {})
         sendCloud(command)
         return
       }
-      if (localManagement) {
-        delete document.body.dataset.aghActiveBackend
-        setActive('local')
+      const ensureLocal = () => {
+        if (document.body.dataset.aghActiveBackend !== undefined)
+          delete document.body.dataset.aghActiveBackend
+        if (latest.current.active !== 'local') setActive('local')
         latest.current.active = 'local'
-        setConfigure(false)
+        if (latest.current.configure) setConfigure(false)
         latest.current.configure = false
+      }
+      if (localManagement) {
+        ensureLocal()
         setAddress('local', undefined, true)
         coalesceNextLocalPush.current = true
         queueMicrotask(() => {
           coalesceNextLocalPush.current = false
         })
       } else if (command.kind !== 'more' && command.kind !== 'refresh') {
-        delete document.body.dataset.aghActiveBackend
-        setActive('local')
-        latest.current.active = 'local'
-        setConfigure(false)
-        latest.current.configure = false
+        ensureLocal()
         if (switching && !restoring) setAddress('local', undefined, true)
       }
       executeLocalBackendCommand(command)

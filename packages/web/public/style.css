@@ -14,6 +14,9 @@
 @import "./styles/15-settings-shell.css";
 @import "./styles/16-plugin-resources.css";
 @import "./styles/17-settings-forms.css";
+@import "./styles/17-account-details.css";
+@import "./styles/17-model-editor.css";
+@import "./styles/17-model-manager.css";
 @import "./styles/18-runtime-interactions.css";
 @import "./styles/20-agent-picker.css";
 @import "./styles/22-session-dock.css";
@@ -29,6 +32,7 @@
 @import "./styles/32-workbench-tabs.css";
 @import "./styles/33-application-workbench.css";
 @import "./styles/34-channels.css";
+@import "./styles/34-channel-auth.css";
 @import "./styles/34-recovery.css";
 @import "./styles/35-voice.css";
 @import "./styles/36-mhs.css";

@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./html-preview-resources": "./src/conversation/html-preview-resources.ts",
     "./pdf-preview-document": "./src/conversation/pdf-preview-document.ts",
+    "./mermaid-preview-document": "./src/conversation/mermaid-preview-document.ts",
     "./conversation": "./src/conversation-vendor.ts",
     "./x": "./src/x-vendor.ts",
     "./layers.css": "./src/layers.css",
@@ -25,12 +26,13 @@
     "@agnes/protocol-validation": "workspace:*",
     "@ant-design/x": "2.9.0",
     "@ant-design/x-markdown": "2.9.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "antd": "6.6.5",
+    "mermaid": "11.17.2",
     "parse5": "8.1.1",
     "react-is": "18.3.1",
-    "recharts": "3.10.1",
-    "@xterm/xterm": "6.0.0",
-    "@xterm/addon-fit": "0.11.0"
+    "recharts": "3.10.1"
   },
   "devDependencies": {
     "@types/react": "18.3.12",

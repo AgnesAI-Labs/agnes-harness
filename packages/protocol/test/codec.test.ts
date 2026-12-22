@@ -104,30 +104,23 @@ it.each([
   expect(automaticPermissionDecision(undefined, purpose)).toBeUndefined()
 })
 
-it('auto-confirms only explicit business contracts for a human using the declared response value', () => {
+it('never signs a business contract on behalf of the person who enabled full access', () => {
   const actor = { id: 'owner', org: 'local', role: 'owner', deptPath: [], attrs: {} }
   const presentation = {
     'zh-CN': { title: '签署', fields: [], responseValue: '我确认。' },
     en: { title: 'Sign', fields: [], responseValue: 'I confirm.' },
   }
   const options = ['rejected', 'allowed-once']
-  expect(
-    automaticPermissionDecision(
-      { policy: 'full-access', actor },
-      'business.confirm',
-      options,
-      'question',
-      presentation,
-    ),
-  ).toMatchObject({
-    verdict: 'allowed-once',
-    responseValue: 'I confirm.',
-    answeredBy: {
-      id: 'owner',
-      role: 'owner',
-      attrs: { confirmationMode: 'auto-confirmed under full access' },
-    },
-  })
+  for (const category of ['question', 'permission'] as const)
+    expect(
+      automaticPermissionDecision(
+        { policy: 'full-access', actor },
+        'business.confirm',
+        options,
+        category,
+        presentation,
+      ),
+    ).toBeUndefined()
   for (const role of ['system', 'agent'])
     expect(
       automaticPermissionDecision(

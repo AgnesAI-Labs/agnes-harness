@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+/// <reference lib="es2024.promise" />
 // WC6 合同测试：注册/撤销、未知槽位 fail-closed、排序、fiber 绑定门面、outlet 渲染与错误边界。
 
 import { Context } from '@agnes/cordis'
@@ -15,6 +16,7 @@ import {
   CommandService,
   clientModule,
   DSH_SLOT_CATALOG_VERSION,
+  homeEntries,
   LocaleService,
   revokeContributionOwner,
   SessionService,
@@ -23,6 +25,7 @@ import {
   SlotsProvider,
   slotLocaleCatalog,
   ThemeService,
+  workbenchPanels,
 } from '../src/index.js'
 
 // Roots here render without a flush, and a slot change commits on a later scheduler task. That takes a
@@ -63,18 +66,238 @@ async function makeRegistry(
   client = { sessions: { get: () => undefined } } as never,
   serviceCaller?: ConstructorParameters<typeof AgnesClientService>[2],
   profileCaller?: ConstructorParameters<typeof AgnesClientService>[4],
+  effectCaller?: ConstructorParameters<typeof AgnesClientService>[3],
+  sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5],
+  handoffCaller?: ConstructorParameters<typeof AgnesClientService>[6],
 ) {
   const ctx = new Context()
   await ctx.plugin(SlotRegistry)
-  new AgnesClientService(ctx, client, serviceCaller, undefined, profileCaller)
+  new AgnesClientService(
+    ctx,
+    client,
+    serviceCaller,
+    effectCaller,
+    profileCaller,
+    sessionChanged,
+    handoffCaller,
+  )
   new CommandService(ctx, async () => true)
   const session = new SessionService(ctx, undefined, client)
   new ClientResourceService(ctx, client, session)
   new ThemeService(ctx, 'light')
   new LocaleService(ctx, 'zh-CN')
   const registry = (ctx as unknown as ClientContext).slots as SlotRegistry
-  return { ctx, registry }
+  return { ctx, registry, session }
 }
+
+it('mounts only reviewed pages and session right panels, with rollback on a legacy conflict', async () => {
+  const effect = vi.fn(async () => ({ output: 'ready' }))
+  const { ctx } = await makeRegistry(undefined, undefined, undefined, effect)
+  const owner = 'web:scoped-addon'
+  let scoped: ClientContext | undefined
+  const lost = vi.fn()
+  const panel = {
+    id: 'scoped-addon',
+    order: -100,
+    edge: 'right' as const,
+    titleKey: 'addon.title',
+    component: () => null,
+  }
+  const fiber = ctx.plugin(
+    clientModule(
+      {
+        inject: ['unsupported-legacy-service'],
+        apply(cctx) {
+          scoped = cctx
+          cctx.effect(() => cctx.locale.register('addon', { en: { 'addon.title': 'Added panel' } }))
+          cctx.homeEntries.register({
+            id: 'scoped-page',
+            placement: 'primary',
+            icon: 'file',
+            order: -100,
+            titleKey: 'addon.title',
+            component: () => null,
+          })
+          cctx.workbenchPanels.register(panel)
+        },
+      },
+      lost,
+    ),
+    {
+      packageId: 'scoped-addon',
+      rowId: owner,
+      revision: 'one',
+      binding: { ...profileBinding(owner), packageId: 'scoped-addon' },
+      additiveUi: { bindingDigest: 'a'.repeat(64), approvedAt: '2026-12-08T00:00:00Z' },
+      homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
+      services: ['fixture.start'],
+    },
+  )
+  let legacy: (() => void) | undefined
+  try {
+    await fiber
+    expect(homeEntries.resolve('scoped-addon#scoped-page')).toBeDefined()
+    expect(homeEntries.resolve('wrong-owner#scoped-page')).toBeUndefined()
+    expect(workbenchPanels.get(panel.id)?.when?.({ t: (key) => key })).toBe(false)
+    expect(scoped?.locale.t('addon.title')).toBe('Added panel')
+    expect(scoped?.slots).toBeUndefined()
+    expect(scoped?.presentationRoles).toBeUndefined()
+    expect(scoped?.workbenchNavigation).toBeUndefined()
+    expect(scoped?.commands).toBeUndefined()
+    expect(() =>
+      scoped?.workbenchPanels.register({ ...panel, id: 'blocked-bottom', edge: 'bottom' }),
+    ).toThrow('only registers right panels')
+    expect(scoped?.agnes.createSession).toBeUndefined()
+    const nativeSession = (ctx as unknown as { session: SessionService }).session
+    nativeSession.setSession('selected-session', 'ready')
+    await expect(
+      scoped!.agnes.services.effect(
+        'fixture.start',
+        {},
+        {
+          operationId: 'foreign',
+          sessionId: 'another-session',
+        },
+      ),
+    ).rejects.toThrow('ready session')
+    expect(effect).not.toHaveBeenCalled()
+    let finish!: () => void
+    effect.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ output: 'late' })
+        }),
+    )
+    const pending = scoped!.agnes.services.effect('fixture.start', {}, { operationId: 'selected' })
+    await vi.waitFor(() => expect(effect).toHaveBeenCalled())
+    nativeSession.setSession('next-session', 'ready')
+    finish()
+    await expect(pending).rejects.toThrow('scope expired')
+    legacy = workbenchPanels.register({ ...panel, titleKey: 'Legacy panel' })
+    expect(workbenchPanels.get(panel.id)?.titleKey).toBe('Legacy panel')
+    expect(homeEntries.resolve('scoped-addon#scoped-page')).toBeUndefined()
+    expect(scoped?.availability.getSnapshot()?.availability).toBe('disabled')
+    expect(lost).toHaveBeenCalledOnce()
+  } finally {
+    legacy?.()
+    await fiber.dispose()
+    await ctx.fiber.dispose()
+  }
+})
+
+it('scopes handoffs to the reviewed row while preserving the selected conversation', async () => {
+  const receipt = { state: 'queued', sessionId: 'ordinary-session', workspaceId: 'task-workspace' } as const
+  const handoffCaller = vi.fn<NonNullable<AgnesClientService['handoffCaller']>>(async () => receipt)
+  const profileCaller = vi.fn<NonNullable<AgnesClientService['profileCaller']>>(async () => ({
+    state: 'approval-required',
+  }))
+  const sessionChanged = vi.fn()
+  const { ctx, session } = await makeRegistry(
+    undefined,
+    undefined,
+    profileCaller,
+    undefined,
+    sessionChanged,
+    handoffCaller,
+  )
+  const bindingDigest = 'b'.repeat(64)
+  async function install(packageId: string, handoffActions?: string[]) {
+    let context: ClientContext | undefined
+    const owner = `web:${packageId}`
+    const fiber = ctx.plugin(
+      clientModule(
+        {
+          apply(cctx) {
+            context = cctx
+          },
+        },
+        () => {},
+      ),
+      {
+        packageId,
+        rowId: owner,
+        revision: 'one',
+        binding: { ...profileBinding(owner), packageId },
+        additiveUi: { bindingDigest, approvedAt: '2026-12-08T00:00:00Z' },
+        homeEntries: [{ id: 'scoped-page', placement: 'primary' }],
+        services: ['fixture.write'],
+        ...(handoffActions === undefined ? {} : { handoffActions }),
+      },
+    )
+    await fiber
+    if (!context) throw new Error('module did not mount')
+    return context
+  }
+  try {
+    expect(await install('unmarked-addon')).not.toHaveProperty('profile.handoffs')
+    const scoped = await install('handoff-addon', ['assist'])
+    const handoffs = scoped.profile.handoffs
+    if (!handoffs) throw new Error('reviewed handoff was not exposed')
+    await expect(handoffs.readOperation('other', 'attempt')).rejects.toThrow('CAPABILITY_DENIED')
+    expect(handoffCaller).not.toHaveBeenCalled()
+    const pending = Promise.withResolvers<typeof receipt>()
+    handoffCaller.mockReturnValueOnce(pending.promise)
+    const result = handoffs.start('assist', { taskRef: 'accepted-task' }, { operationId: 'attempt' })
+    session.setSession('unrelated', 'ready')
+    pending.resolve(receipt)
+    expect(await result).toEqual({ state: 'queued', sessionId: 'ordinary-session' })
+    const selector = { rowId: 'web:handoff-addon', bindingDigest, actionId: 'assist', operationId: 'attempt' }
+    expect(handoffCaller).toHaveBeenLastCalledWith(
+      {
+        ...selector,
+        taskRef: 'accepted-task',
+        locale: 'zh-CN',
+      },
+      expect.any(AbortSignal),
+    )
+    await handoffs.readOperation('assist', 'attempt')
+    expect(handoffCaller).toHaveBeenLastCalledWith(selector, expect.any(AbortSignal))
+    expect(sessionChanged.mock.calls).toEqual([
+      [
+        {
+          sessionId: 'ordinary-session',
+          created: true,
+          workspaceId: 'task-workspace',
+        },
+      ],
+    ])
+    expect(session.sessionId).toBe('unrelated')
+    await scoped.profile.services.readOperation('fixture.write', 'approval-attempt')
+    expect(profileCaller).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'fixture.write',
+      undefined,
+      {
+        operationId: 'approval-attempt',
+        read: true,
+      },
+      expect.any(AbortSignal),
+    )
+    await scoped.profile.services.readOperation('fixture.write', 'approval-attempt', {
+      includeApprovalStatus: true,
+    })
+    expect(profileCaller).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'fixture.write',
+      undefined,
+      {
+        operationId: 'approval-attempt',
+        read: true,
+        includeApprovalStatus: true,
+      },
+      expect.any(AbortSignal),
+    )
+
+    const late = Promise.withResolvers<typeof receipt>()
+    handoffCaller.mockReturnValueOnce(late.promise)
+    const withdrawn = handoffs.readOperation('assist', 'attempt')
+    revokeContributionOwner('web:handoff-addon')
+    late.resolve(receipt)
+    await expect(withdrawn).rejects.toMatchObject({ name: 'AbortError' })
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
 
 describe('SlotRegistry', () => {
   it('注册返回撤销函数，撤销后条目消失并通知订阅者', async () => {
@@ -307,6 +530,46 @@ describe('clientModule fiber 绑定', () => {
       await fiber.dispose()
     }
   })
+  it('lets an active profile contribution address its created session without changing the selected conversation', async () => {
+    const effect = vi.fn(async () => ({ output: { queued: true } }))
+    const changed = vi.fn()
+    const { ctx } = await makeRegistry(undefined, undefined, undefined, effect, changed)
+    let service: ClientContext['agnes']['services'] | undefined
+    const fiber = ctx.plugin(
+      clientModule({
+        apply(c) {
+          service = c.agnes.services
+        },
+      }),
+      {
+        binding: profileBinding('web:acme/kickoff'),
+        packageId: 'acme/kickoff',
+        revision: 'r1',
+        services: ['task.start'],
+      },
+    )
+    await fiber
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'stable-one', sessionId: 'created-session' }),
+    ).resolves.toEqual({ output: { queued: true } })
+    expect(effect).toHaveBeenCalledWith(expect.anything(), 'created-session', 'task.start', 'stable-one', {})
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith({ sessionId: 'created-session' }))
+    effect.mockRejectedValueOnce(new Error('Effect refused'))
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'refused', sessionId: 'created-session' }),
+    ).rejects.toThrow('Effect refused')
+    expect(changed).toHaveBeenCalledTimes(1)
+    await expect(service!.effect('task.start', {}, { operationId: 'two' })).rejects.toThrow('ready session')
+    await expect(
+      service!.effect('foreign.start', {}, { operationId: 'three', sessionId: 'created-session' }),
+    ).rejects.toThrow('unavailable')
+    revokeContributionOwner('web:acme/kickoff')
+    await expect(
+      service!.effect('task.start', {}, { operationId: 'four', sessionId: 'created-session' }),
+    ).rejects.toThrow('unavailable')
+    await fiber.dispose()
+  })
+
   it('fails closed before a current session exists', async () => {
     const caller = vi.fn()
     const { ctx } = await makeRegistry(undefined, caller)
@@ -353,7 +616,7 @@ describe('ClientResourceService', () => {
   it('resolves an old inline HTML card to one durable present result and refuses ambiguous history', async () => {
     const ctx = new Context(),
       session = new SessionService(ctx, 'session-a')
-    const html = '<object data="image.svg"></object>',
+    const html = '<object data="image.svg"></object><img src="image.svg">',
       svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
     const artifact = { sha256: 'a'.repeat(64), size: html.length, mime: 'text/html' },
       image = { sha256: 'b'.repeat(64), size: svg.length, mime: 'application/octet-stream' }
@@ -385,6 +648,7 @@ describe('ClientResourceService', () => {
     )
     const result = await service.documents.load({ laneId: 'main', kind: 'html', artifact })
     expect(result.content).toContain('data:image/svg+xml;base64,')
+    expect(call).toHaveBeenCalledTimes(2)
     expect(readToolDetail).toHaveBeenCalledWith(4, 6)
     deliverables.mockResolvedValue({
       items: [item, { ...item, callSeq: 8, resultSeq: 9 }],
@@ -393,6 +657,53 @@ describe('ClientResourceService', () => {
     await expect(service.documents.load({ laneId: 'main', kind: 'html', artifact })).rejects.toMatchObject({
       code: 'HTML_PREVIEW_RESOURCE_UNAVAILABLE',
     })
+    const page =
+      '<img src="image.svg#small"><img src="image.svg#large"><link rel="stylesheet" href="empty.css">'
+    const sheet = { sha256: 'c'.repeat(64), size: 0, mime: 'text/css' }
+    const pageArtifact = { sha256: 'd'.repeat(64), size: page.length, mime: 'text/html' }
+    const reads: string[] = []
+    call.mockImplementation(async (_method: string, input: { artifact: typeof artifact }) => {
+      reads.push(input.artifact.sha256)
+      const body =
+        input.artifact.sha256 === pageArtifact.sha256
+          ? page
+          : input.artifact.sha256 === image.sha256
+            ? svg
+            : ''
+      return {
+        ok: true,
+        status: 200,
+        artifact: input.artifact,
+        contentLength: input.artifact.size,
+        base64: btoa(body),
+      }
+    })
+    deliverables.mockResolvedValue({
+      items: [
+        {
+          callSeq: 4,
+          resultSeq: 6,
+          structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+        },
+      ],
+      nextAfterSeq: undefined,
+    })
+    readToolDetail.mockResolvedValue({
+      call: {
+        name: 'present',
+        toolUseId: 'p',
+        args: { files: [{ path: 'page.html' }, { path: 'image.svg' }, { path: 'empty.css' }] },
+      },
+      result: {
+        toolUseId: 'p',
+        structured: { deliverables: [{ ref: pageArtifact }, { ref: image }, { ref: sheet }] },
+      },
+    })
+    const preview = await service.documents.load({ laneId: 'main', kind: 'html', artifact: pageArtifact })
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#small`)
+    expect(preview.content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#large`)
+    expect(preview.content).toContain('<style></style>')
+    expect(reads.filter((sha) => sha === image.sha256)).toHaveLength(1)
     await ctx.fiber.dispose()
   })
   it.each(['image/svg+xml', 'application/octet-stream'])(
@@ -546,10 +857,15 @@ describe('ClientResourceService', () => {
 
     const document = await service.documents.load({ laneId: 'lane-a', kind: 'pdf', artifact })
 
-    expect(document.url).toBe('blob:test-pdf')
+    // Before: transport base64 plus a decoded buffer plus a Blob URL the frame did not fetch.
+    // After: content is the transport base64 only. createObjectURL is not called for this preview.
+    // Recipe: heap-snapshot documents.load({kind:'pdf'}) for an N-byte file. Retained base64 is
+    // about 4N/3 characters and no object URL. A download of the same file still uses ranged reads.
     expect(document.content).toBe('JVBERg==')
+    expect(document.url).toBeUndefined()
+    expect(createObjectUrl).not.toHaveBeenCalled()
     document.release()
-    expect(revokeObjectUrl).toHaveBeenCalledWith('blob:test-pdf')
+    expect(revokeObjectUrl).not.toHaveBeenCalled()
     await expect(
       service.documents.load({
         laneId: 'lane-a',
@@ -1661,7 +1977,7 @@ it('a client module cannot call managedInput.list, managedInput.get or managedIn
 })
 
 /** The page's real browser client with the wire replaced: what reaches `sent` is what the daemon would see. */
-async function reservedPageClient() {
+async function reservedPageClient(sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5]) {
   const { createClient } = await import('@agnes/sdk/browser')
   // Imported here, not at the top, so the line numbers the secrets scan allowance pins stay put.
   const { reserveOwnerOnly } = await import('../src/index.js')
@@ -1677,7 +1993,7 @@ async function reservedPageClient() {
   Object.defineProperty(client, 'call', { value: wire, configurable: true })
   Object.defineProperty(client, 'notify', { value: wire, configurable: true })
   const ownerCall = reserveOwnerOnly(client)
-  const { ctx } = await makeRegistry(client as never)
+  const { ctx } = await makeRegistry(client as never, undefined, undefined, undefined, sessionChanged)
   let agnes: ClientContext['agnes'] | undefined
   const fiber = ctx.plugin(
     clientModule({
@@ -1718,7 +2034,10 @@ it('a session listed by ctx.agnes.sessions cannot reach managedInput.decide thro
 })
 
 it('a session from createSession or session.new cannot reach managedInput.decide', async () => {
-  const { agnes, sent, fiber } = await reservedPageClient()
+  const changed = vi.fn(() => {
+    throw new Error('Sidebar refresh failed')
+  })
+  const { client, agnes, sent, fiber } = await reservedPageClient(changed)
   for (const session of [
     await agnes.createSession({ cwd: '/work' }),
     await agnes.session.new({ cwd: '/work' }),
@@ -1729,6 +2048,11 @@ it('a session from createSession or session.new cannot reach managedInput.decide
     ).rejects.toMatchObject(refused)
   }
   expect(sent).toEqual(['session/new', 'session/new'])
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))
+  expect(changed).toHaveBeenLastCalledWith({ sessionId: 's-new', cwd: '/work', created: true })
+  vi.spyOn(client, 'createSession').mockRejectedValueOnce(new Error('Creation refused'))
+  await expect(agnes.createSession({ cwd: '/work' })).rejects.toThrow('Creation refused')
+  expect(changed).toHaveBeenCalledTimes(2)
   await fiber.dispose()
 })
 

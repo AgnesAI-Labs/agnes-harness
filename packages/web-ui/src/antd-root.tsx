@@ -1,7 +1,7 @@
 import { ConfigProvider } from 'antd'
 import enUS from 'antd/locale/en_US.js'
 import zhCN from 'antd/locale/zh_CN.js'
-import { cloneElement, isValidElement, memo, type ReactNode } from 'react'
+import { cloneElement, isValidElement, memo, type ReactNode, useCallback, useMemo } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { retainAntdStyles } from './antd-styles.js'
@@ -18,6 +18,30 @@ import { createRegionHost } from './region-host.js'
 export type AntdRoot = Pick<Root, 'render' | 'unmount'>
 export type RegionRenderer = AntdRoot & { flush(): void }
 
+const ANTD_BUTTON = { autoInsertSpace: false } as const
+const ANTD_WAVE = { disabled: true } as const
+const ANTD_DRAWER = { styles: { root: { zIndex: 'var(--agh-z-drawer)' } } } as const
+const ANTD_MODAL = {
+  styles: { wrapper: { zIndex: 'var(--agh-z-modal)' }, mask: { zIndex: 'var(--agh-z-modal)' } },
+} as const
+const ANTD_POPOVER = { styles: { root: { zIndex: 'var(--agh-z-dropdown)' } } } as const
+const ANTD_TOOLTIP = { styles: { root: { zIndex: 'var(--agh-z-tooltip)' } } } as const
+const ANTD_THEME = {
+  zeroRuntime: true,
+  hashed: false,
+  cssVar: { key: 'agnes-theme' },
+  token: { zIndexPopupBase: overlayLayers.dropdown },
+  components: {
+    Popover: { zIndexPopup: overlayLayers.dropdown },
+    Dropdown: { zIndexPopup: overlayLayers.dropdown },
+    Select: { zIndexPopup: overlayLayers.dropdown },
+    Drawer: { zIndexPopup: overlayLayers.drawer },
+    Tooltip: { zIndexPopup: overlayLayers.tooltip },
+    Message: { zIndexPopup: overlayLayers.notification },
+    Notification: { zIndexPopup: overlayLayers.notification },
+  },
+} as const
+
 function LocalizedProvider({
   children,
   nonce,
@@ -28,35 +52,21 @@ function LocalizedProvider({
   owner: Document
 }) {
   const language = useDocumentLanguage(owner)
+  const csp = useMemo(() => (nonce ? { nonce } : undefined), [nonce])
+  const popupContainer = useCallback((trigger?: HTMLElement) => getOverlayContainer(trigger, owner), [owner])
   return (
     <ConfigProvider
-      {...(nonce ? { csp: { nonce } } : {})}
+      {...(csp ? { csp } : {})}
       locale={language === 'zh-CN' ? zhCN : enUS}
-      button={{ autoInsertSpace: false }}
+      button={ANTD_BUTTON}
       // A press is a slight shrink and darken; no ripple spreads from the control.
-      wave={{ disabled: true }}
-      getPopupContainer={(trigger) => getOverlayContainer(trigger, owner)}
-      drawer={{ styles: { root: { zIndex: 'var(--agh-z-drawer)' } } }}
-      modal={{
-        styles: { wrapper: { zIndex: 'var(--agh-z-modal)' }, mask: { zIndex: 'var(--agh-z-modal)' } },
-      }}
-      popover={{ styles: { root: { zIndex: 'var(--agh-z-dropdown)' } } }}
-      tooltip={{ styles: { root: { zIndex: 'var(--agh-z-tooltip)' } } }}
-      theme={{
-        zeroRuntime: true,
-        hashed: false,
-        cssVar: { key: 'agnes-theme' },
-        token: { zIndexPopupBase: overlayLayers.dropdown },
-        components: {
-          Popover: { zIndexPopup: overlayLayers.dropdown },
-          Dropdown: { zIndexPopup: overlayLayers.dropdown },
-          Select: { zIndexPopup: overlayLayers.dropdown },
-          Drawer: { zIndexPopup: overlayLayers.drawer },
-          Tooltip: { zIndexPopup: overlayLayers.tooltip },
-          Message: { zIndexPopup: overlayLayers.notification },
-          Notification: { zIndexPopup: overlayLayers.notification },
-        },
-      }}
+      wave={ANTD_WAVE}
+      getPopupContainer={popupContainer}
+      drawer={ANTD_DRAWER}
+      modal={ANTD_MODAL}
+      popover={ANTD_POPOVER}
+      tooltip={ANTD_TOOLTIP}
+      theme={ANTD_THEME}
     >
       {children}
     </ConfigProvider>

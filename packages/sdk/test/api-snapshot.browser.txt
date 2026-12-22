@@ -37,6 +37,7 @@ memoryJournal
 notifyListeners
 parseMessage
 portalIdentityAuth
+promptWithPolicy
 randomId
 runHeadless
 snapshotPending

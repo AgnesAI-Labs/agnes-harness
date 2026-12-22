@@ -11,6 +11,9 @@ export const QuestionParams = Type.Object(
           'Wait at most this many milliseconds. Default 0 continues immediately; late answers arrive as new user input.',
       }),
     ),
+    context: Type.Optional(
+      Type.String({ maxLength: 2048, description: 'Background the user needs to answer.' }),
+    ),
     questions: Type.Array(
       Type.Object(
         {
@@ -44,24 +47,7 @@ export const QuestionParams = Type.Object(
 export type Questions = Static<typeof QuestionParams>['questions']
 export type Answers = Record<string, string | string[]>
 
-/**
- * Marks a surface as an ask_user_question form, so clients can show it as a question card. `deadline`
- * (epoch ms) is when the tool stops waiting; at or before render time the agent did not wait.
- */
-export const QUESTION_MARKER_KEY = 'question'
-export type QuestionMarker = { kind: 'ask_user_question'; deadline: number; labels?: Record<string, string> }
-
-export function questionSurface(
-  id: string,
-  questions: Questions,
-  deadline = 0,
-): import('@agnes/protocol').UiSurface {
-  const labels = Object.fromEntries(questions.flatMap((q) => (q.label ? [[q.id, q.label]] : [])))
-  const marker: QuestionMarker = {
-    kind: 'ask_user_question',
-    deadline,
-    ...(Object.keys(labels).length ? { labels } : {}),
-  }
+export function answerSchema(questions: Questions, ui = false) {
   const properties = Object.fromEntries(
     questions.map((q) => {
       const item = {
@@ -77,11 +63,33 @@ export function questionSurface(
           ...(q.multiple
             ? { type: 'array', minItems: 1, maxItems: 12, uniqueItems: true, items: item }
             : item),
-          ...(q.options ? { 'x-ui-choices': q.options } : {}),
+          ...(ui && q.options ? { 'x-ui-choices': q.options } : {}),
         },
       ]
     }),
   )
+  return { type: 'object', additionalProperties: false, required: questions.map((q) => q.id), properties }
+}
+
+/**
+ * Marks a surface as an ask_user_question form, so clients can show it as a question card. `deadline`
+ * (epoch ms) is when the tool stops waiting; at or before render time the agent did not wait.
+ */
+export const QUESTION_MARKER_KEY = 'question'
+export type QuestionMarker = { kind: 'ask_user_question'; deadline: number; labels?: Record<string, string> }
+
+export function questionSurface(
+  id: string,
+  questions: Questions,
+  deadline = 0,
+  context?: string,
+): import('@agnes/protocol').UiSurface {
+  const labels = Object.fromEntries(questions.flatMap((q) => (q.label ? [[q.id, q.label]] : [])))
+  const marker: QuestionMarker = {
+    kind: 'ask_user_question',
+    deadline,
+    ...(Object.keys(labels).length ? { labels } : {}),
+  }
   return {
     id,
     revision: 1,
@@ -94,12 +102,12 @@ export function questionSurface(
         id: 'answers',
         kind: 'form',
         dataKey: 'draft',
-        schema: {
-          type: 'object',
-          additionalProperties: false,
-          required: questions.map((q) => q.id),
-          properties,
-        },
+        schema: answerSchema(
+          questions.map((q, i) =>
+            context && i === 0 ? { ...q, question: context + '\n\n' + q.question } : q,
+          ),
+          true,
+        ),
         actionIds: ['submit'],
       },
     ],

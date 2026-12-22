@@ -26,10 +26,14 @@ import {
   type ManagerOptions,
   packageDir,
   parseSource,
+  readDevelopmentPlugin,
   readLock,
+  runtimePluginSnapshotsFromInventory,
   withLock,
   writeLock,
 } from '../src/index.js'
+import { recordEntry, recordFromEntry } from '../src/runtime-snapshot-entry.js'
+import { validateRecord } from '../src/runtime-snapshot-validation.js'
 import * as sourceModule from '../src/sources.js'
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -1067,3 +1071,142 @@ it.each(['single', 'batch'] as const)('rechecks warmed installed bytes before a 
   expect(await m.listRuntimePins(profile)).toEqual([])
   expect(readFileSync(file, 'utf8')).toContain('v2-json')
 })
+
+it('roundtrips sharedTools across lock, snapshot record, runtime snapshot, and validates legacy and tampered records', async () => {
+  const legacyMgr = await installTrusted()
+  const legacyLock = readLock(profile, { profile: 'local-dev', agnesVersion: '0.1.0' }).packages[id]
+  if (!legacyLock) throw new Error('missing legacy lock entry')
+  expect('sharedTools' in legacyLock).toBe(false)
+  const legacyRecord = recordFromEntry(id, legacyLock)
+  expect('sharedTools' in legacyRecord).toBe(false)
+  expect(validateRecord(legacyRecord)).toEqual(legacyRecord)
+  expect('sharedTools' in recordEntry(legacyRecord)).toBe(false)
+
+  const manifestFile = join(sourceDir, 'package.json')
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  manifest.version = '2.0.0'
+  manifest.agnes.plugins[0].inject = ['tools']
+  manifest.agnes.plugins[0].capabilities = {
+    tools: { prefix: 'snap_', names: ['snap_alpha', 'snap_beta'] },
+  }
+  manifest.agnes.bundles = { work: { profile: { toolPolicy: { readOnly: true } } } }
+  manifest.agnes.sharedTools = ['snap_beta', 'snap_alpha']
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+
+  const preview = await legacyMgr.inspect(profile, source)
+  expect(preview.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  await legacyMgr.update(profile, id, source, { expectedIntegrity: preview.integrity })
+  const row = (await legacyMgr.inventory(profile)).packages[0]
+  if (!row?.entry.treeIntegrity) throw new Error('missing updated package')
+  await legacyMgr.trust(profile, id, { integrity: row.entry.integrity, capabilityHash: row.capabilityHash })
+
+  const fromInventory = runtimePluginSnapshotsFromInventory(await legacyMgr.inventory(profile))
+  expect(fromInventory[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  const dev = await readDevelopmentPlugin(sourceDir, 'local-dev')
+  expect(dev.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  const record = recordFromEntry(id, row.entry)
+  expect(record.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  expect(validateRecord(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  expect(recordEntry(record).sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  for (const bad of [[], ['1invalid'], ['snap_alpha', 'snap_alpha'], 'snap_alpha']) {
+    expect(() => validateRecord({ ...record, sharedTools: bad })).toThrow()
+  }
+  expect(() => validateRecord({ ...record, sharedTools: ['snap_alpha'] })).toThrow()
+
+  const pinId = activeRuntimePinId({ packageId: id, integrity: row.entry.integrity })
+  const pinned = await legacyMgr.pinRuntimeSnapshot(profile, {
+    pinId,
+    operationId: pinId,
+    packageId: id,
+    purpose: 'active',
+    selector: {
+      kind: 'installed',
+      expectedIntegrity: row.entry.integrity,
+      expectedTreeIntegrity: row.entry.treeIntegrity,
+    },
+  })
+  expect(pinned.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  const workerSnapshots = await legacyMgr.runtimePluginSnapshots(profile)
+  expect(workerSnapshots[0]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+
+  manifest.version = '3.0.0'
+  manifest.agnes.sharedTools = ['snap_alpha']
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+  const v3Preview = await legacyMgr.inspect(profile, source)
+  await legacyMgr.update(profile, id, source, { expectedIntegrity: v3Preview.integrity })
+  const v3Row = (await legacyMgr.inventory(profile)).packages[0]
+  if (!v3Row) throw new Error('missing v3 package')
+  await legacyMgr.trust(profile, id, {
+    integrity: v3Row.entry.integrity,
+    capabilityHash: v3Row.capabilityHash,
+  })
+  const v3Inventory = await legacyMgr.inventory(profile)
+  expect(v3Inventory.packages[0]?.verifiedRollbackTarget?.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+  const v3Sources = runtimePluginSnapshotsFromInventory(v3Inventory)
+  expect(v3Sources).toHaveLength(2)
+  expect(v3Sources[0]?.snapshot.sharedTools).toEqual(['snap_alpha'])
+  expect(v3Sources[1]?.snapshot.sharedTools).toEqual(['snap_alpha', 'snap_beta'])
+})
+
+it.each([
+  ['package install after its audit', '.agnes-package-transaction.json'],
+  ['runtime pin after it prepared', '.agnes-runtime-transaction.json'],
+] as const)(
+  'recovers a %s left by a killed process before a lock-free runtime read',
+  async (_, journal) => {
+    // A process killed mid-commit leaves its journal and a lock file naming its exited pid. The next
+    // daemon start reads runtime sources without the lock; no writer will ever finish that journal.
+    const crash = () => {
+      throw new Error('killed')
+    }
+    if (journal === '.agnes-package-transaction.json') {
+      const m = manager({ checkpoint: (point) => (point === 'audit-written' ? crash() : undefined) })
+      const preview = await m.inspect(profile, source)
+      await expect(m.install(profile, source, { expectedIntegrity: preview.integrity })).rejects.toThrow(
+        'killed',
+      )
+    } else {
+      const m = await installTrusted()
+      const selected = await identity()
+      await expect(
+        manager({
+          runtimeCheckpoint: (point) => (point === 'runtime-prepared' ? crash() : undefined),
+        }).pinRuntimeSnapshot(profile, {
+          pinId: activeRuntimePinId({ packageId: id, integrity: selected.integrity }),
+          operationId: 'enable-v1',
+          packageId: id,
+          purpose: 'active',
+          selector: {
+            kind: 'installed',
+            expectedIntegrity: selected.integrity,
+            expectedTreeIntegrity: selected.treeIntegrity,
+          },
+        }),
+      ).rejects.toThrow('killed')
+      expect(m).toBeDefined()
+    }
+    expect(existsSync(join(profile, journal))).toBe(true)
+    const exited = 2147483647
+    writeFileSync(join(profile, '.agnes-lock.lock'), String(exited))
+    const kill = process.kill.bind(process)
+    const probe = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === exited) throw Object.assign(new Error('exited owner'), { code: 'ESRCH' })
+      return kill(pid, signal)
+    })
+    try {
+      const started = Date.now()
+      await expect(manager().runtimePluginSnapshots(profile)).resolves.toBeInstanceOf(Array)
+      // Recovery, not the bounded wait for a live writer, cleared the way.
+      expect(Date.now() - started).toBeLessThan(5_000)
+    } finally {
+      probe.mockRestore()
+    }
+    expect(existsSync(join(profile, journal))).toBe(false)
+    expect(existsSync(join(profile, '.agnes-lock.lock'))).toBe(false)
+    expect((await manager().inventory(profile)).packages.map((row) => row.id)).toEqual([id])
+  },
+  30_000,
+)

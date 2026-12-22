@@ -22,8 +22,10 @@ import {
   checkReservationScopes,
   inheritAncestorScopeIds,
 } from '@agnes/core-ledger/log/child-budget'
+import { budgetEffectIdError } from '@agnes/extension-api'
+import { CHILD_CONTROL_FORMAT, insertChildSession, parseTask } from './child-session-create.js'
+import { heldReservationsByPrefix } from './held-reservations-sqlite.js'
 
-const CHILD_CONTROL_FORMAT = 4
 /** Active states a live child may sit in without writing: they take a fan-out slot regardless. */
 const UNLEASED = ['creating', 'ready'] as const
 /**
@@ -60,6 +62,7 @@ import {
   saveSqliteUnboundedFloor,
   sqliteChildEventPort,
 } from './child-control-sqlite-events.js'
+import { sqliteReservationDispatch } from './sqlite-reservation-dispatch.js'
 
 type Db = Pick<DatabaseSync, 'prepare' | 'exec'>
 
@@ -83,45 +86,7 @@ function parseWorkspace(row: WorkspaceRow | undefined): PlannedWorkspace | null 
 }
 
 const TASK_SELECT =
-  'SELECT t.*, s.boundary_seq AS boundary_seq FROM child_tasks t LEFT JOIN sessions s ON s.session_key = t.child_key'
-
-function parseTask(row: Record<string, unknown>, unboundedFloorMicro?: bigint): ChildTaskRecord {
-  const deferredFact = row.deferred_fact
-    ? (JSON.parse(String(row.deferred_fact)) as DeferredChildFact)
-    : undefined
-  const cancelledFact = row.cancelled_fact
-    ? (JSON.parse(String(row.cancelled_fact)) as CancelledChildFact)
-    : undefined
-  return {
-    childKey: String(row.child_key),
-    creationId: String(row.creation_id),
-    attemptId: String(row.attempt_id),
-    creationPhase: row.creation_phase as ChildTaskRecord['creationPhase'],
-    creationRevision: Number(row.creation_revision),
-    attemptStartedAt: Number(row.attempt_started_at),
-    ...(deferredFact ? { deferredFact } : {}),
-    ...(cancelledFact ? { cancelledFact } : {}),
-    parentKey: String(row.parent_key),
-    rootTaskId: String(row.root_task_id),
-    runtimeOwnerSessionKey: String(row.runtime_owner),
-    kind: row.kind as ChildTaskRecord['kind'],
-    generationDepth: Number(row.generation_depth),
-    generationLimit: Number(row.generation_limit),
-    boundarySeq: Number(row.boundary_seq ?? 0),
-    inputHash: String(row.input_hash),
-    inputText: String(row.input_text ?? ''),
-    cwd: String(row.cwd),
-    actorId: String(row.actor_id),
-    budgetScopeId: String(row.budget_scope_id),
-    ancestorScopeIds: JSON.parse(String(row.ancestor_scope_ids)) as string[],
-    ...(unboundedFloorMicro !== undefined ? { unboundedFloorMicro } : {}),
-    workspaceId: row.workspace_id === null ? null : String(row.workspace_id),
-    isolation: row.isolation as ChildTaskRecord['isolation'],
-    state: row.state as ChildTaskRecord['state'],
-    stateRevision: Number(row.state_revision),
-    controlFormat: Number(row.control_format),
-  }
-}
+  'SELECT t.*, att.mode AS attendance, s.boundary_seq AS boundary_seq, adm.parent_seq FROM child_tasks t LEFT JOIN child_attendance att ON att.child_key = t.child_key LEFT JOIN sessions s ON s.session_key = t.child_key LEFT JOIN child_admissions adm ON adm.child_key = t.child_key'
 
 function creationCasError(input: ChildCreationCasInput): CoreError {
   return new CoreError('E_CAS', 'child creation attempt changed', {
@@ -135,8 +100,12 @@ function creationCasError(input: ChildCreationCasInput): CoreError {
 export function sqliteChildControl(
   db: Db,
   tx: <T>(fn: () => T) => T,
-  clock: () => number = Date.now,
+  clock: () => number,
+  context: import('./sqlite-context.js').SqliteContext,
 ): ChildControlStore {
+  const dispatch = sqliteReservationDispatch(db)
+  const listHeldReservations = heldReservationsByPrefix(db)
+  const resByEffect = db.prepare('SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ?')
   const q = {
     task: db.prepare(`${TASK_SELECT} WHERE t.child_key = ?`),
     byCreation: db.prepare(`${TASK_SELECT} WHERE t.creation_id = ?`),
@@ -195,7 +164,7 @@ export function sqliteChildControl(
     ),
     session: db.prepare('SELECT session_key FROM sessions WHERE session_key = ?'),
     insertChildSession: db.prepare(
-      'INSERT INTO sessions (session_key, format_version, parent_key, boundary_seq, created_at) VALUES (?, 1, ?, ?, ?)',
+      'INSERT INTO sessions (session_key, format_version, parent_key, boundary_seq, created_at) VALUES (?, ?, ?, ?, ?)',
     ),
     scope: db.prepare('SELECT * FROM budget_scopes WHERE scope_id = ?'),
     insertScope: db.prepare(
@@ -206,10 +175,6 @@ export function sqliteChildControl(
       'INSERT INTO budget_reservations (permit_id, root_task_id, scope_ids, q_micro, effect_id, request_hash, writer_generation, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     ),
     res: db.prepare('SELECT * FROM budget_reservations WHERE permit_id = ?'),
-    resByEffect: db.prepare('SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ?'),
-    resByIdentity: db.prepare(
-      'SELECT * FROM budget_reservations WHERE root_task_id = ? AND effect_id = ? AND request_hash = ?',
-    ),
     updateRes: db.prepare('UPDATE budget_reservations SET status = ? WHERE permit_id = ?'),
     heldResByRoot: db.prepare("SELECT * FROM budget_reservations WHERE root_task_id = ? AND status = 'held'"),
     updateHeldGeneration: db.prepare(
@@ -264,7 +229,9 @@ export function sqliteChildControl(
   }
   const reservationOf = (row: Record<string, unknown> | undefined): ReservationRecord | null => {
     if (!row) return null
+    const owner = dispatch.owner(String(row.permit_id))
     return {
+      ...(owner ? { owner } : {}),
       permitId: String(row.permit_id),
       rootTaskId: String(row.root_task_id),
       scopeIds: JSON.parse(String(row.scope_ids)) as string[],
@@ -452,6 +419,8 @@ export function sqliteChildControl(
       })
     },
     async nextOrdinal(parentKey, effectId) {
+      const error = budgetEffectIdError(effectId)
+      if (error) throw error
       return tx(() => {
         q.upsertOrdinal.run(parentKey, effectId)
         return (q.ordinal.get(parentKey, effectId) as { n: number }).n
@@ -474,11 +443,25 @@ export function sqliteChildControl(
       const task = q.task.get(childKey)
       return task ? scopeOf(String(task.budget_scope_id)) : null
     },
-    async createDelegatedChild(input: CreateDelegatedChildInput): Promise<CreateDelegatedChildResult> {
+    async createDelegatedChild(
+      input: CreateDelegatedChildInput & {
+        contextPipeline?: import('@agnes/protocol/gen/context-pipeline').ContextPipelinePins
+      },
+    ): Promise<CreateDelegatedChildResult> {
       return tx(() => {
         const existingRow = q.byCreation.get(input.creationId) as Record<string, unknown> | undefined
         if (existingRow) {
           const record = readTask(existingRow)
+          if (record.inputHash === input.inputHash)
+            context.match(
+              input.childKey,
+              context.child(
+                input.parentKey,
+                input.boundarySeq,
+                input.fresh ? 'fresh' : input.kind,
+                input.contextPipeline,
+              ),
+            )
           return { status: record.inputHash === input.inputHash ? 'existing' : 'conflict', record }
         }
         const now = clock()
@@ -519,55 +502,20 @@ export function sqliteChildControl(
           throw new CoreError('E_STORAGE_FAULT', 'parent session missing', { parent: input.parentKey })
         if (q.session.get(input.childKey))
           throw new CoreError('E_STORAGE_FAULT', 'child key exists', { childKey: input.childKey })
-        q.insertChildSession.run(
-          input.childKey,
-          input.fresh ? null : input.parentKey,
-          input.fresh ? null : input.boundarySeq,
-          new Date().toISOString(),
-        )
-        let budgetScopeId = parentTask?.budgetScopeId ?? root.scopeId
-        if (input.childCapMicro !== null) {
-          budgetScopeId = `child:${input.childKey}`
-          q.insertScope.run(
-            budgetScopeId,
-            input.rootTaskId,
-            input.childKey,
-            parentTask?.budgetScopeId ?? root.scopeId,
-            input.childCapMicro.toString(),
-            '0',
-            '0',
-          )
-          ancestorScopeIds.push(budgetScopeId)
-        }
-        q.insertTask.run(
-          input.childKey,
-          input.creationId,
+        const metadata = context.child(
           input.parentKey,
-          input.rootTaskId,
-          parentTask?.runtimeOwnerSessionKey ?? input.runtimeOwnerSessionKey,
-          input.kind,
-          input.generationDepth,
-          input.generationLimit,
-          input.inputHash,
-          input.inputText,
-          input.cwd,
-          input.actorId,
-          budgetScopeId,
-          JSON.stringify(ancestorScopeIds),
-          input.workspaceId,
-          input.isolation,
-          'creating',
-          1,
-          CHILD_CONTROL_FORMAT,
-          input.attemptId ?? `legacy:${input.writerRunId}`,
-          'creating',
-          1,
-          input.attemptStartedAt ?? clock(),
-          null,
-          null,
+          input.boundarySeq,
+          input.fresh ? 'fresh' : input.kind,
+          input.contextPipeline,
         )
+        insertChildSession(q, input, parentTask, root.scopeId, ancestorScopeIds, clock, metadata ? 2 : 1)
+        context.save(input.childKey, metadata)
         if (budgetCheck.grantedFloorMicro !== undefined)
           saveSqliteUnboundedFloor(db, input.childKey, budgetCheck.grantedFloorMicro)
+        if (input.admissionSeq !== undefined)
+          db.prepare('INSERT INTO child_admissions VALUES (?, ?)').run(input.childKey, input.admissionSeq)
+        if (input.attendance !== undefined)
+          db.prepare('INSERT INTO child_attendance VALUES (?, ?)').run(input.childKey, input.attendance)
         q.insertWs.run(input.workspaceId, input.childKey, input.isolation, input.cwd, 'planned')
         return {
           status: 'created',
@@ -590,10 +538,12 @@ export function sqliteChildControl(
     async peekReservation(permitId) {
       return reservationOf(q.res.get(permitId) as Record<string, unknown> | undefined)
     },
+    listHeldReservations,
     async lookupReservationByIdentity(rootTaskId, effectId, requestHash) {
-      return reservationOf(
-        q.resByIdentity.get(rootTaskId, effectId, requestHash) as Record<string, unknown> | undefined,
-      )
+      const error = budgetEffectIdError(effectId)
+      if (error) throw error
+      const row = resByEffect.get(rootTaskId, effectId)
+      return row?.request_hash === requestHash ? reservationOf(row) : null
     },
     async updateWorkspace(workspaceId, patch) {
       tx(() => {
@@ -613,20 +563,23 @@ export function sqliteChildControl(
       })
     },
     async reserve(req: ReserveRequest): Promise<ReserveResult> {
+      const error = budgetEffectIdError(req.effectId)
+      if (error) return { ok: false, reason: 'invalid', message: error.message }
       return tx(() => {
         if (req.qMicro < 0n) return { ok: false, reason: 'invalid', message: 'reservation is negative' }
         const currentGen =
           (q.writerGen.get(req.rootTaskId) as { generation: number } | undefined)?.generation ?? 1
         if (req.writerGeneration !== currentGen)
           return { ok: false, reason: 'invalid', message: 'writer generation is not current' }
-        const prior = reservationOf(
-          q.resByEffect.get(req.rootTaskId, req.effectId) as Record<string, unknown> | undefined,
-        )
+        const prior = reservationOf(resByEffect.get(req.rootTaskId, req.effectId))
         if (prior) {
           const sameScopes =
             prior.scopeIds.length === req.scopeIds.length &&
             prior.scopeIds.every((scopeId, index) => scopeId === req.scopeIds[index])
           if (
+            prior.owner?.sessionKey !== req.owner?.sessionKey ||
+            prior.owner?.lane !== req.owner?.lane ||
+            prior.owner?.incarnation !== req.owner?.incarnation ||
             prior.requestHash !== req.requestHash ||
             prior.qMicro !== req.qMicro ||
             prior.writerGeneration !== req.writerGeneration ||
@@ -661,8 +614,28 @@ export function sqliteChildControl(
           req.writerGeneration,
           'held',
         )
+        if (req.owner) dispatch.bind(permitId, req.owner)
         return { ok: true, permitId, status: 'held', existing: false }
       })
+    },
+    bindUnusedTakeover(permitId, generation, owner) {
+      return tx(() => {
+        const row = reservationOf(q.res.get(permitId) as Record<string, unknown> | undefined)
+        if (
+          row?.status !== 'held' ||
+          row.owner ||
+          !row.effectId.startsWith('takeover-') ||
+          row.writerGeneration !== generation ||
+          ((q.writerGen.get(row.rootTaskId) as { generation: number } | undefined)?.generation ?? 1) !==
+            generation
+        )
+          return false
+        dispatch.bind(permitId, owner)
+        return true
+      })
+    },
+    claimReservationSend(permitId, generation) {
+      return dispatch.claim(permitId, generation)
     },
     async takeoverReservation(permitId, expectedWriterGeneration) {
       return tx(() => {

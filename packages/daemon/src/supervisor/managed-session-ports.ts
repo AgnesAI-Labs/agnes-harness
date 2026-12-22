@@ -132,7 +132,8 @@ export function managedSessionPorts(deps: {
     open,
     commandQueue: deps.commandQueue,
     continueTurn: deps.continueTurn,
-    preferences: deps.preferences,
+    archived: (sessionId) =>
+      deps.records.get(sessionId)?.archived === true || deps.preferences.get(sessionId).archived,
     ...(deps.sessionFactRead ? { sessionFactRead: deps.sessionFactRead } : {}),
   })
   const ports: ManagedSessionPorts = {
@@ -192,7 +193,12 @@ export function managedSessionPorts(deps: {
         })
       },
       async submit(sessionId, input) {
-        const submitted = await inputs.submitInput(sessionId, { ...input, dedupe: true })
+        // Direct starts and sends keep their existing admission and dedupe contract.
+        const submitted = await inputs.submitInput(
+          sessionId,
+          { ...input, dedupe: true },
+          { checkArchive: false },
+        )
         return submitted.state === 'busy' ? 'busy' : 'started'
       },
       loaded: (sessionId) => deps.registry.get(sessionId) !== undefined,

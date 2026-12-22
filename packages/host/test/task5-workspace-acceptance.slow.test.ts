@@ -81,6 +81,21 @@ describe('Task 5 production workspace acceptance', () => {
     const { host } = await createTestHost({
       dataDir,
       allowed: ['standard', 'strict'],
+      packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
+      script: [
+        ...['created', 'overwritten'].map((content): InferenceEvent[] => [
+          {
+            type: 'toolcall_end',
+            call: { toolUseId: '', name: 'write', args: { path: 'normal.txt', content }, ordinal: 0 },
+            via: 'native',
+          },
+          { type: 'done', reason: 'toolUse' },
+        ]),
+        [
+          { type: 'text_delta', delta: 'done' },
+          { type: 'done', reason: 'stop' },
+        ],
+      ],
       presets: {
         strict: {
           name: 'strict',
@@ -128,6 +143,19 @@ describe('Task 5 production workspace acceptance', () => {
       await expect(
         strict.d.workspaceInvocation?.run((view) => view.fs().read('secret/value.txt')),
       ).rejects.toMatchObject({ code: 'E_FS_DENIED' })
+      await standard.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Create and overwrite normal.txt' }],
+        actor: standard.d.actor,
+      })
+      expect((await standard.run({ until: 'turn-end', signal: new AbortController().signal })).reason).toBe(
+        'completed',
+      )
+      const writes = await standard.scan({ type: 'tool/result', limit: 5 })
+      expect(writes.map((event) => event.data)).toMatchObject([
+        { content: [{ type: 'text', text: expect.stringContaining('created normal.txt') }] },
+        { content: [{ type: 'text', text: expect.stringContaining('overwrote normal.txt') }] },
+      ])
+      expect(readFileSync(join(root, 'normal.txt'), 'utf8')).toBe('overwritten')
       await strict.setYolo(true, strict.d.actor)
       await expect(
         strict.d.workspaceInvocation?.run((view) => view.fs().read('secret/value.txt')),

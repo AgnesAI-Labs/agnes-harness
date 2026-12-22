@@ -31,6 +31,7 @@ export interface ProfileManagedDefinition<T> {
   checkSchema?: import('./services.js').ServiceDef['inputSchema']
   defaultConfig: JsonValue
   start(init: ProfileManagedInit): Promise<T>
+  reconfigure?(instance: T, config: JsonValue, signal: AbortSignal): Promise<void>
   check?(value: T, input: JsonValue, signal: AbortSignal): Promise<JsonValue>
 }
 export interface ProfileManagedHandle<T> {

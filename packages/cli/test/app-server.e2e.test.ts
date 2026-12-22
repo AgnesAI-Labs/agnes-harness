@@ -164,8 +164,8 @@ it('embeds JSONL on the shared daemon, streams a turn, answers approval, and lea
     await exec(
       process.execPath,
       ['--import', 'tsx', resolve('packages/cli/tools/build-local.ts'), '--output-dir', distribution],
-      // Compilation needs the prepared headers/toolchain; daemon children keep the isolated env above.
-      { env: { ...process.env, ...env }, timeout: 90_000, maxBuffer: 16 * 1024 * 1024 },
+      // Compilation needs the prepared headers/toolchain; cold Linux glibc228 Docker builds can exceed 90s.
+      { env: { ...process.env, ...env }, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 },
     )
     await new Promise<void>((resolve, reject) => {
       provider.once('error', reject)
@@ -237,4 +237,4 @@ it('embeds JSONL on the shared daemon, streams a turn, answers approval, and lea
     await new Promise<void>((resolve) => provider.close(() => resolve()))
     await rm(root, { recursive: true, force: true })
   }
-}, 120_000)
+}, 240_000)

@@ -20,9 +20,11 @@ For startup diagnosis, the cloud frame writes `AGH_WEB_STARTUP` records to its b
 
 The local workbench document permits owner-info discovery and recovery requests to its exact isolated gateway origin. Management documents retain their separate policy; arbitrary remote origins are not added to the local document's connection allowlist.
 
-This guide applies to Harness deployments that provide **Settings → Advanced → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here uses Harness Extension API `5.23.0`.
+This guide applies to Harness deployments that provide **Settings → Cloud connection**. Obtain matching Harness builds for both ends and the compatible cloud plugin archive from your deployment operator. The integration described here requires at least Harness Extension API `5.23.0` (current Extension API is `5.32.0`).
 
 The local workbench (A) serves the browser UI and manages local credentials. The remote Harness (B) owns cloud sessions, workspaces, models, tools and approvals. Only B needs the cloud plugin. The workbench supports one cloud connection at a time.
+
+Cloud conversations hide the Browser tab in the right panel and the dictation and voice conversation buttons in the composer. Local conversations show these controls according to your local configuration.
 
 Settings diagnostics follow the selected local or cloud execution environment. An unreachable cloud reports failure instead of silently exporting local diagnostics; account management stays on A. For credential-discovered cloud connections, offline recovery makes at most eight discovery attempts with a 65-second request timeout and backoff capped at 30 seconds. Credential rejection (including HTTP 401) consumes this budget without granting access. Missing credentials, invalid authorization or exhaustion stop recovery; users can reconnect manually. A changed instance address is reauthorized and the selected session restored without replaying creation, sends or tools. After a confirmed replacement of the selected cloud credential value on A, the workbench reauthorizes and restores the cloud session selection. Credentials remain managed by A; editing another credential or only renaming one does not reconnect. An invalid replacement reports a connection failure and can be corrected before retrying.
 
@@ -74,15 +76,24 @@ Create a new cloud session after upgrading B and the plugin. Eligible existing s
 ## Connect from the local workbench
 
 1. Start the matching build on A with `agh serve` and open the local URL it prints.
-2. Open **Settings → Permissions → Credentials** and create a generic credential using the Key issued for the existing LLMSG sandbox. Keep Keys out of URLs, command history and logs.
-3. Open **Settings → Advanced → Cloud connection**. Select the credential and choose **Save and connect**. **Manage local credentials** opens A's credentials page, and **Refresh credentials** reloads the list.
+2. Open **Settings → Permissions & credentials** and create a generic credential using the Key issued for the existing LLMSG sandbox. Keep Keys out of URLs, command history and logs.
+3. Open **Settings → Cloud connection**. Select the credential and choose **Save and connect**. **Manage local credentials** opens A's credentials page, and **Refresh credentials** reloads the list.
 4. Wait for **Ready**, then select **Cloud** below session search. A newly configured connection opens a new conversation draft automatically; check that its model and workspace belong to B. Use **+** for another new conversation. Switch to **Local** to return to A's sessions. A's sidebar management links open A's settings. Use B's own workbench to administer B.
 
 The connection screen discovers the sandbox from the selected credential. It has no manual address field. A legacy `?remote=` link selects an explicit backend origin and requires an existing credential binding for that exact origin in the same browser. A direct service origin looks like `https://harness.example.com:8443`. A fresh browser should use the credential discovery flow on a deployment that supports it. Keep Keys and temporary capabilities out of the link.
 
-To use a deployment-specific discovery broker, set `AGH_LLMSG_API_BASE_URL` in **A's daemon environment** to the operator-provided HTTPS origin, such as `https://broker.example.com`. Give the scheme, host and optional port. Restart A's daemon to apply changes. This setting is independent of B's model gateway base. An explicit override remains authoritative when it is invalid or unreachable.
+Without an explicit discovery broker, A's daemon selects the default origin from the managed Key prefix:
 
-A's daemon sends `POST /llmsg/api/agh/connection` with body `{}` and the managed LLMSG Key as a bearer credential. The broker discovers an existing sandbox and returns its bound HTTPS origin and a platform traffic token. A keeps this token in its daemon and launcher and uses it to relay authorized sandbox traffic. A rejected Key needs credential correction. HTTP 409 means the sandbox is unavailable. For HTTP 429, wait for the rate limit to clear before reconnecting.
+| Key | Default discovery origin |
+| --- | --- |
+| Default/legacy `agh_sk_` Keys and `agh_sk_lgl_` | `https://api.llm.sg` |
+| `agh_sk_pgl_` | `https://platform-backend.agnes-ai.com` |
+| `agh_sk_pcn_` | `https://platform-backend.agnes-ai.cn` |
+| `agh_sk_lcn_` | No production default yet; reject with “cloud connection service is not configured” before sending the Key |
+
+To use a deployment-specific discovery broker, set `AGH_LLMSG_API_BASE_URL` in **A's daemon environment** to the operator-provided HTTPS origin, such as `https://broker.example.com`. Give the scheme, host and optional port. Restart A's daemon to apply changes. This explicit override takes precedence over every Key prefix, including `agh_sk_lcn_`, and is independent of B's model gateway base. It remains authoritative when invalid or unreachable. A failed default request also never falls back to another region or product domain.
+
+A's daemon uses the managed Key as a bearer credential and chooses the connection path by Key type: LLMSG (default/legacy Keys, `agh_sk_lgl_` and `agh_sk_lcn_`) uses `/llmsg/api/agh/connection`; Platform (`agh_sk_pgl_` and `agh_sk_pcn_`) uses `/api/agh/connection`. An explicit `AGH_LLMSG_API_BASE_URL` keeps the user-configured origin, with the path still selected by this rule regardless of the hostname. Automatic discovery sends a `POST` request with body `{}`. The broker discovers an existing sandbox and returns its bound HTTPS origin and a platform traffic token. A keeps this token in its daemon and launcher and uses it to relay authorized sandbox traffic. A rejected Key needs credential correction. HTTP 409 means the sandbox is unavailable. For HTTP 429, wait for the rate limit to clear before reconnecting.
 
 The workbench address retains the local page or settings section and the workspace selected for a local draft or named by a Skills link. Reload restores that destination. Browser Back and Forward revisit the local destination or cloud conversation in the address. Reloading a new cloud conversation returns to its draft view. Returning to Local restores the page you left, including after reloading while Cloud is selected. Reconnecting to the same cloud deployment restores its selected conversation.
 

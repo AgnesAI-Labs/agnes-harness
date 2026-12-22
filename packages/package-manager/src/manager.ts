@@ -14,7 +14,7 @@ import { copyPackageTreeSync } from './copy-tree.js'
 import { packageAdmission, withPackageAdmission } from './effect-admission.js'
 import { isPackageError, PackageError } from './errors.js'
 import { previewWithExampleParent } from './example-parent.js'
-import { inspectStaged } from './inspect.js'
+import { type InspectOptions, inspectStaged, observeAdditiveCandidate } from './inspect.js'
 import { verifyInstalledIdentity } from './installed-identity.js'
 import { canonical, capabilityHash, freezeData, own } from './integrity.js'
 import {
@@ -24,7 +24,7 @@ import {
   readInventory,
   readInventoryAsync,
 } from './inventory.js'
-import { readBoundary } from './inventory-boundary.js'
+import { createInventoryReads } from './inventory-boundary.js'
 import {
   assertNoReferences,
   assertNoRuntimePins,
@@ -32,6 +32,7 @@ import {
   installed,
   type PackageLifecycleActivation,
   type PackageReferences,
+  type PackageStatus,
   previousSnapshot,
   type TrustDecision,
   trustPackageEntry,
@@ -96,20 +97,14 @@ import {
   type RuntimeSnapshotCommitPoint,
   recoverPackageStore,
 } from './store.js'
+import { transactionJournalAbandoned } from './transaction-journal.js'
 import { runTrustGate, verifyInstalledIntegrity } from './trust-gate.js'
-import { dependentUpdateBlockers, updatePackages } from './update.js'
+import { dependentUpdateBlockers, type PackageUpdateCandidate, updatePackages } from './update.js'
 import { withoutPackageVerification, withPackageVerification } from './verification-operation.js'
 import { hashWorkspace, readDeployManifest, supportsHarness } from './workspace.js'
 import { contained, workspacePath } from './workspace-path.js'
 
-export type PackageStatus = {
-  id: string
-  version: string
-  trust: 'builtin' | 'trusted'
-  state: 'installed' | 'trusted' | 'enabled'
-  integrity: string
-  source: LockEntry['source']
-}
+export type { PackageStatus } from './lifecycle.js'
 
 export interface PackageManager {
   provenance(profileDir: string, id: string): Promise<PackageProvenance>
@@ -122,7 +117,7 @@ export interface PackageManager {
   refreshLocalPlugins(profileDir: string): Promise<readonly string[]>
   watchLocalPlugins(profileDir: string, reload?: LocalPluginReload, lazy?: boolean): LocalPluginWatcher
 
-  inspect(profileDir: string, source: PackageSource, opts?: OperationOptions): Promise<PackagePreview>
+  inspect(profileDir: string, source: PackageSource, opts?: InspectOptions): Promise<PackagePreview>
   install(
     profileDir: string,
     source: PackageSource,
@@ -136,7 +131,7 @@ export interface PackageManager {
   trust(profileDir: string, id: string, decision?: TrustDecision, opts?: OperationOptions): Promise<LockEntry>
   untrust(profileDir: string, id: string, decision: TrustDecision): Promise<LockEntry>
   /** Ordinary concurrent reads share only their in-flight scan. Publication/authorization reads
-   * use fresh to establish a new verification boundary. A completed inventory is returned again only
+   * may join a matching fresh scan only before it acquires the lock. A completed inventory is returned only
    * to callers that pass `settled`, and only until a package write or a change to the lock, policy
    * or source files: it spares display reads the lock and a full re-hash of the installed trees,
    * and gives up noticing hand edits to installed bytes until the next ordinary or fresh read. */
@@ -183,6 +178,7 @@ export interface PackageManager {
     opts: OperationOptions & {
       expectedIntegrity: string
       expectedInstalledIntegrity?: string
+      beforeCommit?: (targets: readonly PackageUpdateCandidate[]) => Promise<void>
       installer?: 'agent' | 'user'
       authoring?: import('@agnes/protocol').AuthoringProvenance
       activation?: PackageLifecycleActivation
@@ -207,6 +203,7 @@ export interface PackageManager {
     opts?: Readonly<{
       expectedTargetIntegrity?: string
       activation?: PackageLifecycleActivation
+      validateActivation?: (directory: string) => void
     }>,
   ): Promise<LockEntry>
   trustWorkspace(profileDir: string, deployDir: string, expectedHash?: string): Promise<{ hash: string }>
@@ -242,17 +239,7 @@ export { readBundledManifest } from './manifest.js'
 
 export function createPackageManager(options: ManagerOptions): PackageManager {
   const verificationCache: InventoryVerificationCache = new Map()
-  const inventoryReads = new Map<string, { boundary: string; promise: Promise<InstalledInventory> }>()
-  // The last complete read per profile, for `settled` callers only. `inventoryEpoch` counts every
-  // event that may change an inventory's content; a read registers itself only if none happened
-  // while it ran.
-  const settledInventories = new Map<string, { boundary: string; inventory: InstalledInventory }>()
-  let inventoryEpoch = 0
-  const forgetInventory = (key: string): void => {
-    inventoryReads.delete(key)
-    settledInventories.delete(key)
-    inventoryEpoch++
-  }
+  const inventoryReads = createInventoryReads()
   const readRuntimePluginSnapshots = createRuntimeSourceReader()
   const profileKey = (directory: string): string =>
     existsSync(directory) ? nativeRealpathSync(directory) : resolve(directory)
@@ -357,7 +344,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
   const locked = <T>(
     profileDir: string,
     fn: () => Promise<T>,
-    op: OperationOptions & { pin?: boolean } = {},
+    op: OperationOptions & { pin?: boolean; onLock?: () => void } = {},
     ordinaryRead = false,
     // Pin bookkeeping takes the lock but leaves the lockfile and the installed trees alone.
     changesInventory = !ordinaryRead,
@@ -365,8 +352,8 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
     const key = profileKey(profileDir)
     const cut = (): void => {
       if (ordinaryRead) return
-      if (changesInventory) forgetInventory(key)
-      else inventoryReads.delete(key)
+      if (changesInventory) inventoryReads.forget(key)
+      else if (!op.onLock) inventoryReads.cut(key) // Scans clear only their own pending entry.
     }
     cut()
     return withPackageAdmission(op.admission, () =>
@@ -374,6 +361,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         withLock(
           profileDir,
           async () => {
+            op.onLock?.()
             await op.admission?.verify()
             op.admission?.assertActive()
             if (existsSync(join(profileDir, '.agnes-package-transaction.json'))) {
@@ -656,7 +644,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
       localReload = reload
     },
     reportLocalPluginFailure(profileDir, id) {
-      forgetInventory(profileKey(profileDir))
+      inventoryReads.forget(profileKey(profileDir))
       const entry = own(load(profileDir).packages, id)
       if (entry?.source.type === 'local')
         localFailures.set(entry.source.ref, {
@@ -684,10 +672,10 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
           async reloadPlugin(id) {
             const owner = reload ?? localReload
             if (!owner) return
-            forgetInventory(profileKey(profileDir))
+            inventoryReads.forget(profileKey(profileDir))
             await owner.reloadPlugin(id)
             localPending.delete(id)
-            forgetInventory(profileKey(profileDir))
+            inventoryReads.forget(profileKey(profileDir))
           },
         },
         onError(id, error) {
@@ -703,65 +691,41 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
       await locked(profileDir, async () => {})
     },
     async inventory(profileDir, opts = {}) {
+      const key = profileKey(profileDir)
       if (opts.settled && !opts.fresh) {
-        const kept = settledInventories.get(profileKey(profileDir))
-        if (kept && kept.boundary === readBoundary(profileDir)) return kept.inventory
+        const kept = inventoryReads.settled(key, profileDir)
+        if (kept) return kept
       }
-      return (opts.fresh ? withoutPackageVerification : withPackageVerification)(async () => {
-        const key = profileKey(profileDir)
-        const boundary = readBoundary(profileDir)
-        if (opts.fresh) forgetInventory(key)
-        const existing = inventoryReads.get(key)
-        if (existing?.boundary === boundary) return existing.promise
-        const epoch = inventoryEpoch
-        let reading: Promise<InstalledInventory>
-        const clear = () => {
-          if (inventoryReads.get(key)?.promise === reading) inventoryReads.delete(key)
-        }
-        const scan = async (purpose?: 'asset-delivery') => {
-          // Let requests already arriving together join before the tree walk starts.
-          await setImmediate()
-          try {
-            const lock = load(profileDir)
-            const verification = {
-              ...storeFor(profileDir),
-              ceiling: ceiling(lock),
-              ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
-              // Static manifest interpretation is reusable only after this read verifies
-              // every file again. Fresh admission still has its own digest boundary.
-              verificationCache,
-            }
-            return projectLocal(await readInventoryAsync(lock, verification, purpose))
-          } finally {
-            // No reader may join a finished verification, even before Promise settlement is observed.
-            clear()
-          }
-        }
-        const purpose = opts.fresh ? opts.purpose : undefined
-        reading = (
-          existsSync(profileDir) ? locked(profileDir, () => scan(purpose), {}, !opts.fresh, false) : scan()
-        ).finally(clear)
-        // Ordinary readers may join this unfinished verification, including a fresh one.
-        // A fresh admission still discards any prior read above and starts independently.
-        inventoryReads.set(key, { boundary, promise: reading })
-        reading.then(
-          (inventory) => {
+      return (opts.fresh ? withoutPackageVerification : withPackageVerification)(() =>
+        inventoryReads.read(key, profileDir, opts, (onLock, clear) => {
+          const scan = async (purpose?: 'asset-delivery') => {
+            await setImmediate()
             try {
-              if (epoch === inventoryEpoch && boundary === readBoundary(profileDir))
-                settledInventories.set(key, { boundary, inventory })
-            } catch {
-              /* An unreadable boundary file simply leaves nothing to reuse. */
+              const lock = load(profileDir)
+              const verification = {
+                ...storeFor(profileDir),
+                ceiling: ceiling(lock),
+                ...(options.builtinDirectory ? { builtinDirectory: options.builtinDirectory } : {}),
+                // Reuse static interpretation only after verification of the installed bytes.
+                verificationCache,
+              }
+              return projectLocal(await readInventoryAsync(lock, verification, purpose))
+            } finally {
+              clear()
             }
-          },
-          () => {
-            // A verifying read that failed says the earlier complete one can no longer be trusted.
-            if (epoch === inventoryEpoch) settledInventories.delete(key)
-          },
-        )
-        return reading
-      })
+          }
+          if (!existsSync(profileDir)) {
+            onLock()
+            return scan()
+          }
+          const purpose = opts.fresh ? opts.purpose : undefined
+          return locked(profileDir, () => scan(purpose), { onLock }, !opts.fresh, false)
+        }),
+      )
     },
     async runtimePluginSnapshots(profileDir) {
+      // This lock-free read would wait forever for a writer killed mid-commit: recover it first.
+      if (transactionJournalAbandoned(profileDir)) await manager.recover(profileDir)
       // One read boundary, as the daemon's reader uses: inventory reads share its verified digests.
       return withPackageVerification(
         () =>
@@ -865,7 +829,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const fetched = await acquire(source, stage, op, profileDir)
         const lock = load(profileDir)
         const previous = own(lock.packages, readPackageJson(stage).name)
-        const { preview } = await inspectStaged({
+        const { preview, treeIntegrity } = await inspectStaged({
           dir: stage,
           source: fetched.source ?? source,
           fetched,
@@ -881,7 +845,13 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
               blockers: [...preview.blockers, ...dependentUpdateBlockers(lock, preview.id, preview.version)],
             }
           : preview
-        return previewWithExampleParent(checked, () => readInventory(lock, storeFor(profileDir)).packages)
+        const result = previewWithExampleParent(
+          checked,
+          () => readInventory(lock, storeFor(profileDir)).packages,
+        )
+        const observing = observeAdditiveCandidate(op, stage, result, treeIntegrity)
+        if (observing) await observing
+        return result
       } finally {
         clearStage(stage)
       }
@@ -1193,6 +1163,8 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
         const lock = load(profileDir)
         writable(lock)
         const current = entryOf(lock, id)
+        const activationMatchesTarget =
+          opts.expectedTargetIntegrity && opts.activation?.trust.integrity === opts.expectedTargetIntegrity
         if (opts.activation && current.integrity !== opts.activation.expectedInstalledIntegrity)
           throw new PackageError('E_LOCK_MISMATCH', 'installed package preview is stale', {
             code: 'E_PACKAGE_PREVIEW_STALE',
@@ -1207,11 +1179,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             throw new PackageError('E_LOCK_MISMATCH', 'rollback target preview is stale', {
               code: 'E_PACKAGE_PREVIEW_STALE',
             })
-          if (
-            opts.activation &&
-            (!opts.expectedTargetIntegrity ||
-              opts.activation.trust.integrity !== opts.expectedTargetIntegrity)
-          )
+          if (opts.activation && !activationMatchesTarget)
             throw new PackageError('E_LOCK_MISMATCH', 'rollback activation target differs', {
               code: 'E_PACKAGE_PREVIEW_STALE',
             })
@@ -1272,6 +1240,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
               Object.assign(next, trusted)
             }
             await assertNoReferences(store, lock, id, 'rollback', options.references)
+            if (opts.activation) opts.validateActivation?.(stage)
             await commitPackage(store, lock, id, next, 'rollback', stage)
             return next
           } finally {
@@ -1289,10 +1258,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
           throw new PackageError('E_LOCK_MISMATCH', 'rollback target preview is stale', {
             code: 'E_PACKAGE_PREVIEW_STALE',
           })
-        if (
-          opts.activation &&
-          (!opts.expectedTargetIntegrity || opts.activation.trust.integrity !== opts.expectedTargetIntegrity)
-        )
+        if (opts.activation && !activationMatchesTarget)
           throw new PackageError('E_LOCK_MISMATCH', 'rollback activation target differs', {
             code: 'E_PACKAGE_PREVIEW_STALE',
           })
@@ -1341,6 +1307,7 @@ export function createPackageManager(options: ManagerOptions): PackageManager {
             )
             activated.state.enabled = true
             Object.assign(entry, activated)
+            opts.validateActivation?.(stage)
           }
           await commitLegacyStage(profileDir, lock, id, entry, stage, 'rollback')
           return entry

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { redactSecrets, type ToolContext } from '@agnes/extension-api'
+import { redactionEditSteps, redactSecrets, type ToolContext } from '@agnes/extension-api'
 import { within } from '../deadline.js'
 import type { Judge } from '../judge.js'
+import { cooperate, preparation } from '../preparation.js'
 import { type FindFs, findRoot, readFindCandidate, scanFindCandidates } from './find-scan.js'
 import { type FindStageStats, scoreFindEntries } from './find-stages.js'
 import { type FindWindow, findWindows } from './find-windows.js'
@@ -107,7 +108,10 @@ export async function findRelevant(
         }
         filesJudged++
         if (read.truncated) stats.reasons.add('content_read_limit')
-        const selected = findWindows(read.text, input.query)
+        const prep = preparation(signal, end)
+        await prep.step(read.text.length >= 65536)
+        const edits = await cooperate(redactionEditSteps(read.text), prep)
+        const selected = await cooperate(findWindows(read.text, input.query, edits), prep)
         // The reader holds at most one fresh prefix; only bounded redacted windows survive it.
         windows.push(...selected.map((window) => ({ ...window, path: entry.path })))
         if (

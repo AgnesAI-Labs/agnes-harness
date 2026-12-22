@@ -7,12 +7,14 @@ export type FsIoStat = Readonly<{ kind: FsIoKind; size: number; mtimeMs: number;
  * final link - that is what lets the fence see a symlink before it is crossed.
  */
 export type FsIo = Readonly<{
-  /** Resolves undefined for ENOENT and ENOTDIR (a path through a plain file); throws otherwise. */
+  /** Resolves undefined for ENOENT; throws otherwise. */
   lstat(abs: string): Promise<FsIoStat | undefined>
   readlink(abs: string): Promise<string>
   readFile(abs: string): Promise<Uint8Array>
   /** Zero-based byte window. A finite limit bounds underlying I/O, not just returned bytes. */
   readRange?(abs: string, opts: { offset: number; limit?: number }): Promise<Uint8Array>
+  readVersioned?(path: string, limit?: number): Promise<{ bytes: Uint8Array; version: string }>
+  writeVersioned?(path: string, data: Uint8Array, expected: string | null): Promise<string>
   /** Exclusive create through no-follow parents. */
   createFile?(abs: string, data: Uint8Array): Promise<{ size: number; sha256: string }>
   writeFile(abs: string, data: Uint8Array): Promise<void>

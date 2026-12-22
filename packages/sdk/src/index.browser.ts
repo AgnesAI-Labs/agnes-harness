@@ -55,6 +55,7 @@ function normalizeBrowserOptions(opts: BrowserCreateClientOptions): CreateClient
 function browserControlPlaneMethod(method: string): boolean {
   return (
     method.startsWith('_agnes/v1/packages.') ||
+    method.startsWith('_agnes/v1/additiveUi.') ||
     method.startsWith('_agnes/v1/admin.credentials.') ||
     method === '_agnes/v1/admin.cloud.authorize' ||
     method.startsWith('_agnes/v1/sessionSelection.') ||
@@ -65,6 +66,7 @@ function browserControlPlaneMethod(method: string): boolean {
     method === '_agnes/v1/clientModules.frontendPublication' ||
     method === '_agnes/v1/clientModules.callService' ||
     method === '_agnes/v1/clientModules.callEffect' ||
+    method === '_agnes/v1/clientModules.handoff' ||
     isResourceControlMethod(method)
   )
 }
@@ -131,6 +133,7 @@ export { localStorageJournal, type StorageLike } from './journal-local-storage.j
 export { loginCodex, loginSubscription, type OAuthClient, type OAuthInteraction } from './oauth.js'
 export * from './plugin-streams.js'
 export * from './preview-merger.js'
+export { type PromptPolicy, promptWithPolicy } from './prompt-policy.js'
 export * from './rpc.js'
 export * from './session.js'
 export * from './text.js'

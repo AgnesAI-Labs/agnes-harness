@@ -91,6 +91,7 @@
               "maxLength": 128,
               "type": "string"
             },
+            "purpose": { "enum": ["image", "file"] },
             "size": {
               "minimum": 0,
               "maximum": 9007199254740991,
@@ -917,6 +918,10 @@
         "generation": {
           "type": "integer",
           "minimum": 1
+        },
+        "unattended": {
+          "type": "boolean",
+          "description": "Nobody attends this input, as session/prompt's unattended flag says per prompt. A turn this input opens offers no tool that waits on a person, and a decision nobody answers there is refused back to the model unless the preset parks for approval. A steer into a running turn leaves that turn as it is."
         },
         "references": {
           "type": "array",
@@ -3390,7 +3395,7 @@
                 "type": "number"
               },
               "creditSource": {
-                "enum": ["gateway", "estimated"]
+                "enum": ["gateway", "estimated", "unknown"]
               },
               "purpose": {
                 "type": "string"
@@ -3686,6 +3691,12 @@
         },
         "nextAfterSeq": { "type": "integer", "minimum": 0 }
       }
+    },
+    "SessionNavigationCardsParams": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsParams"
+    },
+    "SessionNavigationCardsResult": {
+      "$ref": "navigation-card.json#/$defs/SessionNavigationCardsResult"
     },
     "SlotFillView": {
       "type": "object",
@@ -4262,7 +4273,7 @@
               "type": "number"
             },
             "source": {
-              "enum": ["gateway", "estimated"]
+              "enum": ["gateway", "estimated", "unknown"]
             },
             "caller": { "type": "string", "minLength": 1, "maxLength": 256 },
             "label": { "type": "string", "minLength": 1, "maxLength": 64 },
@@ -4500,6 +4511,261 @@
         }
       ]
     },
+    "ShareCreateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "ttlSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 604800
+        }
+      }
+    },
+    "ShareSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "contentSha256", "expiresAt", "events"],
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventEnvelope"
+          }
+        }
+      }
+    },
+    "ShareCreateResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token", "snapshot"],
+      "properties": {
+        "token": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{43}$",
+          "minLength": 43,
+          "maxLength": 43
+        },
+        "snapshot": {
+          "$ref": "#/$defs/ShareSnapshot"
+        }
+      }
+    },
+    "ShareOpenParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "token"],
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{43}$",
+          "minLength": 43,
+          "maxLength": 43
+        }
+      }
+    },
+    "ShareRevokeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "shareId"],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "shareId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "minLength": 8,
+          "maxLength": 64
+        }
+      }
+    },
+    "ShareAuditEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shareId", "at", "action"],
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "action": {
+          "enum": ["create", "open", "revoke"]
+        }
+      }
+    },
+    "ShareAuditResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShareAuditEntry"
+          }
+        }
+      }
+    },
+    "TreeUsageTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "output", "cacheRead", "cacheWrite", "reasoning"],
+      "properties": {
+        "input": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cacheRead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cacheWrite": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reasoning": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "TreeUsageChild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "childKey",
+        "originSessionKey",
+        "settlementRevision",
+        "forkBoundarySeq",
+        "tokens",
+        "billingComplete",
+        "treeTokens",
+        "treeBillingComplete"
+      ],
+      "properties": {
+        "childKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "originSessionKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "settlementRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "forkBoundarySeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tokens": {
+          "$ref": "#/$defs/TreeUsageTokens"
+        },
+        "billing": {
+          "$ref": "session-v1.json#/$defs/Billing"
+        },
+        "billingComplete": {
+          "type": "boolean"
+        },
+        "treeTokens": {
+          "$ref": "#/$defs/TreeUsageTokens"
+        },
+        "treeBilling": {
+          "$ref": "session-v1.json#/$defs/Billing"
+        },
+        "treeBillingComplete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "PermissionAdmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receipt"],
+      "properties": { "receipt": { "type": "string", "minLength": 36, "maxLength": 36 } }
+    },
+    "ResumePermissionParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "permission": {
+          "enum": ["default", "read-only", "workspace-write", "full-access"]
+        }
+      },
+      "required": ["sessionId", "permission"]
+    },
+    "TreeUsageResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["treeTotals", "treeBillingComplete", "byChild"],
+      "properties": {
+        "treeTotals": {
+          "$ref": "#/$defs/TreeUsageTokens"
+        },
+        "treeCost": {
+          "$ref": "session-v1.json#/$defs/Billing"
+        },
+        "treeBillingComplete": {
+          "type": "boolean"
+        },
+        "byChild": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/TreeUsageChild"
+          }
+        }
+      }
+    },
     "UsageView": {
       "type": "object",
       "additionalProperties": false,
@@ -4698,7 +4964,7 @@
           "minimum": 0
         },
         "creditSource": {
-          "enum": ["gateway", "estimated"]
+          "enum": ["gateway", "estimated", "unknown"]
         },
         "billing": {
           "$ref": "session-v1.json#/$defs/Billing"
@@ -4770,6 +5036,19 @@
             "usdMicrosDelta": {
               "type": "integer"
             },
+            "tokensDelta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["input", "output", "cacheRead", "cacheWrite"],
+              "properties": {
+                "input": { "type": "integer" },
+                "output": { "type": "integer" },
+                "cacheRead": { "type": "integer" },
+                "cacheWrite": { "type": "integer" }
+              }
+            },
+            "fillsCredits": { "const": true },
+            "fillsBilling": { "const": true },
             "reason": {
               "type": "string",
               "maxLength": 512
@@ -5031,6 +5310,24 @@
         }
       }
     },
+    "ModelRetryAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt", "maxRetries", "delayMs", "code"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 1 },
+        "maxRetries": { "type": "integer", "minimum": 1 },
+        "delayMs": { "type": "integer", "minimum": 0 },
+        "code": { "$ref": "model.json#/$defs/AiErrorCode" },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+        "message": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Screened provider error JSON as received from the SDK, or a short rate limit notice."
+        },
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
     "UITurn": {
       "type": "object",
       "additionalProperties": false,
@@ -5099,6 +5396,26 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "modelRetries": {
+          "type": "array",
+          "description": "Retries grouped by inference effect in ledger order. retryAt is the last scheduled retry time in Unix milliseconds.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seq", "effectId", "retryAt", "attempts"],
+            "properties": {
+              "seq": { "type": "integer", "minimum": 1 },
+              "effectId": { "type": "string" },
+              "retryAt": { "type": "number" },
+              "attempts": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "$ref": "#/$defs/ModelRetryAttempt" }
+              },
+              "outcome": { "enum": ["ok", "error", "aborted", "unknown"] }
+            }
           }
         },
         "argumentRecovery": {
@@ -6333,6 +6650,14 @@
         }
       }
     },
+    "WorkspaceEnsureParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$" }
+      }
+    },
     "WorkspaceAddResult": {
       "type": "object",
       "additionalProperties": false,
@@ -6850,6 +7175,7 @@
       "additionalProperties": false,
       "required": ["sessionId", "slot", "route", "model"],
       "properties": {
+        "permissionReceipt": { "type": "string", "minLength": 36, "maxLength": 36 },
         "sessionId": {
           "type": "string"
         },
@@ -6915,6 +7241,7 @@
       "additionalProperties": false,
       "required": ["sessionId", "commandId"],
       "properties": {
+        "permissionReceipt": { "type": "string", "minLength": 36, "maxLength": 36 },
         "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
         "commandId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "allow": { "$ref": "#/$defs/SessionToolFilterNames" },
@@ -7264,7 +7591,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["id", "label", "api", "baseUrl"],
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
       "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Support for retained preview models and explicit removals. Returned only when requested alongside modelEditor."
+        },
+        "modelEditor": {
+          "const": true,
+          "description": "Negotiated support for preview-only discovery and explicit account model selection."
+        },
         "authType": { "enum": ["api-key", "oauth"] },
         "authMethods": {
           "type": "array",
@@ -7311,7 +7651,15 @@
           "minItems": 1,
           "uniqueItems": true,
           "items": { "enum": ["text", "image"] },
-          "description": "Explicit accepted input types; omission inherits the model catalogue or text fallback."
+          "description": "Accepted input types from the catalogue or a user override."
+        },
+        "inputUserOverride": {
+          "type": "boolean",
+          "description": "True only for an explicit user input override."
+        },
+        "limitsUserOverride": {
+          "const": true,
+          "description": "Retain a user-supplied capacity matching the historical fallback."
         },
         "reasoning": { "type": "boolean" },
         "thinkingLevelMap": { "type": "object", "additionalProperties": { "type": "string" } },
@@ -7446,7 +7794,20 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId"],
+      "not": {
+        "type": "object",
+        "required": ["includeRetainedModels"],
+        "not": { "type": "object", "required": ["previewOnly"] }
+      },
       "properties": {
+        "includeRetainedModels": {
+          "const": true,
+          "description": "Request retained selections in a preview after negotiating explicitModelRemovals."
+        },
+        "previewOnly": {
+          "const": true,
+          "description": "List candidates without publishing a change to an installed catalogue."
+        },
         "providerId": {
           "type": "string",
           "minLength": 1,
@@ -7480,7 +7841,59 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["providerId", "model"],
+      "not": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["removedModelIds"],
+            "not": { "type": "object", "required": ["modelSelection"] }
+          },
+          {
+            "type": "object",
+            "required": ["preserveModelSelection"],
+            "not": {
+              "type": "object",
+              "required": ["removedModelIds"],
+              "properties": { "removedModelIds": { "type": "array", "maxItems": 0 } }
+            }
+          }
+        ]
+      },
       "properties": {
+        "removedModelIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "IDs explicitly deselected by the user. Requires modelSelection and negotiated explicitModelRemovals. An empty list requests no removals."
+        },
+        "preserveModelSelection": {
+          "const": true,
+          "description": "Keep selection membership unchanged while editing settings. Requires an empty removedModelIds list."
+        },
+        "modelLimitResets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "field"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "field": { "enum": ["contextWindow", "maxTokens"] }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 8192,
+          "description": "Clear individual catalogue limits for selected models so the current provider value applies. Requires modelSelection."
+        },
+        "modelSelection": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "minItems": 1,
+          "maxItems": 4096,
+          "uniqueItems": true,
+          "description": "Explicit selected chat model IDs. When present, models supplies compatible declarations or catalogue preference patches. Omission preserves the legacy save contract."
+        },
         "networkTimeouts": {
           "type": "object",
           "additionalProperties": false,
@@ -7561,6 +7974,18 @@
       "additionalProperties": false,
       "required": ["models", "verified"],
       "properties": {
+        "retainedModels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ConfigModel" },
+          "maxItems": 4096,
+          "description": "Only on requested previews. Previously selected models absent from the installed catalogue at preview time. Treat these as initially selected, even if they have already recovered and appear in models."
+        },
+        "catalogueEffect": { "enum": ["new-sessions", "restart-required"] },
+        "excludedModelIds": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 256 },
+          "maxItems": 4096
+        },
         "models": {
           "type": "array",
           "items": {
@@ -7582,6 +8007,22 @@
             "status": { "type": "integer", "minimum": 100, "maximum": 599 }
           }
         }
+      }
+    },
+    "ConfigProvidersParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["explicitModelRemovals"],
+        "not": { "type": "object", "required": ["modelEditor"] }
+      },
+      "properties": {
+        "explicitModelRemovals": {
+          "const": true,
+          "description": "Request explicit removal support alongside modelEditor. Use only when advertised by the provider."
+        },
+        "modelEditor": { "const": true }
       }
     },
     "ConfigProvidersResult": {

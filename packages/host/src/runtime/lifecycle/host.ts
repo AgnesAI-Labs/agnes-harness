@@ -1,14 +1,14 @@
-import { CoreError, roleAuthority } from '@agnes/core'
+import { CoreError } from '@agnes/core'
 import { isProfileDecisionJournal, rpcError } from '@agnes/protocol'
 import { bestEffort } from '../../best-effort.js'
-import { restoreRolePolicy, roleWorkspacePreset } from '../sessions/role-policy.js'
+import { auditPermissionResume, endPermissionResume } from '../sessions/permission-resume.js'
+import { restoreRolePolicy } from '../sessions/role-policy.js'
 import { forkOwnWorkspace } from './fork-workspace.js'
 import '../provided-contracts.js'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import type { Kernel, WorkspaceInvocationPort } from '@agnes/core'
+import type { Kernel } from '@agnes/core'
 import { HostError } from '@agnes/host-common/errors'
-import { presetNameAllowed } from '@agnes/host-common/presets/admission'
 import { type ResolvedPreset, resolvePreset } from '@agnes/host-common/presets/resolve'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
@@ -30,15 +30,13 @@ import type { ExtensionActivationBarrier } from '@agnes/host-extensions/ext-host
 import type { ExtensionStatus } from '@agnes/host-extensions/ext-host/index'
 import {
   markServicePreDispatchFailure,
+  type ServiceDispatchGuard,
   type ServiceEffectAdmission,
   type ServiceInspection,
 } from '@agnes/host-extensions/ext-host/service-invocation'
 import type { SkillRuntimeInput } from '@agnes/host-extensions/resources/skills'
 import { type AuditSink, createFileAudit } from '@agnes/host-infrastructure/audit'
-import {
-  type SessionWorkspaceRuntime,
-  SessionWorkspaceRuntimeTable,
-} from '@agnes/host-infrastructure/session-workspace-runtime'
+import { SessionWorkspaceRuntimeTable } from '@agnes/host-infrastructure/session-workspace-runtime'
 import type { LiveCompositionSession } from '@agnes/host-providers/profile/composition-state'
 import { currentCorrelation } from '@agnes/observability'
 import type { RuntimeTarget } from '@agnes/plugin-runtime/host'
@@ -63,9 +61,9 @@ import {
 } from '../sessions/session.js'
 import { startSessionBackground } from '../sessions/session-background.js'
 import {
-  assertSandboxUnchanged,
+  applySessionPresetSwitch,
+  resolveSessionPresetSwitch,
   validateModelSwitch,
-  validatePresetSwitch,
 } from '../sessions/session-switch.js'
 import { createTitleQueue } from '../sessions/session-title.js'
 import { readStoredSessionView } from '../sessions/session-view.js'
@@ -81,7 +79,7 @@ import {
 import { registerHostIdle } from './host-idle.js'
 import type { HostSession } from './host-session.js'
 import { closeHost } from './lifecycle.js'
-import { reopenSelection } from './reopen-selection.js'
+import { openBoundWorkspace } from './open-bound-workspace.js'
 
 export type { HostSession } from './host-session.js'
 export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
@@ -96,6 +94,8 @@ export type HostOptions = Omit<AssembleDeps, 'audit' | 'loader'> & {
   autoTitleEligible?: AutoTitleEligibility
   /** Host-private per-binding runtime constructor. Required for authenticated multi-workspace opens. */
   openWorkspaceRuntime?: Assembled['openWorkspaceRuntime']
+  /** Join in-flight MCP catalogs before resuming an unfinished turn. Not an assembly setting. */
+  settleRecoveryTools?: (signal?: AbortSignal) => Promise<void>
 }
 
 export interface Host extends HostManagement {
@@ -176,6 +176,7 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
     admission?: ServiceEffectAdmission,
+    guard?: ServiceDispatchGuard,
   ): Promise<ExtensionCallResult>
   inspectService(
     params: ExtensionCallParams,
@@ -188,6 +189,10 @@ export interface Host extends HostManagement {
     credential: unknown,
     signal?: AbortSignal,
   ): ReturnType<Assembled['authorizeServiceControl']>
+  /** Deployment-wide invalidation after a durable credential deletion. */
+  refreshMediaCredentials?(): Promise<void>
+  /** Rediscover chat model contributions from the active deployment without applying saved settings. */
+  refreshModelCatalog?(): Promise<void | HostPublicationReport>
   applyModelProfile(next: ResolvedProfile): Promise<void | HostPublicationReport>
   readonly profile: ResolvedProfile
   readonly kernel: Kernel
@@ -200,6 +205,8 @@ export interface Host extends HostManagement {
   /** A person's management of saved task experience paragraphs, on the memory session the editor uses. */
   readonly savedParagraphs: Assembled['savedParagraphs']
   readonly providers: Assembled['providers']
+  /** Per live container, the providers whose package a disable or remove would take from it. */
+  providerCatalogs?(): readonly ReturnType<Assembled['providers']['catalog']>[]
   /** The implementation each seam kind was bound to in this container. */
   seamBindings: Assembled['seamBindings']
   readonly runtimes: Assembled['runtimes']
@@ -309,8 +316,9 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
   }
   audit.write({ kind: 'profile.resolved', detail: { hash: profile.hash, chain: profile.chain } })
   const workspaceRuntimes = new SessionWorkspaceRuntimeTable((key) => a.kernel.get(key)?.yolo === true)
+  const { settleRecoveryTools, ...assemblyOptions } = opts
   const a = await assemble(profile, {
-    ...opts,
+    ...assemblyOptions,
     loader,
     audit,
     workspaceInvocationFor: (sessionKey) => workspaceRuntimes.invocation(sessionKey),
@@ -326,7 +334,8 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     ? undefined
     : new CliWorkspaceAuthority(await a.adapters.fs.canonicalize(opts.workspaceRoot))
   const scheduleTitle = createTitleQueue()
-  const pendingSessionOpens = new Set<Promise<void>>()
+  const permissionBoundKeys = new Set<string>()
+  const pendingSessionOpens = new Map<Promise<void>, string | undefined>()
   let modelApplication = Promise.resolve()
   let closed = false
   let closePromise: Promise<void> | undefined
@@ -348,7 +357,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       const binding = a.serviceBinding(names)
       return binding && { ...binding, workspaceRoot: session.workspaceRoot }
     },
-    callService: (params, credential, signal, effectAdmission) => {
+    callService: (params, credential, signal, effectAdmission, guard) => {
       if (closed) throw markServicePreDispatchFailure(new HostError('E_HOST_CLOSED', 'host is closed'))
       let entered = false
       let pending: Promise<ExtensionCallResult>
@@ -361,7 +370,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
               entered = true
               const activation = a.activationBarrier.admit('service')
               return activation.run(() =>
-                a.callPreparedService(prepared, credential, view, signal, effectAdmission),
+                a.callPreparedService(prepared, credential, view, signal, effectAdmission, guard),
               )
             },
           }
@@ -492,13 +501,29 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       // for "a seam implementation may not be swapped" - and the test only grepped /closed/, so the
       // mismatch was invisible from both sides.
       if (closed) throw new HostError('E_HOST_CLOSED', 'host is closed', { detail: { reason: 'closed' } })
+      const resumeKey = o.key ?? o.binding?.sessionKey
+      if (resumeKey && permissionBoundKeys.has(resumeKey))
+        throw new HostError('E_PRESET_UNSUPPORTED', 'session reserved for a single turn')
+      if (
+        o.resumePermission &&
+        (!resumeKey ||
+          [...pendingSessionOpens.values()].some((key) => key === undefined || key === resumeKey) ||
+          a.kernel.get(resumeKey) ||
+          workspaceRuntimes.peek(resumeKey))
+      )
+        throw new HostError('E_PRESET_UNSUPPORTED', 'permission resume requires an exclusive cold session')
+      if (o.resumePermission && resumeKey) permissionBoundKeys.add(resumeKey)
+      let admittedPermission = false
+      let originalPermission: string | undefined
       let finishOpening!: () => void
       const opening = new Promise<void>((resolve) => {
         finishOpening = resolve
       })
-      pendingSessionOpens.add(opening)
+      pendingSessionOpens.set(opening, resumeKey)
       try {
         o = await restoreRolePolicy(a.adapters.storage, o)
+        if (o.resumePermission && (o.parent || o.roleDelegation))
+          throw new HostError('E_PRESET_UNSUPPORTED', 'permission resume requires an unscoped root session')
         if (!o.parent && o.preset === undefined) {
           const existingKey = o.key ?? o.binding?.sessionKey
           const existing = existingKey
@@ -562,14 +587,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           const key = o.key ?? sessionKey(profile, actor, canonicalRoot)
           o = { ...o, key, cwd: canonicalRoot, binding: cliWorkspaceAuthority.bind(key) }
         }
-        let workspace:
-          | Readonly<{
-              runtime: SessionWorkspaceRuntime
-              lifecycle: ReturnType<SessionWorkspaceRuntimeTable['lifecycle']>
-              children: SessionWorkspaceRuntimeTable
-              invocation: WorkspaceInvocationPort
-            }>
-          | undefined
+        let workspace: Parameters<typeof openSession>[4]
         let forkExtension = false
         let pendingChildWorkspace: Awaited<ReturnType<SessionWorkspaceRuntimeTable['reserve']>> | undefined
         const ownFork = await forkOwnWorkspace(workspaceRuntimes, a.adapters.storage, o)
@@ -619,58 +637,20 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
             forkExtension = true
           }
         }
+        if (o.binding && !o.resumePermission && permissionBoundKeys.has(o.binding.sessionKey))
+          throw new HostError('E_PRESET_UNSUPPORTED', 'session reserved for a single turn')
         if (o.binding && (!o.parent || forkExtension || ownFork)) {
-          const openWorkspaceRuntime = opts.openWorkspaceRuntime ?? a.openWorkspaceRuntime
-          const binding = o.binding as WorkspaceBinding
-          const inheritedView = o.parent ? a.kernel.get(o.parent.key)?.preset : undefined
-          if (!o.parent) {
-            const [selection] = await a.adapters.storage.scan(binding.sessionKey, {
-              type: ['session/start', 'x/core/preset-switch'],
-              order: 'desc',
-              limit: 1,
-            })
-            if (selection) {
-              const data = selection.data as { preset?: unknown; to?: unknown } | null
-              const persisted = selection.type === 'session/start' ? data?.preset : data?.to
-              if (typeof persisted !== 'string')
-                throw new HostError('E_PRESET_UNSUPPORTED', 'persisted sandbox preset is malformed')
-              if (!presetNameAllowed(profile, persisted))
-                throw new HostError('E_PRESET_UNSUPPORTED', 'persisted sandbox preset is no longer allowed')
-              // The level is recorded once, at session/start; a later switch cannot change it.
-              const [start] = await a.adapters.storage.scan(binding.sessionKey, {
-                type: 'session/start',
-                limit: 1,
-              })
-              const recorded = (start?.data as { permission?: unknown } | null | undefined)?.permission
-              o = reopenSelection(o, persisted, recorded)
-            }
-          }
-          const runtimeSelection = sessionSelection(profile, {
-            ...(inheritedView ? { parent: inheritedView } : {}),
-            ...(o.preset !== undefined ? { preset: o.preset } : {}),
-            ...(o.permission !== undefined ? { permission: o.permission } : {}),
-            ...(o.defaultPermission !== undefined ? { defaultPermission: o.defaultPermission } : {}),
-          })
-          const resolvedPreset = resolvePreset(runtimeSelection.name, a.presets, {
-            ...a.sessionPresetLimits(),
-            ...(runtimeSelection.permission ? { permission: runtimeSelection.permission } : {}),
-            ...(runtimeSelection.fallback ? { carry: runtimeSelection.fallback } : {}),
-          })
-          const authority = o.roleDelegation ? roleAuthority(o.roleDelegation) : undefined
-          const runtimePreset = roleWorkspacePreset(resolvedPreset.doc, authority)
-          const origin = {
-            chain: resolvedPreset.chain,
-            ...(resolvedPreset.permission ? { permission: resolvedPreset.permission } : {}),
-          }
-          const runtime = await workspaceRuntimes.open(binding, (invocation) =>
-            openWorkspaceRuntime(binding, runtimePreset, invocation, authority?.filesystem, origin),
+          const bound = await openBoundWorkspace(
+            a,
+            profile,
+            o,
+            workspaceRuntimes,
+            opts.openWorkspaceRuntime ?? a.openWorkspaceRuntime,
+            settleRecoveryTools,
           )
-          workspace = Object.freeze({
-            runtime,
-            lifecycle: workspaceRuntimes.lifecycle(binding.sessionKey),
-            children: workspaceRuntimes,
-            invocation: workspaceRuntimes.invocation(binding.sessionKey),
-          })
+          o = bound.options
+          workspace = bound.workspace
+          originalPermission = bound.originalPermission
         } else if (o.parent && !o.binding) {
           const childKey = o.key
           if (!childKey)
@@ -687,7 +667,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         }
         let s: HostSession
         try {
-          s = await openSession(profile, a, o, audit, workspace)
+          s = await openSession(profile, a, o, audit, workspace, settleRecoveryTools)
           try {
             await computerUse?.setSessionYolo({ key: s.key, lane: s.lane }, s.yolo)
           } catch (error) {
@@ -756,19 +736,29 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         )
         ;(s as HostSession & { close: () => Promise<void> }).close = async () => {
           try {
-            await background.close()
-            await expiry.close()
+            try {
+              if (o.resumePermission) await endPermissionResume(s, o.resumePermission)
+            } finally {
+              await background.close()
+              await expiry.close()
+            }
           } finally {
             try {
-              await a.unbindRuntimeSession(s.key)
-              await close()
+              try {
+                await a.unbindRuntimeSession(s.key)
+              } finally {
+                await close()
+              }
             } finally {
               offObservation()
               sessions.delete(s)
+              if (o.resumePermission && resumeKey) permissionBoundKeys.delete(resumeKey)
             }
           }
         }
         try {
+          if (o.resumePermission)
+            await auditPermissionResume(s, o.resumePermission, originalPermission, o.permission)
           await a.bindRuntimeSession(s.key, s.preset.name)
         } catch (error) {
           await s.close()
@@ -780,8 +770,10 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
             detail: { reason: 'closed-during-open' },
           })
         }
+        admittedPermission = true
         return s
       } finally {
+        if (!admittedPermission && o.resumePermission && resumeKey) permissionBoundKeys.delete(resumeKey)
         pendingSessionOpens.delete(opening)
         finishOpening()
       }
@@ -793,11 +785,10 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         throw new HostError('E_DEP_MISSING', `session ${sessionKey} is not open`, {
           detail: { sessionKey, reason: 'session-not-open' },
         })
-      const resolved = validatePresetSwitch(profile, a, name, session.preset.permission)
-      assertSandboxUnchanged(a, session.preset, resolved, name)
+      const resolved = resolveSessionPresetSwitch(profile, a, name, session)
       if (profile.composition)
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
-      return session.setPreset(resolved.view)
+      return applySessionPresetSwitch(a, session, resolved)
     },
     extensions: () => a.extensionStatus(),
     reloadEcosystemExtension: (id, freshInit) => {
@@ -842,10 +833,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
         assertCompositionCompatible(a.compositionForPreset(), a.compositionForPreset(name))
       // With a session named, the caller applies the result to it in process, so the session's own
       // permission carries over and the sandbox comparison runs here rather than only in the worker.
-      const session = sessionKey ? a.kernel.get(sessionKey) : undefined
-      const resolved = validatePresetSwitch(profile, a, name, session?.preset.permission)
-      if (session) assertSandboxUnchanged(a, session.preset, resolved, name)
-      return resolved
+      return resolveSessionPresetSwitch(profile, a, name, sessionKey ? a.kernel.get(sessionKey) : undefined)
     },
     validateModelSwitch: (sel) => validateModelSwitch(profile, a, sel),
     close() {
@@ -856,7 +844,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
       closePromise = closeHost(a, sessions, {
         timeoutMs,
         audit,
-        pendingOpenings: [...pendingSessionOpens, modelApplication],
+        pendingOpenings: [...pendingSessionOpens.keys(), modelApplication],
         backgroundDrains: [childDrain],
         beforeRollback: async () => {
           workspaceRuntimes.beginClose()

@@ -15,7 +15,10 @@ import {
 } from 'node:fs'
 import { open, rename } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { canonicalWriteMethod, filePath } from './canonical-path.js'
+import { fdOutputMethods, type NativeFdOutput } from './fd-output.js'
 import { nativeLoadError } from './native-error.js'
+import { darwin, linux, windows } from './native-platform.js'
 
 export { NODE_MEMORY_FLAGS, withNodeMemoryFlags } from '../runtime/node-flags.mjs'
 export { nodeArtifactGcPreparationRuntime } from './artifact-gc-preparation.js'
@@ -23,20 +26,26 @@ export { commandPath } from './command-path.js'
 export { replacePublishedFileSync, retryWindowsBusySync } from './durable-replace.js'
 export { trimNativeHeap } from './native-heap.js'
 
-import { dirname, isAbsolute, join, parse, resolve, toNamespacedPath } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import * as durable from './durable-replace.js'
 import { syncTreeBatched } from './tree-sync.js'
 import type { PipeReservation } from './windows-pipe-listener.js'
 import type { OwnedPipe } from './windows-pipe-stream.js'
 
-const windows = process.platform === 'win32' // guards-allow-platform: shared system leaf, independent of Host.
-const darwin = process.platform === 'darwin' // guards-allow-platform: shared system leaf, independent of Host.
-const linux = process.platform === 'linux' // guards-allow-platform: shared system leaf, independent of Host.
-type Native = {
+export const {
+  getFdBlocking,
+  getPipeQueuedBytes,
+  setFdBlocking,
+  linuxPipeOutputSupport,
+  tryWritePipeNonBlocking,
+  tryWriteSocketNonBlocking,
+} = fdOutputMethods(native)
+type Native = NativeFdOutput & {
   openLoopbackListener?(ipv6: boolean): { fd: number; port: number }
   openUnixListener?(path: string): number
   openCanonicalFile?(path: string): number
+  openCanonicalExistingFile?(path: string): number
   openCanonicalWritableFile?(path: string): number
   openCanonicalExclusiveFile?(path: string): number
   canonicalFs?(operation: string, path: string, recursive: boolean, mode: number): Promise<unknown>
@@ -65,6 +74,7 @@ type Native = {
   createPrivateDirectory(path: string): void
   deletePrivateArtifact(root: string, relativePath: string, sha256: string): bigint
   renameWriteThrough(from: string, to: string): void
+  hasStableAncestorDacl?(path: string): boolean
   hasPrivateDacl(path: string): boolean
   syncDirectory(path: string): void
   processStartTime(pid: number): string | null
@@ -574,17 +584,6 @@ export function windowsEnsurePrivateDirectorySync(path: string): void {
     windowsProtectPrivateDirectorySync,
   )
 }
-function filePath(path: string): string {
-  if (
-    typeof path !== 'string' ||
-    !isAbsolute(path) ||
-    path.includes('\0') ||
-    (!windows && /\p{Surrogate}/u.test(path)) ||
-    (windows && (parse(path).root.length < 2 || /^\\\\[?.]\\/.test(path) || /:/.test(path.slice(2))))
-  )
-    throw Object.assign(new TypeError('Expected an absolute filesystem path'), { code: 'EINVAL' })
-  return windows ? toNamespacedPath(path) : path
-}
 
 /** Creates exclusively with private permissions; caller must close the returned Node fs descriptor. */
 export function createPrivateFileSync(path: string): number {
@@ -630,6 +629,10 @@ export function createPrivateDirectorySync(path: string): void {
   const target = filePath(path)
   if (windows) native().createPrivateDirectory(target)
   else mkdirSync(target, { mode: 0o700 })
+}
+/** Inspect the effective DACL of this directory without changing its security descriptor. */
+export function windowsHasStableAncestorDaclSync(path: string): boolean {
+  return windows && native().hasStableAncestorDacl?.(filePath(path)) === true
 }
 /** Checks this object only. Parent traversal/ownership checks remain the caller's responsibility. */
 export function hasPrivateDaclSync(path: string): boolean {
@@ -907,8 +910,8 @@ export function listCanonicalDirectorySync(path: string): string[] {
 }
 
 /** Open without truncating; callers write and close this descriptor, never reopen the path. */
-export function openCanonicalWritableFileSync(path: string, exclusive = false): number {
-  const implementation = exclusive ? native().openCanonicalExclusiveFile : native().openCanonicalWritableFile
+export function openCanonicalWritableFileSync(path: string, exclusive: boolean | 'existing' = false): number {
+  const implementation = native()[canonicalWriteMethod(exclusive)]
   if (!implementation)
     throw Object.assign(new Error('Safe canonical write is unavailable'), { code: 'ENOSYS' })
   return implementation(filePath(path))

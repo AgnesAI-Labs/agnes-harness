@@ -16,6 +16,7 @@ export type InvocationOutcome =
       stop: boolean
       retryable: boolean
       cooldown?: boolean
+      retryAfterMs?: number
     }
 
 /** Read status with the local id; prepared/accounting ids are owned and namespaced by Core. */
@@ -88,6 +89,9 @@ export async function runInvocation(input: {
       reason: result.status === 'failed' && result.reason === 'deadline' ? 'timeout' : 'error',
       stop: false,
       retryable: result.status === 'failed' && result.retryable,
+      ...(result.status === 'failed' && result.retryAfterMs !== undefined
+        ? { retryAfterMs: result.retryAfterMs }
+        : {}),
       cooldown: result.status === 'failed' && result.reason === 'adapter-error' && !result.retryable,
     }
   const answers = target.native ? parseNativeAnswers(result.json, part) : parseAnswers(result.text, part)

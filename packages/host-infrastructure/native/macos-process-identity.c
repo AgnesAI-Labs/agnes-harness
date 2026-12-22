@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <uuid/uuid.h>
@@ -59,6 +60,11 @@ int main(int argc, char **argv) {
      * expects (e.g. an SDK/kernel version mismatch); parsing partial memory as real fields would
      * be worse than refusing to answer. */
     return report_unknown("short-read");
+
+  if (info.pbi_status == SZOMB) {
+    printf("dead\n");
+    return 1;
+  }
 
   char boot_session[37];
   memset(boot_session, 0, sizeof(boot_session));

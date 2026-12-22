@@ -11,6 +11,7 @@ export async function installAgentSource(page: Page, client: NodeClient, directo
   // Establish the resident worker generation before the UI captures its activation baseline.
   await client.call('_agnes/v1/channels.catalog', {}, { timeoutMs: 120_000 })
   await homePage(page, 'plugins')
+  await page.getByTestId('plugin-add-more').click()
   await page.getByTestId('plugin-install-source').click()
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')

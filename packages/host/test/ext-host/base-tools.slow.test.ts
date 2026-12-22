@@ -494,6 +494,7 @@ describe('a host assembled from a profile naming @agnes/base', () => {
         'read',
         'shell',
         'todo',
+        'update_plan',
         'write',
       ])
       expect(namesFrom('agnes/tools-search')).toEqual(['find', 'grep', 'ls'])
@@ -1309,21 +1310,59 @@ describe('a host assembled from a profile naming @agnes/base', () => {
     }
   })
 
+  it('keeps unconfigured media tools out of discovery even without a published session scope', async () => {
+    const dataDir = scratch()
+    const provider = new ScriptedProvider({
+      models: [fakeModel({ route: 'gw', id: 'm1' })],
+      scripts: [
+        callTool('tool_search', { query: 'generate_image' }),
+        callTool('tool_describe', { name: 'generate_video' }),
+        say('Done'),
+      ],
+    })
+    const { host } = await createTestHost({
+      dataDir,
+      packageDirs: { '@agnes/base': baseDir },
+      currentRuntime: { current: () => undefined },
+      provider,
+      disableSessionTitle: true,
+    })
+    try {
+      const session = await host.createSession({ cwd: dataDir })
+      await session.enqueue('next-turn', {
+        content: [{ type: 'text', text: 'Find the tools' }],
+        actor: session.d.actor,
+      })
+      await session.run({ until: 'idle', signal: new AbortController().signal })
+      const results = provider.calls.at(-1)?.messages.filter((message) => message.role === 'tool_result')
+      expect(results).toHaveLength(2)
+      expect(JSON.stringify(results?.[0])).not.toContain('generate_image')
+      expect(JSON.stringify(results?.[1])).toContain('unknown tool: generate_video')
+      for (const request of provider.calls) {
+        expect(request.tools.map((tool) => tool.name)).not.toContain('generate_image')
+        expect(request.tools.map((tool) => tool.name)).not.toContain('generate_video')
+      }
+    } finally {
+      await host.close()
+    }
+  })
+
   it('disposes them on close, leaving the registry empty', async () => {
     const { host } = await createTestHost({
       dataDir: scratch(),
       packageDirs: { '@agnes/base': baseDir },
     })
     // The skills extension is loaded but inert until a daemon worker supplies a private runtime
-    // snapshot, and this host does not load code-mode. Count: tools-core 7, tools-search 3,
+    // snapshot, and this host does not load code-mode. Count: tools-core 8, tools-search 3,
     // tools-web 1 (web_search waits for a usable search provider), interaction 1, intelligent-ui 5, deliverables 1, media-gen 2, jobs 10, compaction 1,
     // refine 3 (registered; offered only to sessions that run task experience), subagent 12,
     // mcp-search 2, computer-use 1, plugin-creator 6, exit_plan_mode, and the three stable MCP
-    // resource tools, workflow and workflow_status, session-query 6, two goal tools, and the four
-    // schedule reminders, plus the LSP diagnostics tool.
-    expect(host.kernel.tools.size).toBe(74)
+    // resource tools, workflow and workflow_status, session-query 7 (including session_ref_read),
+    // two goal tools, and the four schedule reminders, plus the LSP diagnostics tool.
+    expect(host.kernel.tools.size).toBe(76)
     for (const name of [
       'lsp_diagnostics',
+      'session_ref_read',
       'generate_image',
       'generate_video',
       'memory_recall',
@@ -1715,8 +1754,8 @@ describe('a host assembled from a profile naming @agnes/base', () => {
           .snapshot()
           .entries('tool_call')
           .map((entry) => entry.meta.source),
-        // heads-up only observes tool calls (it always answers allow); hooks-runner is the one that blocks.
-      ).toEqual(['agnes/hooks-runner', 'agnes/heads-up'])
+        // The channel hook only gates channel posts, and heads-up only observes tool calls.
+      ).toEqual(['host/session-channels', 'agnes/hooks-runner', 'agnes/heads-up'])
       const session = await host.createSession({ cwd: dataDir })
       const payload = {
         toolUseId: 'tool-1',

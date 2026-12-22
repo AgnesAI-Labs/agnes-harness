@@ -17,6 +17,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createPrivateDirectorySync, createPrivateFileSync, renameWriteThroughSync } from '@agnes/system-node'
+import { authorizedDriverCommand } from './dispatch-authorization.js'
 import type { ComputerUseDriverLock } from './driver-lock.js'
 import type { VerifiedMacOSComputerUseDriver } from './macos-driver-backend.js'
 import {
@@ -80,8 +81,8 @@ function selectedArtifact(lock: ComputerUseDriverLock) {
 async function inspect(archive: string) {
   const options = { timeout: 20_000, maxBuffer: 128 * 1024, env: { PATH: '/usr/bin:/bin' } }
   const [names, verbose] = await Promise.all([
-    execute('/usr/bin/tar', ['-tzf', archive], options),
-    execute('/usr/bin/tar', ['-tvzf', archive], options),
+    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tzf', archive], options)),
+    authorizedDriverCommand(() => execute('/usr/bin/tar', ['-tvzf', archive], options)),
   ])
   return {
     names: names.stdout.trimEnd().split(/\r?\n/u),
@@ -90,10 +91,12 @@ async function inspect(archive: string) {
 }
 
 async function extract(archive: string, destination: string): Promise<void> {
-  await execute(
-    '/usr/bin/tar',
-    ['-xzf', archive, '-C', destination, '--no-same-owner', '--no-same-permissions'],
-    { timeout: 60_000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
+  await authorizedDriverCommand(() =>
+    execute(
+      '/usr/bin/tar',
+      ['-xzf', archive, '-C', destination, '--no-same-owner', '--no-same-permissions'],
+      { timeout: 60_000, maxBuffer: 64 * 1024, env: { PATH: '/usr/bin:/bin' } },
+    ),
   )
 }
 

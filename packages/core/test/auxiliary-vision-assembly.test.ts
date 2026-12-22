@@ -18,16 +18,14 @@ import { fakeProvider, sent, sentFor, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, noTimers, testFsOps } from './helpers/open-session.js'
 import { toolCallLookup } from './helpers/request-media-lookup.js'
+import { mediaPng } from './helpers/request-media-png.js'
 
-const jpeg = Uint8Array.from([
-  0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff,
-  0xd9,
-])
-const oversizedJpeg = Uint8Array.from(jpeg)
-oversizedJpeg[7] = 0
-oversizedJpeg[8] = 1
-oversizedJpeg[9] = 0x05
-oversizedJpeg[10] = 0xb1
+const screenshotLink = {
+  type: 'resource_link',
+  name: 'image',
+  mimeType: 'image/png',
+} as const
+
 const model = (id = 'vision'): ModelRecord => ({
   id,
   name: id,
@@ -75,7 +73,7 @@ const productionAdmission = mintAuxiliaryVisionProductionAdmission()
 
 async function media(
   sessionKey: string,
-  imageBytes: Uint8Array = jpeg,
+  imageBytes: Uint8Array = mediaPng,
   limits: typeof mediaLimits = mediaLimits,
 ) {
   const digest = sha256Hex(imageBytes)
@@ -100,7 +98,7 @@ async function media(
       toolUseId: 'call-1',
       content: [
         { type: 'text', text: '1: Save button' },
-        { type: 'resource_link', uri: `artifact://${digest}`, name: 'image', mimeType: 'image/jpeg' },
+        { ...screenshotLink, uri: `artifact://${digest}` },
       ],
       isError: false,
       enforcement: { level: 'full', scope: [] },
@@ -198,7 +196,8 @@ async function run(
 function delayedProvider(
   script: readonly Readonly<{ afterMs: number; event: InferenceEvent }>[],
   onReturn: () => void,
-): Provider & { calls: number } {
+) {
+  const started = iteratorReadSignal()
   const provider: Provider & { calls: number } = {
     calls: 0,
     models: () => [model()],
@@ -210,6 +209,7 @@ function delayedProvider(
           let index = 0
           return {
             next(): Promise<IteratorResult<InferenceEvent>> {
+              started.resolve()
               const item = script[index++]
               if (!item) return new Promise(() => undefined)
               return new Promise((resolve) => {
@@ -231,7 +231,7 @@ function delayedProvider(
       return hostileSyncReturn as unknown as AsyncIterable<InferenceEvent>
     },
   }
-  return provider
+  return Object.assign(provider, { started: started.promise })
 }
 
 describe('auxiliary vision production assembly', () => {
@@ -257,7 +257,7 @@ describe('auxiliary vision production assembly', () => {
     const first = await run(session, 'aux:turn-1')
     expect(first).toMatchObject({ ok: true, text: 'Save is visible' })
     expect(first.untrustedDerivedText).toContain('[untrusted auxiliary vision analysis]')
-    expect(first.untrustedDerivedText).not.toContain(jpeg.toString())
+    expect(first.untrustedDerivedText).not.toContain(mediaPng.toString())
     expect(provider.calls).toBe(1)
     expect(provider.requests[0]).toMatchObject({ slot: 'image', route: 'aux', model: 'vision', tools: [] })
     expect(provider.requests[0]?.messages[0]?.content.map((block) => block.type)).toEqual([
@@ -468,17 +468,17 @@ describe('auxiliary vision production assembly', () => {
     Object.assign(provider, { models: () => [model()], count })
     const { kernel, session: pending } = setup(provider, 'assembly-transform-failure')
     const session = await pending
-    const largerMediaLimits = {
+    // The media pass admits the full 16×16 screenshot. The auxiliary slot needs an 8×8 copy.
+    const sourceLimits = {
       ...mediaLimits,
-      maxDimensionPerImage: 1456,
-      maxPixelsPerImage: 2_000,
-      maxSelectedPixels: 2_000,
+      maxDimensionPerImage: 16,
+      maxPixelsPerImage: 256,
+      maxSelectedPixels: 256,
     }
-    const largerImageLimits = {
+    const targetLimits = {
       ...imageLimits,
-      maxDimensionPerImage: 1456,
-      maxPixelsPerImage: 2_000,
-      maxSelectedPixels: 2_000,
+      maxDimensionPerImage: 8,
+      maxPixelsPerImage: 64,
     }
     const proxyTrap = vi.fn(() => {
       throw new Error('Bearer sk-proxy-trap-secret')
@@ -488,6 +488,9 @@ describe('auxiliary vision production assembly', () => {
       new Proxy(Object.create(null), { getPrototypeOf: proxyTrap }),
     ]
     for (const [index, thrown] of failures.entries()) {
+      const transformImage = vi.fn(async () => {
+        throw thrown
+      })
       const outcome = await run(
         session,
         `aux:transform-${index}`,
@@ -495,15 +498,13 @@ describe('auxiliary vision production assembly', () => {
         { firstToken: 5_000, total: 30_000 },
         productionAdmission,
         {
-          imageBytes: oversizedJpeg,
-          mediaLimits: largerMediaLimits,
-          imageLimits: largerImageLimits,
-          transformImage: async () => {
-            throw thrown
-          },
+          mediaLimits: sourceLimits,
+          imageLimits: targetLimits,
+          transformImage,
         },
       )
       expect(outcome).toMatchObject({ ok: false, code: 'vision_unavailable' })
+      expect(transformImage).toHaveBeenCalledOnce()
     }
     expect(proxyTrap).not.toHaveBeenCalled()
     expect(count).not.toHaveBeenCalled()
@@ -568,6 +569,7 @@ describe('auxiliary vision production assembly', () => {
         ok: false,
         code: 'vision_unavailable',
       })
+      await provider.started
       await vi.advanceTimersByTimeAsync(1_001)
       await checked
       expect(returned).toHaveBeenCalledOnce()
@@ -603,6 +605,7 @@ describe('auxiliary vision production assembly', () => {
         ok: false,
         code: 'vision_unavailable',
       })
+      await provider.started
       await vi.advanceTimersByTimeAsync(1_001)
       await checked
       expect(returned).toHaveBeenCalledOnce()
@@ -772,3 +775,11 @@ describe('auxiliary vision production assembly', () => {
     }
   })
 })
+
+function iteratorReadSignal() {
+  let resolve!: () => void
+  const promise = new Promise<void>((ready) => {
+    resolve = ready
+  })
+  return { promise, resolve }
+}

@@ -1,7 +1,9 @@
 import {
   Button,
   createSelectPicker,
+  fallbackT,
   renderRegion,
+  reportSuccess,
   Segmented,
   SettingsState,
   setSettingsSelectOptions,
@@ -11,6 +13,7 @@ import { tr } from './locale-bridge.js'
 import {
   applyLocaleText,
   isUiLocale,
+  LOCALE_STORAGE_KEY,
   syncLocaleRadios,
   UI_LOCALE_NAMES,
   UI_LOCALES,
@@ -19,15 +22,23 @@ import {
 import {
   applyFontScale,
   applyTheme,
+  applyThemePalette,
+  FONT_SCALE_STORAGE_KEY,
   type FontScaleRoot,
   isFontScale,
+  isThemePalette,
   isThemePreference,
+  PALETTE_STORAGE_KEY,
+  type PaletteRoot,
   readFontScale,
+  readThemePalette,
   readThemePreference,
   resolveTheme,
   systemPrefersDark,
+  THEME_STORAGE_KEY,
   type ThemeRoot,
   writeFontScale,
+  writeThemePalette,
   writeThemePreference,
 } from './theme.js'
 
@@ -37,6 +48,7 @@ export type AppearanceController = {
 }
 
 const THEME_INPUT = 'input[name="agnes-theme"]'
+const PALETTE_INPUT = 'input[name="agnes-palette"]'
 const FONT_SCALE_INPUT = 'input[name="agnes-font-scale"]'
 const LOCALE_INPUT = 'input[name="agnes-locale"]'
 
@@ -56,13 +68,22 @@ export type AppearanceLocale = {
  */
 export function bindAppearance(options: {
   scope: ParentNode
-  root: ThemeRoot & FontScaleRoot
+  root: ThemeRoot & FontScaleRoot & Partial<PaletteRoot>
   storage: Pick<Storage, 'getItem' | 'setItem'>
   prefersDark?: () => boolean
   locale?: AppearanceLocale
 }): AppearanceController {
   const prefersDark = options.prefersDark ?? (() => systemPrefersDark(globalThis))
+  const saved = (key: string, value: string) => {
+    try {
+      if (options.storage.getItem(key) === value)
+        reportSuccess('settings:appearance', fallbackT('ui.settingsSaved'))
+    } catch {
+      // The setting still applies for this visit when preferences cannot be written.
+    }
+  }
   const themeInputs = [...options.scope.querySelectorAll<HTMLInputElement>(THEME_INPUT)]
+  const paletteInputs = [...options.scope.querySelectorAll<HTMLInputElement>(PALETTE_INPUT)]
   const fontScaleHost = options.scope.querySelector<HTMLElement>('#font-scale-choices')
   const fontScaleInputs = [...options.scope.querySelectorAll<HTMLInputElement>(FONT_SCALE_INPUT)]
   const localeInputs = [...options.scope.querySelectorAll<HTMLInputElement>(LOCALE_INPUT)]
@@ -80,6 +101,8 @@ export function bindAppearance(options: {
   const sync = (): void => {
     const theme = readThemePreference(options.storage)
     for (const input of themeInputs) input.checked = input.value === theme
+    const palette = readThemePalette(options.storage)
+    for (const input of paletteInputs) input.checked = input.value === palette
     const scale = readFontScale(options.storage)
     for (const input of fontScaleInputs) input.checked = input.value === scale
     if (fontScaleHost)
@@ -99,6 +122,7 @@ export function bindAppearance(options: {
             writeFontScale(options.storage, value)
             applyFontScale(options.root, value)
             sync()
+            saved(FONT_SCALE_STORAGE_KEY, value)
           },
         }),
       )
@@ -123,6 +147,17 @@ export function bindAppearance(options: {
       applyTheme(options.root, resolveTheme(input.value, prefersDark()))
       // The client-modules ThemeService subscribes to this event without changing this module's internal state shape.
       window.dispatchEvent(new CustomEvent('agnes:theme-changed'))
+      saved(THEME_STORAGE_KEY, input.value)
+    })
+  }
+
+  for (const input of paletteInputs) {
+    input.addEventListener('change', () => {
+      if (!input.checked || !isThemePalette(input.value)) return
+      writeThemePalette(options.storage, input.value)
+      applyThemePalette(options.root, input.value)
+      window.dispatchEvent(new CustomEvent('agnes:theme-changed'))
+      saved(PALETTE_STORAGE_KEY, input.value)
     })
   }
 
@@ -131,6 +166,7 @@ export function bindAppearance(options: {
       if (!input.checked || !isFontScale(input.value)) return
       writeFontScale(options.storage, input.value)
       applyFontScale(options.root, input.value)
+      saved(FONT_SCALE_STORAGE_KEY, input.value)
     })
   }
 
@@ -139,13 +175,16 @@ export function bindAppearance(options: {
       if (!input.checked || !isUiLocale(input.value) || !options.locale) return
       options.locale.select(input.value)
       sync()
+      saved(LOCALE_STORAGE_KEY, input.value)
     })
   }
 
   localeSelect?.addEventListener('change', () => {
     if (!isUiLocale(localeSelect.value) || !options.locale) return
-    options.locale.select(localeSelect.value)
+    const value = localeSelect.value
+    options.locale.select(value)
     sync()
+    saved(LOCALE_STORAGE_KEY, value)
   })
 
   sync()

@@ -72,6 +72,43 @@ function mk(
 const run = () => ({ signal: new AbortController().signal, toolNames: [] })
 
 describe('createProvider', () => {
+  it('refuses a gated call before an adapter without a physical send hook starts', async () => {
+    const { provider } = mk()
+    const events = await collect(
+      provider.infer(body(), {
+        ...run(),
+        beforePhysicalSend: async () => {
+          throw new Error('unsupported route ran')
+        },
+      }),
+    )
+    expect(events).toMatchObject([{ type: 'error', code: 'AUTH', retryable: false }])
+  })
+
+  it('releases terminal delivery when a passive trace finish stalls and the caller cancels', async () => {
+    const controller = new AbortController()
+    let finishing!: () => void
+    const entered = new Promise<void>((resolve) => {
+      finishing = resolve
+    })
+    const { provider } = mk(undefined, {
+      trace: {
+        begin: async () => ({
+          id: 'test',
+          event() {},
+          wire: async () => {},
+          finish: async () => {
+            finishing()
+            return new Promise<void>(() => {})
+          },
+        }),
+      },
+    })
+    const result = collect(provider.infer(body(), { signal: controller.signal, toolNames: [] }))
+    await entered
+    controller.abort()
+    expect((await result).at(-1)).toMatchObject({ type: 'done' })
+  })
   it.each([false, true])(
     'measures capture, dispatch, visible output and cleanup (capture failure: %s)',
     async (failCapture) => {
@@ -468,11 +505,38 @@ describe('createProvider', () => {
 
   it('encodes an abort as a non-retryable ABORTED error', async () => {
     const ac = new AbortController()
-    const { provider } = mk(() => {
-      ac.abort()
-      throw new Error('aborted')
+    const observed: string[] = []
+    const { provider, adapter } = mk(undefined, {
+      trace: {
+        begin: async () => ({
+          id: 'fixture',
+          wire: async () => {},
+          event() {},
+          attempt: async (event) => {
+            observed.push(event.status)
+            if (event.status === 'cancelled') await new Promise<void>(() => {})
+          },
+          finish: async () => {
+            observed.push('finish')
+            await new Promise<void>(() => {})
+          },
+        }),
+      },
     })
+    adapter.stream = async function* (_route, _request, opts) {
+      const attempt = {
+        attemptId: 'fixture',
+        index: 0,
+        adapter: { id: 'fake', version: null, api: 'custom', endpoint: null },
+      }
+      await opts.reportAttempt?.({ ...attempt, status: 'sent' })
+      yield { type: 'text_delta', delta: 'before cancellation' }
+      ac.abort()
+      await opts.reportAttempt?.({ ...attempt, status: 'cancelled' })
+      throw new Error('aborted')
+    }
     const events = await collect(provider.infer(body(), { signal: ac.signal, toolNames: [] }))
+    expect(observed).toEqual(['sent', 'cancelled', 'finish'])
     expect(events.at(-1)).toMatchObject({
       type: 'error',
       reason: 'aborted',
@@ -804,7 +868,7 @@ describe('the stamp carries the contract in force', () => {
   it('echoes the contract id and the prefix hash the store reports for it', async () => {
     const store: ContractStore = {
       prefixHash: (id) => (id === 'minimal-rl@1' ? 'c'.repeat(64) : null),
-      prefixBytes: () => new Uint8Array(),
+      prefixBytes: () => new TextEncoder().encode('c'.repeat(2048)),
       tools: () => [],
       syntax: () => ({ toolCallFormats: ['native'] }),
     }
@@ -813,6 +877,11 @@ describe('the stamp carries the contract in force', () => {
       routes: [gwRoute],
       models: { gw: [fakeModel({ id: 'flash', route: 'gw', contract_id: 'minimal-rl@1' })] },
     })
+    let measured: RequestBody | undefined
+    adapter.count = async (_route, req) => {
+      measured = req
+      return { source: 'provider', boundHash: req.derivedHash, tokens: 42 }
+    }
     const provider = createProvider({
       adapters: [adapter],
       routes: table,
@@ -820,7 +889,21 @@ describe('the stamp carries the contract in force', () => {
       secrets: () => 'sk',
       clock: () => 1000,
     })
-    const under = await collect(provider.infer(body({ contractId: 'minimal-rl@1' }), run()))
+    adapter.localBounds = (_route, prefixed) => ({
+      inputTokens: Buffer.byteLength(prefixed.system) + 24,
+      requestBytes: Buffer.byteLength(JSON.stringify(prefixed)),
+    })
+    expect(provider.localBounds!(body({ contractId: 'minimal-rl@1', system: 'x' }))?.inputTokens).toBe(
+      2050 + 24,
+    )
+    const request = body({
+      contractId: 'minimal-rl@1',
+      sections: [{ id: 'task', order: 1, source: 'test', text: 'sys' }],
+    })
+    await provider.count!(request, run())
+    const under = await collect(provider.infer(request, run()))
+    expect(measured?.sections?.map((s) => s.id)).toEqual(['model:contract', 'task'])
+    expect(adapter.calls[0]?.req).toEqual(measured)
     const stamp = (under[0] as Extract<InferenceEvent, { type: 'sent' }>).stamp
     expect(stamp.contract_id).toBe('minimal-rl@1')
     expect(stamp.prompt_prefix_hash).toBe('c'.repeat(64))
@@ -929,6 +1012,25 @@ describe('runInference', () => {
 // The decode chain runs here, not in each adapter, so an answer that spelled its reasoning or its
 // call into the text stream is read the same way whichever wire protocol carried it.
 describe('the decode chain sits between the adapter and the caller', () => {
+  it('checks the protected raw byte budget before retaining an unclosed capture', async () => {
+    const { provider } = mk(() => [
+      { type: 'text_delta', delta: '<think>' },
+      ...Array.from({ length: 100 }, () => ({ type: 'text_delta' as const, delta: '界'.repeat(256) })),
+      { type: 'done', reason: 'stop' },
+    ])
+    let bytes = 0
+    const events = await collect(
+      provider.infer(body(), {
+        ...run(),
+        checkPrivateDelta(_stream, delta) {
+          bytes += Buffer.byteLength(delta)
+          if (bytes > 65536) throw new Error('limit')
+        },
+      }),
+    )
+    expect(events).toMatchObject([{ type: 'sent' }, { type: 'error', retryable: false }])
+    expect(bytes).toBeLessThanOrEqual(65536 + 768)
+  })
   it('routes adapter text through the chain and shares the ordinal sequence with native calls', async () => {
     const { provider } = mk(() => [
       { type: 'text_delta', delta: 'A<think>t</think>B' },

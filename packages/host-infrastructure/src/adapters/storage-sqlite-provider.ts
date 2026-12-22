@@ -33,6 +33,7 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
       ...(options.clock ? { clock: options.clock } : {}),
     })
     return {
+      contextV2: storage.contextV2,
       open: storage.open,
       commit: (key, tx) => storage.commit(key, tx as Parameters<StorageAdapter['commit']>[1]),
       renew: storage.renew,
@@ -55,11 +56,11 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
       reclaim: storage.crashReclaim,
       sqlite: { dialect: 'sqlite', tables: storage.tables },
       metadata: sqliteMetadata(storage.tables),
-    } satisfies PersistenceSessionStore
+    } satisfies PersistenceSessionStore & Pick<StorageAdapter, 'contextV2'>
   },
 })
 
-function sqliteMetadata(
+export function sqliteMetadata(
   tables: (owner: string) => TableStore,
 ): import('@agnes/extension-api').PersistenceMetadataPort {
   return {

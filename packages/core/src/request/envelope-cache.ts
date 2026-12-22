@@ -8,7 +8,7 @@
  * blocks, in the order it visited them — not one string, because a user message can carry more
  * than one wrapped block and each gets its own id (see `wrapUntrusted`'s `block` parameter).
  */
-export type EnvelopeCache = Map<string, readonly string[]>
+export type EnvelopeCache = Map<string, readonly { source: string; dataNote: boolean; text: string }[]>
 
 export function createEnvelopeCache(): EnvelopeCache {
   return new Map()

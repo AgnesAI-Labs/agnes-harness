@@ -125,6 +125,58 @@ describe('Channel SDK terminal recovery', () => {
     expect(order.indexOf('first:stop')).toBeLessThan(order.indexOf('second:start'))
     await supervisor.stop()
   })
+
+  it('preserves auth-expired without retiring or rebuilding when SDK closes during startup', async () => {
+    const order: string[] = []
+    let channelState: 'reconnecting' | 'auth-expired' | 'stopped' = 'reconnecting'
+    let finishStart: (() => void) | undefined
+    const firstClient = createFakeClient()
+    const first = {
+      client: firstClient,
+      runner: {
+        start: vi.fn(() => new Promise<void>((resolve) => (finishStart = resolve))),
+        stopIntake: vi.fn(() => {
+          order.push('first:stopIntake')
+        }),
+        stop: vi.fn(async () => {
+          channelState = 'stopped'
+          order.push('first:stop')
+        }),
+        status: () => ({
+          channel: channelState,
+          daemon: 'closed' as const,
+          sessions: 0,
+          degraded: [],
+        }),
+      },
+    }
+    const second = instance('second', order)
+    const create = vi.fn(async () => (create.mock.calls.length === 1 ? first : second))
+    const supervisor = createRunnerSupervisor(create, { warn: vi.fn() }, { wait: async () => undefined })
+
+    const start = supervisor.start()
+    await vi.waitFor(() => expect(first.runner.start).toHaveBeenCalledOnce())
+
+    // SDK closes BEFORE adapter transitions runner to auth-expired.
+    firstClient.emit('closed', { reason: 'eof' })
+    await Promise.resolve()
+
+    // Adapter now reports auth-expired and start() settles without retrying.
+    channelState = 'auth-expired'
+    finishStart?.()
+    await expect(start).resolves.toBeUndefined()
+
+    // Let any scheduled recovery microtasks run.
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(channelState).toBe('auth-expired')
+    expect(first.runner.stop).not.toHaveBeenCalled()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(second.runner.start).not.toHaveBeenCalled()
+
+    // Explicit shutdown still retires the auth-expired runner cleanly.
+    await supervisor.stop()
+    expect(first.runner.stop).toHaveBeenCalledOnce()
+  })
 })
 
 it.each(['recovery', 'shutdown'] as const)(

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { registerSessionSharing, ShareStore } from '@agnes/daemon-rpc/local/methods/session-share'
 import { MAX_FRAME_BYTES } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import { openTestHost, say } from '../../daemon-rpc/test/host.js'
@@ -74,6 +75,57 @@ function endpoint() {
   })
   return ep
 }
+it('checks a prepared share response at the Unix socket write after a concurrent revocation', async () => {
+  const ep = endpoint()
+  Object.assign(ep.conn, { initialized: true, authKind: 'jwt', credentialKind: 'jwt' })
+  const store = new ShareStore(Date.now)
+  try {
+    const { snapshot, token } = store.create('owned', [], 3600)
+    registerSessionSharing(ep, store, {
+      registry: {
+        require: () => {
+          throw Error('unused')
+        },
+      },
+      workspaceRoot: () => undefined,
+      extraRoots: () => [],
+      owner: () => {
+        throw Error('unused')
+      },
+    })
+    let markPrepared!: () => void, allowWrite!: () => void
+    const prepared = new Promise<void>((resolve) => {
+      markPrepared = resolve
+    })
+    const delivery = new Promise<void>((resolve) => {
+      allowWrite = resolve
+    })
+    const handle = ep.handle.bind(ep)
+    ep.handle = async (frame) => {
+      const response = await handle(frame)
+      markPrepared()
+      await delivery
+      return response
+    }
+    const w = await wire(ep)
+    w.client.write(
+      encodeFrame({
+        jsonrpc: '2.0',
+        id: 9,
+        method: '_agnes/v1/session.share.open',
+        params: { shareId: snapshot.shareId, token },
+      }),
+    )
+    await prepared
+    store.revoke('owned', snapshot.shareId)
+    allowWrite()
+    const response = await w.response(9)
+    expect(response).toMatchObject({ error: { code: -32006 } })
+    expect(response).not.toHaveProperty('result')
+  } finally {
+    store.dispose()
+  }
+})
 it('runs initialize/new/prompt through real socket, LocalEndpoint, Host and core', async () => {
   const h = await openTestHost({ script: [say('socket answer')] })
   cleanups.push(h.close)

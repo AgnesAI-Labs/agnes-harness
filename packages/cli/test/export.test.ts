@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createTestHost } from '@agnes/host/testkit'
@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { pendingDecision } from '../../core-ledger/testkit/decision.js'
 import { parseArgs } from '../src/args.js'
 import { exportSession, formatAgnes, readLedger, sanitizeExportValue } from '../src/commands/export.js'
+import { redactExportEvents } from '../src/commands/export-redaction.js'
 import { importFile } from '../src/commands/import.js'
 import { FakeEndpoint } from './fake-endpoint.js'
 import { memoryAdmission, openAdmittedSession } from './import-admission.js'
@@ -55,6 +56,9 @@ const TIMELINE: UITimeline = {
 const REQUEST_HASH = createHash('sha256').update('legitimate-request-432').digest('hex')
 const OPAQUE_EVENT_ID = '01J6Z14107653646ABCDEFGHJK'
 const TOOL_ID = 't428-493aca471666765577088665b167cd4d'
+const vendorFixtures = ['github_pat_', 'npm_', 'hf_', 'sk_live_'].map(
+  (prefix) => prefix + 'SyntheticFixtureOnly'.repeat(2),
+)
 function roundTripEvents(): EventEnvelope[] {
   const pii = `alice@example.com 13800138000 /workspace/private ${REQUEST_HASH} ${TOOL_ID}`
   const decision = pendingDecision(OPAQUE_EVENT_ID)
@@ -77,7 +81,7 @@ function roundTripEvents(): EventEnvelope[] {
         content: [
           {
             type: 'text',
-            text: pii,
+            text: pii + ' ' + vendorFixtures.slice(0, 3).join(' ') + ' sk_li',
             reference: {
               source: 'test',
               id: '13800138000',
@@ -86,6 +90,7 @@ function roundTripEvents(): EventEnvelope[] {
               truncated: false,
             },
           },
+          { type: 'text', text: vendorFixtures[3]!.slice(5) },
         ],
       },
     ],
@@ -172,6 +177,7 @@ function endpoint(
   events: EventEnvelope[] = EVENTS,
   timeline: UITimeline = TIMELINE,
   sessionId = SESSION_ID,
+  workspaceRoots?: string[],
 ): FakeEndpoint {
   let restored = false
   return new FakeEndpoint()
@@ -188,9 +194,9 @@ function endpoint(
       verifiedAtMs: 1,
     }))
     .on('session/load', (params) => {
-      expect(params).toEqual({ sessionId, cwd: '', mcpServers: [] })
+      expect(params).toMatchObject({ sessionId, cwd: '', mcpServers: [] })
       restored = true
-      return {}
+      return workspaceRoots ? { _meta: { 'ai.agnes.harness': { workspaceRoots } } } : {}
     })
     .on('_agnes/v1/session.attach', (params, ep) => {
       expect(restored, 'cold session must be restored before attach').toBe(true)
@@ -290,6 +296,57 @@ describe('export', () => {
     }
   })
 
+  it('exports valid minimal messages and ignorable fallbacks when a custom replacement cannot stabilize', () => {
+    const events: EventEnvelope[] = [
+      { ...EVENTS[0]!, data: { content: [{ type: 'text', text: 'fixture-private' }] } },
+      { ...EVENTS[1]!, type: 'x/fixture/tool', ignorable: true, data: { value: 'fixture-private' } },
+    ]
+    const rules = {
+      secrets: true,
+      paths: false as const,
+      pii: true,
+      custom: [{ pattern: 'fixture-private', replace: 'fixture-private-more' }],
+    }
+    for (const actor of [
+      { ...ACTOR, id: '\u200b' },
+      { ...ACTOR, role: Array(9).fill('a@b.co').join(' ') },
+    ]) {
+      const source = { ...EVENTS[0]!, actor }
+      expect(validateEvent(source).ok).toBe(true)
+      const [safe] = redactExportEvents([source])
+      expect(validateEvent(safe).ok).toBe(true)
+      expect(safe?.actor.id).toBe('redacted')
+    }
+    const exported = redactExportEvents(events, rules)
+    expect(exported.map((row) => validateEvent(row).ok)).toEqual([true, true])
+    expect(exported[0]).toMatchObject({
+      id: events[0]!.id,
+      type: 'user/message',
+      data: { content: [{ type: 'text', text: '[REDACTED:unverified]' }] },
+    })
+    expect(exported[1]).toMatchObject({
+      id: events[1]!.id,
+      type: 'x/observability/redacted-event',
+      ignorable: true,
+    })
+    expect(JSON.stringify(exported)).not.toContain('fixture-private')
+  })
+
+  it('times out an idle replay and releases its subscription', async () => {
+    const ep = endpoint([]).on('_agnes/v1/session.attach', () => ({
+      generation: 1,
+      lastSeq: 1,
+      resolvedProfileHash: null,
+    }))
+    const client = await clientFor(ep)
+    try {
+      await expect(readLedger(client, SESSION_ID, 20)).rejects.toThrow('export ledger idle timeout')
+      expect(ep.calls.some((call) => call.method === '_agnes/v1/session.detach')).toBe(true)
+    } finally {
+      await client.close()
+    }
+  })
+
   it('finishes an empty ledger without waiting for an event that cannot arrive', async () => {
     const client = await clientFor(endpoint([]))
     try {
@@ -325,20 +382,63 @@ describe('export', () => {
     expect(formatAgnes([])).toHaveLength(0)
   })
 
-  it.each(['sharegpt', 'claude-code'] as const)(
+  it.each(['sharegpt', 'claude-code', 'agnes', 'html'] as const)(
     'redacts the %s sharing format before bridge conversion',
     async (format) => {
       const source = EVENTS[0]
       if (!source) throw new Error('export fixture is empty')
       const client = await clientFor(
-        endpoint([
-          {
-            ...source,
-            data: {
-              content: [{ type: 'text', text: 'mail alice@example.com under /workspace/private' }],
+        endpoint(
+          [
+            {
+              ...source,
+              data: {
+                content: [
+                  { type: 'text', text: 'mail alice@' },
+                  {
+                    type: 'text',
+                    text: 'example.com `/admitted/extra` at /admitted/primary. under /workspace/private with https://fixture-username:x@example.test and password="hidden phrase" agh_',
+                  },
+                  {
+                    type: 'text',
+                    text:
+                      'sk_joineddiagnosticvalue ' +
+                      vendorFixtures.slice(0, 3).join(' ') +
+                      ' sk_live_Synthetic',
+                  },
+                  { type: 'text', text: 'StripeTailFixtureOnly' },
+                ],
+              },
             },
-          },
-        ]),
+          ],
+          {
+            ...TIMELINE,
+            nodes: [
+              {
+                id: 'user-1',
+                kind: 'user',
+                seq: 1,
+                content: [
+                  { type: 'text', text: 'mail alice@' },
+                  {
+                    type: 'text',
+                    text: 'example.com `/admitted/extra` at /admitted/primary. /workspace/private agh_',
+                  },
+                  {
+                    type: 'text',
+                    text:
+                      'sk_joineddiagnosticvalue ' +
+                      vendorFixtures.slice(0, 3).join(' ') +
+                      ' sk_live_Synthetic',
+                  },
+                  { type: 'text', text: 'StripeTailFixtureOnly' },
+                ],
+              },
+            ],
+          } as UITimeline,
+          SESSION_ID,
+          ['/admitted/primary', '/admitted/extra'],
+        ),
       )
       let output = ''
       const io = {
@@ -350,13 +450,24 @@ describe('export', () => {
       }
       try {
         await exportSession(
-          parseArgs(['export', SESSION_ID, '--format', format]),
+          parseArgs(['export', SESSION_ID, ...(format === 'html' ? ['--html'] : ['--format', format])]),
           { cwd: '/workspace', io },
           client,
         )
         expect(output).toContain('[REDACTED:email]')
-        expect(output).toContain('<workspace>/private')
-        expect(output).not.toContain('alice@example.com')
+        expect(output).toContain(format === 'html' ? '&lt;workspace&gt;/private' : '<workspace>/private')
+        for (const raw of [
+          'alice@example.com',
+          '/admitted/extra',
+          '/admitted/primary',
+          'fixture-username',
+          'hidden',
+          'phrase',
+          'joineddiagnosticvalue',
+          ...vendorFixtures,
+          'StripeTailFixtureOnly',
+        ])
+          expect(output).not.toContain(raw)
         if (format === 'claude-code') expect(output).not.toContain('"cwd":"/workspace"')
         expect(io.stderr.write).not.toHaveBeenCalled()
       } finally {
@@ -393,6 +504,7 @@ describe('export', () => {
       await exportSession(parseArgs(['export', SESSION_ID]), { cwd: '/workspace', io }, client)
       const bytes = io.stdout.write.mock.calls[0]?.[0] as Uint8Array
       const output = new TextDecoder().decode(bytes)
+      for (const token of [...vendorFixtures, 'SyntheticFixtureOnly']) expect(output).not.toContain(token)
       // These same strings in user content and nested tool JSON remain subject to PII redaction.
       expect(output).not.toContain('alice@example.com')
       expect(output).not.toContain('13800138000')
@@ -673,12 +785,17 @@ describe('export', () => {
     const path = join(root, 'dump.agnes')
     writeFileSync(path, 'old')
     chmodSync(path, 0o644)
+    const alias = join(root, 'old-alias')
+    if (process.platform !== 'win32') linkSync(path, alias)
     const client = await clientFor()
     const io = { stdout: { write: vi.fn() }, stderr: { write: vi.fn() } }
     try {
       await exportSession(parseArgs(['export', SESSION_ID, '--raw', '-o', path]), { cwd: root, io }, client)
       if (process.platform === 'win32') expect(hasPrivateDaclSync(path)).toBe(true)
-      else expect(statSync(path).mode & 0o777).toBe(0o600)
+      else {
+        expect(statSync(path).mode & 0o777).toBe(0o600)
+        expect(readFileSync(alias, 'utf8')).toBe('old')
+      }
       expect(readFileSync(path, 'utf8')).toContain('"type":"user/message"')
     } finally {
       await client.close()

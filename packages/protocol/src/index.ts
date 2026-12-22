@@ -1,7 +1,7 @@
 export type { ApplicationWorkbenchText } from '../gen/ts/extension-manifest.js'
 export type { DecisionPresentation, InputDeliverer, ToolPresentation } from '../gen/ts/session-v1.js'
 // jcs is the shared strict RFC 8785 serializer for SDK/daemon signature bytes; it does not replace core request hashing.
-export { type ValidatedRequestMedia, validateRequestMedia } from './request-media.js'
+export { deliveryDigest, type ValidatedRequestMedia, validateRequestMedia } from './request-media.js'
 export * from './session-title.js'
 export {
   isSkillBundleIgnored,
@@ -87,6 +87,7 @@ export type {
   ConfigOAuthPrompt,
   ConfigOAuthResult,
   ConfigProvider,
+  ConfigProvidersParams,
   ConfigProvidersResult,
   ConfigSaveInput,
   ConfigSnapshot,
@@ -138,10 +139,12 @@ export type {
   ModelRequestParams,
   ModelRequestResult,
   ModelRequestSnapshot,
+  ModelRetryAttempt,
   NewSessionMeta,
   PageSessionMeta,
   ParticipantListResult,
   ParticipantParams,
+  PermissionAdmission,
   PermissionWithdrawParams,
   PluginRuntimeStatusParams,
   PluginRuntimeStatusResult,
@@ -161,6 +164,7 @@ export type {
   RefinementSkillDraft,
   RefinementSkillsParams,
   RefinementSkillsResult,
+  ResumePermissionParams,
   SeqResult,
   SessionActivity,
   SessionActivityParams,
@@ -263,6 +267,13 @@ export type {
   SessionWorkspaceListResult,
   SessionWorkspaceReadParams,
   SessionWorkspaceReadResult,
+  ShareAuditEntry,
+  ShareAuditResult,
+  ShareCreateParams,
+  ShareCreateResult,
+  ShareOpenParams,
+  ShareRevokeParams,
+  ShareSnapshot,
   SlotFillView,
   SubmitParams,
   SurfacesMountsParams,
@@ -272,6 +283,9 @@ export type {
   SystemPromptSaveParams,
   SystemPromptSection,
   SystemPromptSnapshot,
+  TreeUsageChild,
+  TreeUsageResult,
+  TreeUsageTokens,
   UIHistoryCursor,
   UIHistoryInfo,
   UIHistoryPage,
@@ -296,6 +310,7 @@ export type {
   VoiceStatusResult,
   WorkspaceAddParams,
   WorkspaceAddResult,
+  WorkspaceEnsureParams,
   WorkspaceEntry,
   WorkspaceListParams,
   WorkspaceListResult,
@@ -304,6 +319,17 @@ export type {
   WorkspaceRevealParams,
   WorkspaceRevealResult,
 } from '../gen/ts/agnes-v1.js'
+export type {
+  ChannelAuthAccountMeta,
+  ChannelAuthCancelParams,
+  ChannelAuthCancelResult,
+  ChannelAuthPollParams,
+  ChannelAuthStartParams,
+  ChannelAuthStepResult,
+  ChannelAuthSubmitCodeParams,
+  ChannelCatalogResult,
+  InstalledChannelSummary,
+} from '../gen/ts/app-server.js'
 export type * from '../gen/ts/app-server-methods.js'
 export { APP_SERVER_SCHEMA } from '../gen/ts/app-server-schema.js'
 export type { Action, Decision, RowScope, Target } from '../gen/ts/authz.js'
@@ -337,6 +363,9 @@ export type {
   BundleLaunch,
   Capabilities,
   ClientContribution,
+  ClientHandoffActionId,
+  ClientHandoffDeclaration,
+  ClientHandoffDeclarations,
   DeclaredAgent,
   ExtensionManifest,
   HomeContributionDeclaration,
@@ -427,6 +456,14 @@ export type {
   ToolSchema,
 } from '../gen/ts/model.js'
 export type {
+  NavigationCardPayload,
+  NavigationCardSource,
+  NavigationCardTarget,
+  SessionNavigationCard,
+  SessionNavigationCardsParams,
+  SessionNavigationCardsResult,
+} from '../gen/ts/navigation-card.js'
+export type {
   PluginStreamClose,
   PluginStreamGrant,
   PluginStreamOpen,
@@ -498,6 +535,10 @@ export type {
   McpToolCatalogPage,
   McpToolDisclosure,
   McpToolPolicy,
+  McpToolReview,
+  McpToolReviewDigest,
+  McpToolReviewRecord,
+  McpToolReviews,
   McpToolsListParams,
   McpTrustSetParams,
   ProfileId,
@@ -566,6 +607,7 @@ export type {
   HarnessRefine,
   Inbox,
   InboxItem,
+  InlineToolImageSnapshot,
   JsonValue,
   OpState,
   Participant,
@@ -639,6 +681,7 @@ export { configurationRevision, JcsByteLimitError, jcs, jcsChunks, jcsWrite } fr
 export { DEFAULT_JSON_DATA_MAX_BYTES, inspectJsonData } from './json-data.js'
 export * from './loop-selection.js'
 export type * from './managed-input.js'
+export { expiryTime } from './memory-expiry.js'
 export * from './meta.js'
 export * from './method-tiers.js'
 export * from './methods.js'
@@ -656,6 +699,7 @@ export * from './methods.js'
 export { CURRENT_V, listMigrations, normalize, registerMigration, supportedVersions } from './migrate.js'
 export * from './model.js'
 export * from './model-slots.js'
+export * from './navigation-card.js'
 export * from './package-admin.js'
 export * from './package-admin-dtos.js'
 export {
@@ -691,6 +735,7 @@ export * from './runtime-admin.js'
 export * from './runtime-target-artifact.js'
 export type { RuntimeVersionQueryPort } from './runtime-version.js'
 export * from './schedules.js'
+export { SECRET_LIKE_PATTERN } from './secret-like.js'
 export * from './sequence.js'
 export { validateExtensionCall, validateExtensionCallError, validateServiceCapability } from './services.js'
 export * from './session-artifacts.js'
@@ -701,6 +746,7 @@ export {
   parseSystemPromptAppend,
   SYSTEM_PROMPT_APPEND_MAX,
 } from './session-composition.js'
+export * from './session-deliverables.js'
 export * from './session-environment.js'
 export * from './session-integrity.js'
 export * from './session-runtime.js'
@@ -716,11 +762,13 @@ export {
   AttachmentError,
   type AttachmentErrorCode,
   decodeAttachmentData,
+  decodeOriginalImage,
   decodeSafeImageBytes,
   decodeSafeImages,
   describeValidationErrors,
   isDateTime,
   modelImageInputError,
+  TOOL_IMAGE_ORIGINAL_LIMITS,
   toRpcError,
   USER_IMAGE_ORIGINAL_LIMITS,
   USER_MESSAGE_ATTACHMENT_LIMITS,

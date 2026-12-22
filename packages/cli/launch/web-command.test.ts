@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startupFailure } from '../src/commands/first-run-locales.js'
+import { BootError } from '../src/errors.js'
 import type { EnsureLocalBackendOptions, LocalBackend } from './backend.js'
 import { parseWebCommand, runWebCommand, type WebCommandIO } from './web-command.js'
 
@@ -115,6 +117,53 @@ describe('Web command launch contract', () => {
     expect(createServer).not.toHaveBeenCalled()
     expect(closeClient).toHaveBeenCalled()
   })
+
+  it('cancels desktop backend startup when the parent disconnects', async () => {
+    const parent = new AbortController()
+    const createServer = vi.fn()
+    const onWebServerReady = vi.fn()
+    const ensureBackend = vi.fn(async ({ signal }: EnsureLocalBackendOptions): Promise<LocalBackend> => {
+      parent.abort()
+      signal?.throwIfAborted()
+      throw new Error('Expected the desktop shutdown signal')
+    })
+    await runWebCommand([], {
+      resources,
+      desktopShutdown: parent.signal,
+      ensureBackend,
+      createServer,
+      onWebServerReady,
+    })
+    expect(ensureBackend).toHaveBeenCalledWith(expect.objectContaining({ signal: parent.signal }))
+    expect(createServer).not.toHaveBeenCalled()
+    expect(onWebServerReady).not.toHaveBeenCalled()
+  })
+
+  it('refuses to start the desktop runtime for a profile with no Web workbench', async () => {
+    const ensureBackend = vi.fn()
+    await expect(
+      runWebCommand([], {
+        resources,
+        desktopShutdown: new AbortController().signal,
+        composition: { surfaces: [] },
+        ensureBackend,
+      }),
+    ).rejects.toMatchObject({ code: 'E_DESKTOP_WEB_DISABLED' })
+    expect(ensureBackend).not.toHaveBeenCalled()
+  })
+
+  it('preserves the desktop port remediation across the Web startup boundary', async () => {
+    const env = { AGH_DESKTOP_CHILD: '1' }
+    const failure = await runWebCommand([], {
+      env,
+      resources,
+      desktopShutdown: new AbortController().signal,
+      ensureBackend: async () => {
+        throw new BootError('origin mismatch', { code: 'E_DAEMON_WEB_ORIGIN_MISMATCH' })
+      },
+    }).catch((error) => error)
+    expect(startupFailure(failure, env)).toContain('AGH_DESKTOP_PORT')
+  })
   beforeEach(() => {
     mountCloseCalls = 0
   })
@@ -144,9 +193,12 @@ describe('Web command launch contract', () => {
     })
   })
 
-  it('forwards environment and cwd to the shared backend and closes only Web resources', async () => {
+  it.each(['CLI', 'desktop'] as const)('closes only Web resources on %s shutdown', async (launch) => {
     const signals = new EventEmitter()
+    const parent = new AbortController()
+    const daemonClose = vi.fn(async () => undefined)
     let received: Record<string, unknown> | undefined
+    let readyUrl: string | undefined
     let webClosed = false
     let clientClosed = false
     let output = ''
@@ -169,7 +221,7 @@ describe('Web command launch contract', () => {
         closeClient: async () => {
           clientClosed = true
         },
-        close: async () => undefined,
+        close: daemonClose,
       }
     }
     const createServer: NonNullable<WebCommandIO['createServer']> = async (options) => {
@@ -190,7 +242,6 @@ describe('Web command launch contract', () => {
       // option and silently fall back to "no Surface is ever reachable".
       expect(options.mountProxy).toBeTypeOf('function')
       expect(options.surfaceMountsReady).toBeTypeOf('function')
-      setTimeout(() => signals.emit('SIGTERM'), 0)
       return {
         url: 'http://127.0.0.1:4181',
         close: async () => {
@@ -206,6 +257,12 @@ describe('Web command launch contract', () => {
       signals,
       ensureBackend,
       createServer,
+      ...(launch === 'desktop' ? { desktopShutdown: parent.signal } : {}),
+      onWebServerReady: (web) => {
+        readyUrl = web.url
+        if (launch === 'desktop') parent.abort()
+        else setTimeout(() => signals.emit('SIGTERM'), 0)
+      },
       write: (text) => {
         output += text
       },
@@ -221,13 +278,17 @@ describe('Web command launch contract', () => {
     })
     // The home rides in env; the backend resolves it, so no separate `home` is lifted out of it.
     expect(received).not.toHaveProperty('home')
+    expect(readyUrl).toBe('http://127.0.0.1:4181')
     expect(output).toBe(
-      'http://127.0.0.1:4181/\nHome: /tmp/agnes-launch-fixture\nProfile: local-dev\nDoctor: ready — agh doctor\n',
+      launch === 'desktop'
+        ? ''
+        : 'http://127.0.0.1:4181/\nHome: /tmp/agnes-launch-fixture\nProfile: local-dev\nDoctor: ready — agh doctor\n',
     )
     expect(output).not.toContain('#')
     expect(output).not.toContain('test-token-with-enough-entropy')
     expect(webClosed).toBe(true)
     expect(clientClosed).toBe(true)
+    expect(daemonClose).not.toHaveBeenCalled()
   })
 
   it('treats an unreachable daemon as an unavailable skin asset, not a launcher failure', async () => {

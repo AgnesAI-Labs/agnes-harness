@@ -18,6 +18,13 @@ const sealed = (adapters: FakeAdapter[]) => {
 }
 
 describe('registry', () => {
+  it('rejects an invalid tool-call format at assembly', () => {
+    const model = fakeModel({ id: 'm', route: 'r1', toolCallFormats: ['bad' as never] })
+    expect(() =>
+      sealed([new FakeAdapter({ id: 'a', routes: [decl('r1')], models: { r1: [model] } })]),
+    ).toThrow('CONTRACT_MISMATCH')
+  })
+
   it('maps routes to adapters and projects models', () => {
     const a = new FakeAdapter({
       id: 'a',

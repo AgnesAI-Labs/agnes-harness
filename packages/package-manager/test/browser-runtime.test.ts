@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest'
 const { BrowserRuntime } = await import(
   new URL('../bundled-plugins/browser/src/runtime.mjs', import.meta.url).href
 )
-const { browserHostKey } = await import(
+const { browserHostKey, requireBrowserSandboxUser } = await import(
   new URL('../bundled-plugins/browser/src/launcher.mjs', import.meta.url).href
 )
 const { browserUrl, browserInstructions, failure } = await import(
@@ -21,7 +21,9 @@ const { selectView: selectPinnedView } = await import(pinnedStreams.href)
 const { parameters } = await import(
   new URL('../bundled-plugins/browser/src/contracts.mjs', import.meta.url).href
 )
-const { main } = await import(new URL('../bundled-plugins/browser/index.mjs', import.meta.url).href)
+const { main, watchBrowserTool } = await import(
+  new URL('../bundled-plugins/browser/index.mjs', import.meta.url).href
+)
 const { interact, admitInteraction } = await import(
   new URL('../bundled-plugins/browser/src/interaction.mjs', import.meta.url).href
 )
@@ -671,11 +673,19 @@ it.each(['x64', 'arm64'])('rejects macOS 12 before selecting the %s browser payl
     expect.objectContaining({ code: 'UNSUPPORTED_MACOS' }),
   )
   expect(browserHostKey('darwin', cpu, '22.0.0')).toBe('darwin-' + cpu)
+  expect(() => requireBrowserSandboxUser('linux', 0)).toThrow('unprivileged Linux user')
+  expect(() => requireBrowserSandboxUser('linux', 1000)).not.toThrow()
   expect(browserHostKey('win32', 'x64', '10.0.26100')).toBe('win32-x64')
 })
 
 it('returns known open refusals as terminal results while preserving uncertain or operating-system failures', async () => {
   const { runtime, session } = fixture()
+  const available = new Set<string>()
+  const stop = watchBrowserTool(runtime, () => {
+    available.add('browser')
+    return () => available.delete('browser')
+  })
+  expect(available.size).toBe(0)
   const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>()
   main.apply({
     profileRuntime: { register: () => ({ get: async () => runtime }), streams: { register() {} } },
@@ -723,14 +733,18 @@ it('returns known open refusals as terminal results while preserving uncertain o
   expect(runtime.status()).toMatchObject({
     state: 'failed',
     errorCode: 'LAUNCH_FAILED',
-    error: expect.stringContaining('Try opening the address again'),
+    error: expect.stringContaining('Check the Chromium runtime and sandbox configuration'),
   })
+  expect(available.has('browser')).toBe(false)
   expect(runtime.status().error).not.toMatch(/browserType\.launch|Browser logs|\/private\/chrome/)
   expect(runtime.list(session)).toEqual([])
   await expect(open({ url: 'http://localhost:5173/' }, context)).resolves.toMatchObject({
     pageId: expect.any(String),
   })
   expect(runtime.status()).toMatchObject({ state: 'ready', errorCode: null, error: null })
+  expect(available.has('browser')).toBe(true)
+  stop()
+  expect(available.size).toBe(0)
   for (const error of [
     failure('UNCERTAIN', 'Inspect before retrying'),
     Object.assign(new Error('Pipe closed'), { code: 'EPIPE' }),

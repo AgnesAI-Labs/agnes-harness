@@ -4,17 +4,18 @@ import type { WorkspaceEntry } from '@agnes/protocol'
  * The user's own order of the projects inside the 项目 section. It lives in local storage like the
  * grouping and collapse records, so it survives reloads but stays on this computer. Saved entries
  * that no longer exist are kept in storage but ignored when rendering; a move rewrites the
- * effective order. The three sections themselves have one fixed order and cannot be moved.
+ * effective order. The sections have a fixed order and cannot be moved.
  */
-export type SidebarSectionId = 'pinned' | 'chats' | 'legacy-chats' | 'workspaces'
+export type SidebarSectionId = 'pinned' | 'chats' | 'channel-chats' | 'legacy-chats' | 'workspaces'
 
 export type DropPosition = 'before' | 'after'
 
-/** 置顶 → 项目 → 临时会话, always. */
+/** Channels follow the current Chats group. */
 export const SIDEBAR_SECTION_ORDER: readonly SidebarSectionId[] = [
   'pinned',
   'workspaces',
   'chats',
+  'channel-chats',
   'legacy-chats',
 ]
 

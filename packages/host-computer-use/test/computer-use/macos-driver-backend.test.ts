@@ -2,10 +2,61 @@ import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import type { ResolvedComputerUseProfile } from '@agnes/host-common/profile/types'
 import { expect, it, vi } from 'vitest'
 import {
+  authorizedComputerUseDispatch,
+  createComputerUseHostDispatchPort,
+} from '../../src/computer-use/host-dispatch.js'
+import {
   createMacOSComputerUseBackendProvider,
+  createMacOSComputerUseSessionRuntime,
   grantMacOSComputerUsePermissions,
   probeMacOSComputerUsePermissions,
 } from '../../src/computer-use/macos-driver-backend.js'
+
+it.each(['app launch', 'readiness probe'])('checks the invocation before the macOS %s', async (stage) => {
+  let authorized = true
+  const launch = vi.fn(async () => {
+    authorized = false
+  })
+  const ready = vi.fn(async () => {})
+  const runtime = createMacOSComputerUseSessionRuntime(
+    {
+      executablePath: '/fixture/driver',
+      version: 'fixture',
+      bundleId: 'fixture',
+      teamId: 'fixture',
+      authority: 'fixture',
+      appPath: '/fixture/Driver.app',
+    },
+    { launch, ready },
+  )
+  const signal = new AbortController().signal
+  try {
+    const dispatch = authorizedComputerUseDispatch(createComputerUseHostDispatchPort())
+    const result = await dispatch(
+      {
+        name: 'computer_use',
+        args: { action: 'capture' },
+        context: { signal } as never,
+        attempt: 1,
+        async invoke() {
+          authorized = stage !== 'app launch'
+          await runtime.open({ key: 'fixture', lane: 'main' }, signal)
+          return { content: [] }
+        },
+      },
+      async () => () => {
+        if (!authorized) throw Error('revoked')
+      },
+    )
+    expect(result).toMatchObject({ phase: 'not_sent' })
+    expect(launch.mock.calls.map((call) => (call as unknown[])[0])).toEqual(
+      stage === 'app launch' ? [] : ['/usr/bin/open', '/fixture/driver'],
+    )
+    expect(ready).not.toHaveBeenCalled()
+  } finally {
+    await runtime.dispose()
+  }
+})
 
 const signature = 'a'.repeat(64)
 const profile: ResolvedComputerUseProfile = {

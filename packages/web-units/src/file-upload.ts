@@ -90,6 +90,7 @@ export async function uploadFile(
   signal: AbortSignal,
   progress: (value: UploadProgress) => void,
   destination: 'workspace' | 'original' = 'workspace',
+  purpose?: 'image' | 'file',
 ): Promise<UploadedAttachment> {
   const mimeType = file.type.split(';')[0]?.trim() || 'application/octet-stream'
   if (file.size > limits.maxBytes)
@@ -106,8 +107,19 @@ export async function uploadFile(
       }),
     )
   signal.throwIfAborted()
-  const started = await post('start', { name: file.name, mimeType, size: file.size })
-  if (started.attachment) return started.attachment
+  const started = await post('start', {
+    name: file.name,
+    mimeType,
+    size: file.size,
+    ...(purpose ? { purpose } : {}),
+  })
+  const receipt = (attachment: FileUploadResult['attachment']) => {
+    if (!attachment) throw new FileUploadFailure('UPLOAD_UNAVAILABLE')
+    if (purpose === 'image' && !attachment.attachment?.image)
+      throw new FileUploadFailure('ATTACHMENT_MODEL_UNSUPPORTED')
+    return attachment
+  }
+  if (started.attachment) return receipt(started.attachment)
   const resumeOffset = started.offset ?? 0
   if (
     !Number.isSafeInteger(resumeOffset) ||
@@ -177,6 +189,5 @@ export async function uploadFile(
   progress({ loaded: file.size, total: file.size, phase: 'verifying' })
   const final = await post('finish', { sha256: sha.digest() })
   signal.throwIfAborted()
-  if (!final.attachment) throw new FileUploadFailure('UPLOAD_UNAVAILABLE')
-  return final.attachment
+  return receipt(final.attachment)
 }

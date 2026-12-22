@@ -3,21 +3,24 @@ import { type Context, defineAgnesPlugin } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../jobs/src/registry.js'
 import { type LspSessions, standaloneLsp } from '../../lsp/src/registry.js'
 import { type FileChangeRecorder, fileChangeReceipt } from './file-change.js'
+import { withStaleWriteHint } from './guards/feedback.js'
+import { forgetShellActivity } from './guards/observed.js'
 import { createEditTool, editTool } from './tools/edit.js'
 import { memoryDeleteTool } from './tools/memory-delete.js'
 import { memoryRecallTool } from './tools/memory-recall.js'
 import { readTool } from './tools/read.js'
 import { createShellTool, shellTool } from './tools/shell.js'
-import { todoTool } from './tools/todo.js'
+import { todoTool, updatePlanTool } from './tools/todo.js'
 import { createWriteTool, writeTool } from './tools/write.js'
 
 // Keep this list in manifest registration order for the public schema snapshots.
 export const TOOLS_CORE: readonly ToolDef[] = [
   readTool,
-  writeTool,
+  withStaleWriteHint(writeTool),
   editTool,
   shellTool,
   todoTool,
+  updatePlanTool,
   memoryRecallTool,
   memoryDeleteTool,
 ]
@@ -42,16 +45,18 @@ export function createToolsCoreExtension(
       }
       const tools = [
         readTool,
-        createWriteTool(record, lsp),
+        withStaleWriteHint(createWriteTool(record, lsp)),
         createEditTool(record, lsp, logicalChanges),
         createShellTool(jobs, observationMs),
         todoTool,
+        updatePlanTool,
         memoryRecallTool,
         memoryDeleteTool,
       ]
       const disposers = tools.map((t) => plugin.tools.register(t))
       disposers.push(
         plugin.hooks.register('shutdown', async (_payload, ctx) => {
+          forgetShellActivity(ctx.session.key)
           await jobs.closeSession(ctx.session.key, ctx.session.lane)
         }),
       )

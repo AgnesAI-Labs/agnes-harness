@@ -37,14 +37,18 @@ const messageParts = (request: CapturedRequest) =>
 
 describe('a timed turn on the provider wire', () => {
   it.each(apis)(
-    '%s ends each request with the measured time and repeats only the history before it',
+    '%s stays silent before the low-time window, then ends each request with [turn time] without breaking the cached history prefix',
     async (api) => {
       const dataDir = mkdtempSync(join(tmpdir(), 'agnes-wire-turn-time-'))
       writeFileSync(join(dataDir, 'probe.txt'), 'fixture file body')
       const credentials = writeWireCredential(dataDir)
+      let now = Date.now()
       let requests = 0
       const capture = await startWireCapture(() => {
         requests++
+        if (requests === 1)
+          now += 550_000 // Enter the <= 60 s warning window for requests 2 and 3.
+        else if (requests === 2) now += 15_000
         return requests < 3
           ? { toolCall: { name: 'read', args: { path: 'probe.txt' } } }
           : { text: 'fixture done' }
@@ -72,6 +76,7 @@ describe('a timed turn on the provider wire', () => {
         })
         try {
           const session = await host.createSession({ cwd: dataDir })
+          session.d.clock = () => now
           await session.enqueue('next-turn', {
             content: [{ type: 'text', text: 'Read probe.txt twice.' }],
             actor: session.d.actor,
@@ -84,16 +89,22 @@ describe('a timed turn on the provider wire', () => {
           expect(capture.requests).toHaveLength(3)
           for (const [i, request] of capture.requests.entries()) {
             const parts = messageParts(request)
-            expect(parts.at(-1)?.bytes).toContain('[turn time]')
-            expect(parts.slice(0, -1).some((part) => part.bytes.includes('[turn time]'))).toBe(false)
-            if (api === 'anthropic-messages') {
-              // The breakpoint sits on the last history message, never on the request-only note.
-              const messages = (request.body as { messages: unknown[] }).messages
-              expect(JSON.stringify(messages.at(-1))).not.toContain('cache_control')
-              expect(JSON.stringify(messages.at(-2))).toContain('cache_control')
+            const inWindow = i >= 1
+            if (!inWindow) {
+              expect(parts.some((part) => part.bytes.includes('[turn time]'))).toBe(false)
+            } else {
+              expect(parts.at(-1)?.bytes).toContain('[turn time]')
+              expect(parts.slice(0, -1).some((part) => part.bytes.includes('[turn time]'))).toBe(false)
+              if (api === 'anthropic-messages') {
+                // The breakpoint sits on the last history message, never on the request-only note.
+                const messages = (request.body as { messages: unknown[] }).messages
+                expect(JSON.stringify(messages.at(-1))).not.toContain('cache_control')
+                expect(JSON.stringify(messages.at(-2))).toContain('cache_control')
+              }
             }
             const next = capture.requests[i + 1]
-            if (next) expectExtends(request, next, { throughMessage: parts.length - 1 })
+            if (next)
+              expectExtends(request, next, { throughMessage: inWindow ? parts.length - 1 : parts.length })
           }
         } finally {
           await host.close()

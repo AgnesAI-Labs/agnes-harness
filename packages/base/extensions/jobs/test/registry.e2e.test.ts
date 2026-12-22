@@ -1,19 +1,60 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { testFsPolicy } from '@agnes/core/testkit'
+import { openLocalProcess } from '@agnes/host-infrastructure/adapters/process'
+import { createSandboxSeam } from '@agnes/host-infrastructure/sandbox-seam'
 import { validateMethod } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
 import { createShellTool } from '../../tools-core/src/tools/shell.js'
 import { createJobTools } from '../src/index.js'
 import { legacyProcess } from '../src/legacy-process.js'
+import { createPtyTools } from '../src/pty-tools.js'
 import { ShellJobs } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
 
 const context = (sessionKey = 'jobs') => {
   const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey, timeoutMs: 1000 })
-  ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+  ctx.sandbox.confine = async (argv) => argv
   return ctx
 }
 describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
+  it('starts a background one-shot with its entire script sealed by the Host', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('sealed')
+    const policy = { ...testFsPolicy(ctx.cwd), loopbackServe: true }
+    const seam = await createSandboxSeam().forWorkspace({
+      root: ctx.cwd,
+      policy,
+      shell: 'posix',
+      execBackend: 'l1',
+      enforcement: { level: 'full', scope: ['file', 'network', 'process'] },
+      binding: () => ({ policyDigest: policy.digest }),
+      readiness: { ready: async () => ({ confine: async ({ argv }) => argv }) },
+      exec: async () => {
+        throw new Error('expected session-owned process')
+      },
+      openProcess: async (argv, options) => {
+        expect(argv).toEqual(['sh', '-s'])
+        expect(options.stdin).toContain('printf sealed')
+        expect(options.sandbox.policy?.network.mode).toBe('loopback-serve')
+        const handle = await openLocalProcess({ argv, cwd: options.cwd, stdin: options.stdin! })
+        await expect(handle.write('unused')).rejects.toThrow('sealed')
+        return handle
+      },
+    })
+    ctx.sandbox.openProcess = seam.openProcess!
+    try {
+      const result = await createShellTool(jobs).execute({ command: 'printf sealed', background: true }, ctx)
+      expect(result.isError).toBeUndefined()
+      const id = jobs.list(ctx)[0]!.id
+      expect(await jobs.wait(ctx, id, 2000)).toMatchObject({ stdout: 'sealed', code: 0 })
+    } finally {
+      await jobs.dispose()
+    }
+  })
   it.each(['SIGKILL', 'SIGTERM'] as const)(
     'does not revisit a process group missing at %s when its pending exit event arrives',
     async (name) => {
@@ -56,6 +97,28 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       await handle.close()
     }
   })
+  it('swallows post-exit EPERM with no live group members only on macOS, and always retains live EPERM', async () => {
+    const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+    const signal = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw eperm
+    })
+    const exitedHandle = await legacyProcess(context(), ['sh', '-c', 'exit 0'], tmpdir())
+    const liveHandle = await legacyProcess(context(), ['sh', '-c', 'sleep 30'], tmpdir())
+    try {
+      if (process.platform === 'darwin') {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0 })
+        await expect(exitedHandle.close()).resolves.toBeUndefined()
+      } else {
+        await expect(exitedHandle.exited).resolves.toEqual({ code: 0, error: eperm })
+        await expect(exitedHandle.close()).rejects.toBe(eperm)
+      }
+      await expect(liveHandle.close()).rejects.toBe(eperm)
+    } finally {
+      signal.mockRestore()
+      await exitedHandle.close().catch(() => undefined)
+      await liveHandle.close().catch(() => undefined)
+    }
+  })
   it('does not signal a process group again after successfully killing it', async () => {
     const ctx = context()
     const handle = await legacyProcess(ctx, ['sh', '-c', 'sleep 30'], tmpdir())
@@ -87,15 +150,15 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       // installs its output listener before the fixture releases the shell command.
       let release!: () => Promise<void>
       ctx.sandbox.openProcess = async ({ argv, cwd }) => {
-        const handle = await legacyProcess(
-          ctx,
-          ['sh', '-c', 'IFS= read -r ready; exec "$@"', 'sh', ...argv],
-          cwd ?? ctx.cwd,
-        )
-        release = () => handle.write('ready\n')
-        // The child is real; supply the optional receipt metadata reported by platform process ports.
+        const handle = await legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
+        let pending = ''
+        release = () => handle.write(pending)
+        // Delay script delivery until the foreground window ends.
         return {
           ...handle,
+          write: async (script) => {
+            pending = script
+          },
           exited: handle.exited.then((receipt) => ({
             ...receipt,
             ...(stoppedProcesses === undefined ? {} : { stoppedProcesses }),
@@ -104,7 +167,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       }
       try {
         const result = await createShellTool(jobs).execute(
-          { command: 'echo ready; sleep 30', timeoutMs: 10 },
+          { command: 'echo ready; sleep 30', timeoutToBackground: true, timeoutMs: 10 },
           ctx,
         )
         expect(result.isError).toBeUndefined()
@@ -112,11 +175,40 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         const id = jobs.list(ctx)[0]!.id
         const [list, output, kill] = createJobTools(jobs)
         expect(JSON.stringify(await list!.execute({}, ctx))).toContain(id)
+        const pid = jobs.findLocalJob(ctx, id)?.pid
+        expect(pid).toBeGreaterThan(1)
+        const inspect = (id: number, field: string) =>
+          execFileSync('ps', ['-p', String(id), '-o', field + '='], { encoding: 'utf8' }).trim()
+        expect(Number(inspect(pid!, 'pgid'))).toBe(pid)
+        expect(inspect(pid!, 'pgid')).not.toBe(inspect(process.pid, 'pgid'))
+        expect(inspect(pid!, 'args')).not.toContain('echo ready')
         await release()
         await vi.waitFor(() => expect(jobs.output(ctx, id).stdout).toContain('ready'))
         expect(JSON.stringify(await output!.execute({ jobId: id }, ctx))).toContain('ready')
         expect((await output!.execute({ jobId: id }, context('other'))).isError).toBe(true)
-        await kill!.execute({ jobId: id }, ctx)
+        const receipt = {
+          jobId: id,
+          pid: expect.any(Number),
+          terminalStatus: null,
+          workerAlive: true,
+          exitCode: null,
+          signal: null,
+          progressSamples: expect.arrayContaining([
+            expect.objectContaining({ stream: 'stdout', bytes: expect.any(Number) }),
+          ]),
+        }
+        expect((await list!.execute({}, ctx)).structured).toMatchObject({ jobs: [receipt] })
+        const progress = await output!.execute({ jobId: id }, ctx)
+        expect(progress.structured).toMatchObject(receipt)
+        expect((progress.content[0] as { text: string }).text).toContain('"workerAlive":true')
+        expect((await kill!.execute({ jobId: id }, ctx)).structured).toMatchObject({
+          jobId: id,
+          pid: receipt.pid,
+          terminalStatus: 'killed',
+          workerAlive: false,
+          signal: 'SIGKILL',
+          exitCode: 137,
+        })
         expect(jobs.list(ctx)[0]?.status).toBe('killed')
         expect(jobs.list(ctx)[0]?.stoppedProcesses).toBe(stoppedProcesses)
         const [read] = createJobsServices(jobs)
@@ -141,7 +233,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       const shell = createShellTool(jobs)
       const started = await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(started.isError).toBeUndefined()
-      expect(started.structured).toEqual({ jobId: jobs.list(ctx)[0]!.id, status: 'running' })
+      expect(started.structured).toMatchObject({
+        jobId: jobs.list(ctx)[0]!.id,
+        status: 'running',
+        exit_code: null,
+        timed_out: false,
+      })
+      expect(started.details).toEqual(started.structured)
       await shell.execute({ command: 'sleep 30', background: true }, ctx)
       expect(jobs.list(ctx)).toHaveLength(1)
       await jobs.closeSession(ctx.session.key)
@@ -167,7 +265,7 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       expect(text).toContain('[exit 3]')
       expect(text).toContain('keep running as background job')
       expect(text).not.toContain('AGH_FG')
-      const [job] = jobs.list(ctx)
+      const job = jobs.findLocalJob(ctx, (r.details as { jobId: string }).jobId)
       expect(job).toMatchObject({ status: 'running', code: null })
       expect((await jobs.kill(ctx, job!.id)).status).toBe('killed')
 
@@ -193,15 +291,15 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
     const jobs = new ShellJobs()
     // Long enough a foreground wait for the output to be let go a second after the shell exits.
     const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'daemon', timeoutMs: 5_000 })
-    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.confine = async (argv) => argv
     ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
-    const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); sleep 30'`
+    const daemon = `perl -e 'use POSIX; $| = 1; pipe(my $r, my $w); if (my $pid = fork) { close $w; <$r>; print "daemon:$pid\\n"; exit 0 } close $r; POSIX::setsid(); print $w "1\\n"; close $w; sleep 30'`
     const [, , kill] = createJobTools(jobs)
     const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
     const pids: number[] = []
     try {
       let started = Date.now()
-      const ended = text(await createShellTool(jobs).execute({ command: daemon }, ctx))
+      const ended = text(await createShellTool(jobs).execute({ command: daemon, persistent: false }, ctx))
       pids.push(Number(/daemon:(\d+)/.exec(ended)?.[1]))
       expect(Date.now() - started).toBeLessThan(2_500)
       expect(ended).toContain('[exit 0]')
@@ -240,13 +338,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
   it('leaves a detached daemon that keeps logging alive after its command settles', async () => {
     const jobs = new ShellJobs()
     const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'logging-daemon', timeoutMs: 5_000 })
-    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.confine = async (argv) => argv
     ctx.sandbox.openProcess = async ({ argv, cwd }) => legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)
     const daemon = `perl -e 'use POSIX; $| = 1; if (my $pid = fork) { print "daemon:$pid\\n"; exit 0 } POSIX::setsid(); for (1..150) { print STDERR "tick\\n"; select(undef, undef, undef, 0.2) }'`
     const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
     let pid = 0
     try {
-      const ended = text(await createShellTool(jobs).execute({ command: daemon }, ctx))
+      const ended = text(await createShellTool(jobs).execute({ command: daemon, persistent: false }, ctx))
       pid = Number(/daemon:(\d+)/.exec(ended)?.[1])
       expect(pid).toBeGreaterThan(0)
       expect(ended).toContain('its later output is not captured')
@@ -267,14 +365,15 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
   it('waits only briefly for a shell that said it is exiting when the provider never settles', async () => {
     const jobs = new ShellJobs()
     const ctx = fakeToolContext({ cwd: tmpdir(), sessionKey: 'stuck-provider', timeoutMs: 10_000 })
-    ctx.sandbox.confine = async (argv) => ['/bin/sh', ...argv.slice(1)]
+    ctx.sandbox.confine = async (argv) => argv
     ctx.sandbox.openProcess = async ({ argv, cwd }) => ({
       ...(await legacyProcess(ctx, [...argv], cwd ?? ctx.cwd)),
       exited: new Promise(() => undefined),
     })
     try {
       const started = Date.now()
-      const text = (await createShellTool(jobs).execute({ command: 'echo done' }, ctx)).content[0] as {
+      const text = (await createShellTool(jobs).execute({ command: 'echo done', persistent: false }, ctx))
+        .content[0] as {
         text: string
       }
       expect(Date.now() - started).toBeLessThan(3_000)
@@ -295,6 +394,13 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       const text = (r.content[0] as { text: string }).text
       expect(text).toContain("[the command's shell was ended by SIGTERM, which AGH did not send.")
       expect(text).not.toContain('after')
+      expect(r).toMatchObject({ exitCode: 143, signal: 'SIGTERM', timedOut: false, providerExecuted: true })
+      expect(r.structured).toMatchObject({
+        exitCode: 143,
+        signal: 'SIGTERM',
+        terminatedBySignal: true,
+        shellStateReset: true,
+      })
     } finally {
       await jobs.dispose()
     }
@@ -312,6 +418,77 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
 })
 
 describe.skipIf(process.platform === 'win32')('persistent shells', () => {
+  it('falls back to a fresh command when the default interpreter cannot spawn', async () => {
+    const ctx = context('missing-interpreter')
+    ctx.sandbox.confine = async (argv) => (argv[0] === 'bash' ? ['/nonexistent/agh-test-bash'] : argv)
+    const jobs = new ShellJobs()
+    try {
+      const result = await createShellTool(jobs).execute({ command: 'printf "%s" "$WORKSPACE"' }, ctx)
+      expect(result).toMatchObject({ providerExecuted: true, exitCode: 0, structured: { stdout: ctx.cwd } })
+      expect(jobs.list(ctx)).toHaveLength(1)
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  it('keeps completion frames on the original streams after redirection and close', async () => {
+    const jobs = new ShellJobs()
+    const dir = mkdtempSync(join(tmpdir(), 'agh-bash-redir-'))
+    const ctx = fakeToolContext({ cwd: dir, sessionKey: 'redirect', timeoutMs: 2000 })
+    ctx.sandbox.confine = async (argv) => argv
+    const tool = createShellTool(jobs)
+    try {
+      for (const [i, command] of [
+        'saved=ok; exec > build.log; printf done',
+        'exec 1>&- 2>&-',
+        'test "$saved" = ok',
+      ].entries()) {
+        Object.assign(ctx.session, { toolUseId: String(i) })
+        expect(await tool.execute({ command }, ctx)).toMatchObject({ exitCode: 0 })
+      }
+      expect(readFileSync(join(dir, 'build.log'), 'utf8')).toBe('done')
+    } finally {
+      await jobs.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses default interpreter state until a hard timeout and reports its loss', async () => {
+    const jobs = new ShellJobs()
+    const ctx = context('default-persistent')
+    const tool = createShellTool(jobs)
+    let call = 0
+    const run = (command: string, timeoutMs?: number) => {
+      Object.assign(ctx.session, { toolUseId: String(++call) })
+      return tool.execute({ command, ...(timeoutMs ? { timeoutMs } : {}) }, ctx)
+    }
+    try {
+      const first = await run('shopt -s nullglob; pushd / >/dev/null; export CHECK=kept')
+      expect(first.isError).toBeUndefined()
+      expect(
+        (await run('shopt -q nullglob && printf "%s:%s:%s:%s" "$PWD" "$CHECK" "$WORKSPACE" "$AGH_WORKSPACE"'))
+          .structured,
+      ).toMatchObject({ stdout: '/:kept:' + ctx.cwd + ':' + ctx.cwd, stderr: '', exitCode: 0 })
+      const expired = await run('printf partial; printf diagnostic >&2; sleep 30', 100)
+      expect(expired).toMatchObject({
+        isError: true,
+        structured: {
+          stdout: 'partial',
+          stderr: 'diagnostic',
+          timedOut: true,
+          exitCode: 124,
+          shellStateReset: true,
+        },
+      })
+      expect((await run('printf "%s" "${CHECK-unset}"')).structured).toMatchObject({
+        stdout: 'unset',
+        shellStateReset: true,
+        shellStateResetReason: expect.any(String),
+      })
+    } finally {
+      await jobs.dispose()
+    }
+  })
   it.each(['bash', 'zsh'] as const)(
     'retains cwd, env and variables in %s; serializes jobs and kills busy commands',
     async (shell) => {
@@ -331,9 +508,15 @@ describe.skipIf(process.platform === 'win32')('persistent shells', () => {
         const next = await run('printf "%s/%s/%s" "$PWD" "$AGH_TEST_VALUE" "$agh_local"')
         expect(JSON.stringify(next)).toContain('//kept/local')
         expect((next.details as { sessionId: string }).sessionId).toBe(sessionId)
+        const fresh = await run(
+          shell === 'bash' ? 'printf "%s" "$BASH_VERSION"' : 'printf "%s" "$ZSH_VERSION"',
+          { persistent: false },
+        )
+        expect(fresh.structured).toMatchObject({ exitCode: 0, stdout: expect.stringMatching(/^\d/) })
+        expect(fresh.structured).not.toHaveProperty('sessionId')
         const invalidCwd = await run('printf should-not-run', { cwd: '/unreadable' })
         expect(invalidCwd.isError).toBe(true)
-        const busy = await run('printf ready; sleep 30', { timeoutMs: 10 })
+        const busy = await run('printf ready; sleep 30', { timeoutToBackground: true, timeoutMs: 10 })
         expect(busy.isError).toBeUndefined()
         expect((await run('printf too-early')).isError).toBe(true)
         const jobId = (busy.details as { jobId: string }).jobId
@@ -351,4 +534,117 @@ describe.skipIf(process.platform === 'win32')('persistent shells', () => {
       }
     },
   )
+})
+
+describe.skipIf(process.platform === 'win32')('native PTY tool receipts', () => {
+  const nativeContext = (key: string) => {
+    const ctx = context(key)
+    ctx.sandbox.openProcess = (request) => openLocalProcess({ ...request, cwd: request.cwd ?? ctx.cwd })
+    return ctx
+  }
+  it('correlates prompt, line, EOT and exit on the same PTY without waiting out a long read', async () => {
+    const jobs = new ShellJobs()
+    const ctx = nativeContext('interactive')
+    const [open, read, send] = createPtyTools(jobs)
+    try {
+      const opened = await open!.execute({ shell: 'bash' }, ctx)
+      const { jobId } = opened.structured as { jobId: string }
+      const write = async (text: string, id: string) => {
+        Object.assign(ctx.session, { toolUseId: id })
+        return (await send!.execute({ jobId, text }, ctx)).structured
+      }
+      expect(
+        await write(
+          `stty -echo; PS1='READY> '; printf 'LINE> '; IFS= read -r line; printf 'got[%s] EOF> ' "$line"; IFS= read -r rest || printf 'finished:%s\\n' "$line"\n`,
+          'launch',
+        ),
+      ).toMatchObject({
+        inputSeq: 1,
+        state: 'awaiting_input',
+        inputToolUseId: 'launch',
+      })
+      const line = await write('volume-42\n', 'answer')
+      expect(line).toMatchObject({
+        jobId,
+        inputSeq: 2,
+        inputToolUseId: 'answer',
+        state: 'awaiting_input',
+        outputAfterInput: { inputSeq: 2, stdout: expect.stringContaining('got[volume-42] EOF> ') },
+      })
+      const started = Date.now()
+      const snapshot = await read!.execute({ jobId, waitMs: 60_000 }, { ...ctx, timeoutMs: 60_100 })
+      expect(Date.now() - started).toBeLessThan(2000)
+      expect(snapshot.structured).toMatchObject({ inputSeq: 2, state: 'awaiting_input' })
+      expect(await write('\u0004', 'eot')).toMatchObject({
+        inputSeq: 3,
+        inputToolUseId: 'eot',
+        eofInput: true,
+        state: 'awaiting_input',
+        outputAfterInput: { stdout: expect.stringContaining('finished:volume-42') },
+      })
+      await write('exit 7\n', 'exit')
+      await expect
+        .poll(async () => (await read!.execute({ jobId }, ctx)).structured)
+        .toMatchObject({
+          inputSeq: 4,
+          state: 'exited',
+          exitCode: 7,
+          signal: null,
+        })
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  it('reports output EOF before exit and joins a leader whose descendant holds the slave', async () => {
+    const jobs = new ShellJobs()
+    const ctx = nativeContext('pty-eof')
+    const openProcess = ctx.sandbox.openProcess!
+    const [open, read, send] = createPtyTools(jobs)
+    try {
+      const launch = async (script: string) => {
+        const result = await open!.execute({ shell: 'bash' }, ctx)
+        const { jobId } = result.structured as { jobId: string }
+        await send!.execute({ jobId, text: script + '\n' }, ctx)
+        return jobId
+      }
+      // Launch a session leader that closes every slave descriptor, then stays alive.
+      ctx.sandbox.openProcess = (request) =>
+        openProcess({
+          ...request,
+          argv: [
+            process.execPath,
+            '-e',
+            "const fs=require('node:fs'); for (const fd of [0,1,2]) fs.closeSync(fd); setTimeout(() => {}, 20000)",
+          ],
+        })
+      const { structured } = await open!.execute({ shell: 'bash' }, ctx)
+      const eof = (structured as { jobId: string }).jobId
+      ctx.sandbox.openProcess = openProcess
+      await expect
+        .poll(async () => (await read!.execute({ jobId: eof }, ctx)).structured, { interval: 5 })
+        .toMatchObject({
+          state: 'eof',
+          exitCode: null,
+        })
+      await jobs.signal(ctx, eof, 'SIGTERM')
+      await expect
+        .poll(async () => (await read!.execute({ jobId: eof }, ctx)).structured)
+        .toMatchObject({
+          state: 'exited',
+          exitCode: 143,
+          signal: 'SIGTERM',
+        })
+      const held = await launch(`exec sh -c 'trap "" HUP; sleep 20 & printf "terminal %s\\n" tail; exit 17'`)
+      await expect
+        .poll(async () => (await read!.execute({ jobId: held }, ctx)).structured, { timeout: 2000 })
+        .toMatchObject({
+          state: 'exited',
+          exitCode: 17,
+          outputAfterInput: { stdout: expect.stringContaining('terminal tail') },
+        })
+    } finally {
+      await jobs.dispose()
+    }
+  })
 })

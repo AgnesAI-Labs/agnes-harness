@@ -1,6 +1,7 @@
 import {
   type ChildRolePort,
   intersectCapabilities,
+  isUnattendedRefuse,
   type RoleDelegation,
   type SessionOptions,
 } from '@agnes/core'
@@ -149,9 +150,7 @@ export function createRoleChildren(deps: {
               order: 'desc',
               limit: 1,
             })
-      const humanApprovals =
-        parentAuthority?.humanApprovals !== false &&
-        !(trigger?.origin === 'system' && trigger.actor.attrs.unattendedApproval === 'refuse')
+      const humanApprovals = parentAuthority?.humanApprovals !== false && !isUnattendedRefuse(trigger)
       const parentResources = await parentHost.captureSessionCapabilities(parent.key, workspace)
       const available = await catalogue()
       const role = available.find((entry) => entry.ref === ref)

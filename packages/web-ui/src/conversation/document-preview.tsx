@@ -9,7 +9,7 @@ export type DocumentPreviewKind = 'text' | 'markdown' | 'html' | 'image' | 'vide
 export interface DocumentPreviewInput {
   readonly kind: DocumentPreviewKind
   readonly title?: string
-  /** Text for text kinds; base64 bytes from the authorized resource loader for PDF. */
+  /** Text for text kinds. PDF may supply transport base64 here instead of a second object URL. */
   readonly content?: string
   /** The consumer supplies a resource-service object URL; scheme checks do not prove provenance. */
   readonly resourceUrl?: string
@@ -39,8 +39,9 @@ export function DocumentPreview({
     [kind, content],
   )
   const url = documentResourceUrl(resourceUrl)
+  const pdfReady = kind === 'pdf' && (Boolean(url) || content.length > 0)
   const unavailable =
-    (kind === 'image' || kind === 'video' || kind === 'pdf') && !url
+    ((kind === 'image' || kind === 'video') && !url) || (kind === 'pdf' && !pdfReady)
       ? t('doc.preview.unavailable', {
           kind: t(kind === 'image' ? 'doc.kind.image' : kind === 'video' ? 'doc.kind.video' : 'doc.kind.pdf'),
           reason: t(resourceUrl ? 'doc.reason.unauthorized' : 'doc.reason.unavailable'),
@@ -91,11 +92,17 @@ export function DocumentPreview({
       ) : undefined
       break
     case 'pdf':
-      children = url ? (
-        <PdfPreviewFrame base64={content} resourceUrl={url} title={title ?? t('doc.pdfFallback')} t={t} />
-      ) : (
-        <p role="alert">{t('doc.pdfFailed')}</p>
-      )
+      children =
+        url || content ? (
+          <PdfPreviewFrame
+            base64={content}
+            resourceUrl={url ?? ''}
+            title={title ?? t('doc.pdfFallback')}
+            t={t}
+          />
+        ) : (
+          <p role="alert">{t('doc.pdfFailed')}</p>
+        )
       break
   }
   return (

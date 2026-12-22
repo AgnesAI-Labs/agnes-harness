@@ -175,8 +175,8 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
             onBlur={settings.flush}
           />
         </SettingsItem>
-        <SettingsItem label={t('headers')} description={t('headerHint')} data-testid="otlp-headers">
-          <span className="agnes-settings-toolbar-row">
+        <SettingsItem label={t('headers')} info={t('headerHint')} data-testid="otlp-headers" stacked>
+          <div className="otlp-header-form">
             <Field
               label={t('headerName')}
               error={
@@ -214,7 +214,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
             <Button size="small" data-testid="otlp-header-add" disabled={locked} onClick={addHeader}>
               {t('add')}
             </Button>
-          </span>
+          </div>
         </SettingsItem>
         {headers.map(([name, ref]) => (
           <SettingsItem
@@ -240,7 +240,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
             role="radiogroup"
             aria-label={t('redaction')}
             data-testid="otlp-redaction"
-            className="agnes-settings-choices"
+            className="agnes-settings-choices agnes-settings-choices--inline"
           >
             <SettingsChoice
               type="radio"
@@ -323,7 +323,7 @@ function ObservabilitySettingsPanel({ canSave }: { canSave: boolean }) {
                 role="radiogroup"
                 aria-label={t('shutdown')}
                 data-testid="otlp-shutdown"
-                className="agnes-settings-choices"
+                className="agnes-settings-choices agnes-settings-choices--inline"
               >
                 <SettingsChoice
                   type="radio"

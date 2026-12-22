@@ -49,6 +49,12 @@ export interface ExtensionFixture {
 export function defineFixture(fixture: ExtensionFixture): ExtensionFixture {
   return fixture
 }
+export {
+  type ChannelConformanceGateway,
+  type ChannelConformanceInboundMessage,
+  type ChannelConformanceOptions,
+  channelConformance,
+} from './channel-conformance.js'
 export { projectionFixture } from './fixtures/projections.js'
 export { serviceFixture } from './fixtures/services.js'
 export { type MemoryParagraphFixture, memoryParagraphConformance } from './memory-paragraphs.js'

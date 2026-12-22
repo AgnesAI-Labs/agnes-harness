@@ -344,6 +344,172 @@ it('refuses a foreign activation bundle and native declarations without falling 
   expect(await s.request({ action: 'prepare', source, subdirectory: 'first' })).toMatchObject({
     state: 'unsupported',
     message: 'SKILL_DOCUMENT_PROFILE_UNSUPPORTED',
+    diagnostic: { file: 'SKILL.md', field: 'allowed-tools' },
+  })
+})
+
+it('accepts portable attachments and reports the document or file that failed', async () => {
+  const s = fixture()
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  mkdirSync(join(s.source, 'first', 'notes'), { recursive: true })
+  writeFileSync(join(s.source, 'first', 'notes', 'Quick Start (1).md'), '# start\n')
+  writeFileSync(join(s.source, 'first', 'view.vue'), '<template><p>inert</p></template>\n')
+  writeFileSync(join(s.source, 'first', 'experiment.ipynb'), '{}\n')
+  writeFileSync(join(s.source, 'first', 'graph.dot'), 'digraph { a -> b }\n')
+  writeFileSync(join(s.source, 'first', 'templates.tar.gz'), Buffer.from([1, 2, 3]))
+  const prepared = await s.request({ action: 'prepare', source, subdirectory: 'first' })
+  expect(prepared.state).toBe('prepared')
+  expect(prepared.files).toEqual(
+    expect.arrayContaining([
+      'notes/Quick Start (1).md',
+      'view.vue',
+      'experiment.ipynb',
+      'graph.dot',
+      'templates.tar.gz',
+    ]),
+  )
+  writeFileSync(join(s.source, 'second', 'payload.exe'), 'no')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'second' })).toMatchObject({
+    state: 'failed',
+    phase: 'validating',
+    message: 'SKILL_FILE_REFUSED',
+    diagnostic: { file: 'payload.exe' },
+  })
+  const long = join(s.source, 'long')
+  mkdirSync(long)
+  writeFileSync(join(long, 'SKILL.md'), `---\nname: long\ndescription: ${'d'.repeat(2049)}\n---\nbody\n`)
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'long' })).toMatchObject({
+    state: 'unsupported',
+    message: 'SKILL_DESCRIPTION_TOO_LONG',
+    diagnostic: { file: 'SKILL.md', field: 'description', actual: 2049, limit: 2048 },
+  })
+  writeFileSync(join(long, 'SKILL.md'), 'x'.repeat(256 * 1024 + 1))
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'long' })).toMatchObject({
+    state: 'unsupported',
+    message: 'SKILL_SIZE_LIMIT',
+    diagnostic: { file: 'SKILL.md', actual: 256 * 1024 + 1, limit: 256 * 1024 },
+  })
+  const deep = join(s.source, 'deep')
+  mkdirSync(deep)
+  writeFileSync(join(deep, 'SKILL.md'), '---\nname: deep\ndescription: Deep fixture\n---\nbody\n')
+  let directory = deep
+  for (let depth = 1; depth <= 16; depth += 1) {
+    directory = join(directory, `d${depth}`)
+    mkdirSync(directory)
+  }
+  const deepResult = await s.request({ action: 'prepare', source, subdirectory: 'deep' })
+  expect(deepResult).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_SIZE_LIMIT',
+    diagnostic: {
+      file: Array.from({ length: 16 }, (_, index) => `d${index + 1}`).join('/'),
+      actual: 16,
+      limit: 15,
+      unit: 'depth',
+    },
+  })
+  expect(
+    deepResult.diagnostic && 'file' in deepResult.diagnostic ? deepResult.diagnostic.file : '',
+  ).not.toContain(s.source)
+  const dotted = join(s.source, 'dotted')
+  mkdirSync(dotted)
+  writeFileSync(join(dotted, 'SKILL.md'), '---\nname: dotted\ndescription: Dotted fixture\n---\nbody\n')
+  writeFileSync(join(dotted, 'a..b.bin'), 'no')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'dotted' })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_FILE_REFUSED',
+    diagnostic: { file: 'a..b.bin' },
+  })
+  const paths = join(s.source, 'paths')
+  mkdirSync(paths)
+  writeFileSync(join(paths, 'SKILL.md'), '---\nname: paths\ndescription: Path fixture\n---\nbody\n')
+  const segments = Array.from({ length: 4 }, () => 'p'.repeat(100))
+  const file = `${'f'.repeat(111)}.txt`
+  mkdirSync(join(paths, ...segments), { recursive: true })
+  writeFileSync(join(paths, ...segments, file), 'x')
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'paths' })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_PATH_INVALID',
+    diagnostic: { file: [...segments, file].join('/'), actual: 519, limit: 512, unit: 'path' },
+  })
+})
+
+it('keeps status available and admits a new prepare after settled commands fill the history', async () => {
+  const s = fixture()
+  for (let index = 0; index < 64; index += 1)
+    await expect(s.request({ action: 'cancel', proposalId: `missing-${index}` })).rejects.toMatchObject({
+      data: { reason: 'SKILL_PROPOSAL_UNAVAILABLE' },
+    })
+  await expect(s.request({ action: 'status', proposalId: 'missing-status' })).rejects.not.toMatchObject({
+    data: { reason: 'SKILL_INSTALL_BUSY' },
+  })
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  expect(await s.request({ action: 'prepare', source, subdirectory: 'first' })).toMatchObject({
+    state: 'prepared',
+    name: 'first',
+  })
+  const oldest: SkillImportParams = {
+    profile: 'local-dev',
+    clientId: 'client',
+    commandId: 'oldest-command',
+    action: 'prepare',
+    source,
+    subdirectory: 'first',
+  }
+  const prepared = await s.service.call(oldest, s.authority)
+  await expect(s.service.call({ ...oldest, subdirectory: 'second' }, s.authority)).rejects.toMatchObject({
+    data: { reason: 'COMMAND_ID_CONFLICT' },
+  })
+  expect(prepared.state).toBe('prepared')
+})
+
+it('installs a nested directory whose name contains spaces and parentheses', async () => {
+  const s = fixture()
+  const directory = 'My Skill (1)'
+  const path = join(s.source, directory)
+  mkdirSync(join(path, 'notes'), { recursive: true })
+  writeFileSync(
+    join(path, 'SKILL.md'),
+    '---\nname: my-skill\ndescription: Portable directory\n---\nInstructions.\n',
+  )
+  writeFileSync(join(path, 'notes', 'Quick Start (1).md'), '# start\n')
+  const source = { type: 'path' as const, ref: `path:${s.source.replaceAll('\\', '/')}` }
+  const prepared = await s.request({ action: 'prepare', source, subdirectory: directory })
+  if (!prepared.proposalId || !prepared.revision || !prepared.digest)
+    throw new Error('missing prepared identity')
+  const proposalId = prepared.proposalId
+  expect(prepared).toMatchObject({
+    state: 'prepared',
+    files: expect.arrayContaining(['SKILL.md', 'notes/Quick Start (1).md']),
+  })
+  s.revision(prepared.revision)
+  await s.request({
+    action: 'commit',
+    proposalId,
+    expectedDigest: prepared.digest,
+  })
+  await expect.poll(async () => (await s.request({ action: 'status', proposalId })).state).toBe('installed')
+  expect(readFileSync(join(s.home, 'skills', directory, 'notes', 'Quick Start (1).md'), 'utf8')).toBe(
+    '# start\n',
+  )
+})
+
+it('keeps completed checks from blocking the next check and answers status', async () => {
+  const s = fixture()
+  const source = { type: 'path' as const, ref: 'path:missing-fixture' }
+  const ids: string[] = []
+  for (let index = 0; index < 17; index += 1) {
+    const check = await s.request({ action: 'check', source })
+    if (!check.proposalId) throw new Error('missing check id')
+    const proposalId = check.proposalId
+    ids.push(proposalId)
+    await expect.poll(async () => (await s.request({ action: 'status', proposalId })).state).toBe('failed')
+  }
+  const last = ids[16]
+  if (last === undefined) throw new Error('missing check id')
+  expect(await s.request({ action: 'status', proposalId: last })).toMatchObject({
+    state: 'failed',
+    message: 'SKILL_SOURCE_UNAVAILABLE',
   })
 })
 
@@ -542,9 +708,10 @@ it.each([
   expect(s.servers.size).toBe(scenario === 'default' ? 1 : 0)
 })
 
-it.each([false, true])(
-  'imports MCP definitions and selected companion Skills without adopting existing resources (changed=%s)',
-  async (changed) => {
+it.each(['missing-server', 'changed-server', 'changed-skill'] as const)(
+  'imports MCP definitions and selected companion Skills without adopting existing resources (%s)',
+  async (scenario) => {
+    const changed = scenario !== 'missing-server'
     const s = fixture(['sample'])
     const path = '.agents/skills/companion'
     for (const name of ['companion-a', 'companion-b']) {
@@ -626,17 +793,20 @@ it.each([false, true])(
       })
     const conflict = await s.request({ action: 'prepare', source })
     expect(conflict.mcp?.issues).toContain('MCP_SERVER_CONFLICT')
-    if (changed) s.servers.get('sample')!.revision = 'b'.repeat(64)
+    const receipt = join(s.root, 'operations/mcp/receipts', `${id}.json`)
+    const managedSource = join(s.root, 'operations/mcp/sources', id)
+    if (scenario === 'changed-server') s.servers.get('sample')!.revision = 'b'.repeat(64)
+    else if (scenario === 'changed-skill') s.revision('b'.repeat(64))
     else {
       // Old receipts remain discoverable without newly added package metadata.
-      const receipt = join(s.root, 'operations/mcp/receipts', `${id}.json`)
       const stored = JSON.parse(readFileSync(receipt, 'utf8'))
       delete stored.metadata
       writeFileSync(receipt, JSON.stringify(stored))
       s.servers.delete('sample')
     }
     await s.restart()
-    expect((await s.list())[0]?.resources[0]?.state).toBe(changed ? 'changed' : 'missing')
+    const resources = (await s.list())[0]?.resources
+    expect(resources?.[scenario === 'changed-skill' ? 1 : 0]?.state).toBe(changed ? 'changed' : 'missing')
     for (const action of ['uninstall', 'rollback'] as const)
       await expect(s.request({ action, proposalId: id, expectedDigest: digest })).rejects.toMatchObject({
         code: rpcError('CAPABILITY_DENIED').code,
@@ -648,10 +818,31 @@ it.each([false, true])(
     await expect
       .poll(async () => (await s.request({ action: 'status', proposalId: id })).state)
       .toBe(changed ? 'failed' : 'cancelled')
-    expect(s.servers.has('sample')).toBe(changed)
+    expect(s.servers.has('sample')).toBe(scenario === 'changed-server')
+    expect(existsSync(join(s.home, 'skills/companion/SKILL.md'))).toBe(scenario === 'changed-skill')
     expect((await s.list()).length).toBe(changed ? 1 : 0)
-    if (changed)
-      expect((await s.request({ action: 'status', proposalId: id })).message).toBe('MCP_RESOURCE_CONFLICT')
+    if (changed) {
+      const failed = await s.request({ action: 'status', proposalId: id })
+      expect(failed.message).toBe('MCP_RESOURCE_CONFLICT')
+      expect(existsSync(managedSource)).toBe(true)
+      expect(existsSync(receipt)).toBe(true)
+      if (scenario === 'changed-skill') s.revision(revision)
+      else s.servers.delete('sample')
+      await s.restart()
+      if (scenario === 'changed-skill')
+        expect((await s.request({ action: 'status', proposalId: id })).mcp?.servers[0]?.state).toBe('removed')
+      await s.request(
+        { action: 'uninstall', proposalId: id, expectedDigest: digest },
+        { permissions: ['packages.read', 'packages.install', 'packages.remove'] },
+      )
+      await expect
+        .poll(async () => (await s.request({ action: 'status', proposalId: id })).state)
+        .toBe('cancelled')
+      expect(s.servers.has('sample')).toBe(false)
+      expect(existsSync(join(s.home, 'skills/companion/SKILL.md'))).toBe(false)
+      expect(existsSync(managedSource)).toBe(false)
+      expect(await s.list()).toEqual([])
+    }
   },
 )
 

@@ -40,7 +40,12 @@ describe('session preferences', () => {
           else table.exec(sql)
         },
       })
-      store.rename('s', '持久名称')
+      expect(store.initializeTitle('s', 'Task from Post-training').title).toBe('Task from Post-training')
+      store.rename('s', '持久名称', 'creation-id')
+      expect(store.initializeTitle('s', 'Do not overwrite').title).toBe('持久名称')
+      expect(
+        table.get('SELECT incarnation,title FROM session_title_instances WHERE session_key=?', ['s']),
+      ).toEqual({ incarnation: 'creation-id', title: '持久名称' })
       expect(store.archive('s', true)).toEqual({ title: '持久名称', archived: true })
       expect(store.setBookmarks('s', ['01JTURN']).bookmarks).toEqual(['01JTURN'])
       expect(store.setBookmarks('s', [])).toEqual({ title: '持久名称', archived: true })
@@ -126,7 +131,21 @@ describe('session preferences', () => {
   it('validates real wire calls, requires local auth, rejects missing ids, and handles repeated restoration', async () => {
     const store = new SessionPreferencesStore()
     const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local' })
-    registerSessionPreferences(endpoint, lister, store)
+    const hookEvents: string[] = []
+    let blocked = true
+    registerSessionPreferences(endpoint, lister, store, {
+      onArchiving: async (id) => {
+        if (blocked) throw new Error('Bot is still shutting down')
+        hookEvents.push(`archiving:${id}`)
+        return false
+      },
+      onArchived: (id) => {
+        hookEvents.push(`archived:${id}`)
+      },
+      onUnarchived: (id) => {
+        hookEvents.push(`unarchived:${id}`)
+      },
+    })
     const call = (method: string, params: unknown) =>
       endpoint.handle({ jsonrpc: '2.0', id: 1, method, params })
     expect(await call('_agnes/v1/session.rename', { sessionId: 's', title: 'name' })).toHaveProperty('error')
@@ -155,6 +174,11 @@ describe('session preferences', () => {
       'name',
     )
     expect(await call('_agnes/v1/session.archive', { sessionId: 's', archived: true })).toHaveProperty(
+      'error',
+    )
+    expect(store.get('s').archived).toBe(false)
+    blocked = false
+    expect(await call('_agnes/v1/session.archive', { sessionId: 's', archived: true })).toHaveProperty(
       'result.archived',
       true,
     )
@@ -163,6 +187,7 @@ describe('session preferences', () => {
         'result',
         { title: 'name', archived: false },
       )
+    expect(hookEvents).toEqual(['archiving:s', 'archived:s', 'unarchived:s', 'unarchived:s'])
     await endpoint.close()
   })
 

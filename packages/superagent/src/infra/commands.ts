@@ -19,12 +19,35 @@ export class CliError extends Error {
     readonly code?: number,
     readonly exitCode?: number,
     readonly response = false,
+    /** The permission scopes a lark-cli error lists as missing, each a valid scope name. */
+    readonly scopes?: string[],
   ) {
     super(message)
   }
 }
 /** A structured Feishu API refusal, not a timeout, process error or HTTP proxy diagnostic. */
 export class FeishuRefusal extends CliError {}
+/** A Feishu permission scope name, such as `im:message.group_msg`. */
+const SCOPE = /^[a-z][a-z0-9:._]*$/
+/** The scopes a lark-cli error lists in `missing_scopes` that are valid scope names; nothing else of it is kept. */
+function missingScopes(error: unknown): string[] | undefined {
+  const listed =
+    error && typeof error === 'object' && 'missing_scopes' in error ? error.missing_scopes : undefined
+  const scopes = Array.isArray(listed)
+    ? listed.filter((scope): scope is string => typeof scope === 'string' && SCOPE.test(scope))
+    : []
+  return scopes.length ? [...new Set(scopes)] : undefined
+}
+/** A Feishu refusal by its code; with the scopes the app lacks, it names them and how to grant them. */
+function refusal(code: number | undefined, scopes: string[] | undefined): FeishuRefusal {
+  const suffix = code ? ` (${code})` : ''
+  const message = scopes
+    ? `The Feishu app lacks ${scopes.join(', ')}: enable them for the app identity in the developer console and publish a new version${suffix}.`
+    : code === 232011
+      ? 'Feishu bot is not in this chat (232011)'
+      : `Feishu command refused${suffix}`
+  return new FeishuRefusal(message, code, undefined, false, scopes)
+}
 /** A preflight failed before a write command could be invoked. */
 export class FeishuNotDispatched extends Error {}
 /**
@@ -45,7 +68,7 @@ export function commandError(
       : undefined
   if (error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string') {
     const stderr = error.stderr.trim()
-    let parsed: { error?: { code?: unknown; message?: unknown } } | undefined
+    let parsed: { error?: { code?: unknown; message?: unknown; missing_scopes?: unknown } } | undefined
     try {
       parsed = JSON.parse(stderr.slice(stderr.indexOf('{'))) as typeof parsed
     } catch {
@@ -54,7 +77,13 @@ export function commandError(
     const rawCode = parsed?.error?.code
     const code = typeof rawCode === 'number' && Number.isInteger(rawCode) ? rawCode : undefined
     if (typeof parsed?.error?.message === 'string')
-      return new CliError(`${parsed.error.message}${code ? ` (${code})` : ''}`, code, exitCode, true)
+      return new CliError(
+        `${parsed.error.message}${code ? ` (${code})` : ''}`,
+        code,
+        exitCode,
+        true,
+        missingScopes(parsed.error),
+      )
     // `gh` exits non-zero on HTTP errors (such as `gh: Not Found (HTTP 404)`) and on `gh: HTTP 304`, which ETag polling relies on.
     if (stderr)
       return new CliError(
@@ -239,9 +268,9 @@ export class Commands {
     try {
       output = await this.run(bot.cli, [...args, '--as', 'bot', '--format', 'json'], cwd, input)
     } catch (error) {
-      // Never retain a wrapper's stdout/stderr, which can contain authentication material.
+      // Never retain a wrapper's stdout/stderr, which can contain authentication material; only missing scope names.
       if (error instanceof CliError && error.response && error.code !== undefined)
-        throw new FeishuRefusal(`Feishu command refused (${error.code})`, error.code)
+        throw refusal(error.code, error.scopes)
       throw new Error('Feishu CLI failed; delivery may be uncertain')
     }
     let value: { ok?: boolean; data?: T; error?: { code?: number } }
@@ -255,12 +284,7 @@ export class Commands {
         typeof value.error?.code === 'number' && Number.isInteger(value.error.code)
           ? value.error.code
           : undefined
-      throw new FeishuRefusal(
-        code === 232011
-          ? 'Feishu bot is not in this chat (232011)'
-          : `Feishu command refused${code ? ` (${code})` : ''}`,
-        code,
-      )
+      throw refusal(code, missingScopes(value.error))
     }
     return value.data as T
   }

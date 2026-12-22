@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import {
   buildToolContext,
   CoreError,
+  createWorkspaceInvocationPort,
   Kernel,
   MemoryStorage,
   presetDefaults,
@@ -16,8 +17,11 @@ import {
   fakeSeams,
   fencedFs,
   noTimers,
+  type Script,
+  sent,
   testFsPolicy,
   textTurn,
+  usage,
 } from '@agnes/core/testkit'
 import { checkToolDef, defaultToolPolicy, type ToolContext, type ToolDef } from '@agnes/extension-api'
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
@@ -272,7 +276,150 @@ describe('subagent_fork', () => {
   })
 })
 
+function childKernel(infer: ReturnType<typeof fakeProvider>['infer'], maxFanOut: number) {
+  const storage = new MemoryStorage()
+  const silentLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+  const realFsOps = fencedFs(
+    {
+      read: async () => new Uint8Array(),
+      write: async () => undefined,
+      list: async () => [],
+      stat: async () => ({ kind: 'file' as const, size: 0, mtimeMs: 0 }),
+    },
+    testFsPolicy('/w'),
+  )
+  const k = Kernel.create({
+    loops: defaultLoops(),
+    storage,
+    seams: fakeSeams(),
+    provider: Object.assign(
+      { infer },
+      {
+        models: () => [
+          {
+            id: 'm1',
+            name: 'm1',
+            api: 'openai-completions' as const,
+            route: 'default',
+            baseUrl: 'https://example.invalid/v1',
+            reasoning: false,
+            input: ['text' as const],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 8192,
+            maxTokens: 128,
+            toolCallFormats: ['native' as const],
+            thinkingReplay: 'native' as const,
+            contract_id: null,
+          },
+        ],
+      },
+    ),
+    contract: { contract_id: null, parser_version: '1' },
+    preset: { ...presetDefaults(), treeBudgetCredits: 100, generationLimit: 1, maxFanOut },
+    fsOps: realFsOps,
+    netFetch: async () => new Response(''),
+    logger: silentLog,
+    timers: noTimers,
+    clock: () => 1_757_203_200_000,
+  })
+  return { k, storage, realFsOps, silentLog }
+}
+
 describe('subagent_spawn', () => {
+  it.each([{ count: 6 }, { count: 12 }, { count: 6, maxParallel: 2 }])(
+    'runs bound native children with the configured concurrency ($count calls, cap $maxParallel)',
+    async ({ count, maxParallel }) => {
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const entered = new Set<string>()
+      const calls: Script = Array.from({ length: count }, (_, ordinal) => ({
+        type: 'toolcall_end',
+        via: 'native',
+        call: {
+          toolUseId: '',
+          name: 'subagent_spawn',
+          args: { task: `lane ${ordinal}`, wait: true },
+          ordinal,
+        },
+      }))
+      const parentProvider = fakeProvider([
+        [sent(), ...calls, usage(), { type: 'done', reason: 'toolUse' }],
+        textTurn('joined'),
+      ])
+      const { k, storage, realFsOps } = childKernel(async function* (req, options) {
+        if (req.sessionKey === 'parent') {
+          yield* parentProvider.infer(req, options)
+          return
+        }
+        entered.add(req.sessionKey)
+        await hold
+        yield* fakeProvider([textTurn(req.sessionKey)]).infer(req, options)
+      }, 16)
+      try {
+        k.tools.add(subagentSpawnTool(deps({ isolation: 'shared', maxDepth: 1, maxFanOut: 16 })), {
+          source: 'fixture/subagent',
+          trust: 'builtin',
+        })
+        const seams = fakeSeams()
+        const parent = await k.session('parent', {
+          ...(maxParallel ? { preset: { ...k.o.preset, tools: { ...k.o.preset.tools, maxParallel } } } : {}),
+          workspaceInvocation: createWorkspaceInvocationPort(() => ({
+            source: {
+              root: '/w',
+              fs: realFsOps,
+              ready: async () => ({ confine: async (argv) => [...argv] }),
+              hookSnapshot: async () => ({ workspaceDigest: 'test', policyRevision: 'test', hooks: [] }),
+              hookSandbox: seams.sandbox,
+              approval: seams.approval,
+              checkpoint: seams.checkpoint,
+            },
+            release() {},
+          })),
+
+          actor,
+          resolvedProfileHash: 'h1',
+          cwd: '/w',
+          writerRunId: 'r1',
+        })
+        await parent.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'delegate all lanes' }] })
+        const run = parent.run({ until: 'turn-end', signal: new AbortController().signal })
+        try {
+          await vi.waitFor(() => expect(entered.size).toBe(maxParallel ?? count), { timeout: 4000 })
+        } finally {
+          release()
+          await run
+        }
+        const dispatches = await parent.scan({ type: 'tool/call', limit: count })
+        const results = await parent.scan({ type: 'tool/result', limit: count })
+        expect(results).toHaveLength(count)
+        for (const row of results) {
+          const data = row.data as {
+            toolUseId: string
+            structured: { childKey: string; dispatchSeq: number; laneId: string; toolUseId: string }
+          }
+          const dispatch = dispatches.find((call) => call.seq === data.structured.dispatchSeq)
+          expect(dispatch?.data).toMatchObject({ toolUseId: data.toolUseId })
+          expect(data.structured).toMatchObject({ toolUseId: data.toolUseId, laneId: parent.lane })
+          const [binding] = await storage.scan(data.structured.childKey, {
+            type: 'x/core/child-dispatch',
+            limit: 1,
+          })
+          expect(binding?.data).toMatchObject({
+            childKey: data.structured.childKey,
+            dispatchSeq: dispatch?.seq,
+            toolUseId: data.toolUseId,
+          })
+          expect(entered.has(data.structured.childKey)).toBe(true)
+        }
+      } finally {
+        release()
+        await k.close()
+      }
+    },
+  )
+
   it('creates worktree isolation and passes model, budget and cwd without asking core for a second worktree', async () => {
     const wt = worktrees()
     const d = deps({ worktrees: wt.manager })
@@ -483,7 +630,10 @@ describe('subagent_spawn', () => {
     const result = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, failed.ctx)
     expect(result.isError).toBe(true)
     expect(result.content).toEqual([
-      { type: 'text', text: 'Delegated task failed: AUTH (route=google).\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task failed: AUTH (route=google).\nInspect the child session before retrying or reporting partial findings.',
+      },
     ])
     expect(result.details).toMatchObject({ childKey: 'c-failed', error })
 
@@ -505,7 +655,12 @@ describe('subagent_spawn', () => {
     })
     const plain = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, bare.ctx)
     expect(plain.isError).toBe(true)
-    expect(plain.content).toEqual([{ type: 'text', text: 'Delegated task failed.\nNo findings returned.' }])
+    expect(plain.content).toEqual([
+      {
+        type: 'text',
+        text: 'Delegated task failed.\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
     expect(plain.details).not.toHaveProperty('error')
 
     // A cap names itself; a cancelled child is not an error and reads cancelled.
@@ -516,7 +671,10 @@ describe('subagent_spawn', () => {
     const stopped = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, capped.ctx)
     expect(stopped.isError).toBe(true)
     expect(stopped.content).toEqual([
-      { type: 'text', text: 'Delegated task failed: stopped at its step limit.\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task failed: stopped at its step limit.\nDelegate a narrower task or adjust its limit before retrying.',
+      },
     ])
     expect(stopped.details).toMatchObject({ stopReason: 'max_steps' })
     const cancelled = context({
@@ -526,8 +684,30 @@ describe('subagent_spawn', () => {
     const halted = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, cancelled.ctx)
     expect(halted.isError).toBeUndefined()
     expect(halted.content).toEqual([
-      { type: 'text', text: 'Delegated task cancelled.\nNo findings returned.' },
+      {
+        type: 'text',
+        text: 'Delegated task cancelled.\nInspect the child session before retrying or reporting partial findings.',
+      },
     ])
+
+    for (const [status, stopReason] of [
+      ['completed', 'empty_output'],
+      ['waiting_approval', 'waiting_approval'],
+    ] as const) {
+      const empty = context({ collect: async (childKey) => ({ childKey, status, text: '  ', stepsUsed: 3 }) })
+      const result = await subagentSpawnTool(deps()).execute({ task: 'find evidence', wait: true }, empty.ctx)
+      expect(result.structured).toMatchObject({
+        childKey: 'child-1',
+        isShortfall: true,
+        stopReason,
+        stepsUsed: 3,
+        lastError: null,
+        recoveryHint: expect.any(String),
+      })
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining(status === 'completed' ? 'no findings' : 'approval'),
+      })
+    }
 
     // A completed child is not an error.
     const done = await subagentSpawnTool(deps()).execute({ task: 't', wait: true }, context().ctx)
@@ -670,7 +850,11 @@ describe('subagent_spawn', () => {
 
     const runC = await spawn.execute({ task: 'C' }, c.ctx)
     expect(runC.isError).toBe(true)
-    expect(runC.structured).toEqual({
+    expect(runC.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 2,
       active: 2,
@@ -824,8 +1008,20 @@ describe('subagent_collect on a failed child', () => {
     const failed = context({ collect: async (childKey) => ({ childKey, status: 'failed', error }) })
     const result = await subagentCollectTool(deps()).execute({ childKey: 'c1' }, failed.ctx)
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: 'child c1: failed: AUTH (route=anthropic).' }])
-    expect(result.details).toEqual({ childKey: 'c1', status: 'failed', error })
+    expect(result.content).toEqual([
+      {
+        type: 'text',
+        text: 'child c1: failed: AUTH (route=anthropic).\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
+    expect(result.structured).toMatchObject({
+      childKey: 'c1',
+      status: 'failed',
+      isShortfall: true,
+      lastError: error,
+      stepsUsed: null,
+      error,
+    })
 
     const partial = context({
       collect: async (childKey) => ({ childKey, status: 'failed', text: 'half done', error }),
@@ -839,7 +1035,12 @@ describe('subagent_collect on a failed child', () => {
     const bare = context({ collect: async (childKey) => ({ childKey, status: 'failed' }) })
     const plain = await subagentCollectTool(deps()).execute({ childKey: 'c3' }, bare.ctx)
     expect(plain.isError).toBe(true)
-    expect(plain.content).toEqual([{ type: 'text', text: 'child c3: failed' }])
+    expect(plain.content).toEqual([
+      {
+        type: 'text',
+        text: 'child c3: failed\nInspect the child session before retrying or reporting partial findings.',
+      },
+    ])
 
     const capped = context({
       collect: async (childKey) => ({ childKey, status: 'failed', stopReason: 'budget', text: 'so far' }),
@@ -849,7 +1050,12 @@ describe('subagent_collect on a failed child', () => {
     expect(stopped.content).toEqual([
       { type: 'text', text: 'child c4: failed: stopped at its budget.\nso far' },
     ])
-    expect(stopped.details).toEqual({ childKey: 'c4', status: 'failed', stopReason: 'budget' })
+    expect(stopped.structured).toMatchObject({
+      childKey: 'c4',
+      status: 'failed',
+      stopReason: 'budget',
+      isShortfall: true,
+    })
 
     // A cancelled child is not an error, and its result says cancelled ahead of anything it wrote.
     for (const text of [undefined, 'half done']) {
@@ -859,7 +1065,12 @@ describe('subagent_collect on a failed child', () => {
       const result5 = await subagentCollectTool(deps()).execute({ childKey: 'c5' }, cancelled.ctx)
       expect(result5.isError).toBeUndefined()
       expect(result5.content).toEqual([
-        { type: 'text', text: text ? `child c5: cancelled\n${text}` : 'child c5: cancelled' },
+        {
+          type: 'text',
+          text: text
+            ? `child c5: cancelled\n${text}`
+            : 'child c5: cancelled\nInspect the child session before retrying or reporting partial findings.',
+        },
       ])
     }
   })
@@ -1054,7 +1265,11 @@ describe('child allowlist and continuable controls', () => {
     expect(first.isError).toBeUndefined()
     const second = await spawn.execute({ task: 'lane-2' }, ctx)
     expect(second.isError).toBe(true)
-    expect(second.structured).toEqual({
+    expect(second.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 1,
       active: 1,
@@ -1157,48 +1372,10 @@ describe('child allowlist and continuable controls', () => {
     expect(wtPlain.calls.finish).toEqual([])
 
     // Real Core joint verification: transient parent ledger receipt failure keeps child committed/idle and retryable.
-    const storage = new MemoryStorage()
-    const silentLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
-    const realFsOps = fencedFs(
-      {
-        read: async () => new Uint8Array(),
-        write: async () => undefined,
-        list: async () => [],
-        stat: async () => ({ kind: 'file' as const, size: 0, mtimeMs: 0 }),
-      },
-      testFsPolicy('/w'),
+    const { k, storage, realFsOps, silentLog } = childKernel(
+      fakeProvider([textTurn('real core findings')]).infer,
+      2,
     )
-    const k = Kernel.create({
-      loops: defaultLoops(),
-      storage,
-      seams: fakeSeams(),
-      provider: Object.assign(fakeProvider([textTurn('real core findings')]), {
-        models: () => [
-          {
-            id: 'm1',
-            name: 'm1',
-            api: 'openai-completions' as const,
-            route: 'default',
-            baseUrl: 'https://example.invalid/v1',
-            reasoning: false,
-            input: ['text' as const],
-            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 8192,
-            maxTokens: 128,
-            toolCallFormats: ['native' as const],
-            thinkingReplay: 'native' as const,
-            contract_id: null,
-          },
-        ],
-      }),
-      contract: { contract_id: null, parser_version: '1' },
-      preset: { ...presetDefaults(), treeBudgetCredits: 100, generationLimit: 1, maxFanOut: 2 },
-      fsOps: realFsOps,
-      netFetch: async () => new Response(''),
-      logger: silentLog,
-      timers: noTimers,
-      clock: () => 1_757_203_200_000,
-    })
     try {
       const parent = await k.session('p1d-real-core', {
         actor,
@@ -1403,7 +1580,11 @@ describe('child allowlist and continuable controls', () => {
     ]
     const overLimit = await spawn3.execute({ task: 'C' }, c3.ctx)
     expect(overLimit.isError).toBe(true)
-    expect(overLimit.structured).toEqual({
+    expect(overLimit.structured).toMatchObject({
+      isShortfall: true,
+      stopReason: 'admission_refused',
+      childKey: null,
+      stepsUsed: 0,
       code: 'E_CHILD_LIMIT',
       limit: 1,
       active: 1,
@@ -1526,7 +1707,11 @@ describe('child allowlist and continuable controls', () => {
 
       const blocked = await spawn.execute({ task: 'new child' }, realCtx)
       expect(blocked.isError).toBe(true)
-      expect(blocked.structured).toEqual({
+      expect(blocked.structured).toMatchObject({
+        isShortfall: true,
+        stopReason: 'admission_refused',
+        childKey: null,
+        stepsUsed: 0,
         code: 'E_CHILD_LIMIT',
         limit: 1,
         active: 1,

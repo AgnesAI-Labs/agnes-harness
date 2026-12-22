@@ -4,16 +4,20 @@ import type { DirectoryPort } from '@agnes/daemon-foundation/local/ports'
 import {
   compositionPreset,
   compositionSurfaceAllowed,
+  configureContextQuota,
   createPlatform,
   createSqliteStorage,
   defaultProcessIdentity,
+  detachPersistedSessionChannels,
   type ExtensionActivationBarrier,
   initializeHome,
   initializeHomeLocked,
   type ResolvedProfile,
   resolveComposition,
+  sqliteMetadata,
 } from '@agnes/host'
 import { acquireObservability, installDiagnosticJournal } from '@agnes/observability'
+import { connectContextProjection } from './artifact-authority-projection.js'
 import { createClientDispatch } from './assembly-client-dispatch.js'
 import { listenClients } from './assembly-client-listener.js'
 import { rebuildClientModules } from './assembly-client-modules.js'
@@ -40,7 +44,7 @@ import { createProfileInspection } from './profile-inspection.js'
 import { openDaemonLogs } from './runtime-log.js'
 import { canonicalPath, daemonProfileLoader, resolveDaemonProfile, resolveDaemonScope } from './scope.js'
 import { storageReads } from './session-reads.js'
-import { prepareDaemonSocketPaths } from './socket-paths.js'
+import { prepareDaemonSocketPaths, removeDaemonSocketFallback } from './socket-paths.js'
 import { watchWindowsStopRequest } from './stop-request.js'
 import { adaptHostTables } from './storage-adapters.js'
 import { openProductionTelemetry } from './telemetry/production.js'
@@ -56,6 +60,7 @@ type SupervisorOwnership = {
   home: string
   lock: Awaited<ReturnType<typeof acquireOwnerLock>>
   storageLocked: boolean
+  storage?: ReturnType<typeof createSqliteStorage>
 }
 
 export async function startSupervisor(
@@ -112,6 +117,7 @@ export async function startSupervisor(
     }))
   const lifetime = new AssemblyLifetime(o.config.limits.shutdownGraceMs)
   if (!ownership) lifetime.own({ dispose: () => lock.release() })
+  lifetime.own({ dispose: () => removeDaemonSocketFallback(o.config.fallbackDirectory) })
   const base = {
     o,
     workerEntry,
@@ -123,6 +129,19 @@ export async function startSupervisor(
   }
   try {
     const { ready: stores } = await lifetime.assemble((owner) => openStores(base, owner))
+    if (ownership?.storage && !o.profile.persistence) {
+      configureContextQuota(o.config.dataDir, o.profile.limits?.['context.maxConcurrent'])
+    }
+    if (ownership?.storage && !o.profile.persistence && o.artifactAuthorityProjection === undefined) {
+      const close = connectContextProjection(
+        o.config.dataDir,
+        ownership.storage,
+        stores,
+        Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
+        Math.max(1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 4 * 1024 * 1024),
+      )
+      if (close) lifetime.own({ dispose: close })
+    }
     const { ready: workers } = await lifetime.assemble((owner) => openWorkers({ ...base, ...stores }, owner))
     const { ready: listener } = await lifetime.assemble((owner) =>
       listenWorkers({ ...base, ...workers }, owner),
@@ -139,7 +158,11 @@ export async function startSupervisor(
     await o.bootVerification?.end()
     const { ready: sessions } = await lifetime.assemble((owner) => openSessionServices(ready, owner))
     const { ready: clients } = await lifetime.assemble((owner) =>
-      openClientServices({ ...ready, ...sessions }, owner),
+      openClientServices(
+        { ...ready, ...sessions },
+        owner,
+        !o.profile.persistence ? ownership?.storage : undefined,
+      ),
     )
     const { ready: endpoints } = await lifetime.assemble((owner) =>
       createEndpoints({ ...ready, ...sessions, ...clients }, owner),
@@ -230,11 +253,13 @@ export async function startProductionSupervisor(
         artifactAuthorityTable: adaptHostTables(
           storage.tables('@agnes/daemon/artifact-read-authority'),
         ).table('artifact_read_authority'),
+        detachPersistedChannels: (sessionId) =>
+          detachPersistedSessionChannels(sqliteMetadata(storage.tables), o.profile.name, sessionId),
         reclaim: storage.crashReclaim,
         ...reads,
         telemetry,
       },
-      { home, lock, storageLocked: true },
+      { home, lock, storageLocked: true, storage },
     )
     lifetime.own({ dispose: () => supervisor.close() })
     return {
@@ -300,19 +325,23 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     }
     const loadProfile = daemonProfileLoader(scope, deps.resolveProfile ?? resolveDaemonProfile)
     const loaded = await bootVerification.bind(loadProfile)()
-    const { profile, configuration } = loaded
+    let { profile } = loaded
+    const { configuration } = loaded
     const reloadProfile = async (adminBundles?: readonly string[]): Promise<ResolvedProfile> => {
       return (await loadProfile({ configuration, ...(adminBundles !== undefined ? { adminBundles } : {}) }))
         .profile
     }
     const { config, localWeb, remoteAuth } = resolveLaunchConfig(args, deps, scope, profile, platform)
-    const { packageRuntime, packageAdmin } = await preparePackageRuntime(
+    const preparedPackages = await preparePackageRuntime(
       scope,
       profile,
       platform,
       bootVerification,
       deps,
+      reloadProfile,
     )
+    const { packageRuntime, packageAdmin } = preparedPackages
+    profile = preparedPackages.profile
     const { record: audit, close: flushAudit } = openDaemonLogs(scope.dataDir)
     const lifetime = new AssemblyLifetime()
     lifetime.own({ dispose: flushAudit })

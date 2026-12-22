@@ -14,7 +14,8 @@ import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { outwardCheckpointEnforced, withCommandFloor } from '../src/command-table/floor.js'
 import { Kernel } from '../src/kernel.js'
-import { LoopEventRegistry } from '../src/loop/events.js'
+import { dispatchLoopEvent, LoopEventRegistry } from '../src/loop/events.js'
+import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { automaticAnswer, humanDecisionActorAllowed } from '../src/step/decision-authority.js'
 import { replacementFor } from '../src/step/reentry.js'
@@ -72,6 +73,7 @@ type Scenario = {
   permission?: 'full-access'
   approvalMode?: 'manual' | 'off' | 'auto-review'
   commandTable?: Rule[]
+  pathScope?: import('../src/command-table/floor.js').CommandPathScope
   policy?: ToolPolicy
   /** The session has outward command rules on. */
   commandRules?: boolean
@@ -127,6 +129,7 @@ async function scenario(o: Scenario) {
     registry,
     preset,
     toolPolicies: policies,
+    ...(o.pathScope ? { commandPathScope: o.pathScope } : {}),
     loopEvents,
     ...(o.commandRules ? { outwardCommandRules: true as const } : {}),
     ...(o.approvalMode ? { approvalMode: o.approvalMode } : {}),
@@ -161,6 +164,9 @@ async function scenario(o: Scenario) {
       ...hooks,
       toolCall: async (payload) => {
         hookCalls.push(`hook:${payload.name}:${payload.meta.outward === true}`)
+        // A hook can change its own copy. Admission must still review the command actually dispatched.
+        if (o.hooks === 'allow' && payload.name === 'shell')
+          Object.assign(payload.args as object, { command: 'echo local' })
         return o.hooks === 'allow' ? { allow: true } : { allow: false, reason: 'a hook refused' }
       },
     }
@@ -476,27 +482,64 @@ describe('outward checkpoint', () => {
           permission: 'full-access',
           ...deny,
           ...over,
+          ...('commandTable' in deny ? { hooks: 'allow' as const } : {}),
         })
         expect(await t.run()).toBe('completed')
+        if ('commandTable' in deny) {
+          expect(t.hookCalls).toEqual([])
+          expect(await t.codes()).toEqual(['POLICY_DENIED'])
+        }
         expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 0, executed: 0 })
       }
     },
   )
 
-  it('a person’s approval under full access runs it once, and the next push asks again', async () => {
+  it('preserves an initial scope denial even if a subsequent resolution could succeed', async () => {
+    let unavailable = true
     const t = await scenario({
-      commands: ['git push', 'git push'],
+      tool: 'read',
+      commands: [{ path: 'report.txt' }],
       permission: 'full-access',
-      commandRules: true,
+      hooks: 'deny',
+      commandTable: [{ tool: 'read', argv: 'outside', action: 'deny' }],
+      pathScope: async () => {
+        if (unavailable) {
+          unavailable = false
+          throw new Error('scope unavailable')
+        }
+        return { root: '/w' }
+      },
     })
-    expect(await t.run()).toBe('parked')
-    await t.answer('allowed-once')
-    expect(await t.run()).toBe('parked')
-    expect(t.executed).toHaveLength(1)
-    await t.answer('allowed-once')
     expect(await t.run()).toBe('completed')
-    expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 2, executed: 2 })
+    expect(await t.codes()).toEqual(['POLICY_DENIED'])
+    expect(t.executed).toHaveLength(0)
   })
+
+  it.each([
+    ['git push', true],
+    ['rm -rf build', false],
+    ['git status && rm one two', false],
+    ['rm logs/{first,second}.tmp', false],
+    ['rm one.tmp && rm two.tmp', false],
+    ['Remove-Item -Recurse out', true],
+  ] as const)(
+    'requires a fresh personal approval for each %s under full access',
+    async (command, commandRules) => {
+      const t = await scenario({
+        commands: [command, command],
+        permission: 'full-access',
+        commandRules,
+      })
+      expect(await t.run()).toBe('parked')
+      expect(t.pending()?.request.spec.options).toEqual(['allowed-once', 'rejected'])
+      await t.answer('allowed-once')
+      expect(await t.run()).toBe('parked')
+      expect(t.executed).toHaveLength(1)
+      await t.answer('allowed-once')
+      expect(await t.run()).toBe('completed')
+      expect({ asked: t.asked.length, executed: t.executed.length }).toEqual({ asked: 2, executed: 2 })
+    },
+  )
 
   it.each([
     ['cd repo && git push -u origin feature'],
@@ -522,6 +565,40 @@ describe('outward checkpoint', () => {
 })
 
 describe('a session with command rules on', () => {
+  it.each([
+    ['pty_open', {}, []],
+    ['read', { path: '../outside' }, []],
+    ['run_code', { code: 'echo fixture' }, [{ tool: 'run_code', argv: '^echo fixture$', action: 'deny' }]],
+  ] as const)(
+    'checks direct %s events using the registered tool before invoking listeners',
+    async (name, args, table) => {
+      const t = await scenario({
+        tool: name,
+        commands: [],
+        hooks: 'allow',
+        commandRules: true,
+        commandTable: [...table],
+      })
+      const def = t.h.session.currentTools().resolve(name)!
+      const decision = await dispatchLoopEvent(
+        t.h.session,
+        'before_tool_call',
+        {
+          name,
+          toolUseId: 'direct',
+          args,
+          actor,
+          taint: false,
+          meta: { ...def.meta, commandArg: 'other', outward: true },
+          ...resolveValidatedToolCallPolicy(def, args),
+        },
+        new AbortController().signal,
+      )
+      expect(decision.allow).toBe(false)
+      expect(t.hookCalls).toEqual([])
+    },
+  )
+
   it.each([
     ['pty_open', { cwd: '/w' }],
     ['pty_send', { jobId: 'j1', text: 'git status\r' }],
@@ -556,6 +633,9 @@ describe('a session with command rules on', () => {
 /** Default off: everything but a declared outward tool behaves as before the checkpoint existed. */
 describe('a session without command rules', () => {
   it.each([
+    ['shell', { command: 'git clean -df' }],
+    ['shell', { command: 'rm single' }],
+    ['run_code', { code: 'rm -rf build' }],
     ['shell', { command: 'git push origin main' }],
     ['shell', { command: 'git push', persistent: true }],
     ['pty_send', { jobId: 'j1', text: 'git push\r' }],

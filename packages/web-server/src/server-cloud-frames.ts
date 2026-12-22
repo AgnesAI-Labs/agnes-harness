@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { serveDeliverablePreview } from './deliverable-preview-frame.js'
+import { serveMermaidPreview } from './mermaid-preview-frame.js'
 import { servePdfPreview } from './pdf-preview-frame.js'
 import { createWebDocumentResponder } from './server-document.js'
 import { listen } from './server-http.js'
@@ -28,6 +29,7 @@ export async function createCloudFrameServer(
       }
       if (serveDeliverablePreview(request, response)) return
       if (servePdfPreview(request, response)) return
+      if (serveMermaidPreview(request, response)) return
       if (serveUiComponentFrame(request, response)) return
       if (!serve) {
         response.writeHead(503).end()
@@ -55,6 +57,7 @@ export async function createCloudFrameServer(
   const origin = `http://127.0.0.1:${bound.port}`
   serve = createWebDocumentResponder({ ...options, frameOrigin: origin })
   return {
+    origin,
     serve,
     close: () =>
       new Promise<void>((resolve, reject) => {

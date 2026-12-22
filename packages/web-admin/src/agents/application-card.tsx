@@ -66,11 +66,13 @@ export function ApplicationCard({
   data,
   onStartAgent,
   startableAgents,
+  additiveAction,
 }: {
   entry: PackageCatalogDescriptor | PackageInstalledDescriptor
   data: BusinessAgentsData
   onStartAgent?: ((ref: string) => void) | undefined
   startableAgents?: readonly string[] | undefined
+  additiveAction?: Readonly<{ kind: 'open' | 'review'; onClick(): void }> | undefined
 }) {
   const { t, locale } = useUiText(AGENTS_NAMESPACE, agentsCatalog)
   const tr = (en: string, zh: string) => (locale === 'zh-CN' ? zh : en)
@@ -89,6 +91,7 @@ export function ApplicationCard({
   useEffect(() => () => controller.current?.abort(), [])
   const ready = installed?.trusted && installed.desired === 'enabled' && installed.actual === 'running'
   const denied = data.adoptionDenied ?? (!ready ? data.denied : undefined)
+  const adopting = !adopted && !additiveAction
   const run = async (action: (signal: AbortSignal) => Promise<void>) => {
     if (busy || !data.api || denied) return
     controller.current?.abort()
@@ -157,7 +160,8 @@ export function ApplicationCard({
           </span>
         </div>
         {entry.application?.workbench?.scenarios && (
-          <ul className="application-scenarios">
+          // biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none.
+          <ul role="list" className="application-scenarios">
             {entry.application.workbench.scenarios.map((scenario) => (
               <li key={scenario.en}>{scenario[locale] ?? scenario.en}</li>
             ))}
@@ -189,7 +193,8 @@ export function ApplicationCard({
               `${entry.agents?.length ?? 0} 个角色智能体`,
             )}
           >
-            <ul>
+            {/* biome-ignore lint/a11y/noRedundantRoles: WebKit drops native list role when list-style is none. */}
+            <ul role="list">
               {entry.agents?.map((agent) => (
                 <li key={agent.ref}>
                   <strong>{agent.launch.title[locale] ?? agent.launch.title.en}</strong>
@@ -220,19 +225,23 @@ export function ApplicationCard({
               {tr('Open workbench assistant', '打开工作台助手')}
             </Button>
           )}
-        {denied && <Banner tone="warning">{t(denied)}</Banner>}
+        {denied && (adopted || !additiveAction) && <Banner tone="warning">{t(denied)}</Banner>}
         <footer>
           <Button
             appearance="primary"
-            disabled={adopted ? false : !!denied || !data.api}
-            {...(denied ? { disabledReason: t(denied) } : {})}
-            onClick={adopted ? () => homeNavigation.close() : begin}
+            disabled={adopting && (!!denied || !data.api)}
+            {...(adopting && denied ? { disabledReason: t(denied) } : {})}
+            onClick={adopted ? () => homeNavigation.close() : (additiveAction?.onClick ?? begin)}
           >
             {adopted
               ? tr('Open', '打开')
-              : installed
-                ? tr('Adopt', '采用')
-                : tr('Install and adopt', '安装并采用')}
+              : additiveAction
+                ? additiveAction.kind === 'open'
+                  ? tr('Open workbench', '打开工作台')
+                  : tr('Review and add interface', '审核并添加界面')
+                : installed
+                  ? tr('Adopt', '采用')
+                  : tr('Install and adopt', '安装并采用')}
           </Button>
         </footer>
       </article>

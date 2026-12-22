@@ -138,7 +138,7 @@ export async function settleMaintenance(
   hold: MaintenanceHold,
   credits: number | undefined,
   costSeq: Seq,
-  source: 'gateway' | 'estimated',
+  source: 'gateway' | 'estimated' | 'unknown',
 ): Promise<void> {
   if (hold.status !== 'held') return
   const creditSource = credits === undefined ? 'unknown' : source

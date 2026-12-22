@@ -15,6 +15,7 @@ import {
 } from '@agnes/web-ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { catalogueErrorText } from './account-compatible.js'
+import { ModelRemovalDialog } from './model-removal-dialog.js'
 import {
   accountIdFor,
   endpointOk,
@@ -49,8 +50,8 @@ const WIRE_PRESETS: Readonly<Record<MediaKind, readonly MediaWirePreset[]>> = {
     {
       wire: 'openrouter-images',
       baseUrl: 'https://openrouter.ai/api/v1',
-      labelZh: 'OpenRouter 图像模型（/v1/chat/completions）',
-      labelEn: 'OpenRouter image models (/v1/chat/completions)',
+      labelZh: 'OpenRouter 图像模型（按模型选择端点）',
+      labelEn: 'OpenRouter image models (endpoint depends on model)',
       shortZh: 'OpenRouter 图像模型',
       shortEn: 'OpenRouter Images',
     },
@@ -187,6 +188,7 @@ export function MediaAccountEditor({
   const [probe, setProbe] = useState<ProbeStatus>({ state: 'idle' })
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [removal, setRemoval] = useState<ConfigModel>()
   const [formError, setFormError] = useState('')
   const fallbackIdRef = useRef(crypto.randomUUID().slice(0, 8))
   const probeSeqRef = useRef(0)
@@ -321,7 +323,14 @@ export function MediaAccountEditor({
   }, [filterText, listedIds])
 
   const updateSelected = (next: readonly string[]) => {
-    setSelectedIds([...new Set(next.filter((id) => MODEL_ID.test(id)))])
+    const selected = new Set(next.filter((id) => MODEL_ID.test(id)))
+    const removedId = selectedIds.find((id) => !selected.has(id))
+    const removed = account?.models.find((model) => model.id === removedId)
+    if (removed) {
+      setRemoval(removed)
+      return
+    }
+    setSelectedIds([...selected])
     setFormError('')
   }
 
@@ -710,6 +719,18 @@ export function MediaAccountEditor({
         </Field>
       </SettingsSection>
 
+      {removal && (
+        <ModelRemovalDialog
+          models={[removal]}
+          disabled={saving || !canSave}
+          onCancel={() => setRemoval(undefined)}
+          onConfirm={() => {
+            setSelectedIds((ids) => ids.filter((id) => id !== removal.id))
+            setRemoval(undefined)
+            setFormError('')
+          }}
+        />
+      )}
       {formError && <Banner tone="error">{formError}</Banner>}
 
       <div className="side-editor-actions">

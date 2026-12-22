@@ -1,5 +1,8 @@
+import { processReceipt, validProcessReceipt } from '@agnes/core-effects/effects/tool-dispatch'
 import type { HookEvent, HookReturnMap } from '@agnes/extension-api'
-import { HOOK_EVENTS } from '@agnes/protocol'
+import { HOOK_EVENTS, validateAgainst } from '@agnes/protocol'
+import { RequestMessage } from '@agnes/protocol/gen/model'
+import { ToolResult as LedgerResult } from '@agnes/protocol/gen/session-v1'
 import { describe, expect, it } from 'vitest'
 import { HookDispatch } from '../src/hooks/dispatch.js'
 import { authorHookReturn, contextReturnToWire } from '../src/hooks/returns.js'
@@ -24,6 +27,7 @@ const valid: { [E in HookEvent]: HookReturnMap[E] } = {
   request_error: undefined,
   tool_call: { allow: false, reason: 'refused' },
   tool_result: {
+    reminder: { reasonCode: 'rule', ruleIds: ['r0'] },
     result: {
       content: [
         { type: 'text', text: 'done' },
@@ -62,6 +66,38 @@ describe('author hook return boundary', () => {
     )
   })
 
+  it('accepts a complete execution receipt and rejects malformed or incomplete receipts', () => {
+    const receipt = { exitCode: 143, signal: 'SIGTERM', timedOut: false, providerExecuted: true }
+    expect(authorHookReturn('tool_result', { result: { content: [], ...receipt } })).toEqual({
+      result: { content: [], ...receipt },
+    })
+    const common = { content: [], toolUseId: 'call', isError: false }
+    for (let mask = 0; mask < 16; mask++) {
+      const subset = Object.fromEntries(Object.entries(receipt).filter((_, i) => mask & (1 << i)))
+      const valid = mask === 0 || mask === 15
+      expect(validateAgainst(RequestMessage, { ...common, role: 'tool_result', ...subset }).ok).toBe(valid)
+      expect(
+        validateAgainst(LedgerResult, {
+          ...common,
+          enforcement: { level: 'none', scope: [] },
+          authz: { decisionId: 'd' },
+          ...subset,
+        }).ok,
+      ).toBe(valid)
+      expect(validProcessReceipt(subset)).toBe(valid)
+      if (valid) expect(processReceipt(subset)).toEqual(mask === 15 ? receipt : {})
+      else expect(() => processReceipt(subset)).toThrow('invalid process receipt')
+    }
+    for (const bad of [
+      { exitCode: -1 },
+      { timedOut: 0 },
+      { signal: 'unbounded text' },
+      { providerExecuted: false },
+    ])
+      expect(() => authorHookReturn('tool_result', { result: { content: [], ...receipt, ...bad } })).toThrow()
+    expect(() => authorHookReturn('tool_result', { result: { content: [], exitCode: 1 } })).toThrow()
+  })
+
   it('uses an independent detached snapshot for nested author fields', () => {
     const input = structuredClone(valid.tool_result)
     const output = authorHookReturn('tool_result', input)
@@ -73,7 +109,7 @@ describe('author hook return boundary', () => {
     expect(input.result.terminate).toBe(true)
   })
 
-  it.each(['enforcement', 'authz', 'toolUseId', 'transformedBy', 'structured', 'code'])(
+  it.each(['enforcement', 'authz', 'toolUseId', 'transformedBy', 'code'])(
     'refuses author-controlled ledger %s',
     (key) => {
       expect(() => authorHookReturn('tool_result', { result: { content: [], [key]: {} } })).toThrow(

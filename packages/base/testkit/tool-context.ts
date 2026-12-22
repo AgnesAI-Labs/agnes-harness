@@ -152,6 +152,24 @@ export function fakeToolContext(opts: FakeToolContextOpts = {}): FakeToolContext
         const from = o.offset ?? 0
         return b.subarray(from, o.limit === undefined ? undefined : from + o.limit)
       },
+      async readVersioned(p: string, limit?: number) {
+        const bytes = await this.read(p, limit === undefined ? undefined : { offset: 0, limit })
+        const source = mem.files.get(abs(p)) ?? bytes
+        return {
+          bytes,
+          version:
+            'fake:' + createHash('sha256').update(source).digest('hex') + ':' + (mem.mtimes.get(abs(p)) ?? 0),
+        }
+      },
+      async writeVersioned(p: string, data: Uint8Array, expected: string | null) {
+        const current = mem.files.get(abs(p))
+        const version = current
+          ? 'fake:' + createHash('sha256').update(current).digest('hex') + ':' + (mem.mtimes.get(abs(p)) ?? 0)
+          : null
+        if (expected !== version) throw Object.assign(new Error('stale'), { code: 'FS_STALE_VERSION' })
+        await this.write(p, data)
+        return 'fake:' + createHash('sha256').update(data).digest('hex') + ':' + (mem.mtimes.get(abs(p)) ?? 0)
+      },
       async write(p: string, data: Uint8Array | string): Promise<void> {
         const fail = writeErrors.get(abs(p))
         if (fail) {

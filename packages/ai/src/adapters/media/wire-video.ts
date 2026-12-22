@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AiErrorCode, MediaReferenceImage } from '@agnes/protocol'
+import { responseRetryPolicy } from '../../retry.js'
 import {
   appendPath,
   checkedPayloadBase,
@@ -205,7 +206,7 @@ async function throwHttpFailure(res: Response, signal: AbortSignal, clock: () =>
   const msg = extractMessage(body) ?? `Video provider HTTP ${res.status}`
   throw new MediaVideoWireError(classified.code, msg, {
     status: res.status,
-    retryable: classified.retryable,
+    retryable: classified.retryable && !responseRetryPolicy(res.headers).refused,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
   })
 }

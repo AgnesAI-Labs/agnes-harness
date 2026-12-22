@@ -1,13 +1,16 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { ToolRegistry } from '@agnes/core'
 import { mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import { agentSelection } from '@agnes/host-common/profile/agent'
+import { canonicalJson, sha256hex } from '@agnes/host-common/profile/canonical'
 import {
   assertCompositionCompatible,
   type CompositionCatalog,
   checkCompositionPatch,
+  checkResolvedComposition,
   checkResolvedCompositionSelection,
   compositionDump,
   expandBundles,
@@ -17,9 +20,25 @@ import {
   validateComposition,
 } from '@agnes/host-common/profile/composition'
 import { resolveProfile } from '@agnes/host-common/profile/resolve'
+import { checkSavedProfile } from '@agnes/host-common/profile/saved-profile'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
+import {
+  readInstalledBundleCatalog,
+  readInstalledBundleCatalogAsync,
+  readInstalledBundles,
+  readInstalledBundlesAsync,
+  readRuntimeBundleCatalog,
+  readRuntimeBundles,
+} from '@agnes/host-providers/profile/bundles-reader'
 import { buildCompleteRuntimeTarget } from '@agnes/host-providers/runtime-target-builder'
-import { hashDirectory, type RuntimePluginSnapshot } from '@agnes/package-manager'
+import {
+  emptyLock,
+  hashDirectory,
+  type Lockfile,
+  packageDir,
+  type RuntimePluginSnapshot,
+} from '@agnes/package-manager'
+import { defineTool } from '@agnes/plugin-runtime'
 import { createPluginRow } from '@agnes/plugin-runtime/host'
 import {
   SessionCapabilitySet,
@@ -28,6 +47,7 @@ import {
   validateProfileManifest,
   validateResolvedProfile,
 } from '@agnes/protocol'
+import { Type } from '@sinclair/typebox'
 import { afterEach, expect, it } from 'vitest'
 import { selectGenerationSources } from '../../src/runtime/generation/packages.js'
 import { createCompositionAdmin, readBundleSelection } from '../../src/runtime/profile/bundle-selection.js'
@@ -36,10 +56,15 @@ import {
   profileForComposition,
   projectCompositionRows,
 } from '../../src/runtime/profile/composition-selection.js'
-import { sessionBundleCatalog } from '../../src/runtime/profile/session-bundle-presets.js'
+import { compositionToolGroups, compositionTools } from '../../src/runtime/profile/composition-visibility.js'
+import {
+  sessionBundleCatalog,
+  sessionPackageSharedTools,
+} from '../../src/runtime/profile/session-bundle-presets.js'
 import {
   capabilityEnabled,
   resolveSessionCapabilities,
+  type SessionCapabilityInput,
 } from '../../src/runtime/profile/session-capabilities.js'
 import { createTestHost } from '../../testkit/index.js'
 import {
@@ -845,4 +870,443 @@ it('retains enabled preset-only snapshot packages when opening a separate preset
   } finally {
     await f.host.close()
   }
+})
+
+it('exposes declared package sharedTools in ordinary sessions while keeping bundle isolation and all policy guards intact', async () => {
+  const bundles = {
+    ...parsePackageBundles('acme/a', {
+      work: {
+        profile: { providers: { loop: { provider: 'example.dag', version: '1.0.0' } } },
+      },
+    }),
+    ...parsePackageBundles('acme/b', {
+      other: {},
+    }),
+  }
+  const legacyProfile = await resolveProfile({ builtin: 'local-dev', bundleCatalog: bundles }, env)
+  const emptySharedProfile = await resolveProfile(
+    { builtin: 'local-dev', bundleCatalog: bundles, packageSharedTools: {} },
+    env,
+  )
+  expect(emptySharedProfile.hash).toBe(legacyProfile.hash)
+  expect(emptySharedProfile.packageSharedTools).toBeUndefined()
+  const legacyTree = resolveComposition(legacyProfile)
+  expect(resolveComposition(emptySharedProfile).hash).toBe(legacyTree.hash)
+  expect(legacyTree.toolScope).toEqual({ bundlePackages: ['acme/a', 'acme/b'], activePackages: [] })
+  expect(Object.hasOwn(legacyTree.toolScope!, 'sharedTools')).toBe(false)
+
+  const profile = await resolveProfile(
+    {
+      builtin: 'local-dev',
+      bundleCatalog: bundles,
+      packageSharedTools: {
+        'acme/a': ['read', 'b_exclusive', 'a_shared'],
+        'acme/non-bundle': ['ignored_tool'],
+      },
+    },
+    env,
+  )
+  expect(profile.packageSharedTools).toEqual({
+    'acme/a': ['a_shared', 'b_exclusive', 'read'],
+    'acme/non-bundle': ['ignored_tool'],
+  })
+  expect(sessionPackageSharedTools(profile, {})).toEqual(profile.packageSharedTools)
+  expect(sessionPackageSharedTools(profile, {}, new Set(['acme/a', 'acme/non-bundle']))).toBeUndefined()
+  expect(
+    sessionPackageSharedTools(profile, { 'acme/a': ['a_shared'] }, new Set(['acme/a', 'acme/non-bundle'])),
+  ).toEqual({
+    'acme/a': ['a_shared'],
+  })
+
+  const ordinary = resolveComposition(profile)
+  expect(ordinary.toolScope).toEqual({
+    bundlePackages: ['acme/a', 'acme/b'],
+    activePackages: [],
+    sharedTools: { 'acme/a': ['a_shared', 'b_exclusive', 'read'] },
+  })
+  expect(checkResolvedComposition(ordinary)).toEqual(ordinary)
+
+  const compiled = profileForComposition(profile, ordinary)
+  expect(compiled.compositionToolScope).toEqual(ordinary.toolScope)
+  expect(validateResolvedProfile(compiled).ok).toBe(true)
+  expect(validateResolvedProfile(profile).ok).toBe(true)
+  expect(checkSavedProfile(compiled)).toEqual(compiled)
+  expect(checkSavedProfile(profile)).toEqual(profile)
+
+  const installedTools = [
+    { name: 'read', readOnly: true },
+    { name: 'a_shared', readOnly: false, packageId: 'acme/a' },
+    { name: 'a_exclusive', readOnly: true, packageId: 'acme/a' },
+    { name: 'b_exclusive', readOnly: true, packageId: 'acme/b' },
+  ] as const
+
+  const ordinaryCaps = resolveSessionCapabilities({
+    composition: ordinary,
+    installed: { tools: installedTools },
+  })
+  expect(ordinaryCaps.tools.filter((tool) => tool.enabled).map((tool) => tool.id)).toEqual([
+    'read',
+    'a_shared',
+  ])
+  expect(ordinaryCaps.tools.find((tool) => tool.id === 'a_exclusive')).toMatchObject({
+    enabled: false,
+    reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
+  })
+  expect(ordinaryCaps.tools.find((tool) => tool.id === 'b_exclusive')).toMatchObject({
+    enabled: false,
+    reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
+  })
+
+  const dedicated = resolveComposition(profile, { sessionBundles: ['acme/a#work'] })
+  const dedicatedCaps = resolveSessionCapabilities({
+    composition: dedicated,
+    installed: { tools: installedTools },
+  })
+  expect(dedicatedCaps.tools.filter((tool) => tool.enabled).map((tool) => tool.id)).toEqual([
+    'read',
+    'a_shared',
+    'a_exclusive',
+  ])
+
+  const blockCases: readonly (readonly [string, Partial<SessionCapabilityInput>, string, string])[] = [
+    ['readOnly', { selection: { toolPolicy: { readOnly: true } } }, 'a_shared', 'read-only'],
+    ['policy-deny', { selection: { toolPolicy: { deny: ['a_shared'] } } }, 'a_shared', 'policy-deny'],
+    ['policy-allow', { selection: { toolPolicy: { allow: ['read'] } } }, 'a_shared', 'policy-allow'],
+    ['session-deny', { toolFilter: { deny: ['a_shared'] } }, 'a_shared', 'session-deny'],
+    ['session-allow', { toolFilter: { allow: ['read'] } }, 'a_shared', 'session-allow'],
+    [
+      'package-enabled',
+      { selection: { packages: [{ id: 'acme/a', source: 'installed', enabled: false }] } },
+      'a_shared',
+      'package-enabled',
+    ],
+    ['builtin-deny', { selection: { toolPolicy: { deny: ['read'] } } }, 'read', 'policy-deny'],
+  ]
+  for (const [label, extra, target, expectedRule] of blockCases) {
+    const caps = resolveSessionCapabilities({
+      scope: ordinary.toolScope,
+      installed: { tools: installedTools },
+      ...extra,
+    })
+    expect(
+      caps.tools.find((tool) => tool.id === target),
+      label,
+    ).toMatchObject({
+      enabled: false,
+      reasons: expect.arrayContaining([expect.objectContaining({ rule: expectedRule })]),
+    })
+  }
+
+  const registry = new ToolRegistry()
+  const makeTool = (name: string) =>
+    defineTool({
+      name,
+      description: `tool ${name}`,
+      parameters: Type.Object({}),
+      meta: {
+        isReadOnly: true,
+        isDestructive: false,
+        isConcurrencySafe: true,
+        isOpenWorld: false,
+        replay: 'safe',
+        requiresApproval: 'never',
+        costHint: {},
+        deferLoading: false,
+      },
+      execute: async () => ({ content: [] }),
+    })
+  registry.add(makeTool('read'), { source: '@agnes/code', trust: 'builtin', packageIdentity: '@agnes/code' })
+  registry.add(makeTool('a_shared'), { source: 'acme/a', trust: 'trusted', packageIdentity: 'acme/a' })
+  registry.add(makeTool('a_exclusive'), { source: 'acme/a', trust: 'trusted', packageIdentity: 'acme/a' })
+  registry.add(makeTool('b_exclusive'), { source: 'acme/b', trust: 'trusted', packageIdentity: 'acme/b' })
+
+  const ordinaryGroups = compositionToolGroups(
+    compositionTools(registry, {}, ordinary.toolScope),
+    ordinary,
+    bundles,
+  )
+  expect(ordinaryGroups).toEqual([
+    { packageId: '@agnes/code', reason: 'official-default', bundles: [], tools: ['read'] },
+    { packageId: 'acme/a', reason: 'enabled-plugin', bundles: [], tools: ['a_shared'] },
+  ])
+
+  const dedicatedGroups = compositionToolGroups(
+    compositionTools(registry, {}, dedicated.toolScope),
+    dedicated,
+    bundles,
+  )
+  expect(dedicatedGroups).toEqual([
+    { packageId: '@agnes/code', reason: 'official-default', bundles: [], tools: ['read'] },
+    {
+      packageId: 'acme/a',
+      reason: 'bundle',
+      bundles: ['acme/a#work'],
+      tools: ['a_exclusive', 'a_shared'],
+    },
+  ])
+
+  const loopSelected = resolveComposition(profile, {
+    session: { providers: { loop: { provider: 'example.dag', version: '1.0.0' } } },
+  })
+  const loopGroups = compositionToolGroups(
+    compositionTools(registry, {}, loopSelected.toolScope),
+    loopSelected,
+    bundles,
+  )
+  expect(loopGroups).toEqual([
+    { packageId: '@agnes/code', reason: 'official-default', bundles: [], tools: ['read'] },
+    { packageId: 'acme/a', reason: 'selected-loop', bundles: [], tools: ['a_exclusive', 'a_shared'] },
+  ])
+})
+
+it('validates persisted toolScope.sharedTools and saved packageSharedTools strictly while restoring legacy pins', async () => {
+  const bundles = parsePackageBundles('acme/a', { work: {} })
+  const profile = await resolveProfile(
+    { builtin: 'local-dev', bundleCatalog: bundles, packageSharedTools: { 'acme/a': ['a_shared'] } },
+    env,
+  )
+  const validTree = resolveComposition(profile)
+  const rehash = (content: Record<string, unknown>) => ({
+    ...content,
+    hash: `sha256-${sha256hex(canonicalJson(content))}`,
+  })
+
+  const { hash: _h, toolScope: _ts, ...withoutToolScope } = validTree
+  expect(checkResolvedComposition(rehash(withoutToolScope))).toMatchObject({ profile: 'local-dev' })
+  expect(
+    checkResolvedComposition(
+      rehash({ ...withoutToolScope, toolScope: { bundlePackages: ['acme/a'], activePackages: [] } }),
+    ),
+  ).toMatchObject({ toolScope: { bundlePackages: ['acme/a'], activePackages: [] } })
+
+  const tampered = structuredClone(validTree) as unknown as {
+    toolScope: { sharedTools: Record<string, string[]> }
+  }
+  tampered.toolScope.sharedTools['acme/a']!.push('a_extra')
+  expect(() => checkResolvedComposition(tampered)).toThrow('hash does not match')
+
+  const invalidScopes: unknown[] = [
+    { bundlePackages: ['acme/a'], activePackages: [], extra: true },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: {} },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/other': ['a_shared'] } },
+    {
+      bundlePackages: ['__proto__'],
+      activePackages: [],
+      sharedTools: JSON.parse('{"__proto__":["a_shared"]}'),
+    },
+    {
+      bundlePackages: ['constructor'],
+      activePackages: [],
+      sharedTools: { constructor: ['a_shared'] },
+    },
+    {
+      bundlePackages: ['prototype'],
+      activePackages: [],
+      sharedTools: { prototype: ['a_shared'] },
+    },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/a': [] } },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/a': ['a_shared', 'a_shared'] } },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/a': ['1bad'] } },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/a': ['bad-name'] } },
+    { bundlePackages: ['acme/a'], activePackages: [], sharedTools: { 'acme/a': undefined } },
+    {
+      bundlePackages: ['acme/a'],
+      activePackages: [],
+      sharedTools: { 'acme/a': Array.from({ length: 129 }, (_, i) => `t_${i}`) },
+    },
+  ]
+  for (const toolScope of invalidScopes) {
+    const candidate = rehash({ ...withoutToolScope, toolScope })
+    expect(() => checkResolvedComposition(candidate)).toThrow('tool scope')
+    expect(() => checkSavedProfile({ ...profile, compositionToolScope: toolScope })).toThrow('tool scope')
+  }
+
+  for (const packageSharedTools of [
+    {},
+    JSON.parse('{"__proto__":["a_shared"]}'),
+    { 'acme/a': [] },
+    { 'acme/a': ['bad-name'] },
+    { 'acme/a': ['dup', 'dup'] },
+  ]) {
+    expect(() => checkSavedProfile({ ...profile, packageSharedTools })).toThrow('packageSharedTools')
+  }
+})
+
+it('reads verified bundle catalogs and package sharedTools in one pass and fails closed on sealed metadata drift', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agh-bundles-reader-'))
+  roots.push(dataDir)
+  const makeInstalled = (id: string, sharedTools?: string[]) => {
+    const dir = packageDir(dataDir, 'local-dev', id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'package.json'),
+      JSON.stringify({
+        name: id,
+        version: '1.0.0',
+        type: 'module',
+        exports: './index.js',
+        agnes: {
+          plugins: [{ id: `ext:${id}`, export: 'plugin', apiRange: '^5.0.0', inject: ['tools'] }],
+          bundles: { work: {} },
+          ...(sharedTools !== undefined ? { sharedTools } : {}),
+        },
+      }),
+    )
+    const treeIntegrity = hashDirectory(dir, { exclude: [] })
+    const integrity = hashDirectory(dir)
+    return { dir, treeIntegrity, integrity }
+  }
+
+  const sharedPkg = makeInstalled('acme/shared', ['z_shared', 'a_shared'])
+  const legacyPkg = makeInstalled('acme/legacy')
+
+  const lock = {
+    ...emptyLock('local-dev', '1.4.0'),
+    packages: {
+      'acme/shared': {
+        version: '1.0.0',
+        integrity: sharedPkg.integrity,
+        treeIntegrity: sharedPkg.treeIntegrity,
+        source: { type: 'file' as const, ref: 'file:shared' },
+        trust: 'trusted' as const,
+        license: 'MIT',
+        dependencies: {},
+        previous: null,
+        state: { installed: new Date(0).toISOString(), trusted: new Date(0).toISOString(), enabled: true },
+        sharedTools: ['a_shared', 'z_shared'],
+      },
+      'acme/legacy': {
+        version: '1.0.0',
+        integrity: legacyPkg.integrity,
+        treeIntegrity: legacyPkg.treeIntegrity,
+        source: { type: 'file' as const, ref: 'file:legacy' },
+        trust: 'trusted' as const,
+        license: 'MIT',
+        dependencies: {},
+        previous: null,
+        state: { installed: new Date(0).toISOString(), trusted: new Date(0).toISOString(), enabled: true },
+      },
+    },
+  }
+
+  const syncCatalog = readInstalledBundleCatalog(lock, dataDir, 'local-dev')
+  const asyncCatalog = await readInstalledBundleCatalogAsync(lock, dataDir, 'local-dev')
+  expect(Object.keys(syncCatalog.bundles).sort()).toEqual(['acme/legacy#work', 'acme/shared#work'])
+  expect(syncCatalog.packageSharedTools).toEqual({ 'acme/shared': ['a_shared', 'z_shared'] })
+  expect(Object.keys(syncCatalog.packageSharedTools)).toEqual(['acme/shared'])
+  expect(asyncCatalog).toEqual(syncCatalog)
+  expect(readInstalledBundles(lock, dataDir, 'local-dev')).toEqual(syncCatalog.bundles)
+  expect(await readInstalledBundlesAsync(lock, dataDir, 'local-dev')).toEqual(syncCatalog.bundles)
+
+  const runtimeSources: RuntimePluginSnapshot[] = [
+    {
+      snapshot: {
+        snapshotId: sharedPkg.integrity,
+        profile: 'local-dev',
+        packageId: 'acme/shared',
+        version: '1.0.0',
+        integrity: sharedPkg.integrity,
+        treeIntegrity: sharedPkg.treeIntegrity,
+        capabilityHash: 'cap-shared',
+        directory: sharedPkg.dir,
+        sharedTools: ['a_shared', 'z_shared'],
+        contributions: [],
+      },
+      generation: 1,
+      trusted: true,
+    },
+    {
+      snapshot: {
+        snapshotId: legacyPkg.integrity,
+        profile: 'local-dev',
+        packageId: 'acme/legacy',
+        version: '1.0.0',
+        integrity: legacyPkg.integrity,
+        treeIntegrity: legacyPkg.treeIntegrity,
+        capabilityHash: 'cap-legacy',
+        directory: legacyPkg.dir,
+        contributions: [],
+      },
+      generation: 1,
+      trusted: true,
+    },
+  ]
+  const runtimeCatalog = await readRuntimeBundleCatalog(runtimeSources)
+  expect(runtimeCatalog.packageSharedTools).toEqual({ 'acme/shared': ['a_shared', 'z_shared'] })
+  expect(await readRuntimeBundles(runtimeSources)).toEqual(runtimeCatalog.bundles)
+
+  const { sharedTools: _dropLockShared, ...sharedLockWithoutDeclared } = lock.packages['acme/shared']
+  const mismatchLocks: Lockfile[] = [
+    {
+      ...lock,
+      packages: {
+        ...lock.packages,
+        'acme/shared': sharedLockWithoutDeclared,
+      },
+    },
+    {
+      ...lock,
+      packages: {
+        ...lock.packages,
+        'acme/shared': { ...lock.packages['acme/shared'], sharedTools: ['other_tool'] },
+      },
+    },
+    {
+      ...lock,
+      packages: {
+        ...lock.packages,
+        'acme/legacy': { ...lock.packages['acme/legacy'], sharedTools: ['phantom_tool'] },
+      },
+    },
+  ]
+  for (const badLock of mismatchLocks) {
+    expect(() => readInstalledBundleCatalog(badLock, dataDir, 'local-dev')).toThrow(
+      'E_COMPOSITION_BUNDLE_INTEGRITY',
+    )
+    await expect(readInstalledBundleCatalogAsync(badLock, dataDir, 'local-dev')).rejects.toThrow(
+      'E_COMPOSITION_BUNDLE_INTEGRITY',
+    )
+  }
+
+  const { sharedTools: _dropSnapShared, ...sharedSnapshotWithoutDeclared } = runtimeSources[0]!.snapshot
+  for (const badSources of [
+    [{ ...runtimeSources[0]!, snapshot: sharedSnapshotWithoutDeclared }],
+    [{ ...runtimeSources[0]!, snapshot: { ...runtimeSources[0]!.snapshot, sharedTools: ['other_tool'] } }],
+    [{ ...runtimeSources[1]!, snapshot: { ...runtimeSources[1]!.snapshot, sharedTools: ['phantom_tool'] } }],
+  ]) {
+    await expect(readRuntimeBundleCatalog(badSources)).rejects.toThrow('E_COMPOSITION_BUNDLE_INTEGRITY')
+  }
+})
+
+it('excludes newly installed bundle-owned package tools from historical pinned non-bundle sessions', async () => {
+  const historicalProfile = await resolveProfile({ builtin: 'local-dev', user: { name: 'local-dev' } }, env)
+  const historicalTree = resolveComposition(historicalProfile, { preset: { name: 'standard' } })
+  const upgradedCatalog = parsePackageBundles('acme/new-mode', {
+    mode: {
+      launch: { title: { en: 'Mode' }, description: { en: 'Mode' }, preset: 'new-mode' },
+      presets: { 'new-mode': { name: 'new-mode', extends: 'standard' } },
+    },
+  })
+  const upgradedDeployment = profileForComposition(
+    { ...historicalProfile, bundleCatalog: upgradedCatalog },
+    historicalTree,
+  )
+  expect(upgradedDeployment.compositionToolScope?.bundlePackages).toContain('acme/new-mode')
+  const capabilities = resolveSessionCapabilities({
+    profile: upgradedDeployment,
+    composition: historicalTree,
+    routes: { primary: { route: 'fixture', model: 'synthetic-model' } },
+    preset: { name: 'standard' },
+    installed: {
+      tools: [
+        { name: 'read', readOnly: true },
+        { name: 'mode_switch', readOnly: false, packageId: 'acme/new-mode' },
+      ],
+    },
+  })
+  expect(capabilities.tools.filter((item) => item.enabled).map((item) => item.id)).toEqual(['read'])
+  expect(capabilities.tools.find((item) => item.id === 'mode_switch')).toMatchObject({
+    enabled: false,
+    reasons: [{ rule: 'bundle-ownership', source: { layer: 'profile', name: 'bundle-scope' } }],
+  })
 })

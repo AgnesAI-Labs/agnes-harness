@@ -32,34 +32,32 @@ export type SignalOptions = {
  * the same ladder is installed around a single `-p` run, and leaving the handlers behind after that
  * run would keep the process listening on signals nothing is left to answer.
  */
-export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => void {
+export function installSignalLadder(ctl: SignalCtl, o: SignalOptions) {
+  let grace: NodeJS.Timeout | undefined
   const proc = o.proc ?? process
   let armed = false
+  let left = false
+  const leave = (code: number) => {
+    if (left) return
+    left = true
+    clearTimeout(grace)
+    grace = undefined
+    o.exit(code)
+  }
   const handlers = new Map<string, () => void>()
   for (const sig of Object.keys(SIGNAL_EXIT_CODES) as SignalName[]) {
     const code = SIGNAL_EXIT_CODES[sig]
     const h = (): void => {
+      if (left) return
       if (sig === 'SIGINT' && o.ignoreInterrupt?.()) return
       if (armed) {
         o.log?.(`second signal ${sig}: exiting now`)
-        o.exit(code)
+        leave(code)
         return
       }
       armed = true
       o.onSignal?.(sig)
-      // The grace timer and the shutdown finishing are two ways to reach the same exit, and only the
-      // first of them counts. Without this a shutdown that overran the grace exited twice -- once
-      // when the timer fired and again when it eventually finished -- which in production is
-      // harmless only because process.exit does not return, and is a real double report anywhere the
-      // exit is a function. The second-signal rung below deliberately does not go through here: its
-      // whole purpose is to leave when an exit already announced has not taken effect.
-      let left = false
-      const leave = (c: number): void => {
-        if (left) return
-        left = true
-        o.exit(c)
-      }
-      const timer = setTimeout(() => {
+      grace = setTimeout(() => {
         o.log?.(`shutdown exceeded ${o.graceMs} ms`)
         leave(code)
       }, o.graceMs)
@@ -70,7 +68,6 @@ export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => voi
           await ctl.cancel().catch(() => undefined)
           await ctl.close().catch(() => undefined)
         } finally {
-          clearTimeout(timer)
           leave(code)
         }
       })()
@@ -78,7 +75,8 @@ export function installSignalLadder(ctl: SignalCtl, o: SignalOptions): () => voi
     handlers.set(sig, h)
     proc.on(sig, h)
   }
-  return () => {
+  const off = () => {
     for (const [sig, h] of handlers) proc.off(sig, h)
   }
+  return Object.assign(off, { outputProgress: () => grace?.refresh() })
 }

@@ -1,42 +1,64 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { AGNES_ERRORS, type DaemonNotice, type UINode } from '@agnes/protocol'
+import { AGNES_ERRORS } from '@agnes/protocol'
 import { type Client, JsonRpcError } from '@agnes/sdk'
-import {
-  type Block,
-  type ChannelAdapter,
-  type ChannelEvent,
-  type ChannelMessage,
-  type ChatTarget,
-  type MessageRef,
-  sessionKeyFor,
+import type {
+  Block,
+  ChannelAdapter,
+  ChannelCheckpointPort,
+  ChannelEvent,
+  ChannelMessage,
+  ChatTarget,
+  MessageEvent,
+  MessageRef,
 } from '../adapter.js'
-import { fromBot } from '../builtin-subscriptions.js'
+import type { ReadChannelArtifact } from '../artifact-delivery.js'
 import { ChannelError } from '../errors.js'
 import { Approval } from './approval.js'
-import { backoffDelays } from './backoff.js'
 import type { RunnerConfig } from './config.js'
 import { type HealthzHandle, startHealthz } from './health.js'
 import { Inbound } from './inbound.js'
 import { handleInteraction, type InteractionAdmission } from './interactions.js'
 import { noticeText } from './notices.js'
 import { Outbound } from './outbound.js'
+import { createReceiver } from './receive.js'
 import { RefStore } from './ref-store.js'
+import {
+  bindingAllowsInbound,
+  bindingAllowsSession,
+  cancelled,
+  createChannelClaim,
+  createInboundScheduler,
+  createSentEchoTracker,
+  createSlotActionValidator,
+  isDaemonNotice,
+  notifyEventSubscribers,
+  type RunnerLog,
+  remaining,
+  resolveActiveSessionId,
+  resolveInteractionRoutes,
+  safeLog,
+  sessionIdOf,
+  settlePromises,
+  trimTrackedEntries,
+  uniqueNoticeTargetKeys,
+} from './runner-utils.js'
 import { type BoundSession, SessionCache } from './session-cache.js'
+import {
+  connectAdapterWithRetry,
+  createTransportController,
+  type RunnerAccountMeta,
+  type RunnerChannelState,
+} from './transport-state.js'
+import { createUnboundHandler, type RunnerBindingHooks } from './unbound.js'
 
-export type RunnerLog = {
-  info(message: string, meta?: Record<string, unknown>): void
-  warn(message: string, meta?: Record<string, unknown>): void
-  error(message: string, meta?: Record<string, unknown>): void
-}
+export type { RunnerLog } from './runner-utils.js'
 
 type RunnerClient = {
   initialize: Client['initialize']
   apis: Client['apis']
   on: Client['on']
-  session: ConstructorParameters<typeof SessionCache>[0]['session'] & {
-    load(id: string, options?: Parameters<Client['session']['load']>[1]): Promise<unknown>
-  }
+  session: ConstructorParameters<typeof SessionCache>[0]['session']
   claim: Pick<Client['claim'], 'once'>
   approval: Pick<Client['approval'], 'decide'>
   call?: Client['call']
@@ -57,20 +79,20 @@ export type RunnerDeps = {
   inboundSettleMs?: number
   /** Managed resources must not confirm shutdown when external cleanup is uncertain. */
   strictShutdown?: boolean
-  bindings?: {
-    resolve(key: string): { sessionId: string; afterSeq: number } | undefined
-    restore?(): Promise<void>
-    observe(event: ChannelEvent): void
-    /** True when the event was routed elsewhere (a pairing code or a paired chat) and must stop here. */
-    intercept?(event: ChannelEvent): boolean
-  }
+  bindings?: RunnerBindingHooks
   interactions?: InteractionAdmission
+  groupQuestion?: (event: MessageEvent, signal: AbortSignal) => Promise<void>
+  checkpoint?: ChannelCheckpointPort
+  readArtifact?: ReadChannelArtifact
+  onAuthExpired?: (reasonCode?: string) => void
   now?: () => number
 }
 
 export type RunnerStatus = {
-  channel: 'connected' | 'reconnecting' | 'stopped'
+  channel: RunnerChannelState
   daemon: 'connecting' | 'connected' | 'reconnecting' | 'closed'
+  reasonCode?: string
+  account?: RunnerAccountMeta
   lastEventAt?: string
   sessions: number
   degraded: string[]
@@ -87,24 +109,38 @@ export type Runner = {
   onEvent(handler: (event: ChannelEvent) => void): void
   unlink(key: string): Promise<void>
   baseline(sessionId: string): Promise<number>
-  activate(key: string, target: ChatTarget): Promise<void>
+  activate(key: string, target: ChatTarget | (() => ChatTarget)): Promise<void>
+  bindingReady(key: string, sessionId: string): boolean
+  updateTarget(key: string, target: ChatTarget): void
   watchManaged(
     key: string,
     sessionId: string,
     target: ChatTarget,
     assertCurrent: () => Promise<void>,
   ): Promise<() => void>
-  handleInteraction(event: ChannelEvent, keys: readonly string[]): Promise<boolean>
+  handleInteraction(
+    event: ChannelEvent,
+    keys: readonly string[],
+    options?: { routeAllowed?: (sessionId: string) => boolean; alreadyClaimed?: true },
+  ): Promise<boolean>
   updateDirect(ref: MessageRef, block: Block): Promise<void>
   sendDirect(chat: ChatTarget, block: Block, deliveryKey: string): Promise<MessageRef>
   /** A whole message to a chat outside any session, chunked and throttled as a session reply. */
-  sendMessage(chat: ChatTarget, message: ChannelMessage, deliveryKey?: string): Promise<MessageRef>
+  sendMessage(
+    chat: ChatTarget,
+    message: ChannelMessage,
+    deliveryKey?: string,
+    beforeSend?: () => ChatTarget,
+  ): Promise<MessageRef>
   /** At most once per event across processes, as for session-bound events; false when already claimed. */
   claim(event: ChannelEvent): Promise<boolean>
 }
 
 export function createRunner(dependencies: RunnerDeps): Runner {
   const abort = new AbortController()
+  const resolveBinding = dependencies.bindings
+    ? (key: string) => dependencies.bindings!.resolve(key)
+    : undefined
   const sessionConfig = {
     cwd: dependencies.cfg.workspace,
     preset: 'channel',
@@ -115,9 +151,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   const cache = new SessionCache(dependencies.client, sessionConfig, {
     maxPendingKeys: maxTrackedSessions,
     onRemove: (key) => removeSession?.(key),
-    ...(dependencies.bindings
-      ? { resolve: (key: string) => dependencies.bindings?.resolve(key)?.sessionId }
-      : {}),
+    ...(resolveBinding ? { resolve: (key: string) => resolveActiveSessionId(resolveBinding, key) } : {}),
   })
   if (dependencies.refsPath !== undefined && dependencies.refsPath !== ':memory:') {
     mkdirSync(dirname(dependencies.refsPath), { recursive: true })
@@ -131,6 +165,21 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   const now = dependencies.now ?? Date.now
   const refMaxAgeMs = dependencies.refMaxAgeMs ?? 30 * 24 * 60 * 60 * 1_000
   refs.gc(now() - refMaxAgeMs)
+  let phase: 'new' | 'starting' | 'running' | 'stopping' | 'stopped' = 'new'
+  let intake = true
+  const approvalWatches = new Map<string, { session: object; dispose(): void }>()
+  const transport = createTransportController({
+    onAuthExpired(reasonCode) {
+      intake = false
+      for (const watch of approvalWatches.values()) watch.dispose()
+      approvalWatches.clear()
+      outbound.halt()
+      dependencies.onAuthExpired?.(reasonCode)
+      if (phase === 'running') void dependencies.adapter.disconnect().catch(() => undefined)
+    },
+  })
+  const isLive = () => !abort.signal.aborted && !transport.isAuthExpired()
+  const sentEchoes = createSentEchoTracker()
   const outbound = new Outbound({
     adapter: dependencies.adapter,
     nativeInteractions: !!dependencies.interactions,
@@ -140,40 +189,32 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     caps: dependencies.adapter.capabilities(),
     limits: dependencies.adapter.manifest.limits,
     log: dependencies.log,
+    assertSendable: () => transport.assertSendable(),
+    onSent: (ref) => sentEchoes.remember(ref),
+    ...(dependencies.readArtifact ? { readArtifact: dependencies.readArtifact } : {}),
     onHistoryRefused: async (key, error) => {
       const target = targets.get(key)
       return target !== undefined && inbound.refuseHistory(key, target, error)
     },
   })
-  const targets = new Map<string, { chatId: string; threadId?: string }>()
+  const targets = new Map<string, ChatTarget>()
   const requesters = new Map<string, string>()
-  const approvalWatches = new Map<string, { session: object; dispose(): void }>()
   const approval = new Approval({
     adapter: dependencies.adapter,
     client: dependencies.client,
     cfg: dependencies.cfg,
     log: dependencies.log,
     signal: abort.signal,
+    assertSendable: () => transport.assertSendable(),
+    onSent: (ref) => sentEchoes.remember(ref),
     ...(dependencies.now === undefined ? {} : { clock: dependencies.now }),
-    validateSlotAction: async (sessionKey, event, requestSeq, actionId) => {
-      if (event.kind !== 'cardAction') return false
-      const session = cache.current(sessionKey)
-      if (session === undefined) return false
-      const timeline = await session.projectUI(undefined, { surface: 'channel' })
-      if (cache.current(sessionKey) !== session) return false
-      for (const node of timeline.nodes) {
-        if (!nodeHasSlotAction(node, requestSeq, actionId)) continue
-        const delivered = refs.getState(sessionKey, node.id, session.id)
-        if (
-          delivered?.complete === true &&
-          delivered.parts.some(
-            ({ ref }) => ref.chatId === event.chat.id && (ref.cardBizId ?? ref.messageId) === event.cardBizId,
-          )
-        )
-          return session.id
-      }
-      return false
-    },
+    validateSlotAction: createSlotActionValidator({
+      refs,
+      managed,
+      currentSession: (key) => cache.current(key),
+      resolve: resolveBinding,
+      isAvailable: isLive,
+    }),
   })
   const degraded = new Map<string, Set<string>>()
   removeSession = (key) => {
@@ -193,9 +234,26 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     safeWarn('channel outbound capability degraded', { sessionKey, capability })
   }
   let participantSupported = false
+  const attachOutbound = (key: string, session: BoundSession, target: ChatTarget): void => {
+    if (transport.isAuthExpired()) return
+    if (!dependencies.bindings) {
+      outbound.attach(key, session, target)
+      return
+    }
+    const resolved = dependencies.bindings.resolve(key)
+    if (!resolved || resolved.sessionId !== session.id) return
+    const mode = resolved.mode ?? 'sync'
+    if (mode === 'context-only') return
+    outbound.attach(key, session, target, resolved.afterSeq, mode === 'notify-approve', undefined, {
+      deliveryEpoch: resolved.deliveryEpoch ?? null,
+      verbosity: resolved.verbosity ?? 'verbose',
+      finalSummary: mode === 'notify-approve',
+    })
+  }
   const inbound = new Inbound({
     adapter: dependencies.adapter,
     claim: dependencies.client.claim,
+    ...(dependencies.refsPath && dependencies.refsPath !== ':memory:' ? { receipts: refs } : {}),
     joinParticipant: async (sessionId, credential) => {
       if (!participantSupported || dependencies.client.call === undefined) return
       await dependencies.client.call('_agnes/v1/participant.join', {
@@ -206,49 +264,76 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     cache,
     config: dependencies.cfg,
     signal: abort.signal,
+    assertSendable: () => transport.assertSendable(),
+    sendRetry: outbound.sendMessage.bind(outbound),
+    onSent: (ref) => sentEchoes.remember(ref),
     maxPendingLanes: maxTrackedSessions,
     log: dependencies.log,
-    handleText: (key, session, event) => approval.handleText(key, session, event),
-    onNewSession: async (key) => {
-      if (abort.signal.aborted) return
-      const session = await cache.renew(key)
-      if (abort.signal.aborted || !cache.owns(key, session)) {
-        await cache.evict(key, session)
-        return
-      }
-      const target = targets.get(key)
-      outbound.detach(key, { retire: true })
-      degraded.delete(key)
-      if (target !== undefined) {
-        outbound.attach(key, session, target)
-        watchApproval(key, session, target)
-      }
-    },
+    ...(resolveBinding
+      ? {
+          queueWhileBusy: dependencies.adapter.manifest.auth?.sessionBinding === true,
+          canRoute: (key: string, session?: BoundSession) =>
+            bindingAllowsInbound(resolveBinding, key, session),
+        }
+      : {}),
+    handleText: (key, session, event, isRouteLive) =>
+      approval.handleText(key, session, event, () => isLive() && isRouteLive()),
+    ...(!resolveBinding
+      ? {
+          onNewSession: async (key: string) => {
+            if (abort.signal.aborted || transport.isAuthExpired()) return
+            const session = await cache.renew(key)
+            if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) {
+              await cache.evict(key, session)
+              return
+            }
+            const target = targets.get(key)
+            outbound.detach(key, { retire: true })
+            degraded.delete(key)
+            if (target !== undefined) {
+              outbound.attach(key, session, target)
+              watchApproval(key, session, target)
+            }
+          },
+        }
+      : {}),
     onHistoryRefused: (key) => {
       // evict removes targets, output pumps and approval watches synchronously, before detach I/O.
       void cache.evict(key).catch(() => safeWarn('channel refused session detach failed'))
     },
     onSession: (key, session, target, requesterUserId) => {
-      if (abort.signal.aborted || !cache.owns(key, session)) return
+      if (abort.signal.aborted || transport.isAuthExpired() || !cache.owns(key, session)) return
+      if (!bindingAllowsInbound(resolveBinding, key, session)) return
       requesters.set(key, requesterUserId)
       targets.delete(key)
       targets.set(key, target)
-      outbound.attach(key, session, target, dependencies.bindings?.resolve(key)?.afterSeq)
+      attachOutbound(key, session, target)
       if (!dependencies.bindings) watchApproval(key, session, target)
       trimTracked()
     },
   })
+  const unbound = dependencies.bindings
+    ? createUnboundHandler({
+        adapter: dependencies.adapter,
+        cfg: dependencies.cfg,
+        client: dependencies.client,
+        outbound,
+        inbound,
+        bindings: dependencies.bindings,
+        signal: abort.signal,
+        now,
+        getPreset: () => sessionConfig.preset,
+        safeWarn,
+      })
+    : undefined
   const subscribers: Array<(event: ChannelEvent) => void> = []
-  let phase: 'new' | 'starting' | 'running' | 'stopping' | 'stopped' = 'new'
-  let channelState: RunnerStatus['channel'] = 'stopped'
   let daemonState: RunnerStatus['daemon'] = 'closed'
   let lastEventAt: string | undefined
   let startPromise: Promise<void> | undefined
   let shutdownPromise: Promise<void> | undefined
-  let intake = true
   let healthz: HealthzHandle | undefined
   const unsubscribers: Array<() => void> = []
-  const pendingInbound = new Set<Promise<void>>()
+  const pendingInbound = createInboundScheduler(maxTrackedSessions)
   const gcTimer = setInterval(
     () => {
       try {
@@ -281,17 +366,62 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       }
     },
     async activate(key, target) {
+      transport.assertSendable()
+      if ((dependencies.bindings?.resolve(key)?.mode ?? 'sync') === 'context-only') {
+        outbound.detach(key)
+        return
+      }
       const { session } = await cache.get(key)
-      targets.set(key, target)
-      outbound.attach(key, session, target, dependencies.bindings?.resolve(key)?.afterSeq)
-      inbound.resume(key)
-      await outbound.flush(key)
+      if (transport.isAuthExpired()) {
+        await cache.evict(key, session).catch(() => undefined)
+        transport.assertSendable()
+      }
+      if (abort.signal.aborted || !cache.owns(key, session)) return
+      if (!bindingAllowsSession(resolveBinding, key, session.id)) {
+        await cache.evict(key, session).catch(() => undefined)
+        return
+      }
+      const priorTarget = targets.get(key)
+      try {
+        const liveTarget = typeof target === 'function' ? target() : target
+        targets.set(key, liveTarget)
+        attachOutbound(key, session, liveTarget)
+        await outbound.flush(key)
+        transport.assertSendable()
+      } catch (error) {
+        if (cache.owns(key, session)) {
+          outbound.detach(key)
+          if (priorTarget !== undefined) targets.set(key, priorTarget)
+          else targets.delete(key)
+          await cache.evict(key, session).catch(() => undefined)
+        }
+        throw error
+      }
+      if (abort.signal.aborted || !cache.owns(key, session)) return
+      if (!dependencies.bindings) {
+        inbound.resume(key)
+        return
+      }
+      const current = dependencies.bindings.resolve(key)
+      if (!current || (current.mode ?? 'sync') === 'context-only' || current.sessionId !== session.id) {
+        await cache.evict(key, session).catch(() => undefined)
+        return
+      }
+      if ((current.mode ?? 'sync') === 'sync') inbound.resume(key)
+    },
+    bindingReady: (key, sessionId) =>
+      intake && isLive() && inbound.ready(key) && outbound.attached(key, sessionId),
+    updateTarget(key, target) {
+      if (targets.has(key)) targets.set(key, target)
+      outbound.updateTarget(key, target)
     },
 
     async watchManaged(key, sessionId, target, assertCurrent) {
+      transport.assertSendable()
       const pending = managedActivations.get(key)
       if (pending) {
         await pending
+        transport.assertSendable()
         return () => {}
       }
       if (managed.has(key)) return () => {}
@@ -301,19 +431,23 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           session = await dependencies.client.session.attach(sessionId, { filter: { acpUpdates: false } })
         } catch (error) {
           if (!(error instanceof JsonRpcError) || error.code !== AGNES_ERRORS.SESSION_NOT_FOUND) throw error
+          transport.assertSendable()
           // A task session may be closed after a daemon restart while its native question stays open
           // in the ledger. The attach feed only serves loaded sessions, so open it once before retrying.
           await dependencies.client.session.load(sessionId, { history: 'none' })
+          transport.assertSendable()
           session = await dependencies.client.session.attach(sessionId, { filter: { acpUpdates: false } })
         }
-        if (abort.signal.aborted) {
+        if (abort.signal.aborted || transport.isAuthExpired()) {
           await session.detach()
+          transport.assertSendable()
           throw new Error('channel stopped')
         }
         managed.set(key, session)
         outbound.attach(key, session, target, undefined, true, assertCurrent)
         try {
           await outbound.flush(key)
+          transport.assertSendable()
         } catch (error) {
           if (managed.get(key) === session) {
             managed.delete(key)
@@ -339,18 +473,20 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         void session.detach().catch(() => {})
       }
     },
-    async handleInteraction(event, keys) {
-      if (!dependencies.interactions) return false
+    async handleInteraction(event, keys, { routeAllowed, alreadyClaimed } = {}) {
+      if (!dependencies.interactions || event.kind !== 'cardAction' || !isLive()) return false
       await Promise.all(keys.map((key) => outbound.flush(key)))
+      if (!isLive()) return false
       return handleInteraction({
         event,
         adapter: dependencies.adapter,
         refs,
         admission: dependencies.interactions,
-        routes: keys.flatMap((key) => {
-          const session = managed.get(key) ?? cache.current(key)
-          return session ? [{ key, sessionId: session.id }] : []
-        }),
+        routes: () => resolveInteractionRoutes(keys, managed, cache, resolveBinding, isLive, routeAllowed),
+        feedback: {
+          claim: alreadyClaimed ? async () => true : runner.claim,
+          sendMessage: runner.sendMessage,
+        },
         allowFrom: dependencies.cfg.allowFrom,
         flush: (key) => outbound.flush(key),
       })
@@ -360,16 +496,9 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       subscribers.push(handler)
     },
     sendDirect: (chat, block, deliveryKey) => outbound.sendDirect(chat, block, deliveryKey),
-    sendMessage: (chat, message, deliveryKey) => outbound.sendMessage(chat, message, deliveryKey),
-    async claim(event) {
-      const key = `${dependencies.adapter.manifest.id}:${event.accountId}:${event.eventId}`
-      try {
-        return await dependencies.client.claim.once('channel-event', key)
-      } catch {
-        safeWarn('channel event claim unavailable; treating event as already processed')
-        return false
-      }
-    },
+    sendMessage: (chat, message, deliveryKey, beforeSend) =>
+      outbound.sendMessage(chat, message, deliveryKey, beforeSend),
+    claim: createChannelClaim(dependencies.client.claim, dependencies.adapter.manifest.id, safeWarn),
 
     start() {
       if (phase === 'running') return Promise.resolve()
@@ -392,7 +521,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
 
     status() {
       return {
-        channel: channelState,
+        ...transport.status(),
         daemon: daemonState,
         ...(lastEventAt === undefined ? {} : { lastEventAt }),
         sessions: cache.keys().length,
@@ -403,86 +532,32 @@ export function createRunner(dependencies: RunnerDeps): Runner {
     },
   }
 
-  const receive = (event: ChannelEvent): void => {
-    if (!intake || abort.signal.aborted) return
-    dependencies.bindings?.observe(event)
-    if (dependencies.bindings?.intercept?.(event)) {
+  const receive = createReceiver({
+    dependencies,
+    runner,
+    approval,
+    inbound,
+    unbound,
+    pendingInbound,
+    signal: abort.signal,
+    accepting: () => intake && isLive(),
+    isLive,
+    isEcho: sentEchoes.isEcho,
+    observed: () => {
       lastEventAt = new Date().toISOString()
-      return
-    }
-    // A bot sender may reach a subscriber or paired service above, but never a session.
-    if (fromBot(event)) return
-    if (dependencies.bindings) {
-      const key =
-        dependencies.adapter.toSession(event, {
-          tenant: dependencies.cfg.tenant,
-          agent: dependencies.cfg.agent,
-        })?.sessionKey ??
-        sessionKeyFor({
-          tenant: dependencies.cfg.tenant,
-          agent: dependencies.cfg.agent,
-          channel: dependencies.adapter.manifest.id,
-          chat: event.chat,
-        })
-      if (!dependencies.bindings.resolve(key)) return
-    }
-    lastEventAt = new Date().toISOString()
-    if (pendingInbound.size >= maxTrackedSessions) {
-      safeWarn('channel inbound task capacity reached; dropping event', { eventId: event.eventId })
-      notifySubscribers(event)
-      return
-    }
-    let task: Promise<void>
-    task = Promise.resolve()
-      .then(async () => {
-        const routeKey =
-          dependencies.adapter.toSession(event, {
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
-          })?.sessionKey ??
-          sessionKeyFor({
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
-            channel: dependencies.adapter.manifest.id,
-            chat: event.chat,
-          })
-        if (await runner.handleInteraction(event, [routeKey])) return
-        if (await approval.handleAction(event)) return
-        if (event.kind === 'cardAction') {
-          const sessionKey = sessionKeyFor({
-            tenant: dependencies.cfg.tenant,
-            agent: dependencies.cfg.agent,
-            channel: dependencies.adapter.manifest.id,
-            chat: event.chat,
-          })
-          if (await approval.handleSlotAction(sessionKey, event)) return
-        }
-        await inbound.handle(event)
-      })
-      .catch(() => {
-        safeError('channel inbound dispatch failed', { eventId: event.eventId })
-      })
-      .finally(() => pendingInbound.delete(task))
-    pendingInbound.add(task)
-    notifySubscribers(event)
-  }
+    },
+    notify: (event) => notifyEventSubscribers(subscribers, event, safeWarn),
+    safeError,
+  })
 
-  function notifySubscribers(event: ChannelEvent): void {
-    for (const subscriber of subscribers) {
-      try {
-        subscriber(event)
-      } catch {
-        safeWarn('channel event subscriber failed', { eventId: event.eventId })
-      }
-    }
-  }
+  const startCancelled = (): boolean => abort.signal.aborted || transport.isStopped() || phase !== 'starting'
 
   async function startRunner(): Promise<void> {
     try {
       daemonState = 'connecting'
       if (dependencies.cfg.healthz.enabled) {
         const started = await startHealthz(runner, dependencies.cfg.healthz.port)
-        if (abort.signal.aborted) {
+        if (startCancelled()) {
           await started.close().catch(() => undefined)
           throw cancelled()
         }
@@ -493,12 +568,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       } catch {
         throw new ChannelError('E_DAEMON_UNAVAILABLE', 'channel runner could not initialize daemon')
       }
-      if (abort.signal.aborted) throw cancelled()
+      if (startCancelled()) throw cancelled()
       daemonState = 'connected'
 
       unsubscribers.push(
         dependencies.client.on('connectionStateChanged', (value) => {
-          if (abort.signal.aborted) return
+          if (abort.signal.aborted || transport.isStopped()) return
           if (value === 'connected' || value === 'reconnecting' || value === 'closed') daemonState = value
         }),
       )
@@ -509,7 +584,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       } catch {
         throw new ChannelError('E_DAEMON_UNAVAILABLE', 'channel runner could not inspect daemon APIs')
       }
-      if (abort.signal.aborted) throw cancelled()
+      if (startCancelled()) throw cancelled()
       const methods = new Set(apis.families.flatMap((family) => family.methods))
       if (!methods.has('_agnes/v1/session.attach')) {
         throw new ChannelError('E_CAPABILITY_MISSING', 'daemon does not expose _agnes/v1/session.attach')
@@ -535,27 +610,10 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       unsubscribers.push(dependencies.client.on('generationChanged', recover('generationChanged')))
       unsubscribers.push(
         dependencies.client.on('notice', (payload) => {
-          if (abort.signal.aborted || !isDaemonNotice(payload)) return
-          // Profile invalidations are consumed by the Web client. They deliberately carry
-          // profile scope instead of a session id, so channel routing must ignore them before
-          // narrowing to the session-scoped notice variants below.
-          if (
-            payload.kind === 'packages_changed' ||
-            payload.kind === 'tree_changed' ||
-            payload.kind === 'decisions_changed' ||
-            payload.kind === 'credential_deleted'
-          )
-            return
+          if (abort.signal.aborted || transport.isAuthExpired() || !isDaemonNotice(payload)) return
           const text = noticeText(payload)
           if (text === null) return
-          const matching = [...targets].filter(
-            ([key]) => payload.sessionId === undefined || cache.current(key)?.id === payload.sessionId,
-          )
-          const unique = new Map<string, string>()
-          for (const [key, target] of matching) {
-            unique.set(`${target.chatId}\0${target.threadId ?? ''}`, key)
-          }
-          for (const key of unique.values()) {
+          for (const key of uniqueNoticeTargetKeys(targets, payload.sessionId, (k) => cache.current(k)?.id)) {
             void outbound
               .sendNotice(
                 key,
@@ -567,43 +625,31 @@ export function createRunner(dependencies: RunnerDeps): Runner {
         }),
       )
 
-      await connectWithRetry(3)
-      if (abort.signal.aborted) throw cancelled()
+      await connectAdapterWithRetry({
+        adapter: dependencies.adapter,
+        secrets: dependencies.secrets,
+        log: dependencies.log,
+        signal: abort.signal,
+        ...(dependencies.backoff ? { backoff: dependencies.backoff } : {}),
+        ...(dependencies.checkpoint ? { checkpoint: dependencies.checkpoint } : {}),
+        ...(dependencies.groupQuestion ? { receiveGroupQuestions: true } : {}),
+        maxAttempts: 3,
+        transport,
+        onEvent(event) {
+          // A legacy adapter can still stop acknowledging once the backend connection is gone.
+          if (daemonState !== 'connected')
+            throw new ChannelError('E_DAEMON_UNAVAILABLE', 'channel backend is unavailable')
+          return receive(event)
+        },
+        ...(dependencies.bindings?.restore ? { restore: dependencies.bindings.restore } : {}),
+        safeWarn,
+      })
+      if (startCancelled()) throw cancelled()
       phase = 'running'
+      if (transport.isAuthExpired()) void dependencies.adapter.disconnect().catch(() => undefined)
     } catch (error) {
       await shutdown()
       throw error
-    }
-  }
-
-  async function connectWithRetry(maxAttempts: number): Promise<void> {
-    const delays = backoffDelays(dependencies.backoff)
-    channelState = 'reconnecting'
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (abort.signal.aborted) throw cancelled()
-      try {
-        await dependencies.adapter.connect({
-          credentials: dependencies.secrets,
-          signal: abort.signal,
-          onEvent: receive,
-          log: dependencies.log,
-        })
-        if (abort.signal.aborted) {
-          await dependencies.adapter.disconnect().catch(() => undefined)
-          throw cancelled()
-        }
-        await dependencies.bindings?.restore?.()
-        channelState = 'connected'
-        return
-      } catch {
-        await dependencies.adapter.disconnect().catch(() => undefined)
-        if (abort.signal.aborted) throw cancelled()
-        safeWarn('channel connection attempt failed', { attempt })
-        if (attempt === maxAttempts) {
-          throw new ChannelError('E_CONNECT_FAILED', `channel connection failed after ${attempt} attempts`)
-        }
-        await abortableDelay(delays.next().value, abort.signal)
-      }
     }
   }
 
@@ -618,7 +664,7 @@ export function createRunner(dependencies: RunnerDeps): Runner {
       phase = 'stopping'
       intake = false
       clearInterval(gcTimer)
-      channelState = 'stopped'
+      transport.markStopped()
       if (healthz !== undefined) {
         const closed = await settlePromises(
           [healthz.close().catch(() => safeWarn('channel health server close failed'))],
@@ -634,8 +680,8 @@ export function createRunner(dependencies: RunnerDeps): Runner {
           safeWarn('channel daemon subscription cleanup failed')
         }
       }
-      const inboundDrained = await settleTasks(
-        pendingInbound,
+      const inboundDrained = await pendingInbound.settle(
+        inbound.pendingRetryNotices(),
         Math.min(dependencies.inboundSettleMs ?? 1_000, remaining(workDeadline)),
       )
       if (!inboundDrained) {
@@ -688,18 +734,14 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   function safeWarn(message: string, meta?: Record<string, unknown>): void {
-    try {
-      dependencies.log.warn(message, meta)
-    } catch {
-      // A diagnostic sink cannot affect runner lifecycle.
-    }
+    safeLog(dependencies.log, 'warn', message, meta)
+  }
+  function safeError(message: string, meta?: Record<string, unknown>): void {
+    safeLog(dependencies.log, 'error', message, meta)
   }
 
-  function watchApproval(
-    key: string,
-    session: BoundSession,
-    target: { chatId: string; threadId?: string },
-  ): void {
+  function watchApproval(key: string, session: BoundSession, target: ChatTarget): void {
+    if (dependencies.adapter.renderPassiveReply || abort.signal.aborted || transport.isAuthExpired()) return
     const current = approvalWatches.get(key)
     if (current?.session === session) return
     current?.dispose()
@@ -710,116 +752,12 @@ export function createRunner(dependencies: RunnerDeps): Runner {
   }
 
   function trimTracked(): void {
-    while (targets.size > maxTrackedSessions) {
-      const oldest = targets.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      targets.delete(oldest)
-      degraded.delete(oldest)
+    trimTrackedEntries(targets, degraded, maxTrackedSessions, (oldest) => {
       outbound.detach(oldest)
       const expected = cache.current(oldest)
       if (expected !== undefined) void cache.evict(oldest, expected).catch(() => undefined)
-    }
-    while (degraded.size > maxTrackedSessions) {
-      const oldest = degraded.keys().next().value as string | undefined
-      if (oldest === undefined) break
-      degraded.delete(oldest)
-    }
-  }
-
-  function safeError(message: string, meta?: Record<string, unknown>): void {
-    try {
-      dependencies.log.error(message, meta)
-    } catch {
-      // A diagnostic sink cannot affect runner lifecycle.
-    }
+    })
   }
 
   return runner
-}
-
-function cancelled(): ChannelError {
-  return new ChannelError('E_CONNECT_FAILED', 'channel runner startup was cancelled')
-}
-
-function nodeHasSlotAction(node: UINode, requestSeq: number, actionId: string): boolean {
-  const fills = node.kind === 'tool' ? (node.slots ?? []) : node.kind === 'slot' ? [node.fill] : []
-  return fills.some((fill) => {
-    if (fill.requestSeq !== requestSeq || typeof fill.payload !== 'object' || fill.payload === null)
-      return false
-    const actions = (fill.payload as { actions?: unknown }).actions
-    return (
-      Array.isArray(actions) &&
-      actions.some(
-        (action) =>
-          typeof action === 'object' && action !== null && (action as { id?: unknown }).id === actionId,
-      )
-    )
-  })
-}
-
-function sessionIdOf(payload: unknown): string | undefined {
-  if (typeof payload !== 'object' || payload === null) return undefined
-  const sessionId = (payload as { sessionId?: unknown }).sessionId
-  return typeof sessionId === 'string' ? sessionId : undefined
-}
-
-function isDaemonNotice(payload: unknown): payload is DaemonNotice {
-  if (typeof payload !== 'object' || payload === null) return false
-  const notice = payload as { kind?: unknown; detail?: unknown; at?: unknown }
-  return (
-    typeof notice.kind === 'string' &&
-    [
-      'resumed',
-      'worker_crashed',
-      'worker_quarantined',
-      'overloaded',
-      'job_dispatched',
-      'job_dead',
-      'automation_attention',
-      'shutting_down',
-    ].includes(notice.kind) &&
-    'detail' in notice &&
-    typeof notice.at === 'string'
-  )
-}
-
-function abortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(cancelled())
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(finish, delayMs)
-    function finish(): void {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }
-    function onAbort(): void {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      reject(cancelled())
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-function settleTasks(tasks: Set<Promise<void>>, timeoutMs: number): Promise<boolean> {
-  return settlePromises([...tasks], timeoutMs)
-}
-
-function settlePromises(tasks: Promise<unknown>[], timeoutMs: number): Promise<boolean> {
-  if (tasks.length === 0) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    let settled = false
-    const finish = (drained: boolean): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(drained)
-    }
-    const timer = setTimeout(() => finish(false), Math.max(0, timeoutMs))
-    timer.unref?.()
-    void Promise.allSettled([...tasks]).then(() => finish(true))
-  })
-}
-
-function remaining(deadline: number): number {
-  return Math.max(0, deadline - Date.now())
 }

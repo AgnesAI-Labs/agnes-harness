@@ -1,4 +1,4 @@
-import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
+import { type Billing, catalogCredits, type ModelRecord, type TokenCounts } from '@agnes/protocol'
 
 /**
  * What a turn cost, from the catalogue the route declared.
@@ -14,13 +14,9 @@ import type { Billing, ModelRecord, TokenCounts } from '@agnes/protocol'
  * value goes into an event whose schema forbids a negative, and a catalogue is configuration.
  */
 export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUsd: number): number {
-  const usd =
-    (t.input * model.cost.input +
-      t.output * model.cost.output +
-      t.cacheRead * model.cost.cacheRead +
-      t.cacheWrite * model.cost.cacheWrite) /
-    1e6
-  return Math.max(0, Math.round(usd * creditsPerUsd * 1e6) / 1e6)
+  if (model.pricingUnknown) return Number.NaN
+  if (Object.values(model.cost).some((rate) => !Number.isFinite(rate) || rate < 0)) return Number.NaN
+  return catalogCredits(model.cost, t, creditsPerUsd)
 }
 
 /**
@@ -30,6 +26,7 @@ export function estimateCredits(model: ModelRecord, t: TokenCounts, creditsPerUs
  * instead of clamped: a negative or overflowing result is not a price and must not look like one.
  */
 export function estimateBilling(model: ModelRecord, t: TokenCounts): Billing | undefined {
+  if (model.pricingUnknown) return undefined
   const tokens = [t.input, t.output, t.cacheRead, t.cacheWrite]
   const rates = [model.cost.input, model.cost.output, model.cost.cacheRead, model.cost.cacheWrite]
   if (

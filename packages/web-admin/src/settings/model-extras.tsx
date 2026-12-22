@@ -5,7 +5,6 @@ import {
   SettingsBlock,
   SettingsDrill,
   SettingsGroup,
-  SettingsInfo,
   SettingsTag,
   type Translate,
   UiLocaleProvider,
@@ -131,9 +130,8 @@ function SpecializedModelsInner() {
   )
 
   const auxiliaryHint = useMemo(() => {
-    if (!slotsState) {
-      return zh ? '后台摘要、自动审阅与验证模型' : 'Background summary, auto-review and verifier models'
-    }
+    if (!slotsState || !(slotsState.slots.fast || slotsState.auto?.fast || slotsState.slots.verifier))
+      return undefined
     const fastExplicit = modelLabel(slotsState.slots.fast, accounts)
     const fastAuto = modelLabel(slotsState.auto?.fast, accounts)
     const fastText = fastExplicit
@@ -151,16 +149,11 @@ function SpecializedModelsInner() {
 
   const auxiliaryExplicit = !!(slotsState?.slots.fast || slotsState?.slots.verifier)
 
-  const decisionHint = useMemo(() => {
-    if (decisionAccounts.length > 0) {
-      return zh
-        ? `供判断与循环插件按路由名调用 · ${decisionAccounts.length} 个账户`
-        : `Called by judgment & loop plugins by route · ${decisionAccounts.length} accounts`
-    }
-    return zh
-      ? '供判断与循环插件按路由名调用 · 尚未添加账户'
-      : 'Called by judgment & loop plugins by route · No accounts yet'
-  }, [decisionAccounts.length, zh])
+  const decisionHint = decisionAccounts.length
+    ? zh
+      ? `${decisionAccounts.length} 个账号`
+      : `${decisionAccounts.length} ${decisionAccounts.length === 1 ? 'account' : 'accounts'}`
+    : undefined
 
   const voiceHint = useMemo(() => {
     const selected = voiceAccountRoute
@@ -168,38 +161,15 @@ function SpecializedModelsInner() {
       : readyVoiceAccounts.length === 1
         ? readyVoiceAccounts[0]
         : undefined
-    if (selected) {
-      return zh
-        ? `默认：${selected.label} · 语音输入与朗读 · ${voiceAccounts.length} 个账户`
-        : `Default: ${selected.label} · Voice input & read-aloud · ${voiceAccounts.length} accounts`
-    }
-    if (voiceAccounts.length > 0) {
-      return zh
-        ? `语音输入、朗读与语音对话 · ${voiceAccounts.length} 个账户`
-        : `Voice input, read-aloud & conversation · ${voiceAccounts.length} accounts`
-    }
+    if (selected) return selected.label
+    if (!voiceAccounts.length) return undefined
     return zh
-      ? '配置语音模型账户、语音输入与朗读偏好'
-      : 'Configure voice model accounts, voice input and read-aloud preferences'
+      ? `${voiceAccounts.length} 个账号`
+      : `${voiceAccounts.length} ${voiceAccounts.length === 1 ? 'account' : 'accounts'}`
   }, [voiceAccountRoute, readyVoiceAccounts, voiceAccounts.length, zh])
 
   return (
-    <SettingsBlock
-      bare
-      className="specialized-models-section"
-      label={
-        <>
-          {zh ? '专项模型' : 'Specialized models'}
-          <SettingsInfo
-            text={
-              zh
-                ? '统一管理辅助模型、决策模型、语音模型、图像模型与视频模型配置。'
-                : 'Manage auxiliary, decision, voice, image and video models in one place.'
-            }
-          />
-        </>
-      }
-    >
+    <SettingsBlock bare className="specialized-models-section" label={zh ? '专项模型' : 'Specialized models'}>
       <SettingsGroup data-testid="specialized-models-group">
         <SettingsDrill
           id="auxiliary-models"

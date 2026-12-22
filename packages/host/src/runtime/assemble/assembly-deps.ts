@@ -1,6 +1,7 @@
 import type { KernelOptions, Provider, SandboxSeam } from '@agnes/core'
 import type { Logger } from '@agnes/extension-api'
 import type { TrajectoryAssemblyOptions } from '@agnes/host-artifacts/trajectory-contract'
+import type { ResolvedComposition } from '@agnes/host-common/profile/composition'
 import type { ResolvedPackage, ResolvedProfile } from '@agnes/host-common/profile/types'
 import type { HostLockedPackageMutationOptions } from '@agnes/host-computer-use/computer-use/locked-package-mutation-runtime'
 import type { PackageLoader } from '@agnes/host-extensions/assemble/packages'
@@ -56,6 +57,8 @@ export type AssembleDeps = HostPaths &
     /** Host-private builtin row identities to fit before a restored generation starts. */
     generationBuiltinRows?: readonly Readonly<EntryRow>[]
     searchProvider?: import('@agnes/extension-api').SearchProvider
+    /** One publication shared by the deployment's composition and generation assemblies. */
+    mediaPublication?: import('../media/media-tools.js').MediaPublication
     mediaProvider?: import('@agnes/extension-api').MediaGenerationPort
     publicFetch?: KernelOptions['publicFetch']
     seamTimeoutMs?: number
@@ -104,7 +107,9 @@ export type AssembleDeps = HostPaths &
     /** Installed snapshots re-read before each target is applied, so a package trusted after boot can load. */
     runtimePluginSources?: () => Promise<readonly Readonly<RuntimePluginSnapshot>[]>
     /** Compiled durable selection; runtime reads never re-apply admission defaults. */
-    compositionPin?: import('@agnes/host-common/profile/composition').ResolvedComposition
+    compositionPin?: ResolvedComposition
+    /** Identity of the composition binding's profile, before a generation fits its deployment. */
+    compositionProfileHash?: string | undefined
     /** Host-private immutable code generation inherited by loop-created children. */
     sessionGeneration?: (sessionKey: string) => string | undefined
     /** Host-private durable generation binding, also reached by Core-created children. */

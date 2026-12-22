@@ -223,10 +223,10 @@ describe('dbh M-04 (second source): real SDK client + daemon config methods + Ho
       const { providers } = await client.config.providers()
       // The flow below picks list positions 0 and 1; pin what they are.
       expect(providers.slice(0, 2).map((p) => p.id)).toEqual(['deepseek', 'openai'])
-      // Static reviewed catalogue for A, obtained without a key (no request is made).
-      modelsA = (await client.config.test({ providerId: 'deepseek' })).models.map((m) => m.id)
-      expect(modelsA.length).toBeGreaterThan(0)
+      // Dynamic provider A exposes no models without a key and makes no network request.
+      expect((await client.config.test({ providerId: 'deepseek' })).models).toEqual([])
       expect(requests).toEqual([])
+      modelsA = ['deepseek-chat']
       const snapshot = await client.config.get()
 
       const term = new FakeTerminal({ columns: 80, rows: 24 })

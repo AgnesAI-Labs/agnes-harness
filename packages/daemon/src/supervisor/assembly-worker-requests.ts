@@ -1,8 +1,9 @@
+import { types as utilTypes } from 'node:util'
 import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
 import type { ApprovalRequest } from '@agnes/daemon-rpc/local/prompter'
 import { agnesHome, RefinementSettingsStore } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
-import { artifactMediaReadReply, readChildSessionArtifactMedia } from './artifact-read.js'
+import { artifactMediaReadReply, mediaEventLink, readChildSessionArtifactMedia } from './artifact-read.js'
 import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { RuntimeState } from './assembly-runtime.js'
@@ -15,6 +16,7 @@ import { createPluginManageRequests } from './plugin-manage-requests.js'
 import { createRefinementSkillRequests } from './refinement-skill-requests.js'
 import { callWorkerScheduling } from './scheduling-service.js'
 import { createSkillInstallRequests } from './skill-install-requests.js'
+import { type MediaWorker, WorkerMediaPermits } from './worker-media-permits.js'
 import type { WorkerPool } from './worker-pool.js'
 
 /** Every request kind that installs code or a server into the profile; `skillInstalls: false` refuses all. */
@@ -25,7 +27,7 @@ const PACKAGE_INSTALL_REQUESTS: ReadonlySet<string> = new Set([
   'mcp-manage',
 ])
 
-async function handleArtifactMediaRead(
+function handleArtifactMediaRead(
   state: Pick<
     AssemblyBase & StoresState & WorkersState,
     'o' | 'sessionOwnership' | 'projectedArtifactRead' | 'registry'
@@ -33,62 +35,109 @@ async function handleArtifactMediaRead(
   sessionKey: string,
   params: unknown,
   workerSignal: AbortSignal,
+  permits: WorkerMediaPermits,
+  worker?: MediaWorker,
 ) {
   const { o, sessionOwnership, projectedArtifactRead, registry } = state
-  if (!projectedArtifactRead?.workerRead) return undefined
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return undefined
-  const descriptors = Object.getOwnPropertyDescriptors(params)
   if (
-    Reflect.ownKeys(descriptors).length !== 3 ||
-    !['lane', 'nodeSeq', 'sha256'].every(
-      (key) => descriptors[key]?.enumerable === true && Object.hasOwn(descriptors[key] ?? {}, 'value'),
-    ) ||
-    Reflect.ownKeys(descriptors).some(
-      (key) => typeof key !== 'string' || !['lane', 'nodeSeq', 'sha256'].includes(key),
-    )
+    !projectedArtifactRead?.workerRead ||
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params) ||
+    utilTypes.isProxy(params) ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(params))
   )
     return undefined
-  const lane = descriptors.lane?.value
-  const nodeSeq = descriptors.nodeSeq?.value
-  const sha256 = descriptors.sha256?.value
+  const fields = Object.getOwnPropertyDescriptors(params)
+  const exact = (...keys: string[]) =>
+    Reflect.ownKeys(fields).length === keys.length &&
+    keys.every((key) => fields[key]?.enumerable === true && Object.hasOwn(fields[key] ?? {}, 'value'))
+  if (worker && exact('release') && typeof fields.release?.value === 'string') {
+    permits.release({ ...worker, sessionKey }, fields.release.value)
+    return true
+  }
+  // An independently owned session cannot borrow its prefix's channel or authority.
+  const direct = sessionOwnership.resolve(sessionKey)
+  const rootKey = direct?.active ? sessionKey : sessionKey.split('/')[0]
+  if (workerSignal.aborted || !rootKey || (worker && (!worker.hosts(rootKey) || worker.exited.aborted)))
+    return undefined
+  if (
+    worker &&
+    exact('original', 'generation') &&
+    fields.original?.value === 1 &&
+    fields.generation?.value === worker.generation
+  )
+    return worker.generation
+  const original = exact('lane', 'nodeSeq', 'sha256', 'maxBytes', 'permit')
+  if (!original && !exact('lane', 'nodeSeq', 'sha256')) return undefined
+  const lane = fields.lane?.value
+  const nodeSeq = fields.nodeSeq?.value
+  const sha256 = fields.sha256?.value
+  const permit = fields.permit?.value
+  const maxBytes = fields.maxBytes?.value
   if (
     typeof lane !== 'string' ||
     lane.length < 1 ||
     lane.length > 64 ||
     !Number.isSafeInteger(nodeSeq) ||
-    (nodeSeq as number) < 1 ||
+    nodeSeq < 1 ||
     typeof sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/u.test(sha256)
+    !/^[a-f0-9]{64}$/u.test(sha256) ||
+    (original &&
+      (!worker ||
+        typeof permit !== 'string' ||
+        !/^[0-9a-f-]{36}$/u.test(permit) ||
+        !Number.isSafeInteger(maxBytes) ||
+        maxBytes < 0))
   )
     return undefined
-  const activeOwner = sessionOwnership.resolve(sessionKey)
-  if (activeOwner?.active) {
-    await registry.ensureArtifactAuthority(sessionKey, nodeSeq as number)
-    const result = await projectedArtifactRead.workerRead(
-      { sessionId: sessionKey, laneId: lane, ownerId: activeOwner.principalId, sha256 },
-      new AbortController().signal,
-    )
-    return artifactMediaReadReply(result, sha256)
-  }
-  if (!sessionKey.includes('/') || !o.sessionFactRead) return undefined
-  const rootKey = sessionKey.slice(0, sessionKey.indexOf('/'))
-  const rootOwner = rootKey ? sessionOwnership.resolve(rootKey) : undefined
-  if (!rootOwner?.active) return undefined
-  return readChildSessionArtifactMedia({
-    dataDir: o.config.dataDir,
-    maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
-    sessionKey,
-    rootKey,
-    lane,
-    nodeSeq: nodeSeq as number,
-    sha256,
-    signal: workerSignal,
-    sessionFactRead: o.sessionFactRead,
-    stillAuthorized: () => {
+
+  const owner = direct?.active ? direct : sessionOwnership.resolve(rootKey)
+  if (!owner?.active) return undefined
+  const read = async (signal: AbortSignal) => {
+    const stillAuthorized = () => {
       const current = sessionOwnership.resolve(rootKey)
-      return !!current?.active && current.principalId === rootOwner.principalId && !workerSignal.aborted
-    },
-  })
+      return (
+        !!current?.active &&
+        current.principalId === owner.principalId &&
+        (sessionKey === rootKey || !sessionOwnership.resolve(sessionKey)?.active) &&
+        !signal.aborted &&
+        (!worker || worker.hosts(rootKey))
+      )
+    }
+    if (!stillAuthorized()) return undefined
+    if (sessionKey === rootKey) {
+      await registry.ensureArtifactAuthority(sessionKey, nodeSeq)
+      if (!stillAuthorized()) return undefined
+      if (original && o.sessionFactRead && o.profile.persistence === undefined) {
+        const link = await mediaEventLink(o.sessionFactRead(sessionKey), lane, nodeSeq, sha256, false)
+        if (!link || !stillAuthorized()) return undefined
+      }
+      const result = await projectedArtifactRead.workerRead(
+        { sessionId: sessionKey, laneId: lane, ownerId: owner.principalId, sha256 },
+        signal,
+        original ? maxBytes : undefined,
+      )
+      return stillAuthorized() ? artifactMediaReadReply(result, sha256) : undefined
+    }
+    if (!o.sessionFactRead) return undefined
+    return readChildSessionArtifactMedia({
+      dataDir: o.config.dataDir,
+      maxArtifactBytes: Math.max(100 * 1024 * 1024, o.profile.computerUse?.capture.maxBytesPerImage ?? 0),
+      ...(original ? { maxBytes } : {}),
+      sessionKey,
+      rootKey,
+      lane,
+      nodeSeq,
+      sha256,
+      signal,
+      sessionFactRead: o.sessionFactRead,
+      stillAuthorized,
+    })
+  }
+  return original && worker
+    ? permits.run({ ...worker, sessionKey }, permit, workerSignal, read)
+    : read(workerSignal)
 }
 
 export function createWorkerRequests(
@@ -107,9 +156,7 @@ export function createWorkerRequests(
     resourceControl,
     notices,
     inflightConn,
-    projectedArtifactRead,
     pool,
-    registry,
     prompter,
     effectivePackageAdmin,
     schedules,
@@ -165,6 +212,7 @@ export function createWorkerRequests(
       | import('@agnes/protocol').PermissionContext
       | undefined
   }
+  const mediaPermits = new WorkerMediaPermits()
   const permissionRequests = new Map<string, AbortController>()
   lifetime.own({
     stop: () => {
@@ -177,6 +225,7 @@ export function createWorkerRequests(
     f,
     workerSignal,
     sharedWorker,
+    mediaWorker,
   ) => {
     if (f.method === 'auto-title-eligible') {
       if (
@@ -198,8 +247,10 @@ export function createWorkerRequests(
     if (f.method === 'scheduling')
       return callWorkerScheduling(schedules, workspaceCatalog, sessionKey, f.params, workerSignal)
     if (f.method === 'bound-wake') return profilePorts.ownedWake(f.params)
+    if (f.method === 'handoff-input-admission')
+      return sharedWorker && !workerSignal.aborted && profilePorts.handoffInputAdmission(sessionKey, f.params)
     if (f.method === 'channel-interaction')
-      return profilePorts.channelInteraction({ sharedWorker, sessionKey }, f.params)
+      return profilePorts.channelInteraction({ sharedWorker, sessionKey }, f.params, workerSignal)
     if (f.method === 'managed-session')
       return profilePorts.ownedSession({ sharedWorker, sessionKey }, f.params)
     if (PACKAGE_INSTALL_REQUESTS.has(f.method) && profilePorts.managedSessions.skillInstallsOff?.(sessionKey))
@@ -257,7 +308,9 @@ export function createWorkerRequests(
       }
     }
     if (f.method === 'artifact-media-read')
-      return handleArtifactMediaRead(state, sessionKey, f.params, workerSignal)
+      return sharedWorker && f.sessionKey === sessionKey
+        ? handleArtifactMediaRead(state, sessionKey, f.params, workerSignal, mediaPermits, mediaWorker)
+        : undefined
     // 'notice': declared on the wire (frames.ts) for a worker to relay a daemon notice, but nothing
     // in worker/main.ts constructs one yet (no `method: 'notice'` request-frame send site exists in
     // this package today) - this branch exists so a future worker-initiated notice has somewhere to

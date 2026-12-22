@@ -8,6 +8,7 @@ import type {
 import {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   createPublicMediaFetch,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
@@ -18,12 +19,17 @@ import {
 } from '@agnes/host-infrastructure'
 import type {
   AiErrorCode,
-  ConfigSnapshot,
+  ConfigAccount,
   MediaCatalogResult,
   MediaKind,
   ModelSlotsSnapshot,
 } from '@agnes/protocol'
-import { buildMediaCatalog, selectMediaCandidate } from './media-resolver.js'
+import {
+  buildMediaCatalog,
+  resolveMediaCandidates,
+  selectMediaCandidate,
+  selectMediaDefaults,
+} from './media-resolver.js'
 
 export type MediaServiceFailure = 'unavailable' | 'ambiguous' | 'unsupported' | 'timeout' | 'provider'
 
@@ -43,7 +49,7 @@ export class MediaServiceError extends Error {
 }
 
 export type MediaConfigurationReader = Readonly<{
-  get(): Promise<ConfigSnapshot>
+  mediaAccounts(): Promise<readonly ConfigAccount[]>
   modelSlots?: (() => Promise<ModelSlotsSnapshot>) | undefined
   resolveRouteCredential?:
     | ((
@@ -53,6 +59,8 @@ export type MediaConfigurationReader = Readonly<{
 }>
 
 export type MediaServiceDeps = Readonly<{
+  /** Pin default routing to the published selection. Always revalidate live accounts and credentials. */
+  publishedDefaults?: () => Pick<MediaCatalogResult, 'image' | 'video'>
   configuration?: MediaConfigurationReader | undefined
   dataDir?: string | undefined
   fetchImpl?: typeof globalThis.fetch | undefined
@@ -112,21 +120,33 @@ export class MediaService {
     if (!this.deps.configuration) {
       return { candidates: [], imageReason: 'unconfigured', videoReason: 'unconfigured' }
     }
-    const [config, slotsSnap] = await Promise.all([
-      this.deps.configuration.get(),
+    const [accounts, slotsSnap] = await Promise.all([
+      this.deps.configuration.mediaAccounts(),
       this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
     ])
-    return buildMediaCatalog(
-      config.accounts ?? [],
-      slotsSnap?.slots,
-      this.knownImageModels,
-      this.knownVideoModels,
+    return buildMediaCatalog(accounts, slotsSnap?.slots, this.knownImageModels, this.knownVideoModels)
+  }
+
+  /** A deletion may narrow the published catalog, never activate uncommitted slot or model edits. */
+  async revalidateCredentials(previous: MediaCatalogResult): Promise<MediaCatalogResult> {
+    const accounts = await this.deps.configuration?.mediaAccounts()
+    const usable = new Set(
+      accounts
+        ?.filter((account) => account.enabled && account.credentialConfigured)
+        .map((account) => account.route),
+    )
+    return selectMediaDefaults(
+      previous.candidates.filter((candidate) => usable.has(candidate.route)),
+      {
+        image: previous.image ?? null,
+        video: previous.video ?? null,
+      },
     )
   }
 
   async hasCapability(kind: MediaKind): Promise<boolean> {
-    const cat = await this.catalog()
-    return cat.candidates.some((c) => c.mediaKind === kind)
+    const cat = this.deps.publishedDefaults?.() ?? (await this.catalog())
+    return cat[kind] !== undefined
   }
 
   private async resolveCandidateAndAccess(
@@ -136,17 +156,19 @@ export class MediaService {
     if (!this.deps.configuration) {
       throw new MediaServiceError('unavailable', 'No media model configuration service available')
     }
-    const [config, slotsSnap] = await Promise.all([
-      this.deps.configuration.get(),
-      this.deps.configuration.modelSlots?.() ?? Promise.resolve(undefined),
+    const published = this.deps.publishedDefaults?.()
+    const [accounts, slots] = await Promise.all([
+      this.deps.configuration.mediaAccounts(),
+      published ? undefined : this.deps.configuration.modelSlots?.(),
     ])
-    const cat = buildMediaCatalog(
-      config.accounts ?? [],
-      slotsSnap?.slots,
-      this.knownImageModels,
-      this.knownVideoModels,
+    const candidates = resolveMediaCandidates(accounts, this.knownImageModels, this.knownVideoModels)
+    // A missing published default must not fall back to a newly saved, unpublished one.
+    const selection = selectMediaCandidate(
+      candidates,
+      kind,
+      published ? { [kind]: null } : slots?.slots,
+      target ?? published?.[kind],
     )
-    const selection = selectMediaCandidate(cat.candidates, kind, slotsSnap?.slots, target)
     if (!selection.ok) {
       const label = kind === 'video' ? 'video' : 'image'
       throw new MediaServiceError(
@@ -183,10 +205,13 @@ export class MediaService {
         ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
         ...(this.downloadFetch ? { downloadFetch: this.downloadFetch } : {}),
       }
-      const res =
+      const call =
         candidate.wire === 'openai-images'
-          ? await callOpenAiImages(wireInput)
-          : await callChatModalitiesImage(wireInput)
+          ? callOpenAiImages
+          : candidate.wire === 'openrouter-images'
+            ? callOpenRouterImages
+            : callChatModalitiesImage
+      const res = await call(wireInput)
       return res.images.map((item) => ({
         bytes: item.bytes,
         mimeType: item.mimeType,

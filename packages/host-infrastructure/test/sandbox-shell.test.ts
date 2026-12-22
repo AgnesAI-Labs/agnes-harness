@@ -1,4 +1,6 @@
+import { constants } from 'node:os'
 import { expect, it } from 'vitest'
+import { sandboxDenial } from '../src/adapters/sandbox-denial.js'
 import { expandShell } from '../src/sandbox-seam.js'
 
 it('expands each dialect while preserving the complete command as one argument', () => {
@@ -19,4 +21,14 @@ it.each(
   ),
 )('refuses malformed argv without echoing it: $argv', ({ argv }) => {
   expect(() => expandShell(argv, 'posix')).toThrow(/^invalid sandbox (shell )?command$/)
+})
+
+it('reports confined process evidence and excludes shell syntax and launch errors', () => {
+  for (const code of [2, 126, 127])
+    expect(sandboxDenial(code, 'sandbox-exec: Operation not permitted')).toBeUndefined()
+  expect(sandboxDenial(1, 'Landlock: denied')).toBe('permission')
+  expect(sandboxDenial(1, 'open: EPERM')).toBe('permission')
+  expect(sandboxDenial(1, 'ordinary failure')).toBeUndefined()
+  expect(sandboxDenial(null, '', 'SIGSYS')).toBe('sigsys')
+  if (constants.signals.SIGSYS) expect(sandboxDenial(128 + constants.signals.SIGSYS, '')).toBeUndefined()
 })

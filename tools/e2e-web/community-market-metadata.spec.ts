@@ -384,8 +384,12 @@ function actionRequestsSince(requests: string[], start: number, origin: string) 
   })
 }
 
+/** Plugin tabs keep their panels mounted and hidden, so the filter is read from the visible one. */
+const pluginFilter = (page: Page) =>
+  page.locator('[data-plugin-tab]:not([hidden])').getByTestId('plugin-filter')
+
 async function filterKind(page: Page, locale: Locale, name: string) {
-  const button = page.getByTestId('plugin-filter')
+  const button = pluginFilter(page)
   await button.click()
   await page.getByRole('combobox', { name: labels[locale].capability, exact: true }).click()
   await page.getByRole('option', { name, exact: true }).click()
@@ -592,7 +596,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await checkSelectedVersion(page, runtime, drawer, locale, checks, info)
 
       await homePage(page, 'plugins', 'plugins')
-      await page.getByTestId('plugin-filter').click()
+      await pluginFilter(page).click()
       await page.getByRole('combobox', { name: text.capability, exact: true }).click()
       await expect(page.getByRole('option', { name: text.tool, exact: true })).toBeVisible()
       await expect(page.getByRole('option', { name: text.unknownType, exact: true })).toHaveCount(0)

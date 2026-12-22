@@ -137,6 +137,9 @@ describe('hooks', () => {
   // Every event has both halves of its IO pair. A missing row is `undefined` at runtime and
   // invisible to the type checker, because Record over a literal union is a mapped type.
   it('every event resolves both a payload schema and a return schema', () => {
+    expect(validateHook('subagent_end', 'payload', { childKey: 'child', outcome: 'completed' }).ok).toBe(
+      false,
+    )
     for (const e of HOOK_EVENTS) {
       expect(validateHook(e, 'payload', undefined).ok, `${e} payload`).toBe(false)
       expect(() => validateHook(e, 'return', null), `${e} return`).not.toThrow()

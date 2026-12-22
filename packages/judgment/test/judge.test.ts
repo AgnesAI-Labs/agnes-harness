@@ -710,3 +710,26 @@ it('refuses cold-cache residual expansion when splitting is disabled and preserv
   ).toMatchObject({ status: 'ok' })
   expect(p.invoke).toHaveBeenCalledTimes(3)
 })
+
+it.each([15, 4000])('honors the full %i ms retry delay within one total budget', async (wait) => {
+  const times: number[] = []
+  const p = port(async () => {
+    times.push(Date.now())
+    return times.length === 1
+      ? ({ status: 'failed', reason: 'adapter-error', retryable: true, retryAfterMs: wait } as SideCallResult)
+      : ok()
+  })
+  const result = await createJudge({ port: p, chain: [target], cache: cache(), now: Date.now }).judge(
+    'judgment.rules',
+    req,
+    { ...options(), retry: 'once', totalMs: 3500 },
+  )
+  if (wait > 3500) {
+    expect(result.status).toBe('failed')
+    expect(times).toHaveLength(1)
+  } else {
+    expect(result.status).toBe('ok')
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(wait)
+    expect(new Set(p.prepare.mock.calls.map(([opts]) => opts.invocationId)).size).toBe(2)
+  }
+})

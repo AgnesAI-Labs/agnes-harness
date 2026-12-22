@@ -8,6 +8,7 @@ type HookFailure = 'timeout' | 'cancelled' | 'execution' | 'result'
 export type DispatchFailure = { event: HookEvent; source: string; message: string; failure: HookFailure }
 export type DispatchEntry<T> = {
   source: string
+  pluginRowId?: string
   /** Close invocation-owned effects even when timeout stops awaiting the handler. */
   close?: () => Promise<void> | undefined
   contextBlocking?: boolean
@@ -135,7 +136,7 @@ export class HookDispatch {
     signal: AbortSignal,
     options: {
       replayed?: boolean
-      commit?: (value: T, source: string) => void
+      commit?: (value: T, source: string, pluginRowId?: string) => void
       terminal?: (value: T) => boolean
     } = {},
   ): Promise<DispatchOutcome<T>> {
@@ -183,7 +184,7 @@ export class HookDispatch {
       }
       try {
         // State changes happen after timeout arbitration, never inside an extension promise.
-        if (spec.mode === 'waterfall') options.commit?.(outcome.value, entry.source)
+        if (spec.mode === 'waterfall') options.commit?.(outcome.value, entry.source, entry.pluginRowId)
         const terminal = spec.mode === 'serial' && options.terminal?.(outcome.value)
         results.push({ source: entry.source, value: outcome.value })
         if (terminal) break

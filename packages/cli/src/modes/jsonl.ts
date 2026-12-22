@@ -93,10 +93,11 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
   let writes = Promise.resolve()
   // In-flight session/prompt dispatches and the session each one runs a turn in.
   const turns = new Map<Promise<void>, unknown>()
+  const asides = new Set<Promise<void>>()
   const closing = new AbortController()
   let stopped = false
   const send = (message: JsonRpcMessage): Promise<void> => {
-    writes = writes.then(() => write(stdout, message, closing.signal))
+    writes = writes.then(() => write(stdout, endpoint.beforeSend?.(message) ?? message, closing.signal))
     return writes
   }
   const forward = (async () => {
@@ -125,9 +126,25 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
     chain = chain
       .then(() => {
         if (closing.signal.aborted) return
-        if (!('method' in message) || message.method !== 'session/prompt') return dispatch(message)
+        // Side questions may wait for the model too. Keep reading control
+        // frames and concurrent calls, but never send a turn cancel for one.
+        if ('method' in message && ['_agnes/session/btw', '_agnes/v1/session.btw'].includes(message.method)) {
+          const aside = dispatch(message).finally(() => asides.delete(aside))
+          asides.add(aside)
+          return
+        }
+        if (
+          !('method' in message) ||
+          !['session/prompt', '_agnes/v1/session.promptWithPermission'].includes(message.method)
+        )
+          return dispatch(message)
         const turn = dispatch(message).finally(() => turns.delete(turn))
-        turns.set(turn, (message.params as { sessionId?: unknown } | undefined)?.sessionId)
+        const params = message.params as { sessionId?: unknown; _meta?: Record<string, unknown> } | undefined
+        if (typeof params?.sessionId === 'string')
+          turns.set(turn, {
+            sessionId: params.sessionId,
+            ...(message.method === '_agnes/v1/session.promptWithPermission' ? { _meta: params._meta } : {}),
+          })
       })
       .catch((error: unknown) => {
         stderr.write(`${(error as Error).message}\n`)
@@ -157,9 +174,8 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
         stdin.pause()
         closing.abort(signal?.reason ?? new Error('ACP cancelled'))
         // Shutdown asks each running turn to stop instead of waiting for it to finish on its own.
-        for (const sessionId of new Set(turns.values()))
-          if (typeof sessionId === 'string')
-            void dispatch({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
+        for (const params of turns.values())
+          void dispatch({ jsonrpc: '2.0', method: 'session/cancel', params })
         finish()
       }
       stdin.on('data', (raw: Buffer | string) => {
@@ -193,6 +209,16 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
     await chain
     // EOF does not cancel a running turn (see write()); its answer is still owed to the client.
     await Promise.all(turns.keys())
+    if (asides.size && !closing.signal.aborted) {
+      // EOF still owes replies. A shutdown instead closes the endpoint,
+      // whose lifecycle signal aborts the worker or local side call.
+      await Promise.race([
+        Promise.all(asides),
+        new Promise<void>((resolve) =>
+          closing.signal.addEventListener('abort', () => resolve(), { once: true }),
+        ),
+      ])
+    }
   } catch (reason) {
     // A caller-triggered cancellation is the normal shutdown path. The abort also rejects a
     // pending stdout drain so that endpoint.close() and the ephemeral main() finally can run.

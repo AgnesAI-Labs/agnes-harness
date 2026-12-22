@@ -1,7 +1,9 @@
 import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
+import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
+import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import type { SessionEntry } from '@agnes/daemon-rpc/local/sessions'
 import type { HostSession } from '@agnes/host'
@@ -91,6 +93,9 @@ class RemoteEntryView implements SessionEntry {
 type SessionOpenRequest = Parameters<Registry<SessionEntry>['open']>[0] & { resume?: boolean }
 
 export class SupervisorRegistry implements Registry<SessionEntry> {
+  get permissionScope() {
+    return this.inner
+  }
   private readonly opening = new Map<
     string,
     {
@@ -110,9 +115,11 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     private readonly workspaces: SessionWorkspacePort,
   ) {}
   async open(o: SessionOpenRequest): Promise<SessionEntry> {
+    if (o.key) checkPermissionTurn(o.key, this.inner)
     if (o.agent === undefined) o = { ...o, permission: o.permission ?? 'default' }
     if (o.key) {
       const pending = this.opening.get(o.key)
+      if (o.resumePermission && (pending || this.inner.get(o.key))) throw rpcError('CAPABILITY_DENIED')
       if (pending) {
         if (
           pending.cwd !== o.cwd ||
@@ -201,6 +208,7 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     return new RemoteEntryView(entry)
   }
   get(key: string): SessionEntry | undefined {
+    if (!canAccessPermissionTurn(key, this.inner)) return undefined
     const e = this.inner.get(key)
     return e ? new RemoteEntryView(e) : undefined
   }
@@ -216,6 +224,7 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
     return this.open(o)
   }
   require(key: string): SessionEntry {
+    checkPermissionTurn(key, this.inner)
     return new RemoteEntryView(this.inner.require(key))
   }
   subscribe(key: string, fn: (e: EventEnvelope) => void): Disposer {
@@ -246,6 +255,31 @@ export class SupervisorRegistry implements Registry<SessionEntry> {
   }
   closeAll(): Promise<void> {
     return this.inner.closeAll()
+  }
+}
+
+/**
+ * Activates a fork child's reservation before the parent's worker starts the child: a child on a pinned
+ * context pipeline reads its own history through the owner/workspace binding while it starts. Returns
+ * the undo for a fork that then fails, which leaves the child reserved and not reachable by its owner.
+ */
+export function activateForkBeforeStart(
+  ownership: Pick<SessionPrincipalOwnership, 'resolve' | 'activateFork' | 'withdraw'>,
+  parent: string,
+  child: string,
+  principalId: string,
+  at: number,
+): () => void {
+  const pending = ownership.resolve(child) === undefined
+  if (!ownership.activateFork(parent, child, principalId, at))
+    throw rpcError('CAPABILITY_DENIED', { method: 'session.fork', reason: 'session owner unavailable' })
+  return () => {
+    if (!pending) return
+    try {
+      ownership.withdraw(child, principalId)
+    } catch {
+      // The fork failure is the answer; a failed withdrawal leaves a child the owner can retry.
+    }
   }
 }
 

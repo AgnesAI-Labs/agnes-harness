@@ -4,11 +4,14 @@ import { describe, expect, it } from 'vitest'
 import {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   clearImageEditStrategyCache,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
   KNOWN_VIDEO_MODELS,
+  MAX_GENERATED_IMAGE_BYTES,
   MediaAdapter,
+  MediaImageSideAdapter,
   MediaImageWireError,
   MediaVideoWireError,
   pollUntilDone,
@@ -347,6 +350,145 @@ describe('wire-image adapters', () => {
     expect(res.images[0]?.mimeType).toBe('image/png')
     expect(res.images[0]?.revisedPrompt).toBe('A stylized illustration')
   })
+
+  it('decodes a native data URL using its declared media type', async () => {
+    const result = await callOpenRouterImages({
+      baseUrl: 'https://openrouter.ai/api/v1/',
+      apiKey: 'sk-test',
+      model: 'black-forest-labs/flux.2-pro',
+      prompt: 'draw a cat',
+      signal: new AbortController().signal,
+      fetchImpl: async (url) => {
+        expect(url).toBe('https://openrouter.ai/api/v1/images')
+        return Response.json({ data: [{ b64_json: `data:image/png;base64,${pngB64}` }] })
+      },
+    })
+    expect(result.images).toEqual([{ bytes: Buffer.from(pngB64, 'base64'), mimeType: 'image/png' }])
+  })
+
+  it.each([
+    ['missing type', { b64_json: pngB64 }],
+    ['unsupported type', { b64_json: `data:image/svg+xml;base64,${pngB64}` }],
+    ['conflicting type', { b64_json: `data:image/png;base64,${pngB64}`, media_type: 'image/jpeg' }],
+    ['malformed data', { b64_json: 'not/base64!', media_type: 'image/png' }],
+    ['oversized image', { media_type: 'image/png' }],
+  ])('refuses a native image with %s', async (kind, item) => {
+    const b64Json =
+      kind === 'oversized image' ? 'A'.repeat(4 * Math.ceil((MAX_GENERATED_IMAGE_BYTES + 1) / 3)) : undefined
+    await expect(
+      callOpenRouterImages({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'sk-test',
+        model: 'black-forest-labs/flux.2-pro',
+        prompt: 'draw a cat',
+        signal: new AbortController().signal,
+        fetchImpl: async () =>
+          Response.json({ data: [{ ...item, ...(b64Json ? { b64_json: b64Json } : {}) }] }),
+      }),
+    ).rejects.toMatchObject({ code: 'FORMAT' })
+  })
+
+  it.each(['1280x720', '1K'])(
+    'sends native payload size %s and returns the provider body unchanged',
+    async (size) => {
+      const model = 'black-forest-labs/flux.2-pro'
+      const route = 'agnes-media-image'
+      const baseUrl = 'https://openrouter.ai/api/v1'
+      const raw = `{\n  "data": [{"b64_json":"${pngB64}","media_type":"image/png"}]\n}`
+      const calls: { url: string; body: unknown }[] = []
+      const adapter = new MediaImageSideAdapter({
+        routes: [
+          { route, api: route, baseUrl, models: [fakeModel({ id: model, route, api: route, baseUrl })] },
+        ],
+        network: () => ({
+          async fetch(url, options) {
+            calls.push({ url: String(url), body: JSON.parse(String(options?.body)) })
+            return new Response(raw)
+          },
+          async close() {},
+        }),
+      })
+      try {
+        adapter.bindCredential(route, 'sk-test')
+        const events = await collect(
+          adapter.stream(
+            route,
+            fakeRequest({ slot: 'image', route, model, payload: { op: 'image', prompt: 'cat', size } }),
+            opts(),
+          ),
+        )
+        expect(calls).toEqual([
+          {
+            url: `${baseUrl}/images`,
+            body: { model, prompt: 'cat', response_format: 'b64_json', size },
+          },
+        ])
+        expect(events).toEqual([{ type: 'text_delta', delta: raw }])
+      } finally {
+        await adapter.dispose()
+      }
+    },
+  )
+
+  it.each([
+    ['URL only', { data: [{ url: 'https://cdn.example/cat.png', media_type: 'image/png' }] }],
+    ['no images', { data: [] }],
+    ['unsupported MIME', { data: [{ b64_json: pngB64, media_type: 'image/svg+xml' }] }],
+  ])(
+    'refuses native payload success with %s but preserves saved and explicit chat and OpenAI',
+    async (_kind, response) => {
+      const model = 'black-forest-labs/flux.2-pro'
+      const route = 'agnes-media-image'
+      const baseUrl = 'https://openrouter.ai/api/v1'
+      const raw = JSON.stringify(response)
+      const urls: string[] = []
+      const adapter = new MediaImageSideAdapter({
+        routes: [
+          {
+            route,
+            api: route,
+            baseUrl,
+            models: [fakeModel({ id: model, route, api: route, baseUrl, mediaWire: 'chat-modalities' })],
+          },
+        ],
+        network: () => ({
+          fetch: async (url) => {
+            urls.push(String(url))
+            return new Response(raw)
+          },
+          close: async () => {},
+        }),
+      })
+      try {
+        adapter.bindCredential(route, 'sk-test')
+        const send = (wire?: string) =>
+          collect(
+            adapter.stream(
+              route,
+              fakeRequest({
+                slot: 'image',
+                route,
+                model,
+                payload: { op: 'image', prompt: 'cat', ...(wire ? { wire } : {}) },
+              }),
+              opts(),
+            ),
+          )
+        expect(await send()).toEqual([{ type: 'text_delta', delta: raw }])
+        expect(urls).toEqual([`${baseUrl}/chat/completions`])
+        const [native, chat, openai] = await Promise.all([
+          send('openrouter-images'),
+          send('chat-modalities'),
+          send('openai-images'),
+        ])
+        expect(native).toMatchObject([{ type: 'error', code: 'FORMAT', retryable: false }])
+        expect(chat).toEqual([{ type: 'text_delta', delta: raw }])
+        expect(openai).toEqual([{ type: 'text_delta', delta: raw }])
+      } finally {
+        await adapter.dispose()
+      }
+    },
+  )
 
   it('redacts errors and classifies 401 as AUTH without leaking body or key', async () => {
     const fetchImpl = (async () =>

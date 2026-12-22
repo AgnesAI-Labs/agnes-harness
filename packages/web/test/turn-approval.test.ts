@@ -6,12 +6,15 @@ import { liveApprovalCard } from '@agnes/web-conversation/approval-card'
 import { createLiveProjection } from '@agnes/web-conversation/live-projection'
 import { enT, zhT } from '@agnes/web-foundation/testkit/locale'
 import { unmountApplication } from '@agnes/web-ui'
+import { act } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { FusionComposer } from '../src/app/fusion-composer.js'
 import { approvalExpiry } from '../src/app/pending-approval.js'
 import { SessionActivityView } from '../src/app/session-activity.js'
 import { SessionBindingOwner } from '../src/app/session-owner.js'
 import { SubmissionOwner } from '../src/app/submission-owner.js'
 import { createTurnController } from '../src/app/turn-controller.js'
+import { rememberWebComposer, selectionFromMemory, setLocalComposerModels } from '../src/composer-memory.js'
 import { mountApprovalRegion } from '../src/regions/approval.js'
 
 const ref = { sessionId: 's', id: 'pending', revision: 1 }
@@ -81,6 +84,7 @@ async function harness() {
   const context = {
     sessionBinding: binding,
     submissions: new SubmissionOwner(binding),
+    fusion: new FusionComposer(),
     sessionActivity: new SessionActivityView(),
     projection: timeline(),
     current: { id: 's' },
@@ -117,7 +121,41 @@ async function harness() {
   return { context, controller, list, decide, showError, binding }
 }
 
-it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
+it.each(['fusion-x', 'standard'])(
+  'restores %s before the controls mount without leaking Fusion models',
+  async (preset) => {
+    const { context, controller } = await harness()
+    const original = { route: 'first', id: 'ordinary' }
+    const replayed = { route: 'other', id: 'replayed' }
+    const models = [original, replayed]
+    setLocalComposerModels(models)
+    try {
+      rememberWebComposer({ model: original })
+      context.sessionRows = [{ sessionId: 's', preset, generation: 1, lastSeq: 1, createdAt: '' }]
+      context.modelSelectionSeq = 0
+      context.sessionPending = true
+      context.projection = {
+        ...timeline(),
+        opState: null,
+        usage: {
+          totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+          reasoningComplete: true,
+          billingComplete: true,
+          context: { tokens: 128, window: 8192, autoCompact: true, source: 'estimated' },
+          model: { ...replayed, thinking: 'off', maxTokens: 1024 },
+        },
+      }
+      controller.render()
+      expect(context.knownSessionModel).toMatchObject(replayed)
+      expect(selectionFromMemory(models, null).model).toEqual(preset === 'fusion-x' ? original : replayed)
+    } finally {
+      setLocalComposerModels([])
+      localStorage.clear()
+    }
+  },
+)
+
+it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo', 'auto-answered'])(
   'keeps %s approval display from authorizing an answer',
   async (mode) => {
     const { context, controller, decide } = await harness()
@@ -137,17 +175,29 @@ it.each(['preview', 'pending', 'full-access', 'full-plan', 'legacy-yolo'])(
     ]
     if (mode === 'full-access') context.projection = timeline([{ ...approval, category: 'permission' }])
     if (mode === 'full-plan') context.projection = timeline([{ ...approval, purpose: 'plan.exit' }])
+    if (mode === 'auto-answered')
+      context.projection = timeline([
+        {
+          ...approval,
+          state: 'decided',
+          decision: { verdict: 'allowed-once', via: 'policy', reason: 'full-access' },
+        },
+      ])
     controller.renderApproval()
-    if (mode === 'full-plan' || mode === 'legacy-yolo')
+    if (mode === 'full-access' || mode === 'full-plan' || mode === 'legacy-yolo')
       await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
     else expect(document.querySelector('[data-testid="approval-card"]')).toBeNull()
     expect(decide).not.toHaveBeenCalled()
   },
 )
 
-it.each(['live', 'durable'])(
-  'budget permission uses its backend %s category without authorizing from the browser',
-  async (source) => {
+it.each(
+  ['live', 'durable'].flatMap((source) =>
+    ['budget', 'tool.permission'].map((purpose) => ({ source, purpose })),
+  ),
+)(
+  'pending $purpose approval from $source remains actionable under full-access without an automatic answer',
+  async ({ source, purpose }) => {
     const { context, controller, decide } = await harness()
     context.sessionRows = [
       {
@@ -159,20 +209,20 @@ it.each(['live', 'durable'])(
       },
     ]
     context.projection = timeline(
-      source === 'durable' ? [{ ...approval, category: 'permission', purpose: 'budget' }] : [],
+      source === 'durable' ? [{ ...approval, category: 'permission', purpose, risk: 'always' }] : [],
     )
     if (source === 'live')
       context.liveApproval = {
         request: {
           sessionId: 's',
           toolCall: {
-            toolCallId: 'budget',
-            title: 'Budget quote',
+            toolCallId: 'approval-request',
+            title: purpose === 'budget' ? 'Budget quote' : 'Upload prepared training data',
             kind: 'other',
             status: 'pending',
-            _meta: { 'ai.agnes.harness': { category: 'permission', purpose: 'budget' } },
+            _meta: { 'ai.agnes.harness': { category: 'permission', purpose } },
           },
-          options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'Allow' }],
+          options: [{ optionId: 'allow_once', kind: 'allow_once', name: 'allow_once' }],
         },
         finish: vi.fn(),
         afterSeq: 1,
@@ -184,9 +234,24 @@ it.each(['live', 'durable'])(
       preset: 'standard',
       permission: 'full-access',
     }))
-    controller.renderApproval()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).toBeNull())
+    await act(async () => {
+      controller.renderApproval()
+    })
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="approval-card"]')).not.toBeNull())
     expect(decide).not.toHaveBeenCalled()
+    const allow = document.querySelector<HTMLButtonElement>(
+      '[data-approval-action$="allow_once"], [data-approval-action$="allowed-once"]',
+    )
+    expect(allow).not.toBeNull()
+    expect(allow?.disabled).toBe(false)
+    allow?.click()
+    if (source === 'live') await vi.waitFor(() => expect(context.liveApproval?.finish).toHaveBeenCalledOnce())
+    else
+      await vi.waitFor(() =>
+        expect(decide).toHaveBeenCalledWith(
+          expect.objectContaining({ ...ref, response: { option: 'allowed-once', value: null } }),
+        ),
+      )
   },
 )
 
@@ -482,6 +547,9 @@ it('keeps focus on details when an explicit lookup succeeds before history finis
     ?.closest('[data-open]')
     ?.querySelector<HTMLButtonElement>('button')
     ?.click()
+  await vi.waitFor(() => {
+    expect(details?.closest('.agh-expand-track')?.getAttribute('data-expanded')).toBe('true')
+  })
   details?.focus()
   finishHistory?.(false)
   await vi.waitFor(() => expect(context.approvalSearch).toBe('not-found'))

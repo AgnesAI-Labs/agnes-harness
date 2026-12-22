@@ -153,6 +153,151 @@ const reopen = (storage: MemoryStorage, preset?: PresetView) =>
   })
 
 describe('resume', () => {
+  it.each([false, true])(
+    'reclaims a committed priced inference hold across two takeovers (interrupted %s)',
+    async (interrupted) => {
+      const storage = new MemoryStorage()
+      const preset = { ...presetDefaults(), treeBudgetCredits: 2 }
+      const provider = fakeProvider([
+        [
+          ...textTurn('output').slice(0, 2),
+          {
+            type: 'usage',
+            tokens: { input: 2, output: 2, cacheRead: 0, cacheWrite: 0 },
+            credits: 0.5,
+            creditSource: 'gateway',
+          },
+          interrupted
+            ? { type: 'error', reason: 'error', code: 'TRANSPORT', retryable: true, message: 'fixture' }
+            : { type: 'done', reason: 'stop' },
+        ],
+      ])
+      const first = await openSession({
+        provider,
+        storage,
+        preset,
+        seams: fakeSeams({
+          billing: {
+            projected: async () => ({ credits: 2, creditSource: 'estimated' }),
+          },
+        }),
+      })
+      await first.session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+      await first.session.step()
+      await first.session.step()
+      const root = 'k:main:' + first.session.state.openTurn.get('main')!.startSeq
+      let pause!: () => void, release!: () => void
+      const committed = new Promise<void>((resolve) => {
+        pause = resolve
+      })
+      const offline = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const writer = vi.spyOn(storage, 'settleOrigin').mockImplementationOnce(async () => {
+        pause()
+        await offline
+      })
+      const pending = first.session.step().catch(() => {})
+      await committed
+      const [cost] = await first.log.scan({ type: 'cost/ledger', limit: 1 })
+      expect(cost?.data).toMatchObject({ credits: 0.5, ...(interrupted ? { interrupted: true } : {}) })
+      expect(await first.log.scan({ type: 'effect/settled', limit: 1 })).toHaveLength(1)
+      expect(await storage.projectTree(root)).toMatchObject({ heldMicro: 2_000_000n, settledMicro: 0n })
+      await first.log.close()
+      release()
+      await pending
+      writer.mockRestore()
+      for (const writerRunId of ['takeover', 'repeat']) {
+        const { session, log } = await openSession({ storage, preset, provider, writerRunId })
+        await session.resume()
+        expect(await storage.projectTree(root)).toMatchObject({
+          heldMicro: 0n,
+          settledMicro: 500_000n,
+          unknownHeld: false,
+        })
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(1)
+        if (writerRunId === 'repeat') {
+          const scope = await storage.ensureRootScope(root, 2_000_000n)
+          expect(
+            await storage.reserve({
+              rootTaskId: root,
+              scopeIds: [scope.scopeId],
+              qMicro: 500_000n,
+              effectId: 'next',
+              requestHash: 'next',
+              writerGeneration: 1,
+            }),
+          ).toMatchObject({ ok: true })
+        }
+        await log.close()
+      }
+    },
+  )
+  it.each(['k', 'chat\uffff', 'chat\ufffe'])(
+    'settles a terminal turn after storage recovers for %j',
+    async (key) => {
+      const storage = new MemoryStorage()
+      const preset = { ...presetDefaults(), treeBudgetCredits: 2 }
+      const provider = fakeProvider([
+        [
+          ...textTurn('priced').slice(0, 2),
+          {
+            type: 'usage',
+            tokens: { input: 2, output: 2, cacheRead: 0, cacheWrite: 0 },
+            credits: 0.5,
+            creditSource: 'gateway',
+          },
+          { type: 'done', reason: 'stop' },
+        ],
+      ])
+      const first = await openSession({
+        key,
+        storage,
+        provider,
+        preset,
+        seams: fakeSeams({
+          billing: { projected: async () => ({ credits: 2, creditSource: 'estimated' }) },
+        }),
+      })
+      const outage = vi
+        .spyOn(storage, 'settleOrigin')
+        .mockRejectedValue(new Error('settlement storage unavailable'))
+      await first.session.enqueue('next-turn', { content: [{ type: 'text', text: 'go' }], actor })
+      await first.session
+        .run({ until: 'turn-end', signal: new AbortController().signal })
+        .catch((error: Error) => expect(error.message).toBe('settlement storage unavailable'))
+      const [start] = await first.log.scan({ type: 'turn/start', limit: 1 })
+      const root = `${key}:main:${start!.seq}`
+      expect(first.session.op()).toBeFalsy()
+      expect((await first.log.scan({ type: 'turn/end', limit: 1 }))[0]?.data).toMatchObject({
+        reason: 'error',
+      })
+      const costs = await first.log.scan({ type: 'cost/ledger', limit: 10 })
+      expect(costs).toHaveLength(1)
+      expect(costs[0]!.data).toMatchObject({ credits: 0.5, creditSource: 'gateway' })
+      expect(await storage.projectTree(root)).toMatchObject({ heldMicro: 2_000_000n, settledMicro: 0n })
+      outage.mockRestore()
+      await first.log.close()
+      for (const writerRunId of ['takeover', 'repeat']) {
+        const { session, log } = await openSession({ key, storage, provider, preset, writerRunId })
+        expect(await session.resume()).toEqual({ state: 'idle', actions: [] })
+        expect(await storage.projectTree(root)).toMatchObject({ heldMicro: 0n, settledMicro: 500_000n })
+        expect(await log.scan({ type: 'cost/ledger', limit: 10 })).toEqual(costs)
+        await log.close()
+      }
+      const scope = await storage.ensureRootScope(root, 2_000_000n)
+      expect(
+        await storage.reserve({
+          rootTaskId: root,
+          scopeIds: [scope.scopeId],
+          qMicro: 1_500_000n,
+          effectId: 'next',
+          requestHash: 'new',
+          writerGeneration: 1,
+        }),
+      ).toMatchObject({ ok: true })
+    },
+  )
   it('an idle session resumes to idle', async () => {
     const { session } = await openSession({ provider: fakeProvider([]) })
     expect(await session.resume()).toEqual({ state: 'idle', actions: [] })
@@ -776,7 +921,8 @@ describe('resume', () => {
       extra: { effectId: 'inf-x', kind: 'inference', replay: 'never' },
     })
     const { session, log } = await reopen(storage)
-    expect((await session.resume()).actions.map((x) => x.action)).toEqual(['retry', 'error'])
+    expect((await session.resume()).actions.map((x) => x.action)).toEqual(['retry', 'retry'])
+    expect(session.op()?.phase).toMatchObject({ kind: 'inference', gen: { status: 'ready', attempt: 2 } })
     expect(
       (await log.scan({ type: 'cost/ledger', limit: 10 })).map((e) => (e.data as { model: string }).model),
     ).toEqual(['unknown', 'primary'])

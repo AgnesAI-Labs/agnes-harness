@@ -1,6 +1,7 @@
 import { Context } from '@agnes/cordis'
 import type { ProviderCatalogEntry } from '@agnes/extension-api'
-import { type ObservabilityProvider, observabilityKind } from '@agnes/observability'
+import { createObservability, type ObservabilityProvider, observabilityKind } from '@agnes/observability'
+import { memoryCollector } from '@agnes/observability/testkit'
 import type { EventEnvelope } from '@agnes/protocol'
 import { describe, expect, it } from 'vitest'
 import { createExtensionServiceHost, type ServiceAdmission } from '../src/runtime/services/author-port.js'
@@ -9,6 +10,7 @@ import {
   OBSERVABILITY_BINDING_OWNER,
   openObservabilityExporter,
   selectObservabilityProvider,
+  startObservabilityFeed,
 } from '../src/runtime/services/observability-feed.js'
 
 const closed = 'E_PROVIDER_UNAVAILABLE: service binding is closed'
@@ -199,4 +201,123 @@ describe('observability feed', () => {
       await root.fiber.dispose()
     }
   })
+})
+
+it('exports committed child usage once across fork replay and closes unmatched tools at shutdown', async () => {
+  const collector = await memoryCollector()
+  const provider = createObservability({
+    enabled: true,
+    endpoint: collector.endpoint,
+    metricsSessionResource: true,
+    redaction: 'content',
+  })
+  const listeners = new Map<string, (events: EventEnvelope[]) => void>()
+  let priorEffects = new Set<string>()
+  const feed = await startObservabilityFeed({
+    home: '/synthetic/home',
+    profileDir: '/synthetic/profile',
+    dataDir: '/synthetic/data',
+    profileHash: 'fixture',
+    providers: {
+      catalog: () => [
+        {
+          id: provider.id,
+          version: provider.version,
+          active: true,
+          kind: 'observability',
+          sourcePackage: '@agnes/observability',
+        },
+      ],
+      select() {},
+    },
+    host: { bindHost: async () => provider },
+    kernel: {
+      hooks: { on: () => () => {} },
+      get: (key: string) => ({
+        workspaceRoot: '/synthetic/work',
+        get state() {
+          return { budgetEffects: priorEffects }
+        },
+        lastSeq: key === 'reopened' ? 19 : 1,
+        d: { log: { parent: key === 'child' ? { key: 'parent', boundarySeq: 3 } : undefined } },
+        run: async () => {},
+        onAppended(listener: (events: EventEnvelope[]) => void) {
+          listeners.set(key, listener)
+          return () => listeners.delete(key)
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof startObservabilityFeed>[0])
+  const emit = (key: string, seq: number, type: string, data: unknown) =>
+    listeners.get(key)!([{ seq, type, data, ts: new Date().toISOString() } as EventEnvelope])
+  try {
+    const release = feed.observeSession('parent')
+    emit('parent', 2, 'user/message', { content: 'initial visible body' })
+    const resumed = feed.observeSession('reopened')
+    emit('reopened', 20, 'assistant/message', { content: 'private history derivative' })
+    resumed()
+    const parent = provider.correlation('parent')!
+    release()
+    feed.observeSession('child')
+    const cost = {
+      effectId: 'model-a',
+      purpose: 'inference',
+      tokens: { input: 2, output: 3, cacheRead: 7, cacheWrite: 0, reasoning: 1 },
+      credits: 0.3,
+      creditSource: 'gateway',
+      billing: { usdMicros: 4 },
+      timing: { firstOutputMs: 5, providerCallMs: 10 },
+    }
+    emit('child', 2, 'cost/ledger', { ...cost, effectId: 'inherited' })
+    emit('child', 4, 'session/start', { parent: { key: 'parent', boundarySeq: 3 } })
+    expect(provider.correlation('child')?.traceId).toBe(parent.traceId)
+    emit('child', 6, 'cost/ledger', cost)
+    emit('child', 5, 'cost/ledger', {
+      ...cost,
+      effectId: 'refund',
+      adjustment: { of: 6, delta: -0.1, usdMicrosDelta: -2 },
+    })
+    emit('child', 7, 'cost/ledger', cost)
+    // A cold binding restores budget effects from the ledger, beyond any exporter's recent-ID window.
+    priorEffects = new Set(['model-a', ...Array.from({ length: 4097 }, (_, i) => 'durable-' + i)])
+    const detachRestored = feed.observeSession('restored-budget')
+    emit('restored-budget', 5000, 'cost/ledger', cost)
+    detachRestored()
+    emit('child', 8, 'tool/call', { toolUseId: 'pending', args: {}, name: 'shell' })
+    feed.stop?.()
+    await provider.dispose()
+    const wire = JSON.stringify(collector.requests)
+    expect(wire).toContain('initial visible body')
+    expect(wire).not.toContain('private history derivative')
+    const metrics = collector.requests.flatMap((request) =>
+      (
+        (request.body.resourceMetrics as Array<{
+          scopeMetrics: Array<{
+            metrics: Array<{
+              name: string
+              sum?: { isMonotonic: boolean; dataPoints: Array<{ asDouble: number }> }
+            }>
+          }>
+        }>) ?? []
+      ).flatMap((resource) => resource.scopeMetrics.flatMap((scope) => scope.metrics)),
+    )
+    const sum = (name: string) =>
+      metrics
+        .filter((m) => m.name === name)
+        .flatMap((m) => m.sum!.dataPoints)
+        .reduce((v, p) => v + p.asDouble, 0)
+    expect(sum('agh.tokens.input')).toBe(2)
+    expect(sum('agh.tokens.cache_read')).toBe(7)
+    expect(sum('agh.cost.adjustment_credits_micros')).toBe(-100000)
+    expect(metrics.find((m) => m.name === 'agh.cost.adjustment_usd_micros')?.sum?.isMonotonic).toBe(false)
+    expect(sum('agh.tool.invocations')).toBe(1)
+    expect(sum('agh.tool.calls')).toBe(1)
+    expect(metrics.map((m) => m.name)).toEqual(
+      expect.arrayContaining(['agh.model.ttft', 'agh.model.duration']),
+    )
+  } finally {
+    feed.stop?.()
+    await provider.dispose()
+    await collector.close()
+  }
 })

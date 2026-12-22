@@ -2,6 +2,8 @@ import type { PackageListResult } from '@agnes/protocol'
 import {
   Badge,
   Button,
+  CopyableValue,
+  FactList,
   Icon,
   IconButton,
   ListRow,
@@ -20,6 +22,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PluginView } from './admin-view.js'
 import { ExternalOperationResult } from './external-operation-result.js'
 import { openPlugins, pluginPage, pluginPageId } from './route.js'
+import { skillImportReason } from './skill-import.js'
 
 type ExternalPackage = NonNullable<PackageListResult['externalPackages']>[number]
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
@@ -216,63 +219,101 @@ function ExternalPackageDetail({ item, view, t }: { item: ExternalPackage; view:
     }
   }
   return (
-    <section data-testid="external-plugin-detail" aria-busy={busy}>
+    <section className="agnes-settings-stack" data-testid="external-plugin-detail" aria-busy={busy}>
       <MetaText>
         {t('external.package')} · {t(`external.state.${result.state}`)}
       </MetaText>
-      {item.description && <p>{item.description}</p>}
-      <dl className="community-market-facts">
-        <div>
-          <dt>{t('external.version')}</dt>
-          <dd>{item.version ?? t('external.pinnedVersion')}</dd>
-        </div>
-        {item.installedAt && (
-          <div>
-            <dt>{t('external.installedAt')}</dt>
-            <dd>{new Date(item.installedAt).toLocaleString()}</dd>
-          </div>
-        )}
-      </dl>
-      <h3>{t('external.resources')}</h3>
-      <ExternalOperationResult activation={result.activation} t={t} />
-      <p>{t('external.manageHelp')}</p>
-      <SettingsList>
-        {item.resources.map((row) => (
-          <ListRow
-            key={row.resourceId}
-            title={row.name}
-            meta={`${row.kind === 'mcp' ? 'MCP' : 'Skill'} · ${t(`external.resource.${row.state}`)}`}
-            status={
-              <MetaText>
-                {row.desired ? t(`external.desired.${row.desired}`) : ''}
-                {row.actual
-                  ? ` · ${t(`external.actual.${row.actual}`) === `external.actual.${row.actual}` ? row.actual : t(`external.actual.${row.actual}`)}`
-                  : ''}
-              </MetaText>
-            }
-            actions={
-              <Button
-                disabled={
-                  busy || row.state === 'missing' || row.state === 'removed' || row.state === 'unknown'
-                }
-                onClick={() => {
-                  openPlugins(row.kind === 'mcp' ? 'mcp' : 'skills')
-                  pages.open(pluginPageId({ kind: row.kind, id: row.resourceId }))
-                }}
-              >
-                {t('external.manage')}
-              </Button>
-            }
-          />
-        ))}
-      </SettingsList>
+      {item.description && <p className="plugin-docs-summary">{item.description}</p>}
+      <FactList
+        rows={[
+          {
+            key: 'version',
+            label: t('external.version'),
+            value: item.version ?? t('external.pinnedVersion'),
+            mono: !!item.version,
+          },
+          ...(item.installedAt
+            ? [
+                {
+                  key: 'installedAt',
+                  label: t('external.installedAt'),
+                  value: new Date(item.installedAt).toLocaleString(),
+                },
+              ]
+            : []),
+        ]}
+      />
+      <section className="plugin-review-section" aria-label={t('external.resources')}>
+        <h3 className="plugin-review-heading">{t('external.resources')}</h3>
+        <ExternalOperationResult activation={result.activation} t={t} />
+        <p className="plugin-review-note">{t('external.manageHelp')}</p>
+        <SettingsList>
+          {item.resources.map((row) => (
+            <ListRow
+              key={row.resourceId}
+              title={row.name}
+              meta={`${row.kind === 'mcp' ? 'MCP' : 'Skill'} · ${t(`external.resource.${row.state}`)}`}
+              status={
+                <MetaText>
+                  {row.desired ? t(`external.desired.${row.desired}`) : ''}
+                  {row.actual
+                    ? ` · ${t(`external.actual.${row.actual}`) === `external.actual.${row.actual}` ? row.actual : t(`external.actual.${row.actual}`)}`
+                    : ''}
+                </MetaText>
+              }
+              actions={
+                <Button
+                  disabled={
+                    busy || row.state === 'missing' || row.state === 'removed' || row.state === 'unknown'
+                  }
+                  onClick={() => {
+                    openPlugins(row.kind === 'mcp' ? 'mcp' : 'skills')
+                    pages.open(pluginPageId({ kind: row.kind, id: row.resourceId }))
+                  }}
+                >
+                  {t('external.manage')}
+                </Button>
+              }
+            />
+          ))}
+        </SettingsList>
+      </section>
       <SettingsDetails title={t('external.source')}>
-        <p className="external-plugin-source">{item.source.ref}</p>
-        <MetaText>{item.result.sourceDigest}</MetaText>
-        <MetaText>{item.result.digest}</MetaText>
+        <FactList
+          flat
+          rows={[
+            {
+              key: 'source',
+              label: t('external.sourceRef'),
+              value: <CopyableValue label={t('external.sourceRef')} value={item.source.ref} />,
+            },
+            ...(item.result.sourceDigest
+              ? [
+                  {
+                    key: 'sourceDigest',
+                    label: t('external.sourceDigest'),
+                    value: (
+                      <CopyableValue label={t('external.sourceDigest')} value={item.result.sourceDigest} />
+                    ),
+                  },
+                ]
+              : []),
+            ...(item.result.digest
+              ? [
+                  {
+                    key: 'digest',
+                    label: t('external.digest'),
+                    value: <CopyableValue label={t('external.digest')} value={item.result.digest} />,
+                  },
+                ]
+              : []),
+          ]}
+        />
       </SettingsDetails>
       {(error || result.message) && (
-        <SettingsState tone="error">{error || t(`skill.import.reason.${result.message}`)}</SettingsState>
+        <SettingsState tone="error">
+          {error || skillImportReason(t, result.message, result.diagnostic)}
+        </SettingsState>
       )}
       {confirmed && <SettingsState tone="error">{t('external.uninstallHelp')}</SettingsState>}
       <SettingsToolbar>

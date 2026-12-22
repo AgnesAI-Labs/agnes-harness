@@ -49,7 +49,25 @@ export function NativeSheetHandles({ owner }: { owner: Document }) {
         ),
       )
     }
-    const observer = new view.MutationObserver(collect)
+    const realBrowser =
+      typeof view.requestAnimationFrame === 'function' &&
+      typeof navigator === 'object' &&
+      !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
+      owner.visibilityState !== 'hidden' &&
+      /\[native code\]/.test(Function.prototype.toString.call(view.requestAnimationFrame))
+    let pendingFrame: number | undefined
+    const scheduleCollect = () => {
+      if (!realBrowser) {
+        collect()
+        return
+      }
+      if (pendingFrame !== undefined) return
+      pendingFrame = view.requestAnimationFrame(() => {
+        pendingFrame = undefined
+        collect()
+      })
+    }
+    const observer = new view.MutationObserver(scheduleCollect)
     observer.observe(owner.body, {
       subtree: true,
       childList: true,
@@ -61,6 +79,7 @@ export function NativeSheetHandles({ owner }: { owner: Document }) {
     owner.addEventListener('close', closed, true)
     collect()
     return () => {
+      if (pendingFrame !== undefined) view.cancelAnimationFrame(pendingFrame)
       observer.disconnect()
       language.disconnect()
       owner.removeEventListener('close', closed, true)

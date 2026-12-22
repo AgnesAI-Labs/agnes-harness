@@ -10,6 +10,7 @@ export type RefPart = {
   contentHash: string
   accountId?: string
   subject?: InteractionSubject
+  closedApproval?: string
 }
 export type RefRow = { ref: MessageRef; contentHash: string }
 export type DeliveryRefRow = RefRow & {
@@ -20,6 +21,7 @@ export type DeliveryRefRow = RefRow & {
 
 export type SendIntent = {
   nodeId: string
+  deliveryEpoch?: string | null
   hash: string
   index: number
   pieceHash: string
@@ -29,7 +31,17 @@ export type SendIntent = {
   isUpdate: boolean
 }
 
+export function sameDeliveryTarget(previous: Pick<ChatTarget, 'chatId' | 'accountId'>, current: ChatTarget) {
+  return (
+    previous.chatId === current.chatId &&
+    (previous.accountId === undefined ||
+      current.accountId === undefined ||
+      previous.accountId === current.accountId)
+  )
+}
+
 type StoredRef = { content_hash: string; parts_json: string; complete: number; is_update: number }
+type InboundReceipt = { sessionId: string; complete: number }
 
 const darwin = process.platform === 'darwin' // guards-allow-platform: F_FULLFSYNC is darwin-only.
 
@@ -74,6 +86,15 @@ export class RefStore {
       this.db.exec(
         `CREATE TABLE IF NOT EXISTS send_intents (session_key TEXT NOT NULL, session_id TEXT NOT NULL, node_id TEXT NOT NULL, intent_json TEXT NOT NULL, PRIMARY KEY (session_key, session_id, node_id))`,
       )
+      this.db.exec(`CREATE TABLE IF NOT EXISTS turn_attachment_reservations (
+        session_key TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        delivery_epoch TEXT NOT NULL,
+        turn_seq INTEGER NOT NULL,
+        node_id TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        PRIMARY KEY (session_key, session_id, delivery_epoch, turn_seq, node_id)
+      )`)
       this.db.exec(`CREATE TABLE IF NOT EXISTS ref_sessions (
         session_key TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -81,6 +102,13 @@ export class RefStore {
         PRIMARY KEY (session_key, session_id)
       )`)
       this.db.exec('CREATE INDEX IF NOT EXISTS refs_v2_updated_at ON refs_v2(updated_at)')
+      this.db.exec(`CREATE TABLE IF NOT EXISTS inbound_receipts (
+        event_key TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        complete INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      )`)
+      this.db.exec('CREATE INDEX IF NOT EXISTS inbound_receipts_updated_at ON inbound_receipts(updated_at)')
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -114,6 +142,26 @@ export class RefStore {
   get(sessionKey: string, nodeId: string, sessionId = sessionKey): RefRow | undefined {
     const state = this.getState(sessionKey, nodeId, sessionId)
     return state === undefined ? undefined : { ref: state.ref, contentHash: state.contentHash }
+  }
+
+  inboundReceipt(key: string): InboundReceipt | undefined {
+    return this.db
+      .prepare('SELECT session_id AS sessionId, complete FROM inbound_receipts WHERE event_key = ?')
+      .get(key) as InboundReceipt | undefined
+  }
+
+  beginInbound(key: string, sessionId: string): InboundReceipt {
+    this.db
+      .prepare(`INSERT INTO inbound_receipts (event_key, session_id, updated_at)
+        VALUES (?, ?, ?) ON CONFLICT(event_key) DO NOTHING`)
+      .run(key, sessionId, this.clock())
+    return this.inboundReceipt(key)!
+  }
+
+  completeInbound(key: string): void {
+    this.db
+      .prepare('UPDATE inbound_receipts SET complete = 1, updated_at = ? WHERE event_key = ?')
+      .run(this.clock(), key)
   }
 
   getState(sessionKey: string, nodeId: string, sessionId = sessionKey): DeliveryRefRow | undefined {
@@ -183,13 +231,26 @@ export class RefStore {
     }
   }
 
-  forSession(sessionKey: string, sessionId = sessionKey): Map<string, DeliveryRefRow> {
+  forSession(sessionKey: string, sessionId = sessionKey, target?: ChatTarget): Map<string, DeliveryRefRow> {
     const rows = this.db
       .prepare(
         'SELECT node_id, content_hash, parts_json, complete, is_update FROM refs_v2 WHERE session_key = ? AND session_id = ? ORDER BY node_id',
       )
       .all(sessionKey, sessionId) as Array<StoredRef & { node_id: string }>
-    return new Map(rows.map((row) => [row.node_id, fromStored(row)]))
+    const receipts = new Map<string, DeliveryRefRow>()
+    for (const row of rows) {
+      const receipt = fromStored(row)
+      if (
+        target &&
+        receipt.parts.some(
+          ({ accountId, ref }) =>
+            !sameDeliveryTarget({ ...ref, ...(accountId === undefined ? {} : { accountId }) }, target),
+        )
+      )
+        continue
+      receipts.set(row.node_id, receipt)
+    }
+    return receipts
   }
 
   putIntent(sessionKey: string, sessionId: string, intent: SendIntent): void {
@@ -212,6 +273,43 @@ export class RefStore {
       .run(sessionKey, sessionId, nodeId)
   }
 
+  /** Reserve before sending. Retrying an existing delivery uses the same slot and bytes. */
+  reserveTurnAttachment(
+    key: { sessionKey: string; sessionId: string; epoch: string; turnSeq: number; nodeId: string },
+    bytes: number,
+    limits: { files: number; bytes: number },
+  ): boolean {
+    const { sessionKey, sessionId, epoch, turnSeq, nodeId } = key
+    this.db
+      .prepare(`INSERT OR IGNORE INTO turn_attachment_reservations
+      SELECT ?, ?, ?, ?, ?, ? WHERE (
+        SELECT COUNT(*) < ? AND COALESCE(SUM(bytes), 0) + ? <= ?
+        FROM turn_attachment_reservations
+        WHERE session_key = ? AND session_id = ? AND delivery_epoch = ? AND turn_seq = ?
+      )`)
+      .run(
+        sessionKey,
+        sessionId,
+        epoch,
+        turnSeq,
+        nodeId,
+        bytes,
+        limits.files,
+        bytes,
+        limits.bytes,
+        sessionKey,
+        sessionId,
+        epoch,
+        turnSeq,
+      )
+    return (
+      this.db
+        .prepare(`SELECT 1 FROM turn_attachment_reservations
+      WHERE session_key = ? AND session_id = ? AND delivery_epoch = ? AND turn_seq = ? AND node_id = ?`)
+        .get(sessionKey, sessionId, epoch, turnSeq, nodeId) !== undefined
+    )
+  }
+
   retireSession(sessionKey: string, sessionId: string): void {
     if (this.closed) return
     this.db
@@ -226,6 +324,7 @@ export class RefStore {
     if (this.closed) return 0
     this.db.exec('BEGIN IMMEDIATE')
     try {
+      this.db.prepare('DELETE FROM inbound_receipts WHERE updated_at < ?').run(cutoffMs)
       const result = this.db
         .prepare(`DELETE FROM refs_v2
         WHERE EXISTS (
@@ -240,6 +339,14 @@ export class RefStore {
         .prepare(
           `DELETE FROM send_intents WHERE EXISTS (SELECT 1 FROM ref_sessions s WHERE s.session_key = send_intents.session_key AND s.session_id = send_intents.session_id AND s.retired_at IS NOT NULL AND s.retired_at < ?)`,
         )
+        .run(cutoffMs)
+      this.db
+        .prepare(`DELETE FROM turn_attachment_reservations WHERE EXISTS (
+        SELECT 1 FROM ref_sessions s
+        WHERE s.session_key = turn_attachment_reservations.session_key
+          AND s.session_id = turn_attachment_reservations.session_id
+          AND s.retired_at IS NOT NULL AND s.retired_at < ?
+      )`)
         .run(cutoffMs)
       this.db
         .prepare(`DELETE FROM ref_sessions

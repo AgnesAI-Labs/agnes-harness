@@ -3,7 +3,7 @@
 // the real hardExit; real test Host via fixtures/dbh-m06-slow-acp-cli.ts. Asserts the CORRECT
 // behaviour, so a failure reproduces the defect.
 // Oracle: boot/signals.ts:18; cli-package design :126; sibling modes/tui.ts:79-81.
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -86,3 +86,59 @@ describe('DBH M-03 subprocess: real SIGINT before piped stdin reaches EOF', () =
     60_000,
   )
 })
+
+it.runIf(posixSignals).each([
+  { stage: 'after the completed frame', flags: [], expected: 0 },
+  { stage: 'during detach', flags: ['--keep-background-jobs'], expected: 143 },
+])(
+  'real double SIGTERM $stage leaves the process with its only terminal frame’s code',
+  async ({ flags, expected }) => {
+    const home = mkdtempSync(join(tmpdir(), 'agh-signal-result-'))
+    const script = fileURLToPath(new URL('./fixtures/print-terminal-signal.ts', import.meta.url))
+    try {
+      const result = await new Promise<{ code: string | number; stdout: string; stderr: string }>(
+        (resolve, reject) => {
+          execFile(
+            process.execPath,
+            [
+              '--import',
+              'tsx',
+              script,
+              '-p',
+              'q',
+              '--mode=stream-json',
+              '--connect',
+              'unix:///test',
+              ...flags,
+            ],
+            {
+              env: { ...process.env, AGH_HOME: home },
+              timeout: 25_000,
+              killSignal: 'SIGKILL',
+            },
+            (error, stdout, stderr) => {
+              if (error && typeof error.code !== 'number') reject(error)
+              else resolve({ code: error?.code ?? 0, stdout, stderr })
+            },
+          ).stdin?.end()
+        },
+      )
+      expect(result.stderr).toContain('second SIGTERM delivered')
+      expect(result.code, result.stderr).toBe(expected)
+      const rows = result.stdout
+        .trimEnd()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(rows.slice(0, -1).map((row) => row.event?.seq)).toEqual([1, 2, 3])
+      expect(rows.at(-1)).toMatchObject({
+        v: 'agnes-cli-result/v1',
+        exitCode: result.code,
+        reason: expected === 0 ? 'completed' : 'aborted',
+        lastSeq: 3,
+      })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)

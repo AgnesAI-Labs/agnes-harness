@@ -10,14 +10,17 @@ import { createBuiltinRowHost } from '@agnes/host-extensions/ext-host/builtin-ro
 import { createExtensionFactorySelector } from '@agnes/host-extensions/ext-host/extension-isolation-selector'
 import { createManagedExtHost } from '@agnes/host-extensions/ext-host/index'
 import { ServiceRegistry } from '@agnes/host-extensions/ext-host/services'
+import { modelAdapterCatalog } from '@agnes/host-providers/assemble/model-adapters'
 import { bestEffort } from '../../best-effort.js'
 import { compositionTools } from '../profile/composition-visibility.js'
+import { validateModelSwitch } from '../sessions/session-switch.js'
 import { sessionWorkFor } from '../sessions/session-work.js'
 import type { AssemblyContext } from './context.js'
 import type { createEcosystemContexts } from './ecosystem-context.js'
 import type { createKernel, ExtensionLeases } from './kernel-stage.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
+import type { ProviderStage } from './provider-stage.js'
 import type { RowHosts } from './row-hosts.js'
 import type { RuntimeTargetHost } from './runtime-target.js'
 import { sandboxBackendPackages } from './workspace-runtime.js'
@@ -50,6 +53,7 @@ export function createExtensionHost(
     proc: ProcessServices
     kernel: Kernel
     kernelStage: Awaited<ReturnType<typeof createKernel>>
+    providerStage: ProviderStage
     rowHosts: RowHosts
     runtimeTarget: RuntimeTargetHost
     ecosystem: ReturnType<typeof createEcosystemContexts>
@@ -59,7 +63,17 @@ export function createExtensionHost(
 ) {
   const { deps, say, activationBarrier } = ctx
   const { publicationDispatch } = ctx.gates
-  const { pkgs, proc, kernel, kernelStage, rowHosts, runtimeTarget, ecosystem, extensionLeases } = input
+  const {
+    pkgs,
+    proc,
+    kernel,
+    kernelStage,
+    providerStage,
+    rowHosts,
+    runtimeTarget,
+    ecosystem,
+    extensionLeases,
+  } = input
   const { modules, inventory } = pkgs
   const { adapters } = proc
   const { extensionSessions } = kernelStage
@@ -80,6 +94,19 @@ export function createExtensionHost(
   const extPorts = bindExtensionInvocations(
     {
       services,
+      sessionModel: {
+        catalog: providerStage.sessionModelCatalog,
+        validatePrimary: (selection) =>
+          validateModelSwitch(
+            ctx.profile,
+            {
+              provider: providerStage.provider,
+              preconfiguredRoutes: providerStage.preconfiguredRoutes,
+              modelAdapterCatalog: () => modelAdapterCatalog(runtimeTarget.pluginTree.root),
+            },
+            { slot: 'primary', ...selection },
+          ),
+      },
       sessionWork: sessionWorkFor(kernel),
       serviceProviders: extensionHost.ports,
       tools: ctx.profile.composition
@@ -91,7 +118,7 @@ export function createExtensionHost(
       projections: kernel.projections,
       registrations: (source) => kernel.registrations(source),
     },
-    (ref) => kernel.get(ref.key),
+    (ref) => extensionSessions.resolve(ref) ?? kernel.get(ref.key),
     (session) =>
       extensionSessions.ref(session) ??
       Object.freeze({ key: session.key, lane: session.lane, workspaceRoot: session.workspaceRoot }),

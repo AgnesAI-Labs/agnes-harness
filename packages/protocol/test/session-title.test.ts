@@ -75,6 +75,13 @@ it('allows persisted title events through both envelope and live notification va
 
 it('accepts only closed Host-owned title metadata', () => {
   expect(readSessionTitle(event)).toMatchObject({ status: 'generated' })
+  expect(
+    readSessionTitle({ ...event, data: { ...(event.data as object), purpose: 'controller_internal' } })
+      ?.purpose,
+  ).toBe('controller_internal')
+  expect(
+    readSessionTitle({ ...event, data: { ...(event.data as object), purpose: 'agent' } }),
+  ).toBeUndefined()
   for (const patch of [
     { origin: 'ext:host' },
     { trust: 'untrusted' },

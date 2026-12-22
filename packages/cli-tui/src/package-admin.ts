@@ -8,6 +8,7 @@ import type {
   PackageSource,
 } from '@agnes/protocol'
 import { pluginFailureHelp } from '@agnes/protocol'
+import { pluginServiceFailureHint } from '@agnes/protocol/plugin-dependency'
 import type { NodeClient } from '@agnes/sdk'
 
 class TuiUsageError extends Error {
@@ -54,20 +55,40 @@ export function parsePackageSource(value: string, base: string = process.cwd()):
   throw new TuiUsageError('Use a git HTTPS URL, folder/archive path, or npm:package@version')
 }
 
-/** A package operation that ended failed or cancelled; carries only the fixed codes a CLI may render. */
+/** A package operation that ended failed or cancelled. */
 export class PackageOperationFailure extends Error {
   override readonly name = 'PackageOperationFailure'
   readonly code: string | undefined
   readonly blockerCodes: readonly string[]
   readonly blockerReferences: readonly string[]
   readonly operationId: string
-  constructor(operation: PackageOperation, message: string) {
+  readonly diagnostics: NonNullable<PackageOperation['error']>['diagnostics']
+  readonly dependencyHint: string | undefined
+  constructor(
+    operation: PackageOperation,
+    message: string,
+    readonly rollbackMessage?: string,
+  ) {
     super(message)
     this.code = operation.error?.code
     this.blockerCodes = (operation.error?.blockers ?? []).map((b) => b.code)
     this.blockerReferences = (operation.error?.blockers ?? []).flatMap((b) => b.references)
     this.operationId = operation.operationId
+    this.diagnostics = operation.error?.diagnostics
+    this.dependencyHint = pluginServiceFailureHint(operation.error?.fixHint)
   }
+}
+
+export function rolledBackLine(
+  operation: PackageOperation,
+  preview: Pick<PackagePreview, 'id' | 'version'>,
+): string {
+  const code = operation.error?.code ?? 'E_PACKAGE_STATE'
+  const installed = operation.installed
+  const restored = installed ? ` to ${installed.version}` : ''
+  const state = installed?.trusted && installed.desired === 'enabled' ? ' (trusted, enabled)' : ''
+  const dependencyHint = pluginServiceFailureHint(operation.error?.fixHint)
+  return `${code}: ${preview.id}@${preview.version} did not start; rolled back${restored}${state}. ${dependencyHint ? `${dependencyHint} ` : ''}Inspect it with agh plugins status.`
 }
 
 function terminalError(operation: PackageOperation): Error {
@@ -233,6 +254,10 @@ export async function activateReviewedPackage(
           : {}),
       }),
     )
+    if (last.state === 'rolled-back') {
+      const line = rolledBackLine(last, preview)
+      throw new PackageOperationFailure(last, line, line)
+    }
     if (previous.trusted) return last
   }
   if (!previous.trusted)
@@ -255,6 +280,34 @@ export async function activateReviewedPackage(
       }),
     )
   return last
+}
+
+export async function rollbackReviewed(
+  client: NodeClient,
+  profile: string,
+  installed: PackageInstalledDescriptor,
+  target: NonNullable<PackageInstalledDescriptor['rollbackTarget']>,
+): Promise<PackageOperation> {
+  return waitForPackageOperation(
+    client,
+    await client.packages.rollback({
+      profile,
+      clientId: await client.clientId(),
+      commandId: newPackageCommandId('rollback'),
+      id: installed.id,
+      expectedTargetIntegrity: target.integrity,
+      ...(installed.trusted
+        ? {
+            activation: {
+              expectedInstalledIntegrity: installed.integrity,
+              expectedActiveIntegrity:
+                installed.actualIntegrity ?? (installed.actual === 'running' ? installed.integrity : null),
+              trust: { integrity: target.integrity, capabilityHash: target.capabilityHash },
+            },
+          }
+        : {}),
+    }),
+  )
 }
 
 // ponytail: numeric major.minor.patch only; a prerelease tag is ignored, so 1.0.0-rc.1 vs 1.0.0 reads as equal.
@@ -341,6 +394,7 @@ export function formatPreview(
 /** A terminal operation is the only durable outcome a TUI may report after reconnecting. */
 export function formatPackageOperation(operation: PackageOperation): string {
   const installed = operation.installed
+  const dependencyHint = pluginServiceFailureHint(operation.error?.fixHint)
   return [
     `${operation.operation} ${operation.state} (${operation.progress}%)`,
     ...(installed
@@ -349,5 +403,6 @@ export function formatPackageOperation(operation: PackageOperation): string {
           `desired ${installed.desired}; actual ${installed.actual}; trusted ${String(installed.trusted)}`,
         ]
       : []),
+    ...(dependencyHint ? [dependencyHint] : []),
   ].join('\n')
 }

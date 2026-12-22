@@ -52,6 +52,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'jobs:completed', order: 117, source: 'dynamic', owner: 'base' },
   // Configured MCP servers still connecting or failed, from the official MCP search extension.
   { id: 'mcp:readiness', order: 118, source: 'dynamic', owner: 'base' },
+  { id: 'mcp:tool-review', order: 119, source: 'dynamic', owner: 'base' },
   // Live repository rules contributed by the official context-rules extension.
   { id: 'agents-md', order: 120, source: 'dynamic', owner: 'base' },
   { id: 'coding-doctrine', order: 130, source: 'file', owner: 'code' },
@@ -62,6 +63,7 @@ export const PROMPT_SECTIONS: ReadonlyArray<PromptSectionSpec> = validateSection
   { id: 'skills', order: 160, source: 'dynamic', owner: 'base' },
   { id: 'plan-mode', order: 162, source: 'dynamic', owner: 'base' },
   { id: 'persistent-goal', order: 164, source: 'dynamic', owner: 'base' },
+  { id: 'clock', order: 166, source: 'dynamic', owner: 'base' },
   { id: 'session-query', order: 168, source: 'dynamic', owner: 'base' },
   { id: 'channel-style', order: 170, source: 'file', owner: 'code' },
 ])

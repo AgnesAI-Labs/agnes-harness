@@ -5,8 +5,12 @@ import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type Actor, type ContentBlock, MAX_FRAME_BYTES } from '@agnes/protocol'
 import { commitSessionAttachments } from '../request/attachment-admission.js'
-import { validateUserMessageImages } from '../request/user-message-images.js'
-import { claimedInputEvents, inboxDeliveredBy } from '../step/delivery-marker.js'
+import { validateQueuedImages } from '../request/user-message-images.js'
+import {
+  claimedInputWithNavigationCard,
+  clearInboxNavigationCardEvents,
+  inboxDeliveredBy,
+} from '../step/delivery-marker.js'
 import { inboxEvent } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
 import { applyChildControl, controlledChildTree } from './child-controls.js'
@@ -134,6 +138,7 @@ export class SessionControls {
 
   /** Queue claim and delivery share the same lock as edit/withdraw; stale selections never resurrect content. */
   async claim(itemId?: string) {
+    await this.s.admissionHistoryReady
     return this.s.locked(async () => {
       const op = this.s.op()
       if (!op || this.activeEffects > 0 || (await this.paused())) return null
@@ -142,23 +147,29 @@ export class SessionControls {
         (item) => item.target === 'next-step' && (!itemId || item.itemId === itemId),
       )
       if (!item) return null
+      const skip = {
+        skipInboxOnce: true as const,
+        ...(this.s.d.log.contextIdentity ? { skipAdmissionSeq: this.s.latestAdmissionSeq } : {}),
+      }
       const next =
         op.phase.kind === 'failure_drain'
           ? withPhase(op, {
               kind: 'checkpoint',
               continuation: 'need_assistant',
               triggerSeq: op.meta.triggerSeq,
-              skipInboxOnce: true,
+              ...skip,
             })
           : op.phase.kind === 'checkpoint'
-            ? withPhase(op, { ...op.phase, continuation: 'need_assistant', skipInboxOnce: true })
+            ? withPhase(op, { ...op.phase, continuation: 'need_assistant', ...skip })
             : op
+      const claimed = await claimedInputWithNavigationCard(this.s, item, this.s.lane)
       await this.s.d.log.append(
         [
           inboxEvent(this.s.lane, this.s.d.actor, {
             items: inbox.items.filter((candidate) => candidate.itemId !== item.itemId),
           }),
-          ...(await claimedInputEvents(this.s, item, this.s.lane)),
+          ...claimed.preTurn,
+          ...claimed.postTurnStart,
           // The full item lets a cold resume hand it back until a checkpoint confirms its consumption.
           this.fact('steer', 'delivered', item.actor, { itemId: item.itemId, item: structuredClone(item) }),
         ],
@@ -173,7 +184,7 @@ export class SessionControls {
 
   async edit(itemId: string, content: ContentBlock[], actor: Actor, admissionId: string): Promise<Seq> {
     await this.require('steer', actor)
-    validateUserMessageImages(content)
+    validateQueuedImages(this.s, content)
     content = structuredClone(content)
     return this.s.locked(async () => {
       const inbox = (this.s.latest('inbox') as Inbox | undefined) ?? { items: [] }
@@ -189,22 +200,24 @@ export class SessionControls {
         throw new CoreError('E_RELATION', 'queued input is no longer pending', { itemId })
       }
       return commitSessionAttachments(this.s, content, undefined, async (content) => {
-        // Edited, the words are the person's: nothing shows them as an app's delivery any more.
+        // The final author owns the replacement words and their provenance.
         const target = inbox.items.find((item) => item.itemId === itemId)
         const marked = target !== undefined && (await inboxDeliveredBy(this.s, target)) !== undefined
         const next = {
           items: inbox.items.map((item) => {
             if (item.itemId !== itemId) return item
-            const { deliveredBy: _inline, ...edited } = item
-            return { ...edited, content }
+            const { deliveredBy: _inline, system: _deliverySystem, ...edited } = item
+            return { ...edited, actor, origin: 'principal' as const, trust: 'trusted' as const, content }
           }),
         }
         if (new TextEncoder().encode(JSON.stringify(next)).byteLength > MAX_FRAME_BYTES - 4096)
           throw new CoreError('E_ENVELOPE', 'Queued input is too large')
+        const clearedCard = await clearInboxNavigationCardEvents(this.s, itemId, this.s.lane)
         const result = await this.s.d.log.append([
           inboxEvent(this.s.lane, actor, next),
           this.fact('steer', 'edited', actor, { itemId, admissionId }),
           ...(marked ? [inboxDeliveredByEvent(this.s.d.actor, itemId, undefined, this.s.lane)] : []),
+          ...clearedCard,
         ])
         return result.firstSeq
       })
@@ -323,6 +336,11 @@ export class SessionControls {
     const result = await this.s.locked(async () => {
       const inbox = (this.s.latest('inbox') as Inbox | undefined) ?? { items: [] }
       const returned = inbox.items.filter((item) => item.kind === 'steer')
+      const clearedCards = (
+        await Promise.all(
+          returned.map((item) => clearInboxNavigationCardEvents(this.s, item.itemId, this.s.lane)),
+        )
+      ).flat()
       const op = this.s.op()
       return this.s.d.log.append(
         [
@@ -336,6 +354,7 @@ export class SessionControls {
           this.s.ev(PAUSE, { paused: false }, { actor, origin: 'principal', ignorable: true }),
           this.fact(action, 'requested', actor, { admissionId, returned }),
           ...(!op ? [this.fact(action, 'applied', actor, { admissionId })] : []),
+          ...clearedCards,
         ],
         op
           ? {

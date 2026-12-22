@@ -1,22 +1,33 @@
 import { basename, relative, sep } from 'node:path'
 import type { ToolContext, ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
+import { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
 import { fsFailure, scrubFeedback, toolFailure } from '../../../tools-core/src/guards/feedback.js'
-import { cutHead, guardedResult, refBlock, spillLocator } from '../../../tools-core/src/guards/output.js'
-import { normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
+import {
+  cutHead,
+  guardedResult,
+  refBlock,
+  spillLocator,
+  typedGuard,
+} from '../../../tools-core/src/guards/output.js'
+import { declaredReference, normalizeWorkspacePath } from '../../../tools-core/src/paths.js'
 import { MAX_ARTIFACT_READ_BYTES } from '../../../tools-core/src/tools/read.js'
 import { FindParams, GREP_MAX_CONTEXT, GrepParams } from '../../../tools-core/src/tools/schemas.js'
 import { findTool as fallbackFind } from './find.js'
 import { grepTool as artifactGrep } from './grep.js'
+import { withGrepMode } from './grep-mode.js'
 import { type FoundPath, type Row, referencedResult } from './references.js'
 import { ripgrepPath } from './rg-path.js'
 import {
   allowed,
   DEFAULT_SKIP,
   DENIED_PATHS,
+  GREP_META,
   globToRegExp,
+  memoryPath,
   SEARCH_META,
   searchPathError,
+  searchRoot,
   toolError,
 } from './walk.js'
 
@@ -29,6 +40,15 @@ const unavailable = (error: unknown) =>
   ['ENOENT', 'EACCES', 'MODULE_NOT_FOUND', 'SANDBOX_UNAVAILABLE'].includes(
     String((error as { code?: string })?.code),
   )
+
+// A granted external directory may be invisible to the shell. Memory reads must use
+// the provider's current turn snapshot even if the process can see the files on disk.
+function filesystemOnly(ctx: ToolContext, root: string) {
+  return (
+    memoryPath(ctx, root) ||
+    (!ctx.session.fullAccess && !normalizeWorkspacePath(root, ctx.session.workspaceRoot).inside)
+  )
+}
 
 // A home directory or a disk root can hold millions of files. The listing is bounded in time, depth
 // and count, and what it found by then is searched and called partial, instead of the call running
@@ -48,7 +68,8 @@ async function files(
   const namedFile = kind === 'file' || kind === 'symlink'
   if (namedFile) return { paths: [root], notes: [], namedFile, partial: false }
   // --no-ignore preserves the existing tool's explicit skips; never follow symlinks.
-  const globs = [...new Set([...DEFAULT_SKIP, ...DENIED_PATHS])].flatMap((p) => [
+  const excluded = ctx.fs.maySearch ? WORKSPACE_SECRET_DIRS : DENIED_PATHS
+  const globs = [...new Set([...DEFAULT_SKIP, ...excluded])].flatMap((p) => [
     '--glob',
     `!${p}/**`,
     '--glob',
@@ -85,7 +106,7 @@ async function files(
     deepest = 0
   for (const path of entries) {
     const abs = normalizeWorkspacePath(path, ctx.cwd).abs
-    if (!allowed(ctx, abs)) {
+    if (!allowed(ctx, abs, 'process')) {
       denied++
       continue
     }
@@ -108,7 +129,7 @@ async function files(
   if (tooDeep)
     notes.push(`[directories more than ${MAX_DEPTH} levels below the search root were not searched]`)
   if (r.stderr) notes.push(`[listing incomplete: ${r.stderr.slice(0, 2000).trim()}]`)
-  return { paths, notes, namedFile, partial: cut || overCount || tooDeep || r.stderr !== '' }
+  return { paths, notes, namedFile, partial: cut || overCount || tooDeep || denied > 0 || r.stderr !== '' }
 }
 
 /**
@@ -155,16 +176,24 @@ async function result(
       ? guardedResult(ctx, text)
       : referencedResult(ctx, text, page, refs.found, refs.shown, refs.partial)
   const full = [...(lines.length ? lines : ['no matches']), ...notes].join('\n')
-  const bytes = new TextEncoder().encode(full)
-  if (bytes.length > MAX_ARTIFACT_READ_BYTES)
+  const size = Buffer.byteLength(full)
+  if (size > MAX_ARTIFACT_READ_BYTES)
     return toolError(
-      `search output is ${bytes.length} bytes, exceeding the 32 MiB artifact limit; narrow path/pattern`,
+      `search output is ${size} bytes, exceeding the 32 MiB artifact limit; narrow path/pattern`,
       'FS_SEARCH_SIZE_LIMIT',
     )
   if (lines.length <= limit) return guard(full)
+  const privateGuard = typedGuard(ctx)
+  if (privateGuard) {
+    await privateGuard([], false, { original: [{ type: 'text', text: full }], captureOnly: true })
+    const preview = await guard(
+      [...page, '[Search row limit reached; showing a partial result.]', ...notes].join('\n'),
+    )
+    return { ...preview, details: { matches: lines.length } }
+  }
   // Always spill on the caller's row limit, even if the byte guard would allow all rows.
   try {
-    const ref = await ctx.artifacts.put(bytes, { mime: 'text/plain' })
+    const ref = await ctx.artifacts.put(new TextEncoder().encode(full), { mime: 'text/plain' })
     const preview = [
       ...page,
       `[limit ${limit} reached; full output stored at ${spillLocator(ref)}; use read with that path and offset/limit]`,
@@ -188,9 +217,10 @@ export const ripgrepFindTool = defineTool({
   parameters: FindParams,
   meta: SEARCH_META,
   async execute(args, ctx) {
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'find', root)
     if (denied) return denied
+    if (filesystemOnly(ctx, root)) return fallbackFind.execute({ ...args, path: root }, ctx)
     try {
       const listing = await files(ctx, root)
       const re = globToRegExp(args.pattern)
@@ -226,7 +256,7 @@ export const ripgrepFindTool = defineTool({
         page.map((p) => p.rel),
       )
     } catch (e) {
-      if (unavailable(e)) return fallbackFind.execute(args, ctx)
+      if (unavailable(e)) return fallbackFind.execute({ ...args, path: root }, ctx)
       return fsFailure(ctx, 'find', args.path ?? ctx.cwd, e)
     }
   },
@@ -237,12 +267,13 @@ export const ripgrepGrepTool = defineTool({
   description:
     'Search file contents with bundled ripgrep regular expressions (literal for exact text). Returns path:line:text and optional context. Does not follow symlinks or search denied/build/dependency paths. Results beyond limit spill to an artifact readable with read; artifact paths may also be searched.',
   parameters: GrepParams,
-  meta: SEARCH_META,
-  async execute(args, ctx) {
-    if (args.path?.startsWith('artifact://')) return artifactGrep.execute(args, ctx)
-    const root = normalizeWorkspacePath(args.path ?? ctx.cwd, ctx.cwd).abs
+  meta: GREP_META,
+  execute: withGrepMode(async (args, ctx) => {
+    if (declaredReference(args.path, ['artifact'])) return artifactGrep.execute(args, ctx)
+    const root = await searchRoot(ctx, args.path)
     const denied = searchPathError(ctx, 'grep', root)
     if (denied) return denied
+    if (filesystemOnly(ctx, root)) return artifactGrep.execute({ ...args, path: root }, ctx)
     const deadline = Date.now() + SEARCH_MS
     try {
       const listing = await files(ctx, root)
@@ -277,6 +308,17 @@ export const ripgrepGrepTool = defineTool({
           timeoutMs: left,
         })
         if (r.timedOut) stoppedAt = i
+        else if (
+          r.code === 2 &&
+          !r.truncated &&
+          !r.stdout &&
+          /^(?:rg: )?regex parse error:\r?\n/u.test(r.stderr)
+        )
+          return toolFailure(
+            ctx,
+            'FS_INVALID_PATTERN',
+            `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
+          )
         else if ((r.code > 1 || r.code < 0) && !r.stdout)
           throw new Error(r.stderr || 'bundled ripgrep failed')
         if (!r.timedOut && (r.code > 1 || r.code < 0)) failedSearch = true
@@ -345,14 +387,8 @@ export const ripgrepGrepTool = defineTool({
       )
       return failed ? { ...response, isError: true, details: { code: 'FS_SEARCH_UNREADABLE' } } : response
     } catch (e) {
-      if (unavailable(e)) return artifactGrep.execute(args, ctx)
-      if (e instanceof Error && e.message.includes('regex parse error'))
-        return toolFailure(
-          ctx,
-          'FS_INVALID_PATTERN',
-          `grep pattern ${cutHead(scrubFeedback(JSON.stringify(args.pattern)), 160)} is not a valid regular expression; correct it or use literal=true.`,
-        )
+      if (unavailable(e)) return artifactGrep.execute({ ...args, path: root }, ctx)
       return fsFailure(ctx, 'grep (check pattern or use literal=true)', args.path ?? ctx.cwd, e)
     }
-  },
+  }),
 })

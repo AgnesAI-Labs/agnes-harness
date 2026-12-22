@@ -2,11 +2,14 @@ import { deflateSync } from 'node:zlib'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { Event } from '@agnes/core-common/types'
 import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
+import { decodeSafeImageBytes } from '@agnes/protocol-validation'
 import { describe, expect, it } from 'vitest'
 import { prepareRequestMedia } from '../src/orchestrator/request-media.js'
 import {
   prepareRequestMediaFromSurface,
   REQUEST_MEDIA_ARTIFACT_RECLAIMED,
+  REQUEST_MEDIA_ARTIFACT_TOO_LARGE,
+  type RequestMediaArtifactRead,
   type RequestMediaScanTruncation,
   type RequestMediaToolCallLookup,
   requestMediaCandidatesFromSurface,
@@ -152,6 +155,138 @@ const collect = (
   })
 
 describe('request media surface adapter', () => {
+  it('keeps unsupported files out of the image window, even for explicit image links', async () => {
+    const bytes = png()
+    const file = (mimeType: string, name = 'artifact') =>
+      ref(new Uint8Array(Buffer.from(mimeType)), { mimeType, name })
+    const mixed = node(1, [file('image/svg+xml'), ref(bytes, { name: 'artifact', mimeType: ' IMAGE/PNG ' })])
+    const surface = [
+      mixed,
+      node(2, [file('image/webp')]),
+      node(3, [file('image/gif', 'image')]),
+      node(4, [file('image/png;charset=utf-8'), file('image/svg+xml', 'image')]),
+    ]
+    const candidates = await collect(surface, (hash) => (hash === sha256Hex(bytes) ? bytes : undefined))
+    expect(candidates).toMatchObject([{ nodeSeq: mixed.seq, blockIndex: 1 }])
+    const legacy = { type: 'resource_link' as const, uri: `artifact://${sha256Hex(bytes)}` }
+    expect(await collect([node(5, [legacy, { ...legacy, name: 'image' }])], () => bytes)).toMatchObject([
+      { blockIndex: 1 },
+    ])
+  })
+
+  it('fits originals before applying delivery limits and restores only the frozen pixels', async () => {
+    const original = png(128, 128)
+    const small = png(32, 32)
+    const skipped = png(4, 4)
+    const link = (bytes: Uint8Array) => ref(bytes, { mimeType: 'image/png' })
+    const surface = [node(1, [link(skipped), link(original)], 'tool:present')]
+    const events = ledgerEvents(surface, 'present')
+    const toolImages = {
+      host: 'worker' as const,
+      highResolution: false,
+      maxInspections: 8,
+      capture: { maxImageDimension: 16, maxBytesPerImage: 64, maxImagesPerModelRequest: 1 },
+    }
+    let held = false
+    const input = {
+      toolImages,
+      surface,
+      lookupToolCalls: toolCallLookup(events),
+      sessionKey: 'main',
+      lane: 'main',
+      signal: new AbortController().signal,
+      mediaLimits,
+      surfaceLimits: { ...surfaceLimits, maxCandidatePixels: 20_000 },
+      ...routeInput('native-image'),
+      userImageBudget: { remaining: 1, perMessage: 1 },
+      readArtifact: ({ sha256, maxBytes, onRelease }: RequestMediaArtifactRead) => {
+        if (held || !maxBytes || !onRelease) throw Error('unbounded read')
+        held = true
+        onRelease(() => {
+          held = false
+        })
+        return sha256 === sha256Hex(original) ? original : skipped
+      },
+      render: async () => {
+        expect(held).toBe(true)
+        return decodeSafeImageBytes(
+          { bytes: small, mimeType: 'image/png' },
+          {
+            maxBytesPerImage: 4096,
+            maxPixelsPerImage: 4096,
+            maxAggregateBytes: 8192,
+            maxAggregatePixels: 8192,
+          },
+        )
+      },
+    }
+    const stats: string[] = []
+    const first = await prepareRequestMediaFromSurface({
+      ...input,
+      onImageDecision: (reason) => stats.push(reason),
+    })
+    expect(stats).toEqual(['outside-limits', 'rendered'])
+    expect(first.header.manifest).toMatchObject([
+      { sha256: sha256Hex(original), deliverySha256: sha256Hex(small) },
+    ])
+    expect(held).toBe(false)
+    const replay = { ...input, header: first.header, ledgerEvents: events }
+    expect((await restoreRequestMediaFromLedger(replay)).header).toEqual(first.header)
+    expect(held).toBe(false)
+    const tooLarge = (): typeof REQUEST_MEDIA_ARTIFACT_TOO_LARGE => REQUEST_MEDIA_ARTIFACT_TOO_LARGE
+    await expect(restoreRequestMediaFromLedger({ ...replay, readArtifact: tooLarge })).rejects.toMatchObject({
+      code: 'CANDIDATE_BUDGET',
+    })
+    const backfilled = await prepareRequestMediaFromSurface({
+      ...input,
+      readArtifact: (r) =>
+        r.sha256 === sha256Hex(skipped) ? REQUEST_MEDIA_ARTIFACT_TOO_LARGE : input.readArtifact(r),
+    })
+    expect(backfilled.header).toEqual(first.header)
+    for (const restricted of [
+      { ...input, sessionKey: 'main/child' },
+      { ...input, toolImages: { ...toolImages, host: 'cli' as const } },
+    ])
+      expect((await prepareRequestMediaFromSurface(restricted)).selected).toEqual([])
+    expect(
+      (await prepareRequestMediaFromSurface({ ...input, toolImages: { ...toolImages, maxInspections: 1 } }))
+        .selected,
+    ).toEqual([])
+    await expect(
+      prepareRequestMediaFromSurface({ ...input, readArtifact: () => original }),
+    ).rejects.toMatchObject({ code: 'ARTIFACT_DIGEST_MISMATCH' })
+    await expect(
+      prepareRequestMediaFromSurface({
+        ...input,
+        render: async () => {
+          throw Error('codec unavailable')
+        },
+      }),
+    ).rejects.toThrow('codec unavailable')
+    expect(held).toBe(false)
+    const cancelled = new AbortController()
+    let finish!: () => void
+    const native = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    await expect(
+      prepareRequestMediaFromSurface({
+        ...input,
+        signal: cancelled.signal,
+        render: async (_bytes, _mime, signal, _tool, onNativeWork) => {
+          onNativeWork(native)
+          cancelled.abort(Error('cancelled'))
+          signal.throwIfAborted()
+          return input.render()
+        },
+      }),
+    ).rejects.toThrow('cancelled')
+    expect(held).toBe(true)
+    finish()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(held).toBe(false)
+  })
+
   it('accepts 100, 101 and 150 historical screenshots and lists only the node window', async () => {
     const bytes = png()
     const surface = Array.from({ length: 150 }, (_, index) => node(index + 1, [ref(bytes)]))
@@ -308,6 +443,13 @@ describe('request media surface adapter', () => {
       code: 'IMAGE_INVALID',
     })
     await expect(collect([node(1, [ref(bytes)])], () => png(8, 8, 99))).rejects.toMatchObject({
+      code: 'ARTIFACT_DIGEST_MISMATCH',
+    })
+    const wrongSize = node(1, [ref(bytes)])
+    Object.assign(wrongSize.event.data as object, {
+      artifactRefs: [{ sha256: sha256Hex(bytes), size: bytes.length + 1, mime: 'image/png' }],
+    })
+    await expect(collect([wrongSize], () => bytes)).rejects.toMatchObject({
       code: 'ARTIFACT_DIGEST_MISMATCH',
     })
   })
@@ -592,9 +734,8 @@ describe('request media surface adapter', () => {
   it('snapshots headers and limits before asynchronous artifact reads', async () => {
     const first = png(8, 8, 8)
     const second = png(8, 8, 9)
-    const candidates = await collect([node(1, [ref(first), ref(second)])], (sha) =>
-      sha === sha256Hex(first) ? first : second,
-    )
+    const nodes = [node(1, [ref(first, { mimeType: 'image/png' }), ref(second, { mimeType: 'image/png' })])]
+    const candidates = await collect(nodes, (sha) => (sha === sha256Hex(first) ? first : second))
     const prepared = prepareRequestMedia({
       candidates,
       mainModelInput: ['text', 'image'],
@@ -609,7 +750,7 @@ describe('request media surface adapter', () => {
       lane: 'main',
       signal: new AbortController().signal,
       header: mutableHeader,
-      ledgerEvents: ledgerEvents([node(1, [ref(first), ref(second)])]),
+      ledgerEvents: ledgerEvents(nodes),
       readArtifact: undefined as unknown as (input: { sha256: string }) => Promise<Uint8Array | undefined>,
       surfaceLimits: mutableSurfaceLimits,
       mediaLimits,
@@ -633,6 +774,22 @@ describe('request media surface adapter', () => {
     expect(restored.sessionKey).toBe('session-a')
     expect(restored.header.manifest[0]?.width).toBe(8)
     expect(restored.selected).toHaveLength(2)
+    await expect(
+      restoreRequestMediaFromLedger({
+        ...mutableInput,
+        header: restored.header,
+        sessionKey: 'session-a',
+        mediaLimits,
+        surfaceLimits,
+        readArtifact: originalReader,
+        toolImages: {
+          host: 'worker',
+          highResolution: false,
+          maxInspections: 8,
+          capture: { maxImageDimension: 1456, maxBytesPerImage: 4096, maxImagesPerModelRequest: 1 },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'CANDIDATE_BUDGET' })
   })
 
   it('checks persisted manifest length and unsupported element maps before reads', async () => {
@@ -774,7 +931,7 @@ describe('request media node window', () => {
     },
   )
 
-  it('matches the pre-window output byte for byte when every image node is in the window', async () => {
+  it('preserves source selection and binds a sanitized delivery when all nodes fit', async () => {
     const small = png(4, 4, 1)
     const first = png(8, 8, 2)
     const second = png(9, 8, 3)
@@ -791,8 +948,14 @@ describe('request media node window', () => {
       const next = await windowed(surface, artifacts, route)
       const before = await legacy(surface, artifacts, route)
       expect(next.header.route).toBe(route)
-      expect(canonicalJson(next.header)).toBe(canonicalJson(before.header))
-      expect(canonicalJson(next.hashMaterial)).toBe(canonicalJson(before.hashMaterial))
+      expect(next.header.manifest.map(({ deliverySha256: _, ...entry }) => entry)).toEqual(
+        before.header.manifest,
+      )
+      for (const image of next.selected) {
+        const bytes = Buffer.from(image.data, 'base64')
+        expect(bytes.includes(Buffer.from('marker'))).toBe(false)
+        expect(next.header.manifest[image.manifestIndex]?.deliverySha256).toBe(sha256Hex(bytes))
+      }
     }
   })
 
@@ -806,10 +969,11 @@ describe('request media node window', () => {
       const next = await windowed(surface, artifacts, route)
       const before = await legacy(surface, artifacts, route)
       expect(next.header.route).toBe(before.header.route)
-      expect(next.header.manifest).toEqual(
+      expect(next.header.manifest.map(({ deliverySha256: _, ...entry }) => entry)).toEqual(
         before.header.manifest.filter((entry) => entry.reason !== 'latest-three'),
       )
-      const sent = (media: typeof next) => media.selected.map(({ manifestIndex: _index, ...image }) => image)
+      const sent = (media: typeof next) =>
+        media.selected.map((image) => [image.nodeSeq, image.artifactUri, image.width, image.height])
       expect(sent(next)).toEqual(sent(before))
     }
   })
@@ -1129,4 +1293,63 @@ describe('reclaimed window images', () => {
       }),
     ).rejects.toMatchObject({ code: 'ARTIFACT_RECLAIMED' })
   })
+})
+
+it.each([0, 1, 3, 4])(
+  'keeps text usable at a %s-byte effective image allowance',
+  async (maxBytesPerImage) => {
+    const bytes = png(),
+      surface = [node(1, [ref(bytes)])]
+    const input = {
+      sessionKey: 'quota-test',
+      lane: 'main',
+      surface,
+      lookupToolCalls: async () => {
+        throw Error('unneeded lookup')
+      },
+      readArtifact: () => {
+        throw Error('unneeded read')
+      },
+      surfaceLimits,
+      mediaLimits: { ...mediaLimits, maxBytesPerImage },
+      signal: AbortSignal.timeout(5000),
+      ...routeInput('native-image'),
+      userImageBudget: { remaining: 0, perMessage: 1 },
+    }
+    const first = await prepareRequestMediaFromSurface(input)
+    expect(first.selected).toEqual([])
+    expect(
+      (
+        await restoreRequestMediaFromLedger({
+          ...input,
+          header: first.header,
+          ledgerEvents: ledgerEvents(surface),
+        })
+      ).selected,
+    ).toEqual([])
+  },
+)
+
+it('re-encodes an indexed PNG without unused source palette entries', async () => {
+  const privateEntry = Buffer.from('unused-color')
+  const bytes = Uint8Array.from([
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    ...chunk('IHDR', [...u32(8), ...u32(8), 8, 3, 0, 0, 0]),
+    ...chunk('PLTE', [1, 2, 3, ...privateEntry]),
+    ...chunk('IDAT', [...deflateSync(Buffer.alloc(72))]),
+    ...chunk('IEND', []),
+  ])
+  const media = await windowed([node(1, [ref(bytes)])], artifactStore([bytes]))
+  expect(media.selected).toHaveLength(1)
+  const delivered = Buffer.from(media.selected[0]!.data, 'base64')
+  expect(delivered.includes(privateEntry)).toBe(false)
+  expect(delivered.includes(Buffer.from('PLTE'))).toBe(false)
+  expect(delivered.readUInt32BE(16)).toBe(8)
 })

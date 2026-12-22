@@ -1,4 +1,6 @@
 import type { ModelRecord, RouteDecl } from '@agnes/protocol'
+import { validateAgainst } from '@agnes/protocol'
+import { DecodeRule } from '@agnes/protocol/gen/model'
 import type { WireAdapter } from './adapter.js'
 import { AiSetupError } from './errors.js'
 import { canonicalJson, sha256Hex } from './hash.js'
@@ -68,6 +70,14 @@ export function buildRegistry(adapters: WireAdapter[]): Registry {
     seal() {
       if (snapshot) return
       const entries = sorted().map((e) => ({ decl: e.decl, models: e.adapter.models(e.decl.route) }))
+      for (const { models } of entries)
+        for (const model of models) {
+          if (
+            !Array.isArray(model.toolCallFormats) ||
+            model.toolCallFormats.some((f) => f !== 'native' && !validateAgainst(DecodeRule, f).ok)
+          )
+            throw new AiSetupError('CONTRACT_MISMATCH', { route: model.route, model: model.id })
+        }
       snapshot = {
         routes: entries.map((e) => frozenCopy(e.decl)),
         models: entries.flatMap((e) => e.models.map((m) => frozenCopy(m))),

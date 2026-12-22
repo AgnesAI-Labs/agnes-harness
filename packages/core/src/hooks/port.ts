@@ -1,6 +1,8 @@
 import { CoreError } from '@agnes/core-common/types'
+import { acceptHookResult } from '@agnes/core-effects/effects/tool-dispatch'
 import type { HookPayloadMap, HookReturnMap } from '@agnes/extension-api'
 import { inspectJsonData, type JsonValue } from '@agnes/protocol'
+import { checkDelivery } from '../loop/delivery.js'
 import type { HookSnapshot } from '../registry/hooks.js'
 import type { PromptSection } from '../request/contribute.js'
 import type { DeriveOutput } from '../request/derive.js'
@@ -9,6 +11,7 @@ import { raisedRisk } from '../step/approval-ask.js'
 import type { HookPort } from '../step/session.js'
 import { type DispatchContext, HOOK_UNHANDLED, type HookEngine } from './engine.js'
 import { discoverResources, type ResourceDiscovery, type ResourceDiscoveryInputs } from './resources.js'
+import { reconcileStreamPreviews, retainsResultContent } from './stream-previews.js'
 
 type CachedContextResult = { ext: string; result: ContextResult; hook?: number }
 
@@ -42,10 +45,10 @@ function rejected(): never {
 
 /** One adapter per assembled session. Live state comes from that session, never a shared default. */
 export class SessionHookPort implements HookPort {
-  private discovered: ResourceDiscovery = { resources: [], contributions: [] }
+  private discovered?: ResourceDiscovery | undefined
 
   resources(): ResourceDiscovery['resources'] {
-    return structuredClone(this.discovered.resources)
+    return structuredClone(this.discovered?.resources ?? [])
   }
 
   private turnSnapshot: HookSnapshot | undefined
@@ -62,6 +65,7 @@ export class SessionHookPort implements HookPort {
   ) {}
 
   async sessionStart(p: { reason: 'new' | 'resume'; preset: string; cwd: string }): Promise<void> {
+    this.discovered = undefined
     await this.engine.dispatch('session_start', () => p, {
       ...this.inputs.context(),
       replayed: p.reason === 'resume',
@@ -96,7 +100,7 @@ export class SessionHookPort implements HookPort {
       })
     } finally {
       this.turnSnapshot = undefined
-      this.discovered = { resources: [], contributions: [] }
+      this.discovered = undefined
       this.contextResults = []
     }
   }
@@ -135,19 +139,37 @@ export class SessionHookPort implements HookPort {
     return result.results.find((entry) => entry.value.block || entry.value.park)?.value ?? {}
   }
 
-  async toolCall(p: Parameters<HookPort['toolCall']>[0]): ReturnType<HookPort['toolCall']> {
+  private callContext(signal?: AbortSignal) {
+    const ctx = this.inputs.context()
+    return signal ? { ...ctx, signal: AbortSignal.any([signal, ctx.signal]) } : ctx
+  }
+
+  hasToolCall() {
+    return this.snapshot().entries('tool_call').length > 0
+  }
+
+  async toolCall(
+    p: Parameters<HookPort['toolCall']>[0],
+    onDenied?: (source: string) => void,
+    signal?: AbortSignal,
+  ): ReturnType<HookPort['toolCall']> {
     let args: JsonValue
     try {
       args = json(p.args)
     } catch {
       return { allow: false, reason: 'invalid hook input' }
     }
-    const result = await this.engine.dispatch('tool_call', () => ({ ...p, args }), this.inputs.context(), {
+    const result = await this.engine.dispatch('tool_call', () => ({ ...p, args }), this.callContext(signal), {
       snapshot: this.snapshot(),
       terminal: (value) => !value.allow,
     })
-    if (result.kind === 'rejected') return { allow: false, reason: result.reason }
-    return result.results.find((entry) => !entry.value.allow)?.value ?? { allow: true }
+    if (result.kind === 'rejected') {
+      onDenied?.(result.source)
+      return { allow: false, reason: result.reason }
+    }
+    const deny = result.results.find((entry) => !entry.value.allow)
+    if (deny) onDenied?.(deny.source)
+    return deny?.value ?? { allow: true }
   }
 
   async turnStopping(p: Parameters<HookPort['turnStopping']>[0]): ReturnType<HookPort['turnStopping']> {
@@ -188,13 +210,13 @@ export class SessionHookPort implements HookPort {
     base: PromptSection[],
     refreshOnly = false,
   ): Promise<{ sections: PromptSection[]; additionalContext: string; untrustedContext: string }> {
+    const registrations = this.snapshot().entries('context')
     const results: CachedContextResult[] = structuredClone(
-      refreshOnly ? this.contextResults : this.discovered.contributions,
+      refreshOnly && registrations.length ? this.contextResults : (this.discovered?.contributions ?? []),
     )
     const refresh = new Set(
       results.filter((entry) => entry.result.refreshOnRequest).map((entry) => entry.hook),
     )
-    const registrations = this.snapshot().entries('context')
     const initial = applyContextResults(base, results)
     let sections = initial.sections
     let additionalContext = initial.additionalContext
@@ -251,25 +273,47 @@ export class SessionHookPort implements HookPort {
     return { sections, additionalContext, untrustedContext }
   }
 
-  async toolResult(p: HookPayloadMap['tool_result']): Promise<HookReturnMap['tool_result']> {
+  async toolResult(
+    p: HookPayloadMap['tool_result'],
+    signal?: AbortSignal,
+  ): ReturnType<NonNullable<HookPort['toolResult']>> {
+    const reminders = new Map<string, import('../execution/turn/tool-gate-contract.js').BoundReminder>()
+    const { originalResult: _original, ...payload } = p
     let result = p.result
+    let exposeOriginal = true
     // Each handler must see the *current* accumulated result, not the original one: otherwise a
     // handler placed after another (e.g. a third-party hook after hooks-runner's own tool-result
     // interception) would read stale data and its accepted return would silently wipe out an
     // earlier accepted rewrite instead of building on it.
     const outcome = await this.engine.dispatch(
       'tool_result',
-      () => ({ ...p, result }),
-      this.inputs.context(),
+      () => ({ ...payload, ...(exposeOriginal ? { originalResult: p.result } : {}), result }),
+      this.callContext(signal),
       {
+        resultOwner: p,
+        checkDelivery: () => checkDelivery(p.result),
         snapshot: this.snapshot(),
-        accept: (value) => {
-          if (value.result) result = value.result
+        accept: (value, _source, pluginRowId) => {
+          if (value.reminder && pluginRowId) {
+            const reminder = {
+              source: pluginRowId,
+              reasonCode: value.reminder.reasonCode,
+              ruleIds: [...value.reminder.ruleIds].sort(),
+              secretRedacted: value.reminder.secretRedacted === true,
+            }
+            reminders.set(JSON.stringify(reminder), reminder)
+          }
+          if (value.result) {
+            acceptHookResult(value.result)
+            // Later handlers may inspect originalResult for provenance until a transform masks the source.
+            exposeOriginal &&= retainsResultContent(result, value.result) && !value.reminder?.secretRedacted
+            result = reconcileStreamPreviews(result, value.result)
+          }
         },
       },
     )
     if (outcome.kind === 'rejected') rejected()
-    return { result }
+    return { result, ...(reminders.size ? { reminders: [...reminders.values()] } : {}) }
   }
 
   async approvalRequest(
@@ -382,6 +426,45 @@ export class SessionHookPort implements HookPort {
     )
     if (outcome.kind === 'rejected') rejected()
     return Object.keys(patch).length ? { patch } : {}
+  }
+
+  freezeContext() {
+    const discovery = this.discovered
+    const snapshot = this.snapshot()
+    const check = () => {
+      if (
+        this.hasRequestTransform() ||
+        this.snapshot() !== snapshot ||
+        this.discovered !== discovery ||
+        (this.inputs.discovery && !discovery)
+      )
+        throw new CoreError('E_BUDGET', 'resource discovery or hook context is not stable')
+    }
+    check()
+    return {
+      check,
+      context: async (base: PromptSection[]) => {
+        check()
+        if (this.hasContextHooks())
+          throw new CoreError('E_BUDGET', 'primary context needs a matching foreground assembly')
+        return applyContextResults(base, discovery?.contributions ?? [])
+      },
+    }
+  }
+
+  hasCompactionInterceptor(): boolean {
+    // The bundled hooks runner observes PreCompact and always returns HOOK_UNHANDLED.
+    return this.snapshot()
+      .entries('before_compact')
+      .some(({ meta }) => meta.trust !== 'builtin' || meta.pluginRowId !== 'ext:agnes/hooks-runner')
+  }
+
+  hasContextHooks(): boolean {
+    return this.snapshot().entries('context').length > 0
+  }
+
+  hasRequestTransform(): boolean {
+    return this.snapshot().entries('before_request').length > 0
   }
 
   async beforeRequest(base: DeriveOutput, slot: string, attempt: number): Promise<DeriveOutput> {

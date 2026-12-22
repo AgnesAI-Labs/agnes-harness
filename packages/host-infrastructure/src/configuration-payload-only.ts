@@ -4,6 +4,7 @@ import {
   API_KEY_PROVIDER_REGISTRY,
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   getApiKeyProvider,
@@ -11,6 +12,7 @@ import {
   JevAdapter,
   KNOWN_IMAGE_MODELS,
   KNOWN_VIDEO_MODELS,
+  knownModel,
   MEDIA_IMAGE_WIRE_API,
   MediaImageWireError,
   MediaVideoWireError,
@@ -22,6 +24,7 @@ import {
 export {
   callChatModalitiesImage,
   callOpenAiImages,
+  callOpenRouterImages,
   DEFAULT_VIDEO_TIMEOUT_MS,
   generateOpenAiVideo,
   KNOWN_IMAGE_MODELS,
@@ -79,16 +82,26 @@ export function resolveLinkedCredentialRef(
   return source && !source.credentialRef.startsWith('account://') ? source.credentialRef : undefined
 }
 
+export function mediaSlotsChanged(before: AuxiliaryModelSlots | undefined, after: AuxiliaryModelSlots) {
+  return (['image', 'video'] as const).some((kind) => {
+    const previous = before?.[kind]
+    const next = after[kind]
+    // Removing a slot restores automatic selection. An explicit null disables that default.
+    if (!previous || !next) return previous !== next
+    return previous.route !== next.route || previous.model !== next.model
+  })
+}
+
 /** Clears fast/verifier/image/video slots bound to a removed account (or to a media account sharing its credential). */
 export function pruneRemovedAccountSlots(
   slots: AuxiliaryModelSlots | undefined,
   removedId: string,
-  removedRoute: string,
+  removedRoutes: readonly string[],
   accounts: readonly Readonly<{ route: string; credentialRef: string }>[],
 ): void {
   if (!slots) return
   const deadRoutes = new Set([
-    removedRoute,
+    ...removedRoutes,
     ...accounts.filter((a) => a.credentialRef === `account://${removedId}`).map((a) => a.route),
   ])
   if (slots.fast && deadRoutes.has(slots.fast.route)) delete slots.fast
@@ -109,6 +122,7 @@ export function parsePayloadOnlyModels(value: unknown, api: string): ConfigModel
     const model = normalizeConfigModel(row)
     if (
       model === undefined ||
+      model.inputUserOverride !== undefined ||
       model.contextWindow === undefined ||
       model.maxTokens === undefined ||
       model.reasoning !== undefined ||
@@ -198,7 +212,7 @@ export function payloadOnlyAccountRow(args: {
 }
 
 /**
- * The fixed payload-only model template: no reasoning, text input only, no tool-call formats,
+ * The fixed payload-only model template: declared or known inputs, no reasoning or tool-call formats,
  * thinking dropped on replay and no contract to carry — the fields the account form never offers.
  */
 export function payloadOnlyModelRecord(
@@ -215,7 +229,8 @@ export function payloadOnlyModelRecord(
     route: account.route,
     baseUrl: account.baseUrl,
     reasoning: false,
-    input: ['text'],
+    input: [...(model.input ?? knownModel(model.id)?.input ?? ['text'])],
+    ...(model.cost ? {} : { pricingUnknown: true as const }),
     cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,

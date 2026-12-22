@@ -7,7 +7,7 @@ import { prepareHtmlPreview } from '../src/html-preview-resources.js'
 
 const htmlRef = { sha256: 'a'.repeat(64), size: 100, mime: 'text/html' }
 const svgRef = { sha256: 'b'.repeat(64), size: 60, mime: 'application/octet-stream' }
-const encoded = (text: string) => ({ bytes: new TextEncoder().encode(text).buffer, base64: btoa(text) })
+const encoded = (text: string) => ({ bytes: new TextEncoder().encode(text).buffer })
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10"/></svg>'
 const detail = (paths = ['demo/page.html', 'demo/animation.svg'], refs = [htmlRef, svgRef]) => ({
   call: {
@@ -33,6 +33,44 @@ it('uses durable source paths rather than display names and replaces an SVG obje
   expect(image?.src).toBe(`data:image/svg+xml;base64,${btoa(svg)}`)
   expect(image?.alt).toBe('插画')
   expect(read).toHaveBeenCalledWith(svgRef)
+})
+
+it('reuses one transport data URL when the same asset is referenced twice', async () => {
+  const read = vi.fn(async () => ({ base64: btoa(svg) }))
+  const content = await prepareHtmlPreview(
+    '<img src="animation.svg"><img src="animation.svg">',
+    htmlRef,
+    async () => detail() as never,
+    read,
+  )
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(content.split(`data:image/svg+xml;base64,${btoa(svg)}`)).toHaveLength(3)
+})
+
+it('keeps each fragment of one svg and accepts an empty stylesheet', async () => {
+  const cssRef = { sha256: 'c'.repeat(64), size: 0, mime: 'text/css' }
+  const read = vi.fn(async (ref: ArtifactRef) =>
+    ref.sha256 === cssRef.sha256 ? { bytes: new ArrayBuffer(0) } : { base64: btoa(svg) },
+  )
+  const content = await prepareHtmlPreview(
+    '<img src="animation.svg#small"><img src="animation.svg#large"><link rel="stylesheet" href="empty.css">',
+    htmlRef,
+    async () =>
+      detail(['demo/page.html', 'demo/animation.svg', 'demo/empty.css'], [htmlRef, svgRef, cssRef]) as never,
+    read,
+  )
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#small`)
+  expect(content).toContain(`data:image/svg+xml;base64,${btoa(svg)}#large`)
+  expect(content).toContain('<style></style>')
+  await expect(
+    prepareHtmlPreview(
+      '<link rel="stylesheet" href="empty.css">',
+      htmlRef,
+      async () => detail(['demo/page.html', 'demo/empty.css'], [htmlRef, cssRef]) as never,
+      async () => ({}),
+    ),
+  ).rejects.toMatchObject({ code: 'HTML_PREVIEW_RESOURCE_UNAVAILABLE' })
 })
 
 it.each(['missing.svg', '../animation.svg', '/admin/credentials', '%2e%2e/animation.svg'])(
