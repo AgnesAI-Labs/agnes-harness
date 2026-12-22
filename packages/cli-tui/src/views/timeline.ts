@@ -11,7 +11,77 @@ import { groupable, groupRuns, silentKind } from '../tool-groups.js'
 
 export const TIMELINE_RESERVED_ROWS = 5
 
-type Entry = { signature: string; nodes: UINode[]; view: Component }
+function sameNodes(nodes: UINode[], snapshot: UINode[]): boolean {
+  if (nodes.length !== snapshot.length) return false
+  for (let i = 0; i < nodes.length; i++) {
+    if (!sameJson(nodes[i], snapshot[i])) return false
+  }
+  return true
+}
+
+function sameJson(current: unknown, previous: unknown): boolean {
+  // Flat replies need no stack; nested protocol values must not depend on the call stack.
+  let pending: unknown[] | undefined
+  let visited = 0
+  let seen: WeakMap<object, WeakSet<object>> | undefined
+  do {
+    if (pending) {
+      previous = pending.pop()
+      current = pending.pop()
+    }
+    if (typeof current !== 'object' || current === null || typeof previous !== 'object' || previous === null)
+      return false
+    // Bound revisits of shared or cyclic inputs without allocating a pair index for small nodes.
+    visited++
+    if (visited > 32) {
+      seen ??= new WeakMap()
+      let matches = seen.get(current)
+      if (matches?.has(previous)) continue
+      if (!matches) {
+        matches = new WeakSet()
+        seen.set(current, matches)
+      }
+      matches.add(previous)
+    }
+    if (Array.isArray(current)) {
+      if (!Array.isArray(previous) || current.length !== previous.length) return false
+      for (let i = 0; i < current.length; i++) {
+        const value = current[i] ?? null
+        const before = previous[i] ?? null
+        if (value === before) continue
+        if (typeof value !== 'object' || value === null) return false
+        pending ??= []
+        pending.push(value, before)
+      }
+    } else {
+      if (Array.isArray(previous)) return false
+      const record = current as Record<string, unknown>
+      const snapshot = previous as Record<string, unknown>
+      const keys = Object.keys(snapshot)
+      let index = 0
+      // JSON omits undefined fields but preserves the order of all remaining keys.
+      for (const key of Object.keys(record)) {
+        const value = record[key]
+        if (value === undefined) continue
+        while (key !== keys[index]) {
+          if (index === keys.length || snapshot[keys[index++] as string] !== undefined) return false
+        }
+        index++
+        const before = snapshot[key]
+        if (value === before) continue
+        if (typeof value !== 'object' || value === null) return false
+        pending ??= []
+        pending.push(value, before)
+      }
+      while (index < keys.length) {
+        if (snapshot[keys[index++] as string] !== undefined) return false
+      }
+    }
+  } while (pending?.length)
+  return true
+}
+
+type Entry = { nodes: UINode[]; view: Component }
 type LocalEntry = { afterSeq: number; view: Component }
 type Item = {
   key: string
@@ -93,12 +163,11 @@ export class Timeline implements Component {
     const ordered: Entry[] = []
     for (const nodes of this.o.groupView ? groupRuns(timeline.nodes) : timeline.nodes.map((n) => [n])) {
       const first = nodes[0] as UINode
-      const signature = JSON.stringify(nodes)
       const previous = this.entries.get(first.id)
       const entry =
-        previous?.signature === signature
+        previous && sameNodes(nodes, previous.nodes)
           ? previous
-          : { signature, nodes: structuredClone(nodes), view: this.build(structuredClone(nodes)) }
+          : { nodes: structuredClone(nodes), view: this.build(structuredClone(nodes)) }
       next.set(first.id, entry)
       ordered.push(entry)
     }
