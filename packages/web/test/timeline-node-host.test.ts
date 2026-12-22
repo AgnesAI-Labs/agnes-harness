@@ -3,8 +3,7 @@
 import { Context } from '@agnes/cordis'
 import type { UINode, UITurn } from '@agnes/protocol'
 import { applicationIdentity, conversationCards, SlotRegistry } from '@agnes/web-client'
-import { costDetails, costSummary } from '@agnes/web-conversation/usage'
-import { setDisclosureOpen } from '@agnes/web-ui'
+import { costDetails } from '@agnes/web-conversation/usage'
 import { act, createElement, type ReactNode, useEffect, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mountTranscriptRegion } from '../src/region-slots.js'
@@ -984,10 +983,19 @@ it('preserves complete React cost details, focus and order through the opt-in ti
     usage: usageFor(call),
   }
   await act(async () => mount.render([user, say('assistant', 2, 'final answer'), cost], [completed]))
+  expect(transcript.querySelector('.turn-footer .turn-usage-panel')).toBeNull()
+  expect(transcript.querySelector('.turn-footer .call-usage')).toBeNull()
+  const meta = transcript.querySelector<HTMLElement>('.turn-footer .turn-meta')
+  if (!meta) throw new Error('missing turn usage summary')
+  await act(async () => meta.click())
+  expect(meta.getAttribute('aria-expanded')).toBe('true')
   const details = transcript.querySelector<HTMLElement>('.turn-footer .agh-disclosure.call-usage')
   const summary = details?.querySelector<HTMLElement>('.agh-disclosure-summary')
   if (!details || !summary) throw new Error('missing cost disclosure')
-  setDisclosureOpen(details, true)
+  expect(details.querySelector('.usage-grid')).toBeNull()
+  await act(async () => summary.click())
+  expect(summary.getAttribute('aria-expanded')).toBe('true')
+  expect(details.querySelector('.usage-grid')).toBeTruthy()
   summary.focus()
   const gateway = {
     ...call,
