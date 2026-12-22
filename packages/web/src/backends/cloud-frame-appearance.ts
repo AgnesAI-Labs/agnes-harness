@@ -58,17 +58,19 @@ export function applyCloudFrameAppearance(value: unknown): void {
     window.dispatchEvent(new StorageEvent('storage', { key }))
 }
 
-export function syncWorkbenchAppearance(): void {
+export function applyWorkbenchAppearance(storage = safeThemeStorage()): void {
+  applyDocumentLocale(document.documentElement, readLocalePreference(storage))
+  applyTheme(
+    document.documentElement,
+    resolveTheme(readThemePreference(storage), matchMedia('(prefers-color-scheme: dark)').matches),
+  )
+  applyThemePalette(document.documentElement, readThemePalette(storage))
+  applyFontScale(document.documentElement, readFontScale(storage))
+}
+
+export function syncWorkbenchAppearance(): () => void {
   const storage = safeThemeStorage()
-  const sync = () => {
-    applyDocumentLocale(document.documentElement, readLocalePreference(storage))
-    applyTheme(
-      document.documentElement,
-      resolveTheme(readThemePreference(storage), matchMedia('(prefers-color-scheme: dark)').matches),
-    )
-    applyThemePalette(document.documentElement, readThemePalette(storage))
-    applyFontScale(document.documentElement, readFontScale(storage))
-  }
-  sync()
+  const sync = () => applyWorkbenchAppearance(storage)
   window.addEventListener('storage', sync)
+  return () => window.removeEventListener('storage', sync)
 }
