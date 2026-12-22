@@ -2,11 +2,12 @@ import type { UINode, UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { createAnsi } from '../../src/tui/ansi.js'
 import { Text } from '../../src/tui/component.js'
-import { assistantView } from '../../src/tui/footer-renderer.js'
+import { assistantView, thinkingMode } from '../../src/tui/footer-renderer.js'
 import { installKeymap, Keymap } from '../../src/tui/keymap.js'
 import type { KeyName } from '../../src/tui/keys.js'
 import { renderMarkdown, renderMarkdownChunk } from '../../src/tui/markdown.js'
 import { TuiTheme } from '../../src/tui/theme.js'
+import { UserMessage } from '../../src/tui/views/message.js'
 import { Timeline } from '../../src/tui/views/timeline.js'
 
 const user = (id: string, text: string): UINode => ({
@@ -84,6 +85,74 @@ it('reflows at the actual width and updates the window when the terminal resizes
   expect(t.render(30)).toEqual(['one two three four'])
   rows = 1
   expect(t.render(5)).toEqual(['four'])
+
+  const theme = new TuiTheme('dark')
+  const ansi = theme.ansi(createAnsi('truecolor'))
+  const question = 'one two three four five six'
+  const reply: Extract<UINode, { kind: 'assistant' }> = {
+    kind: 'assistant',
+    id: 'a',
+    seq: 2,
+    text: '# Answer',
+    thinking: 'first\nsecond\nthird',
+  }
+  let retained: typeof reply = reply
+  const messages = new Timeline({
+    rows: () => rows,
+    reservedRows: () => 0,
+    nodeView(node) {
+      if (node.kind !== 'assistant') return new UserMessage(node.id, ansi, theme)
+      retained = node
+      return assistantView(node, ansi, 'en')
+    },
+  })
+  messages.apply(timeline([user(question, question), reply]), { hasEarlier: true })
+  const check = (width: number) => {
+    const all = [
+      '↑ Earlier history · PgUp to load',
+      ...new UserMessage(question, ansi, theme).render(width),
+      '',
+      ...assistantView(reply, ansi, 'en').render(width),
+    ]
+    messages.scroll(100)
+    expect(messages.render(width)).toEqual(all.slice(-rows))
+    for (let end = all.length - 1; end >= rows; end--) {
+      expect(messages.scroll(-1)).toBe(end === rows)
+      expect(messages.render(width)).toEqual(all.slice(end - rows, end))
+    }
+  }
+  const expanded = thinkingMode.expanded
+  try {
+    check(12)
+    rows = 3
+    theme.raw = true
+    check(12)
+    thinkingMode.toggle()
+    check(12)
+    theme.set('mono')
+    check(12)
+    messages.invalidate()
+    check(20)
+    messages.refreshViews()
+    check(20)
+    rows = 2
+    thinkingMode.expanded = true
+    messages.scroll(100)
+    for (const thinking of ['one', 'a\nb\nc\nd', '']) {
+      retained.thinking = thinking
+      const answer = assistantView({ ...reply, thinking }, ansi, 'en').render(20)
+      expect(messages.render(20)).toEqual(['', ...answer].slice(-rows))
+    }
+    expect(reply.thinking).toBe('first\nsecond\nthird')
+    const before = messages.render(20)
+    retained.text = 'first\n\nsecond'
+    expect(messages.render(20)).toEqual(before)
+    messages.transcript(12)
+    expect(messages.render(20)).toEqual(assistantView(retained, ansi, 'en').render(20).slice(-rows))
+    expect(reply.text).toBe('# Answer')
+  } finally {
+    thinkingMode.expanded = expanded
+  }
 })
 it('does not let a component mutate the source projection', () => {
   const source = timeline([user('u', 'original')])
@@ -652,4 +721,62 @@ it('puts one blank row between blocks of different kinds and none inside a run o
   t.apply(timeline([user('u', 'ask'), reply, tight('t1', 'one'), tight('t2', 'two'), user('v', 'again')]))
   expect(t.render(30)).toEqual(['ask', '', 'reply', '', 'one', 'two', '', 'again'])
   expect(t.transcript(30)).toEqual(['ask', 'reply', 'one', 'two', 'again'])
+})
+
+it('keeps offscreen marks, custom message rows and local output live while positioning card heads', () => {
+  const theme = new TuiTheme('mono')
+  theme.raw = true
+  const ansi = theme.ansi(createAnsi('none'))
+  let open = false
+  let marked = ''
+  class CustomMessage extends UserMessage {
+    override render() {
+      return open ? ['custom', marked] : []
+    }
+  }
+  const message = new UserMessage('initial', ansi, theme)
+  const local = new Text('local')
+  const t = new Timeline({
+    rows: () => 4,
+    reservedRows: () => 0,
+    nodeView(node) {
+      if (node.id === 'custom') return new CustomMessage('', ansi, theme)
+      if (node.id === 'last') return message
+      if (node.kind === 'tool')
+        return {
+          render: () => [open ? 'open' : 'closed'],
+          clickHead() {
+            open = !open
+          },
+          invalidate() {},
+        }
+      return new UserMessage(node.id, ansi, theme)
+    },
+  })
+  const nodes = [user('first', 'first'), user('custom', ''), tight('card', 'card'), user('last', '')]
+  t.apply(timeline(nodes))
+  t.setFocus(
+    {
+      key: 'first',
+      mark(row) {
+        marked = `>${row}`
+        return marked
+      },
+    },
+    false,
+  )
+  expect(t.render(30)).toEqual(['', 'closed', '', 'initial'])
+  expect(t.click(1)).toBe(true)
+  marked = ''
+  message.render = () => ['changed', 'tail']
+  t.apply(timeline([user('older', ''), ...nodes]), { hasEarlier: true })
+  expect(t.render(30)).toEqual(['open', '', 'changed', 'tail'])
+  t.scroll(-2)
+  expect(t.render(30)).toEqual(['>first', '', 'open', ''])
+  expect(t.click(2)).toBe(true)
+  message.render = () => []
+  t.appendLocal('s', local)
+  expect(t.render(30)).toEqual(['', 'closed', '', 'local'])
+  local.set('next\nline')
+  expect(t.render(30)).toEqual(['closed', '', 'next', 'line'])
 })

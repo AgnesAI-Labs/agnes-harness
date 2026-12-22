@@ -2,6 +2,15 @@ import type { Colour } from '../ansi.js'
 import { type Component, escapeControl, padLine, wrapText } from '../component.js'
 import type { Tone } from '../palette.js'
 import type { ThemedAnsi, TuiTheme } from '../theme.js'
+import { clearHeight, trackHeight } from './message-height.js'
+
+function wrapMessage(text: string, width: number, ansi: ThemedAnsi) {
+  width = Math.max(1, Math.trunc(width))
+  const raw = width < 3 || ansi.raw
+  const inset = width >= 8 ? 1 : 0
+  const bodyWidth = raw ? width : width - inset * 2 - 2
+  return { lines: wrapText(text, bodyWidth), bodyWidth, raw, inset }
+}
 
 /** A quiet full-width surface whose brand-colour left edge runs down every wrapped row. */
 export class UserMessage implements Component {
@@ -14,19 +23,21 @@ export class UserMessage implements Component {
     private readonly accent: Tone | Colour = 'accent',
   ) {
     this.text = escapeControl(text)
+    if (new.target === UserMessage && this.render === renderMessage)
+      trackHeight(this, ansi, (width) => wrapMessage(this.text, width, ansi).lines.length)
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    clearHeight(this)
+  }
 
   render(width: number): string[] {
-    width = Math.max(1, Math.trunc(width))
+    const { lines, bodyWidth, raw, inset } = wrapMessage(this.text, width, this.ansi)
     // Raw view: the words alone, with no bar and no padding to come along in a copy.
-    if (width < 3 || this.ansi.raw) return wrapText(this.text, width)
-    const inset = width >= 8 ? 1 : 0
-    const inner = Math.max(1, width - inset * 2)
+    if (raw) return lines
     const prefix = `${this.ansi.bold(this.ansi.fg(this.accent, '▍'))} `
-    return wrapText(this.text, Math.max(1, inner - 2)).map((line) => {
-      const body = padLine(line, Math.max(1, inner - 2))
+    return lines.map((line) => {
+      const body = padLine(line, bodyWidth)
       return `${' '.repeat(inset)}${this.theme.surface(this.ansi, prefix)}${this.theme.surface(
         this.ansi,
         body,
@@ -39,3 +50,5 @@ export class UserMessage implements Component {
     return wrapText(`you: ${this.text}`, Math.max(1, width))
   }
 }
+
+const renderMessage = UserMessage.prototype.render

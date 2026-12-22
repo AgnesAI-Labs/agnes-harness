@@ -8,6 +8,7 @@ import { completeBlocks } from '../markdown.js'
 import { nodeText } from '../node-text.js'
 import { isSettled } from '../settled.js'
 import { groupable, groupRuns, silentKind } from '../tool-groups.js'
+import { messageHeight } from './message-height.js'
 
 export const TIMELINE_RESERVED_ROWS = 5
 
@@ -319,30 +320,32 @@ export class Timeline implements Component {
     return items
   }
 
-  private content(width: number, plain: boolean): string[] {
-    const content: string[] = []
-    const rows = (view: Component) => (plain ? view.transcript?.(width) : undefined) ?? view.render(width)
-    if (!plain) {
-      this.heads = []
-      this.focusAt = undefined
-    }
-    const clickable = new Set(this.ordered.map((entry) => entry.view))
+  #layout(width: number) {
+    const blocks: Array<{ start: number; end: number; view: Component; rows: string[] | undefined }> = []
+    const projected = this.local.length ? new Set(this.ordered.map((entry) => entry.view)) : undefined
+    this.heads = []
+    this.focusAt = undefined
+    let total = 0
     let before: Item | undefined
     for (const item of this.items()) {
-      const shown = rows(item.view)
-      // One blank row between blocks, none inside a run of tool cards; a view with no rows takes no space.
-      if (!plain && shown.length > 0) {
-        if (before && !(isToolRun(before) && isToolRun(item))) content.push('')
-        before = item
-      }
-      if (!plain && item.view.clickHead && clickable.has(item.view))
-        this.heads.push({ row: content.length, view: item.view })
-      if (!plain && this.focus?.key === item.key) {
-        this.focusAt = { start: content.length, length: shown.length }
-        content.push(...shown.map(this.focus.mark))
-      } else content.push(...shown)
+      const { view, key } = item
+      const height = item.nodes && this.focus?.key !== key ? messageHeight(view, width) : undefined
+      const shown = height === undefined ? view.render(width) : undefined
+      const length = shown?.length ?? height ?? 0
+      // Empty views do not break a run of tool cards or add a gap.
+      if (length && before && !(isToolRun(before) && isToolRun(item))) total++
+      if (view.clickHead && (item.nodes || projected?.has(view))) this.heads.push({ row: total, view })
+      let rows: string[] | undefined
+      if (this.focus?.key === key && shown) {
+        this.focusAt = { start: total, length }
+        rows = shown.map(this.focus.mark)
+      } else rows = shown?.slice()
+      if (!length) continue
+      blocks.push({ start: total, end: total + length, view, rows })
+      total += length
+      before = item
     }
-    return content
+    return { blocks, total }
   }
 
   /**
@@ -444,7 +447,7 @@ export class Timeline implements Component {
 
   /** Current loaded conversation only: no new history read, UI chrome or row-archive side effects. */
   transcript(width: number): string[] {
-    return this.content(width, true)
+    return this.items().flatMap(({ view }) => view.transcript?.(width) ?? view.render(width))
   }
 
   /** Scrolls so rows `start`..+`length` are on screen, or at least their first `window` rows when they are more. */
@@ -460,23 +463,34 @@ export class Timeline implements Component {
 
   render(width: number): string[] {
     if (this.o.split) return this.splitRows(width)
-    const content = this.content(width, false)
-    const showWelcome = content.length === 0 && !this.hasEarlier
-    const rows = [
-      ...(this.hasEarlier ? [tt('timeline.earlierHistory', this.o.locale ?? 'en')] : []),
-      ...(showWelcome ? (this.o.top?.render(width) ?? []) : []),
-      ...content,
-    ]
+    const { blocks, total } = this.#layout(width)
+    const prefix = this.hasEarlier
+      ? [tt('timeline.earlierHistory', this.o.locale ?? 'en')]
+      : total === 0
+        ? (this.o.top?.render(width) ?? [])
+        : []
+    const count = prefix.length + total
     const window = Math.max(1, this.o.rows() - (this.o.reservedRows?.() ?? TIMELINE_RESERVED_ROWS))
-    this.maxOffset = Math.max(0, rows.length - window)
-    const prefix = rows.length - content.length
+    this.maxOffset = Math.max(0, count - window)
     if (this.reveal && this.focusAt)
-      this.revealRows(prefix + this.focusAt.start, this.focusAt.length, rows.length, window)
+      this.revealRows(prefix.length + this.focusAt.start, this.focusAt.length, count, window)
     this.reveal = false
     this.offset = Math.min(this.offset, this.maxOffset)
-    const end = rows.length - this.offset
+    const end = count - this.offset
     this.shownFrom = Math.max(0, end - window)
-    for (const head of this.heads) head.row += prefix
-    return rows.slice(this.shownFrom, end)
+    for (const head of this.heads) head.row += prefix.length
+    const rows = prefix.slice(this.shownFrom, end)
+    const from = this.shownFrom - prefix.length
+    const to = end - prefix.length
+    const first = blocks.findLastIndex((block) => block.start <= from)
+    for (let i = Math.max(0, first); i < blocks.length; i++) {
+      const block = blocks[i]
+      if (!block || block.start > to) break
+      if (block.start > from + rows.length) rows.push('')
+      if (block.end <= from || block.start === to) continue
+      const lines = block.rows ?? block.view.render(width)
+      rows.push(...lines.slice(Math.max(0, from - block.start), to - block.start))
+    }
+    return rows
   }
 }
