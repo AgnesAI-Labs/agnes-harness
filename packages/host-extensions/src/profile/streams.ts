@@ -23,6 +23,9 @@ export class ProfileStreams {
     private readonly profileId: string,
     private readonly activations: ProfileActivations,
   ) {}
+  subscribeActivation(listener: () => void): () => void {
+    return this.activations.subscribe(listener)
+  }
   register(
     input: Omit<ReturnType<ProfileStreams['describe']>, 'activationId' | 'profileId' | 'assertCurrent'>,
   ) {

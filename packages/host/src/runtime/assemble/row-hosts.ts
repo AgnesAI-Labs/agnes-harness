@@ -15,6 +15,7 @@ import { channelState } from './channel-state.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
+import { bindSessionWake } from './wake-binding.js'
 import type { WorkspaceRuntimeFactory } from './workspace-runtime.js'
 
 /**
@@ -89,27 +90,8 @@ export function createRowHosts(
         },
         true,
       ),
-    bindWake: async ({ owner, packageId, version, integrity, revision, session: ref }) => {
-      const session = ctx.live.kernel.get().get(ref.key)
-      if (!session || session.closingOrClosed || session.lane !== ref.lane)
-        throw new Error('Wake target unavailable')
-      proc.profileActivations.require(owner, integrity, undefined, revision)
-      return proc.profileWakes.bind(
-        {
-          ...(packageId ? { producerPackageId: packageId } : {}),
-          ...(version ? { producerVersion: version } : {}),
-          actorOrg: session.d.actor.org,
-          producerOwner: owner,
-          producerIntegrity: integrity,
-          profileId: ctx.profile.name,
-          sessionId: session.key,
-          laneId: session.lane,
-          generationId: deps.sessionGeneration?.(session.key) ?? ctx.profile.hash,
-          actorId: session.d.actor.id,
-        },
-        ref.toolUseId,
-      )
-    },
+    bindWake: async ({ session, ...producer }) =>
+      bindSessionWake(ctx, proc, { ...producer, session, operationId: session.toolUseId }),
     ...(deps.mcpManage ? { mcpManage: deps.mcpManage } : {}),
     ...(deps.pluginManage ? { pluginManage: deps.pluginManage } : {}),
     ...(requestSkillInstall

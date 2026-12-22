@@ -6,7 +6,11 @@ import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type Actor, type ContentBlock, MAX_FRAME_BYTES } from '@agnes/protocol'
 import { commitSessionAttachments } from '../request/attachment-admission.js'
 import { validateQueuedImages } from '../request/user-message-images.js'
-import { claimedInputEvents, inboxDeliveredBy } from '../step/delivery-marker.js'
+import {
+  claimedInputWithNavigationCard,
+  clearInboxNavigationCardEvents,
+  inboxDeliveredBy,
+} from '../step/delivery-marker.js'
 import { inboxEvent } from '../step/inbox.js'
 import type { SessionImpl } from '../step/session.js'
 import { applyChildControl, controlledChildTree } from './child-controls.js'
@@ -158,12 +162,14 @@ export class SessionControls {
           : op.phase.kind === 'checkpoint'
             ? withPhase(op, { ...op.phase, continuation: 'need_assistant', ...skip })
             : op
+      const claimed = await claimedInputWithNavigationCard(this.s, item, this.s.lane)
       await this.s.d.log.append(
         [
           inboxEvent(this.s.lane, this.s.d.actor, {
             items: inbox.items.filter((candidate) => candidate.itemId !== item.itemId),
           }),
-          ...(await claimedInputEvents(this.s, item, this.s.lane)),
+          ...claimed.preTurn,
+          ...claimed.postTurnStart,
           // The full item lets a cold resume hand it back until a checkpoint confirms its consumption.
           this.fact('steer', 'delivered', item.actor, { itemId: item.itemId, item: structuredClone(item) }),
         ],
@@ -206,10 +212,12 @@ export class SessionControls {
         }
         if (new TextEncoder().encode(JSON.stringify(next)).byteLength > MAX_FRAME_BYTES - 4096)
           throw new CoreError('E_ENVELOPE', 'Queued input is too large')
+        const clearedCard = await clearInboxNavigationCardEvents(this.s, itemId, this.s.lane)
         const result = await this.s.d.log.append([
           inboxEvent(this.s.lane, actor, next),
           this.fact('steer', 'edited', actor, { itemId, admissionId }),
           ...(marked ? [inboxDeliveredByEvent(this.s.d.actor, itemId, undefined, this.s.lane)] : []),
+          ...clearedCard,
         ])
         return result.firstSeq
       })
@@ -328,6 +336,11 @@ export class SessionControls {
     const result = await this.s.locked(async () => {
       const inbox = (this.s.latest('inbox') as Inbox | undefined) ?? { items: [] }
       const returned = inbox.items.filter((item) => item.kind === 'steer')
+      const clearedCards = (
+        await Promise.all(
+          returned.map((item) => clearInboxNavigationCardEvents(this.s, item.itemId, this.s.lane)),
+        )
+      ).flat()
       const op = this.s.op()
       return this.s.d.log.append(
         [
@@ -341,6 +354,7 @@ export class SessionControls {
           this.s.ev(PAUSE, { paused: false }, { actor, origin: 'principal', ignorable: true }),
           this.fact(action, 'requested', actor, { admissionId, returned }),
           ...(!op ? [this.fact(action, 'applied', actor, { admissionId })] : []),
+          ...clearedCards,
         ],
         op
           ? {

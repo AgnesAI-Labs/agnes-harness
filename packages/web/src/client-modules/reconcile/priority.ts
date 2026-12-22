@@ -109,3 +109,64 @@ export function waitForChatView(signal: AbortSignal): Promise<void> {
     bump()
   })
 }
+
+/** Reserve registration order for reviewed pages without delaying release navigation behind them. */
+export function orderedModules(wanted: ReadonlyMap<string, ReadyClientModule>, prioritizeNav: boolean) {
+  const rank = (mod: ReadyClientModule) => (mod.homeEntries?.length ? 0 : isSidebarModule(mod) ? 1 : 2)
+  return [...wanted.entries()].sort(([idA, a], [idB, b]) => {
+    const left = a.documentAdmission
+    const right = b.documentAdmission
+    if (left.kind === 'approved-additive') {
+      if (right.kind !== 'approved-additive') return 1
+      return Date.parse(left.approvedAt) - Date.parse(right.approvedAt) || idA.localeCompare(idB, 'en')
+    }
+    if (right.kind === 'approved-additive') return -1
+    return prioritizeNav ? rank(a) - rank(b) : 0
+  })
+}
+
+export function activationPlan(
+  mod: ReadyClientModule,
+  forced: boolean,
+  prioritizeNav: boolean,
+  homeEntryWaits: readonly Promise<void>[],
+  navWaits: readonly Promise<void>[],
+) {
+  const isAdditive = mod.documentAdmission.kind === 'approved-additive'
+  const activeHome = homeNavigation.getSnapshot()
+  const onHomePage = !!activeHome
+  if (prioritizeNav) ensureInputWatcher()
+  const isSelectedHomeEntry = Boolean(
+    activeHome && mod.homeEntries?.some((entry) => entry.id === activeHome.id),
+  )
+  const deferOffscreen =
+    !isAdditive && !forced && prioritizeNav && !mod.homeEntries?.length && !isSidebarModule(mod) && onHomePage
+  const gates =
+    !prioritizeNav || forced || isAdditive
+      ? undefined
+      : mod.homeEntries?.length
+        ? onHomePage && !isSelectedHomeEntry
+          ? { beforeActivate: (signal: AbortSignal) => waitForInteractionQuiet(signal) }
+          : undefined
+        : isSidebarModule(mod)
+          ? homeEntryWaits.length || onHomePage
+            ? {
+                beforeActivate: (signal: AbortSignal) =>
+                  (homeEntryWaits.length ? Promise.allSettled([...homeEntryWaits]) : Promise.resolve())
+                    .then(() => (onHomePage ? waitForInteractionQuiet(signal) : Promise.resolve()))
+                    .then(() => nextFrame(signal)),
+              }
+            : undefined
+          : deferOffscreen
+            ? {
+                beforeStart: (signal: AbortSignal) =>
+                  Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => waitForChatView(signal)),
+              }
+            : !isChatModule(mod) && (homeEntryWaits.length || navWaits.length)
+              ? {
+                  beforeStart: () =>
+                    Promise.allSettled([...homeEntryWaits, ...navWaits]).then(() => undefined),
+                }
+              : undefined
+  return { gates, deferOffscreen }
+}

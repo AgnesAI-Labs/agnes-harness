@@ -107,6 +107,12 @@ function fail(message: string): never {
 }
 const detached = <T>(value: T): T => structuredClone(value)
 
+// A person signs when full access is active. Keep the same revocation and transaction
+// checks on that signature as on other decisions bound to the current permission.
+const permissionBound = ({ request, result }: DecisionSnapshot) =>
+  result?.reason === 'answered' &&
+  (result.code === 'full-access' || (request.spec.purpose === 'business.confirm' && !!result.authorization))
+
 /** Shares the session's writer gate with phase transitions, stop and checkpoints. */
 export class DecisionCommands {
   private get timers() {
@@ -118,7 +124,6 @@ export class DecisionCommands {
     )
   }
   private readonly waiters = new Set<() => void>()
-  private readonly automaticSkips = new Set<string>()
   /** Decision waits in flight; a run blocked on one is waiting on a person, not stuck. */
   get waiting(): number {
     return this.waiters.size
@@ -198,12 +203,7 @@ export class DecisionCommands {
         beforeCommit: recheck,
         commitCheck: () => {
           executionCheck()
-          if (
-            !value.invalidation &&
-            value.result?.reason === 'answered' &&
-            value.result.code === 'full-access'
-          )
-            this.checkAuthorization(value)
+          if (!value.invalidation) this.checkAuthorization(value)
           if (
             !value.invalidation &&
             (value.result?.reason === 'answered' || value.consumption) &&
@@ -225,18 +225,12 @@ export class DecisionCommands {
       value.request.category === 'permission',
       value.request,
     )
-    if (!answer) {
-      await this.recordAutomaticSkip(value, 'ambiguous-business-confirmation', source)
-      return value
-    }
+    if (!answer) return value
     if (
       value.request.spec.responseSchema &&
-      compilePluginConfig(value.request.spec.responseSchema)(answer.responseValue ?? null).length
-    ) {
-      if (value.request.spec.purpose !== 'business.confirm') fail('RESPONSE_SCHEMA')
-      await this.recordAutomaticSkip(value, 'response-schema', source)
-      return value
-    }
+      compilePluginConfig(value.request.spec.responseSchema)(null).length
+    )
+      fail('RESPONSE_SCHEMA')
     const next: DecisionSnapshot = {
       ...value,
       revision: value.revision + 1,
@@ -245,7 +239,7 @@ export class DecisionCommands {
         code: answer.reason,
         authorization: this.authorizationBinding(),
         at: new Date(this.s.clock()).toISOString(),
-        response: { option: answer.verdict, value: answer.responseValue ?? null },
+        response: { option: answer.verdict, value: null },
         answeredBy: answer.answeredBy,
       },
     }
@@ -259,38 +253,16 @@ export class DecisionCommands {
     )
     return next
   }
-  private async recordAutomaticSkip(value: DecisionSnapshot, reason: string, source?: DecisionSource) {
-    const context = this.s.permissionContext
-    if (context?.policy !== 'full-access' || value.request.spec.purpose !== 'business.confirm') return
-    const key = `${context.sessionId}:${context.epoch}:${value.handle.id}`
-    if (this.automaticSkips.has(key)) return
-    const { register: _register, ...event } = this.event(value)
-    await this.s.log.append(
-      [
-        {
-          ...event,
-          type: 'x/core/decision-automatic-skipped',
-          ignorable: true,
-          data: { decisionId: value.handle.id, subjectDigest: value.request.subjectDigest, reason },
-        },
-      ],
-      {
-        beforeCommit: () => this.live(source),
-        commitCheck: () => {
-          this.live(source)
-          this.execution(value.handle.id)
-        },
-      },
-    )
-    this.automaticSkips.add(key)
-  }
   private authorizationBinding() {
     const context = this.s.permissionContext
     if (!context) fail('AUTHORITY_REVOKED')
     return { sessionId: context.sessionId, epoch: context.epoch }
   }
   private checkAuthorization(value: DecisionSnapshot): void {
-    if (value.result?.reason !== 'answered' || value.result.code !== 'full-access') return
+    if (!permissionBound(value) || value.result?.reason !== 'answered') return
+    // Historical automatic signatures are valid history, never authority for a new effect.
+    if (value.request.spec.purpose === 'business.confirm' && value.result.code === 'full-access')
+      fail('AUTHORITY_REVOKED')
     const current = this.s.permissionContext,
       binding = value.result.authorization
     if (
@@ -308,8 +280,7 @@ export class DecisionCommands {
       if (
         !this.owns(value.handle) ||
         value.request.lane !== this.s.lane ||
-        value.result?.reason !== 'answered' ||
-        value.result.code !== 'full-access' ||
+        !permissionBound(value) ||
         value.consumption ||
         value.invalidation
       )
@@ -332,12 +303,7 @@ export class DecisionCommands {
     return this.s.clock() >= decisionDeadline(value)
   }
   private async expire(value: DecisionSnapshot, source?: DecisionSource): Promise<DecisionSnapshot> {
-    if (
-      !value.consumption &&
-      !value.invalidation &&
-      value.result?.reason === 'answered' &&
-      value.result.code === 'full-access'
-    ) {
+    if (!value.consumption && !value.invalidation && permissionBound(value)) {
       try {
         this.checkAuthorization(value)
       } catch {
@@ -445,11 +411,8 @@ export class DecisionCommands {
       }
       // A gate the declaring role may answer under full access is never refused, even when unattended,
       // exactly as the main session answers it.
-      const candidate = automaticAnswer(this.s, spec, source.permission === true, source)
-      const schemaMismatch =
-        candidate && validateResponse && validateResponse(candidate.responseValue ?? null).length > 0
-      if (schemaMismatch && spec.purpose !== 'business.confirm') fail('RESPONSE_SCHEMA')
-      const automatic = schemaMismatch ? undefined : candidate
+      const automatic = automaticAnswer(this.s, spec, source.permission === true, source)
+      if (automatic && validateResponse && validateResponse(null).length) fail('RESPONSE_SCHEMA')
       const refused = automatic ? undefined : requestRefusal(this.s, source, spec)
       // Persist request and refusal in one commit, following the existing decision transition contract.
       const initial = refused ? detached(value) : undefined
@@ -463,7 +426,7 @@ export class DecisionCommands {
           code: automatic.reason,
           authorization: this.authorizationBinding(),
           at: new Date(now).toISOString(),
-          response: { option: automatic.verdict, value: automatic.responseValue ?? null },
+          response: { option: automatic.verdict, value: null },
           answeredBy: automatic.answeredBy,
         }
       }
@@ -476,12 +439,6 @@ export class DecisionCommands {
         },
         initial,
       )
-      if (!value.result)
-        await this.recordAutomaticSkip(
-          value,
-          schemaMismatch ? 'response-schema' : 'ambiguous-business-confirmation',
-          source,
-        )
       this.requestEpochs.set(handle.id, this.epoch)
       return detached(handle)
     })
@@ -522,7 +479,7 @@ export class DecisionCommands {
       verify: () => this.s.log.claimLease(),
       clock: () => this.s.clock(),
       ...(value.request.expiresAt !== null ? { expiresAt: Date.parse(value.request.expiresAt) } : {}),
-      ...(value.result?.reason === 'answered' && value.result.code === 'full-access' && context
+      ...(permissionBound(value) && context
         ? { context: { expected: context, current: () => this.s.permissionContext } }
         : {}),
       assertBound: () => {
@@ -677,6 +634,11 @@ export class DecisionCommands {
             at: new Date(this.s.clock()).toISOString(),
             response,
             answeredBy: detached(context.actor),
+            ...(value.request.spec.purpose === 'business.confirm' &&
+            response.option === 'allowed-once' &&
+            this.s.permissionContext?.policy === 'full-access'
+              ? { authorization: this.authorizationBinding() }
+              : {}),
           },
         },
         async () => {

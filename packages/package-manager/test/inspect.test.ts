@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  capabilityHash,
   createPackageManager,
   emptyLock,
   fetchSource,
@@ -660,4 +661,317 @@ it('installs a static bundle package and exposes its kind without executing an e
   await expect(
     instance.install(profile, source, { expectedIntegrity: hashDirectory(sourceDir) }),
   ).rejects.toMatchObject(refusal)
+})
+
+it('sorts and seals valid agnes.sharedTools, preserves handoff checks, keeps legacy hashes byte-identical, and diffs changes', async () => {
+  const m = manager({ ceiling: ['tools', 'ui', 'services'], references: async () => [] })
+  const launch = { title: { en: 'Work' }, description: { en: 'Work' }, preset: 'safe' }
+  const bundles = { work: { presets: { safe: { name: 'safe' } }, launch } }
+  const services = [
+    {
+      name: 'task.prepare',
+      kind: 'query',
+      scope: 'profile',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      outputSchema: { type: 'object', additionalProperties: true },
+      timeoutMs: 5000,
+      maxResultBytes: 4096,
+    },
+    {
+      name: 'task.start',
+      kind: 'effect',
+      scope: 'session',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      outputSchema: { type: 'object', additionalProperties: true },
+      timeoutMs: 5000,
+      maxResultBytes: 4096,
+    },
+  ]
+  const plugin = {
+    apiRange: '^5.0.0',
+    export: 'main',
+    id: 'ext:acme/pkg-a/main',
+    runtime: 'in-process',
+    inject: ['tools', 'services'],
+    capabilities: {
+      ui: true,
+      tools: { prefix: 'acme_', names: ['acme_alpha', 'acme_beta', 'acme_gamma'] },
+      services,
+    },
+  }
+  writeFileSync(join(sourceDir, 'client.js'), 'export const apply = () => {}\n')
+  json(join(sourceDir, 'agnes.client.json'), {
+    client: {
+      entry: './client.js',
+      lifetime: 'profile',
+      supportsAdditiveUi: true,
+      handoffs: [
+        {
+          id: 'open-task',
+          workspace: 'work',
+          agent: 'acme/pkg-a#work',
+          prepare: 'task.prepare',
+          start: 'task.start',
+        },
+      ],
+    },
+  })
+
+  pkg({
+    agnes: {
+      plugins: [plugin],
+      bundles,
+      clientDescriptors: [{ rowId: 'ext:acme/pkg-a/main', path: './agnes.client.json' }],
+    },
+  })
+  const legacyPreview = await m.inspect(profile, source)
+  expect('sharedTools' in legacyPreview).toBe(false)
+  expect(legacyPreview.capabilityHash).toBe(
+    capabilityHash({
+      contributions: legacyPreview.contributions,
+      ...(legacyPreview.agents ? { agents: legacyPreview.agents } : {}),
+      dependencies: legacyPreview.dependencies,
+      ...(legacyPreview.declaredCapabilities === undefined
+        ? {}
+        : { declaredCapabilities: legacyPreview.declaredCapabilities }),
+    }),
+  )
+  await m.install(profile, source, { expectedIntegrity: legacyPreview.integrity })
+  expect(lockBytes()).not.toContain('"sharedTools"')
+
+  pkg({
+    agnes: {
+      plugins: [plugin],
+      bundles,
+      sharedTools: ['acme_beta', 'acme_alpha'],
+      clientDescriptors: [{ rowId: 'ext:acme/pkg-a/main', path: './agnes.client.json' }],
+    },
+  })
+  const addedPreview = await m.inspect(profile, source)
+  expect(addedPreview.sharedTools).toEqual(['acme_alpha', 'acme_beta'])
+  expect(addedPreview.capabilityHash).not.toBe(legacyPreview.capabilityHash)
+  expect(addedPreview.capabilityHash).toBe(
+    capabilityHash({
+      contributions: addedPreview.contributions,
+      ...(addedPreview.agents ? { agents: addedPreview.agents } : {}),
+      sharedTools: ['acme_beta', 'acme_alpha'],
+      dependencies: addedPreview.dependencies,
+      ...(addedPreview.declaredCapabilities === undefined
+        ? {}
+        : { declaredCapabilities: addedPreview.declaredCapabilities }),
+    }),
+  )
+  expect(addedPreview.capabilityDiff.added).toContain('sharedTools:acme_alpha')
+  expect(addedPreview.capabilityDiff.added).toContain('sharedTools:acme_beta')
+  expect(addedPreview.capabilityDiff.removed).toEqual([])
+  expect(addedPreview.warnings.some((w) => w.code === 'capability-change')).toBe(true)
+
+  const updated = await m.update(profile, 'acme/pkg-a', source, {
+    expectedIntegrity: addedPreview.integrity,
+  })
+  expect(updated.sharedTools).toEqual(['acme_alpha', 'acme_beta'])
+  expect(updated.previous && 'sharedTools' in updated.previous).toBe(false)
+
+  pkg({
+    agnes: {
+      plugins: [plugin],
+      bundles,
+      sharedTools: ['acme_gamma', 'acme_alpha'],
+      clientDescriptors: [{ rowId: 'ext:acme/pkg-a/main', path: './agnes.client.json' }],
+    },
+  })
+  const modifiedPreview = await m.inspect(profile, source)
+  expect(modifiedPreview.sharedTools).toEqual(['acme_alpha', 'acme_gamma'])
+  expect(modifiedPreview.capabilityDiff.added).toEqual(['sharedTools:acme_gamma'])
+  expect(modifiedPreview.capabilityDiff.removed).toEqual(['sharedTools:acme_beta'])
+  expect(modifiedPreview.warnings.some((w) => w.code === 'capability-change')).toBe(true)
+
+  pkg({
+    agnes: {
+      plugins: [plugin],
+      bundles,
+      clientDescriptors: [{ rowId: 'ext:acme/pkg-a/main', path: './agnes.client.json' }],
+    },
+  })
+  const removedPreview = await m.inspect(profile, source)
+  expect('sharedTools' in removedPreview).toBe(false)
+  expect(removedPreview.capabilityDiff.added).toEqual([])
+  expect(removedPreview.capabilityDiff.removed).toEqual(['sharedTools:acme_alpha', 'sharedTools:acme_beta'])
+  const afterRemove = await m.update(profile, 'acme/pkg-a', source, {
+    expectedIntegrity: removedPreview.integrity,
+  })
+  expect('sharedTools' in afterRemove).toBe(false)
+  expect(afterRemove.previous?.sharedTools).toEqual(['acme_alpha', 'acme_beta'])
+
+  json(join(sourceDir, 'agnes.client.json'), {
+    client: {
+      entry: './client.js',
+      lifetime: 'profile',
+      supportsAdditiveUi: true,
+      handoffs: [
+        {
+          id: 'open-task',
+          workspace: 'work',
+          agent: 'acme/pkg-a#undeclared',
+          prepare: 'task.prepare',
+          start: 'task.start',
+        },
+      ],
+    },
+  })
+  pkg({
+    agnes: {
+      plugins: [plugin],
+      bundles,
+      sharedTools: ['acme_alpha'],
+      clientDescriptors: [{ rowId: 'ext:acme/pkg-a/main', path: './agnes.client.json' }],
+    },
+  })
+  await expect(m.inspect(profile, source)).rejects.toMatchObject({
+    detail: { reason: 'handoff-agent-not-declared' },
+  })
+})
+
+it('rejects invalid agnes.sharedTools declarations and enforces static capability consistency', async () => {
+  const m = manager()
+  const bundles = { work: { profile: { toolPolicy: { readOnly: true } } } }
+  const basicPlugin = { apiRange: '^5.0.0', export: 'main', id: 'ext:acme/pkg-a/main', inject: ['tools'] }
+  const prefixedPlugin = {
+    ...basicPlugin,
+    capabilities: { tools: { prefix: 'acme_' } },
+  }
+  const namedPlugin = {
+    ...basicPlugin,
+    capabilities: { tools: { prefix: 'acme_', names: ['acme_one', 'acme_two'] } },
+  }
+
+  const badCases: Record<string, unknown>[] = [
+    { plugins: [basicPlugin], bundles, sharedTools: [] },
+    { plugins: [basicPlugin], bundles, sharedTools: ['1bad'] },
+    { plugins: [basicPlugin], bundles, sharedTools: ['bad-name'] },
+    { plugins: [basicPlugin], bundles, sharedTools: [''] },
+    { plugins: [basicPlugin], bundles, sharedTools: ['a'.repeat(65)] },
+    { plugins: [basicPlugin], bundles, sharedTools: ['acme_one', 'acme_one'] },
+    {
+      plugins: [basicPlugin],
+      bundles,
+      sharedTools: Array.from({ length: 129 }, (_, i) => `tool_${i}`),
+    },
+    { plugins: [basicPlugin], sharedTools: ['acme_one'] },
+    { bundles, sharedTools: ['acme_one'] },
+    { plugins: [prefixedPlugin], bundles, sharedTools: ['other_one'] },
+    { plugins: [namedPlugin], bundles, sharedTools: ['acme_three'] },
+    {
+      plugins: [{ ...basicPlugin, capabilities: { tools: { prefix: 'acme_', names: [] } } }],
+      bundles,
+      sharedTools: ['acme_one'],
+    },
+  ]
+  for (const agnes of badCases) {
+    pkg({ agnes })
+    await expect(m.inspect(profile, source), JSON.stringify(agnes)).rejects.toMatchObject({
+      code: 'E_PACKAGE_STATE',
+      detail: { reason: 'shared-tools' },
+    })
+  }
+
+  pkg({
+    agnes: {
+      bundles,
+      plugins: [
+        {
+          apiRange: '^5.0.0',
+          export: 'first',
+          id: 'ext:acme/pkg-a/first',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: 'alpha_', names: ['alpha_read'] } },
+        },
+        {
+          apiRange: '^5.0.0',
+          export: 'second',
+          id: 'ext:acme/pkg-a/second',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: 'beta_', names: ['beta_read'] } },
+        },
+        {
+          apiRange: '^5.0.0',
+          export: 'hooks',
+          id: 'ext:acme/pkg-a/hooks',
+          inject: ['hooks'],
+        },
+      ],
+      sharedTools: ['beta_read', 'alpha_read'],
+    },
+  })
+  const multi = await m.inspect(profile, source)
+  expect(multi.sharedTools).toEqual(['alpha_read', 'beta_read'])
+
+  pkg({
+    agnes: {
+      bundles,
+      plugins: [
+        {
+          apiRange: '^5.0.0',
+          export: 'named',
+          id: 'ext:acme/pkg-a/named',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: '', names: ['alpha_read'] } },
+        },
+        {
+          apiRange: '^5.0.0',
+          export: 'prefixed',
+          id: 'ext:acme/pkg-a/prefixed',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: 'beta_' } },
+        },
+      ],
+      sharedTools: ['alpha_read', 'beta_write'],
+    },
+  })
+  expect((await m.inspect(profile, source)).sharedTools).toEqual(['alpha_read', 'beta_write'])
+  pkg({
+    agnes: {
+      bundles,
+      plugins: [
+        {
+          apiRange: '^5.0.0',
+          export: 'named',
+          id: 'ext:acme/pkg-a/named',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: '', names: ['alpha_read'] } },
+        },
+        {
+          apiRange: '^5.0.0',
+          export: 'prefixed',
+          id: 'ext:acme/pkg-a/prefixed',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: 'beta_' } },
+        },
+      ],
+      sharedTools: ['gamma_other'],
+    },
+  })
+  await expect(m.inspect(profile, source)).rejects.toMatchObject({
+    code: 'E_PACKAGE_STATE',
+    detail: { reason: 'shared-tools' },
+  })
+
+  pkg({
+    agnes: {
+      bundles,
+      plugins: [
+        prefixedPlugin,
+        {
+          apiRange: '^5.0.0',
+          export: 'open',
+          id: 'ext:acme/pkg-a/open',
+          inject: ['tools'],
+          capabilities: { tools: { prefix: '' } },
+        },
+      ],
+      sharedTools: ['any_tool'],
+    },
+  })
+  const open = await m.inspect(profile, source)
+  expect(open.sharedTools).toEqual(['any_tool'])
 })

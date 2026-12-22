@@ -221,10 +221,10 @@
   /* 新会话时顶栏不成立：标题、状态都没有内容，页签也没有会话可切。容器降为不占流的
    透明浮层，只留下左上角的侧栏开关——窄屏和折叠态下它是唤出导航的唯一入口，不能
    跟着一起消失。连接异常由主区域顶部的连接状态条承担（见 .connection-bar）。 */
-  body:has(#empty-state:not([hidden])) main {
+  body:has(#empty-state:not([hidden])) > :where(#app-root) > main {
     position: relative;
   }
-  body:has(#empty-state:not([hidden])) main:not([data-home-page]) {
+  body:has(#empty-state:not([hidden])) > :where(#app-root) > main:not([data-home-page]) {
     background: var(--agnes-empty-glow), var(--agnes-bg-canvas);
   }
   /* Use the floating bar while the conversation unit is still mounting. */

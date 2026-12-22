@@ -512,7 +512,12 @@ describe('Windows confined launch', () => {
     expect(gate.sent).toEqual([])
   })
 
-  it.each([true, false])('keeps PTY ownership until drained with confinement=%s', async (confined) => {
+  it.each([
+    [true, 'normal'],
+    [false, 'normal'],
+    [true, 'queued'],
+    [true, 'missing'],
+  ] as const)('drains the PTY with confinement=%s and a %s exit reply', async (confined, reply) => {
     const spawn = await load('win32')
     const gate = broker((request, owner) => {
       if (request.type === 'resume') owner.answer({ type: 'started', pid: 98 })
@@ -540,8 +545,15 @@ describe('Windows confined launch', () => {
     gate.answer({ type: 'target-exited' })
     await expect(pending).rejects.toThrow(/closed/)
     expect(gate.killed).toBe(false)
-    gate.answer({ type: 'exit', code: 7, signal: null })
-    expect(await child.completion).toMatchObject({ code: 7, cancelled: false })
+    if (reply !== 'missing') gate.answer({ type: 'exit', code: 7, signal: null })
+    // The process can exit before the queued IPC reply reaches the parent.
+    if (reply !== 'normal') gate.emit('exit', 0, null)
+    const result = await child.completion
+    if (reply === 'missing') expect(result.error).toMatchObject({ code: 'E_PROCESS_GATE_EXIT' })
+    else {
+      expect(result).toMatchObject({ code: 7, cancelled: false })
+      expect(result.error).toBeUndefined()
+    }
     expect(gate.killed).toBe(true)
   })
 

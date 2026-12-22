@@ -65,12 +65,14 @@ it('builds local web assets with the shared platform vendor modules', async () =
         pending.push(dependency.external && mapped ? join(output, mapped) : resolve(base, dependency.path))
       }
     }
-    const protocolCopies = [...cold].filter((file) =>
-      Object.keys(emitted.get(file)?.inputs ?? {}).some((input) =>
-        input.endsWith('/protocol/gen/ts/agnes-v1.ts'),
-      ),
-    )
-    expect(protocolCopies.length).toBeLessThanOrEqual(1)
+    for (const schema of ['agnes-v1', 'package-admin']) {
+      const protocolCopies = [...cold].filter((file) =>
+        Object.keys(emitted.get(file)?.inputs ?? {}).some((input) =>
+          input.endsWith(`/protocol/gen/ts/${schema}.ts`),
+        ),
+      )
+      expect(protocolCopies.length, schema).toBeLessThanOrEqual(1)
+    }
     const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     // Keep the plot engine and offline diagnostics renderer out of home; allow a small
     // margin above the measured delivery graph, rather than the old 9 MiB ceiling. Measured at

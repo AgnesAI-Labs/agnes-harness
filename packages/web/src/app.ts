@@ -5,7 +5,6 @@ import type { StartedSession } from '@agnes/web-admin/agents'
 import { createFirstRunController, needsFirstRun } from '@agnes/web-admin/first-run'
 import { factChainLinks, reserveOwnerOnly } from '@agnes/web-client'
 import {
-  appServerErrorMessage,
   bindDialogSheets,
   createCatalogTranslator,
   createExternalStore,
@@ -63,6 +62,7 @@ import { loadAuxiliaryModelDefaults, loadRuntimeCatalog } from '@agnes/web-admin
 import { settingsCatalog } from '@agnes/web-admin/settings/locales'
 import { mountStatusCheck } from '@agnes/web-admin/settings/status-check'
 import {
+  type ClientModuleSessionChange,
   composerCommands,
   effectiveApplication,
   homeEntries,
@@ -75,9 +75,8 @@ import { workbenchLocaleCatalog } from '@agnes/web-conversation/workbench'
 import { installBrowserLogCapture } from '@agnes/web-foundation/browser-log'
 import { setLocaleTranslator } from '@agnes/web-foundation/locale-bridge'
 import { safeThemeStorage } from '@agnes/web-foundation/theme'
-import { attachmentErrorMessage } from '@agnes/web-units/shell'
 import { createWorkspaceController } from './app/workspace-controller.js'
-import { appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
+import { appErrorMessage, appNotice, setConnectionNotice, setReconnectNotice } from './app-notices.js'
 import { mountAppShell } from './app-shell.js'
 import { createLocalManagementSettings as createSettingsController } from './backends/local-management.js'
 import { channelBindingsStore } from './channels/draft-channel-state.js'
@@ -739,8 +738,14 @@ const references = composerReferences(prepareComposerSession, renderControls)
 // Reserve host entries before installed modules can register their reviewed declarations.
 const removeHomeEntries = registerBuiltinHomeEntries(ownerCall)
 homeEntries.subscribe(openApplicationHome)
+const pendingModuleSessionChanges: ClientModuleSessionChange[] = []
+let moduleSessionChanged: ((change: ClientModuleSessionChange) => Promise<void>) | undefined
 const clientModules = await startClientModules({
   agnes: client,
+  sessionChanged: (change) => {
+    if (moduleSessionChanged) return moduleSessionChanged(change)
+    pendingModuleSessionChanges.push(change)
+  },
   presentation: {
     revealConversation: () => tracePanel.setOpen(false),
     focusApproval: () => {
@@ -750,13 +755,15 @@ const clientModules = await startClientModules({
     ...clientRoster.presentation,
   },
   claim: clientRoster.claim,
-  clientProfileCaller: async (module, service, input, options) => {
+  clientProfileCaller: async (module, service, input, options, signal) => {
     const response = await fetch('/api/client-modules/profile', {
       method: 'POST',
       credentials: 'same-origin',
+      ...(signal ? { signal } : {}),
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
         rowId: module.rowId ?? module.packageId,
+        ...(module.additiveUi ? { bindingDigest: module.additiveUi.bindingDigest } : {}),
         service,
         ...(input === undefined ? {} : { input }),
         ...options,
@@ -1260,8 +1267,8 @@ const settings = createSettingsController({
   onError: showError,
   onOpen: () => {
     const address = searchParamRoute('settings')
-    if (!address.read().length)
-      history.pushState(null, '', address.href([settingsRegion.form()?.dataset.settingsSection ?? 'model']))
+    const section = settingsRegion.form()?.dataset.settingsSection ?? 'model'
+    if (!address.read().length) history.pushState(history.state, '', address.href([section]))
   },
   onClose: () => {
     pluginUiEntries.close('settings')
@@ -1472,35 +1479,7 @@ onSurfaceEvent('agnes:compose-suggestion', (event) => {
 })
 let sessionRecovery: { id: string; error: unknown } | undefined
 function errorMessage(error: unknown): string {
-  const attachment = attachmentErrorMessage(error, t)
-  if (attachment) return attachment
-  const publicMessage = appServerErrorMessage(error, clientModules.locale.getSnapshot())
-  if (publicMessage) return publicMessage
-  // Provider values are redacted by settings before leaving that controller.
-  const message = error instanceof Error ? error.message : t('app.error.fallback')
-  const diagnostic =
-    error instanceof Error && 'data' in error && error.data && typeof error.data === 'object'
-      ? (error.data as {
-          code?: unknown
-          reason?: unknown
-          diagnosticId?: unknown
-          diagnosticUnavailable?: unknown
-          modelRoute?: unknown
-          error?: { code?: unknown }
-        })
-      : undefined
-  return errorNotice(
-    message,
-    diagnostic?.diagnosticId,
-    diagnostic?.diagnosticUnavailable,
-    diagnostic?.code === 'CONFIG_CREDENTIAL_REJECTED'
-      ? 'AUTH'
-      : diagnostic?.code === 'TURN_ERROR'
-        ? diagnostic.error?.code
-        : diagnostic?.code,
-    diagnostic?.reason,
-    t,
-  )
+  return appErrorMessage(error, t, clientModules.locale.getSnapshot())
 }
 function showError(error: unknown): void {
   const message = () => errorMessage(error)
@@ -1579,7 +1558,10 @@ function setConnection(value: 'connecting' | 'connected' | 'reconnecting' | 'clo
   if (!connected) pluginUiConnection.disconnect()
   skinConnectionChanged?.(connected)
   // Revalidate UI authority on recovery even if model or session catalog refreshes fail.
-  if (clientRoster.setOnline(connected)) scheduleClientRosterRead()
+  if (clientRoster.setOnline(connected)) {
+    if (!connected) clientModules.reconciler.suspendAdditive()
+    scheduleClientRosterRead()
+  }
   const currentSessionId = clientModules.session.sessionId
   if (currentSessionId && clientModules.session.readiness.getSnapshot().status !== 'history-only')
     clientModules.session.setReadiness(
@@ -1654,16 +1636,14 @@ function transcriptMeta(): {
 function searchApproval(limit?: number): void {
   turnController.searchApproval(limit)
 }
-async function list(
-  change?: { sessionId: string; cwd?: string; created?: boolean },
-  metadata = false,
-): Promise<PageSessionMeta> {
+async function list(change?: ClientModuleSessionChange, metadata = false): Promise<PageSessionMeta> {
   const epoch = ++listGeneration
-  if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows)
+  if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
   // A metadata refresh can reveal new sessions started by automation or while disconnected.
   if (change?.created || metadata) sessionInventory.invalidate()
   if (change?.created) {
-    const groupId = workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
+    const groupId =
+      change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
   } else await sidebarPages.refresh(metadata)
   const page = { items: sidebarPages.rows() }
@@ -1771,7 +1751,7 @@ async function beginNewDraft(
   const settingsHash =
     url.searchParams.has('settings') && url.hash.startsWith('#settings-subsection-') ? url.hash : ''
   url.hash = settingsHash
-  history.replaceState(null, '', preserveRouteParams(url))
+  history.replaceState(history.state, '', preserveRouteParams(url))
   topbarRuntime.setTaskTitle(t('app.newSession.defaultTitle'))
   if (initialPrompt) composerRuntime.setDraft(initialPrompt)
   render()
@@ -1894,19 +1874,21 @@ async function selectPermission(mode: PermissionMode): Promise<boolean> {
     ) ?? (permissionMode === 'view' ? 'read-only' : 'workspace-write')
   // Skipping approvals never widens a read-only session.
   const requestedYolo = yoloEnabled(mode) && level !== 'read-only'
+  const current = () =>
+    sessionBinding.isCurrent(epoch, session) &&
+    !sessionPending &&
+    connectionEpoch === permissionConnectionEpoch
   permissionChangePending = true
   renderControls()
   try {
     const applied = await session.setYolo(requestedYolo)
-    const actual = await session.projectUI(undefined, { surface: 'web' })
-    if (
-      !sessionBinding.isCurrent(epoch, session) ||
-      sessionPending ||
-      connectionEpoch !== permissionConnectionEpoch
-    )
-      return false
+    if (!current()) return false
+    // The switch is durable even if reading back the new permission fails.
     permissionSelectionSeq = applied.effectiveFromSeq
     initialPermissionPending = undefined
+    sessionYoloEnabled = undefined
+    const actual = await session.projectUI(undefined, { surface: 'web' })
+    if (!current() || (actual.yolo !== undefined && actual.upto < permissionSelectionSeq)) return false
     sessionYoloEnabled = actual.yolo ?? (requestedYolo || level === 'full-access')
     permissionMode = openSessionMode(level, sessionYoloEnabled, permissionMode)
     if (permissionMode !== mode) {
@@ -2336,6 +2318,12 @@ const startup = backendFrameStartup(async () => {
       selectedWorkspace = requested
   } else showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
   if (sessions.status === 'rejected') throw sessions.reason
+  moduleSessionChanged = async (change) => {
+    if (change.created) workspaceController.apply(await client.workspace.list())
+    await list(change, !change.created)
+  }
+  for (const change of pendingModuleSessionChanges.splice(0))
+    void moduleSessionChanged(change).catch(showError)
   const page = sessions.value
   const sidebar = sidebarPages.snapshot()
   const sidebarReady = sidebar.ready && !sidebar.loading && !sidebar.error

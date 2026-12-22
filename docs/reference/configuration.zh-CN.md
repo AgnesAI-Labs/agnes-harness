@@ -31,6 +31,11 @@
 | `AGH_HOME/data`、`cache`、`secrets`、`auth` | 数据、缓存、凭据与身份状态 |
 | `AGNES_WEB_ORIGIN` | 精确 Web Origin，如 `http://127.0.0.1:4180`，与 serve 端口配对 |
 | `AGNES_MHS_SITE_URL` / `AGNES_MHS_HUB_URL` | 内嵌 MHS 站点与 Hub 的明确主机地址（`https:`，或回环/私网 IPv4 `http:`）；拒绝带通配符的主机名 |
+| `AGNES_CONNECT` | 默认显式 daemon 目标（等同于 `--connect`；拒绝 `--worktree` 与私有 host 等仅限本地的参数） |
+| `AGNES_LOCALE` | CLI 与运行时语言（`en` 或 `zh-CN`） |
+| `AGNES_POWERSHELL` | Windows PowerShell 选择（`auto`、`5.1`、`7` 或可执行文件绝对路径） |
+| `AGH_TELEMETRY_DISABLED` | 设为真值（如 `1` 或 `true`）时按环境关闭遥测导出，与 `DO_NOT_TRACK=1` 及自动化/容器检测一并生效 |
+| `AGNES_NODE_EXEC_PATH` | 启动托管本地 daemon 时使用的显式 Node.js 可执行文件路径覆盖 |
 
 builtin 模板是基础，用户 profile 与 Host configuration overlay 合并，再按工作区信任处理 local 层；部署与锁文件也影响最终解析。配置服务负责的键在用户层具有自己的覆盖规则，不是任意 YAML 深合并。只改变 cwd 不选择另一个 daemon。
 
@@ -41,6 +46,8 @@ builtin 模板是基础，用户 profile 与 Host configuration overlay 合并�
 | 字段 | 内容与约束 |
 | --- | --- |
 | `name`、`schemaVersion`、`extends` | 配置身份/版本/继承；现有模板 schemaVersion 为 1 |
+| `bundles` | 最多 256 个不重复的已启用 bundle 标识列表（如 `包名#ID`），用于提供预设、插件或组合补丁 |
+| `composition` | Profile 级组合补丁（`providers`、`packages`、`plugins`、`toolPolicy`、`tools`、`mcp`、`skills`、`uiModules`、`surfaces`、`shell`）；provider 选择仍写在 `providers.<kind>`，不得写在 `composition.<kind>` |
 | `packages` | 包来源、启用与配置；实际安装/信任仍由 PackageManager 管理 |
 | `packages[].config` | 包自己的配置，不承担任何选择 |
 | `providers` | 唯一的选择表：每个 provider 种类一个 `<kind>: { provider, version? }`。七个 seam 种类必填，见 [Seam](../extend/seams.zh-CN.md)。`persistence`（默认 `sqlite`）只能由用户配置档设置，它和 `sandbox`（默认 `local`）更改后需要重启，见[沙箱提供者](../guide/sandbox-providers.zh-CN.md) |
@@ -55,6 +62,7 @@ builtin 模板是基础，用户 profile 与 Host configuration overlay 合并�
 | `policy.capabilityCeiling` | 能力上限；当前 local-dev 与 enterprise 模板包含 services |
 | `policy.workspacePackages` | deny 或 require-project-trust |
 | `computerUse` | 启用、应用访问范围、捕获与保留限制 |
+| `commandHooks` | 命令 hook 信任策略（`trustedUnconfined` 授权按 `source` 为 `data` 或 `workspace`、`configDigest` 与 `workspaceRoot` 限定；工作区层不生效） |
 | `extensionIsolation` | 隔离请求与不可用处置，不能凭声明证明真实保护 |
 | `limits` | daemon/worker/jobs/shutdown 等受支持的点分键 |
 | `sandbox.options` | 所选沙箱提供者的字符串选项 |
@@ -84,11 +92,11 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 预设的 `tools.output_max_bytes`（整数，4096 到 1048576，默认 32768）决定模型最多能看到一条工具结果的多少，超过就由输出守卫截断：保留首尾预览；每份保存的文本产物最多保留 16 MiB（更大的输出保留前 3 MiB、省略说明和尾部），被截断的结果会给出 `read` 与 `grep` 都认的 `artifact://…` 路径，用来读回其余部分。说明只提及本次请求能用的工具：已提供的、代码模式预设中由 `run_code` 调用的，以及请求无法判断时的两者；延迟加载的工具会提示先用 `tool_describe` 加载。两者都不能用时（例如没有分配这两个工具的子代理），说明会指出本会话无法读回完整内容，应根据已显示的部分作答。保存产物时，结果的 `structured` 还会携带按字节计的 `artifact_uri`、`total_bytes`、`offset`、`length` 和 `next_cursor`（把 `&cursor=<next_cursor>` 拼到 `artifact_uri` 后交给 `read` 读取下一页 UTF-8 内容，游标为 `null` 表示结束；原始 URI 也继续支持按行 `read` 和 `grep`）。截断也写给程序读取：结果的 `structured`（即 `tool/result` 事件的 `structured` 字段）在工具自己的字段旁增加 `truncation: { totalBytes, totalLines, shownBytes, shownLines, storedBytes, uri }`，适用于 `shell`、`job_output`、`web_fetch` 及其他返回经守卫文本的内置工具；`structured` 为路径引用列表的结果（`ls`、`find`、`grep`）和 MCP 结果除外。`totalBytes` 与 `totalLines` 即说明里的数字，`shownBytes` 与 `shownLines` 统计截断说明前后显示的文本，包括额外展示的 stderr 预览，`storedBytes` 与 `uri` 描述另存的副本（未能另存时 `storedBytes` 为 0 且无 `uri`）；未截断的结果没有 `truncation`。进程任务分别保留最多 3 MiB 的 stdout 和 1 MiB 的 stderr。某个流超限时，保留前缀和滚动尾部，各占该流预算的一半。结果被截断时，`truncation.capture` 标明超限的流及其字节上限，`captureLimitBytes` 给出这些上限之和。子任务保留转录文本最后的 65,536 个 UTF-16 码元，超限时用 `capture.limitCodeUnits` 报告上限。`job_output` 按游标读取或仅读取滚动尾部时，`truncation.cursorSlice` 分别给出本次读取的 stdout 和 stderr 实际字节数。产物保存本次读取生成的工具文本。`read` 按 `tools.output_max_bytes` 分页。值越大，模型每条结果看到的越多，上下文和会话账本里留到压缩前的内容也越多，调大要慎重；调小最低到 4096。已经打开的会话沿用开始时解析的值。
 
-`tools.collapse_repeated_output`（布尔值，默认 `false`）可为 `shell` 和 `job_output` 折叠连续相同的输出行，或仅数字字段（包括计数、百分比和时间戳）不同的连续行。每种错误行的首次出现、状态与退出码行、不同内容的行和末尾 40 行保持原样。折叠前将原文保存到结果中的 `artifact://…?size=…` 路径，一次 `read` 即可打开（大 artifact 仍按常规分页）。存储失败则跳过折叠。现有字节／行数首尾截断在折叠后执行，可能进一步缩短显示内容。省略或设为 `false` 保持原输出。评测可设置 `AGH_PRESET_PATCH='{"tools":{"collapse_repeated_output":true}}'`。
+`tools.collapse_repeated_output`（布尔值，默认 `false`）可为 `shell` 和 `job_output` 折叠连续相同的输出行，或仅数字字段（包括计数、百分比和时间戳）不同的连续行。每种错误行的首次出现、状态与退出码行、不同内容的行和末尾 40 行保持原样。折叠前将原文保存到结果中的 `artifact://…?size=…` 路径，一次 `read` 即可打开（大 artifact 仍按常规分页）。存储失败则跳过折叠。现有字节／行数首尾截断在折叠后执行，可能进一步缩短显示内容。省略或设为 `false` 保持原输出。
 
 `job_output` 始终返回 `structured.cursor` 和 `structured.gap`。对同一 `jobId` 传入 `cursor` 后仅返回新增 stdout/stderr，仍返回状态；不传则返回当前捕获的输出。游标经认证并绑定会话、lane、job 和 registry 实例；跨所有者、篡改或重启前的游标会被拒绝，可不传游标重新读取。UTF-8 字符保持完整。缓冲区丢弃未读数据时明确提示输出缺口并返回 `gap: true`；捕获上限标记仍反映整个 job 的捕获情况。
 
-预设的 `tools.timeout_ms`（整数，至少 1000，默认 120000）约束普通工具调用，`tools.timeouts` 按工具名覆盖；随包 base 预设允许 `shell` 最长 600000 毫秒、`job_output` 最长 310000 毫秒，使一次 `job_output` 等待可用满 5 分钟。Shell 的 `timeoutMs` 在已准入期限内选择前台等待时长，省略 `timeoutToBackground` 或设为 true 时，前台等待最长 5 分钟，超时后转为后台作业；设为 false 时使用已准入的超时，不受这个固定上限限制；`background: true` 立即后台运行，`timeoutToBackground: false` 则请求终止。通过 `job_output` 核对返回的作业身份与实际状态；工具返回不证明后台进程已结束。取消与会话关闭会终止所属进程。已有会话保留解析后的预设，见[默认工具](default-tools.zh-CN.md)。
+预设的 `tools.timeout_ms`（整数，至少 1000，默认 120000）约束普通工具调用，`tools.timeouts` 按工具名覆盖；随包 base 预设为 `web_fetch` 设置 30000 毫秒、`skill_helper_import` 设置 240000 毫秒、`shell` 设置 600000 毫秒、`job_output` 设置 310000 毫秒（使一次 `job_output` 等待可用满 5 分钟）、`generate_image` 设置 180000 毫秒、`generate_video` 设置 900000 毫秒。Shell 的 `timeoutMs` 在已准入期限内选择前台等待时长。同时省略 `tools.shell_observation_ms` 和 `timeoutToBackground` 时，前台超时会终止整个进程组并返回退出码 `124`（`SHELL_TIMEOUT`），不受 5 分钟上限限制；需要超时后继续作为后台作业运行，必须显式传入 `timeoutToBackground: true`（前台等待上限 5 分钟）或在预设中启用 `tools.shell_observation_ms`。`background: true` 立即后台运行；即使设置了 `tools.shell_observation_ms`，传入 `timeoutToBackground: false` 仍请求终止。通过 `job_output` 核对返回的作业身份与实际状态；工具返回不证明后台进程已结束。取消与会话关闭会终止所属进程。已有会话保留解析后的预设，见[默认工具](default-tools.zh-CN.md)。
 
 使用 Agnes 中国官方网关时，若请求未覆盖额度，adapter 会明确将内置模型的目录额度 65536 作为 `max_tokens` 发送。[3.0 Flash](https://agnes-ai.com/zh-Hans/docs/agnes-30-flash)、[2.5 Pro](https://agnes-ai.com/zh-Hans/docs/agnes-25-pro)和 [Pro Alpha](https://agnes-ai.com/zh-Hans/docs/agnes-25-pro-alpha) 的官方规格为 65536，[3.0 Pro](https://agnes-ai.com/zh-Hans/docs/agnes-30-pro) 官方公布 1M 上下文窗口与 256K 最大输出（此处保留 1M 窗口并沿用 65536 单次请求额度）；[Pro Beta](https://agnes-ai.com/en/docs/agnes-25-pro-beta) 与 [Pro Theta](https://agnes-ai.com/zh-Hans/docs/agnes-25-pro-theta) 按 Pro 同系额度配置为 65536；[2.5 Flash](https://agnes-ai.com/zh-Hans/docs/agnes-25-flash) 和 [2.0 Flash](https://agnes-ai.com/zh-Hans/docs/agnes-20-flash) 的官方说明使用约数 65.5K，此处按 65536 配置。已废弃模型保留注册以兼容现有配置，其可用性取决于网关。请求中明确设置的额度仍优先。仅修改目录元数据不会设置底层 OpenAI 兼容流请求的额度。大文件仍应通过多次小型 write/edit 调用分段构建；默认额度不能保证任意大的单次调用都能完成。
 
@@ -96,7 +104,7 @@ API 客户端可通过 `_agnes/v1/session.setModel` 传入可选的 `thinking`�
 
 原计划完成门仍由 `completion_gate.enabled` 与 `completion_gate.min_items` 控制；普通验证、修复、取消与副作用协调保持。
 
-两个独立的预设字段默认关闭：`tools.logical_changes: true` 在代码指导中加一条规则：按跨编辑、跨文件的逻辑变更整体验证，允许一次回复发起独立读取、搜索与检查，并为 `edit` 启用对应的顺序批量编辑说明；省略或设为 `false` 保持原提示词和编辑工具描述。`tools.shell_observation_ms: 10000` 将可继续运行的前台 shell 观察窗口设为 10 秒（整数，1000–30000）；省略时保留 300 秒上限。10 秒让普通命令有机会完成并尽早交付长命令的反馈，30 秒上限约束单次观察而不改变工具执行预算。显式更短的 `timeoutMs` 与 turn 期限仍优先；`timeoutToBackground: false` 保留终止约定，没有 jobs 后端的执行器保留原超时行为。运行中结果始终通过现有有界首尾输出守卫带回已捕获的 stdout/stderr，必要时含截断标记与 artifact；这只提前交付 `job_output` 已能读取的内容，不改变所有权、寿命或服务存活规则。
+两个独立的预设字段默认关闭：`tools.logical_changes: true` 在代码指导中加一条规则：按跨编辑、跨文件的逻辑变更整体验证，允许一次回复发起独立读取、搜索与检查，并为 `edit` 启用对应的顺序批量编辑说明；省略或设为 `false` 保持原提示词和编辑工具描述。`tools.shell_observation_ms: 10000`（整数，1000–30000）让前台 shell 调用在达到观察窗口后转为后台作业继续运行（除非显式传入 `timeoutToBackground: false` 请求终止）；省略时保持默认的前台超时终止行为（退出码 `124`、`SHELL_TIMEOUT`，不受 5 分钟上限限制），而显式传入 `timeoutToBackground: true` 时保留 300 秒上限。10 秒让普通命令有机会完成并尽早交付长命令的反馈，30 秒上限约束单次观察而不改变工具执行预算。显式更短的 `timeoutMs` 与 turn 期限仍优先；`timeoutToBackground: false` 保留终止约定，没有 jobs 后端的执行器保留原超时行为。运行中结果始终通过现有有界首尾输出守卫带回已捕获的 stdout/stderr，必要时含截断标记与 artifact；这只提前交付 `job_output` 已能读取的内容，不改变所有权、寿命或服务存活规则。
 
 字段写在导出的预设中，包括 [bundle 提供的预设](../extend/bundles-and-profiles.zh-CN.md)，不放在 profile 顶层。包通过 `exports` 或 `main` 指向的入口导出 `presets` 来提供预设，不需要再声明 `agnes.plugins`。在 `agnes.bundles` 中声明且不含 `agnes.plugins` 的静态 bundle 不会执行代码。无界面运行时，在 profile 的 `bundles` 选择该 bundle，设 `presets: { default: trial, allowed: [trial] }`，再运行 `AGNES_PROFILE=trial agh --preset trial -p '你的请求'`。`trial` 定义使用 `extends: standard`，每次只开启要测的字段；修改后新建会话。没有控制这些开关的环境变量。
 

@@ -1,8 +1,11 @@
 import { boundToolResult } from '@agnes/core-effects/effects/tool-dispatch'
-import type { ToolContext } from '@agnes/extension-api'
+import type { ToolContext, ToolDef } from '@agnes/extension-api'
+import type { ExtensionAPI } from '@agnes/extension-api/host'
+import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import { validateBridgeFrame } from '@agnes/protocol'
 import { expect, it } from 'vitest'
 import { pluginCreatorTools } from '../../base/extensions/plugin-creator/src/index.js'
+import { type SkillRuntimeInput, skillsExtension } from '../../base/extensions/skills/src/runtime.js'
 import { createBridge } from '../src/extensions/code-mode/bridge.js'
 import { bridgeDispatch } from '../src/extensions/code-mode/bridge-dispatch.js'
 import { deferred, settles } from '../src/runtime/testkit-utils.js'
@@ -366,6 +369,323 @@ it('forwards concurrent calls independently: no internal queue serializes them',
   expect(order).toEqual(['start:slow', 'start:fast', 'end:fast'])
   heldSlow.resolve({ content: [{ type: 'text' as const, text: 'slow' }], isError: false })
   expect(await settles(slow)).toEqual({ jsonrpc: '2.0', id: 'slow-id', result: 'slow' })
+})
+
+function setupSkillsBridge(skillResources: SkillRuntimeInput) {
+  const { ctx } = setup()
+  Object.assign(ctx, { session: { key: 'session-code-mode' } })
+  const registered: ToolDef[] = []
+  extensionFactoryOf(skillsExtension({ skillResources } as unknown as Parameters<typeof skillsExtension>[0]))(
+    {
+      registerTool(tool: ToolDef) {
+        registered.push(tool)
+        return () => undefined
+      },
+      registerHook() {
+        return () => undefined
+      },
+      registerResource() {
+        return () => undefined
+      },
+    } as unknown as ExtensionAPI,
+  )
+  const boundedResults: Array<Awaited<ReturnType<ToolContext['tools']['invoke']>>> = []
+  ctx.tools.list = () => registered
+  ctx.tools.invoke = async (name, args) => {
+    const tool = registered.find((candidate) => candidate.name === name)
+    if (!tool) throw new Error(`unknown tool: ${name}`)
+    const raw = await tool.execute(args as never, ctx)
+    expect(raw.details).toBeUndefined()
+    const bounded = boundToolResult(raw, 4096)
+    boundedResults.push(bounded)
+    return bounded
+  }
+  const bridge = createBridge(ctx)
+  const invoke = async (name: string, args: Record<string, unknown>, id = 1) => {
+    const response = (await bridge(
+      JSON.parse(JSON.stringify(request('bridge.tools.invoke', { name, args }, id))),
+    )) as { error?: { code: number; message: string }; result?: unknown }
+    expect(validateBridgeFrame(response).ok).toBe(true)
+    return response
+  }
+  return { bridge, invoke, boundedResults }
+}
+
+const runInSkillWorkspace = async <T>(_sessionKey: string, invoke: () => Promise<T>): Promise<T> => invoke()
+
+it('pages a multi-page Skill through createBridge and boundToolResult using nextOffset and pageKey', async () => {
+  const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
+  const skillName = 'deploy-playbook'
+  const directory = '/workspace/.agents/skills/deploy-playbook'
+  const revision = 'b'.repeat(64)
+  const sentinel = 'SENTINEL_PAGE_2: run canary check before promotion'
+  const skillBody = `${'step 1: verify build\n'.repeat(1650)}\n${sentinel}\n`
+
+  const { bridge, invoke, boundedResults } = setupSkillsBridge({
+    list: () => [
+      {
+        resourceId,
+        name: skillName,
+        revision,
+        sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'a'.repeat(64) },
+        actual: 'ready',
+      },
+    ],
+    read: () => ({ ok: true, content: skillBody, revision, directory }),
+    runInWorkspace: runInSkillWorkspace,
+  })
+
+  const page1Frame = await invoke('skill_read', { name: skillName }, 1)
+  expect(page1Frame.error).toBeUndefined()
+  const page1 = page1Frame.result as {
+    ok: true
+    name: string
+    resourceId: string
+    revision: string
+    directory?: string
+    content: string
+    offset: number
+    totalBytes: number
+    nextOffset: number
+    pageKey: string
+  }
+  expect(page1).toMatchObject({
+    ok: true,
+    name: skillName,
+    resourceId,
+    revision,
+    directory,
+    offset: 0,
+    totalBytes: Buffer.byteLength(skillBody, 'utf8'),
+  })
+  expect(page1.nextOffset).toBeGreaterThan(0)
+  expect(page1.pageKey).toMatch(/^[a-f0-9]{64}$/u)
+  expect(boundedResults[0]?.structured).not.toEqual({ truncated: true })
+
+  const page2Frame = await invoke(
+    'skill_read',
+    { name: skillName, offset: page1.nextOffset, pageKey: page1.pageKey },
+    2,
+  )
+  expect(page2Frame.error).toBeUndefined()
+  const page2 = page2Frame.result as {
+    ok: true
+    content: string
+    offset: number
+    totalBytes: number
+    nextOffset?: number
+    pageKey?: string
+  }
+  expect(page2.ok).toBe(true)
+  expect(page2.offset).toBe(page1.nextOffset)
+  expect(page2.content).toContain(sentinel)
+  expect(page2).not.toHaveProperty('nextOffset')
+  expect(page2).not.toHaveProperty('pageKey')
+  expect(page1.content + page2.content).toBe(skillBody)
+  expect(bridge.calls()).toEqual([
+    { name: 'skill_read', status: 'ok', readOnly: true },
+    { name: 'skill_read', status: 'ok', readOnly: true },
+  ])
+})
+
+it('returns structured CHANGED without a bridge error when a Skill mutates mid-pagination', async () => {
+  const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
+  const skillName = 'deploy-playbook'
+  let revision = 'b'.repeat(64)
+  let skillBody = 'step 1: verify build\n'.repeat(1700)
+
+  const { bridge, invoke } = setupSkillsBridge({
+    list: () => [
+      {
+        resourceId,
+        name: skillName,
+        revision,
+        sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'a'.repeat(64) },
+        actual: 'ready',
+      },
+    ],
+    read: () => ({ ok: true, content: skillBody, revision }),
+    runInWorkspace: runInSkillWorkspace,
+  })
+
+  const page1 = (await invoke('skill_read', { name: skillName }, 1)).result as {
+    nextOffset: number
+    pageKey: string
+  }
+
+  revision = 'c'.repeat(64)
+  const changedRevisionFrame = await invoke(
+    'skill_read',
+    { name: skillName, offset: page1.nextOffset, pageKey: page1.pageKey },
+    2,
+  )
+  expect(changedRevisionFrame.error).toBeUndefined()
+  expect(changedRevisionFrame.result).toEqual({ ok: false, name: skillName, code: 'CHANGED' })
+
+  revision = 'b'.repeat(64)
+  skillBody = `${skillBody}mutated`
+  const changedBodyFrame = await invoke(
+    'skill_read',
+    { name: skillName, offset: page1.nextOffset, pageKey: page1.pageKey },
+    3,
+  )
+  expect(changedBodyFrame.error).toBeUndefined()
+  expect(changedBodyFrame.result).toEqual({ ok: false, name: skillName, code: 'CHANGED' })
+  expect(bridge.calls()).toEqual([
+    { name: 'skill_read', status: 'ok', readOnly: true },
+    { name: 'skill_read', status: 'error', readOnly: true },
+    { name: 'skill_read', status: 'error', readOnly: true },
+  ])
+})
+
+it('keeps worst-case 32 KiB escapable UTF-8 Skill pages within structured JSON and bridge frame caps', async () => {
+  const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
+  const skillName = 'deploy-playbook'
+  const revision = 'b'.repeat(64)
+  const worstBody = `${'界😀'}${'\u0001'.repeat(31_500)}${'界😀\u0002'.repeat(500)}`
+
+  const { invoke, boundedResults } = setupSkillsBridge({
+    list: () => [
+      {
+        resourceId,
+        name: skillName,
+        revision,
+        sourceIdentity: { scope: 'workspace', rootKey: 'workspace-agnes', sourceId: 'a'.repeat(64) },
+        actual: 'ready',
+      },
+    ],
+    read: () => ({
+      ok: true,
+      content: worstBody,
+      revision,
+      directory: '/workspace/.agents/skills/deploy-playbook',
+    }),
+    runInWorkspace: runInSkillWorkspace,
+  })
+
+  let offset = 0
+  let pageKey: string | undefined
+  let collected = ''
+  let pages = 0
+  while (true) {
+    const startLen = boundedResults.length
+    const args: Record<string, unknown> =
+      pageKey === undefined ? { name: skillName } : { name: skillName, offset, pageKey }
+    const frame = await invoke('skill_read', args, 10 + pages)
+    expect(frame.error).toBeUndefined()
+    const bounded = boundedResults[startLen]
+    expect(bounded?.structured).not.toEqual({ truncated: true })
+    expect(Buffer.byteLength(JSON.stringify(bounded?.structured), 'utf8')).toBeLessThan(262_144)
+    expect(Buffer.byteLength(JSON.stringify(frame), 'utf8')).toBeLessThan(1_048_576)
+    const part = frame.result as { ok: true; content: string; nextOffset?: number; pageKey?: string }
+    expect(part.ok).toBe(true)
+    collected += part.content
+    pages++
+    if (part.nextOffset === undefined) {
+      expect(part).not.toHaveProperty('pageKey')
+      break
+    }
+    expect(part.pageKey).toMatch(/^[a-f0-9]{64}$/u)
+    offset = part.nextOffset
+    pageKey = part.pageKey
+  }
+  expect(pages).toBeGreaterThanOrEqual(2)
+  expect(collected).toBe(worstBody)
+})
+
+it('pages skill_read_file, passes binary artifact refs, and returns structured UNTRUSTED_REVISION through the bridge', async () => {
+  const resourceId = `skill/workspace/workspace-agnes/${'a'.repeat(64)}`
+  const revision = 'b'.repeat(64)
+  const fileBody = `${'line of guide\n'.repeat(2600)}FILE_SENTINEL_PAGE_2\n`
+
+  const { bridge, invoke } = setupSkillsBridge({
+    list: () => [],
+    read: () => ({ ok: false, code: 'NOT_FOUND' }),
+    readFile: (id, expectedRevision, relativePath) => {
+      if (id !== resourceId || expectedRevision !== revision) return { ok: false, code: 'UNTRUSTED_REVISION' }
+      if (relativePath === 'diagram.png')
+        return { ok: true, bytes: new Uint8Array([1, 2, 3]), mime: 'image/png', binary: true }
+      if (relativePath === 'references/guide.md')
+        return { ok: true, content: fileBody, mime: 'text/markdown' }
+      return { ok: false, code: 'NOT_FOUND' }
+    },
+    runInWorkspace: runInSkillWorkspace,
+  })
+
+  const file1Frame = await invoke(
+    'skill_read_file',
+    { resourceId, expectedRevision: revision, relativePath: 'references/guide.md' },
+    1,
+  )
+  expect(file1Frame.error).toBeUndefined()
+  const file1 = file1Frame.result as {
+    ok: true
+    resourceId: string
+    relativePath: string
+    content: string
+    offset: number
+    totalBytes: number
+    nextOffset: number
+  }
+  expect(file1).toMatchObject({
+    ok: true,
+    resourceId,
+    relativePath: 'references/guide.md',
+    offset: 0,
+    totalBytes: Buffer.byteLength(fileBody, 'utf8'),
+  })
+  expect(file1.nextOffset).toBeGreaterThan(0)
+
+  const file2Frame = await invoke(
+    'skill_read_file',
+    {
+      resourceId,
+      expectedRevision: revision,
+      relativePath: 'references/guide.md',
+      offset: file1.nextOffset,
+    },
+    2,
+  )
+  expect(file2Frame.error).toBeUndefined()
+  const file2 = file2Frame.result as { ok: true; content: string; nextOffset?: number }
+  expect(file2.ok).toBe(true)
+  expect(file2.content).toContain('FILE_SENTINEL_PAGE_2')
+  expect(file2).not.toHaveProperty('nextOffset')
+  expect(file1.content + file2.content).toBe(fileBody)
+
+  const binaryFrame = await invoke(
+    'skill_read_file',
+    { resourceId, expectedRevision: revision, relativePath: 'diagram.png' },
+    3,
+  )
+  expect(binaryFrame.error).toBeUndefined()
+  expect(binaryFrame.result).toEqual({
+    ok: true,
+    resourceId,
+    relativePath: 'diagram.png',
+    artifact: true,
+    ref: { sha256: 'a'.repeat(64), size: 3, mime: 'text/plain' },
+    mime: 'image/png',
+  })
+
+  const mismatchFrame = await invoke(
+    'skill_read_file',
+    { resourceId, expectedRevision: 'f'.repeat(64), relativePath: 'references/guide.md' },
+    4,
+  )
+  expect(mismatchFrame.error).toBeUndefined()
+  expect(mismatchFrame.result).toEqual({
+    ok: false,
+    resourceId,
+    relativePath: 'references/guide.md',
+    code: 'UNTRUSTED_REVISION',
+  })
+  expect(bridge.calls()).toEqual([
+    { name: 'skill_read_file', status: 'ok', readOnly: true },
+    { name: 'skill_read_file', status: 'ok', readOnly: true },
+    { name: 'skill_read_file', status: 'ok', readOnly: true },
+    { name: 'skill_read_file', status: 'error', readOnly: true },
+  ])
 })
 
 import { readFileSync } from 'node:fs'

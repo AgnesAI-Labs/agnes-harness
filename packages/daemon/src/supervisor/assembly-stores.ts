@@ -7,6 +7,7 @@ import {
   createResourceControlStore,
   resourceControlDirectory as resourceControlPath,
 } from '@agnes/daemon-admin/resources/index'
+import { JobsRepo } from '@agnes/daemon-foundation/jobs/repo'
 import type { ConnectionState, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { NoticeSink } from '@agnes/daemon-foundation/local/notice'
 import { MemoryClaims, MemoryJournal } from '@agnes/daemon-foundation/local/ports'
@@ -55,8 +56,8 @@ export type Conn = { ep: LocalEndpoint; conn: ConnectionState }
 const openPendingDetaches = (jobTables: AssemblyBase['o']['jobTables']) =>
   new PendingChannelDetaches(jobTables?.table('pending_channel_detaches'))
 
-export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime) {
-  const { o, clock, ownerHome } = state
+async function lockStoreLayout(state: AssemblyBase, lifetime: AssemblyLifetime) {
+  const { o, ownerHome } = state
   // Retain storage exclusivity and refuse a live pre-home-layout daemon during migration.
   if (!state.storageLocked && (await canonicalPath(o.config.dataDir)) !== ownerHome) {
     const guard = acquireDaemonMutationLock(o.config.dataDir)
@@ -65,6 +66,11 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   // The profile is worker input, not a startup marker. Persist it only after the owner lock is
   // held so a competing launch cannot overwrite the profile currently used by another daemon.
   await persistResolvedProfile(o.profileFile, o.profile)
+}
+
+export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime) {
+  const { o, clock, ownerHome } = state
+  await lockStoreLayout(state, lifetime)
   if (
     o.artifactAuthorityProjection !== undefined &&
     (o.ports?.artifactRead !== undefined || o.artifactReadAuthority !== undefined)
@@ -72,6 +78,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
     throw new Error('artifact authority projection conflicts with another artifact read composition')
   const conns = new Set<Conn>()
   const jobTables = o.jobTables
+  const jobsRepo = jobTables ? new JobsRepo(jobTables.table('jobs'), clock) : undefined
   const tickets = jobTables ? new TicketIndex(jobTables.table('approval_tickets')) : undefined
   const workspaces: SessionWorkspacePort = jobTables
     ? new SessionWorkspaceIndex(jobTables.table('session_workspaces'))
@@ -256,6 +263,7 @@ export async function openStores(state: AssemblyBase, lifetime: AssemblyLifetime
   return {
     conns,
     jobTables,
+    jobsRepo,
     tickets,
     workspaces,
     sessionOwnership,

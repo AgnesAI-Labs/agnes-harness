@@ -1,4 +1,8 @@
-import { outwardCommand, outwardRuleDescription } from '@agnes/core-common/command-table/outward'
+import {
+  destructiveCommand,
+  outwardCommand,
+  outwardRuleDescription,
+} from '@agnes/core-common/command-table/outward'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { ToolPolicyDecision, ToolPolicyInput } from '@agnes/extension-api'
 
@@ -30,7 +34,8 @@ export type OutwardHit = { rule: string; reason: string }
 
 /**
  * Why a call is outward: the tool declared itself outward (`ToolMeta.outward`), in every session; or,
- * in a session with command rules on, its shell text trips a rule. Undefined: no outward checkpoint.
+ * in a session with command rules on, its shell text trips a rule. Full access uses the same
+ * one-call human checkpoint for bulk deletion, independently of outward command rules.
  */
 export function outwardCall(
   tool: string,
@@ -38,12 +43,16 @@ export function outwardCall(
   commandArg: string | undefined,
   declaredOutward: boolean,
   commandRules: boolean,
+  fullAccessShell?: 'posix' | 'powershell',
 ): OutwardHit | undefined {
   if (declaredOutward)
     return { rule: 'declared', reason: 'The tool sends content outward; a person approves each call' }
-  if (!commandRules || SOURCE_TOOLS.has(tool)) return undefined
+  if ((!commandRules && !fullAccessShell) || SOURCE_TOOLS.has(tool)) return undefined
   const text = commandText(tool, args, commandArg)
-  const rule = text === undefined ? undefined : outwardCommand(text)
+  if (text === undefined) return undefined
+  if (fullAccessShell && destructiveCommand(text, fullAccessShell))
+    return { rule: 'bulk-delete', reason: 'This command may delete multiple files. Approve this call once?' }
+  const rule = commandRules && outwardCommand(text)
   if (!rule) return undefined
   return { rule, reason: `Outward command (${outwardRuleDescription(rule)}); a person approves each call` }
 }

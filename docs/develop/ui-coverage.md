@@ -8,7 +8,7 @@ One settings shell owns group navigation, layout, keyboard tabs and `?settings=<
 
 | Architectural capability | UI exposure and operation | Limits / acceptance evidence still needed |
 | --- | --- | --- |
-| Plugin kinds: tool, loop, model adapter, MCP, Skills, UI, bundle | Plugins: kind badges and filter, installed/discover search, detail view | Kinds are package declarations; the provider catalog describes the registered runtime provider kinds separately. |
+| Plugin kinds: tool, loop, model adapter, MCP, Skills, UI, bundle, service, channel | Plugins: kind badges and filter, installed/discover search, detail view | Kinds are package declarations; the provider catalog describes the registered runtime provider kinds separately. |
 | Real lifecycle: installed, enabled, active, draining, restart-required, failed | Plugins: backend state badges, draining session counts, failure reasons and repair hints; browser module state remains separate | No optimistic activation success; operation polling and reconciliation confirm changes. |
 | Review before install | Source check and catalog review show source, integrity, license, capability hash, declared permissions, warnings and blockers | Install and trust/enable keep separate confirmation gates. Backend plugins run trusted code. |
 | Install npm, path/folder, tgz/archive, Git, HTTPS archive and workspace extension | Plugins → Add plugin: Install from source; folder uses `path`, archive uses `file`, Git uses `git` | Backend source validation determines supported references. Credentials must never be pasted into a source. Local scan references are owner-generated. |

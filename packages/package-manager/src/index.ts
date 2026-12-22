@@ -1,3 +1,4 @@
+export { readPackageUiEpoch } from './additive-ui-epoch.js'
 export * from './application-assets.js'
 export * from './application-contract.js'
 export { type PackageAuditEvent, type PackageAuditSink, readRemovedPackageIds } from './audit.js'
@@ -107,6 +108,7 @@ export {
   type RuntimeGenerationResourceInput,
   type RuntimeGenerationResourceSnapshot,
 } from './runtime-snapshots-resources.js'
+export * from './shared-tools-contract.js'
 export { type BundleMainSkill, readBundleMainSkill, selectSkillSource } from './skill-source.js'
 export * from './skin-assets.js'
 export * from './sources.js'

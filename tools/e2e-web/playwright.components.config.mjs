@@ -10,6 +10,7 @@ export default defineConfig({
   testMatch: [
     '**/web-server/test/deliverable-previews.spec.ts',
     '**/web-server/test/pdf-preview.spec.ts',
+    '**/web-server/test/mermaid-preview.spec.ts',
     '**/web/test/account-models.spec.ts',
     '**/web/test/desktop-workbench.spec.ts',
     '**/web/test/model-picker.spec.ts',

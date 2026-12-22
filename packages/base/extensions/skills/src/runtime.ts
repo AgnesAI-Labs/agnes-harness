@@ -135,6 +135,30 @@ async function context(runtime: SkillRuntimeInput, key: string, log?: Logger): P
   }
 }
 
+type SkillReadErrorCode =
+  | Extract<SkillReadResult, { ok: false }>['code']
+  | 'INVALID_ARGUMENT'
+  | 'CHANGED'
+  | 'INVALID_OFFSET'
+
+type SkillFileReadErrorCode = Extract<SkillFileReadResult, { ok: false }>['code'] | 'INVALID_OFFSET'
+
+function skillReadError(name: string, code: SkillReadErrorCode, text = `Skill is unavailable: ${code}`) {
+  return {
+    content: [{ type: 'text' as const, text }],
+    isError: true as const,
+    structured: { ok: false as const, name, code },
+  }
+}
+
+function skillFileError(resourceId: string, relativePath: string, code: SkillFileReadErrorCode) {
+  return {
+    content: [{ type: 'text' as const, text: `Skill file is unavailable: ${code}` }],
+    isError: true as const,
+    structured: { ok: false as const, resourceId, relativePath, code },
+  }
+}
+
 function fileTool(runtime: SkillRuntimeInput): ToolDef {
   return defineTool({
     name: 'skill_read_file',
@@ -159,31 +183,25 @@ function fileTool(runtime: SkillRuntimeInput): ToolDef {
           (!isSkillRelativePath(args.relativePath) && !isSkillBundlePath(args.relativePath)) ||
           !modelVisibleSkill(runtime, args.resourceId)
         )
-          return {
-            content: [{ type: 'text', text: 'Skill file is unavailable: NOT_FOUND' }],
-            isError: true,
-            structured: { resourceId: args.resourceId, relativePath: args.relativePath, code: 'NOT_FOUND' },
-          }
+          return skillFileError(args.resourceId, args.relativePath, 'NOT_FOUND')
         const result = runtime.readFile
           ? runtime.readFile(args.resourceId, args.expectedRevision, args.relativePath, {
               sessionKey: ctx.session.key,
             })
           : { ok: false as const, code: 'NOT_FOUND' as const }
-        if (!result.ok)
-          return {
-            content: [{ type: 'text', text: `Skill file is unavailable: ${result.code}` }],
-            isError: true,
-            structured: {
-              resourceId: args.resourceId,
-              relativePath: args.relativePath,
-              code: result.code,
-            },
-          }
+        if (!result.ok) return skillFileError(args.resourceId, args.relativePath, result.code)
         if ('binary' in result && result.binary) {
           const ref = await ctx.artifacts.put(result.bytes, { mime: result.mime, name: args.relativePath })
           return {
             content: [{ type: 'ref', ref, mime: result.mime }],
-            structured: { resourceId: args.resourceId, relativePath: args.relativePath, artifact: true },
+            structured: {
+              ok: true,
+              resourceId: args.resourceId,
+              relativePath: args.relativePath,
+              artifact: true,
+              ref,
+              mime: result.mime,
+            },
           }
         }
         const text = 'content' in result ? result.content : ''
@@ -195,21 +213,14 @@ function fileTool(runtime: SkillRuntimeInput): ToolDef {
           (end, total) =>
             `\n[Skill file continues: bytes ${offset}-${end} of ${total} shown. To read the next part call skill_read_file with the same resourceId, expectedRevision and relativePath and "offset":${end}]`,
         )
-        if (!page)
-          return {
-            content: [{ type: 'text', text: 'Skill file is unavailable: INVALID_OFFSET' }],
-            isError: true,
-            structured: {
-              resourceId: args.resourceId,
-              relativePath: args.relativePath,
-              code: 'INVALID_OFFSET',
-            },
-          }
+        if (!page) return skillFileError(args.resourceId, args.relativePath, 'INVALID_OFFSET')
         return {
           content: [{ type: 'text', text: page.text }],
           structured: {
+            ok: true,
             resourceId: args.resourceId,
             relativePath: args.relativePath,
+            content: page.body,
             offset,
             totalBytes: page.totalBytes,
             ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
@@ -227,7 +238,8 @@ function readTool(runtime: SkillRuntimeInput): ToolDef {
       'Read the full instructions for an enabled, trusted Skill using its exact name from available_skills or tool_search. ' +
       'Call this when the user names a Skill or the current task matches that Skill description, before acting on it. ' +
       'Do not use filesystem tools to discover Skills. Use tool_search to find ready Skills by name or description. ' +
-      'Long Skills are returned in parts; follow the continuation line at the end of a part.',
+      'Long Skills are returned in parts; follow the continuation line at the end of a part. ' +
+      'Structured callers continue with the returned nextOffset and pageKey.',
     parameters: Type.Object(
       {
         name: Type.String({
@@ -252,41 +264,25 @@ function readTool(runtime: SkillRuntimeInput): ToolDef {
       return inWorkspace(runtime, ctx.session.key, async () => {
         const listed = active(runtime).filter((skill) => skill.name === args.name)
         const skill = listed.length === 1 ? listed[0] : undefined
-        if (!skill)
-          return {
-            content: [{ type: 'text', text: 'Skill is unavailable: NOT_FOUND' }],
-            isError: true,
-            structured: { name: args.name, code: 'NOT_FOUND' },
-          }
+        if (!skill) return skillReadError(args.name, 'NOT_FOUND')
         const result = runtime.read(skill.resourceId, { sessionKey: ctx.session.key })
-        if (!result.ok)
-          return {
-            content: [{ type: 'text', text: `Skill is unavailable: ${result.code}` }],
-            isError: true,
-            structured: { name: args.name, code: result.code },
-          }
+        if (!result.ok) return skillReadError(args.name, result.code)
         const offset = args.offset ?? 0
-        if (offset > 0 && !args.pageKey)
-          return {
-            content: [{ type: 'text', text: 'Skill is unavailable: INVALID_ARGUMENT' }],
-            isError: true,
-            structured: { name: args.name, code: 'INVALID_ARGUMENT' },
-          }
+        if (offset > 0 && !args.pageKey) return skillReadError(args.name, 'INVALID_ARGUMENT')
+        const revision = result.revision ?? skill.revision
         const pageKey = createHash('sha256')
           .update(skill.resourceId)
           .update('\0')
-          .update(result.revision ?? skill.revision)
+          .update(revision)
           .update('\0')
           .update(result.content)
           .digest('hex')
         if (args.pageKey !== undefined && args.pageKey !== pageKey)
-          return {
-            content: [
-              { type: 'text', text: 'Skill is unavailable: CHANGED; restart at offset 0 without pageKey' },
-            ],
-            isError: true,
-            structured: { name: args.name, code: 'CHANGED' },
-          }
+          return skillReadError(
+            args.name,
+            'CHANGED',
+            'Skill is unavailable: CHANGED; restart at offset 0 without pageKey',
+          )
         const header = presentSkillInstructions(skill.resourceId, { ...result, content: '' }, skill.revision)
         const page = pageText(
           result.content,
@@ -295,21 +291,20 @@ function readTool(runtime: SkillRuntimeInput): ToolDef {
           (end, total) =>
             `\n[Skill text continues: bytes ${offset}-${end} of ${total} shown. To read the next part call skill_read with ${JSON.stringify({ name: args.name, offset: end, pageKey })}]`,
         )
-        if (!page)
-          return {
-            content: [{ type: 'text', text: 'Skill is unavailable: INVALID_OFFSET' }],
-            isError: true,
-            structured: { name: args.name, code: 'INVALID_OFFSET' },
-          }
+        if (!page) return skillReadError(args.name, 'INVALID_OFFSET')
         if (offset === 0) await runtime.used?.(skill.resourceId).catch(() => undefined)
         return {
           content: [{ type: 'text', text: header + page.text }],
           structured: {
+            ok: true,
             name: args.name,
             resourceId: skill.resourceId,
+            revision,
+            ...(result.directory && result.directory.length > 0 ? { directory: result.directory } : {}),
+            content: page.body,
             offset,
             totalBytes: page.totalBytes,
-            ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+            ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset, pageKey }),
           },
         }
       })

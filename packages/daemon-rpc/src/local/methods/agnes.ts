@@ -498,6 +498,7 @@ const FAMILIES: Array<Family & { when?: (cx: AgnesContext) => boolean }> = [
       'session.references.cancel',
       'session.readToolDetail',
       'session.deliverables',
+      'session.navigationCards',
       'session.undo.preview',
       'session.undo',
       'session.list',

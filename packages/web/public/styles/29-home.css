@@ -8,13 +8,25 @@
     gap: var(--s2);
     margin: var(--s2) 0 0;
   }
+  .home-entries--additive {
+    max-height: calc(
+      var(--home-visible-rows) *
+      var(--home-entry-height) +
+      (var(--home-visible-rows) - 1) *
+      var(--s2) +
+      var(--home-group-spacing)
+    );
+    /* Each button owns its height. The first secondary row also needs its group margin. */
+    grid-auto-rows: max-content;
+    overscroll-behavior-y: contain;
+  }
   /* 30px macOS HIG sidebar rows with a 15px icon and unified translucent active pill. */
   .home-entry {
     position: relative;
     width: 100%;
     min-width: 0;
-    height: 1.875rem;
-    min-height: 1.875rem;
+    height: var(--home-entry-height);
+    min-height: var(--home-entry-height);
     justify-content: flex-start;
     gap: var(--s12);
     padding: 0 var(--s12);
@@ -842,6 +854,18 @@
   }
   .profile-attention-dialog .approval-actions {
     margin-top: var(--s4);
+  }
+  .profile-review-fields > div {
+    display: grid;
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+    gap: var(--s8);
+    padding-block: var(--s4);
+    overflow-wrap: anywhere;
+  }
+  .profile-review-fields dd {
+    margin: 0;
+    font-weight: 500;
+    unicode-bidi: plaintext;
   }
   .profile-decision-expiry {
     color: var(--agnes-text-secondary);

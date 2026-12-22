@@ -170,6 +170,26 @@ describe('createClient', () => {
     })
   })
 
+  it.each([
+    { name: 'empty', features: [], expected: [] },
+    { name: 'mixed types', features: ['packages.additive-ui.v1', 1], expected: undefined },
+    { name: 'not an array', features: 'packages.additive-ui.v1', expected: undefined },
+  ])('validates $name initialize features without filtering', async ({ features, expected }) => {
+    const f = fakeEndpoint({
+      initialize: () => ({ protocolVersion: 1, _meta: { agnes: { features } } }),
+    })
+    const c = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      expect((await c.initialize()).features).toEqual(expected)
+    } finally {
+      await c.close()
+    }
+  })
+
   it('rejects an unsupported negotiated protocol before sending business requests', async () => {
     const f = fakeEndpoint({ initialize: () => ({ protocolVersion: 2 }) })
     const c = createClient({

@@ -121,6 +121,7 @@ export function withCommandFloor(
   pathScope?: CommandPathScope,
   declaredMetaOf: DeclaredMetaOf = () => undefined,
   commandRulesOn: CommandRulesOn = () => false,
+  shell: () => 'posix' | 'powershell' = () => 'posix',
 ): ToolPolicy {
   const floored: ToolPolicy = {
     ...policy,
@@ -139,6 +140,7 @@ export function withCommandFloor(
         commandArg,
         declared?.outward === true,
         commandRules,
+        input.fullAccess ? shell() : undefined,
       )
       const action = await commandRuleAction(input, signal, rules, commandArg, declared, pathScope)
       if (action === 'deny') return DENIED
@@ -175,6 +177,7 @@ export function sessionCommandFloor(
   pathScope?: CommandPathScope,
   declaredMetaOf: DeclaredMetaOf = () => undefined,
   commandRulesOn: CommandRulesOn = () => false,
+  shell: () => 'posix' | 'powershell' = () => 'posix',
 ) {
   const floored = new WeakMap<ToolPolicy, Map<string, ToolPolicy>>()
   return (policy: ToolPolicy, rules: readonly PolicyRule[] | undefined): ToolPolicy => {
@@ -187,7 +190,15 @@ export function sessionCommandFloor(
     }
     let wrapped = tables.get(key)
     if (!wrapped) {
-      wrapped = withCommandFloor(policy, rules ?? [], commandArgOf, pathScope, declaredMetaOf, commandRulesOn)
+      wrapped = withCommandFloor(
+        policy,
+        rules ?? [],
+        commandArgOf,
+        pathScope,
+        declaredMetaOf,
+        commandRulesOn,
+        shell,
+      )
       tables.set(key, wrapped)
     }
     return wrapped

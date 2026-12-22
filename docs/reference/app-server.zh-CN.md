@@ -20,7 +20,7 @@
 
 声明 `clientCapabilities._meta["ai.agnes.harness"].capabilities.permission: true` 的客户端可以接收服务端 `session/request_permission` 请求。使用原请求 id 和提供的 option id 回复。拒绝、断连和超时均保持拒绝语义。客户端应执行自己的人工确认策略；学习示例默认拒绝全部审批。
 
-workspace 必须通过 `_agnes/v1/workspace.add` 登记，客户端提供 `cwd` 不会授予权限。不同传输访问同一个会话及其插件代际。
+workspace 必须通过 `_agnes/v1/workspace.add` 登记，本地所有者也可通过 `_agnes/v1/workspace.ensure` 创建或确保受管的命名工作区；客户端提供 `cwd` 不会授予权限。不同传输访问同一个会话及其插件代际。
 
 `_agnes/v1/profile.decisions.list` 列出已认证本地用户的待处理全局操作；`_agnes/v1/profile.decisions.answer` 提交带 revision 校验的回答。连接成功执行授权 list 后，可收到 `_agnes/v1/daemon.notice` 的 `kind: "decisions_changed"`，仅匹配服务端绑定的 profile 和已解析 principal（`detail: { profile, principal: { id, org } }`）。创建、回答、过期和撤回持久提交后会使列表失效。通知不含审批 ID、提示、操作内容、回答或数量，也不授予数据权限。收到通知、页面重新可见/聚焦和重连后重新调用授权 list；通知尽力投递，不提供重放游标。这是 v1 的新增通知类型。
 
@@ -30,7 +30,7 @@ workspace 必须通过 `_agnes/v1/workspace.add` 登记，客户端提供 `cwd` 
 
 浏览器 WebSocket 保留 loopback、Origin、bearer 和会话权限检查。本地 BFF HTTP 保留同源和固定 scope 检查，通过私有 Node SDK 连接访问 daemon；浏览器拿不到本地 daemon 凭据。source-auth、portal 和渠道继续使用服务端授予的权限，client label 不是权限。
 
-`_agnes/v1/admin.*` 管理 daemon 侧设置：`bundles.get`、`bundles.save`、`composition.get`、`search.get`、`search.save`、`search.test`、`context`、`history.search`、`plan`、`mcp.oauth.get`、`mcp.oauth.complete`、`mcp.oauth.refresh`、`mcp.oauth.logout`。这些方法要求本地管理员授权；写入要求 activation 权限，context 和 plan 只检查已登记且可用的 workspace。bundle 保存返回 `restart-required`。已有 package、resource 和 config 方法也属于同一合同。
+`_agnes/v1/admin.*` 管理 daemon 侧设置与管理控制，包括 `bundles.get`、`bundles.save`、`composition.get`、`search.get`、`search.save`、`search.test`、`context`、`history.search`、`plan`、`mcp.oauth.get`、`mcp.oauth.complete`、`mcp.oauth.refresh`、`mcp.oauth.logout`、`observability`、`telemetry`、`cloud.authorize`、`credentials.*`、`memory`、`triggers` 与 `managedWorkspaces.*`。这些方法要求本地管理员授权；写入要求 activation 权限，context 和 plan 只检查已登记且可用的 workspace。bundle 保存返回 `restart-required`。已有 package、resource 和 config 方法也属于同一合同。
 
 `/admin/plugins/api/*`、`/admin/resources/api/*`、`/api/context`、`/api/history-search`、`/api/plan-mode` 与 client-module service/effect HTTP 路径保留为兼容适配器。原生 workspace picker 和浏览器 OAuth redirect 是客户端传输能力；最终的 workspace 登记和凭据操作由 daemon 管理。
 

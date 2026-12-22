@@ -137,5 +137,11 @@ export function checkpointedFiles(d: ToolContextDeps, effects: ToolEffectScope, 
       pending.delete(binding)
     }
   }
-  return { checkpoints, checkpointWrite, workspaceFiles, writeVersioned }
+  const maySearch = d.fsOps.maySearch
+    ? (path: string, listed?: boolean) => {
+        signal.throwIfAborted()
+        return d.fsOps.maySearch!(path, listed)
+      }
+    : undefined
+  return { checkpoints, checkpointWrite, workspaceFiles, writeVersioned, maySearch }
 }

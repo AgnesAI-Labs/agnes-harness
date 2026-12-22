@@ -1,6 +1,7 @@
 /** Client-module adapter: plugin registrations are owned by their Cordis fiber. */
 import type { Context } from '@agnes/cordis'
 import { createExampleClient, type ExampleLaunches, type ExamplePackages } from '@agnes/sdk/browser'
+import { applyAdditiveModule } from './additive-context.js'
 import {
   type ContributionAvailability,
   contributionAvailability,
@@ -19,6 +20,7 @@ import { scopedPresentationRoles } from './presentation-roles.js'
 import { scopedProfileStreams } from './profile-streams.js'
 import { type RegisterOptions, SlotRegistry } from './registry.js'
 import { bindContributions } from './scoped-contributions.js'
+import type { ClientProfileCallOptions, ClientProfileHandoffs } from './service-contracts.js'
 import {
   AgnesClientService,
   type ClientCommand,
@@ -53,6 +55,7 @@ export interface ClientContext extends Context {
   profile: Readonly<{
     streams: ReturnType<typeof scopedProfileStreams>
     services: import('./service-contracts.js').ClientProfileServices
+    handoffs?: ClientProfileHandoffs
     examples: ExamplePackages
     launch: ExampleLaunches & { openPage(exampleId: string): void }
   }>
@@ -72,7 +75,10 @@ export interface ClientContext extends Context {
   presentationRoles: ReturnType<typeof scopedPresentationRoles>
 }
 
-export function clientModule(mod: ClientModule): {
+export function clientModule(
+  mod: ClientModule,
+  onAdditiveConflict?: () => void,
+): {
   inject: string[]
   apply(ctx: Context, config: ModuleIdentity): unknown
 } {
@@ -80,7 +86,17 @@ export function clientModule(mod: ClientModule): {
     // `ctx.agnes` is a host-owned, already-authenticated browser SDK.  Make
     // it an explicit Cordis dependency so client modules never race a partial
     // context and never manufacture a second client.
-    inject: [...new Set([...(mod.inject ?? []), 'slots', 'agnes', 'commands', 'session', 'theme', 'locale'])],
+    inject: [
+      ...new Set([
+        'slots',
+        'agnes',
+        'commands',
+        'session',
+        'theme',
+        'locale',
+        ...(onAdditiveConflict ? [] : (mod.inject ?? [])),
+      ]),
+    ],
     apply(ctx, config) {
       const registry = (ctx as ClientContext).slots
       if (!(registry instanceof SlotRegistry)) {
@@ -117,36 +133,60 @@ export function clientModule(mod: ClientModule): {
       })
       const isActive = () => availability.getSnapshot()?.availability === 'active'
       const serviceApi = Object.freeze({
-        effect: async (name: string, input: Record<string, unknown>, options: { operationId: string }) => {
+        effect: async (
+          name: string,
+          input: Record<string, unknown>,
+          options: { operationId: string; sessionId?: string },
+        ) => {
           if (!isActive() || !agnes.effectCaller || !config.services?.includes(name) || !options.operationId)
             throw new Error('client effect is unavailable')
           const selected = session.readiness.getSnapshot()
-          if (!selected.sessionId || selected.status !== 'ready')
+          if (
+            options.sessionId !== undefined &&
+            (config.binding?.lifetime !== 'profile' || !options.sessionId)
+          )
+            throw new Error('explicit session effects require an active profile contribution')
+          const target = options.sessionId ?? (selected.status === 'ready' ? selected.sessionId : undefined)
+          if (!target) throw new Error('client effect requires a ready session')
+          if (config.additiveUi && (selected.status !== 'ready' || target !== selected.sessionId))
             throw new Error('client effect requires a ready session')
-          return agnes.effectCaller(config, selected.sessionId, name, options.operationId, input)
+          // The native relay independently checks ownership and the target session's own service grant.
+          const result = await agnes.effectCaller(config, target, name, options.operationId, input)
+          if (config.additiveUi && (!isActive() || selected !== session.readiness.getSnapshot()))
+            throw new Error('client effect scope expired')
+          agnes.notifySessionChanged({ sessionId: target })
+          return result
         },
         call: async (name: string, input: Record<string, unknown>) => {
           if (!isActive() || !agnes.serviceCaller || !config.services?.includes(name))
             throw new Error(`client service is unavailable: ${name}`)
+          const selected = session.readiness.getSnapshot()
           const sessionId = session.sessionId
-          if (!sessionId) throw new Error('client service requires an active session')
+          if (!sessionId || (config.additiveUi && selected.status !== 'ready'))
+            throw new Error('client service requires an active session')
           const controller = new AbortController()
           const unsubscribe = availability.subscribe(() => {
             if (!isActive()) controller.abort()
           })
+          const stopSession = config.additiveUi
+            ? session.readiness.subscribe(() => {
+                if (selected !== session.readiness.getSnapshot()) controller.abort()
+              })
+            : undefined
           try {
             const output = await agnes.serviceCaller(config, sessionId, name, input, controller.signal)
             controller.signal.throwIfAborted()
             return output
           } finally {
             unsubscribe()
+            stopSession?.()
           }
         },
       })
       const profileCall = async (
         name: string,
         input: Record<string, unknown> | undefined,
-        options?: { operationId?: string; read?: boolean; sessionReads?: readonly string[] },
+        options?: ClientProfileCallOptions,
       ) => {
         if (
           availability.getSnapshot()?.lifetime !== 'profile' ||
@@ -155,7 +195,25 @@ export function clientModule(mod: ClientModule): {
           throw new Error('CAPABILITY_DENIED')
         if (!agnes.profileCaller || !config.services?.includes(name))
           throw new Error(`client profile service is unavailable: ${name}`)
-        return agnes.profileCaller(config, name, input, options)
+        if (!config.additiveUi) return agnes.profileCaller(config, name, input, options)
+        const selected = session.readiness.getSnapshot()
+        const controller = new AbortController()
+        const stop = availability.subscribe(() => {
+          if (!isActive()) controller.abort()
+        })
+        const stopSession = options?.sessionReads?.length
+          ? session.readiness.subscribe(() => {
+              if (selected !== session.readiness.getSnapshot()) controller.abort()
+            })
+          : undefined
+        try {
+          const result = await agnes.profileCaller(config, name, input, options, controller.signal)
+          controller.signal.throwIfAborted()
+          return result
+        } finally {
+          stop()
+          stopSession?.()
+        }
       }
       const profile = Object.freeze({
         services: Object.freeze({
@@ -171,16 +229,14 @@ export function clientModule(mod: ClientModule): {
           },
           effect: (name: string, input: Record<string, unknown>, options: { operationId: string }) =>
             profileCall(name, input, options),
-          readOperation: (name: string, operationId: string) =>
-            profileCall(name, undefined, { operationId, read: true }),
+          readOperation: (name: string, operationId: string, options?: { includeApprovalStatus?: true }) =>
+            profileCall(name, undefined, {
+              operationId,
+              read: true,
+              ...(options?.includeApprovalStatus === true ? { includeApprovalStatus: true } : {}),
+            }),
         }),
       })
-      const moduleAgnes = Object.freeze(
-        Object.assign(bindClient(agnes.client), {
-          services: serviceApi,
-        }),
-      )
-      Object.defineProperty(ctx, 'agnes', { value: moduleAgnes, configurable: true })
       const theme = getService?.('theme', false)
       if (!(theme instanceof ThemeService)) {
         throw new Error('clientModule requires the host-provided theme service')
@@ -189,6 +245,80 @@ export function clientModule(mod: ClientModule): {
       if (!(locale instanceof LocaleService)) {
         throw new Error('clientModule requires the host-provided locale service')
       }
+      if (onAdditiveConflict) {
+        if (!config.additiveUi) throw new Error('Missing additive UI approval')
+        const {
+          rowId,
+          handoffActions,
+          additiveUi: { bindingDigest },
+        } = config
+        const caller = agnes.handoffCaller
+        let handoffs: ClientProfileHandoffs | undefined
+        if (rowId && handoffActions?.length && caller) {
+          const notified = new Set<string>()
+          const request = async (actionId: string, operationId: string, taskRef?: string) => {
+            if (!isActive() || !handoffActions.includes(actionId)) throw new Error('CAPABILITY_DENIED')
+            const controller = new AbortController()
+            const stop = availability.subscribe(() => {
+              if (!isActive()) controller.abort()
+            })
+            try {
+              const { workspaceId, ...result } = await caller(
+                {
+                  rowId,
+                  bindingDigest,
+                  actionId,
+                  operationId,
+                  ...(taskRef === undefined
+                    ? {}
+                    : { taskRef, locale: locale.locale === 'zh-CN' ? 'zh-CN' : 'en' }),
+                },
+                controller.signal,
+              )
+              controller.signal.throwIfAborted()
+              if (result.sessionId && !notified.has(result.sessionId)) {
+                notified.add(result.sessionId)
+                agnes.notifySessionChanged({
+                  sessionId: result.sessionId,
+                  created: true,
+                  ...(workspaceId === undefined ? {} : { workspaceId }),
+                })
+              }
+              return result
+            } finally {
+              stop()
+            }
+          }
+          handoffs = Object.freeze({
+            start: (
+              actionId: string,
+              { taskRef }: { taskRef: string },
+              { operationId }: { operationId: string },
+            ) => request(actionId, operationId, taskRef),
+            readOperation: (actionId: string, operationId: string) => request(actionId, operationId),
+          })
+        }
+        return applyAdditiveModule({
+          mod,
+          ctx,
+          config,
+          availability,
+          locale,
+          theme,
+          session,
+          services: serviceApi,
+          profileServices: profile.services,
+          ...(handoffs === undefined ? {} : { handoffs }),
+          onConflict: onAdditiveConflict,
+        })
+      }
+      if (config.additiveUi) throw new Error('Additive UI requires its scoped adapter')
+      const moduleAgnes = Object.freeze(
+        Object.assign(bindClient(agnes), {
+          services: serviceApi,
+        }),
+      )
+      Object.defineProperty(ctx, 'agnes', { value: moduleAgnes, configurable: true })
       const boundCommands = {
         register(command: ClientCommand) {
           return commands.register(config.rowId ?? config.packageId, command)
@@ -325,7 +455,8 @@ export function clientModule(mod: ClientModule): {
  * refuses the owner-only methods on `call` and `notify` and hides the raw connection, which the
  * prototype link would otherwise expose as `ctx.agnes.conn`.
  */
-function bindClient(client: import('./services.js').HostAgnesClient): import('./services.js').AgnesClient {
+function bindClient(service: AgnesClientService): import('./services.js').AgnesClient {
+  const client = service.client
   const facade = Object.create(client) as import('./services.js').AgnesClient
   Object.defineProperty(facade, 'conn', { value: null })
   const bound = new Set<string>()
@@ -335,7 +466,7 @@ function bindClient(client: import('./services.js').HostAgnesClient): import('./
     owner = Object.getPrototypeOf(owner)
   ) {
     for (const name of Object.getOwnPropertyNames(owner)) {
-      if (name === 'constructor' || bound.has(name)) continue
+      if (name === 'constructor' || name === 'createSession' || bound.has(name)) continue
       const value = Object.getOwnPropertyDescriptor(owner, name)?.value
       if (typeof value !== 'function') continue
       const send = value.bind(client)
@@ -345,6 +476,13 @@ function bindClient(client: import('./services.js').HostAgnesClient): import('./
       bound.add(name)
     }
   }
+  const created = async (options: Parameters<typeof client.createSession>[0]) => {
+    const session = await client.createSession(options)
+    service.notifySessionChanged({ sessionId: session.id, cwd: options.cwd, created: true })
+    return session
+  }
+  Object.defineProperty(facade, 'createSession', { value: created, configurable: true })
+  Object.defineProperty(facade, 'session', { value: Object.freeze({ ...client.session, new: created }) })
   return facade
 }
 

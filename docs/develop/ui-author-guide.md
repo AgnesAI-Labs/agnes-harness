@@ -42,6 +42,21 @@ Register `SettingsSection` through `settingsSections`, with a stable `id`, `titl
 
 Give each surface a useful `title` and a one-sentence `summary` (up to 1,024 characters). When both `placement.inline` and `placement.workbench` are enabled, the conversation shows the summary and an expand action, and the workbench shows the full interface. When that workbench is open, the inline summary is collapsed to avoid duplicate content. An omitted summary falls back to text content or a localized action count; an explicit summary explains the user's task better. Use the supported presets and preserve their backend action/approval contracts.
 
+## Conversation diagrams
+
+Closed `mermaid` Markdown fences render as offline diagrams in the shared conversation renderer.
+The toolbar copies the original source; an expandable source view remains available. Incomplete
+streaming fences stay as code. Errors, unsupported syntax, oversized diagrams and render timeouts
+show a localized fallback with the source. Failed renders can be retried; oversized diagrams must be
+reduced before previewing. Existing message text is never rewritten.
+
+The viewer uses an opaque `allow-scripts` iframe, a bundled Mermaid runtime and a separate CSP that
+blocks network connections, external images/fonts, nested frames, forms and same-origin access.
+Only the current frame receives its bounded source and theme; its messages can report render status
+and bounded height, with no host or task-operation facade. Authored initialization directives and
+configuration frontmatter are refused; renderer limits and security configuration belong to the viewer.
+Ordinary code, links, raw HTML and static plugin documentation keep their existing rendering policy.
+
 ## Tokens and accessibility
 
 Use semantic `var(--agnes-*)` colors and shared spacing (`--s4/8/12/16/24/32/48`), radii (`--radius-control/card/surface/pill`), font weights and motion tokens. Keep raw colors in the palette or a skin's paired light/dark overrides. Brand marks the main action, selection, links and focus; status colors accompany text. Do not write private button styles or use `!important` to override shared controls. Preserve `data-agnes-region` hooks.
@@ -56,3 +71,7 @@ facade. Use a stable `client.id`. An administrator chooses the implementation in
 Application → Advanced interface choices**, after a consent preview. Installing or registering a
 provider does not select it. No application declaration is required; choices can override one role
 while preserving the adopted application's brand and other defaults. See [applications](../extend/applications.md).
+
+### Approval summary
+
+A service may supply up to 16 plain text entries in its bound `presentation.reviewFields`. Each entry accepts a localized or plain `label` (80 characters) and `value` (512 characters). Use verified non-sensitive fields only. Technical details retain the revision. Approval scope and enforcement stay unchanged.

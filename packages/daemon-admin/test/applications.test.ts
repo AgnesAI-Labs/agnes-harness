@@ -976,3 +976,49 @@ it('admits only uniquely reviewed application pages and the effective role, and 
   expect(await overridden.current()).toBe(false)
   expect((await observe()).grants).toEqual([])
 })
+
+it('excludes sidebar-only additive plugins without application declarations from candidates while full applications adopt normally', async () => {
+  const f = await fixture()
+  const [a, b] = f.packages()
+  if (!a || !b) throw new Error('Missing app fixtures')
+  const { application: _unused, ...sidebarEntry } = b.entry
+  const sidebar: InstalledPackage = {
+    ...b,
+    id: '@fixture/sidebar-only',
+    entry: sidebarEntry,
+    contributions: [
+      {
+        kind: 'client',
+        id: 'sidebar-row',
+        rowId: 'ext:fixture/sidebar',
+        path: './agnes.client.json',
+        authoredClientFields: ['entry', 'homeEntries', 'id', 'lifetime', 'supportsAdditiveUi'],
+        client: {
+          id: 'sidebar-panel',
+          entry: './client.mjs',
+          lifetime: 'profile',
+          supportsAdditiveUi: true,
+          homeEntries: [{ id: 'sidebar-page', placement: 'primary' }],
+        },
+      },
+    ],
+  }
+  f.replace([a, sidebar])
+  const state = await f.applications.get('local-dev')
+  expect(state.candidates.map((candidate) => candidate.packageId)).toEqual(['a'])
+  await expect(f.applications.preview('local-dev', sidebar.id)).rejects.toMatchObject({
+    data: { reason: 'APPLICATION_UNAVAILABLE' },
+  })
+  await expect(
+    f.applications.adopt('local-dev', sidebar.id, state.revision, '0'.repeat(64)),
+  ).rejects.toMatchObject({
+    data: { reason: 'APPLICATION_UNAVAILABLE' },
+  })
+  const adopted = await f.adopt('a')
+  expect(adopted).toMatchObject({
+    status: 'active',
+    selection: { packageId: 'a' },
+    effective: { id: 'a' },
+  })
+  expect(adopted.candidates.map((candidate) => candidate.packageId)).toEqual(['a'])
+})

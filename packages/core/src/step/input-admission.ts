@@ -1,14 +1,84 @@
 import { CoreError, type Seq } from '@agnes/core-common/types'
-import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
+import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { Inbox, InboxItem } from '@agnes/core-ledger/reduce/shapes'
 import type { Actor, ContentBlock } from '@agnes/protocol'
 import { MAX_FRAME_BYTES, validateAgainst } from '@agnes/protocol'
 import { SystemInput as SystemInputSchema } from '@agnes/protocol/gen/session-v1'
 import { commitSessionAttachments, queuedInputSizeFloor } from '../request/attachment-admission.js'
 import { validateQueuedImages } from '../request/user-message-images.js'
+import { clearInboxNavigationCardEvents } from './delivery-marker.js'
 import { type EnqueueMsg, inboxEvent } from './inbox.js'
 import type { SessionImpl, TurnEndReason } from './session.js'
 import { inboxOverrideEvents, validateTurnOverrides } from './step-cap.js'
+
+export type FirstInput = { seq: Seq; commandId?: string; pending: boolean }
+export type InputAdmissionOptions = {
+  dedupeByCommandId?: boolean
+  requireFirst?: boolean
+  skipIf?: () => boolean | Promise<boolean>
+}
+
+export async function firstQueuedInput(session: SessionImpl): Promise<FirstInput | undefined> {
+  for await (const page of scanPages(
+    (query) => session.scan(query),
+    {
+      type: 'inbox',
+      lane: session.lane,
+      toSeq: session.lastSeq,
+    },
+    16,
+  )) {
+    for (const row of page) {
+      const item = (row.data as Inbox | null)?.items[0]
+      if (!item) continue
+      const commandId = item.origin === 'system' && item.system ? item.commandId : undefined
+      return {
+        seq: row.seq,
+        ...(commandId ? { commandId } : {}),
+        pending:
+          (session.latest('inbox') as Inbox | undefined)?.items.some(
+            (queued) => queued.itemId === item.itemId,
+          ) === true,
+      }
+    }
+  }
+  return undefined
+}
+
+/** Runs under the existing Core inbox lock; an original durable receipt wins over retries. */
+export async function admitQueuedInput(
+  session: SessionImpl,
+  commandId: string | undefined,
+  structured: boolean,
+  options: InputAdmissionOptions,
+): Promise<Seq | undefined> {
+  if (options.requireFirst) {
+    if (!structured || !commandId || !session.d.inputAdmission)
+      throw new CoreError('E_ENVELOPE', 'first input requires a bound platform command')
+    const first = await firstQueuedInput(session)
+    if (first?.commandId === commandId) return first.seq
+    if (first)
+      throw new CoreError('E_RELATION', 'first input already committed', { reason: 'FIRST_INPUT_TAKEN' })
+  }
+  if (session.d.inputAdmission) await session.d.inputAdmission(commandId, options.requireFirst === true)
+  if (options.dedupeByCommandId) {
+    if (!commandId) throw new CoreError('E_ENVELOPE', 'input deduplication requires commandId')
+    for await (const page of scanPages((query) => session.scan(query), {
+      type: 'inbox',
+      lane: session.lane,
+      toSeq: session.lastSeq,
+    })) {
+      const original = page.find(
+        (row) =>
+          row.origin === 'system' &&
+          row.trust === 'trusted' &&
+          (row.data as Inbox | null)?.items.some((item) => item.commandId === commandId),
+      )
+      if (original) return original.seq
+    }
+  }
+  return undefined
+}
 
 const encoder = new TextEncoder()
 const channelCommand = /^channel:[a-f0-9]{64}$/u
@@ -70,7 +140,7 @@ export async function enqueueInput(
   s: SessionImpl,
   target: 'next-turn' | 'next-step',
   msg: EnqueueMsg,
-  options: { dedupeByCommandId?: boolean; skipIf?: () => boolean | Promise<boolean> },
+  options: InputAdmissionOptions,
 ): Promise<Seq> {
   let content: ContentBlock[]
   const system = msg.system === undefined ? undefined : structuredClone(msg.system)
@@ -88,20 +158,9 @@ export async function enqueueInput(
     // Backend lifecycle checks must share the inbox writer lock with result collection.
     if (s.closingOrClosed) throw new CoreError('E_CLOSED', 'session closed')
     if (await options.skipIf?.()) return s.lastSeq
-    if (options.dedupeByCommandId) {
-      if (!msg.commandId) throw new CoreError('E_ENVELOPE', 'input deduplication requires commandId')
-      const rows = await scanAll((query) => s.scan(query), {
-        type: 'inbox',
-        lane: s.lane,
-        toSeq: s.lastSeq,
-      })
-      const original = rows.find(
-        (row) =>
-          row.origin === 'system' &&
-          row.trust === 'trusted' &&
-          (row.data as Inbox | null)?.items.some((item) => item.commandId === msg.commandId),
-      )
-      if (original) return original.seq
+    if (s.d.inputAdmission || options.requireFirst || options.dedupeByCommandId) {
+      const original = await admitQueuedInput(s, msg.commandId, system !== undefined, options)
+      if (original !== undefined) return original
     }
     validateTurnOverrides(msg, target)
     const cur = (s.latest('inbox') as Inbox | undefined) ?? { items: [] }
@@ -161,7 +220,7 @@ export async function enqueueInput(
           ...(item.kind === 'steer'
             ? [s.controls.fact('steer', 'queued', msg.actor, { itemId: item.itemId })]
             : []),
-          ...inboxOverrideEvents(s.d.actor, item.itemId, msg, s.d.clock()),
+          ...inboxOverrideEvents(s.d.actor, item.itemId, msg, s.d.clock(), s.lane),
         ],
         { beforeFullVerify: 'allow' },
       )
@@ -197,6 +256,7 @@ export function removeQueuedInput(
         }),
         s.ev('x/core/queued-input-removed', { itemId, admissionId, by }, { ignorable: true }),
         s.controls.fact('steer', 'withdrawn', by, { itemId, admissionId }),
+        ...(await clearInboxNavigationCardEvents(s, itemId)),
       ],
       { beforeFullVerify: 'allow' },
     )

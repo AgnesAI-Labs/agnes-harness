@@ -13,6 +13,7 @@ import { homeAdmin } from '../pages/admin-api.js'
 import {
   profileExpiry,
   profileOperation,
+  profileReviewFields,
   profileSubject,
   type WaitingRun,
   waitingAutomation,
@@ -33,6 +34,7 @@ function ProfileApproval({
   snapshot: DecisionSnapshot
   language: string
 }) {
+  const fields = profileReviewFields(snapshot, language)
   const approval = useRef<ApprovalHandle>(null)
   useLayoutEffect(() => approval.current?.render(view), [view])
   return (
@@ -43,6 +45,16 @@ function ProfileApproval({
       detail={
         <>
           {profileSubject(snapshot, language) && <p>{profileSubject(snapshot, language)}</p>}
+          {fields.length > 0 && (
+            <dl className="profile-review-fields">
+              {fields.map(({ key, label, value }) => (
+                <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
           <p className="profile-decision-expiry">
             <time dateTime={snapshot.request.expiresAt ?? undefined}>
               {profileExpiry(snapshot.request.expiresAt, language)}

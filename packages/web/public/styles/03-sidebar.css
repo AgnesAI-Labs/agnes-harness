@@ -943,11 +943,14 @@
   .home-entry[data-secondary="true"]:is(:hover, [aria-current="page"]) .icon {
     opacity: 1;
   }
+  .home-entries:has(> .agh-tooltip-anchor .home-entry[data-secondary="true"]) {
+    --home-group-spacing: var(--s12);
+  }
   .home-entries
     > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
       .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
     ) {
-    margin-block-start: var(--s12);
+    margin-block-start: var(--home-group-spacing);
     padding-block-start: 0;
     border-block-start: 0;
   }

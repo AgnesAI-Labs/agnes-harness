@@ -60,6 +60,7 @@ export type InstalledPackage = Readonly<{
     treeIntegrity: string
     directory: string
     contributions: readonly PackageContributionSummary[]
+    sharedTools?: readonly string[]
   }> | null
 }>
 export type InstalledInventory = Readonly<{
@@ -251,6 +252,7 @@ export function verifyHashedPackageDirectory(
     canonical(checked.preview.metadata) !== canonical(entry.metadata) ||
     canonical(checked.preview.agents) !== canonical(entry.agents) ||
     canonical(checked.preview.application) !== canonical(entry.application) ||
+    canonical(checked.preview.sharedTools) !== canonical(entry.sharedTools) ||
     canonical(checked.preview.declaredCapabilities) !== canonical(entry.declaredCapabilities)
   )
     throw new PackageError('E_LOCK_MISMATCH', 'installed inventory metadata differs from lock', {
@@ -329,6 +331,7 @@ function* verifiedRollbackTarget(
     treeIntegrity: snapshot.treeIntegrity as string,
     directory: previousPackageDir(options, id),
     contributions: snapshot.contributions ?? [],
+    ...(snapshot.sharedTools ? { sharedTools: [...snapshot.sharedTools] } : {}),
   })
 }
 type InventoryOptions = Readonly<{

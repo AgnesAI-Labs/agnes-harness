@@ -577,12 +577,10 @@ for (const locale of ['en', 'zh-CN']) {
     await page.locator('#composer-permission').click()
     const picker = page.locator('#permission-picker-popover')
     await expect(picker).toContainText(
-      locale === 'en'
-        ? 'All actions are allowed automatically, including business sign-offs'
-        : '所有操作自动允许，包括业务签署',
+      locale === 'en' ? 'You must sign business requests yourself' : '业务签署需本人确认',
     )
     await expect(picker).toContainText(
-      locale === 'en' ? 'Questions that need your answer still ask.' : '需要你回答的问题仍会询问。',
+      locale === 'en' ? 'Some actions cannot be undone.' : '部分操作无法撤销。',
     )
     await expect(picker).not.toContainText(locale === 'en' ? 'exceptions apply' : '仍有例外')
     await page.screenshot({ path: test.info().outputPath('full-access-picker.png') })

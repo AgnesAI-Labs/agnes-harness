@@ -9,6 +9,7 @@
     "./input-author": "./src/input-author.ts",
     "./command-line": "./src/command-line.ts",
     "./intelligent-ui": "./src/ui-surface-validation.ts",
+    "./navigation-card": "./src/navigation-card.ts",
     "./memory-expiry": "./src/memory-expiry.ts",
     "./plugin-dependency": "./src/plugin-dependency.ts",
     "./layout": "./src/constants/layout.ts",

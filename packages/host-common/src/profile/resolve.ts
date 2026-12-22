@@ -7,7 +7,7 @@ import { HostError, type Layer } from '../errors.js'
 import { cacheDir as defaultCacheDir, dataDir as defaultDataDir } from '../paths.js'
 import { assertRecipeName, DEFAULT_PERMISSION } from '../presets/permission.js'
 import { canonicalJson, sha256hex } from './canonical.js'
-import { prepareProfileComposition } from './composition.js'
+import { normalizePackageSharedTools, prepareProfileComposition } from './composition.js'
 import { DEFAULT_COMPUTER_USE, mergeComputerUse, resolveComputerUse } from './computer-use.js'
 import { isolationOnlyLayer, mergeIsolation } from './isolation.js'
 import {
@@ -606,12 +606,14 @@ function finalize(draft: Draft, inputs: ProfileInputs, env: ResolveEnv): Resolve
       : {}),
     ...(m.sandbox?.options ? { options: m.sandbox.options } : {}),
   })
+  const packageSharedTools = normalizePackageSharedTools(inputs.packageSharedTools)
   const draftProfile: Omit<ResolvedProfile, 'hash'> = {
     name: m.name,
     schemaVersion: m.schemaVersion ?? 1,
     ...(loop?.version ? { loop: { id: loop.provider, version: loop.version } } : {}),
     ...(m.bundles ? { bundles: m.bundles } : {}),
     ...(m.composition ? { composition: m.composition } : {}),
+    ...(packageSharedTools ? { packageSharedTools } : {}),
     chain: draft.chain,
     packages,
     seams,

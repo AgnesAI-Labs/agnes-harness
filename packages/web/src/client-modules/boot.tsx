@@ -9,6 +9,7 @@ import {
   type AgnesClient,
   AgnesClientService,
   type ClientEffectCaller,
+  type ClientHandoffCaller,
   type ClientProfileCaller,
   ClientResourceService,
   type ClientServiceCaller,
@@ -139,9 +140,12 @@ export type ClaimResolver = (entry: SlotEntry, extId: string) => boolean
 export async function startClientModules(options: {
   /** Raw, host-owned SDK client. `clientModule()` exposes a narrower facade to each module. */
   agnes: HostAgnesClient
+  /** Refresh host-owned session projections after a module creates or changes a session. */
+  sessionChanged?: ConstructorParameters<typeof AgnesClientService>[5]
   presentation?: PresentationHost
   /** Same-origin BFF only; absent keeps browser service calls fail-closed. */
   clientProfileCaller?: ClientProfileCaller | undefined
+  clientHandoffCaller?: ClientHandoffCaller
   clientServiceCaller?: ClientServiceCaller | undefined
   /** Separate authorized effect relay; absent keeps effect commands fail-closed. */
   clientEffectCaller?: ClientEffectCaller | undefined
@@ -204,6 +208,8 @@ export async function startClientModules(options: {
     options.clientProfileCaller
       ? profileAttentionCaller(options.clientProfileCaller, attention, session)
       : undefined,
+    options.sessionChanged,
+    options.clientHandoffCaller,
   )
   const stopAttentionPage = homeNavigation.subscribe(attention.reconcile)
   const stopAttentionSession = session.readiness.subscribe(attention.reconcile)

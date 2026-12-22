@@ -118,6 +118,7 @@ export function stopRequestedBy(s: SessionImpl): Actor | undefined {
 }
 
 export type ToolSettlement = {
+  navigationRows?: () => EventInput[]
   call: PlannedCall
   effect: Pick<EffectHandle, 'effectId' | 'settle'>
   recordedResult: ToolResult
@@ -388,7 +389,16 @@ export async function commitToolSettlement(
 
 async function writeSettlement(
   s: SessionImpl,
-  { call, effect, recordedResult, settledDispatchPhase, deferred, cancelled, reminders }: ToolSettlement,
+  {
+    call,
+    effect,
+    recordedResult,
+    settledDispatchPhase,
+    deferred,
+    cancelled,
+    reminders,
+    navigationRows,
+  }: ToolSettlement,
   attempt: ExecuteAttempt,
   failed: boolean,
   resultRows: EventInput[],
@@ -403,6 +413,15 @@ async function writeSettlement(
     !failed &&
     !recordedResult.isError &&
     (verifierSignal.data as { verdict?: string }).verdict === 'pass'
+  if (
+    navigationRows &&
+    !deferred &&
+    !cancelled &&
+    !failed &&
+    !recordedResult.isError &&
+    settledDispatchPhase === 'responded'
+  )
+    resultRows.push(...navigationRows())
   if (deferred) {
     const marker = resultRows.find((e) => e.type === 'x/core/deferred-job')
     if (marker)

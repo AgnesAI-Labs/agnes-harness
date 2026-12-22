@@ -160,7 +160,7 @@
         display: none;
       }
     }
-    main {
+    :where(body, #app-root) > main {
       height: 100dvh;
       min-height: 0;
       margin: 0;

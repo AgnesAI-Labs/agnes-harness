@@ -89,6 +89,7 @@ export const localWebSkinReadAuthority: PackageAdminAuthorityResolver = (context
         methods: [
           '_agnes/v1/skins.list',
           '_agnes/v1/clientModules.list',
+          '_agnes/v1/clientModules.listAdditive',
           '_agnes/v1/clientModules.uiEntries',
           '_agnes/v1/applications.get',
         ],

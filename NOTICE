@@ -52,6 +52,9 @@ following material retains its original notices and license terms:
 - XMarkdown in the generated Web UI vendor and stylesheet:
   Copyright (c) 2015-present Ant UED. MIT License. The build copies its
   license to web/THIRD-PARTY-NOTICES/ant-design-x-markdown.txt.
+- Mermaid in the offline conversation diagram viewer:
+  Copyright (c) 2014 - 2022 Knut Sveidqvist. MIT License.
+  The generated Web THIRD-PARTY-NOTICES includes Mermaid and its bundled dependencies.
 - The ACP schema in packages/protocol/schema/acp is derived from the Agent
   Client Protocol project under Apache License 2.0. See UPSTREAM.md for the
   exact source revision and scope.

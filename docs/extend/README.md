@@ -8,7 +8,7 @@ Plugins are fully trusted code running with the user's rights. Capability declar
 
 [Streams and managed services](transports.md) · [Plugin-managed sessions](managed-sessions.md) · [Channel chats for plugin services](channel-targets.md) · [Tool runtime and policies](tool-runtime.md) · [Loop events](loop-events.md) · [Business workflows](workflow-loops.md)
 
-Choose the smallest starter that owns your behavior. All five [templates](../../templates/) are independent packages with build/test scripts and imports through public package exports. This SDK is a source preview; the quickstart includes local SDK links until public packages are distributed.
+Choose the smallest starter that owns your behavior. All six [templates](../../templates/) (`tool`, `tool-with-panel`, `mcp-skills`, `model-adapter`, `loop`, and `channel`) are independent packages with build/test scripts and imports through public package exports. This SDK is a source preview; the quickstart includes local SDK links until public packages are distributed.
 
 | Kind | Starter | Contribution |
 | --- | --- | --- |
@@ -17,9 +17,10 @@ Choose the smallest starter that owns your behavior. All five [templates](../../
 | MCP and Skills | [mcp-skills](../../templates/mcp-skills/) | MCP definition and a packaged Skill registered through the Skills service |
 | Model adapter | [model-adapter](../../templates/model-adapter/) | Structural adapter registered through `ctx.providers.register` |
 | Loop | [loop](../../templates/loop/) | Official staged business workflow with confirmation and checkpoint recovery |
+| Channel | [channel](../../templates/channel/) | IM channel adapter with manifest, conformance suite and `registerChannel` bridge |
 | Compaction engine | [sliding-window](../../examples/compaction/sliding-window/) | Context replacement through `ctx.providers.register`; see [Compaction engines](compaction-engines.md) |
 | Seam provider | [Seams](seams.md) | Approval, principals, billing, checkpoint, artifacts, verifier and repair through `ctx.providers.register` |
-| Child agent | [ACP child](../../examples/child-agents/acp/) | Continuable children through `childAgents`; see [Child agent providers](child-agents.md) |
+| Child agent | [ACP child](../../examples/child-agents/acp/) | Continuable children registered through `providers` (`ctx.providers.register(childAgentKind, provider)`); see [Child agent providers](child-agents.md) |
 | Persistence | [JSONL](../../examples/persistence/) | Full Host persistence without SQL; see [Persistence providers](persistence.md) |
 
 Tools add operations to an existing loop. Loops own scheduling and state through [LoopContext](../../packages/extension-api/src/loop.ts) ports. Adapters translate wire protocols into the [model-adapter contract](../../packages/extension-api/src/model-adapter.ts). Panels have a separate browser lifecycle and declare slots through client descriptors.

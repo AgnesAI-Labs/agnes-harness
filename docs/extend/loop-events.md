@@ -12,7 +12,7 @@ An ordinary plugin lists `loopEvents` in its `agnes.plugins` entry's `inject`. `
 | `after_model_response` | Assistant text/thinking content and stop reason; observe only | — |
 | `before_tool_call` | Call, actor, metadata and resolved policy; return `{ allow: true }` or `{ allow: false, reason }` | `tool_call` |
 | `after_tool_result` | Call, result and enforcement; return `{ result? }` | `tool_result` |
-| `turn_end` | Turn number and committed ending reason; observe only | — |
+| `turn_end` | Turn number and committed ending reason; observe only | `turn_end` (observe-only hook in `HOOK_TABLE` since 5.23.0, carrying `{ turn, reason, endSeq }`) |
 
 ```ts
 import type { LoopEventsPluginContext } from '@agnes/extension-api'
