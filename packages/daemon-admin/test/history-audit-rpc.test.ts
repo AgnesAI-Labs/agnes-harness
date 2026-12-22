@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import { expect, it } from 'vitest'
+import { assert, expect, it } from 'vitest'
 import { createAppServerAdmin } from '../src/app-server.js'
 import { localPackageAdminAuthority } from '../src/packages/index.js'
 
@@ -16,7 +16,9 @@ it('binds a separate audit grant to the authenticated connection and checks it a
   mkdirSync(dataDir)
   const workspace = join(home, 'workspace')
   let granted = true,
-    withdrawAtDelivery = false
+    withdrawAtDelivery = false,
+    auditOpen = false
+  let closeReader: (() => void) | undefined
   const service = createAppServerAdmin({
     home,
     dataDir,
@@ -25,9 +27,17 @@ it('binds a separate audit grant to the authenticated connection and checks it a
       throw Error('unused')
     },
     workspaces: async () => ({ items: [{ path: workspace, available: true }] }),
+    ownHistoryReader: (close) => {
+      closeReader = close
+    },
     historyAuditView: async (caller) => {
+      if (caller.conn.principalId === 'local') return undefined
       if (caller.conn.principalId !== 'auditor' || !granted) throw Error('no audit grant')
+      auditOpen = true
       return {
+        close() {
+          auditOpen = false
+        },
         session: 's',
         incarnation: 'start',
         lane: 'main',
@@ -54,7 +64,7 @@ it('binds a separate audit grant to the authenticated connection and checks it a
       }
     },
   })
-  const endpoints = ['auditor', 'ordinary'].map((principalId) => {
+  const endpoints = ['auditor', 'ordinary', 'local'].map((principalId) => {
     const ep = new LocalEndpoint({ clock: Date.now, principalId })
     ep.conn.initialized = true
     ep.conn.authKind = 'local'
@@ -71,19 +81,37 @@ it('binds a separate audit grant to the authenticated connection and checks it a
     add.run(1, 'start', Buffer.from('main'), 'session/start', '{"key":"s"}')
     add.run(2, 'message', Buffer.from('main'), 'user/message', '{"text":"auditneedle"}')
     let id = 0
-    const call = (i: number, extra = {}) =>
-      endpoints[i]!.handle({
+    const params = { query: 'auditneedle', title: '', workspace: '' }
+    const [auditor, ordinary, local] = endpoints
+    assert(auditor && ordinary && local)
+    const call = (endpoint: LocalEndpoint, extra = {}) =>
+      endpoint.handle({
         jsonrpc: '2.0',
         id: ++id,
         method: '_agnes/v1/admin.history.search',
-        params: { query: 'auditneedle', title: '', workspace: '', ...extra },
+        params: { ...params, ...extra },
       })
-    expect(await call(0)).toMatchObject({ result: { items: [{ sessionId: 's' }] } })
-    expect(await call(1)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
-    expect(await call(1, { principal: 'auditor' })).toHaveProperty('error')
+    const handle = await service.bindHistoryAudit({
+      conn: local.conn,
+      clock: Date.now,
+      signal: new AbortController().signal,
+    })
+    expect((await service.history(params, handle)).items).toEqual([])
+    await expect(service.history(params, handle)).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+    expect(await call(auditor)).toMatchObject({ result: { items: [{ sessionId: 's' }] } })
+    expect(auditOpen).toBe(false)
+    expect(await call(local)).toMatchObject({ result: { items: [] } })
+    expect(await call(ordinary)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(await call(ordinary, { principal: 'auditor' })).toHaveProperty('error')
     withdrawAtDelivery = true
-    expect(await call(0)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(await call(auditor)).toHaveProperty('error.data.code', 'CAPABILITY_DENIED')
+    expect(auditOpen).toBe(false)
+    closeReader?.()
+    expect(await call(local)).toHaveProperty('error.data.reason', 'INDEX')
   } finally {
+    closeReader?.()
     await Promise.all(endpoints.map((ep) => ep.close()))
     rmSync(home, { recursive: true, force: true })
   }

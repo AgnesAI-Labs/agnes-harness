@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { HistoryIndex, searchHistoryDirectory } from '@agnes/history-index'
-import { expect, it, vi } from 'vitest'
+import { assert, expect, it, vi } from 'vitest'
 import { createAppServerAdmin } from '../src/app-server.js'
 
 it('pages the directory inside the available workspace domain, including sessions below the old hit cap', async () => {
@@ -12,6 +12,7 @@ it('pages the directory inside the available workspace domain, including session
   const workspace = join(home, 'allowed'),
     hidden = join(home, 'withdrawn')
   mkdirSync(join(dataDir, 'tables'), { recursive: true })
+  let closeReader: (() => void) | undefined
   try {
     using db = new DatabaseSync(join(dataDir, 'sessions.db'))
     db.exec('CREATE TABLE events(session_key,seq,ts,id,type,origin,trust,source_event_seqs,data)')
@@ -38,6 +39,7 @@ it('pages the directory inside the available workspace domain, including session
     }
     db.exec('COMMIT')
     side.exec('COMMIT')
+    let available = workspace
     const options = {
       home,
       dataDir,
@@ -46,13 +48,16 @@ it('pages the directory inside the available workspace domain, including session
         throw new Error('unused')
       },
       workspaces: async () => ({
-        items: [
-          { path: hidden, available: false },
-          { path: workspace, available: true },
-        ],
+        items: [hidden, workspace].map((path) => ({ path, available: path === available })),
       }),
     }
     const admin = createAppServerAdmin(options)
+    const paged = createAppServerAdmin({
+      ...options,
+      ownHistoryReader: (close) => {
+        closeReader = close
+      },
+    })
     const withdrawn = createAppServerAdmin({
       ...options,
       historyAuditView: async () => {
@@ -65,29 +70,43 @@ it('pages the directory inside the available workspace domain, including session
     for (const query of ['needle', '']) {
       const q = { query, title: '', workspace: '', limit: 1 }
       const first = await admin.history(q)
+      expect(await paged.history(q)).toEqual(first)
       expect(first.items).toHaveLength(1)
-      expect(first.next).toBeTruthy()
-      const next = await admin.history({ ...q, cursor: first.next! })
+      assert(first.next)
+      const more = { ...q, cursor: first.next }
+      const next = await admin.history(more)
+      expect(await paged.history(more)).toEqual(next)
       expect(next.next).toBeUndefined()
       expect([...first.items, ...next.items].map((x) => x.sessionId).sort()).toEqual(['last', 'many'])
       expect(JSON.stringify([first, next])).not.toContain(hidden)
+      available = hidden
+      await expect(paged.history(more)).rejects.toMatchObject({
+        data: { code: 'INVALID_PARAMS', reason: 'STALE_CURSOR' },
+      })
+      expect((await paged.history(q)).items.map((item) => item.sessionId)).toEqual(['hidden'])
+      available = workspace
       expect(searchHistoryDirectory(dataDir, q, { workspaces: [] }).items).toEqual([])
       const both = searchHistoryDirectory(dataDir, q, { workspaces: [hidden, workspace] })
+      assert(both.next)
       expect(
         searchHistoryDirectory(
           dataDir,
-          { ...q, cursor: both.next! },
+          { ...q, cursor: both.next },
           { workspaces: [workspace, hidden, workspace] },
         ).items,
       ).toHaveLength(1)
-      expect(() =>
-        searchHistoryDirectory(dataDir, { ...q, cursor: first.next! }, { workspaces: [hidden] }),
-      ).toThrow()
+      expect(() => searchHistoryDirectory(dataDir, more, { workspaces: [hidden] })).toThrow()
     }
     const q = { query: '', title: '', workspace: '', limit: 1 }
+    closeReader?.()
+    await expect(paged.history(q)).rejects.toMatchObject({
+      data: { code: 'INVALID_PARAMS', reason: 'INDEX' },
+    })
     const before = searchHistoryDirectory(dataDir, q)
+    const cursor = before.next
+    assert(cursor)
     rmSync(HistoryIndex.v2Path(dataDir))
-    expect(() => searchHistoryDirectory(dataDir, { ...q, cursor: before.next! })).toThrow(
+    expect(() => searchHistoryDirectory(dataDir, { ...q, cursor })).toThrow(
       expect.objectContaining({ code: 'STALE_CURSOR' }),
     )
     side.exec('CREATE TABLE session_principal_ownership(session_id PRIMARY KEY,principal_id)')
@@ -112,6 +131,7 @@ it('pages the directory inside the available workspace domain, including session
     expect(existsSync(HistoryIndex.v2Path(dataDir))).toBe(true)
     expect(existsSync(join(dataDir, 'history-index.db'))).toBe(false)
   } finally {
+    closeReader?.()
     rmSync(home, { recursive: true, force: true })
   }
 }, 15_000)

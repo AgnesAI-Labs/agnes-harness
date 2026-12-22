@@ -275,6 +275,7 @@ export function openClientServices(
     : undefined
   void workspaceGrants?.prune().catch(() => undefined)
   const appServerAdmin = createAppServerAdmin({
+    ownHistoryReader: (dispose) => lifetime.own({ dispose }),
     historyAuditView: createHistoryAuditResolver(
       o.config.dataDir,
       historyStorage,

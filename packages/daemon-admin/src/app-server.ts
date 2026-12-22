@@ -4,7 +4,12 @@ import { loadContextRules, readContextConfig, writeContextConfig } from '@agnes/
 import { AutoReviewSettingsStore } from '@agnes/base/approval-policy'
 import { createSearchAdmin } from '@agnes/base/search'
 import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
-import { HistoryIndexError, type HistoryView, searchHistoryDirectory } from '@agnes/history-index'
+import {
+  createHistoryDirectoryReader,
+  HistoryIndexError,
+  type HistoryView,
+  searchHistoryDirectory,
+} from '@agnes/history-index'
 import {
   CredentialStoreError,
   createCompositionAdmin,
@@ -66,6 +71,7 @@ type AdminOptions = {
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
   onCredentialDeleted?(id: string): void | Promise<void>
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
+  ownHistoryReader?(close: () => void): void
   historyAuditView?(caller: CallContext): Promise<(HistoryView & { close?(): void }) | undefined>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
   /** One MCP server definition of a profile, or undefined when there is none. */
@@ -299,6 +305,8 @@ async function webhookSecrets(options: AdminOptions) {
 }
 
 function historyMethods(options: AdminOptions) {
+  const reader = options.ownHistoryReader ? createHistoryDirectoryReader(options.dataDir) : undefined
+  if (reader) options.ownHistoryReader?.(reader.close)
   const auditCalls = new WeakMap<object, { view?: HistoryView & { close?(): void }; live(): boolean }>()
   return {
     async bindHistoryAudit(caller: CallContext) {
@@ -327,10 +335,10 @@ function historyMethods(options: AdminOptions) {
         if (options.historyAuditView && (!grant || !grant.live() || grant.view?.current() === false))
           throw new HistoryIndexError('DENIED')
         const view = grant?.view
-        const page = await searchHistoryDirectory(options.dataDir, input, {
-          workspaces: items.filter((item) => item.available).map((item) => item.path),
-          ...(view ? { view } : {}),
-        })
+        const workspaces = items.filter((item) => item.available).map((item) => item.path)
+        const page = await (reader && !view
+          ? reader.search(input, { workspaces })
+          : searchHistoryDirectory(options.dataDir, input, { workspaces, view }))
         if (grant && (grant.view?.current() === false || !grant.live())) throw new HistoryIndexError('DENIED')
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
