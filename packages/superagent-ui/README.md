@@ -21,6 +21,7 @@ Look and feel: the controls are the AGH ones from `@agnes/web-ui` (button, switc
 dialog, help tooltip, banner, empty state); `src/controls.tsx` adapts them to the props the views use. The views' own
 layout is `src/superagent.css` and follows the [AGH UI consistency guide](../../docs/develop/ui-consistency.md).
 The shared 776px column contains the panel navigation and all views. Settings use a desktop rail and a narrow picker.
+Prompt views and per-source policy views use the same shared tabs as the panel navigation.
 On phones, fields stack and the admission matrix scrolls inside a labeled keyboard-accessible region.
 Text actions use standard AGH buttons, with primary Save and secondary Discard and retry actions.
 Source settings use the shared error banner and group independent cards with the page's 28px spacing.

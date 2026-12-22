@@ -1493,37 +1493,8 @@
   .dt-settings-picker {
     display: none;
   }
-  .dt-subtabs {
-    display: flex;
-    gap: var(--s8);
-    overflow-x: auto;
-    border-block-end: 1px solid var(--agnes-line-subtle);
-  }
-  .dt-subtab {
-    flex: none;
-    min-block-size: var(--control-height-form);
-    padding: var(--s8) var(--s12);
-    border: 0;
-    background: transparent;
-    color: var(--agnes-text-secondary);
-    font: inherit;
-    font-size: var(--font-size-body);
-    font-weight: var(--font-weight-regular);
-    line-height: 1.5;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .dt-subtab:hover:not([aria-selected="true"]) {
-    color: var(--agnes-text-primary);
-  }
-  .dt-subtab:focus-visible {
-    outline: var(--focus-outline);
-    outline-offset: calc(-1 * var(--s2));
-  }
-  .dt-subtab[aria-selected="true"] {
-    color: var(--agnes-brand-primary);
-    font-weight: var(--font-weight-medium);
-    box-shadow: inset 0 -1px 0 var(--agnes-brand-primary);
+  .dt-detail-tabs > .ant-tabs-nav {
+    margin-bottom: var(--s24);
   }
   .dt-part {
     display: flex;
@@ -1892,7 +1863,7 @@
     .dt-page {
       padding-block-start: var(--s24);
     }
-    .dt-page :is(.dt-pill, .dt-subtab, .dt-nav-item, .dt-disclosure-row, .dt-trigger-link) {
+    .dt-page :is(.dt-pill, .dt-nav-item, .dt-disclosure-row, .dt-trigger-link) {
       min-height: var(--control-height-touch);
     }
     .dt-page .dt-row.dt-link {

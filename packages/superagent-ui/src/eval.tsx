@@ -1,5 +1,5 @@
 /** Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). */
-import { Segmented } from '@agnes/web-ui'
+import { Segmented, Tabs } from '@agnes/web-ui'
 import { useState } from 'react'
 import {
   DECISION_FILTERS,
@@ -385,7 +385,19 @@ function PolicyBlock() {
     if (target instanceof Element && target.closest('.dt-rules'))
       setExpanded(new Set(policy.rules.map((rule) => rule.id)))
   }
-  const part = (id: string) => (policy.sources[id] ?? { allowed: [] }) as Part
+  const sourcePart = (source: SourceView) => (
+    <SourcePart
+      key={source.id}
+      source={source}
+      part={(policy.sources[source.id] ?? { allowed: [] }) as Part}
+      saved={(blocks.policy.value.sources[source.id] ?? {}) as Part}
+      dirty={draft.dirty}
+      reload={reload}
+      onChange={(next) =>
+        edit({ sources: { ...policy.sources, [source.id]: next as (typeof policy.sources)[string] } })
+      }
+    />
+  )
   const add = () =>
     insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
   return (
@@ -448,35 +460,25 @@ function PolicyBlock() {
         </Section>
         {current && (
           <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
-            {parts.length > 1 && (
-              <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
-                {parts.map((source) => (
-                  <button
-                    key={source.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={source === current}
-                    className="dt-subtab"
-                    onClick={() => setTab(source.id)}
-                  >
-                    {localized(t, source.title)}
-                  </button>
-                ))}
-              </div>
+            {parts.length > 1 ? (
+              <Tabs
+                id="dt-policy-sources"
+                className="dt-detail-tabs"
+                role="group"
+                aria-label={t('policyPerSource')}
+                activeKey={current.id}
+                destroyOnHidden
+                onChange={setTab}
+                items={parts.map((source) => ({
+                  key: source.id,
+                  label: localized(t, source.title),
+                  disabled: draft.busy,
+                  children: sourcePart(source),
+                }))}
+              />
+            ) : (
+              sourcePart(current)
             )}
-            <SourcePart
-              key={current.id}
-              source={current}
-              part={part(current.id)}
-              saved={(blocks.policy.value.sources[current.id] ?? {}) as Part}
-              dirty={draft.dirty}
-              reload={reload}
-              onChange={(next) =>
-                edit({
-                  sources: { ...policy.sources, [current.id]: next as (typeof policy.sources)[string] },
-                })
-              }
-            />
           </Section>
         )}
       </Fields>

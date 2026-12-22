@@ -214,6 +214,32 @@ test('the offline state is the AGH empty state', async ({ page }) => {
   expect((await box(page, '.dt-column')).maxWidth).toBe('776px')
 })
 
+for (const [group, tablist, lastTab] of [
+  ['prompts', '查看方式', '历史'],
+  ['eval', '在各来源上', 'GitHub'],
+] as const)
+  for (const width of [1280, 390])
+    test(`${group} detail tabs match the shared page tabs at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await openPanel(page, { route: { page: 'settings', query: { group } }, language: 'zh-CN' })
+      const details = page.getByRole('group', { name: tablist, exact: true })
+      const tabs = details.getByRole('tablist')
+      await expect(tabs.getByRole('tab', { selected: true })).toBeVisible()
+      await tabs.getByRole('tab', { selected: true }).focus()
+      await page.keyboard.press('End')
+      const tab = tabs.getByRole('tab').filter({ hasText: lastTab })
+      await expect(tab).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
+
+      const panelId = await tab.getAttribute('aria-controls')
+      await expect(page.locator(`[id="${panelId}"][role="tabpanel"]`)).toBeVisible()
+      const primary = await box(page, '#dt .ant-tabs-tab-active')
+      const detail = await box(page, '.dt-detail-tabs .ant-tabs-tab-active')
+      expect(detail.height).toBe(primary.height)
+      await expect(details.locator('.ant-tabs-ink-bar')).toHaveCSS('height', '1px')
+    })
+
 for (const width of [1280, 390]) {
   test(`source save and setup retry use AGH action sizes and spacing at ${width}px`, async ({
     page,
