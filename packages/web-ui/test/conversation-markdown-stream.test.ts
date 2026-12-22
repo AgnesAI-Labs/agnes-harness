@@ -242,10 +242,15 @@ it('does not turn streamed escaped tags or code literals into links or images', 
   await render(prefix)
   expect(host.querySelector('p')?.textContent).toBe('stable')
   expect(host.querySelector('img,a')).toBeNull()
-  await render(`${prefix}literal.png">\n\n\`\`\`txt\n[ref]: https://example.test/code`)
-  expect(host.querySelector('img,a')).toBeNull()
-  expect(host.textContent).toContain('<img src="https://example.test/literal.png">')
-  expect(host.querySelector('pre code')?.textContent).toContain('[ref]: https://example.test/code')
-  await render(`${prefix}literal.png">\n\n\`\`\`txt\n[ref]: https://example.test/code\n\`\`\``, false)
-  expect(host.querySelector('pre code')?.textContent).toBe('[ref]: https://example.test/code\n')
+  const code = '[ref]: https://example.test/code\n\\<fee value="$$">'
+  const source = `${prefix}literal.png?a=1&amp;b=2"> \\<fee value="$"> \\<fee value="$$">\n\n\`\\<fee value="$">\`\n\n\`\`\`txt\n${code}`
+  for (const streaming of [true, false]) {
+    await render(streaming ? source : `${source}\n\`\`\``, streaming)
+    expect(host.querySelector('img, a, fee')).toBeNull()
+    expect(host.textContent).toContain(
+      '<img src="https://example.test/literal.png?a=1&b=2"> <fee value="$"> <fee value="$$">',
+    )
+    expect(host.querySelector('p code')?.textContent).toBe('\\<fee value="$">')
+    expect(host.querySelector('pre code')?.textContent).toBe(`${code}\n`)
+  }
 })

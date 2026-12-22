@@ -276,13 +276,13 @@ export const ConversationMarkdown = memo(function ConversationMarkdown({
         },
         text(token) {
           const text = token as Tokens.Text
-          let value = text.tokens ? this.parser.parseInline(text.tokens) : text.text
-          for (const [key, literal] of protectedSource.literals)
-            value = value.replaceAll(
-              key,
-              `<span data-agnes-literal="${escapeMarkdownHtml(decodeMarkdownEntities(literal))}"></span>`,
-            )
-          return value
+          const value = text.tokens ? this.parser.parseInline(text.tokens) : text.text
+          if (!protectedSource.literals.size || !value.includes('\uE000')) return value
+          return value.replace(/\uE000AGH_LITERAL_+\d+\uE001/g, (key) => {
+            const literal = protectedSource.literals.get(key)
+            if (literal === undefined) return key
+            return `<span data-agnes-literal="${escapeMarkdownHtml(decodeMarkdownEntities(literal))}"></span>`
+          })
         },
       },
     }),
