@@ -220,6 +220,8 @@ it('announces loading once, marks it busy, shows the skeleton after 200 ms and r
 })
 
 it('shows an advanced fold only while advanced settings are on, and remembers the switch on this computer', async () => {
+  // Only an explicit choice to turn the switch off hides the fold.
+  setAdvancedSettingsShown(false)
   const host = render(
     createElement(
       SettingsAdvanced,
@@ -227,7 +229,6 @@ it('shows an advanced fold only while advanced settings are on, and remembers th
       createElement('p', null, 'Fast model'),
     ),
   )
-  // The suite turned the switch off; that explicit choice is what hides the fold.
   expect(localStorage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('0')
   expect(host.querySelector('[data-testid="aux"]')).toBeNull()
   expect(advancedSettingsShown()).toBe(false)
@@ -242,15 +243,20 @@ it('shows an advanced fold only while advanced settings are on, and remembers th
   host.querySelector<HTMLButtonElement>('[data-testid="aux-toggle"]')?.click()
   await vi.waitFor(() => expect(fold?.dataset.open).toBe('true'))
   // A blocked store keeps the choice for this page instead of failing.
-  const blocked = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const storage = localStorage
+  const blocked = vi.fn((key: string, value: string) => {
+    if (key !== ADVANCED_SETTINGS_STORAGE_KEY) return storage.setItem(key, value)
     throw new Error('storage is blocked')
   })
+  vi.stubGlobal('localStorage', Object.create(storage, { setItem: { value: blocked } }))
   try {
     expect(() => setAdvancedSettingsShown(false)).not.toThrow()
     expect(advancedSettingsShown()).toBe(false)
     await vi.waitFor(() => expect(host.querySelector('[data-testid="aux"]')).toBeNull())
+    expect(blocked).toHaveBeenCalledWith(ADVANCED_SETTINGS_STORAGE_KEY, '0')
+    expect(storage.getItem(ADVANCED_SETTINGS_STORAGE_KEY)).toBe('1')
   } finally {
-    blocked.mockRestore()
+    vi.unstubAllGlobals()
     localStorage.removeItem(ADVANCED_SETTINGS_STORAGE_KEY)
   }
 })
@@ -274,19 +280,25 @@ it('synchronizes local storage changes without discarding an in-memory choice wh
     window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
     expect(advancedSettingsShown()).toBe(true)
     setAdvancedSettingsShown(false)
-    const blocked = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const storage = localStorage
+    const blocked = vi.fn((key: string) => {
+      if (key !== ADVANCED_SETTINGS_STORAGE_KEY) return storage.getItem(key)
       throw new Error('blocked')
     })
+    vi.stubGlobal('localStorage', Object.create(storage, { getItem: { value: blocked } }))
     try {
       setAdvancedSettingsShown(true)
+      storage.setItem(ADVANCED_SETTINGS_STORAGE_KEY, '0')
       window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: sessionStorage }))
       expect(advancedSettingsShown()).toBe(true)
+      expect(blocked).not.toHaveBeenCalledWith(ADVANCED_SETTINGS_STORAGE_KEY)
       window.dispatchEvent(
         new StorageEvent('storage', { key: ADVANCED_SETTINGS_STORAGE_KEY, storageArea: localStorage }),
       )
       expect(advancedSettingsShown()).toBe(true)
+      expect(blocked).toHaveBeenCalledWith(ADVANCED_SETTINGS_STORAGE_KEY)
     } finally {
-      blocked.mockRestore()
+      vi.unstubAllGlobals()
     }
   } finally {
     stop()

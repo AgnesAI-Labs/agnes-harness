@@ -363,20 +363,26 @@ it('long-presses plus without also creating a terminal, and tolerates unavailabl
   await vi.waitFor(() => expect(id ? document.getElementById(id) : null).not.toBeNull())
   const popup = id ? document.getElementById(id) : null
   if (!popup) throw new Error('Missing held menu')
-  const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+  const storage = localStorage
+  const shellKey = 'agnes.workbench.terminal.shell'
+  const get = vi.fn((key: string) => {
+    if (key !== shellKey) return storage.getItem(key)
     throw new Error('Storage unavailable')
   })
-  const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+  const set = vi.fn((key: string, value: string) => {
+    if (key !== shellKey) return storage.setItem(key, value)
     throw new Error('Storage unavailable')
   })
+  vi.stubGlobal('localStorage', Object.create(storage, { getItem: { value: get }, setItem: { value: set } }))
   try {
     click(within(popup).getByRole('menuitem', { name: /新建终端 · pwsh/ }))
-    await vi.waitFor(() =>
-      expect(jobsControl).toHaveBeenCalledWith({ operation: 'open', shell: 'pwsh', columns: 100, rows: 30 }),
-    )
+    await vi.waitFor(() => {
+      expect(jobsControl).toHaveBeenCalledWith({ operation: 'open', shell: 'pwsh', columns: 100, rows: 30 })
+      expect(get).toHaveBeenCalledWith(shellKey)
+      expect(set).toHaveBeenCalledWith(shellKey, 'pwsh')
+    })
   } finally {
-    get.mockRestore()
-    set.mockRestore()
+    vi.unstubAllGlobals()
   }
 })
 
