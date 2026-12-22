@@ -1,4 +1,5 @@
 import { agnesPermissionIcons } from './agnes-permission-icons.js'
+import { agnesSettingsIcons } from './agnes-settings-icons.js'
 import { agnesWorkspaceIcons } from './agnes-workspace-icons.js'
 import { type IconNode, icons as lucideSubset } from './icons.js'
 
@@ -201,6 +202,7 @@ export const icons = {
   ...projectIcons,
   ...agnesWorkspaceIcons,
   ...agnesPermissionIcons,
+  ...agnesSettingsIcons,
   ...navigationIcons,
 }
 export type IconName = keyof typeof icons

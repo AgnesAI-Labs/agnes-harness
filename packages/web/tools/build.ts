@@ -182,7 +182,16 @@ export async function buildWeb(
     }),
   )
   await Promise.all(
-    ['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png']
+    [
+      'index.html',
+      'admin.html',
+      'resources.html',
+      'brand-mark.png',
+      'favicon.png',
+      'settings-close.svg',
+      'settings-chevron.svg',
+      'settings-add.svg',
+    ]
       .map((file) => cp(join(root, 'public', file), join(out, file)))
       .concat([
         writeFile(join(out, 'antd.css'), inCssLayer(await readFile(antdCss, 'utf8'), 'vendor')),

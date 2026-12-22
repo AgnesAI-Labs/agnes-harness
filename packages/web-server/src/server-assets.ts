@@ -33,6 +33,9 @@ export const FILES = new Set([
   // The browser-tab icon: the brand mark in its own blue on an off-white tile, so it reads on
   // light and dark tab strips alike. The mask above is white-on-transparent and cannot serve as one.
   'favicon.png',
+  'settings-close.svg',
+  'settings-chevron.svg',
+  'settings-add.svg',
 ])
 export const MIME: Record<string, string> = {
   '.html': 'text/html',
@@ -40,6 +43,7 @@ export const MIME: Record<string, string> = {
   '.map': 'application/json',
   '.css': 'text/css',
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
 }
 // Skin assets are a separate namespace from the build artifacts above: their extension allowlist is
 // the same one the installer enforces, so an unknown extension is refused here rather than sniffed.
