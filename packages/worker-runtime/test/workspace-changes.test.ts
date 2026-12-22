@@ -172,11 +172,36 @@ it.each([...(process.platform === 'win32' ? ['new file.ts'] : ['new\nfile.ts']),
     fixture.add('turn/start', { turn: 2 })
     fixture.effect(path, 'one\n', 'two\n', { turn: 2, name: 'edit' })
     writeFileSync(join(root, path), 'two\n')
+    const list = await readWorkspaceChanges(fixture.reader, root, authority, {})
+    expect(list.selected).toBeUndefined()
+    const file = list.files[0]
+    if (!file?.effects[0]) throw new Error('Missing file or review evidence')
+    expect(file).not.toHaveProperty('diff')
+    file.added = 99
+    file.effects[0].decisionId = 'mutated'
     const full = await readWorkspaceChanges(fixture.reader, root, authority, { path })
     expect(full).toMatchObject({
+      revision: list.revision,
       unrecorded: false,
       truncated: false,
       files: [{ path, kind: 'added', added: 1, removed: 0, freshness: 'current', basis: 'session' }],
+    })
+    expect(full.selected?.effects[0]?.decisionId).toBe('actual-decision')
+    const revoked = {
+      async stat(file: string) {
+        if (file.endsWith(path)) throw new Error('File access revoked')
+        return {}
+      },
+    }
+    await expect(readWorkspaceChanges(fixture.reader, root, revoked, {})).resolves.toMatchObject({
+      files: [],
+      unrecorded: true,
+    })
+    await expect(readWorkspaceChanges(fixture.reader, root, revoked, { path })).rejects.toBeDefined()
+    await expect(readWorkspaceChanges(fixture.reader, root, authority, {})).resolves.toMatchObject({
+      files: full.files,
+      revision: full.revision,
+      unrecorded: false,
     })
     expect(full.selected?.effects).toHaveLength(2)
     expect(full.selected?.effects.every((effect) => effect.laneId === 'main')).toBe(true)
@@ -362,8 +387,52 @@ it.each([
 ])('computes bounded read-only diffs for %j to %j', (before, after, added, removed) => {
   expect(reviewDiff('file\nname', before, after)).toMatchObject({ added, removed })
 })
-it('refuses a costly comparison or oversized diff rather than inventing counts', () => {
-  expect(reviewDiff('a', 'a\n'.repeat(500), 'b\n'.repeat(500))).toBeUndefined()
-  expect(reviewDiff('a', 'a'.repeat(35_000), 'b'.repeat(35_000))).toBeUndefined()
-  expect(reviewDiff('a', 'a', 'b')?.diff).toContain('\\ No newline at end of file')
+it('refuses a costly comparison or oversized diff rather than inventing counts', async () => {
+  const root = temp(),
+    fixture = ledger(root)
+  const cases = [
+    ['work', 'a\n'.repeat(399), 'b\n'.repeat(499)],
+    ['over-work', 'a\n'.repeat(399), 'b\n'.repeat(500)],
+    ['lines', '', '\n'.repeat(16_384)],
+    ['over-lines', '\n', '\n'.repeat(16_384)],
+    ['utf8', 'first\né\nkeep\nold\nlast', 'first\n中\nkeep\nlast'],
+    ['empty', '', ''],
+  ] as const
+  for (const [path, before, after] of cases) {
+    fixture.effect(path, before, after)
+    writeFileSync(join(root, path), after)
+  }
+  const list = await readWorkspaceChanges(fixture.reader, root, authority, {})
+  expect(list.files).toHaveLength(cases.length)
+  for (const [path, before, after] of cases) {
+    const summary = list.files.find((file) => file.path === path)
+    if (!summary) throw new Error(`Missing summary for ${path}`)
+    const { selected } = await readWorkspaceChanges(fixture.reader, root, authority, { path })
+    const diff = reviewDiff(path, before, after)
+    expect(selected).toStrictEqual({ ...summary, beforeRevision: hash(before), ...diff })
+    if (path.startsWith('over-')) {
+      expect(diff).toBeUndefined()
+      expect(summary.diffStatus).toBe('diff-limit')
+      expect(summary).not.toHaveProperty('added')
+      expect(summary).not.toHaveProperty('removed')
+    } else {
+      if (!diff) throw new Error(`Missing diff for ${path}`)
+      expect(summary).toMatchObject({ diffStatus: 'available', added: diff.added, removed: diff.removed })
+    }
+  }
+  writeFileSync(join(root, 'utf8'), 'external')
+  const changed = await readWorkspaceChanges(fixture.reader, root, authority, {})
+  expect(changed.revision).not.toBe(list.revision)
+  expect(changed.files.find((file) => file.path === 'utf8')).toMatchObject({
+    freshness: 'changed',
+    currentRevision: hash('external'),
+    added: 1,
+    removed: 2,
+  })
+  const base = reviewDiff('设计\nfile', 'a', '中')?.diff
+  if (!base) throw new Error('Missing UTF-8 diff')
+  expect(base).toContain('\\ No newline at end of file')
+  const exact = `中${'x'.repeat(64 * 1024 - Buffer.byteLength(base))}`
+  expect(reviewDiff('设计\nfile', 'a', exact)).toMatchObject({ added: 1, removed: 1 })
+  expect(reviewDiff('设计\nfile', 'a', `${exact}x`)).toBeUndefined()
 })

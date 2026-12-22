@@ -3,7 +3,7 @@ import { relative, resolve, sep } from 'node:path'
 import { type HostSession, scanPages } from '@agnes/host'
 import type { EventEnvelope, ToolCall, ToolResult } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
-import { reviewDiff } from './review-diff.js'
+import { type ReviewDiffSummary, reviewDiff, reviewDiffSummary } from './review-diff.js'
 import {
   assertWorkspacePublicRoot,
   normalizeWorkspacePath,
@@ -50,6 +50,7 @@ export type ReviewEvidence = {
 type Effect = { receipt: Receipt; evidence: ReviewEvidence }
 type Snapshot = {
   effects: Effect[]
+  summaries: Map<string, ReviewDiffSummary | undefined>
   fromSeq: number
   toSeq: number
   turn: number | null
@@ -298,6 +299,7 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
   }
   const value: Snapshot = {
     effects,
+    summaries: new Map(),
     fromSeq,
     toSeq: upto,
     turn,
@@ -366,20 +368,28 @@ export async function readWorkspaceChanges(
     const first = latestOnly ? last : effects[0]!
     const before = first.receipt.before,
       after = last.receipt.after
-    const diff = before === undefined || after === undefined ? undefined : reviewDiff(file, before, after)
+    const detail =
+      file === path && before !== undefined && after !== undefined
+        ? reviewDiff(file, before, after)
+        : undefined
+    if (before !== undefined && after !== undefined && !history.summaries.has(file)) {
+      const counts = file === path ? detail : reviewDiffSummary(file, before, after)
+      history.summaries.set(file, counts && { added: counts.added, removed: counts.removed })
+    }
+    const summary = history.summaries.get(file)
     const status =
       first.receipt.status !== 'available'
         ? first.receipt.status
         : last.receipt.status !== 'available'
           ? last.receipt.status
-          : diff
+          : summary
             ? 'available'
             : 'diff-limit'
     const value: WorkspaceChange = {
       path: file,
       kind: first.receipt.existed ? 'modified' : 'added',
       basis: latestOnly ? 'latest-effect' : scope,
-      ...(diff ? { added: diff.added, removed: diff.removed } : {}),
+      ...summary,
       diffStatus: status,
       freshness: current.truncated
         ? 'unavailable'
@@ -388,14 +398,14 @@ export async function readWorkspaceChanges(
           : 'changed',
       afterRevision: last.receipt.afterHash,
       currentRevision: current.revision,
-      effects: (latestOnly ? [last] : effects).map((effect) => effect.evidence),
+      effects: (latestOnly ? [last] : effects).map((effect) => ({ ...effect.evidence })),
     }
     result.files.push(value)
     if (file === path)
       result.selected = {
         ...value,
         beforeRevision: first.receipt.beforeHash,
-        ...(diff ? { diff: diff.diff } : {}),
+        ...(detail ? { diff: detail.diff } : {}),
         ...(input.expectedRevision ? { viewerChanged: input.expectedRevision !== current.revision } : {}),
       }
   }
