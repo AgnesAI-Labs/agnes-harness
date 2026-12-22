@@ -24,6 +24,7 @@ import {
   tickGap,
   tickWidth,
   toggleBookmark,
+  turnLocator,
   turnNavEntries,
 } from './turn-nav-model.js'
 
@@ -58,6 +59,40 @@ const editable = (target: EventTarget | null) =>
 function anchorOf(viewport: HTMLElement, entry: TurnNavEntry): HTMLElement | null {
   return viewport.querySelector<HTMLElement>(
     `[${entry.anchor.attribute}="${CSS.escape(entry.anchor.value)}"]`,
+  )
+}
+
+const MESSAGES = '[data-agnes-conversation-messages]'
+const ROWS = '[data-turn-id], [data-node-id]'
+
+type Anchor = TurnNavEntry['anchor']
+
+function promptElements(rows: NodeListOf<HTMLElement>, anchors: readonly Anchor[]) {
+  const turns = new Map<string, HTMLElement>()
+  const nodes = new Map<string, HTMLElement>()
+  for (const row of rows) {
+    const { turnId, nodeId } = row.dataset
+    if (turnId !== undefined && !turns.has(turnId)) turns.set(turnId, row)
+    if (nodeId !== undefined && !nodes.has(nodeId)) nodes.set(nodeId, row)
+  }
+  return anchors.map(({ attribute, value }) => (attribute === 'data-turn-id' ? turns : nodes).get(value))
+}
+
+function promptTops(prompts: readonly (HTMLElement | undefined)[], origin: number) {
+  return prompts.map((element) => (element ? element.getBoundingClientRect().top - origin : Infinity))
+}
+
+function affectsLayout(record: MutationRecord, viewport: HTMLElement, messages: HTMLElement | null) {
+  const { target, attributeName } = record
+  if (attributeName) {
+    // The host temporarily overrides scrollBehavior on each jump while following the stream.
+    if (target === viewport && attributeName === 'style') return false
+    return attributeName.startsWith('data-') || target.contains(messages)
+  }
+  if (target !== messages && target.contains(messages)) return true
+  const selector = `${ROWS}, ${MESSAGES}`
+  return [...record.addedNodes, ...record.removedNodes].some(
+    (node) => node instanceof Element && (node.matches(selector) || node.querySelector(selector)),
   )
 }
 
@@ -99,6 +134,158 @@ export function scrollToTurn(viewport: HTMLElement, entry: TurnNavEntry): boolea
   return true
 }
 
+function useTurnLayout(viewport: HTMLElement | null, entries: readonly TurnNavEntry[]) {
+  const [current, setCurrent] = useState(0)
+  const [layout, setLayout] = useState({ hidden: true, paneHeight: 0 })
+  const syncEntries = useRef<(next: readonly TurnNavEntry[]) => void>()
+  useLayoutEffect(() => {
+    if (!viewport) return
+    let anchors: Anchor[] | undefined
+    let messages: HTMLElement | null = null
+    let observed = new Set<Element>()
+    const tail = new Set<Element>()
+    let elements: (HTMLElement | undefined)[] | undefined
+    let locate: ReturnType<typeof turnLocator> | undefined
+    let frame: number | undefined
+    let dirty = true
+    let width = 0
+    let gutter = 0
+
+    const follow = () => {
+      if (locate) setCurrent(locate(viewport.scrollTop, viewport.clientHeight))
+    }
+    const schedule = () => {
+      if (frame !== undefined) return
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (dirty || !resize) refresh()
+        else follow()
+      })
+    }
+    const bind = (visible: boolean, prompts: Anchor[]) => {
+      const next = new Set<Element>([viewport])
+      if (messages) next.add(messages)
+      tail.clear()
+      if (visible) {
+        const rows = viewport.querySelectorAll<HTMLElement>(ROWS)
+        elements = promptElements(rows, prompts)
+        const targets = new Set(elements)
+        // A reply may be a sibling of its prompt inside a shared row wrapper.
+        for (const row of rows) {
+          if (targets.has(row)) tail.clear()
+          for (
+            let part: Element | null = row;
+            part && part !== messages && part !== viewport;
+            part = part.parentElement
+          ) {
+            next.add(part)
+            tail.add(part)
+          }
+        }
+        for (
+          let parent: Element | null = messages;
+          parent && parent !== viewport;
+          parent = parent.parentElement
+        ) {
+          for (let sibling = parent.previousElementSibling; sibling; sibling = sibling.previousElementSibling)
+            next.add(sibling)
+        }
+        if (!locate) viewport.addEventListener('scroll', schedule, { passive: true })
+      } else {
+        if (locate) viewport.removeEventListener('scroll', schedule)
+        elements = undefined
+        locate = undefined
+      }
+      for (const element of observed) if (!next.has(element)) resize?.unobserve(element)
+      for (const element of next) if (!observed.has(element)) resize?.observe(element)
+      observed = next
+    }
+    const refresh = () => {
+      if (!anchors) return
+      if (dirty) messages = viewport.querySelector<HTMLElement>(MESSAGES)
+      const pane = viewport.getBoundingClientRect()
+      const box = messages?.getBoundingClientRect()
+      width = box?.width ?? 0
+      gutter = box ? box.left - pane.left : RAIL_MIN_GUTTER
+      const paneHeight = viewport.clientHeight
+      const hidden =
+        !viewport.getClientRects().length ||
+        railHidden({ count: anchors.length, viewportWidth: window.innerWidth, gutter })
+      setLayout((previous) =>
+        previous.hidden === hidden && previous.paneHeight === paneHeight ? previous : { hidden, paneHeight },
+      )
+      if (dirty || hidden !== (elements === undefined)) bind(!hidden, anchors)
+      dirty = false
+      if (elements) {
+        locate = turnLocator(promptTops(elements, pane.top - viewport.scrollTop))
+        follow()
+      }
+    }
+    const resize =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver((changes) => {
+            // Growth at or after the last prompt also resizes its wrappers, but moves no prompts.
+            if (
+              !dirty &&
+              changes.some(({ target }) => tail.has(target)) &&
+              changes.every(({ target }) => target === messages || tail.has(target))
+            ) {
+              const box = messages?.getBoundingClientRect()
+              if (
+                !box ||
+                (box.width === width && box.left - viewport.getBoundingClientRect().left === gutter)
+              )
+                return
+            }
+            refresh()
+          })
+        : undefined
+    const mutations = new MutationObserver((records) => {
+      if (!records.some((record) => affectsLayout(record, viewport, messages))) return
+      dirty = true
+      schedule()
+    })
+    mutations.observe(viewport, {
+      subtree: true,
+      childList: true,
+      attributeFilter: [
+        'data-turn-id',
+        'data-node-id',
+        'data-agnes-conversation-messages',
+        'class',
+        'style',
+        'hidden',
+      ],
+    })
+    syncEntries.current = (next) => {
+      if (
+        next.length === anchors?.length &&
+        next.every(({ anchor }, index) => {
+          const previous = anchors?.[index]
+          return previous?.attribute === anchor.attribute && previous.value === anchor.value
+        })
+      )
+        return
+      anchors = next.map(({ anchor }) => anchor)
+      dirty = true
+      refresh()
+    }
+    window.addEventListener('resize', refresh)
+    return () => {
+      syncEntries.current = undefined
+      mutations.disconnect()
+      resize?.disconnect()
+      window.removeEventListener('resize', refresh)
+      viewport.removeEventListener('scroll', schedule)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [viewport])
+  useLayoutEffect(() => {
+    if (viewport) syncEntries.current?.(entries)
+  }, [viewport, entries])
+  return { current, setCurrent, layout }
+}
+
 /**
  * The prompt navigator: one tick per prompt along the conversation's left edge. Ticks near the
  * pointer lengthen, the hovered one shows a preview card, a click scrolls to that prompt. ⌥↑ / ⌥↓
@@ -116,12 +303,11 @@ export function TurnNav({
 }: TurnNavProps) {
   const language = useDocumentLanguage()
   const entries = useMemo(() => turnNavEntries(nodes, turns), [nodes, turns])
-  const [current, setCurrent] = useState(0)
+  const { current, setCurrent, layout } = useTurnLayout(viewport, entries)
   const [hover, setHover] = useState<number | undefined>(undefined)
   const [pointer, setPointer] = useState<number | undefined>(undefined)
   const [focusWithin, setFocusWithin] = useState(false)
   const [focusIndex, setFocusIndex] = useState<number | undefined>(undefined)
-  const [layout, setLayout] = useState({ hidden: true, paneHeight: 0 })
   // The newest unsaved list and the change that made it. It stays until that change settles: an
   // earlier change's response never replaces it, and only its own failure rolls it back.
   const [optimistic, setOptimistic] = useState<{ version: number; list: readonly string[] } | undefined>(
@@ -140,92 +326,50 @@ export function TurnNav({
   const gap = tickGap(count, layout.paneHeight)
   const pitch = gap + TICK.line
 
-  // Which prompt is being read follows the scroll position.
-  const measure = useCallback(() => {
-    if (!viewport) return
-    const top = viewport.getBoundingClientRect().top
-    const tops = entries.map((entry) => {
-      const element = anchorOf(viewport, entry)
-      return element ? element.getBoundingClientRect().top - top : Number.POSITIVE_INFINITY
-    })
-    setCurrent(currentTurn(tops, viewport.clientHeight))
-  }, [viewport, entries])
-  useLayoutEffect(() => {
-    if (!viewport) return
-    measure()
-    let frame = 0
-    const onScroll = () => {
-      if (frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        measure()
-      })
-    }
-    viewport.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      viewport.removeEventListener('scroll', onScroll)
-      if (frame) cancelAnimationFrame(frame)
-    }
-  }, [viewport, measure])
-
-  // The rail shows only where there is room left of the messages.
-  useLayoutEffect(() => {
-    if (!viewport) return
-    const update = () => {
-      const messages = viewport.querySelector<HTMLElement>('[data-agnes-conversation-messages]')
-      const gutter = messages
-        ? messages.getBoundingClientRect().left - viewport.getBoundingClientRect().left
-        : RAIL_MIN_GUTTER
-      const hidden = railHidden({ count, viewportWidth: window.innerWidth, gutter })
-      const paneHeight = viewport.clientHeight
-      setLayout((previous) =>
-        previous.hidden === hidden && previous.paneHeight === paneHeight ? previous : { hidden, paneHeight },
-      )
-    }
-    update()
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : undefined
-    observer?.observe(viewport)
-    window.addEventListener('resize', update)
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener('resize', update)
-    }
-  }, [viewport, count])
-
   const go = useCallback(
     (index: number) => {
       const entry = entries[index]
       if (!viewport || !entry) return
       if (scrollToTurn(viewport, entry)) setCurrent(index)
     },
-    [viewport, entries],
+    [viewport, entries, setCurrent],
   )
 
   // ⌥↑ / ⌥↓: previous / next prompt. ⌥↑ inside a long answer first returns to its own prompt.
-  useEffect(() => {
-    if (!viewport) return
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented) return
+  const handleKey = useRef<(event: globalThis.KeyboardEvent) => void>()
+  useLayoutEffect(() => {
+    handleKey.current = (event) => {
+      if (
+        !viewport ||
+        !event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.defaultPrevented
+      )
+        return
       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
       if (editable(event.target) || viewport.getClientRects().length === 0 || entries.length === 0) return
       event.preventDefault()
       const up = event.key === 'ArrowUp'
-      const here = entries[current]
-      const anchor = here && anchorOf(viewport, here)
-      const above = anchor
-        ? anchor.getBoundingClientRect().top < viewport.getBoundingClientRect().top - 4
-        : false
-      if (up && above) return go(current)
-      const next = current + (up ? -1 : 1)
+      const anchors = entries.map(({ anchor }) => anchor)
+      const elements = promptElements(viewport.querySelectorAll<HTMLElement>(ROWS), anchors)
+      const tops = promptTops(elements, viewport.getBoundingClientRect().top)
+      const here = currentTurn(tops, viewport.clientHeight)
+      if (up && (tops[here] ?? Infinity) < -4) return go(here)
+      const next = here + (up ? -1 : 1)
       if (next < 0) {
         if (hasEarlier) loadEarlier?.()
         return
       }
       if (next < entries.length) go(next)
     }
+  }, [viewport, entries, go, hasEarlier, loadEarlier])
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => handleKey.current?.(event)
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [viewport, entries, current, go, hasEarlier, loadEarlier])
+  }, [])
 
   useEffect(() => () => clearTimeout(hideTimer.current), [])
 
