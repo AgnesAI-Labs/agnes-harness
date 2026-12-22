@@ -10,6 +10,19 @@
   :root:not(.dark) .sidebar .sidebar-section > .workspace-heading-row .workspace-heading {
     color: var(--agnes-text-tertiary);
   }
+  :root:not(.dark) .plugins-page-tabs .agh-scroll-tabs-list > button[role="tab"]:not([aria-selected="true"], :hover) {
+    color: var(--agnes-text-sidebar);
+  }
+  :root:not(.dark) .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
+    :is([data-testid="plugin-filter"], .plugin-source-filter > select):not(:disabled, :hover, :focus-visible, [aria-expanded="true"], [data-filtered="true"]) {
+    color: var(--agnes-text-sidebar);
+  }
+  :root:not(.dark) .plugins-page-panel[data-plugin-tab="plugins"] .plugin-row .agh-list-row-heading
+    :is(h3, .agh-list-row-title),
+  :root:not(.dark) .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card
+    :is(h3, .plugins-page-card-title) {
+    color: var(--agnes-text-primary);
+  }
   :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
     --agnes-new-conversation-canvas: #f7f7f7;
     --agnes-new-conversation-input-line: #bdeaff;

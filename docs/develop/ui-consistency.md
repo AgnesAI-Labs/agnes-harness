@@ -253,7 +253,7 @@ The expanded desktop sidebar follows the 288px reference: 16px horizontal gutter
 
 In the default light theme, sidebar conversation and folder names use `#424656`, and section headings such as Projects use `#888A94`. Conversation names and section headings use 13px regular with 150% line height. Folder names use 13px medium with a 16px line height.
 
-Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. Full-width desktop tabs and search share a grid row; narrow layouts wrap the existing filters without changing search, switch or menu behavior.
+Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. At full desktop width, tabs, filters and search stay at the top of the shared page scrollport over an opaque row on both plugin catalogs. Narrow layouts wrap the existing filters without changing search, switch or menu behavior.
 
 Plugin marketplace cards use the same 776px content cap, with three columns at full width and fewer columns as space shrinks. Card insets and both grid gaps are 16px; icon/title gaps are 12px, card section gaps 16px, and capability/version and version/chevron gaps 4px. Existing catalog data, filters, version disclosures, installation and error actions retain their owners.
 
