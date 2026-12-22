@@ -156,6 +156,10 @@ export function createComposerController(
     renderControls()
   })
   function renderControls(): void {
+    renderControlState('all')
+  }
+
+  function renderControlState(scope: 'all' | 'draft'): void {
     const remoteOrigin = selectedRemoteOrigin()
     const workbench: WorkbenchContext = {
       terminalBackend: {
@@ -637,7 +641,7 @@ export function createComposerController(
       },
     })
     context.composerRuntime.render(composerView)
-    context.updateSidebar()
+    if (scope === 'all') context.updateSidebar()
     if (context.sessionPending) {
       context.topbarRuntime.setStatus(context.t('topbar.preparing'), 'loading')
     }
@@ -661,7 +665,7 @@ export function createComposerController(
       // The current draft stays in the composer and is retained in memory on a switch.
     }
     if (mainDraft) resumeDeferredReturns()
-    renderControls()
+    renderControlState('draft')
   }
 
   return {

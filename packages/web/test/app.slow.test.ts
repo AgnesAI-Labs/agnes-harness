@@ -4325,6 +4325,36 @@ describe('sidebar recency', () => {
     await vi.waitFor(() => expect(order()).toContain('manual'))
     expect(new URL(location.href).searchParams.get('session')).toBe('old')
     expect(document.getElementById('task-title')?.textContent).toBe('旧任务')
+    const selected = () =>
+      document.querySelector<HTMLElement>('#sessions [aria-current="page"]')?.dataset.session
+    const newButton = () => document.getElementById('new') as HTMLButtonElement
+    expect(selected()).toBe('old')
+    expect(newButton().disabled).toBe(false)
+
+    const pendingLoad = deferred<{ session: SessionDouble; offPermission: ReturnType<typeof vi.fn> }>()
+    binding.loadWebSession.mockImplementationOnce(() => pendingLoad.promise)
+    document.querySelector<HTMLButtonElement>('#sessions [data-session="other"]')?.click()
+    await vi.waitFor(() => expect(newButton().disabled).toBe(true))
+    const other = session('other', async () => idleTimeline('other', { route: 'local', id: 'model-a' }))
+    pendingLoad.resolve({ session: other, offPermission: vi.fn() })
+    await vi.waitFor(() => {
+      expect(selected()).toBe('other')
+      expect(newButton().disabled).toBe(false)
+    })
+
+    const send = document.getElementById('send') as HTMLButtonElement
+    const prompt = document.getElementById('prompt') as HTMLTextAreaElement
+    expect(send.disabled).toBe(true)
+    editPrompt('继续讨论')
+    expect(send.disabled).toBe(false)
+    prompt.setSelectionRange(2, 2)
+    prompt.dispatchEvent(new Event('select', { bubbles: true }))
+    expect(selected()).toBe('other')
+    expect(send.disabled).toBe(false)
+    expect(newButton().disabled).toBe(false)
+    editPrompt('')
+    expect(send.disabled).toBe(true)
+    expect(selected()).toBe('other')
   })
 })
 
