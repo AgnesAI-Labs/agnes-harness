@@ -69,13 +69,15 @@ export function createPluginStreamBroker(options: {
   const registrations = new Map<string, StreamRegistration>()
   const tickets = new Map<string, Ticket>()
   const registrationReleases = new Set<() => void>()
-  const connections = new Set<{
+  type Connection = {
     bindingDigest?: string
     principal: StreamPrincipal
     socket: StreamSocket
     channel?: Channel
     stop(): void
-  }>()
+  }
+  const connections = new Set<Connection>()
+  const connectionsByProfile = new Map<string, Set<Connection>>()
   const rates = new Map<string, { start: number; count: number }>()
   const media = new Map<string, { start: number; bytes: number }>()
   const pendingBindings = new Map<() => void, string>()
@@ -268,9 +270,11 @@ export function createPluginStreamBroker(options: {
     },
     connect(principal: StreamPrincipal, socket: StreamSocket) {
       sweep()
-      const own = [...connections].filter((c) => actorKey(c.principal) === actorKey(principal)).length
-      const profile = [...connections].filter((c) => c.principal.profileId === principal.profileId).length
-      if (closed || principal.signal.aborted || own >= 8 || profile >= 32 || connections.size >= 1024) {
+      const { profileId, subject } = principal
+      const group = connectionsByProfile.get(profileId) ?? new Set<Connection>()
+      let own = 0
+      for (const c of group) if (c.principal.subject === subject) own++
+      if (closed || principal.signal.aborted || own >= 8 || group.size >= 32 || connections.size >= 1024) {
         socket.close(1013, 'overloaded')
         throw new PluginStreamError('OVERLOADED')
       }
@@ -278,13 +282,7 @@ export function createPluginStreamBroker(options: {
       let expiry: ReturnType<typeof setTimeout> | undefined
       const helloTimer = setTimeout(() => stop('expired', 1008), 5000)
       helloTimer.unref?.()
-      const connection: {
-        principal: StreamPrincipal
-        bindingDigest?: string
-        socket: StreamSocket
-        channel?: Channel
-        stop(): void
-      } = {
+      const connection: Connection = {
         principal,
         socket,
         stop: () => stop('closed'),
@@ -296,6 +294,8 @@ export function createPluginStreamBroker(options: {
         if (expiry) clearTimeout(expiry)
         principal.signal.removeEventListener('abort', revoked)
         connections.delete(connection)
+        group.delete(connection)
+        if (group.size === 0) connectionsByProfile.delete(profileId)
       }
       function stop(reason: string, code = 1000): void {
         if (ended) return
@@ -310,6 +310,8 @@ export function createPluginStreamBroker(options: {
       }
       principal.signal.addEventListener('abort', revoked, { once: true })
       connections.add(connection)
+      if (group.size === 0) connectionsByProfile.set(profileId, group)
+      group.add(connection)
       return {
         receive(bytes: Uint8Array, binary: boolean): void {
           if (ended) return
@@ -353,10 +355,11 @@ export function createPluginStreamBroker(options: {
             signal,
             assertCurrent: () => assertTicket(ticket, principal),
             now,
-            profileBuffered: () =>
-              [...connections]
-                .filter((c) => c.principal.profileId === principal.profileId && c.channel)
-                .reduce((n, c) => n + c.socket.bufferedAmount, 0),
+            profileBuffered() {
+              let bytes = 0
+              for (const c of group) if (c.channel) bytes += c.socket.bufferedAmount
+              return bytes
+            },
             mediaBudget(bytes) {
               const rate = media.get(principal.profileId) ?? { start: now(), bytes: 0 }
               if (now() - rate.start >= 1000) {
