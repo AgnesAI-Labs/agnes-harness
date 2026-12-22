@@ -1,11 +1,17 @@
 import { realpathSync } from 'node:fs'
+import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JobsPort, SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import { MemoryTickets } from '@agnes/daemon-foundation/storage/lister'
-import { MemorySessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import {
+  MemorySessionPrincipalOwnership,
+  SessionPrincipalOwnershipIndex,
+} from '@agnes/daemon-foundation/storage/session-ownership'
 import { withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
 import { sessionKey as canonicalSessionKey } from '@agnes/host'
 import type { EventEnvelope } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
+import { registerSessionList } from '../src/local/methods/session-list.js'
 import { openTestHost } from './host.js'
 
 const initialize = {
@@ -476,6 +482,125 @@ describe('authenticated session ownership RPC guard', () => {
       await h.close()
     }
   })
+
+  it('limits list reads to verified candidates and distinguishes an empty page from unavailable selection', async () => {
+    const h = await openTestHost()
+    const tables = sqliteTables()
+    const table = tables.table('session_principal_ownership')
+    const ownership = new SessionPrincipalOwnershipIndex(table)
+    const endpoints: LocalEndpoint[] = []
+    const read = (sessionOwnership?: SessionPrincipalOwnershipIndex | MemorySessionPrincipalOwnership) => {
+      const ep = new LocalEndpoint({ clock: Date.now, principalId: 'owner' })
+      endpoints.push(ep)
+      ep.conn.initialized = true
+      registerSessionList(ep, {
+        workspaces: h.workspaces,
+        ...(sessionOwnership ? { sessionOwnership } : {}),
+        sessionPageCandidates: (principal, query) => {
+          expect(principal).toBe('owner')
+          if (query.q === 'failure') throw new Error('storage failed')
+          if (query.q === 'fallback') return undefined
+          if (query.q === 'empty') return []
+          return ['foreign', 'pending', 'missing', 'own', 'own']
+        },
+        lister: {
+          async list({ sessionIds = [] }) {
+            const ids = sessionIds.includes('outside') ? sessionIds : [...sessionIds, 'outside']
+            return { items: [...ids, 'foreign'].map(meta) }
+          },
+        },
+      })
+      return (text: string) =>
+        ep.handle({ jsonrpc: '2.0', id: 2, method: '_agnes/v1/session.list', params: { q: { text } } })
+    }
+    try {
+      for (const key of ['own', 'outside', 'foreign', 'pending']) {
+        const principal = key === 'foreign' ? 'other' : 'owner'
+        ownership.bindNew(key, principal)
+        if (key !== 'pending') ownership.activateNew(key, principal)
+      }
+      const list = read(ownership)
+      await expect(list('page')).resolves.toMatchObject({ result: { items: [meta('own')] } })
+      await expect(list('empty')).resolves.toMatchObject({ result: { items: [] } })
+      await expect(list('fallback')).resolves.toMatchObject({
+        result: { items: [meta('outside'), meta('own')] },
+      })
+      const denied = { error: { data: { code: 'CAPABILITY_DENIED' } } }
+      await expect(list('failure')).resolves.toMatchObject(denied)
+      await expect(read()('failure')).resolves.toMatchObject({ result: { items: [] } })
+      const memory = new MemorySessionPrincipalOwnership()
+      memory.bindNew('own', 'owner')
+      memory.activateNew('own', 'owner')
+      await expect(read(memory)('failure')).resolves.toMatchObject({ result: { items: [meta('own')] } })
+      table.exec(
+        "UPDATE session_principal_ownership SET reservation_kind = 'broken' WHERE session_id = 'outside'",
+      )
+      await expect(list('empty')).resolves.toMatchObject(denied)
+    } finally {
+      await Promise.all(endpoints.map((ep) => ep.close()))
+      await tables.close()
+      await h.close()
+    }
+  })
+
+  it.each(['withdraw', 'withdraw-cursor', 'outside-cursor', 'corrupt', 'corrupt-empty'])(
+    'rechecks ownership during a custom list read: %s',
+    async (change) => {
+      const h = await openTestHost()
+      const tables = sqliteTables()
+      const table = tables.table('session_principal_ownership')
+      const ownership = new SessionPrincipalOwnershipIndex(table)
+      for (const key of ['own-key', 'keeping', 'foreign', 'pending']) {
+        const principal = key === 'foreign' ? 'other' : 'owner'
+        ownership.bindNew(key, principal)
+        if (key !== 'pending') ownership.activateNew(key, principal)
+      }
+      const endpoint = h.endpoint({
+        identity: { principalId: 'owner', authKind: 'jwt', credentialKind: 'jwt' },
+        sessionOwnership: ownership,
+        lister: {
+          async list(query) {
+            expect(query).not.toHaveProperty('principalId')
+            const ids = query.sessionIds ?? []
+            if (!ids.includes('own-key')) return { items: ids.map(meta) }
+            expect(ids).toEqual(['keeping', 'own-key'])
+            if (change === 'outside-cursor') return { items: [meta('foreign')], cursor: 'opaque' }
+            if (change.startsWith('corrupt')) {
+              table.exec(
+                "UPDATE session_principal_ownership SET reservation_kind = 'broken' WHERE session_id = 'own-key'",
+              )
+              return { items: change === 'corrupt-empty' ? [] : ids.map(meta) }
+            }
+            ownership.withdraw('own-key', 'owner')
+            if (change === 'withdraw-cursor')
+              return { items: ids.map(meta), cursor: JSON.stringify(['time', 'own-key']) }
+            ownership.activateNew('pending', 'owner')
+            return { items: [...ids, 'foreign', 'pending'].map(meta) }
+          },
+        },
+      })
+      try {
+        await endpoint.handle(initialize)
+        const read = () =>
+          endpoint.handle({ jsonrpc: '2.0', id: 2, method: '_agnes/v1/session.list', params: {} })
+        const response = await read()
+        const kept = { result: { items: [meta('keeping')] } }
+        if (change === 'withdraw') expect(response).toMatchObject(kept)
+        else {
+          expect(response).toMatchObject({
+            error: { data: { code: 'CAPABILITY_DENIED', reason: 'session owner unavailable' } },
+          })
+          expect(JSON.stringify(response)).not.toContain('own-key')
+          expect(JSON.stringify(response)).not.toContain('foreign')
+          if (change === 'withdraw-cursor') await expect(read()).resolves.toMatchObject(kept)
+        }
+      } finally {
+        await endpoint.close()
+        await tables.close()
+        await h.close()
+      }
+    },
+  )
 
   it('fills owner-scoped list pages without exposing or counting foreign rows', async () => {
     const h = await openTestHost()

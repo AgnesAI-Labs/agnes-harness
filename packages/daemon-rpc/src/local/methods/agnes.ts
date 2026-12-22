@@ -40,7 +40,6 @@ import {
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
-  type SessionListParams,
   type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
   type SessionProjectUIParams,
@@ -84,6 +83,7 @@ import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
 import { registerSessionBtw } from './session-btw.js'
 import { registerSessionGrants } from './session-grants.js'
+import { registerSessionList } from './session-list.js'
 import { dispatchToolFilter, registerSessionSwitches } from './session-switches.js'
 import { registerSessionUndo, undoOf, undoResultFromFact } from './session-undo.js'
 import { registerToolRecordReads } from './tool-records.js'
@@ -103,6 +103,10 @@ export type AgnesContext = LocalContext & {
   schedules?: SchedulesPort
   directory?: DirectoryPort
   lister?: SessionLister
+  sessionPageCandidates?: (
+    principalId: string,
+    query: Omit<Parameters<SessionLister['list']>[0], 'sessionIds'>,
+  ) => readonly string[] | undefined
   sidebarSessions?: SidebarSessionPort
   /** Running and waiting sessions by owner, read from every session's ledger rows (session.activity). */
   sessionActivity?: { list(principalId: string): import('@agnes/protocol').SessionActivityResult }
@@ -1158,9 +1162,6 @@ export function registerAgnes(
     rememberProjection(c.conn, key, current)
     return { kind: 'replace', timeline: current }
   })
-  // `cx.lister` is declared optional on `AgnesContext` only because nothing outside this package's
-  // own `createLocalEndpoint` constructs one directly; that one always supplies a `RegistryLister`
-  // default (`index.ts`), so the guard below is defensive, not a real production path.
   ep.register('_agnes/v1/session.activity', async (_params, c) =>
     cx.sessionActivity ? cx.sessionActivity.list(c.conn.principalId) : { items: [] },
   )
@@ -1168,57 +1169,7 @@ export function registerAgnes(
     if (!cx.sidebarSessions) throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_SIDEBAR_UNAVAILABLE' })
     return cx.sidebarSessions.groups(c.conn.principalId)
   })
-  ep.register('_agnes/v1/session.list', async (params, c) => {
-    const p = params as SessionListParams
-    if ('sidebar' in p) {
-      if (!cx.sidebarSessions) throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_SIDEBAR_UNAVAILABLE' })
-      return cx.sidebarSessions.list(c.conn.principalId, {
-        groupId: p.sidebar.groupId,
-        ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
-        ...(p.limit !== undefined ? { limit: p.limit } : {}),
-      })
-    }
-    if (!cx.lister) throw rpcError('INTERNAL_ERROR', { code: 'NO_LISTER' })
-    // `text` wins over `prefix` because the internal lister has one free-text key query. cwd remains
-    // separate and exact: every implementation either has a recorded session workspace or returns
-    // no match, never silently widens the query to every session.
-    const q = p.q?.text ?? p.q?.prefix
-    // Sessions are bound to the workspace session/new canonicalized, so the filter is canonicalized the
-    // same way (a symlink or trailing-slash spelling finds them). A path that no longer resolves, such as
-    // a deleted workspace, is still compared as given against the paths its sessions were bound to.
-    const typed = p.q?.cwd
-    const resolved = typed ? await cx.workspaces.validate(typed).catch(() => undefined) : undefined
-    const cwd = resolved?.path ?? typed
-    let sessionIds: readonly string[]
-    try {
-      sessionIds = cx.sessionOwnership?.activeSessionIds(c.conn.principalId) ?? []
-    } catch {
-      throw rpcError('CAPABILITY_DENIED', {
-        method: 'session.list',
-        reason: 'session owner unavailable',
-      })
-    }
-    const r = await cx.lister.list({
-      ...(p.includePromptTitles !== undefined ? { includePromptTitles: p.includePromptTitles } : {}),
-      ...(q !== undefined ? { q } : {}),
-      ...(cwd !== undefined ? { cwd } : {}),
-      ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
-      ...(p.limit !== undefined ? { limit: p.limit } : {}),
-      sessionIds,
-    })
-    const scope = new Set(sessionIds)
-    return {
-      items: r.items
-        .filter((item) => scope.has(item.sessionId))
-        .map((item) => {
-          const fork = cx.sessionOwnership?.lineage(item.sessionId)
-          const extra = cx.workspaces.extraRoots(item.sessionId)
-          const listed = extra.length > 0 ? { ...item, additionalDirectories: [...extra] } : item
-          return fork ? { ...listed, parent: fork.parent, forkAt: fork.forkAt } : listed
-        }),
-      ...(r.cursor !== undefined ? { next: r.cursor } : {}),
-    }
-  })
+  registerSessionList(ep, cx)
   ep.register('_agnes/v1/session.fork', async (params, c) => {
     const p = params as { sessionId: string; at: number; childKey?: string; additionalDirectories?: string[] }
     requireOwner('session.fork', p.sessionId, c)

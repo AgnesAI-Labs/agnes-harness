@@ -118,8 +118,22 @@ it('forks a session into one that can read an added directory, leaving the paren
 
     const listed = await sdk.session.list({ limit: 10 })
     const byId = new Map(listed.items.map((item) => [item.sessionId, item]))
-    expect(byId.get(child.id)?.additionalDirectories).toEqual([extra])
+    expect(byId.get(child.id)).toMatchObject({
+      parent: parent.id,
+      forkAt: at,
+      additionalDirectories: [extra],
+    })
     expect(byId.get(parent.id)).not.toHaveProperty('additionalDirectories')
+    const q = { cwd: `${workspace}/`, prefix: 'no-match', text: 'agnes:' }
+    const first = await sdk.session.list({ q, limit: 1 })
+    expect(first.items).toEqual(listed.items.slice(0, 1))
+    if (first.next === undefined) throw new Error('expected a second session page')
+    const second = await sdk.session.list({ q, limit: 1, cursor: first.next })
+    expect(second.items).toEqual(listed.items.slice(1))
+    expect(second.next).toBeUndefined()
+    await expect(sdk.session.list({ cursor: 'bad' })).rejects.toMatchObject({
+      data: { code: 'INVALID_PARAMS' },
+    })
 
     await expect(child.prompt(`read ${secret}`)).resolves.toMatchObject({ reason: 'completed' })
     await expect(parent.prompt(`read ${secret}`)).resolves.toMatchObject({ reason: 'completed' })
@@ -132,6 +146,16 @@ it('forks a session into one that can read an added directory, leaving the paren
     expect(log[0]).toMatchObject({ isError: false })
     expect(log[0]?.text).toContain('library-marker-7341')
     expect(log[1]).toMatchObject({ isError: false, text: 'FS_ERROR:E_FS_DENIED' })
+
+    const empty = { q: { text: 'no-match' } }
+    await expect(sdk.session.list(empty)).resolves.toEqual({ items: [] })
+    tables.table('session_principal_ownership').exec(
+      `INSERT INTO session_principal_ownership (session_id, principal_id, reservation_kind, reservation_state)
+       SELECT 'broken', principal_id, 'broken', 'active' FROM session_principal_ownership WHERE session_id = ?`,
+      [parent.id],
+    )
+    for (const params of [empty, { cursor: 'bad' }])
+      await expect(sdk.session.list(params)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
   } finally {
     await sdk.close()
     await sup.close()

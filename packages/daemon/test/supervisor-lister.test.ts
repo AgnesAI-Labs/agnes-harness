@@ -2,6 +2,7 @@ import { ok } from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SessionPrincipalOwnershipIndex } from '@agnes/daemon-foundation/storage/session-ownership'
 import {
   SessionPreferencesStore,
   withSessionPreferences,
@@ -11,6 +12,7 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { EventEnvelope } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { MemorySessionWorkspaces, SessionWorkspaceIndex } from '../src/storage/lister.js'
+import { sessionPageCandidates } from '../src/supervisor/registry-facade.js'
 import { supervisorLister } from '../src/supervisor/supervisor.js'
 
 // No live workers: every row comes from the durable workspace projection.
@@ -184,14 +186,31 @@ describe('supervisorLister', () => {
         metadata: (key) => durable.metadata(key),
       })
       const sessionIds = ['demo', 'a%_other', 'b%_One', 'e%_Two', 'failed', 'a-live', 'z-empty', 'zz-live']
+      const ownership = new SessionPrincipalOwnershipIndex(t)
+      for (const key of [...sessionIds, 'foreign', 'renamed']) {
+        const principal = key === 'foreign' ? 'other' : 'owner'
+        ownership.bindNew(key, principal)
+        if (key !== 'renamed') ownership.activateNew(key, principal)
+      }
+      const candidates = sessionPageCandidates(live, durable)
+      expect(candidates('unknown', {})).toEqual([])
+      expect(candidates('other', {})).toEqual(['foreign'])
+      expect(candidates('owner', { q: '%_', cwd: '/repo', limit: 1 })).toEqual(['b%_One', 'e%_Two'])
+      expect(candidates('owner', { q: 'live', cwd: '/repo' })).toEqual([])
+      expect(candidates('owner', { cursor: 'bad' })).toBeUndefined()
+      expect(candidates('owner', { q: 'demo\0' })).toBeUndefined()
       const query = { sessionIds, limit: 2 }
       const seen: string[] = []
       let cursor: string | undefined
       do {
-        const request = { ...query, ...(cursor ? { cursor } : {}) }
-        const expectedPage = await reference.list(request)
+        const request = { limit: 2, ...(cursor ? { cursor } : {}) }
+        const expectedPage = await reference.list({ ...request, sessionIds })
+        expect(await listing.list({ ...request, sessionIds })).toEqual(expectedPage)
+        const keys = candidates('owner', request)
+        ok(keys, 'Expected indexed session candidates')
+        expect(keys).toEqual(sessionIds.slice(seen.length, seen.length + 3))
         status.mockClear()
-        const page = await listing.list(request)
+        const page = await listing.list({ ...request, sessionIds: ownership.activePageIds('owner', keys) })
         expect(page).toEqual(expectedPage)
         const ids = page.items.map((row) => row.sessionId)
         expect(new Set(status.mock.calls.map(([key]) => key))).toEqual(

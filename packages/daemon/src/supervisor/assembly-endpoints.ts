@@ -64,7 +64,7 @@ import { feedbackPorts } from './feedback-ports.js'
 import { registerOwnerInputReview } from './managed-input-review.js'
 import { registerManagedWorkspaceGrants } from './managed-workspace-grants.js'
 import { registerPluginRuntimeIngress } from './plugin-runtime-ingress.js'
-import { activateForkBeforeStart, activateForkOwnership } from './registry-facade.js'
+import { activateForkBeforeStart, activateForkOwnership, sessionPageCandidates } from './registry-facade.js'
 import { detachArchivedSessionChannels, registerSessionMethods } from './session-methods.js'
 import { telemetrySurface } from './telemetry/wire.js'
 import { workspaceDeployments } from './workspace-deployments.js'
@@ -247,6 +247,9 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     ...(selectedJobs ? { jobs: selectedJobs } : {}),
     ...(schedules ? { schedules } : {}),
     lister,
+    ...(state.jobTables && !o.ports?.lister
+      ? { sessionPageCandidates: sessionPageCandidates(supervisorRegistry, state.workspaces) }
+      : {}),
     ...(o.ports?.directory ? { directory: o.ports.directory } : {}),
     resolveActor,
     ...(o.ports?.verifyApprovalSource ? { verifyApprovalSource: o.ports.verifyApprovalSource } : {}),

@@ -154,6 +154,8 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 当 `session.list` 返回 `next` 时，将其原样作为 `cursor` 传入即可获取下一页。无论是否指定 `sidebar`，这两个字段的长度上限都是 4096 个字符。
 
+未指定 `sidebar` 时，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，服务器即使对空页也会拒绝请求。
+
 ## 会话书签
 
 会话把书签过的用户提问和其他展示偏好存在一起，所以各台设备看到同一份列表。`client.session.setBookmarks(sessionId, bookmarks)`（`_agnes/v1/session.bookmarks.set`，参数 `{ sessionId, bookmarks: string[] }`）整体替换列表，返回 `SessionPreferences`：

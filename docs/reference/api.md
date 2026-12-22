@@ -168,6 +168,8 @@ A `session` grant is an "allow for this session" answer still in force; an `alwa
 
 When `session.list` returns `next`, pass it unchanged as `cursor` to fetch the next page. Both fields accept up to 4096 characters, with or without `sidebar`.
 
+Without `sidebar`, the server checks session ownership for the signed-in account before paging and again before returning the page. If the account loses access to a session during the read, the server omits that session when the page has no continuation cursor. If the page has a continuation cursor, the server instead returns `CAPABILITY_DENIED` without any rows or cursor. Request the same page again to read the current list. If the ownership store fails or contains invalid active records for this account, the server rejects even an empty page.
+
 ## Session bookmarks
 
 A session keeps a list of bookmarked user prompts with its other presentation preferences, so every device sees the same list. `client.session.setBookmarks(sessionId, bookmarks)` (`_agnes/v1/session.bookmarks.set`, params `{ sessionId, bookmarks: string[] }`) replaces the whole list and returns `SessionPreferences`:

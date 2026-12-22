@@ -305,6 +305,32 @@ export async function activateForkOwnership(
 
 const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
+type PageQuery = Omit<Parameters<SessionLister['list']>[0], 'sessionIds'>
+
+function activityWindow(q: PageQuery) {
+  const limit = Math.min(500, Math.max(1, q.limit ?? 50))
+  const after = recencyCursor(q.cursor)
+  return { limit, filters: { q: q.q, cwd: q.cwd, after, limit: limit + 1 } }
+}
+
+export function sessionPageCandidates(
+  registry: Pick<SupervisorRegistry, 'keys'>,
+  workspaces: Pick<SessionWorkspacePort, 'activityPage'>,
+) {
+  return (principalId: string, q: PageQuery) => {
+    let window: ReturnType<typeof activityWindow>
+    try {
+      window = activityWindow(q)
+    } catch {
+      // Let the ordinary list path validate ownership before reporting a malformed cursor.
+      return undefined
+    }
+    return workspaces
+      .activityPage?.({ ...window.filters, principalId, scope: undefined, live: registry.keys() })
+      ?.map(({ key }) => key)
+  }
+}
+
 export function supervisorLister(
   registry: SupervisorRegistry,
   workspaces: Pick<SessionWorkspacePort, 'keys' | 'metadata' | 'activityPage'> &
@@ -312,12 +338,12 @@ export function supervisorLister(
 ): SessionLister {
   return {
     async list(q) {
-      const limit = Math.min(500, Math.max(1, q.limit ?? 50))
+      const { limit, filters } = activityWindow(q)
       const scope = q.sessionIds ? new Set(q.sessionIds) : undefined
-      const after = recencyCursor(q.cursor)
       if (scope?.size === 0) return { items: [] }
+      const { after } = filters
       const live = registry.keys()
-      const indexed = workspaces.activityPage?.({ scope, q: q.q, cwd: q.cwd, after, limit: limit + 1, live })
+      const indexed = workspaces.activityPage?.({ ...filters, scope, live })
       let page: Array<{ key: string; at: string; projected: ReturnType<SessionWorkspacePort['metadata']> }>
       let hasMore: boolean
       if (indexed && (!scope || indexed.every(({ key }) => scope.has(key)))) {
