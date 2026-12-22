@@ -99,7 +99,7 @@ export const Topbar = forwardRef<TopbarHandle, TopbarProps>(function Topbar(
     <div style={{ display: 'contents' }} data-agnes-region-owner="builtin" data-agnes-region-unit="topbar">
       <IconButton
         id="sidebar-toggle"
-        name="menu"
+        name="nav-panel"
         className="sidebar-toggle"
         label={t('sidebar.openNav')}
         aria-expanded="false"

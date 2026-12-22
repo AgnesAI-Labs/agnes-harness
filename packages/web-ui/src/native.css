@@ -120,15 +120,13 @@
   }
 
   @media (max-width: 540px) {
-    button,
-    input,
-    select {
+    :is(button, input, select):not(:where(html[data-agh-desktop-chrome="mac"] .sidebar *)) {
       min-height: 2.75rem;
     }
   }
 
   @media (max-width: 540px) {
-    .icon-button {
+    .icon-button:not(:where(html[data-agh-desktop-chrome="mac"] .sidebar *)) {
       width: 2.75rem;
       min-width: 2.75rem;
       height: 2.75rem;
@@ -137,7 +135,9 @@
   }
 
   @media (max-width: 900px) {
-    body[data-agnes-region="app"] :is(button, select, .agh-disclosure-summary) {
+    body[data-agnes-region="app"] :is(button, select, .agh-disclosure-summary):not(
+      :where(html[data-agh-desktop-chrome="mac"] .sidebar *)
+    ) {
       min-width: 32px;
       min-height: 32px;
     }

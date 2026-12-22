@@ -1,40 +1,94 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { readUiCss, readWebStyleSource } from '../../../tools/web-style-source.mjs'
+import { buildSync } from 'esbuild'
+import { readWebStyleSource, readWebUiStyleSource } from '../../../tools/web-style-source.mjs'
 
 test('aligns the macOS workbench sheet across conversation and sidebar views', async ({ page }) => {
   const web = resolve(import.meta.dirname, '..')
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.setContent(`<!doctype html>
+  await page.route('https://workbench.test/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
     <html data-agh-desktop-chrome="mac">
       <body data-agnes-region="app">
         <header id="agh-desktop-chrome">
           <div class="agh-desktop-caption">
             <button class="agh-desktop-history" aria-label="Back"></button>
-            <button class="agh-desktop-history" aria-label="Forward"></button>
+            <button class="agh-desktop-history" aria-label="Forward" disabled></button>
           </div>
         </header>
         <div id="app-root">
+          <button id="sidebar-backdrop" class="sidebar-backdrop" aria-label="Dismiss sidebar"></button>
           <div class="agh-top-progress" data-active role="progressbar"></div>
           <aside class="sidebar">
+            <hr id="navigation-resize" class="navigation-resize" aria-label="Resize sidebar" aria-orientation="vertical" tabindex="0">
             <div class="sidebar-head">
-              <span>Agnes Harness</span>
-              <span class="agh-tooltip-anchor"><button class="sidebar-close" aria-label="Close sidebar"></button></span>
+              <div class="brand-lockup">
+                <span class="brand-mark-image"></span><span class="brand-wordmark-text">Agnes Harness</span>
+              </div>
+              <span class="agh-tooltip-anchor"><button id="sidebar-close" class="sidebar-close" aria-label="Close sidebar"></button></span>
             </div>
+            <div class="sidebar-actions"><button id="new">New session <kbd>⌘T</kbd></button></div>
             <div class="sidebar-search">
               <span class="agh-tooltip-anchor"><button id="session-search" aria-label="Search"></button></span>
             </div>
+            <div id="sessions">
+              <section class="sidebar-section">
+                <div class="workspace-heading-row">
+                  <button class="agh-btn agh-btn--ghost workspace-heading">Projects</button>
+                  <div class="sidebar-section-tools"><button class="agh-btn--icon">+</button></div>
+                </div>
+                <div class="sidebar-section-body">
+                  <div class="workspace-group is-nested">
+                    <div class="workspace-heading-row">
+                      <button class="agh-btn agh-btn--ghost workspace-heading">Workspace</button>
+                      <div class="workspace-tail" data-has-actions="true">
+                        <span class="workspace-count">1</span>
+                        <div class="workspace-row-actions"><button class="workspace-menu-trigger agh-btn">…</button></div>
+                      </div>
+                    </div>
+                    <div class="workspace-sessions session-conversations">
+                      <div class="session-row">
+                        <div class="ant-conversations-label">
+                          <button class="agh-btn agh-btn--ghost session">Conversation</button>
+                          <div class="session-menu"><button class="agh-btn agh-btn--ghost session-menu-trigger">…</button></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="workspace-group is-nested">
+                    <div class="workspace-heading-row">
+                      <button class="agh-btn agh-btn--ghost workspace-heading">Following project</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div class="sidebar-footer">
+              <span class="agh-tooltip-anchor"><button id="settings" aria-label="Settings"><span>Settings</span></button></span>
+            </div>
           </aside>
           <main id="main-content">
+            <div class="topbar-row">
+              <div class="topbar">
+                <span class="agh-tooltip-anchor">
+                  <button id="sidebar-toggle" class="sidebar-toggle" aria-expanded="true" aria-label="Open sidebar"></button>
+                </span>
+              </div>
+            </div>
             <button id="workbench-action">Workbench action</button>
             <section id="empty-state"></section>
           </main>
         </div>
       </body>
-    </html>`)
+    </html>`,
+    }),
+  )
+  await page.goto('https://workbench.test/')
   await page.addStyleTag({ content: readWebStyleSource(resolve(web, 'public/style.css')) })
-  await page.addStyleTag({ content: readUiCss(resolve(web, '../web-ui/src/components.css')) })
+  await page.addStyleTag({ content: readWebUiStyleSource(resolve(web, '../web-ui/src/tokens.css')) })
   await page.addStyleTag({ content: readFileSync(resolve(web, '../desktop/src/titlebar.css'), 'utf8') })
 
   const sheet = page.locator('#main-content')
@@ -55,13 +109,26 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     const box = await button.boundingBox()
     expect(box && box.x + box.width / 2).toBe(centerX)
     expect(box && box.y + box.height / 2).toBe(31)
-    await button.click({ trial: true })
+    if (name !== 'Forward') await button.click({ trial: true })
   }
 
-  await page.locator('body').evaluate((body) => body.classList.add('sidebar-collapsed'))
-  expect(await sheet.boundingBox()).toMatchObject({ y: 0, height: 800 })
+  const setWideCollapsed = (collapsed: boolean) =>
+    page.locator('body').evaluate((body, value) => {
+      body.classList.toggle('sidebar-collapsed', value)
+      body.querySelector('#sidebar-toggle')?.setAttribute('aria-expanded', String(!value))
+    }, collapsed)
+  await setWideCollapsed(true)
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+  await expect(page.locator('.sidebar')).toBeHidden()
+  await expect(caption.locator('.agh-desktop-history').first()).toBeHidden()
+  await expect(caption.locator('.agh-desktop-history').last()).toBeHidden()
+  const toggle = page.locator('#sidebar-toggle')
+  expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+  await toggle.click({ trial: true })
   expect((await action.boundingBox())?.y).toBeGreaterThanOrEqual(46)
-  await page.locator('body').evaluate((body) => body.classList.remove('sidebar-collapsed'))
+  await setWideCollapsed(false)
+  await expect(toggle).toBeHidden()
+  await expect(caption.getByRole('button', { name: 'Back' })).toBeVisible()
 
   await caption.evaluate((element) => element.setAttribute('hidden', ''))
   expect(await sheet.boundingBox()).toMatchObject({ y: 0, height: 800 })
@@ -82,14 +149,214 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
       expect((await brand.boundingBox())?.y).toBe(captionBottom + 20)
       expect((await action.boundingBox())?.y).toBeGreaterThanOrEqual(captionBottom)
       await expect(caption).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+
+      await setWideCollapsed(true)
+      expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+      expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+      await toggle.click({ trial: true })
+      await setWideCollapsed(false)
     })
   }
 
-  await page.setViewportSize({ width: 900, height: 800 })
-  expect(await sheet.boundingBox()).toMatchObject({ y: 46, height: 754 })
-  expect(await progress.boundingBox()).toMatchObject({ y: 46 })
+  for (const collapsed of [false, true]) {
+    await setWideCollapsed(collapsed)
+    for (const [width, height] of [
+      [900, 600],
+      [1680, 1050],
+      [900, 880],
+      [1280, 800],
+    ]) {
+      await page.setViewportSize({ width, height })
+      const x = collapsed ? 0 : 288
+      expect(await sheet.boundingBox()).toEqual({ x, y: 0, width: width - x, height })
+      await expect(page.locator('.sidebar-backdrop')).toBeHidden()
+      if (collapsed) {
+        await expect(page.locator('.sidebar')).toBeHidden()
+        await expect(caption.locator('.agh-desktop-history').first()).toBeHidden()
+        expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+        await toggle.click({ trial: true })
+      } else {
+        await expect(caption.getByRole('button', { name: 'Back' })).toBeVisible()
+        const collapse = page.getByRole('button', { name: 'Close sidebar' })
+        expect(await collapse.boundingBox()).toEqual({ x: 244, y: 17, width: 28, height: 28 })
+        await collapse.click({ trial: true })
+      }
+    }
+  }
+
+  await setWideCollapsed(false)
+  const [binding] = buildSync({
+    entryPoints: [resolve(web, 'src/shell.ts')],
+    bundle: true,
+    write: false,
+    format: 'iife',
+    globalName: 'sidebarShell',
+  }).outputFiles
+  if (!binding) throw new Error('Missing bundled sidebar binding')
+  await page.addScriptTag({
+    content: `${binding.text}
+    window.bindTestSidebar = () => sidebarShell.bindSidebar(matchMedia('(max-width: 900px)'));
+    window.testSidebar = window.bindTestSidebar();
+  `,
+  })
+  const divider = page.getByRole('separator', { name: 'Resize sidebar' })
+  const bounds = await divider.boundingBox()
+  expect(bounds).toMatchObject({ x: 276, width: 12 })
+  await page.mouse.move(282, 300)
+  await page.mouse.down()
+  await page.mouse.move(600, 300)
+  await expect(divider).toHaveAttribute('aria-valuenow', '420')
+  expect(await sheet.boundingBox()).toEqual({ x: 420, y: 0, width: 860, height: 800 })
+  await page.mouse.move(220, 300)
+  await expect(divider).toHaveAttribute('aria-valuenow', '240')
+  await page.mouse.move(130, 300)
+  await expect(divider).toBeHidden()
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+  await page.mouse.move(330, 300)
+  await expect(divider).toHaveAttribute('aria-valuenow', '336')
+  await page.mouse.up()
+  expect(await page.evaluate(() => localStorage.getItem('agnes.navigation.width.v1'))).toBe('336')
+  await divider.press('End')
+  await expect(divider).toHaveAttribute('aria-valuenow', '420')
+  const sidebarAppearance = () =>
+    page.locator('.sidebar').evaluate((sidebar) => {
+      const brand = sidebar.querySelector('.brand-lockup')
+      const newSession = sidebar.querySelector('#new')
+      const shortcut = newSession?.querySelector('kbd')
+      const settings = sidebar.querySelector('#settings')
+      const settingsLabel = settings?.querySelector('span')
+      if (!brand || !newSession || !shortcut || !settings || !settingsLabel)
+        throw new Error('Missing sidebar appearance fixture')
+      return {
+        brandTile: getComputedStyle(brand, '::before').content,
+        rowHeight: newSession.getBoundingClientRect().height,
+        shortcut: getComputedStyle(shortcut).display,
+        settingsLabel: getComputedStyle(settingsLabel).display,
+        settingsX: settings.getBoundingClientRect().x,
+      }
+    })
+  const expandedAppearance = await sidebarAppearance()
+  expect(expandedAppearance).toMatchObject({
+    brandTile: '""',
+    rowHeight: 28,
+    shortcut: 'none',
+    settingsLabel: 'none',
+  })
+  const resizeGeometry = () =>
+    page.locator('body').evaluate((body) =>
+      Array.from(
+        body.querySelectorAll(
+          '.agh-desktop-history, .workspace-heading, .workspace-count, .session-row, .session-menu-trigger, .session',
+        ),
+      ).map((element) => {
+        const { x, y, width, height } = element.getBoundingClientRect()
+        const { color, opacity, visibility } = getComputedStyle(element)
+        return { x, y, width, height, color, opacity, visibility }
+      }),
+    )
+  const steadyGeometry = await resizeGeometry()
+  for (const [width, height] of [
+    [902, 800],
+    [901, 799],
+    [900, 798],
+    [899, 797],
+    [767, 760],
+    [720, 720],
+    [540, 690],
+    [720, 760],
+    [900, 800],
+    [1280, 800],
+  ]) {
+    await page.setViewportSize({ width, height })
+    expect(await sidebarAppearance()).toEqual(expandedAppearance)
+    expect(await resizeGeometry()).toEqual(steadyGeometry)
+    expect(await sheet.boundingBox()).toEqual({ x: 420, y: 0, width: width - 420, height })
+  }
+  await divider.press('Home')
+  await page.getByRole('button', { name: 'Search' }).click({ trial: true })
+  await page.getByRole('button', { name: 'Close sidebar' }).click({ trial: true })
+  await divider.press('ArrowRight')
+  await expect(divider).toHaveAttribute('aria-valuenow', '248')
+  await page.setViewportSize({ width: 900, height: 600 })
+  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 652, height: 600 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.locator('#sidebar-close').click()
   await page.setViewportSize({ width: 1280, height: 800 })
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
+  await toggle.click()
+  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 1032, height: 800 })
+  await page.addScriptTag({
+    content: `
+    window.testSidebar.dispose();
+    document.body.style.removeProperty('--agh-desktop-sidebar-width');
+    window.testSidebar = window.bindTestSidebar();
+  `,
+  })
+  await expect(divider).toHaveAttribute('aria-valuenow', '248')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+
+  const pauseToggle = () =>
+    page.evaluate(() => {
+      const id = document.body.classList.contains('sidebar-collapsed') ? '#sidebar-toggle' : '#sidebar-close'
+      document.querySelector<HTMLButtonElement>(id)?.click()
+      for (const animation of document.getAnimations()) {
+        if (animation.constructor === Animation) animation.pause()
+      }
+    })
+  await pauseToggle()
+  const body = page.locator('body')
+  const sidebar = page.locator('.sidebar')
+  await expect(body).toHaveAttribute('data-sidebar-motion', '')
+  await expect(sidebar).toBeVisible()
+  expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+  const halfClose = await page.evaluate(() => {
+    const main = document.querySelector('#main-content')
+    const rail = document.querySelector('.sidebar')
+    if (!main || !rail) throw new Error('Missing workbench or sidebar')
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.currentTime = 90
+    }
+    return { main: main.getBoundingClientRect().x, sidebar: rail.getBoundingClientRect().right }
+  })
+  expect(halfClose.main).toBeGreaterThan(0)
+  expect(halfClose.main).toBeLessThan(248)
+  expect(halfClose.sidebar).toBeCloseTo(halfClose.main)
+  expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+  await toggle.click({ trial: true })
+
+  await pauseToggle()
+  expect((await sheet.boundingBox())?.x).toBeCloseTo(halfClose.main, 0)
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.finish()
+    }
+  })
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  expect(await sheet.boundingBox()).toMatchObject({ x: 248, width: 1032 })
+
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
+
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await toggle.click()
+  await page.locator('#sidebar-close').click()
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  await expect(sidebar).toBeHidden()
+  expect(await sheet.boundingBox()).toMatchObject({ x: 0, width: 1280 })
+  await toggle.click()
+
   await page.locator('html').evaluate((element) => element.setAttribute('data-agh-desktop-chrome', 'overlay'))
   expect(await sheet.boundingBox()).toMatchObject({ y: captionBottom, height: 800 - captionBottom })
   expect(await progress.boundingBox()).toMatchObject({ y: captionBottom })
+
+  await page.setViewportSize({ width: 800, height: 800 })
+  await expect(body).toHaveAttribute('data-sidebar-layout', 'drawer')
+  await expect(sidebar).toBeHidden()
+  await toggle.click()
+  await expect(sidebar).toBeVisible()
+  await expect(sheet).toHaveAttribute('inert', '')
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  await expect(sheet).not.toHaveAttribute('inert', '')
 })

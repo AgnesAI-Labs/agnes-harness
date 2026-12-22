@@ -233,9 +233,9 @@ function focusWorkbench() {
   const window = new BrowserWindow({
     title: APP_NAME,
     width: 1280,
-    height: 850,
-    minWidth: 760,
-    minHeight: 540,
+    height: macOS ? 880 : 850,
+    minWidth: macOS ? 900 : 760,
+    minHeight: macOS ? 600 : 540,
     titleBarStyle: 'hidden',
     ...(macOS
       ? { trafficLightPosition: { x: 18, y: 24 } }

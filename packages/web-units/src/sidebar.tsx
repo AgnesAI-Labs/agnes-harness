@@ -338,6 +338,13 @@ const SidebarBuiltin = forwardRef<
   }
   return (
     <div style={{ display: 'contents' }} data-agnes-region-owner="builtin" data-agnes-region-unit="sidebar">
+      <hr
+        id="navigation-resize"
+        className="navigation-resize"
+        tabIndex={0}
+        aria-label={t('sidebar.resizeNav')}
+        aria-orientation="vertical"
+      />
       <div className="sidebar-head">
         <div className="brand-lockup">
           {slots?.brandMark ?? <span className="agnes-mark brand-mark-image" aria-hidden="true" />}

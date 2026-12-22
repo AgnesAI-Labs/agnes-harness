@@ -97,7 +97,7 @@
     body {
       grid-template-columns: minmax(0, 1fr);
     }
-    .sidebar {
+    :where(html:not([data-agh-desktop-chrome="mac"])) .sidebar {
       width: min(19rem, calc(100vw - 2.5rem));
     }
     #transcript-content {

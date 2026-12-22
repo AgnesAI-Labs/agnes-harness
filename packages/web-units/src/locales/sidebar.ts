@@ -4,6 +4,7 @@ import type { LocaleCatalog } from './index.js'
 export const sidebarLocaleCatalog: LocaleCatalog = {
   en: {
     'sidebar.closeNav': 'Close navigation',
+    'sidebar.resizeNav': 'Resize sidebar',
     'sidebar.newSession': 'New conversation',
     'sidebar.sectionHeading': 'Projects',
     'sidebar.sectionHeadingList': 'Sessions',
@@ -28,6 +29,7 @@ export const sidebarLocaleCatalog: LocaleCatalog = {
   },
   'zh-CN': {
     'sidebar.closeNav': '关闭导航',
+    'sidebar.resizeNav': '调整侧栏宽度',
     'sidebar.newSession': '新对话',
     'sidebar.sectionHeading': '项目',
     'sidebar.sectionHeadingList': '会话',

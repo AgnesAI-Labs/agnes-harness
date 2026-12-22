@@ -1,4 +1,10 @@
 @layer app {
+  :root {
+    --agh-desktop-sidebar-width-default: 288px;
+    --agh-desktop-sidebar-width-min: 240px;
+    --agh-desktop-sidebar-width-max: 420px;
+  }
+
   .sidebar {
     min-width: 0;
     display: flex;
@@ -12,6 +18,24 @@
     border-right: 1px solid var(--agnes-line-primary);
     background: var(--agnes-bg-app-sidebar);
     border-right-color: var(--agnes-line-primary);
+  }
+
+  .navigation-resize {
+    display: none;
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: var(--s12);
+    z-index: 1;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .navigation-resize:focus-visible {
+    outline-offset: -2px;
   }
   /* 插槽只承载组件生命周期；会话列表和底部操作仍参与侧栏的纵向 flex 布局。
    必须覆盖到**最内层**的 slot 包装：侧栏实际有 `ui:sidebar` → `sidebar` 两组各两层包装，
@@ -492,8 +516,8 @@
     padding: 0;
   }
   @media (max-width: 900px) {
-    .workspace-heading-row .workspace-new-session,
-    .workspace-heading-row .workspace-menu-trigger {
+    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
+      :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-sm);
       min-width: var(--control-height-sm);
       height: var(--control-height-sm);
@@ -501,8 +525,8 @@
     }
   }
   @media (max-width: 767px) {
-    .workspace-heading-row .workspace-new-session,
-    .workspace-heading-row .workspace-menu-trigger {
+    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
+      :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-touch);
       min-width: var(--control-height-touch);
       height: var(--control-height-touch);
@@ -510,15 +534,17 @@
     }
   }
   @media (max-width: 720px), (hover: none) {
-    .workspace-heading-row .workspace-row-actions,
-    .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
-    .sidebar-section-heading > :not(.section-label) {
-      opacity: 1;
-      pointer-events: auto;
-    }
-    .workspace-tail[data-has-actions="true"] .workspace-count {
-      opacity: 0;
-      pointer-events: none;
+    :where(html:not([data-agh-desktop-chrome="mac"])) {
+      .workspace-heading-row .workspace-row-actions,
+      .sidebar-section > .workspace-heading-row > :not(.workspace-heading),
+      .sidebar-section-heading > :not(.section-label) {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .workspace-tail[data-has-actions="true"] .workspace-count {
+        opacity: 0;
+        pointer-events: none;
+      }
     }
   }
   /* The name takes the room before the count; its text still starts at the left edge. */
@@ -690,7 +716,7 @@
    sidebar made the menu unreachable by an ordinary tap; expose the already-reserved action slot
    there while retaining the compact hover treatment for pointer desktops. */
   @media (max-width: 720px), (hover: none) {
-    .session-menu {
+    :where(html:not([data-agh-desktop-chrome="mac"])) .session-menu {
       width: 1.5rem;
       margin-right: var(--s4);
       opacity: 1;

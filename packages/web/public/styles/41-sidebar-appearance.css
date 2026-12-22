@@ -35,10 +35,9 @@
     display: none;
   }
 
-  /* Expanded desktop sidebar: the 288px design uses 16px gutters and 28px rows with 2px gaps.
-     Keep the existing DOM, controls, state selectors and compact/drawer layouts. */
-  @media (min-width: 901px) {
-    body:not(.sidebar-collapsed) .sidebar {
+  /* The docked sidebar uses the same appearance across native window widths. */
+  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where([data-sidebar-layout="docked"], html[data-agh-desktop-chrome="mac"] body) {
+    & .sidebar {
       position: relative;
       --sidebar-row-height: 1.75rem;
       --sidebar-icon-size: 1.25rem;
@@ -46,18 +45,18 @@
       --agnes-action-soft-text: var(--agnes-text-primary);
       padding: var(--s20) var(--s16);
     }
-    body:not(.sidebar-collapsed) .sidebar-head {
+    & .sidebar-head {
       min-height: 1.25rem;
       height: 1.25rem;
       margin-bottom: var(--s20);
       padding-inline-end: calc(var(--sidebar-icon-size) * 2 + var(--s12) * 2);
     }
-    body:not(.sidebar-collapsed) .sidebar .brand-lockup {
+    & .sidebar .brand-lockup {
       position: relative;
       gap: var(--s12);
       overflow: visible;
     }
-    body:not(.sidebar-collapsed) .sidebar .brand-lockup::before {
+    & .sidebar .brand-lockup::before {
       content: "";
       position: absolute;
       inset-inline-start: 0;
@@ -67,7 +66,7 @@
       border-radius: 0.375rem;
       background: var(--agnes-brand-mark);
     }
-    body:not(.sidebar-collapsed) .sidebar-head .brand-mark-image {
+    & .sidebar-head .brand-mark-image {
       width: 1.25rem;
       height: 1.25rem;
       translate: none;
@@ -75,22 +74,22 @@
       mask-size: 80%;
       -webkit-mask-size: 80%;
     }
-    body:not(.sidebar-collapsed) .sidebar .brand-wordmark-text {
+    & .sidebar .brand-wordmark-text {
       font-size: 0.875rem;
       line-height: 1.25rem;
       font-weight: var(--font-weight-bold);
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-head, .sidebar-search) > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
+    & .sidebar :is(.sidebar-head, .sidebar-search) > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
       position: absolute;
       top: calc(var(--s20) - var(--s4));
     }
-    body:not(.sidebar-collapsed) .sidebar-head > .agh-tooltip-anchor:has(> .sidebar-close) {
+    & .sidebar-head > .agh-tooltip-anchor:has(> .sidebar-close) {
       inset-inline-end: calc(var(--s16) - var(--s4));
     }
-    body:not(.sidebar-collapsed) .sidebar-search > .agh-tooltip-anchor:has(> #session-search) {
+    & .sidebar-search > .agh-tooltip-anchor:has(> #session-search) {
       inset-inline-end: calc(var(--s16) + var(--sidebar-icon-size) + var(--s12) - var(--s4));
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-close, #session-search) {
+    & .sidebar :is(.sidebar-close, #session-search) {
       width: var(--s28);
       min-width: var(--s28);
       height: var(--s28);
@@ -105,17 +104,17 @@
       background: transparent;
       box-shadow: none;
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.sidebar-close, #session-search):hover:not(:disabled) {
+    & .sidebar :is(.sidebar-close, #session-search):hover:not(:disabled) {
       background: var(--agnes-bg-hover);
     }
-    body:not(.sidebar-collapsed) .sidebar-search {
+    & .sidebar-search {
       padding: 0;
     }
-    body:not(.sidebar-collapsed) .sidebar-search :is(.sidebar-search-label, kbd),
-    body:not(.sidebar-collapsed) .sidebar-actions #new > kbd {
+    & .sidebar-search :is(.sidebar-search-label, kbd),
+    & .sidebar-actions #new > kbd {
       display: none;
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.home-entry, #new) {
+    & .sidebar :is(.home-entry, #new) {
       height: var(--sidebar-row-height);
       min-height: var(--sidebar-row-height);
       gap: var(--s12);
@@ -125,95 +124,95 @@
       font-size: 0.8125rem;
       line-height: 1.25rem;
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.home-entry, #new, #session-search, .sidebar-close) > .icon,
-    body:not(.sidebar-collapsed) .sidebar .workspace-heading .icon-folder {
+    & .sidebar :is(.home-entry, #new, #session-search, .sidebar-close) > .icon,
+    & .sidebar .workspace-heading .icon-folder {
       width: var(--sidebar-icon-size);
       height: var(--sidebar-icon-size);
       flex-shrink: 0;
     }
-    body:not(.sidebar-collapsed) .sidebar .home-entries > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
+    & .sidebar .home-entries > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
       .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
     ) {
       margin-block-start: 0;
     }
-    body:not(.sidebar-collapsed) .sidebar .home-entry[data-secondary="true"] .icon {
+    & .sidebar .home-entry[data-secondary="true"] .icon {
       opacity: 1;
     }
-    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] {
+    & .sidebar .home-entry[aria-current="page"] {
       color: var(--agnes-text-primary);
       background: var(--agnes-bg-selected);
       font-weight: var(--font-weight-medium);
     }
-    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"] > .icon {
+    & .sidebar .home-entry[aria-current="page"] > .icon {
       color: currentColor;
     }
-    body:not(.sidebar-collapsed) .sidebar .home-entry[aria-current="page"]::before,
-    body:not(.sidebar-collapsed) .sidebar .session-row[data-active="true"]::before {
+    & .sidebar .home-entry[aria-current="page"]::before,
+    & .sidebar .session-row[data-active="true"]::before {
       content: none;
     }
-    body:not(.sidebar-collapsed):not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
+    &:not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) {
       color: var(--agnes-text-primary);
       background: var(--agnes-bg-selected);
       font-weight: var(--font-weight-medium);
     }
-    body:not(.sidebar-collapsed):not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) > .icon {
+    &:not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) > .icon {
       color: currentColor;
     }
-    body:not(.sidebar-collapsed) .sidebar #sessions {
+    & .sidebar #sessions {
       padding-top: var(--s20);
     }
-    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav {
+    & .sidebar .backend-session-tabs > .ant-tabs-nav {
       margin-bottom: var(--s20);
     }
-    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
+    & .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
       border-radius: var(--radius-segmented);
     }
-    body:not(.sidebar-collapsed) .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab {
+    & .sidebar .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab {
       height: 1.75rem;
       min-height: 1.75rem;
       border-radius: var(--radius-segmented);
       box-shadow: none;
     }
-    body:not(.sidebar-collapsed) .sidebar .workspace-heading {
+    & .sidebar .workspace-heading {
       gap: var(--s8);
       padding-inline: var(--s12);
       font-size: 0.8125rem;
     }
-    body:not(.sidebar-collapsed) .sidebar .sidebar-section > .workspace-heading-row {
+    & .sidebar .sidebar-section > .workspace-heading-row {
       padding-inline-start: var(--s12);
     }
-    body:not(.sidebar-collapsed) .sidebar .sidebar-section > .workspace-heading-row .workspace-heading {
+    & .sidebar .sidebar-section > .workspace-heading-row .workspace-heading {
       gap: var(--s8);
       padding: 0;
       font-size: 0.8125rem;
       font-weight: 400;
     }
-    body:not(.sidebar-collapsed) .sidebar :is(.workspace-count, .session-time) {
+    & .sidebar :is(.workspace-count, .session-time) {
       font-size: 0.75rem;
     }
-    body:not(.sidebar-collapsed) .sidebar .workspace-group.is-nested > .workspace-sessions {
+    & .sidebar .workspace-group.is-nested > .workspace-sessions {
       margin-inline-start: var(--s16);
       padding-inline-start: var(--s4);
       border-inline-start: 2px solid var(--agnes-line-primary);
     }
-    body:not(.sidebar-collapsed) .sidebar-footer {
+    & .sidebar-footer {
       align-items: center;
     }
-    body:not(.sidebar-collapsed) .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
+    & .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
       flex: 0 0 auto;
       margin-inline-start: auto;
     }
-    body:not(.sidebar-collapsed) .sidebar-footer #settings {
+    & .sidebar-footer #settings {
       width: 1.75rem;
       min-width: 1.75rem;
       height: 1.75rem;
       padding: 0;
       justify-content: center;
     }
-    body:not(.sidebar-collapsed) .sidebar-footer #settings > span {
+    & .sidebar-footer #settings > span {
       display: none;
     }
-    body:not(.sidebar-collapsed) .sidebar-footer #settings > .icon {
+    & .sidebar-footer #settings > .icon {
       width: var(--sidebar-icon-size);
       height: var(--sidebar-icon-size);
     }

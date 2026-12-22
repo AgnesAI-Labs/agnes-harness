@@ -192,8 +192,13 @@ describe('rendered topbar region', () => {
     expect(topbar?.querySelector('#disconnect')).toBeNull()
 
     const toggle = topbar?.querySelector<HTMLButtonElement>('#sidebar-toggle')
-    toggle?.click()
+    const close = document.querySelector<HTMLButtonElement>('#sidebar-close')
+    const openGlyph = toggle?.querySelector('svg')?.innerHTML
+    expect(openGlyph).toBeTruthy()
+    expect(openGlyph).toBe(close?.querySelector('svg')?.innerHTML)
+    close?.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
+    expect(document.activeElement).toBe(toggle)
     toggle?.click()
     expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
 
