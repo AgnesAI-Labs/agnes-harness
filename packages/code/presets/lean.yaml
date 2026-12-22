@@ -13,7 +13,9 @@
 # on stays normal.
 # `model.unattended_spec: stated` tells an unattended run to deliver in the exact spelling the request
 # wrote, to carry over only the steps and values the request and the given materials state, and to
-# take the simplest reading of a detail stated nowhere and name it as an assumption.
+# take the simplest reading of a detail stated nowhere and name it as an assumption. For a needed step
+# they leave out it asks for the plain conversion the file format and the default loader imply, not a
+# remembered convention or the variant that scores best on a sample.
 # `model.background_requests: off` makes no model request after a turn ends: no session title and no
 # reply suggestion. Nobody reads either in an unattended run, and neither is ever sent to the model.
 # Benchmark runs of this preset are given the task's own time limit (`agh -p --timeout`), so the model
