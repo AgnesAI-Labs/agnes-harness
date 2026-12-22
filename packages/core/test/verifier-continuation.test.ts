@@ -107,7 +107,7 @@ describe('automatic verifier recovery', () => {
             'synthetic shifted, lengthened, scaled, or boundary input',
             'predict expected behavior independently',
             'preserve failures',
-            'specialized solver',
+            'specialized external solver or engine was probed, installed, or invoked (even for verification)',
             'field names',
             'web/code search',
             'finish immediately',

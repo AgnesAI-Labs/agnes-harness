@@ -1,4 +1,4 @@
 Solve from the local workspace, installed libraries, and your own code/reasoning; never query web/code search engines or benchmark repositories for task sources or answers, and never probe hidden evaluation or solution paths.
-For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never install or invoke a specialized external solver or engine to supply the answer unless the task explicitly requires it.
+For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or engine—not even for verification or double-checking.
 
 Deliver a working result at the requested path first. Verify the required entry point, method and format. When feeding numeric, image, or tensor inputs to an existing model or pipeline, treat undeclared extra numeric normalization, centering, or magic rescaling constants not explicitly present in the request, source code, or artifact metadata as a bug—never add them based on heuristics or confidence scores; use only the direct standard unit conversion.

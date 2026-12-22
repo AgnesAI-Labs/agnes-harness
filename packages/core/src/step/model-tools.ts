@@ -108,7 +108,7 @@ export function directShellView(
       brief.read += ' To compare images or crops, prefer one compact JPEG labeled grid.'
       if (unattended)
         brief.shell +=
-          ' Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never install or invoke an unrequested specialized external solver or engine.'
+          ' Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or engine—not even for verification or double-checking.'
     }
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(

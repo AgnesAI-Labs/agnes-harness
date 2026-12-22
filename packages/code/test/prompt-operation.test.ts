@@ -277,7 +277,9 @@ describe('the prompt operation', () => {
     const guarded = render('minimal-code-dv', true)
     expect(guarded).toContain(loadPrompt('delivery-first'))
     expect(guarded).toContain('never query web/code search engines')
-    expect(guarded).toContain('never install or invoke a specialized external solver')
+    expect(guarded).toContain(
+      'never probe for, install, or invoke any unrequested specialized external solver',
+    )
     const contract = 'When feeding numeric, image, or tensor inputs to an existing model or pipeline'
     expect(guarded).toContain(contract)
     expect(guarded).toContain('not explicitly present in the request, source code, or artifact metadata')
@@ -459,7 +461,7 @@ describe('the command isolation fact', () => {
   const POSIX_FULL =
     'Full access: the harness does not confine commands; installing software needs no approval.'
   const POSIX_FULL_SELF_CONTAINED =
-    'Full access: commands run directly in the local environment; keep solutions self-contained with local libraries and your own code instead of installing unrequested external solvers or engines.'
+    'Full access: commands run directly in the local environment; keep solutions self-contained with local libraries and your own code—never probe for, install, or invoke unrequested external solvers or engines, even for verification.'
 
   it('says off Windows that a full-access session without a boundary runs commands unconfined', () => {
     // What such a session reports: no backend at all, or the unconfined file-only fallback.
