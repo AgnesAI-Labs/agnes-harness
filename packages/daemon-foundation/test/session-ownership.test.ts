@@ -282,10 +282,17 @@ it('rechecks untrusted SQLite page candidates against current active ownership',
 
   expect(ownership.bindNew('é', 'owner-a') && ownership.activateNew('é', 'owner-a')).toBe(true)
   expect(ownership.bindNew('会话', '用户') && ownership.activateNew('会话', '用户')).toBe(true)
-  const unicode = ownership.activePageIds('owner-a', [...candidates, '会话', 'é', 'é'])
-  expect(new Set(unicode)).toEqual(new Set(['child', 'é']))
-  expect(unicode).toHaveLength(2)
+  expect(ownership.bindNew('父会话', 'owner-a') && ownership.activateNew('父会话', 'owner-a')).toBe(true)
+  expect(ownership.inherit('父会话', '子会话', 'owner-a', 7)).toBe(true)
+  expect(ownership.activateFork('父会话', '子会话', 'owner-a', 7)).toBe(true)
+  const unicode = ownership.activePageIds('owner-a', [...candidates, '会话', 'é', 'é', '子会话'])
+  expect(new Set(unicode)).toEqual(new Set(['child', 'é', '子会话']))
+  expect(unicode).toHaveLength(3)
   expect(Object.isFrozen(unicode)).toBe(true)
+  expect(ownership.activePageIds('owner-a', ['父会话', '会话'])).toEqual(['父会话'])
+  const empty = ownership.activePageIds('owner-a', [])
+  expect(empty).toEqual([])
+  expect(Object.isFrozen(empty)).toBe(true)
   expect(ownership.activePageIds('用户', ['é', '会话', '会话'])).toEqual(['会话'])
   await tables.close()
   for (const invalid of ['', 'bad\0id', 'x'.repeat(513), 'e\u0301']) {
@@ -300,8 +307,10 @@ it('fails closed even when a corrupt active ownership row is outside the SQLite 
   const tables = sqliteTables()
   const table = tables.table('session_principal_ownership')
   const ownership = new SessionPrincipalOwnershipIndex(table)
-  expect(ownership.bindNew('session-a', 'owner-a')).toBe(true)
-  expect(ownership.activateNew('session-a', 'owner-a')).toBe(true)
+  for (const id of ['session-a', '会话', 'é']) {
+    expect(ownership.bindNew(id, 'owner-a')).toBe(true)
+    expect(ownership.activateNew(id, 'owner-a')).toBe(true)
+  }
   const unavailable = 'session principal ownership unavailable'
   for (const [id, kind, parent, boundary] of [
     ['bad', 'new', 'forged-parent', null],
@@ -334,10 +343,10 @@ it('fails closed even when a corrupt active ownership row is outside the SQLite 
       boundary,
     ])
     expect(() => ownership.activeSessionIds('owner-a')).toThrow(unavailable)
-    expect(() => ownership.activePageIds('owner-a', ['session-a'])).toThrow(unavailable)
+    expect(() => ownership.activePageIds('owner-a', ['session-a', '会话'])).toThrow(unavailable)
     expect(() => ownership.activePageIds('owner-a', [])).toThrow(unavailable)
-    expect(ownership.activePageIds('owner-b', ['session-a'])).toEqual([])
-    table.exec("DELETE FROM session_principal_ownership WHERE session_id IS NOT 'session-a'")
+    expect(ownership.activePageIds('owner-b', ['session-a', '会话'])).toEqual([])
+    table.exec('DELETE FROM session_principal_ownership WHERE session_id IS ?', [id])
   }
   await tables.close()
 })

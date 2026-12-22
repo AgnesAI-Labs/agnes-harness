@@ -325,20 +325,20 @@ export class SessionPrincipalOwnershipIndex implements SessionPrincipalOwnership
          FROM session_principal_ownership
          WHERE principal_id = ? AND reservation_state = 'active' AND session_id IN (${placeholders})
          UNION ALL
-         SELECT NULL, NULL, NULL, NULL, NULL, NULL, 1 WHERE EXISTS (
-           SELECT 1 FROM session_principal_ownership INDEXED BY session_principal_active_exceptions
-           WHERE principal_id = ? AND ${ACTIVE_EXCEPTION}
-         )`,
+         SELECT session_id, principal_id, reservation_kind, reservation_state,
+                parent_session_id, boundary_seq, 1 AS exception
+         FROM session_principal_ownership INDEXED BY session_principal_active_exceptions
+         WHERE principal_id = ? AND ${ACTIVE_EXCEPTION}`,
         [principalId, ...ids, principalId],
       )
-      if (rows.some((row) => row.exception === 1)) return fullPage()
-      return Object.freeze(
-        rows.map((row) => {
-          const id = this.activeRowId(row, principalId)
-          if (row.exception !== 0 || !ids.has(id)) throw unavailable()
-          return id
-        }),
-      )
+      const page: string[] = []
+      for (const row of rows) {
+        const id = this.activeRowId(row, principalId)
+        if (row.exception === 1) continue
+        if (row.exception !== 0 || !ids.has(id)) throw unavailable()
+        page.push(id)
+      }
+      return Object.freeze(page)
     } catch {
       throw unavailable()
     }
