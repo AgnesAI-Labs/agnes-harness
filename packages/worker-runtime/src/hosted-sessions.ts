@@ -84,9 +84,13 @@ export function withCompactionDrain(context: ReturnType<typeof workerHistoryCont
 
 type HistoryOpening = Pick<Parameters<Host['createSession']>[0], 'historySignal' | 'onHistoryProgress'>
 
+// The map belongs to one logical open, including its dormant and waking states.
+type WakeRuns = Map<string, { cancelled: boolean }>
+
 type HostedSession = {
   readonly session: HostSession
   readonly aborts: Map<string, AbortController>
+  readonly wakeRuns: WakeRuns
   tail?: AbortController
   following?: TailHandle
   /** Entries still working on this session, including those that woke it. */
@@ -96,6 +100,7 @@ type HostedSession = {
 
 /** What a hibernated session keeps: enough to reopen it, and nothing that grants authority. */
 type HibernatedStub = {
+  readonly wakeRuns: WakeRuns
   pluginGenerationId?: string
   binding: WorkspaceBinding
   parent?: { key: string; boundarySeq: number }
@@ -108,6 +113,14 @@ type HibernatedStub = {
   /** The ledger head read from storage: another writer may append while the session sleeps. */
   head(): Promise<number>
   tailFrom?: number
+}
+
+function hasTurnWork(session: HostSession): boolean {
+  return (
+    session.turn !== null ||
+    session.op() !== null ||
+    ((session.latest('inbox') as { items?: unknown[] } | undefined)?.items?.length ?? 0) > 0
+  )
 }
 
 /**
@@ -320,8 +333,7 @@ export class HostedSessions {
   }
 
   async tail(sessionKey: string, fromSeq: number): Promise<void> {
-    const hosted = this.dormant(sessionKey) ? await this.acquire(sessionKey) : this.require(sessionKey)
-    this.follow(sessionKey, hosted, fromSeq)
+    await this.enter(sessionKey, 'tail', (hosted) => this.follow(sessionKey, hosted, fromSeq))
   }
 
   private follow(sessionKey: string, hosted: HostedSession, fromSeq: number): void {
@@ -362,6 +374,7 @@ export class HostedSessions {
     readSignal?.throwIfAborted()
     if (readSignal && (this.closingAll || this.closing.has(frame.sessionKey)))
       throw new Error('session is closing')
+    this.assertAcceptingCommand(frame.method, frame.sessionKey)
     if (frame.method === 'verifyHistory')
       return this.enter(frame.sessionKey, frame.method, async (hosted) => {
         const controller = new AbortController()
@@ -383,6 +396,17 @@ export class HostedSessions {
         }
       })
     const stub = this.stubs.get(frame.sessionKey)
+    if (frame.method === 'run' || frame.method === 'abort') {
+      const runId = String(frame.params.runId)
+      const pending = this.wakeRuns(frame.sessionKey)?.get(runId)
+      if (frame.method === 'run') {
+        if (pending) throw new Error(`run ${runId} is already active`)
+        if (stub) return this.runFromStub(frame.sessionKey, stub, runId)
+      } else if (pending) {
+        pending.cancelled = true
+        return {}
+      }
+    }
     // A stub answers these itself: a listing or a stray cancel must not wake a session.
     if (stub && frame.method === 'ping')
       return {
@@ -415,12 +439,64 @@ export class HostedSessions {
     )
   }
 
+  private async runFromStub(sessionKey: string, stub: HibernatedStub, runId: string) {
+    const pending = { cancelled: false }
+    stub.wakeRuns.set(runId, pending)
+    try {
+      return await this.enter(sessionKey, 'run', ({ session }) => {
+        const lastSeq = session.lastSeq
+        if (pending.cancelled) return { reason: 'aborted', lastSeq }
+        // Hibernation starts with no runnable work. The run frame carries no input or turn ID,
+        // so a job observed after wake cannot be attributed to it. Even an empty run must not
+        // enter Core here: it could otherwise claim input arriving after this check.
+        if (hasTurnWork(session)) throw new Error(`run ${runId} cannot identify pending work after wake`)
+        return { reason: 'completed', lastSeq }
+      })
+    } finally {
+      stub.wakeRuns.delete(runId)
+    }
+  }
+
+  /** Fence business admission synchronously before the caller starts draining the worker. */
+  stopAcceptingCommands(): void {
+    this.closingAll = true
+  }
+
+  /** Capture the current logical open and recheck it immediately before leaving an admission gate. */
+  captureCommand(method: string, sessionKey?: string): () => void {
+    this.assertAcceptingCommand(method, sessionKey)
+    const owner = sessionKey === undefined ? undefined : this.wakeRuns(sessionKey)
+    return () => {
+      this.assertAcceptingCommand(method, sessionKey)
+      if (sessionKey !== undefined && this.wakeRuns(sessionKey) !== owner)
+        throw new Error(`session ${sessionKey} is not open`)
+    }
+  }
+
+  private assertAcceptingCommand(method: string, sessionKey?: string): void {
+    // Keep delivering Stop to commands already admitted on this instance while it drains.
+    if (method === 'abort') return
+    if (sessionKey !== undefined && (this.closingAll || this.closing.has(sessionKey)))
+      throw new Error(`session ${sessionKey} is not open`)
+    if (this.closingAll) throw new Error('shared worker is closing')
+  }
+
+  private wakeRuns(sessionKey: string): WakeRuns | undefined {
+    return this.sessions.get(sessionKey)?.wakeRuns ?? this.stubs.get(sessionKey)?.wakeRuns
+  }
+
   /**
    * Runs a worker-level command that names a session with that session open, waking it first if it
    * hibernated. A key this worker does not know is passed through, so the command reports it.
    */
-  withSession<T>(sessionKey: string, method: string, fn: () => T | Promise<T>): Promise<T> {
-    if (!this.sessions.has(sessionKey) && !this.dormant(sessionKey)) return Promise.resolve().then(fn)
+  async withSession<T>(sessionKey: string, method: string, fn: () => T | Promise<T>): Promise<T> {
+    if (!this.sessions.has(sessionKey) && !this.dormant(sessionKey)) {
+      const check = this.captureCommand(method, sessionKey)
+      return Promise.resolve().then(() => {
+        check()
+        return fn()
+      })
+    }
     return this.enter(sessionKey, method, fn)
   }
 
@@ -431,11 +507,14 @@ export class HostedSessions {
     fn: (hosted: HostedSession) => T | Promise<T>,
     readSignal?: AbortSignal,
   ): Promise<T> {
+    const check = this.captureCommand(method, sessionKey)
     const open = this.sessions.get(sessionKey)
     // An open session is entered in the same tick, so commands keep their arrival order.
     if (open) return this.inside(open, method, fn)
     return this.acquire(sessionKey, {}, readSignal).then((hosted) => {
       readSignal?.throwIfAborted()
+      check()
+      if (this.sessions.get(sessionKey) !== hosted) throw new Error(`session ${sessionKey} is not open`)
       return this.inside(hosted, method, fn)
     })
   }
@@ -472,11 +551,10 @@ export class HostedSessions {
     const { session } = hosted
     if (this.singleTurn.has(session) || session.hasActiveProcesses?.()) return false
     if (hosted.inflight > 0 || hosted.aborts.size > 0 || this.options.channel.hasPending(key)) return false
-    if (session.turn !== null || session.op() !== null || session.d.log.faulted) return false
+    if (session.d.log.faulted || hasTurnWork(session)) return false
     for (const { value } of session.state.registers.decisionStates.values())
       if (!value.consumption && !value.invalidation && (!value.result || value.result.reason === 'answered'))
         return false
-    if (((session.latest('inbox') as { items?: unknown[] } | undefined)?.items?.length ?? 0) > 0) return false
     // A child still open keeps its parent open; children hibernate first.
     for (const other of this.options.host.kernel.sessions.values())
       if (other !== session && other.d.log.parent?.key === key) return false
@@ -492,6 +570,7 @@ export class HostedSessions {
     const delivered = hosted.following?.deliveredThrough()
     const lastSeq = session.lastSeq
     this.stubs.set(key, {
+      wakeRuns: hosted.wakeRuns,
       ...(session.pluginGenerationId ? { pluginGenerationId: session.pluginGenerationId } : {}),
       binding: session.d.workspaceIdentity as WorkspaceBinding,
       ...(session.d.log.parent ? { parent: session.d.log.parent } : {}),
@@ -591,7 +670,7 @@ export class HostedSessions {
         throw new Error('E_GENERATION_RESUME_MISMATCH: hibernated session changed plugin generation')
       }
       this.stubs.delete(key)
-      const hosted = this.adopt(key, session)
+      const hosted = this.adopt(key, session, stub.wakeRuns)
       if (stub.tailFrom !== undefined) this.follow(key, hosted, stub.tailFrom)
       return hosted
     })
@@ -625,8 +704,14 @@ export class HostedSessions {
     }
   }
 
-  private adopt(key: string, session: HostSession): HostedSession {
-    const hosted: HostedSession = { session, aborts: new Map(), inflight: 0, lastActivityAt: this.clock() }
+  private adopt(key: string, session: HostSession, wakeRuns: WakeRuns = new Map()): HostedSession {
+    const hosted: HostedSession = {
+      session,
+      aborts: new Map(),
+      wakeRuns,
+      inflight: 0,
+      lastActivityAt: this.clock(),
+    }
     this.sessions.set(key, hosted)
     session.onFault?.((error) =>
       queueMicrotask(() => {
@@ -774,7 +859,7 @@ export class HostedSessions {
   }
 
   async closeAll(): Promise<void> {
-    this.closingAll = true
+    this.stopAcceptingCommands()
     this.readCancellation.stop()
     for (const { controller } of this.openingAborts.values()) controller.abort()
     if (this.sweeper) clearInterval(this.sweeper)
@@ -783,11 +868,5 @@ export class HostedSessions {
     this.stubs.clear()
     await Promise.allSettled(this.keys().map((key) => this.close(key)))
     await Promise.allSettled(this.closing.values())
-  }
-
-  private require(sessionKey: string): HostedSession {
-    const hosted = this.sessions.get(sessionKey)
-    if (!hosted) throw new Error(`session ${sessionKey} is not open`)
-    return hosted
   }
 }
