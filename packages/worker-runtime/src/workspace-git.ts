@@ -16,7 +16,8 @@ const MAX_GIT_POINTER_BYTES = 1024
 // Git for Windows recognizes /dev/null; Node's \\.\nul spelling is not a Git config path.
 const devNull = '/dev/null'
 
-// Worker shutdown only waits for Git children owned by its own registered read signals.
+// Worker shutdown waits on registered read signals. A batch uses its overall signal as the owner
+// while a separate signal controls its shared Git child.
 const gitReads = new WeakMap<AbortSignal, Promise<void>>()
 
 export function waitForWorkspaceGit(signal: AbortSignal): Promise<void> | undefined {
@@ -122,6 +123,7 @@ function gitRead(
   maxBytes: number,
   signal?: AbortSignal,
   emptyOK = false,
+  ownerSignal = signal,
 ): Promise<Buffer | undefined> {
   signal?.throwIfAborted()
   const remaining = deadline - performance.now()
@@ -212,12 +214,12 @@ function gitRead(
         )
     })
   })
-  if (signal) {
+  if (ownerSignal) {
     const forget = () => {
-      if (gitReads.get(signal) === closed) gitReads.delete(signal)
+      if (gitReads.get(ownerSignal) === closed) gitReads.delete(ownerSignal)
     }
     const closed = result.then(forget, forget)
-    gitReads.set(signal, closed)
+    gitReads.set(ownerSignal, closed)
   }
   return result
 }
@@ -228,6 +230,7 @@ async function statusOverrides(
   gitdir: string,
   deadline: number,
   signal?: AbortSignal,
+  ownerSignal = signal,
 ): Promise<{ args: string[]; bytes: number } | undefined> {
   const names = await gitRead(
     root,
@@ -243,6 +246,7 @@ async function statusOverrides(
     MAX_GIT_BYTES,
     signal,
     true,
+    ownerSignal,
   )
   signal?.throwIfAborted()
   if (!names) return undefined
@@ -267,7 +271,11 @@ async function statusOverrides(
 }
 
 /** Workbench-only metadata operation. Repository files remain outside document-read authority. */
-export async function readGitStatus(workspace: string, signal?: AbortSignal): Promise<GitStatus> {
+export async function readGitStatus(
+  workspace: string,
+  signal?: AbortSignal,
+  ownerSignal = signal,
+): Promise<GitStatus> {
   const unavailable = (): GitStatus => ({ marks: new Map(), status: 'unavailable' })
   try {
     const root = await repositoryRoot(workspace, signal)
@@ -277,7 +285,7 @@ export async function readGitStatus(workspace: string, signal?: AbortSignal): Pr
     const prefix = root === workspace ? '' : `${parts.join('/')}/`
     const gitdir = await gitDirectory(root, signal)
     const deadline = performance.now() + GIT_TIMEOUT_MS
-    const drivers = await statusOverrides(root, gitdir, deadline, signal)
+    const drivers = await statusOverrides(root, gitdir, deadline, signal, ownerSignal)
     if (!drivers) return unavailable()
     // Resolve again so a changed pointer or directory is never silently accepted between commands.
     if ((await gitDirectory(root, signal)) !== gitdir) return unavailable()
@@ -297,6 +305,8 @@ export async function readGitStatus(workspace: string, signal?: AbortSignal): Pr
       deadline,
       MAX_GIT_BYTES - drivers.bytes,
       signal,
+      false,
+      ownerSignal,
     )
     if (
       !bytes ||

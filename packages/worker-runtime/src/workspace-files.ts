@@ -101,7 +101,7 @@ async function canonicalRoot(cwd: string): Promise<string> {
   }
 }
 
-async function resolveInside(
+export async function resolveInside(
   root: string,
   rel: string,
   authority: WorkspaceAuthority,
@@ -249,28 +249,31 @@ async function readInsideText(
   rel: string,
   name: string,
   authority: WorkspaceAuthority,
-  strict = false,
+  mode: 'list' | 'strict' | 'batch' = 'list',
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const abs = rel === '' ? join(root, name) : join(root, rel, name)
   try {
     const link = await lstat(abs)
     signal?.throwIfAborted()
-    if (!link.isFile() && !link.isSymbolicLink()) return undefined
     if (link.isSymbolicLink()) {
-      if (strict) throw denied()
+      if (mode === 'strict') throw denied()
       return undefined
     }
-    const result = await readWorkspace(root, rel === '' ? name : `${rel}/${name}`, authority, signal)
-    if (result.binary || result.truncated || result.size > MAX_IGNORE_BYTES) {
-      if (strict) throw denied()
+    if (!link.isFile()) return undefined
+    const path = rel === '' ? name : `${rel}/${name}`
+    const { file, body } = await readWorkspaceBytes(root, path, authority, signal, mode === 'batch')
+    signal?.throwIfAborted()
+    if (file.binary || file.truncated || file.size > MAX_IGNORE_BYTES) {
+      if (mode === 'strict') throw denied()
       return undefined
     }
-    return result.text
+    return body.toString('utf8')
   } catch (error) {
     if (signal?.aborted && error === signal.reason) throw error
+    if (mode === 'batch' && unreadableFile(error)) return undefined
     if (
-      strict &&
+      mode !== 'list' &&
       (error as NodeJS.ErrnoException).code !== 'ENOENT' &&
       (error as RpcError).data?.code !== 'WORKSPACE_PATH_NOT_FOUND'
     )
@@ -279,11 +282,11 @@ async function readInsideText(
   }
 }
 
-async function ignoreFiles(
+export async function ignoreFiles(
   root: string,
   rel: string,
   authority: WorkspaceAuthority,
-  strict = false,
+  mode: 'list' | 'strict' | 'batch' = 'list',
   signal?: AbortSignal,
 ): Promise<IgnoreFile[]> {
   const chain = ['']
@@ -293,9 +296,17 @@ async function ignoreFiles(
   }
   const files: IgnoreFile[] = []
   for (const base of chain) {
+    if (mode === 'batch' && base && ignoredBy(base, true, files)) throw denied()
     for (const name of ['.gitignore', '.aghignore']) {
       signal?.throwIfAborted()
-      const text = await readInsideText(root, base, name, authority, strict, strict ? undefined : signal)
+      const text = await readInsideText(
+        root,
+        base,
+        name,
+        authority,
+        mode,
+        mode === 'strict' ? undefined : signal,
+      )
       signal?.throwIfAborted()
       if (text !== undefined) files.push(compileIgnore(base, text))
     }
@@ -303,15 +314,16 @@ async function ignoreFiles(
   return files
 }
 
-async function gitStatus(
+export async function readWorkspaceListGit(
   root: string,
   authority: WorkspaceAuthority,
   signal?: AbortSignal,
+  ownerSignal = signal,
 ): Promise<GitStatus> {
   try {
     // This fixed Host metadata operation authorizes the root, not document reads of .git.
     await resolveInside(root, '', authority, signal)
-    return await readGitStatus(root, signal)
+    return await readGitStatus(root, signal, ownerSignal)
   } catch {
     signal?.throwIfAborted()
     return { marks: new Map(), status: 'unavailable' }
@@ -406,10 +418,22 @@ export async function listWorkspace(
   signal?.throwIfAborted()
   const info = await stat(dirAbs)
   if (!info.isDirectory()) throw invalid()
-  const files = await ignoreFiles(root, rel, authority, strictIgnore, signal)
+  const files = await ignoreFiles(root, rel, authority, strictIgnore ? 'strict' : 'list', signal)
   const gitState: GitStatus = includeGit
-    ? await gitStatus(root, authority, signal)
+    ? await readWorkspaceListGit(root, authority, signal)
     : { marks: new Map(), status: 'unavailable' }
+  return collectWorkspaceList(dirAbs, rel, authority, files, gitState, signal, includeGit ? root : undefined)
+}
+
+export async function collectWorkspaceList(
+  dirAbs: string,
+  rel: string,
+  authority: WorkspaceAuthority,
+  files: readonly IgnoreFile[],
+  gitState: GitStatus,
+  signal?: AbortSignal,
+  recheckRoot?: string,
+): Promise<WorkspaceList> {
   const marks = gitState.marks
   signal?.throwIfAborted()
   const names = listCanonicalDirectorySync(dirAbs)
@@ -439,7 +463,7 @@ export async function listWorkspace(
   applyDirectoryBadges(rel, directories, marks, files, signal)
   entries.sort(compareEntries)
   // Recheck the workbench directory after assembling its entries and Git badges.
-  if (signal && includeGit) await resolveInside(root, rel, authority, signal, true)
+  if (signal && recheckRoot) await resolveInside(recheckRoot, rel, authority, signal, true)
   signal?.throwIfAborted()
   return {
     path: rel,
@@ -464,7 +488,7 @@ export default async function recheckWorkspaceReferenceBrowse(
   const root = await canonicalRoot(cwd)
   const dirAbs = await resolveInside(root, rel, authority)
   if (!(await stat(dirAbs)).isDirectory()) throw invalid()
-  const files = await ignoreFiles(root, rel, authority, true, signal)
+  const files = await ignoreFiles(root, rel, authority, 'strict', signal)
   const kinds = await classifyEntries(
     dirAbs,
     entries.map((entry) => entry.name),
@@ -526,7 +550,7 @@ export async function authorizeWorkspaceReferenceCandidates(
       const local: IgnoreFile[] = []
       for (const name of ['.gitignore', '.aghignore']) {
         signal.throwIfAborted()
-        const content = await readInsideText(root, dir, name, authority, true)
+        const content = await readInsideText(root, dir, name, authority, 'strict')
         if (content !== undefined) local.push(compileIgnore(dir, content))
       }
       const rules = [...inherited, ...local]
@@ -573,11 +597,17 @@ export async function authorizeWorkspaceReferenceCandidates(
 
 type WorkspaceReadBytes = { file: WorkspaceRead; body: Buffer }
 
+function unreadableFile(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined | null)?.code
+  return code === 'EACCES' || code === 'EPERM'
+}
+
 async function readWorkspaceBytes(
   cwd: string,
   requested: string,
   authority: WorkspaceAuthority,
   signal?: AbortSignal,
+  preserveUnreadable = false,
 ): Promise<WorkspaceReadBytes> {
   signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
@@ -589,7 +619,8 @@ async function readWorkspaceBytes(
   let fd: number
   try {
     fd = openCanonicalFileSync(abs)
-  } catch {
+  } catch (error) {
+    if (preserveUnreadable && unreadableFile(error)) throw error
     throw denied()
   }
   try {
@@ -686,11 +717,15 @@ export async function readWorkspace(
 }
 
 /** Use the same revocable workspace capability as tools; the cwd alone grants no access. */
-async function withWorkspaceFilesAccess<T>(
+export async function withWorkspaceFilesAccess<T>(
   session: HostSession,
   browse: boolean,
   signal: AbortSignal | undefined,
-  read: (root: string, authority: WorkspaceAuthority) => Promise<T>,
+  read: (
+    root: string,
+    authority: WorkspaceAuthority,
+    documentReadScope: () => DocumentReadScope,
+  ) => Promise<T>,
 ): Promise<T> {
   signal?.throwIfAborted()
   const port = session.d.workspaceInvocation
@@ -699,7 +734,7 @@ async function withWorkspaceFilesAccess<T>(
     signal?.throwIfAborted()
     const authority = { stat: view.fs().stat, readScope: view.documentReadScope() }
     try {
-      return await read(view.root, authority)
+      return await read(view.root, authority, () => view.documentReadScope())
     } catch (error) {
       if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
       if (browse) signal?.throwIfAborted()
@@ -767,7 +802,7 @@ export async function readWorkspaceReference(
   const rel = normalizeWorkspacePath(requested)
   if (!rel) throw invalid()
   const root = await canonicalRoot(cwd)
-  const files = await ignoreFiles(root, rel.split('/').slice(0, -1).join('/'), authority, true)
+  const files = await ignoreFiles(root, rel.split('/').slice(0, -1).join('/'), authority, 'strict')
   if (hiddenFromTree(rel, files)) throw denied()
   const abs = await resolveInside(root, rel, authority)
   const expected = await stat(abs)
