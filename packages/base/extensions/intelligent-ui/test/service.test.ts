@@ -9,12 +9,12 @@ import type {
 import { extensionFactoryOf } from '@agnes/plugin-runtime/bundled'
 import type {
   DeferredInvocationReceipt,
-  DeferredToolInvocation,
   DeferredToolInvocationQueue,
 } from '@agnes/plugin-runtime/deferred-contract'
 import {
   type Actor,
   type EventEnvelope,
+  type JsonValue,
   jcs,
   rpcError,
   type UiActionParams,
@@ -34,7 +34,7 @@ import intelligentUi from '../src/index.js'
 import { reachableParameters } from '../src/parameters.js'
 import { createIntelligentUiService } from '../src/service.js'
 import { uiProjection } from '../src/state.js'
-import { bindArguments } from '../src/validation.js'
+import { accepts, bindArguments } from '../src/validation.js'
 
 const actor: Actor = { id: 'operator', org: 'synthetic', role: 'owner', deptPath: [], attrs: {} }
 const signal = new AbortController().signal
@@ -953,6 +953,31 @@ describe('preset surface contract and ledger lifecycle', () => {
     f.restart('replacement')
     expect((await f.service().read(params, signal)).surfaces[0]?.surface.title).toBe('Differences')
     expect(f.scans()).toBeGreaterThan(scans)
+  })
+  it.each<{ label: string; schema: JsonValue }>([
+    { label: 'an empty array schema', schema: [] },
+    { label: 'a nonempty array schema', schema: [{}] },
+    { label: 'an array in a property subschema', schema: { properties: { name: [] } } },
+    { label: 'a null schema', schema: null },
+    { label: 'a numeric schema', schema: 1 },
+    { label: 'a string schema', schema: 'object' },
+  ])('rejects $label on every check', ({ schema }) => {
+    const value = { name: 'reviewed' }
+    for (let attempt = 1; attempt <= 3; attempt++)
+      expect.soft(() => accepts(schema, value), `attempt ${attempt}`).toThrow('Invalid UI JSON Schema')
+    expect(() => accepts(structuredClone(schema), value)).toThrow('Invalid UI JSON Schema')
+  })
+  it('checks boolean and local object schemas and returns false for a mismatched value', () => {
+    const schema = {
+      type: 'object',
+      required: ['name'],
+      properties: { name: { $ref: '#/$defs/name' } },
+      $defs: { name: { type: 'string' } },
+    }
+    expect(accepts(schema, { name: 'reviewed' })).toBe(true)
+    expect(accepts(schema, { name: 1 })).toBe(false)
+    expect(accepts(true, null)).toBe(true)
+    expect(accepts(false, null)).toBe(false)
   })
   it('enforces data-only schemas, depth, malformed params, row identity and the durable rolling rate', async () => {
     const f = await opened()
