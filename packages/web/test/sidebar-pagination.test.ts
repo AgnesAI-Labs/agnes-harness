@@ -21,13 +21,14 @@ const deferred = <T>() => {
 function setup(
   changed = () => {},
   isLeadingGroup?: (group: { groupId: string; workspaceId?: string }) => boolean,
+  groupIds = ['a', 'b'],
 ) {
   let revision = 'v1',
     ready = true
   const groups = vi.fn(
     async (): Promise<SessionGroupsResult> => ({
       ready,
-      items: ['a', 'b'].map((groupId) => ({
+      items: groupIds.map((groupId) => ({
         groupId,
         workspaceId: groupId,
         total: 17,
@@ -37,19 +38,16 @@ function setup(
       })),
     }),
   )
-  const list = vi.fn(
-    async (input: { sidebar: { groupId: string }; cursor?: string }): Promise<PageSessionMeta> => {
-      const start = Number(input.cursor ?? 0)
-      return {
-        items: Array.from({ length: Math.min(5, 17 - start) }, (_, i) =>
-          row(start + i, input.sidebar.groupId),
-        ),
-        total: 17,
-        revision,
-        ...(start + 5 < 17 ? { next: String(start + 5) } : {}),
-      }
-    },
-  )
+  const page = async (input: { sidebar: { groupId: string }; cursor?: string }): Promise<PageSessionMeta> => {
+    const start = Number(input.cursor ?? 0)
+    return {
+      items: Array.from({ length: Math.min(5, 17 - start) }, (_, i) => row(start + i, input.sidebar.groupId)),
+      total: 17,
+      revision,
+      ...(start + 5 < 17 ? { next: String(start + 5) } : {}),
+    }
+  }
+  const list = vi.fn(page)
   const ui = createSidebarPagination(
     { groups, list },
     changed,
@@ -61,6 +59,7 @@ function setup(
     ui,
     groups,
     list,
+    page,
     revision: (value: string) => {
       revision = value
     },
@@ -614,6 +613,114 @@ it('keeps the pages a user had open when a message rereads the group', async () 
     next: '15',
   })
 })
+
+it.each(['revision', 'metadata', 'reset', 'message'] as const)(
+  'bounds background reads across open groups and fences obsolete work on %s',
+  async (action) => {
+    const shown = action === 'metadata' ? 5 : 15
+    const workspaces = Array.from({ length: 16 }, (_, i) => `workspace-${i}-`)
+    const ids = [...workspaces]
+    const s = setup(undefined, undefined, ids)
+    await s.ui.refresh()
+    for (const { groupId, opened } of s.ui.snapshot().groups) {
+      if (!opened) await s.ui.action(groupId, 'toggle')
+      for (let count = 5; count < shown; count += 5) await s.ui.action(groupId, 'more')
+    }
+    ids.unshift('pinned')
+    if (action !== 'metadata') s.revision('v2')
+    const started = deferred<void>(),
+      release = deferred<void>(),
+      slow = deferred<void>(),
+      advanced = deferred<void>()
+    const reads: string[] = []
+    let active = 0,
+      peak = 0,
+      held: string | undefined,
+      failed: string | undefined,
+      waiting: string | undefined
+    s.list.mockImplementation(async (input) => {
+      const id = input.sidebar.groupId
+      reads.push(id)
+      peak = Math.max(peak, ++active)
+      started.resolve()
+      try {
+        const page = await s.page(input)
+        await release.promise
+        if (id === held) await slow.promise
+        if (id === failed) throw new Error('offline')
+        if (id === waiting) advanced.resolve()
+        return { ...page, items: page.items.map((item) => ({ ...item, title: 'Refreshed' })) }
+      } finally {
+        active--
+      }
+    })
+    const refresh = s.ui.refresh(true)
+    await started.promise
+    expect(active).toBeGreaterThan(1)
+    expect(active).toBeLessThanOrEqual(8)
+    const initial = [...reads]
+    const [closed, renamed, reopened, collapsed, more] = workspaces.filter((id) => !initial.includes(id))
+    if (!closed || !renamed || !reopened || !collapsed || !more) throw new Error('Expected queued groups')
+    if (action === 'reset' || action === 'message') {
+      s.revision('v3')
+      const next = await s.groups()
+      s.groups.mockImplementationOnce(async () => {
+        s.list.mockImplementation(s.page)
+        return next
+      })
+      if (action === 'reset') {
+        s.ui.reset()
+        await s.ui.refresh(true)
+        s.list.mockClear()
+      } else s.ui.invalidateSession(row(0, closed).sessionId, undefined, [], closed)
+      release.resolve()
+      await refresh
+      expect(reads).toEqual(initial)
+      if (action === 'reset') expect(s.list).not.toHaveBeenCalled()
+      expect(s.ui.snapshot().groups.every((group) => group.revision === 'v3' && !group.loading)).toBe(true)
+      return
+    }
+    const view = (id: string) => s.ui.snapshot().groups.find((group) => group.groupId === id)
+    const [inFlight, failure] = workspaces.filter((id) => initial.includes(id))
+    if (!inFlight || !failure) throw new Error('Expected concurrent workspace reads')
+    held = inFlight
+    failed = failure
+    waiting = more
+    expect(view(more)).toMatchObject({ loading: true, refreshing: true, next: String(shown) })
+    const expand = s.ui.action(more, 'more')
+    await s.ui.action(closed, 'toggle')
+    const index = shown === 5 ? 2 : 7
+    for (const id of [renamed, inFlight])
+      s.ui.patch({ ...row(index, id), title: 'Saved', titleSource: 'user' })
+    await s.ui.action(reopened, 'toggle')
+    s.list.mockImplementationOnce(s.page)
+    await s.ui.action(reopened, 'toggle')
+    if (shown > 5) s.list.mockImplementationOnce(s.page)
+    await s.ui.action(collapsed, 'collapse')
+    release.resolve()
+    await advanced.promise
+    slow.resolve()
+    await Promise.all([refresh, expand])
+    expect(peak).toBeLessThanOrEqual(8)
+    for (const id of [closed, renamed, reopened, collapsed]) expect(reads).not.toContain(id)
+    expect(view(closed)).toMatchObject({ opened: false, items: [] })
+    for (const id of [reopened, collapsed]) expect(view(id)?.items).toHaveLength(5)
+    for (const id of [renamed, inFlight]) {
+      expect(view(id)).toMatchObject({ stale: false, loading: false, next: String(shown) })
+      expect(view(id)?.items[index]?.title).toBe('Saved')
+      expect(view(id)?.error).toBeUndefined()
+    }
+    expect(view(failure)).toMatchObject({ error: 'Failed', next: String(shown), revision: 'v1' })
+    expect(view('pinned')?.loaded).toBe(true)
+    for (const id of workspaces) {
+      if ([closed, renamed, reopened, collapsed, inFlight, failure].includes(id)) continue
+      const group = view(id)
+      expect(group).toMatchObject({ loading: false, refreshing: false, stale: false })
+      expect(group?.items).toHaveLength(id === more ? Math.min(shown + 5, 17) : shown)
+      expect(group?.items.every((item) => item.title === 'Refreshed')).toBe(true)
+    }
+  },
+)
 
 const staleCursor = { data: { code: 'SESSION_SIDEBAR_CURSOR_STALE' } }
 

@@ -3,6 +3,7 @@ import type { SidebarGroupState, SidebarPaging } from '@agnes/web-units/shell'
 
 /** The server returns a session group one page at a time; 「展开显示」 adds one page per click. */
 const PAGE_ROWS = 5
+const MAX_REFRESH_GROUPS = 8
 const INVALID_PAGE = 'SESSION_SIDEBAR_PAGE_INVALID'
 
 const pagesOf = (rows: number): number => Math.max(1, Math.ceil(rows / PAGE_ROWS))
@@ -141,7 +142,11 @@ export function createSidebarPagination(
     Object.assign(group, staged.page, { loaded: true, stale: false })
     if (!group.next) group.openPages = pagesOf(group.items.length)
   }
-  const load = (group: Group, mode: 'first' | 'append' | 'reread' = 'first'): Promise<void> => {
+  const load = (
+    group: Group,
+    mode: 'first' | 'append' | 'reread' = 'first',
+    schedule?: (read: () => Promise<void>) => Promise<void>,
+  ): Promise<void> => {
     if (group.pending) return group.pending
     const append = mode === 'append'
     if (!group.opened || !group.ready || (append && !group.stale && !group.next)) return Promise.resolve()
@@ -155,12 +160,12 @@ export function createSidebarPagination(
       owned() &&
       group.opened &&
       group.ready &&
-      (!staging || (mutation === mutations && group.openPages >= pages))
+      ((!schedule && !staging) || (mutation === mutations && group.openPages >= pages))
     group.loading = true
     group.appending = append
     delete group.error
     delete group.retryAppend
-    const pending = Promise.resolve().then(async () => {
+    const read = async () => {
       try {
         if (!current()) return
         if (!staging) {
@@ -193,9 +198,10 @@ export function createSidebarPagination(
           changed()
         }
       }
-    })
+    }
+    const pending = schedule ? schedule(read) : Promise.resolve().then(read)
     group.pending = pending
-    if (mode !== 'reread' || !loading) changed()
+    if (!schedule && (mode !== 'reread' || !loading)) changed()
     return pending
   }
   const invalidate = (group: Group) => {
@@ -272,8 +278,20 @@ export function createSidebarPagination(
             }
           }
         }
+        // Register pending reads before notifying observers so a patch can fence even a queued group.
+        const waiting: (() => void)[] = []
+        let scheduled = 0,
+          next = 0
+        const schedule = (read: () => Promise<void>) => {
+          const turn =
+            scheduled++ < MAX_REFRESH_GROUPS
+              ? Promise.resolve()
+              : new Promise<void>((start) => waiting.push(start))
+          return turn.then(read).finally(() => waiting[next++]?.())
+        }
+        const reads = Array.from(reload, (group) => load(group, group.stale ? 'reread' : 'first', schedule))
         changed()
-        await Promise.all([...reload].map((group) => load(group, group.stale ? 'reread' : 'first')))
+        await Promise.all(reads)
       } catch (failure) {
         if (connection === epoch) error = errorText(failure)
       } finally {
