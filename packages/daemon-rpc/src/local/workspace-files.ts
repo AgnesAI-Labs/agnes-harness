@@ -1,13 +1,13 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import type { HostSession } from '@agnes/host'
-import {
-  fileReferenceBrowse,
-  rpcError,
-  type SessionReadCancelParams,
-  type SessionReferenceSearchParams,
-} from '@agnes/protocol'
+import { fileReferenceBrowse, rpcError, type SessionReferenceSearchParams } from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
+import {
+  type BrowseSessionSource,
+  browseReadRequestId,
+  registerWorkspaceBrowseCancellation,
+  type WorkspaceFileSession,
+} from './workspace-browse-cancellation.js'
 
 export {
   compileIgnore,
@@ -17,8 +17,7 @@ export {
   parseGitPorcelain,
 } from '@agnes/worker-runtime'
 
-type SessionSource = {
-  registry: { require(sessionId: string): { session: HostSession } }
+type SessionSource = BrowseSessionSource & {
   referenceFoldersBinding?: () => symbol | undefined
 }
 export function registerWorkspaceFiles(
@@ -90,11 +89,7 @@ export function registerWorkspaceFiles(
     active.get(call.conn)?.get(`${p.sessionId}\0${p.requestId}`)?.abort()
     return {}
   })
-  ep.register('_agnes/v1/session.read.cancel', async (params, call) => {
-    const { sessionId } = params as SessionReadCancelParams
-    requireOwner('session.read.cancel', sessionId, call)
-    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
-  })
+  const cancellableBrowse = registerWorkspaceBrowseCancellation(ep, cx, requireOwner)
   ep.register('_agnes/v1/session.workspace.changes', async (params, call) => {
     const p = params as {
       sessionId: string
@@ -112,13 +107,13 @@ export function registerWorkspaceFiles(
     ep.register(`_agnes/v1/session.workspace.${operation}`, async (params, call) => {
       const p = params as { sessionId: string; path?: string }
       requireOwner(`session.workspace.${operation}`, p.sessionId, call)
-      const session = cx.registry.require(p.sessionId).session
+      const requestId = operation === 'browse' ? browseReadRequestId(p.sessionId, call) : undefined
+      const session = cx.registry.require(p.sessionId).session as WorkspaceFileSession
+      if (requestId !== undefined)
+        return cancellableBrowse(session, p.sessionId, p.path ?? '', requestId, call)
       const filesOperation = operation === 'browse' ? 'list' : operation
-      const remote = session as unknown as {
-        workspaceFiles?: (operation: 'list' | 'read', path: string, browse?: boolean) => Promise<unknown>
-      }
-      return remote.workspaceFiles
-        ? remote.workspaceFiles(filesOperation, p.path ?? '', operation === 'browse')
+      return session.workspaceFiles
+        ? session.workspaceFiles(filesOperation, p.path ?? '', operation === 'browse')
         : sessionWorkspaceFiles(session, filesOperation, p.path ?? '', operation === 'browse')
     })
   }

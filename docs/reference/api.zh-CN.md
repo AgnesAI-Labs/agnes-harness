@@ -170,9 +170,13 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 ## 取消会话读取
 
-`_agnes/v1/session.read.cancel` 只接受 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。成功结果为 `Empty`（`{}`）。守护进程对每次取消请求独立核验会话归属。当前版本在 `initialize` 响应中省略该能力，并对会话所有者发出的有效取消请求返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLATION_UNAVAILABLE`。拒绝后，正在处理的读取与引用搜索继续运行。引用搜索仍使用 `_agnes/v1/session.references.cancel`。
+`initialize` 在已准入的业务 Worker 支持取消工作区浏览时返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation: ['session.workspace.browse']`。该能力绑定到当前连接和 Worker。协商有效期间，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
 
-支持读取取消的守护进程可通过 `initialize` 响应中的 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation` 数组声明支持的方法名。只有当当前连接的数组包含读取方法名（例如 `session.workspace.browse`）时，客户端才可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`。读取请求照常使用原有 `params`。同一连接和会话中的每个待处理可取消读取使用独立标识，取消时将该标识作为 `requestId` 发送。数组缺失、为空或未列出相应方法时，照常发送读取请求。收到拒绝或断开连接时，直接报告结果，禁止自动重发。
+当前连接的数组包含 `session.workspace.browse` 时，客户端可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`，浏览请求照常使用原有 `params`。同一连接和会话中的每次浏览应使用新的请求标识。守护进程对重复的活动标识返回 `INVALID_PARAMS`。缺少该能力或无需取消时，省略该元数据，照常发送浏览请求。
+
+取消时，向 `_agnes/v1/session.read.cancel` 发送且只发送 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。守护进程独立核验两次请求的会话归属。取消只针对同一连接、会话实例和 Worker 上匹配的浏览。成功结果为 `Empty`（`{}`），浏览结束后重复或迟到的取消也返回该结果。显式取消的浏览返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`。引用搜索使用 `_agnes/v1/session.references.cancel`。
+
+当协商缺失或失效时，带取消标识的浏览和取消请求返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLATION_UNAVAILABLE`。Worker 更换后，可在新连接上初始化并重新协商。连接关闭时，守护进程取消该连接上仍在处理的可取消浏览。收到拒绝或断开连接时，直接报告结果，禁止自动重发读取。
 
 ## 会话书签
 

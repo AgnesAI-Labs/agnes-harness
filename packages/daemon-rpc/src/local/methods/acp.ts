@@ -46,6 +46,7 @@ import { negotiateReferenceFolders, resolvePromptReferences } from '../reference
 import { createSessionWithAdmission, type InternalSessionOrigin } from '../session-create.js'
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
+import { negotiateBrowseCancellation } from '../workspace-browse-cancellation.js'
 // A value import from agnes.ts, not a runtime cycle: agnes.ts's own import of `Feed`/`LocalContext`
 // from this file is `import type`, which the compiler erases entirely, so nothing here ever has to
 // load agnes.ts back at runtime in the other direction.
@@ -60,6 +61,8 @@ export type LocalContext = {
   sessionPromptTitles?: boolean
   /** Opaque identity of the currently admitted session worker with folder search support. */
   referenceFoldersBinding?: () => symbol | undefined
+  /** Opaque identity of the admitted business worker that supports cancelling workspace browse. */
+  sessionReadCancellationBinding?: () => symbol | undefined
   profileFeatures?: readonly string[]
   host: Host
   registry: Registry<SessionEntry>
@@ -628,6 +631,7 @@ export function registerAcp(
             sessionOpen: true,
             sessionLoadPreparation: true,
             ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
+            ...negotiateBrowseCancellation(c.conn, cx.sessionReadCancellationBinding?.()),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,
