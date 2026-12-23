@@ -93,22 +93,33 @@ async function canonicalRoot(cwd: string): Promise<string> {
   }
 }
 
-async function resolveInside(root: string, rel: string, authority: WorkspaceAuthority): Promise<string> {
+async function resolveInside(
+  root: string,
+  rel: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<string> {
   const abs = rel === '' ? root : join(root, ...rel.split('/'))
   try {
+    signal?.throwIfAborted()
     await assertDocumentPath(authority.readScope, abs)
     let current = root
     for (const part of rel.split('/').filter(Boolean)) {
+      signal?.throwIfAborted()
       current = join(current, part)
       if ((await lstat(current)).isSymbolicLink()) throw denied()
     }
+    signal?.throwIfAborted()
     const real = await realpath(abs)
     if (!inside(root, real)) throw denied()
     await assertDocumentPath(authority.readScope, real)
+    signal?.throwIfAborted()
     await authority.stat(real)
+    signal?.throwIfAborted()
     return real
   } catch (error) {
     if (isRpc(error)) throw error
+    signal?.throwIfAborted()
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing()
     throw denied()
   }
@@ -268,6 +279,7 @@ async function ignoreFiles(
     for (const name of ['.gitignore', '.aghignore']) {
       signal?.throwIfAborted()
       const text = await readInsideText(root, base, name, authority, strict)
+      signal?.throwIfAborted()
       if (text !== undefined) files.push(compileIgnore(base, text))
     }
   }
@@ -366,7 +378,8 @@ export async function listWorkspace(
   signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   const root = await canonicalRoot(cwd)
-  const dirAbs = await resolveInside(root, rel, authority)
+  const dirAbs = await resolveInside(root, rel, authority, signal)
+  signal?.throwIfAborted()
   const info = await stat(dirAbs)
   if (!info.isDirectory()) throw invalid()
   const files = await ignoreFiles(root, rel, authority, strictIgnore, signal)
@@ -385,6 +398,7 @@ export async function listWorkspace(
   const entries: WorkspaceEntry[] = []
   const directories = new Map<string, WorkspaceEntry>()
   for (const [index, name] of names.entries()) {
+    signal?.throwIfAborted()
     const kind = kinds[index]
     if (!kind) continue
     const child = rel === '' ? name : `${rel}/${name}`
@@ -400,6 +414,7 @@ export async function listWorkspace(
   }
   applyDirectoryBadges(rel, directories, marks, files)
   entries.sort(compareEntries)
+  signal?.throwIfAborted()
   return {
     path: rel,
     observedAt: new Date().toISOString(),
@@ -590,23 +605,35 @@ export async function sessionWorkspaceFiles(
   operation: 'list' | 'read',
   path: string,
   browse = false,
+  browseSignal?: AbortSignal,
 ) {
+  const signal = operation === 'list' && browse ? browseSignal : undefined
+  signal?.throwIfAborted()
   const port = session.d.workspaceInvocation
   if (!port) throw denied()
   const invoke = async (view: Parameters<Parameters<typeof port.run>[0]>[0]) => {
+    signal?.throwIfAborted()
     const authority = { stat: view.fs().stat, readScope: view.documentReadScope() }
     try {
       return operation === 'list'
-        ? await listWorkspace(view.root, path, authority, !browse, browse)
+        ? await listWorkspace(view.root, path, authority, !browse, browse, signal)
         : await readWorkspace(view.root, path, authority)
     } catch (error) {
       if (isRpc(error)) throw error
+      signal?.throwIfAborted()
       throw denied()
     }
   }
-  return session.d.workspacePublication
-    ? session.d.workspacePublication.workspace(() => ({ port, handler: invoke }))
+  const pending = session.d.workspacePublication
+    ? session.d.workspacePublication.workspace(() => {
+        signal?.throwIfAborted()
+        return { port, handler: invoke }
+      })
     : port.run(invoke)
+  if (!signal) return pending
+  const result = await pending
+  signal.throwIfAborted()
+  return result
 }
 
 /** Reference exact read: ignore and current sandbox authority apply again at send, not only search. */

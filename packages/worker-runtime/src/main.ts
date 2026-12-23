@@ -104,6 +104,7 @@ import {
   runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
+import { sessionReadCancellation } from './session-read-cancellation.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
 import { createMcpStatusFrameBuffer } from './status-frame-buffer.js'
 
@@ -297,6 +298,7 @@ export async function runWorker(
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
+    hostedSessions?.readCancellation.stop()
 
     await idleResourcePreparation
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
@@ -636,9 +638,16 @@ export async function runWorker(
       hostedSessions?.cancelOpen(frame.requestId, frame.sessionKey)
       return
     }
+    if (frame.kind === 'session.read.cancel') {
+      hostedSessions?.readCancellation.cancel(frame.requestId, frame.sessionKey)
+      return
+    }
+    const readCancellation = hostedSessions?.readCancellation
+    let read: ReturnType<NonNullable<typeof readCancellation>['register']>
     try {
-      if (dispatchStreamInvalidation(host, frame, send)) return
-      const result = await admitWorkerCommand(localGate, async () => {
+      if (frame.kind === 'command' && 'sessionKey' in frame) read = readCancellation?.register(frame)
+      if ((read && shuttingDown) || dispatchStreamInvalidation(host, frame, send)) return
+      const execute = async () => {
         if (frame.kind === 'session.open') {
           if (!hostedSessions) throw new Error('runtime boot is not ready')
           return hostedSessions.open(frame as SessionOpenFrame)
@@ -655,7 +664,7 @@ export async function runWorker(
         }
         if ('sessionKey' in frame) {
           if (!hostedSessions) throw new Error('session command is unavailable in this worker')
-          return hostedSessions.dispatch(frame as SessionCommandFrame)
+          return hostedSessions.dispatch(frame as SessionCommandFrame, read?.signal)
         }
         const resources = resourceSlot.generation
         const command = frame
@@ -764,7 +773,10 @@ export async function runWorker(
         )
           return hostedSessions.withSession(scopedKey, command.method, serve)
         return serve()
-      })
+      }
+      const result = await (read && readCancellation
+        ? readCancellation.admit(localGate, read.signal, execute)
+        : admitWorkerCommand(localGate, execute))
       if (resourceSlot.generation !== forwardedGeneration) {
         forwardedGeneration = resourceSlot.generation
         forwardMcpStatus(forwardedGeneration)
@@ -775,8 +787,10 @@ export async function runWorker(
         ...('sessionKey' in frame ? { sessionKey: frame.sessionKey } : {}),
         result,
       }
+      read?.signal.throwIfAborted()
       send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
     } catch (e) {
+      if (read && shuttingDown) return
       const err = e as { code?: unknown; message?: string }
       const servicePreDispatch =
         frame.kind === 'command' &&
@@ -803,6 +817,8 @@ export async function runWorker(
         error,
       }
       send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
+    } finally {
+      read?.release()
     }
   }
 
@@ -845,7 +861,7 @@ export async function runWorker(
   const hello: WorkerHello = {
     kind: 'hello',
     ...(workerKind === 'session'
-      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const }
+      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const, sessionReadCancellation }
       : {}),
     token,
     workerKey,

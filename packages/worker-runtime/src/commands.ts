@@ -308,6 +308,7 @@ export async function handleCommand(
   o: {
     host: Host
     aborts: Map<string, AbortController>
+    readSignal?: AbortSignal
     workerGeneration?: WorkerGeneration
     /** This worker's live resource cell, shared by reference with its owner (main.ts's `runWorker`)
      *  and mutated in place here. Absent for callers with no resource-control wiring at all, which
@@ -380,9 +381,11 @@ export async function handleCommand(
       return sessionUndoPreview(session, p as Parameters<typeof sessionUndoPreview>[1])
     case 'undo':
       return sessionUndo(session, p as Parameters<typeof sessionUndo>[1])
-    case 'workspaceFiles':
-      if (p.operation !== 'list' && p.operation !== 'read') throw new Error('Invalid workspace operation')
-      return sessionWorkspaceFiles(session, p.operation, String(p.path ?? ''), p.browse === true)
+    case 'workspaceFiles': {
+      const { operation, browse, path } = p
+      if (operation !== 'list' && operation !== 'read') throw new Error('Invalid workspace operation')
+      return sessionWorkspaceFiles(session, operation, String(path ?? ''), browse === true, o.readSignal)
+    }
     case 'permissionContext':
       return session.permissionContext
     case 'ping':

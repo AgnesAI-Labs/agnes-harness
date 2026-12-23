@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Host, HostSession } from '@agnes/host'
 import { buildCompleteRuntimeTarget } from '@agnes/host'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +20,7 @@ afterEach(async () => {
 async function setup() {
   let now = Date.UTC(2026, 0, 1)
   let creates = 0
-  let onCreate: (o: Parameters<Host['createSession']>[0]) => void = () => {}
+  let onCreate: (o: Parameters<Host['createSession']>[0]) => void | Promise<void> = () => {}
   const t = await realHosted({
     limits: { 'worker.generation_idle_close_ms': 0 },
     idleCloseMs: T,
@@ -29,7 +30,7 @@ async function setup() {
         ...host,
         createSession: async (o: Parameters<Host['createSession']>[0]) => {
           creates++
-          onCreate(o)
+          await onCreate(o)
           return host.createSession(o)
         },
       }) as Host,
@@ -133,6 +134,54 @@ describe('HostedSessions hibernates idle sessions and wakes them on demand', () 
     t.onCreate(() => {})
     await t.hosted.open({ ...waking, requestId: 'retry-wake' })
     expect(t.hibernated('idle')).toBe(false)
+  })
+
+  it('keeps a shared wake alive when one browse is cancelled', async () => {
+    const t = await setup()
+    await t.open('shared')
+    writeFileSync(join(t.root, 'browse-fixture.txt'), 'synthetic')
+    await t.idle()
+    expect(t.hibernated('shared')).toBe(true)
+
+    let reachedWake = () => {}
+    const wakeStarted = new Promise<void>((resolve) => {
+      reachedWake = resolve
+    })
+    let releaseWake = () => {}
+    const blocked = new Promise<void>((resolve) => {
+      releaseWake = resolve
+    })
+    t.onCreate((options) => {
+      expect(options.historySignal).toBeUndefined()
+      reachedWake()
+      return blocked
+    })
+    const browse = (requestId: string) => ({
+      ...t.command('shared', 'workspaceFiles', { operation: 'list', browse: true, path: '' }),
+      requestId,
+      cancellableRead: true as const,
+    })
+    const dispatch = (requestId: string) => {
+      const frame = browse(requestId)
+      const registration = t.hosted.readCancellation.register(frame)
+      if (!registration) throw new Error('fixture browse was not registered')
+      return t.hosted.dispatch(frame, registration.signal).finally(registration.release)
+    }
+    const interrupted = dispatch('first-read')
+    const rejected = expect(interrupted).rejects.toMatchObject({ data: { code: 'SESSION_READ_CANCELLED' } })
+    try {
+      await wakeStarted
+      const peer = dispatch('peer-read')
+      t.hosted.readCancellation.cancel('first-read', 'shared')
+      releaseWake()
+      await rejected
+      await expect(peer).resolves.toMatchObject({
+        entries: expect.arrayContaining([{ name: 'browse-fixture.txt', kind: 'file' }]),
+      })
+      expect(t.creates()).toBe(2)
+    } finally {
+      releaseWake()
+    }
   })
 
   it('retains a session with a live process and hibernates after its cleanup completes', async () => {

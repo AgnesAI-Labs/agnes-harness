@@ -17,6 +17,7 @@ import {
   type SessionOpenFrame,
   type SessionOpenResult,
 } from './frames.js'
+import { SessionReadCancellation } from './session-read-cancellation.js'
 import type { SharedSessionChannel } from './shared-session-channel.js'
 import { type TailHandle, tailSession } from './tail.js'
 
@@ -152,6 +153,7 @@ const ACTIVE_METHODS = new Set([
 
 /** Owns every HostSession in the single shared business worker. */
 export class HostedSessions {
+  readonly readCancellation = new SessionReadCancellation()
   private readonly sessions = new Map<string, HostedSession>()
   private readonly opening = new Map<string, Promise<HostedSession>>()
   private readonly closing = new Map<string, Promise<void>>()
@@ -356,7 +358,10 @@ export class HostedSessions {
     })
   }
 
-  async dispatch(frame: SessionCommandFrame): Promise<unknown> {
+  async dispatch(frame: SessionCommandFrame, readSignal?: AbortSignal): Promise<unknown> {
+    readSignal?.throwIfAborted()
+    if (readSignal && (this.closingAll || this.closing.has(frame.sessionKey)))
+      throw new Error('session is closing')
     if (frame.method === 'verifyHistory')
       return this.enter(frame.sessionKey, frame.method, async (hosted) => {
         const controller = new AbortController()
@@ -389,19 +394,24 @@ export class HostedSessions {
       }
     if (stub && frame.method === 'abort') return {}
     if (stub && frame.method === 'previewSnapshot') return []
-    return this.enter(frame.sessionKey, frame.method, (hosted) =>
-      this.options.channel.run(frame.sessionKey, () =>
-        handleCommand(hosted.session, frame, {
-          host: this.options.host,
-          aborts: hosted.aborts,
-          workerGeneration: this.options.workerGeneration,
-          ...(this.options.workerResourcesInput
-            ? { workerResourcesInput: this.options.workerResourcesInput }
-            : {}),
-          ...(this.options.resources ? { resources: this.options.resources } : {}),
-          fork: (input) => this.adoptFork(hosted.session, input),
-        }),
-      ),
+    return this.enter(
+      frame.sessionKey,
+      frame.method,
+      (hosted) =>
+        this.options.channel.run(frame.sessionKey, () =>
+          handleCommand(hosted.session, frame, {
+            host: this.options.host,
+            aborts: hosted.aborts,
+            workerGeneration: this.options.workerGeneration,
+            ...(this.options.workerResourcesInput
+              ? { workerResourcesInput: this.options.workerResourcesInput }
+              : {}),
+            ...(this.options.resources ? { resources: this.options.resources } : {}),
+            fork: (input) => this.adoptFork(hosted.session, input),
+            ...(readSignal ? { readSignal } : {}),
+          }),
+        ),
+      readSignal,
     )
   }
 
@@ -419,11 +429,15 @@ export class HostedSessions {
     sessionKey: string,
     method: string,
     fn: (hosted: HostedSession) => T | Promise<T>,
+    readSignal?: AbortSignal,
   ): Promise<T> {
     const open = this.sessions.get(sessionKey)
     // An open session is entered in the same tick, so commands keep their arrival order.
     if (open) return this.inside(open, method, fn)
-    return this.acquire(sessionKey).then((hosted) => this.inside(hosted, method, fn))
+    return this.acquire(sessionKey, {}, readSignal).then((hosted) => {
+      readSignal?.throwIfAborted()
+      return this.inside(hosted, method, fn)
+    })
   }
 
   private async inside<T>(
@@ -531,8 +545,13 @@ export class HostedSessions {
   }
 
   /** The open session for `key`, waking it from its stub if it hibernated. */
-  private async acquire(key: string, history: HistoryOpening = {}): Promise<HostedSession> {
+  private async acquire(
+    key: string,
+    history: HistoryOpening = {},
+    readSignal?: AbortSignal,
+  ): Promise<HostedSession> {
     for (;;) {
+      readSignal?.throwIfAborted()
       const hibernating = this.hibernating.get(key)
       if (hibernating) {
         await hibernating
@@ -716,6 +735,7 @@ export class HostedSessions {
   }
 
   close(sessionKey: string): Promise<void> {
+    this.readCancellation.cancelSession(sessionKey)
     const active = this.closing.get(sessionKey)
     if (active) return active
     const closing = (async () => {
@@ -755,6 +775,7 @@ export class HostedSessions {
 
   async closeAll(): Promise<void> {
     this.closingAll = true
+    this.readCancellation.stop()
     for (const { controller } of this.openingAborts.values()) controller.abort()
     if (this.sweeper) clearInterval(this.sweeper)
     await Promise.allSettled(this.opening.values())

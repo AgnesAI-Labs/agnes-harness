@@ -28,6 +28,7 @@ vi.mock('@agnes/host', async () => ({
 vi.mock('../src/tail.js', () => ({ tailSession: vi.fn() }))
 
 import { parseWorkerHello } from '../src/frames.js'
+import { encodeFrame } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
 
 const roots: string[] = []
@@ -322,6 +323,123 @@ it('admits every worker request branch through the one process-local gate', asyn
   expect(enterRead).toHaveBeenCalledTimes(5)
 })
 
+it('cancels reads before gate admission and isolates a replacement worker link', async () => {
+  const f = await fixture()
+  const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+  const enterRead = vi.spyOn(LocalGate.prototype, 'enterRead')
+  const runWorkspace = vi.fn(async () => {
+    throw rpcError('CAPABILITY_DENIED')
+  })
+  mocks.createHost.mockResolvedValue({
+    close: mocks.hostClose,
+    extensionRows: { current: () => [] },
+    acceptWorkspaceBinding: (envelope: unknown) => envelope,
+    kernel: { sessions: new Map() },
+    createSession: async ({ key }: { key: string }) => ({
+      close: mocks.sessionClose,
+      key,
+      writerRunId: 'writer',
+      lastSeq: 0,
+      preset: { name: 'default' },
+      d: { log: {}, workspaceInvocation: { run: runWorkspace } },
+      latest: () => null,
+    }),
+  })
+  const push = (target: typeof f, ...frames: unknown[]) =>
+    target.link.push(Buffer.concat(frames.map(encodeFrame)))
+  const replies = (target: typeof f, id: string) =>
+    target.sent
+      .map((line) => JSON.parse(line))
+      .filter((frame) => frame.kind === 'reply' && frame.requestId === id)
+  const browse = (requestId: string) => ({
+    kind: 'command',
+    requestId,
+    sessionKey: 'session',
+    method: 'workspaceFiles',
+    cancellableRead: true,
+    params: { operation: 'list', browse: true, path: '' },
+  })
+  const cancel = (requestId: string) => ({ kind: 'session.read.cancel', requestId, sessionKey: 'session' })
+  const cancelledReply = { sessionKey: 'session', error: { data: { code: 'SESSION_READ_CANCELLED' } } }
+  const open = (target: typeof f) =>
+    push(target, {
+      kind: 'session.open',
+      requestId: 'open',
+      sessionKey: 'session',
+      params: {
+        binding: {
+          version: 1,
+          sessionKey: 'session',
+          workspaceId: 'a'.repeat(64),
+          revision: 1,
+          canonicalRoot: target.env.AGH_HOME,
+        },
+      },
+    })
+  await runWorker(f.env, f.io)
+  open(f)
+  await expect.poll(() => replies(f, 'open')).toMatchObject([{ result: { sessionKey: 'session' } }])
+
+  const gate = enterRead.mock.instances.at(-1) as LocalGate
+  let releaseWriter = () => {}
+  const blocked = new Promise<void>((resolve) => {
+    releaseWriter = resolve
+  })
+  const writer = gate.withClosed(() => blocked)
+  try {
+    const queued = Array.from({ length: 16 }, (_, index) => `queued-${index}`)
+    push(f, ...queued.flatMap((id) => [browse(id), cancel(id), cancel(id)]))
+    await expect
+      .poll(() => queued.map((id) => replies(f, id)))
+      .toMatchObject(queued.map(() => [cancelledReply]))
+    expect(runWorkspace).not.toHaveBeenCalled()
+    expect(gate.isOpen).toBe(false)
+    push(f, browse('disconnect'))
+
+    const replacement = await fixture()
+    await runWorker({ ...replacement.env, AGNES_WORKER_GENERATION: '2' }, replacement.io)
+    open(replacement)
+    await expect
+      .poll(() => replies(replacement, 'open'))
+      .toMatchObject([{ result: { sessionKey: 'session' } }])
+    push(replacement, cancel('disconnect'), browse('disconnect'))
+    await expect
+      .poll(() => replies(replacement, 'disconnect'))
+      .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
+
+    const replacementGate = enterRead.mock.instances.at(-1) as LocalGate
+    for (const fatal of [false, true]) {
+      const pending = [`pending-${fatal}-1`, `pending-${fatal}-2`]
+      const cancelled = `cancelled-${fatal}`
+      const transaction = replacementGate.withClosed(
+        async () => {
+          push(replacement, ...pending.map(browse), browse(cancelled), cancel(cancelled))
+          await expect.poll(() => replies(replacement, cancelled)).toMatchObject([cancelledReply])
+          expect(replacementGate.isOpen).toBe(false)
+          for (const id of pending) expect(replies(replacement, id)).toEqual([])
+          if (fatal) throw new Error('fixture permanent gate closure')
+        },
+        { fatal },
+      )
+      if (fatal) await expect(transaction).rejects.toThrow('fixture permanent gate closure')
+      else await transaction
+      expect(replacementGate.isOpen).toBe(!fatal)
+      for (const id of pending)
+        await expect
+          .poll(() => replies(replacement, id))
+          .toMatchObject([{ error: { message: fatal ? 'Worker operation failed.' : 'CAPABILITY_DENIED' } }])
+    }
+    f.link.destroy()
+    await expect.poll(() => exit.mock.calls).toEqual([[0]])
+  } finally {
+    releaseWriter()
+    await writer
+  }
+  expect(runWorkspace).toHaveBeenCalledTimes(3)
+  expect(replies(f, 'disconnect')).toEqual([])
+  expect(mocks.sessionClose).toHaveBeenCalledOnce()
+})
+
 it.each(['session', 'service'])(
   'retires MCP exactly once on repeated close frames for a %s worker',
   async (kind) => {
@@ -343,8 +461,13 @@ it.each(['session', 'service'])(
     expect(mocks.sessionClose).not.toHaveBeenCalled()
     const hello = parseWorkerHello(JSON.parse(f.sent[0] ?? 'null'))
     expect(hello).toMatchObject({ workerKey: '@shared', workerKind: kind })
-    if (kind === 'session') expect(hello).toHaveProperty('sessionReferenceFolders', true)
-    else expect(hello).not.toHaveProperty('sessionReferenceFolders')
+    if (kind === 'session') {
+      expect(hello).toHaveProperty('sessionReferenceFolders', true)
+      expect(hello).toHaveProperty('sessionReadCancellation', ['session.workspace.browse'])
+    } else {
+      expect(hello).not.toHaveProperty('sessionReferenceFolders')
+      expect(hello).not.toHaveProperty('sessionReadCancellation')
+    }
   },
 )
 
@@ -372,6 +495,28 @@ it.each([false, 1, 'true', null, {}])('rejects an invalid reference folder flag 
 it('rejects a service worker hello carrying the reference folder flag', () => {
   expect(() =>
     parseWorkerHello({ ...sharedHello, workerKind: 'service', sessionReferenceFolders: true }),
+  ).toThrow('invalid worker hello')
+})
+
+it.each([
+  { capability: null },
+  { capability: true },
+  { capability: [] },
+  { capability: ['session.workspace.read'] },
+  { capability: ['session.workspace.browse', 'session.workspace.browse'] },
+])('rejects an invalid session read cancellation capability $capability', ({ capability }) => {
+  expect(() => parseWorkerHello({ ...sharedHello, sessionReadCancellation: capability })).toThrow(
+    'invalid worker hello',
+  )
+})
+
+it('rejects browse cancellation capability on service workers', () => {
+  expect(() =>
+    parseWorkerHello({
+      ...sharedHello,
+      workerKind: 'service',
+      sessionReadCancellation: ['session.workspace.browse'],
+    }),
   ).toThrow('invalid worker hello')
 })
 

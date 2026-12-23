@@ -145,6 +145,7 @@ export type WorkerHello = {
   kind: 'hello'
   artifactMedia?: 1
   sessionReferenceFolders?: true
+  sessionReadCancellation?: readonly ['session.workspace.browse']
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -171,6 +172,15 @@ export function parseWorkerHello(value: unknown): WorkerHello {
   if (
     Object.hasOwn(hello, 'sessionReferenceFolders') &&
     (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)
+  )
+    throw new Error('invalid worker hello')
+  const reads = hello.sessionReadCancellation
+  if (
+    Object.hasOwn(hello, 'sessionReadCancellation') &&
+    (hello.workerKind !== 'session' ||
+      !Array.isArray(reads) ||
+      reads.length !== 1 ||
+      reads[0] !== 'session.workspace.browse')
   )
     throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello
@@ -318,6 +328,8 @@ export type SessionCommandFrame = {
   requestId: string
   sessionKey: string
   method: SessionMethod
+  /** Opt-in on a supervisor-generated requestId, only for workspaceFiles list+browse. */
+  cancellableRead?: true
   params: Record<string, unknown>
 }
 export type SessionTailFrame = {
@@ -350,6 +362,7 @@ export type WorkerToSupervisor =
   | SessionReplyFrame
   | RequestFrame
 export type SupervisorToWorker =
+  | { kind: 'session.read.cancel'; requestId: string; sessionKey: string }
   | { kind: 'session.open.cancel'; requestId: string; sessionKey: string }
   | RuntimeStaleFrame
   | WorkerCommandFrame

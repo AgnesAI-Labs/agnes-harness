@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
@@ -18,6 +18,14 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
   vi.restoreAllMocks()
 })
+
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
 
 function fakeLink(): { link: Duplex; fromWorker: unknown[] } {
   const fromWorker: unknown[] = []
@@ -47,7 +55,7 @@ const replyTo = (fromWorker: unknown[], requestId: string) =>
   frameFrom<ReplyFrame>(fromWorker, (frame) => frame.kind === 'reply' && frame.requestId === requestId)
 
 describe('shared worker: one session’s frame error stays with that session', () => {
-  it('drops a supervisor reply that names the wrong session without stopping the worker', async () => {
+  it('isolates browse cancellation from peer reads, concurrent turns and pending approvals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wiso-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const profile = join(root, 'profile.json')
@@ -65,11 +73,65 @@ describe('shared worker: one session’s frame error stays with that session', (
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     let prompter!: Prompter
+    const size = 128
+    const scanned = new Map<string, number>()
+    const slowStatStarted = deferred()
+    const releaseSlowStats = deferred()
+    let heldResult: { ready: () => void; wait: Promise<void> } | undefined
+    const workspace = await realpath(await mkdtemp(join(tmpdir(), 'wiso-workspace-')))
+    cleanup.push(() => rm(workspace, { recursive: true, force: true }))
+    for (const dir of ['a-slow', 'a-fast', 'b-fast']) {
+      await mkdir(join(workspace, dir))
+      await Promise.all(
+        Array.from({ length: size }, (_, index) =>
+          writeFile(join(workspace, dir, `file-${index}`), 'synthetic'),
+        ),
+      )
+    }
+    const denied = new Set<string>()
+    const viewFor = (key: string) => ({
+      root: workspace,
+      documentReadScope: () => ({ root: workspace }),
+      fs: () => ({
+        async stat(path: string) {
+          if (denied.has(key)) throw new Error('fixture authorization revoked')
+          if (!path.includes('/file-')) return
+          const dir = path.split('/').at(-2) ?? ''
+          scanned.set(dir, (scanned.get(dir) ?? 0) + 1)
+          if (dir === 'a-slow') {
+            slowStatStarted.resolve()
+            await releaseSlowStats.promise
+          }
+        },
+      }),
+    })
     const session = (key: string) =>
       ({
         key,
         writerRunId: 'writer',
-        d: { log: { parent: null }, cwd: root },
+        d: {
+          log: { parent: null },
+          cwd: root,
+          workspaceInvocation: {
+            run: (invoke: (view: ReturnType<typeof viewFor>) => unknown) => invoke(viewFor(key)),
+          },
+          workspacePublication: {
+            async workspace<T>(
+              resolve: () => {
+                port: { run(handler: (view: ReturnType<typeof viewFor>) => Promise<T>): Promise<T> }
+                handler: (view: ReturnType<typeof viewFor>) => Promise<T>
+              },
+            ) {
+              const target = resolve()
+              const result = await target.port.run(target.handler)
+              if (key === 'a' && heldResult) {
+                heldResult.ready()
+                await heldResult.wait
+              }
+              return result
+            },
+          },
+        },
         lastSeq: 0,
         latest: () => undefined,
         preset: { name: 'standard' },
@@ -90,6 +152,7 @@ describe('shared worker: one session’s frame error stays with that session', (
     } as unknown as Host
     const { link, fromWorker } = fakeLink()
     cleanup.push(async () => {
+      releaseSlowStats.resolve()
       link.removeAllListeners()
       link.destroy()
     })
@@ -123,7 +186,7 @@ describe('shared worker: one session’s frame error stays with that session', (
               sessionKey: key,
               workspaceId: 'a'.repeat(64),
               revision: 1,
-              canonicalRoot: root,
+              canonicalRoot: workspace,
             },
           },
         }),
@@ -146,6 +209,132 @@ describe('shared worker: one session’s frame error stays with that session', (
       fromWorker,
       (frame) => frame.kind === 'request' && frame.sessionKey === 'a',
     )
+    const files = (requestId: string, sessionKey: string, args: Record<string, unknown>, optIn = true) =>
+      encodeFrame({
+        kind: 'command',
+        requestId,
+        sessionKey,
+        method: 'workspaceFiles',
+        ...(optIn ? { cancellableRead: true } : {}),
+        params: args,
+      })
+    const browse = (requestId: string, sessionKey: string, path: string, optIn = true) =>
+      files(requestId, sessionKey, { operation: 'list', browse: true, path }, optIn)
+    const cancel = (requestId: string, sessionKey: string) =>
+      encodeFrame({ kind: 'session.read.cancel', requestId, sessionKey })
+    const expectFullListing = async (requestId: string, path: string) => {
+      const reply = await replyTo(fromWorker, requestId)
+      expect(reply).toMatchObject({ result: { path, entries: expect.any(Array) } })
+      expect((reply.result as { entries: unknown[] }).entries).toHaveLength(size)
+    }
+
+    link.push(browse('slow', 'a', 'a-slow'))
+    await slowStatStarted.promise
+    link.push(
+      Buffer.concat([
+        cancel('slow', 'b'),
+        browse('same', 'a', 'a-fast'),
+        browse('other', 'b', 'b-fast'),
+        cancel('other', 'a'),
+        cancel('run:a', 'a'),
+      ]),
+    )
+    await expectFullListing('same', 'a-fast')
+    await expectFullListing('other', 'b-fast')
+    expect(scanned.get('a-fast')).toBe(size)
+    expect(scanned.get('b-fast')).toBe(size)
+    expect(fromWorker).not.toContainEqual(expect.objectContaining({ kind: 'reply', requestId: 'slow' }))
+
+    const statsBeforeCancel = scanned.get('a-slow') ?? 0
+    expect(statsBeforeCancel).toBeGreaterThan(0)
+    expect(statsBeforeCancel).toBeLessThanOrEqual(4)
+    link.push(Buffer.concat([cancel('slow', 'a'), cancel('slow', 'a')]))
+    // A subsequent ping confirms the control reached the worker before the FS adapter unblocks.
+    link.push(
+      encodeFrame({
+        kind: 'command',
+        requestId: 'after-cancel',
+        sessionKey: 'a',
+        method: 'ping',
+        params: {},
+      }),
+    )
+    expect(await replyTo(fromWorker, 'after-cancel')).toMatchObject({ result: { ok: true } })
+    expect(scanned.get('a-slow')).toBe(statsBeforeCancel)
+    releaseSlowStats.resolve()
+    const cancelled = await replyTo(fromWorker, 'slow')
+    expect(cancelled).toMatchObject({ error: { data: { code: 'SESSION_READ_CANCELLED' } } })
+    expect(scanned.get('a-slow')).toBe(statsBeforeCancel)
+
+    link.push(
+      Buffer.concat([
+        cancel('future', 'a'),
+        browse('future', 'a', 'a-fast'),
+        cancel('same', 'a'),
+        browse('legacy', 'a', 'a-fast', false),
+        cancel('legacy', 'a'),
+        files('ordinary-list', 'a', { operation: 'list', path: 'a-fast' }),
+        cancel('ordinary-list', 'a'),
+        files('ordinary-read', 'a', { operation: 'read', path: 'a-fast/file-0', browse: true }),
+        cancel('ordinary-read', 'a'),
+      ]),
+    )
+    for (const id of ['future', 'legacy', 'ordinary-list']) await expectFullListing(id, 'a-fast')
+    expect(await replyTo(fromWorker, 'ordinary-read')).toMatchObject({ result: { text: 'synthetic' } })
+    denied.add('a')
+    link.push(browse('denied', 'a', 'a-fast'))
+    expect(await replyTo(fromWorker, 'denied')).toMatchObject({
+      error: { data: { code: 'WORKSPACE_PATH_DENIED' } },
+    })
+    denied.delete('a')
+    link.push(browse('restored', 'a', 'a-fast'))
+    await expectFullListing('restored', 'a-fast')
+    expect(fromWorker.filter((frame) => (frame as ReplyFrame).requestId === 'slow')).toHaveLength(1)
+    // This fixture deliberately reuses settled IDs to measure registration cleanup.
+    for (const id of ['slow', 'denied'])
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === id),
+        1,
+      )
+    link.push(
+      Buffer.concat([
+        cancel('slow', 'a'),
+        browse('slow', 'a', 'a-slow'),
+        cancel('denied', 'a'),
+        browse('denied', 'a', 'a-fast'),
+      ]),
+    )
+    await expectFullListing('slow', 'a-slow')
+    await expectFullListing('denied', 'a-fast')
+    expect(scanned.get('a-slow')).toBe(statsBeforeCancel + size)
+
+    const resultReady = deferred()
+    const releaseResult = deferred()
+    heldResult = { ready: resultReady.resolve, wait: releaseResult.promise }
+    try {
+      link.push(browse('result-ready', 'a', 'a-fast'))
+      await resultReady.promise
+      link.push(
+        Buffer.concat([
+          cancel('result-ready', 'a'),
+          encodeFrame({
+            kind: 'command',
+            requestId: 'after-result-cancel',
+            sessionKey: 'a',
+            method: 'ping',
+            params: {},
+          }),
+        ]),
+      )
+      await replyTo(fromWorker, 'after-result-cancel')
+    } finally {
+      releaseResult.resolve()
+      heldResult = undefined
+    }
+    expect(await replyTo(fromWorker, 'result-ready')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+
     // A reply for A's request that names session B used to exit the whole worker.
     link.push(encodeFrame({ kind: 'reply', requestId: ask.requestId, sessionKey: 'b', result: 'wrong' }))
     await vi.waitFor(() =>
@@ -159,6 +348,21 @@ describe('shared worker: one session’s frame error stays with that session', (
       encodeFrame({ kind: 'reply', requestId: ask.requestId, sessionKey: 'a', result: 'allowed-once' }),
     )
     expect(await replyTo(fromWorker, 'run:a')).toMatchObject({ result: { reason: 'allowed-once' } })
+    const beforeClose = deferred()
+    const afterClose = deferred()
+    heldResult = { ready: beforeClose.resolve, wait: afterClose.promise }
+    try {
+      link.push(browse('close-read', 'a', 'a-fast'))
+      await beforeClose.promise
+      link.push(encodeFrame({ kind: 'session.close', requestId: 'close-a', sessionKey: 'a', reason: 'test' }))
+      expect(await replyTo(fromWorker, 'close-a')).toMatchObject({ result: {} })
+    } finally {
+      afterClose.resolve()
+      heldResult = undefined
+    }
+    expect(await replyTo(fromWorker, 'close-read')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
     expect(exit).not.toHaveBeenCalled()
     expect(fromWorker).not.toContainEqual(expect.objectContaining({ kind: 'session.interrupted' }))
   })
