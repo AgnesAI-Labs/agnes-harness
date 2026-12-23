@@ -2445,7 +2445,7 @@ const startup = backendFrameStartup(async () => {
       (await lookupSession(client, selected, current))
     if (!current()) return
     if (match) {
-      const opening = open(selected)
+      const opening = open(selected, { prefetchedRow: match })
       const binding = sessionBinding.capture()
       await opening
       if (requestedPrompt && sessionBinding.isCurrent(binding)) composerRuntime.setDraft(requestedPrompt)
@@ -2455,7 +2455,7 @@ const startup = backendFrameStartup(async () => {
       notice.setText(() => t('app.session.notFound'))
       renderControls()
     }
-  } else if (first && !startNew) await open(first.sessionId)
+  } else if (first && !startNew) await open(first.sessionId, { prefetchedRow: first })
   else if (
     empty ||
     startNew ||

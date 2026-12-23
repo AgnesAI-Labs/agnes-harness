@@ -27,174 +27,281 @@ it('keeps launch preparation locked to its own binding and ignores a late releas
   expect(owner.preparing).toBe(false)
 })
 
-it.each(['before', 'after'])(
-  'hands the preview to the formal opening when it finishes %s admission',
-  async (timing) => {
-    const binding = new SessionBindingOwner()
-    const session = { id: 'A', async detach() {} } as Session
-    let admit!: (session: Session) => void
-    let showPreview!: (view: unknown) => void
-    let finishOpening!: () => void
-    let finishControls!: () => void
-    let sink: LiveProjectionSink | undefined
-    const opening = new Promise<void>((resolve) => {
-      finishOpening = resolve
-    })
-    const controls = new Promise<void>((resolve) => {
-      finishControls = resolve
-    })
-    vi.mocked(createLiveProjection).mockImplementation((_session, _client, target) => {
-      sink = target
-      return { start: () => opening, async stop() {} } as ReturnType<typeof createLiveProjection>
-    })
-    const context = {
-      sessionBinding: binding,
-      get current(): Session | undefined {
-        return binding.session
+const firstRow = {
+  sessionId: 'A',
+  createdAt: '2026-10-01T00:00:00Z',
+  lastSeq: 1,
+  generation: 1,
+  preset: null,
+  cwd: '/first',
+  title: 'First',
+  permission: 'full-access',
+}
+const otherRow = { ...firstRow, sessionId: 'B', cwd: '/other', title: 'Other', permission: 'read-only' }
+const exactB = { q: { exactSessionId: 'B' }, limit: 1 }
+
+function setupOpening(controls = Promise.resolve()) {
+  const binding = new SessionBindingOwner()
+  const context = {
+    sessionBinding: binding,
+    get current(): Session | undefined {
+      return binding.session
+    },
+    moduleSessionId: undefined as string | undefined,
+    clientModules: {
+      session: new SessionService(new Context()),
+      reconciler: { reconcileNow: async () => {} },
+    },
+    client: {
+      initialize: async () => ({ capabilities: { _meta: { [META_KEY]: { sessionExactLookup: true } } } }),
+      session: {
+        open: vi.fn(
+          async (id: string) => ({ id, async detach() {}, rememberWorkspace: vi.fn() }) as unknown as Session,
+        ),
+        view: vi.fn(
+          async (id: string): Promise<unknown> => ({
+            timeline: { sessionId: id },
+            history: { hasEarlier: false },
+          }),
+        ),
+        list: vi.fn(async ({ q }: { q: { exactSessionId?: string } }) => ({
+          items: q.exactSessionId === 'B' ? [otherRow] : [],
+        })),
+        runtime: async () => ({}),
+        integrity: async () => ({ state: 'verified' }),
       },
-      moduleSessionId: undefined as string | undefined,
-      clientModules: {
-        session: new SessionService(new Context()),
-        reconciler: { reconcileNow: async () => {} },
-      },
-      client: {
-        initialize: async () => ({ capabilities: { _meta: { [META_KEY]: { sessionExactLookup: true } } } }),
-        session: {
-          open: async (id: string) => {
-            if (id === 'B') return { id } as Session
-            return new Promise<Session>((resolve) => {
-              admit = resolve
-            })
-          },
-          view: () =>
-            new Promise((resolve) => {
-              showPreview = resolve
-            }),
-          list: vi.fn(async ({ q }: { q: { exactSessionId?: string } }) => ({
-            items: q.exactSessionId === 'B' ? [{ sessionId: 'B', permission: 'read-only' }] : [],
-          })),
-          runtime: async () => ({}),
-          integrity: async () => ({ state: 'verified' }),
-        },
-      },
-      sessionRows: [{ sessionId: 'A' }],
-      sessionTitles: new Map(),
-      receipts: new Map(),
-      submissions: {},
-      references: { clear() {} },
-      selectComposerDraft() {},
-      topbarRuntime: { setStatus() {} },
-      approvalRuntime: { render: vi.fn() },
-      render: vi.fn(),
-      renderControls() {},
-      renderer: { reset() {}, render: vi.fn() },
-      transcriptMeta: () => ({ sessionId: binding.session?.id }),
-      refreshSessionControls: () => controls,
-      readSessionControls: () => controls.then(() => async () => {}),
-      clearSessionRecovery() {},
-      list: async () => {},
-      projection: undefined as unknown,
-      readOnly: undefined as { id: string; maxNodes: number; hasEarlier: boolean } | undefined,
-      t: (key: string) => key,
-      windowAtStart: false,
-      readOnlyController: undefined as unknown as ReturnType<typeof createReadOnlyController>,
-    }
-    context.readOnlyController = createReadOnlyController(context as never, {
-      open: async () => {},
-      beginNewDraft: async () => {},
-    })
-    const controller = createSessionController(context as never, binding)
-    const work = controller.open('A')
-    expect(context.approvalRuntime.render).toHaveBeenCalledWith(undefined)
-    await vi.waitFor(() => expect(showPreview).toBeTypeOf('function'))
-    const preview = { sessionId: 'A', upto: 1, nodes: [], turns: [] }
-    const publishPreview = async () => {
-      showPreview({ timeline: preview, history: { hasEarlier: false } })
-      await vi.waitFor(() => expect(context.render).toHaveBeenCalled())
-      expect(context.projection).toBe(preview)
-      expect(context.readOnly?.id).toBe('A')
-    }
-    if (timing === 'before') {
-      await publishPreview()
-      expect(context.clientModules.session.readiness.getSnapshot().status).toBe('history-only')
-    }
-    admit(session)
-    await vi.waitFor(() => expect(sink).toBeDefined())
-    const admittedReadiness = context.clientModules.session.readiness.getSnapshot()
-    if (timing === 'after') await publishPreview()
+    },
+    sessionRows: [firstRow],
+    workspaceRows: [],
+    permissionMode: 'workspace',
+    sessionTitles: new Map<string, string>(),
+    receipts: new Map(),
+    submissions: {},
+    references: { clear() {} },
+    selectComposerDraft() {},
+    topbarRuntime: { setStatus() {} },
+    approvalRuntime: { render: vi.fn() },
+    render: vi.fn(),
+    renderControls() {},
+    renderer: { reset() {}, render: vi.fn() },
+    transcriptMeta: () => ({ sessionId: binding.session?.id }),
+    refreshSessionControls: () => controls,
+    readSessionControls: () => controls.then(() => async () => {}),
+    clearSessionRecovery() {},
+    showSessionRecovery: vi.fn(),
+    list: async () => {},
+    projection: undefined as unknown,
+    readOnly: undefined as { id: string; maxNodes: number; hasEarlier: boolean } | undefined,
+    t: (key: string) => key,
+    windowAtStart: false,
+    readOnlyController: undefined as unknown as ReturnType<typeof createReadOnlyController>,
+  }
+  context.readOnlyController = createReadOnlyController(context as never, {
+    open: async () => {},
+    beginNewDraft: async () => {},
+  })
+  return { context, controller: createSessionController(context as never, binding) }
+}
+
+function deferred<T>() {
+  let finish: (value: T) => void
+  const promise = new Promise<T>((resolve) => {
+    finish = resolve
+  })
+  return { promise, resolve: (value: T) => finish(value) }
+}
+
+it.each([
+  ['before', 'rename'],
+  ['before', 'refresh'],
+  ['before', 'refresh twice'],
+  ['after', 'rename'],
+])('hands the preview to the formal opening when it finishes %s admission (%s)', async (timing, update) => {
+  const session = { id: 'A', async detach() {}, rememberWorkspace: vi.fn() } as unknown as Session
+  const admission = deferred<Session>()
+  const history = deferred<unknown>()
+  const opening = deferred<void>()
+  const controls = deferred<void>()
+  let sink: LiveProjectionSink | undefined
+  vi.mocked(createLiveProjection).mockImplementation((_session, _client, target) => {
+    sink = target
+    return { start: () => opening.promise, async stop() {} } as ReturnType<typeof createLiveProjection>
+  })
+  const { context, controller } = setupOpening(controls.promise)
+  const { open, view, list } = context.client.session
+  open.mockReturnValueOnce(admission.promise)
+  view.mockReturnValueOnce(history.promise)
+  const listed = timing === 'before'
+  if (!listed) context.sessionRows = []
+  const prefetchedRow = listed ? { ...otherRow, sessionId: 'A' } : firstRow
+  const work = controller.open('A', { prefetchedRow })
+  expect(context.approvalRuntime.render).toHaveBeenCalledWith(undefined)
+  await vi.waitFor(() => expect(view).toHaveBeenCalledWith('A', { maxNodes: 50 }, expect.anything()))
+  expect(open).toHaveBeenCalledWith(
+    'A',
+    listed
+      ? expect.objectContaining({ cwd: '/first' })
+      : expect.not.objectContaining({ cwd: expect.anything() }),
+  )
+  expect(context.sessionRows).toEqual(listed ? [firstRow] : [])
+  const preview = { sessionId: 'A', upto: 1, nodes: [], turns: [] }
+  const publishPreview = async () => {
+    history.resolve({ timeline: preview, history: { hasEarlier: false } })
+    await vi.waitFor(() => expect(context.render).toHaveBeenCalled())
     expect(context.projection).toBe(preview)
     expect(context.readOnly?.id).toBe('A')
-    expect(context.clientModules.session.getSnapshot()).toBe('A')
-    expect(context.moduleSessionId).toBe('A')
-    expect(context.clientModules.session.readiness.getSnapshot()).toBe(admittedReadiness)
-    expect(context.clientModules.session.readiness.getSnapshot().status).toBe('connecting')
-    const formal: UITimeline = { ...preview, upto: 2, generation: 1, opState: null }
-    sink?.timeline(formal, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
-    expect(context.projection).toBe(formal)
-    expect(context.readOnly).toBeUndefined()
-    // An opening grants no send readiness until controls have also completed.
-    finishOpening()
-    await Promise.resolve()
-    expect(context.clientModules.session.readiness.getSnapshot().status).toBe('connecting')
-    finishControls()
-    await work
-    expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
+  }
+  const admittedRow = listed ? { ...firstRow, title: 'Refreshed sidebar title' } : firstRow
+  if (timing === 'before') {
+    const previewRow =
+      update === 'refresh twice' ? { ...firstRow, title: 'Title while preview loads' } : firstRow
+    context.sessionRows = [previewRow]
+    await publishPreview()
+    expect(context.sessionTitles.get('A')).toBe(previewRow.title)
+    expect(context.clientModules.session.readiness.getSnapshot().status).toBe('history-only')
+    context.sessionRows = [admittedRow]
+    if (update === 'rename') context.sessionTitles.set('A', 'Renamed before admission')
+  }
+  admission.resolve(session)
+  await vi.waitFor(() => expect(sink).toBeDefined())
+  const admittedReadiness = context.clientModules.session.readiness.getSnapshot()
+  if (timing === 'after') {
+    expect(context.sessionTitles.get('A')).toBe(firstRow.title)
+    context.sessionTitles.set('A', 'Renamed after admission')
+    await publishPreview()
+  }
+  expect(context.sessionTitles.get('A')).toBe(
+    update === 'rename' ? `Renamed ${timing} admission` : admittedRow.title,
+  )
+  expect(list.mock.calls).toEqual([])
+  expect(context.sessionRows).toEqual([admittedRow])
+  expect(context.permissionMode).toBe('full')
+  expect(session.rememberWorkspace).toHaveBeenCalledWith('/first')
+  expect(context.projection).toBe(preview)
+  expect(context.readOnly?.id).toBe('A')
+  expect(context.clientModules.session.getSnapshot()).toBe('A')
+  expect(context.moduleSessionId).toBe('A')
+  expect(context.clientModules.session.readiness.getSnapshot()).toBe(admittedReadiness)
+  expect(context.clientModules.session.readiness.getSnapshot().status).toBe('connecting')
+  const formal: UITimeline = { ...preview, upto: 2, generation: 1, opState: null }
+  sink?.timeline(formal, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
+  expect(context.projection).toBe(formal)
+  expect(context.readOnly).toBeUndefined()
+  // An opening grants no send readiness until controls have also completed.
+  opening.resolve()
+  await Promise.resolve()
+  expect(context.clientModules.session.readiness.getSnapshot().status).toBe('connecting')
+  controls.resolve()
+  await work
+  expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
 
-    const latest: UITimeline = {
-      ...formal,
-      opState: { turn: 1, step: 1, phase: 'inference' },
-      nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer' }],
-      turns: [
-        {
-          id: 'turn:1',
-          turn: 1,
-          startSeq: 1,
-          startedAt: '2026-10-01T00:00:00Z',
-          status: 'running',
-          nodeIds: ['a'],
-          inherited: false,
-          forkable: false,
-          usage: {
-            totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
-            calls: [],
-            reasoningComplete: true,
-            billingComplete: true,
-          },
+  const latest: UITimeline = {
+    ...formal,
+    opState: { turn: 1, step: 1, phase: 'inference' },
+    nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer' }],
+    turns: [
+      {
+        id: 'turn:1',
+        turn: 1,
+        startSeq: 1,
+        startedAt: '2026-10-01T00:00:00Z',
+        status: 'running',
+        nodeIds: ['a'],
+        inherited: false,
+        forkable: false,
+        usage: {
+          totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+          calls: [],
+          reasoningComplete: true,
+          billingComplete: true,
         },
-      ],
-    }
-    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
-    try {
-      sink?.stream({ ...formal, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'an' }] })
-      sink?.stream(latest)
-      expect(context.renderer.render).not.toHaveBeenCalled()
-      vi.advanceTimersToNextFrame()
-      expect(context.renderer.render.mock.calls).toEqual([[latest.nodes, latest.turns, { sessionId: 'A' }]])
+      },
+    ],
+  }
+  vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+  try {
+    sink?.stream({ ...formal, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'an' }] })
+    sink?.stream(latest)
+    expect(context.renderer.render).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(context.renderer.render.mock.calls).toEqual([[latest.nodes, latest.turns, { sessionId: 'A' }]])
 
-      context.renderer.render.mockClear()
-      const previous = sink
-      previous?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
-      await controller.open('B')
-      expect(context.sessionRows).toContainEqual({ sessionId: 'B', permission: 'read-only' })
-      expect(context.client.session.list).toHaveBeenCalledWith({ q: { exactSessionId: 'B' }, limit: 1 })
-      const next = { ...formal, sessionId: 'B' }
-      sink?.timeline(next, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
-      expect(context.projection).toBe(next)
-      const first: UITimeline = {
-        ...latest,
-        sessionId: 'B',
-        nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'B-one' }],
-      }
-      sink?.stream(first)
-      previous?.stream(latest)
-      expect(context.renderer.render).not.toHaveBeenCalled()
-      vi.advanceTimersToNextFrame()
-      expect(context.renderer.render.mock.calls).toEqual([[first.nodes, first.turns, { sessionId: 'B' }]])
-    } finally {
-      vi.useRealTimers()
+    context.renderer.render.mockClear()
+    const previous = sink
+    previous?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
+    await controller.open('B', listed ? {} : { prefetchedRow: { ...firstRow, sessionId: 'BB' } })
+    expect(list.mock.calls).toEqual([[exactB]])
+    expect(context.current?.id).toBe('B')
+    expect(context.sessionRows).toEqual([admittedRow, otherRow])
+    expect(context.permissionMode).toBe('view')
+    expect(context.sessionTitles.get('B')).toBe(otherRow.title)
+    const next = { ...formal, sessionId: 'B' }
+    sink?.timeline(next, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
+    expect(context.projection).toBe(next)
+    const first: UITimeline = {
+      ...latest,
+      sessionId: 'B',
+      nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'B-one' }],
     }
+    sink?.stream(first)
+    previous?.stream(latest)
+    expect(context.renderer.render).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(context.renderer.render.mock.calls).toEqual([[first.nodes, first.turns, { sessionId: 'B' }]])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['updated', 'reopened'])(
+  'does not commit stale metadata when the selection is %s during lookup',
+  async (change) => {
+    const { context, controller } = setupOpening()
+    vi.mocked(createLiveProjection).mockReturnValue({ async start() {}, async stop() {} } as ReturnType<
+      typeof createLiveProjection
+    >)
+    const { list, view } = context.client.session
+    const pending = deferred<{ items: (typeof otherRow)[] }>()
+    list.mockReturnValueOnce(pending.promise)
+    const opening = controller.open('B')
+    await vi.waitFor(() => expect(context.current?.id).toBe('B'))
+    expect(view).toHaveBeenCalledWith('B', { maxNodes: 50 }, expect.anything())
+    const updated = { ...otherRow, permission: 'full-access', title: 'Updated', cwd: '/updated' }
+    if (change === 'updated') context.sessionRows = [firstRow, updated]
+    else {
+      list.mockResolvedValueOnce({ items: [updated] })
+      await controller.open('B')
+    }
+    pending.resolve({ items: [otherRow] })
+    await opening
+    expect(list.mock.calls).toEqual(change === 'updated' ? [[exactB]] : [[exactB], [exactB]])
+    expect(context.sessionRows).toEqual([firstRow, updated])
+    expect(context.sessionTitles.get('B')).toBe(updated.title)
+    expect(context.permissionMode).toBe('full')
+    expect(context.current?.rememberWorkspace).toHaveBeenCalledWith('/updated')
+    expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')
   },
 )
+
+it('shows the preview without a title but recovers from the same failed admission lookup', async () => {
+  const { context, controller } = setupOpening()
+  const denied = new Error('Metadata denied')
+  const { open, list } = context.client.session
+  const admission = deferred<Session>()
+  open.mockReturnValueOnce(admission.promise)
+  list.mockRejectedValueOnce(denied)
+  const opening = controller.open('B')
+  await vi.waitFor(() => expect(context.readOnly?.id).toBe('B'))
+  expect(context.sessionTitles.has('B')).toBe(false)
+  expect(context.clientModules.session.readiness.getSnapshot().status).toBe('history-only')
+  admission.resolve({ id: 'B', async detach() {} } as Session)
+  await opening
+  expect(list.mock.calls).toEqual([[exactB]])
+  expect(context.showSessionRecovery).toHaveBeenCalledWith(denied, 'B')
+  expect(context.current).toBeUndefined()
+  expect(context.readOnly).toBeUndefined()
+  expect(context.sessionRows).toEqual([firstRow])
+})
 
 it.each(['x/core/control', 'user/message'])(
   'keeps late %s refresh errors scoped to the selection that requested them',

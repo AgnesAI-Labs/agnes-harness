@@ -24,8 +24,15 @@ const view = (id: string, hasEarlier = true, scan?: { fromSeq: number; throughSe
   history: { hasEarlier, ...(scan ? { scan: { reason: 'events', ...scan } } : {}) },
 })
 
-const titleRow = { sessionId: 'A', title: 'Renamed investigation 017' }
-const similar = { sessionId: 'AA', title: 'A different session sharing the prefix' }
+const titleRow = {
+  sessionId: 'A',
+  title: 'Renamed investigation 017',
+  createdAt: '2026-10-01T00:00:00Z',
+  lastSeq: 1,
+  generation: 1,
+  preset: null,
+}
+const similar = { ...titleRow, sessionId: 'AA', title: 'A different session sharing the prefix' }
 type TitlePage = { items: (typeof titleRow)[]; next?: string }
 
 function setup(sessionExactLookup: unknown = true) {
@@ -50,6 +57,7 @@ function setup(sessionExactLookup: unknown = true) {
           ),
       },
     },
+    sessionRows: [] as (typeof titleRow)[],
     sessionTitles: new Map<string, string>(),
     projection: undefined as unknown,
     readOnly: undefined as { id: string; maxNodes: number; hasEarlier: boolean } | undefined,
@@ -247,6 +255,34 @@ it('states which rows a truncated record shows', async () => {
   )
 })
 
+it.each(['shared', 'different id', 'renamed', 'refreshed', 'missing'])(
+  'uses only current metadata for the preview and reads refused history afresh (%s)',
+  async (result) => {
+    const { context, controller, pending } = setup()
+    const epoch = context.sessionBinding.capture()
+    const row = result === 'different id' ? similar : result === 'missing' ? undefined : titleRow
+    const preview = controller.preview('A', epoch, { row: Promise.resolve(row) })
+    if (result === 'renamed') context.sessionTitles.set('A', 'Renamed while opening')
+    if (result === 'refreshed') context.sessionRows = [{ ...titleRow, title: 'Updated listing' }]
+    pending.get('A:50')?.(view('A'))
+    await preview
+    expect(context.readOnly?.id).toBe('A')
+    expect(context.client.session.list.mock.calls).toEqual([])
+    const titles: Record<string, string> = {
+      shared: titleRow.title,
+      renamed: 'Renamed while opening',
+      refreshed: 'Updated listing',
+    }
+    expect(context.sessionTitles.get('A')).toBe(titles[result])
+    controller.clear()
+    const shown = controller.show('A', refusal, epoch)
+    pending.get('A:200')?.(view('A'))
+    expect(await shown).toBe(true)
+    expect(context.client.session.list.mock.calls).toEqual([[{ q: { exactSessionId: 'A' }, limit: 1 }]])
+    expect(context.sessionTitles.get('A')).toBe(titleRow.title)
+  },
+)
+
 it('shows an unverified preview without a notice and ignores one that finishes after the formal projection', async () => {
   const { context, controller, pending } = setup()
   vi.mocked(appReadOnly.show).mockClear()
@@ -294,13 +330,17 @@ it('shows an unverified preview without a notice and ignores one that finishes a
     sessionId: 'B',
     status: 'connecting',
   })
-  const lateAfterOpening = controller.preview('B', context.sessionBinding.capture())
+  const lateAfterOpening = controller.preview('B', context.sessionBinding.capture(), {
+    row: Promise.resolve({ ...titleRow, sessionId: 'B' }),
+  })
   await tick()
-  controller.clear()
+  controller.clearPreview()
   context.projection = { sessionId: 'live' }
+  context.sessionTitles.set('B', 'Live title')
   context.clientModules.session.setReadiness('ready', 'B')
   pending.get('B:50')?.(view('B'))
   await lateAfterOpening
+  expect(context.sessionTitles.get('B')).toBe('Live title')
   expect(context.projection).toEqual({ sessionId: 'live' })
   expect(context.readOnly).toBeUndefined()
   expect(context.clientModules.session.readiness.getSnapshot().status).toBe('ready')

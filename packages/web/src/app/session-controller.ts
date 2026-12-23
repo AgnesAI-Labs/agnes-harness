@@ -18,6 +18,7 @@ import type { SessionBindingOwner } from './session-owner.js'
 
 export type OpenSessionOptions = {
   created?: Session
+  prefetchedRow?: PageSessionMeta['items'][number]
   preserveSending?: boolean
   /** An attachment or create-now action opened this session before sending; keep the typed draft in it. */
   carryDraft?: boolean
@@ -193,8 +194,25 @@ export function createSessionController(
           context.render()
         })
       context.clientModules.session.setReadiness('connecting', id)
-      if (!options.created) void context.readOnlyController.preview(id, epoch).catch(() => undefined)
-      const workspaceHint = context.sessionRows.find((row) => row.sessionId === id)?.cwd
+      const currentRow = () => context.sessionRows.find((row) => row.sessionId === id)
+      const listed = currentRow()
+      const workspaceHint = listed?.cwd
+      const signal = bindingOwner.loadingSignal(epoch)
+      let openingRow: ReturnType<typeof lookupSession> | undefined
+      let previewTitle: string | undefined
+      if (!options.created) {
+        const known = listed ?? (options.prefetchedRow?.sessionId === id ? options.prefetchedRow : undefined)
+        const current = () => context.sessionBinding.isCurrent(epoch) && !signal.aborted
+        openingRow = known ? Promise.resolve(known) : lookupSession(context.client, id, current)
+        void context.readOnlyController
+          .preview(id, epoch, {
+            row: openingRow,
+            onTitle: (title) => {
+              previewTitle = title
+            },
+          })
+          .catch(() => undefined)
+      }
       const binding = await measurePreparation('session_open', async () =>
         options.created
           ? bindWebSession(options.created, permission)
@@ -207,7 +225,7 @@ export function createSessionController(
               id,
               permission,
               {
-                signal: bindingOwner.loadingSignal(epoch),
+                signal,
                 onPermissionRequestRegistered: (off) => bindingOwner.loadingPermission(epoch, off),
               },
             ),
@@ -232,23 +250,26 @@ export function createSessionController(
         binding.offPermission?.()
         return
       }
-      if (!options.created && !context.sessionRows.some((row) => row.sessionId === id)) {
-        const row = await lookupSession(context.client, id, selected)
+      let metadata = currentRow()
+      if (!metadata && openingRow) {
+        const row = await openingRow
         if (!selected()) return
-        if (row) context.sessionRows = [...context.sessionRows.filter((item) => item.sessionId !== id), row]
+        metadata = currentRow()
+        if (!metadata && row?.sessionId === id) {
+          context.sessionRows = [...context.sessionRows, row]
+          metadata = row
+        }
       }
       if (!options.created) {
+        // A fresh sidebar row can replace the preview's title. An independent rename keeps priority.
+        const cachedTitle = context.sessionTitles.get(id)
+        if (metadata?.title && (cachedTitle === undefined || cachedTitle === previewTitle))
+          context.sessionTitles.set(id, metadata.title)
         // The session's own level, before the yolo switch is known.
-        const level = sessionPermissionLevel(
-          context.sessionRows.find((row) => row.sessionId === id),
-          context.runtimeCatalog,
-        )
+        const level = sessionPermissionLevel(metadata, context.runtimeCatalog)
         context.permissionMode =
           level === 'read-only' ? 'view' : level === 'full-access' ? 'full' : 'workspace'
       }
-      const metadata = context.sessionRows.find((row) => row.sessionId === id) as
-        | (PageSessionMeta['items'][number] & { cwd?: string })
-        | undefined
       const workspacePath = metadata?.cwd ?? options.workspace?.path
       if (workspacePath) loaded.rememberWorkspace(workspacePath)
       if (workspacePath)
