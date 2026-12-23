@@ -8,7 +8,6 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./internal/answered-parked-run": "./src/internal/answered-parked-run.ts",
     "./internal/daemon-artifact-history-stamp": "./src/internal/daemon-artifact-history-stamp.ts",
     "./internal/daemon-ownership-stamp": "./src/internal/daemon-ownership-stamp.ts",
     "./testkit": "./testkit/index.ts",
