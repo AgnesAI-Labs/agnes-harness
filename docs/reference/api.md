@@ -200,7 +200,7 @@ Conditional reads require the same session ownership and workspace access as ord
 
 `Session.workspaceReadIfChanged(path, revision, { signal })` returns `SessionWorkspaceReadIfChangedResult`. The SDK wraps an ordinary file read as `{ unchanged: false, file }` when the connection's initial capability snapshot lacks conditional read support. Once the SDK selects the conditional request, it surfaces refusals, stale negotiation, timeouts, disconnections and invalid results without resending the read. The same call remains bound to its original connection and session.
 
-Make a conditional read only when you still hold complete text from the same permission-bearing session object and the same workspace-relative path returned by the earlier read, with a strong revision. An empty string is complete text. Use `Session.workspaceRead(path)` for binary files, truncated results, weak revisions or when you lack a complete local copy. When a file is unchanged, the optimization saves only daemon-to-client traffic. The daemon still checks access and reads the file for verification.
+Make a conditional read only when you still hold complete text from the same permission-bearing session object and the same workspace-relative path returned by the earlier read, with a strong revision. An empty string is complete text. Use `Session.workspaceRead(path)` for binary files, truncated results, weak revisions or when you lack a complete local copy. On a revision match, the daemon omits the file body from its response to the client. Workers that support compact reads also omit the body from their response to the daemon and skip UTF-8 decoding. Both older and newer Workers read the entire file from disk and recheck access.
 
 ## Session read cancellation
 

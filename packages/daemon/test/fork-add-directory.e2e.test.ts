@@ -36,6 +36,7 @@ import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
 import { startSupervisor } from '../src/supervisor/supervisor.js'
 import { WorkerPool } from '../src/supervisor/worker-pool.js'
+import { checkConditionalWorkspaceReads, observingClient } from './fork-workspace-read-checks.js'
 import { localSdkTransport } from './local-socket-path.js'
 
 // A real supervisor and a real worker process (scripted model) over the internal wire: the path
@@ -305,37 +306,18 @@ const cancelledRead = readRefusal('SESSION_READ_CANCELLED')
 const unavailableRead = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
 const duplicateRead = { rpc: { message: 'INVALID_PARAMS' } }
 
-function observingClient(
-  path: string,
-  clientId: string,
-  onRequest: (request: JsonRpcRequest) => void,
-  onResponse?: (response: JsonRpcResponse) => void,
-) {
-  return createClient({
-    transport: localSdkTransport(path),
-    journal: memoryJournal(clientId),
-    transportFactories: {
-      unix: (options) => async (handlers) => {
-        if (options.kind !== 'unix') throw new Error('expected a local transport')
-        const wire = await unixTransport(options)({
-          ...handlers,
-          onMessage(message) {
-            if ('id' in message && !('method' in message)) onResponse?.(message)
-            handlers.onMessage(message)
-          },
-        })
-        return {
-          ...wire,
-          send(message) {
-            const sent = wire.send(message)
-            if ('id' in message && 'method' in message) onRequest(message)
-            return sent
-          },
-        }
-      },
-    },
-  })
-}
+it('negotiates conditional workspace reads across real worker and connection lifetimes', async () => {
+  const dir = tempDir('agnes-conditional-read-data-')
+  const workspace = tempDir('agnes-conditional-read-ws-')
+  using adopt = vi.spyOn(WorkerPool.prototype, 'adopt')
+  const { sup, storage } = await startFixtureSupervisor(dir, workspace, true)
+  try {
+    await checkConditionalWorkspaceReads(sup, workspace, () => adopt.mock.lastCall?.[0])
+  } finally {
+    await sup.close()
+    storage.close()
+  }
+}, 120_000)
 
 it('scopes cancellable workspace and UI projection reads to a local connection, session and worker', async () => {
   const dir = tempDir('agnes-browse-data-')
