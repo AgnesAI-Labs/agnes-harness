@@ -57,9 +57,11 @@ async function fixture(
   options: {
     unproven?: boolean
     verificationOnly?: boolean
+    childCount?: number
     imageCount?: number
     registrationCount?: number
     secondLane?: boolean
+    variedSizes?: boolean
   } = {},
 ) {
   const dataDir = await mkdtemp(join(tmpdir(), 'agnes-child-artifact-history-'))
@@ -122,19 +124,23 @@ async function fixture(
     alive: true,
     hello: Promise.resolve({ artifactMedia: 1, workerGeneration: 3 }),
   } as WorkerLink
-  const slot = { generation: 3, link, child: workerProcess as unknown as ChildProcess, channels }
-  const send = bindWorkerRequests(link, () => slot, dispatch)
-  const request = (params: unknown, signal = new AbortController().signal) =>
+  let slot = { generation: 3, link, child: workerProcess as unknown as ChildProcess, channels }
+  let send = bindWorkerRequests(link, () => slot, dispatch)
+  const childKeys = Array.from({ length: options.childCount ?? 1 }, (_, index) =>
+    index === 0 ? child : `${branch}/sibling-${index}`,
+  )
+  const request = (params: unknown, signal = new AbortController().signal, sessionKey = child) =>
     send(
-      { kind: 'request', method: 'artifact-media-read', sessionKey: child, requestId: 'image', params },
+      { kind: 'request', method: 'artifact-media-read', sessionKey, requestId: 'image', params },
       signal,
       true,
     )
 
   const images = await Promise.all(
     Array.from({ length: options.imageCount ?? 10 }, async (_, index) => {
-      const bytes = Buffer.alloc(32 * 1024, index)
-      const artifact = { sha256: sha256(bytes), size: bytes.length, mime }
+      const bytes = Buffer.alloc(16 * 1024 + (options.variedSizes ? index : 0), index)
+      const imageMime = options.variedSizes && index % 2 === 1 ? 'image/jpeg' : mime
+      const artifact = { sha256: sha256(bytes), size: bytes.length, mime: imageMime }
       const directory = join(dataDir, 'artifacts', 'sha256', artifact.sha256.slice(0, 2))
       const path = join(directory, artifact.sha256)
       await mkdir(directory, { recursive: true })
@@ -159,18 +165,16 @@ async function fixture(
   await storage.open(root, claim)
   await storage.commit(root, { expectedWriterRunId: claim.writerRunId, events: registrations })
   await storage.createChild(root, registrations.length, branch)
-  await storage.createChild(branch, registrations.length, child)
-  await storage.open(child, claim)
-  const result = (artifact: (typeof images)[number]['artifact'], index: number) =>
-    event(registrations.length + index, 'tool/result', 'tool:read', {
+  const result = ({ sha256, mime }: (typeof images)[number]['artifact'], index: number) => {
+    const uri = `artifact://${sha256}`
+    return event(registrations.length + index, 'tool/result', 'tool:read', {
       toolUseId: `synthetic-${index}`,
       isError: false,
-      content: [
-        { type: 'resource_link', name: 'image', uri: `artifact://${artifact.sha256}`, mimeType: mime },
-      ],
+      content: [{ type: 'resource_link', name: 'image', uri, mimeType: mime }],
       enforcement: { level: 'full', scope: [] },
       authz: { decisionId: 'synthetic' },
     })
+  }
   const otherLaneEvents = options.secondLane
     ? images.slice(1, 3).flatMap(({ artifact }, index) => {
         const offset = images.length + index * 2
@@ -183,12 +187,17 @@ async function fixture(
         ]
       })
     : []
-  await storage.commit(child, {
-    expectedWriterRunId: claim.writerRunId,
-    events: [...images.map(({ artifact }, index) => result(artifact, index)), ...otherLaneEvents],
-  })
+  for (const key of childKeys) {
+    await storage.createChild(branch, registrations.length, key)
+    await storage.open(key, claim)
+    await storage.commit(key, {
+      expectedWriterRunId: claim.writerRunId,
+      events: [...images.map(({ artifact }, index) => result(artifact, index)), ...otherLaneEvents],
+    })
+  }
 
   const counts = { history: 0, exact: 0, head: 0 }
+  const exactRows: number[] = []
   let onScan: ((kind: keyof typeof counts) => void) | undefined
   const prototype: StatementSync = Object.getPrototypeOf(peer.prepare('SELECT 1'))
   const all = prototype.all
@@ -197,13 +206,12 @@ async function fixture(
     ...params: unknown[]
   ) {
     const rows = Reflect.apply(all, this, params) as ReturnType<StatementSync['all']>
-    if (params[0] !== child || !this.sourceSQL.startsWith('SELECT * FROM events WHERE')) return rows
-    const kind = this.sourceSQL.includes('type IN')
-      ? 'history'
-      : this.sourceSQL.includes('ORDER BY seq DESC')
-        ? 'head'
-        : 'exact'
+    const sql = this.sourceSQL
+    if (!childKeys.some((key) => key === params[0]) || !sql.startsWith('SELECT * FROM events WHERE'))
+      return rows
+    const kind = sql.includes('type IN') ? 'history' : sql.includes('ORDER BY seq DESC') ? 'head' : 'exact'
     counts[kind]++
+    if (kind === 'exact') exactRows.push(Number(rows[0]?.seq))
     onScan?.(kind)
     return rows
   })
@@ -220,6 +228,7 @@ async function fixture(
       legacy?: boolean
       otherLane?: boolean
       resultIndex?: number
+      sessionKey?: string
     },
   ) => {
     const image = images[index]
@@ -236,6 +245,7 @@ async function fixture(
         ? identity
         : { ...identity, maxBytes: options?.maxBytes ?? image.bytes.length, permit: permit(index) },
       options?.signal,
+      options?.sessionKey,
     )
   }
   const release = (index: number) => request({ release: permit(index) })
@@ -259,8 +269,10 @@ async function fixture(
     channels.set(root, { alive: true })
   }
   return {
+    childKeys,
     counts,
     dataDir,
+    dispose: () => lifetime.dispose(),
     images,
     owner,
     peer,
@@ -268,10 +280,23 @@ async function fixture(
     storage,
     workerProcess,
     expectMedia,
+    expectExactResults(since: number, indices: readonly number[]) {
+      const expected = indices.map((index) => registrations.length + index + 1)
+      expect(exactRows.slice(since).sort((a, b) => a - b)).toEqual(expected)
+    },
     read,
     release,
     replaceRegistration,
     reopenChannel,
+    replaceWorker() {
+      const generation = slot.generation + 1
+      const nextLink = {
+        alive: true,
+        hello: Promise.resolve({ artifactMedia: 1, workerGeneration: generation }),
+      } as WorkerLink
+      slot = { ...slot, generation, link: nextLink }
+      send = bindWorkerRequests(nextLink, () => slot, dispatch)
+    },
     async replaceHistoryRoot() {
       const replacement = 'session-b'
       await storage.open(replacement, claim)
@@ -296,40 +321,139 @@ async function fixture(
 }
 
 onMac(
-  'reuses a complete native registration replay across distinct child image results',
+  'reuses one complete registration replay for sequential and concurrent child images',
   async ({ onTestFinished }) => {
-    const { counts, expectMedia, read, release, reopenChannel } = await fixture(onTestFinished, {
-      imageCount: 24,
-    })
-    const expectOriginal = async (index: number) => {
-      await expectMedia(index)
-      await expect(release(index)).resolves.toBe(true)
+    const options = { imageCount: 24, registrationCount: 1_000, variedSizes: true }
+    const seeded = await fixture(onTestFinished, options)
+    const { counts, expectExactResults, expectMedia, read, release, reopenChannel } = seeded
+    const readGroup = async (indices: number[], legacy = false) => {
+      const before = { ...counts }
+      if (legacy) {
+        // Legacy requests can overlap because they do not reserve an original-render permit.
+        await Promise.all(indices.map((index) => expectMedia(index, { legacy: true })))
+      } else {
+        for (const index of indices) {
+          await expectMedia(index)
+          await expect(release(index)).resolves.toBe(true)
+        }
+      }
+      expectExactResults(before.exact, indices)
+      return { history: counts.history - before.history, head: counts.head - before.head }
     }
-    const replayQueries = () => counts.history + counts.head
 
-    await expectOriginal(0)
-    expect(counts.history).toBeGreaterThan(0)
-    const coldReplay = replayQueries()
-    await expectOriginal(1)
+    const cold = await readGroup([0])
+    expect(cold.history).toBeGreaterThan(0)
+    expect(cold.head).toBe(1)
+    const warm = { history: 0, head: 0 }
+    expect(await readGroup([1])).toEqual(warm)
+    const beforeWrongEvent = { ...counts }
     await expect(read(23, { resultIndex: 1 })).resolves.toBeUndefined()
-    expect(replayQueries()).toBe(coldReplay)
+    expectExactResults(beforeWrongEvent.exact, [1])
+    expect(counts).toEqual({ ...beforeWrongEvent, exact: beforeWrongEvent.exact + 1 })
 
+    const sequential = Array.from({ length: 10 }, (_, index) => index + 2)
     reopenChannel()
-    for (let index = 2; index < 12; index++) await expectOriginal(index)
-    const sequentialReplay = replayQueries() - coldReplay
-    expect(sequentialReplay).toBeGreaterThan(0)
-    expect(sequentialReplay).toBeLessThan(coldReplay * 2)
+    expect(await readGroup(sequential)).toEqual(cold)
+    reopenChannel()
+    const concurrent = sequential.map((index) => index + sequential.length)
+    expect(await readGroup(concurrent, true)).toEqual(cold)
+    expect(await readGroup([22, 23])).toEqual(warm)
+  },
+)
 
+onMac.for([false, true])(
+  'delivers concurrent sibling images on one ledger (missing child=%s)',
+  async (missingChild, { onTestFinished }) => {
+    const siblings = await fixture(onTestFinished, { childCount: 6, imageCount: 5 })
+    const { childKeys, counts, expectMedia, images, read } = siblings
+    const requests = childKeys.flatMap((sessionKey) =>
+      images.map((_, index) => () => expectMedia(index, { legacy: true, sessionKey })),
+    )
+    if (missingChild) requests.pop()
+    const deliveries = Promise.allSettled(requests.map((request) => request()))
+    if (missingChild) {
+      const missing = read(images.length - 1, { legacy: true, sessionKey: `${root}/01MISSING` })
+      await expect(missing).resolves.toBeUndefined()
+    }
+    const results = await deliveries
+    expect(counts.exact).toBe(requests.length)
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(requests.length)
+    expect(counts.history).toBeGreaterThan(0)
+  },
+)
+
+onMac(
+  'delivers distinct child images during and after a burst of overlapping reads',
+  async ({ onTestFinished }) => {
+    const burst = Array.from({ length: 40 }, (_, index) => index)
+    const { counts, expectExactResults, expectMedia, release } = await fixture(onTestFinished, {
+      imageCount: burst.length + 1,
+      variedSizes: true,
+    })
+    await Promise.all(burst.map((index) => expectMedia(index, { legacy: true })))
+    expectExactResults(0, burst)
+    expect(counts.head).toBeGreaterThan(0)
+    expect(counts.head).toBeLessThan(burst.length)
+    const beforeRecovery = { ...counts }
+    await expectMedia(burst.length)
+    await expect(release(burst.length)).resolves.toBe(true)
+    expectExactResults(beforeRecovery.exact, [burst.length])
+    expect(counts).toEqual({ ...beforeRecovery, exact: beforeRecovery.exact + 1 })
+  },
+)
+
+onMac.for(['one', 'all', 'dispose', 'channel', 'worker'] as const)(
+  'isolates an in-flight replay across %s cancellation or replacement',
+  async (scenario, { onTestFinished }) => {
+    const seeded = await fixture(onTestFinished, { registrationCount: 1_000 })
+    const { counts, dispose, expectMedia, onNextScan, read, reopenChannel, replaceWorker } = seeded
+    await expectMedia(0, { legacy: true })
+    const cold = { ...counts }
     reopenChannel()
-    // Legacy requests have no original-render permit, so cold replays can actually overlap.
-    const beforeConcurrent = replayQueries()
-    const concurrent = Array.from({ length: 10 }, (_, index) => expectMedia(index + 12, { legacy: true }))
-    await Promise.all(concurrent)
-    const afterConcurrent = replayQueries()
-    expect(afterConcurrent - beforeConcurrent).toBeGreaterThan(0)
-    expect(afterConcurrent - beforeConcurrent).toBeLessThanOrEqual(coldReplay * concurrent.length)
-    await expectOriginal(22)
-    expect(replayQueries()).toBe(afterConcurrent)
+
+    const first = new AbortController()
+    const second = new AbortController()
+    let interruptedAt: number | undefined
+    let successor: Promise<void> | undefined
+    let shutdown: Promise<void> | undefined
+    onNextScan('history', () => {
+      interruptedAt = counts.history
+      if (scenario === 'dispose') {
+        shutdown = dispose()
+        return
+      }
+      if (scenario === 'channel') reopenChannel()
+      else if (scenario === 'worker') replaceWorker()
+      else {
+        first.abort()
+        if (scenario === 'all') second.abort()
+      }
+      successor = expectMedia(2, { legacy: true })
+    })
+
+    const cancelled = expect(read(0, { legacy: true, signal: first.signal })).resolves.toBeUndefined()
+    const peerOptions = { legacy: true, signal: second.signal }
+    const peer =
+      scenario === 'one' ? expectMedia(1, peerOptions) : expect(read(1, peerOptions)).resolves.toBeUndefined()
+    await Promise.all([cancelled, peer])
+    if (interruptedAt === undefined) throw new Error('the interrupted replay did not reach history')
+    if (scenario === 'dispose') {
+      if (!shutdown) throw new Error('assembly disposal did not start')
+      await shutdown
+      expect(counts.history).toBe(interruptedAt)
+      expect(counts.head - cold.head).toBe(1)
+      return
+    }
+
+    if (!successor) throw new Error('the successor read did not start')
+    await successor
+    expect(counts.head - cold.head).toBe(scenario === 'one' ? 1 : 2)
+    if (scenario === 'one') expect(counts.history - cold.history).toBe(cold.history)
+    if (scenario === 'all') expect(counts.history - interruptedAt).toBe(cold.history)
+
+    const beforeWarm = { ...counts }
+    await expectMedia(3, { legacy: true })
+    expect(counts).toEqual({ ...beforeWarm, exact: beforeWarm.exact + 1 })
   },
 )
 
@@ -465,7 +589,10 @@ onMac(
     const missingReplay = counts.history
     replaceRegistration(1, first)
     replaceRegistration(110, { ...first, size: first.size + 1 })
-    await expect(read(0)).resolves.toBeUndefined()
+    const beforeConflict = counts.head
+    const conflicted = [read(0, { legacy: true }), read(1, { legacy: true })]
+    await expect(Promise.all(conflicted)).resolves.toEqual([undefined, undefined])
+    expect(counts.head).toBe(beforeConflict + 1)
     expect(counts.history).toBeGreaterThan(missingReplay)
     const conflictingReplay = counts.history
     replaceRegistration(110, { ...first, sha256: 'f'.repeat(64) })
@@ -521,7 +648,9 @@ onMac(
       expect(owner.withdraw(root, principal)).toBe(true)
       expect(owner.activateNew(root, principal)).toBe(true)
     })
-    await expect(read(0)).resolves.toBeUndefined()
+    const revoked = [read(0, { legacy: true }), read(1, { legacy: true })]
+    await expect(Promise.all(revoked)).resolves.toEqual([undefined, undefined])
+    expect(counts.head).toBe(1)
     const afterRevocation = counts.history
     expect(afterRevocation).toBeGreaterThan(0)
     const controller = new AbortController()
@@ -617,63 +746,69 @@ onMac.for([
 ])(
   'keeps a complete registration summary within its bounds ($scenario)',
   async ({ count, retained }, { onTestFinished }) => {
-    const { counts, expectMedia, release } = await fixture(onTestFinished, { registrationCount: count })
-    await expectMedia(0)
-    await release(0)
-    const coldReplay = counts.history
-    expect(coldReplay).toBeGreaterThan(0)
+    const { counts, expectMedia, release } = await fixture(onTestFinished, {
+      registrationCount: count,
+      variedSizes: true,
+    })
+    await Promise.all([expectMedia(0, { legacy: true }), expectMedia(1, { legacy: true })])
+    const cold = { ...counts }
+    expect(cold.head).toBe(1)
+    expect(cold.history).toBeGreaterThan(0)
     await expectMedia(1)
     await release(1)
-    if (retained) expect(counts.history).toBe(coldReplay)
-    else expect(counts.history).toBeGreaterThan(coldReplay)
+    expect(counts.head - cold.head).toBe(retained ? 0 : 1)
+    expect(counts.history - cold.history).toBe(retained ? 0 : cold.history)
   },
 )
 
-onMac('keeps the successor lane summary when an earlier replay delivers late', async ({ onTestFinished }) => {
-  const { counts, expectMedia } = await fixture(onTestFinished, { secondLane: true })
-  let entered!: () => void
-  let resume!: () => void
-  const reading = new Promise<void>((resolve) => {
-    entered = resolve
-  })
-  const waiting = new Promise<void>((resolve) => {
-    resume = resolve
-  })
-  const create = host.createLocalArtifactReadStore
-  const reader = vi.spyOn(host, 'createLocalArtifactReadStore').mockImplementationOnce((input) => {
-    const store = create(input)
-    return {
-      ...store,
-      async get(ref, signal) {
-        const bytes = await store.get(ref, signal)
-        entered()
-        await waiting
-        return bytes
-      },
+onMac.for([false, true])(
+  'replays for a late subscriber (other lane=%s)',
+  async (otherLane, { onTestFinished }) => {
+    const { counts, expectMedia } = await fixture(onTestFinished, { secondLane: otherLane })
+    let entered!: () => void
+    let resume!: () => void
+    const reading = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const create = host.createLocalArtifactReadStore
+    const reader = vi.spyOn(host, 'createLocalArtifactReadStore').mockImplementationOnce((input) => {
+      const store = create(input)
+      return {
+        ...store,
+        async get(ref, signal) {
+          const bytes = await store.get(ref, signal)
+          entered()
+          await waiting
+          return bytes
+        },
+      }
+    })
+    onTestFinished(() => {
+      reader.mockRestore()
+    })
+    const earlier = expectMedia(0, { legacy: true })
+    try {
+      await Promise.race([
+        reading,
+        earlier.then(() => {
+          throw new Error('earlier read returned before blocking')
+        }),
+      ])
+      const beforeSuccessor = counts.history
+      await expectMedia(1, { legacy: true, otherLane })
+      expect(counts.history).toBeGreaterThan(beforeSuccessor)
+    } finally {
+      resume()
+      await earlier
     }
-  })
-  onTestFinished(() => {
-    reader.mockRestore()
-  })
-  const earlier = expectMedia(0, { legacy: true })
-  try {
-    await Promise.race([
-      reading,
-      earlier.then(() => {
-        throw new Error('earlier read returned before blocking')
-      }),
-    ])
-    const beforeSuccessor = counts.history
-    await expectMedia(1, { legacy: true, otherLane: true })
-    expect(counts.history).toBeGreaterThan(beforeSuccessor)
-  } finally {
-    resume()
-    await earlier
-  }
-  const afterBoth = counts.history
-  await expectMedia(2, { legacy: true, otherLane: true })
-  expect(counts.history).toBe(afterBoth)
-})
+    const afterBoth = counts.history
+    await expectMedia(2, { legacy: true, otherLane })
+    expect(counts.history).toBe(afterBoth)
+  },
+)
 
 it('keeps replaying with an unproven reader', async ({ onTestFinished }) => {
   const { counts, expectMedia, release } = await fixture(onTestFinished, { unproven: true })

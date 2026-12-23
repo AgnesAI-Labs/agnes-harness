@@ -25,6 +25,20 @@ type Summary = Readonly<{
   registrations: Registrations
 }>
 
+type ReplayProof = { registrations: Registrations | undefined }
+type RegistrationResult = Readonly<{ size: number; proof: ReplayProof | undefined }>
+type Subscriber = {
+  key: string
+  finish(size?: number, proof?: ReplayProof): void
+}
+
+type Replay = {
+  scope: Scope
+  stamp: symbol
+  stop: AbortController
+  subscribers: Set<Subscriber>
+}
+
 export type ChildHistoryRead = Readonly<{
   isCurrent(): boolean
   registrationSize(
@@ -39,35 +53,18 @@ export type ChildHistoryRead = Readonly<{
 const RETAIN_MS = 5_000
 const MAX_REGISTRATIONS = 2_048
 const MAX_REGISTRATION_BYTES = 128 * 1024
+const MAX_SHARED_REPLAYS = 4
+const MAX_REPLAY_SUBSCRIBERS = 32
 
-async function replayRegistrations(
-  scan: ScanRead<EventEnvelope>,
-  childKey: string,
-  lane: string,
-  sha256: string,
-  mime: RasterMime,
-  signal: AbortSignal,
-  retain?: () => boolean,
-) {
-  const history = await artifactHistoryReader(() => scan).read(childKey, lane, signal)
-  let summary: Record<string, number> | undefined = retain?.() ? Object.create(null) : undefined
-  let count = 0
-  let bytes = 2 // Object braces in the compact registration representation.
-  let size: number | undefined
+function* rasterRegistrations(history: readonly unknown[]) {
   for (const value of history) {
     const row = value as EventEnvelope
     if (row.type !== 'x/core/artifact.registered') continue
     for (const ref of sessionArtifactRoots(row) ?? []) {
       if (ref.size === undefined || (ref.mime !== 'image/png' && ref.mime !== 'image/jpeg')) continue
-      if (ref.sha256 === sha256 && ref.mime === mime) size = ref.size
-      if (!summary) continue
-      const key = `${ref.mime}:${ref.sha256}`
-      bytes += Buffer.byteLength(key) + String(ref.size).length + 4
-      if (++count > MAX_REGISTRATIONS || bytes > MAX_REGISTRATION_BYTES) summary = undefined
-      else summary[key] = ref.size
+      yield [`${ref.mime}:${ref.sha256}`, ref.size] as const
     }
   }
-  return { size, registrations: summary && Object.freeze(summary) }
 }
 
 export async function childArtifactRegistrationSize(
@@ -78,7 +75,12 @@ export async function childArtifactRegistrationSize(
   mime: RasterMime,
   signal: AbortSignal,
 ) {
-  return (await replayRegistrations(scan, childKey, lane, sha256, mime, signal)).size
+  const history = await artifactHistoryReader(() => scan).read(childKey, lane, signal)
+  const wanted = `${mime}:${sha256}`
+  for (const [key, size] of rasterRegistrations(history)) {
+    if (key === wanted) return size
+  }
+  return undefined
 }
 
 function sameScope(a: Scope, b: Scope) {
@@ -95,47 +97,129 @@ function sameScope(a: Scope, b: Scope) {
   )
 }
 
-/** A worker-request handler retains only the last successful, complete registration replay. */
+/** Each handler shares active registration replays and retains at most one complete summary. */
 export class ChildArtifactHistory {
+  private readonly replays = new Set<Replay>()
+  private readonly shutdown = new AbortController()
   private summary: Summary | undefined
   private expiry: ReturnType<typeof setTimeout> | undefined
-  private latest: symbol | undefined
-  private disposed = false
+  private latest: WeakRef<ReplayProof> | undefined
+
+  private discardProof() {
+    const proof = this.latest?.deref()
+    if (proof) proof.registrations = undefined
+    this.latest = undefined
+  }
+
+  private subscribe(replay: Replay, key: string, signal: AbortSignal) {
+    return new Promise<RegistrationResult | undefined>((resolve) => {
+      const subscriber: Subscriber = {
+        key,
+        finish(size, proof) {
+          signal.removeEventListener('abort', cancel)
+          replay.subscribers.delete(subscriber)
+          resolve(size === undefined ? undefined : { size, proof })
+        },
+      }
+      const cancel = () => {
+        subscriber.finish()
+        if (replay.subscribers.size === 0) {
+          this.replays.delete(replay)
+          replay.stop.abort()
+        }
+      }
+      replay.subscribers.add(subscriber)
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+  }
+
+  private async replay(scan: ScanRead<EventEnvelope>, replay: Replay, proof?: ReplayProof) {
+    const { scope, stamp, stop, subscribers } = replay
+    const { read, childKey, lane } = scope
+    try {
+      const history = await artifactHistoryReader(() => scan).read(childKey, lane, stop.signal)
+      if (stop.signal.aborted || artifactHistoryStamp(read, childKey) !== stamp) return
+
+      const sizes = new Map<string, number | undefined>()
+      for (const { key } of subscribers) sizes.set(key, undefined)
+      let registrations: Record<string, number> | undefined =
+        proof && this.latest?.deref() === proof ? Object.create(null) : undefined
+      let count = 0
+      let bytes = 2 // Object braces in the compact registration representation.
+      for (const [key, size] of rasterRegistrations(history)) {
+        if (sizes.has(key)) sizes.set(key, size)
+        if (!registrations) continue
+        bytes += Buffer.byteLength(key) + String(size).length + 4
+        if (++count > MAX_REGISTRATIONS || bytes > MAX_REGISTRATION_BYTES) registrations = undefined
+        else registrations[key] = size
+      }
+      if (proof && registrations) proof.registrations = Object.freeze(registrations)
+      for (const subscriber of subscribers) subscriber.finish(sizes.get(subscriber.key), proof)
+    } catch {
+      // A failed or conflicting replay cannot authorize any subscriber.
+    } finally {
+      this.replays.delete(replay)
+      for (const subscriber of subscribers) subscriber.finish()
+    }
+  }
+
+  private requestReplay(
+    scan: ScanRead<EventEnvelope>,
+    scope: Scope,
+    stamp: symbol,
+    key: string,
+    signal: AbortSignal,
+  ) {
+    const active = [...this.replays].find(
+      (replay) => replay.stamp === stamp && sameScope(replay.scope, scope),
+    )
+    if (active && active.subscribers.size < MAX_REPLAY_SUBSCRIBERS) return this.subscribe(active, key, signal)
+
+    const replay = { scope, stamp, stop: new AbortController(), subscribers: new Set<Subscriber>() }
+    const result = this.subscribe(replay, key, signal)
+    // At capacity, keep the original per-request behavior without retaining another replay.
+    let proof: ReplayProof | undefined
+    if (!active && this.replays.size < MAX_SHARED_REPLAYS) {
+      this.replays.add(replay)
+      this.discardProof()
+      proof = { registrations: undefined }
+      // Delivery holds the candidate only while a caller is validating a result.
+      this.latest = new WeakRef(proof)
+    }
+    void this.replay(scan, replay, proof)
+    return result
+  }
 
   begin(scope: Scope): ChildHistoryRead | undefined {
-    if (this.disposed) return undefined
-    const { read, childKey, lane } = scope
+    if (this.shutdown.signal.aborted) return undefined
+    const { read, childKey, worker } = scope
     const stamp = artifactHistoryStamp(read, childKey)
     if (stamp === undefined) return undefined
-    const attempt = Symbol()
-    this.latest = attempt
-    let completed: Registrations | undefined
+    let completed: ReplayProof | undefined
     return {
-      isCurrent: () => !this.disposed && artifactHistoryStamp(read, childKey) === stamp,
-      registrationSize: async (scan, sha256, mime, signal) => {
+      isCurrent: () => !this.shutdown.signal.aborted && artifactHistoryStamp(read, childKey) === stamp,
+      registrationSize: async (scan, sha256, mime, requestSignal) => {
+        const signal = AbortSignal.any([this.shutdown.signal, worker.exited, requestSignal])
+        if (signal.aborted) return undefined
+        const key = `${mime}:${sha256}`
         const saved = this.summary
         if (saved?.stamp === stamp && saved.expiresAt > performance.now() && sameScope(saved.scope, scope))
-          return saved.registrations[`${mime}:${sha256}`]
-        const replay = await replayRegistrations(
-          scan,
-          childKey,
-          lane,
-          sha256,
-          mime,
-          signal,
-          () => !signal.aborted && this.latest === attempt,
-        )
-        completed = replay.registrations
-        return replay.size
+          return saved.registrations[key]
+
+        const registration = await this.requestReplay(scan, scope, stamp, key, signal)
+        completed = registration?.proof
+        return registration?.size
       },
       // The caller rechecks the sampled cut and authorizes delivery before publication.
       publish: () => {
-        if (!completed || this.latest !== attempt) return
+        const registrations = completed?.registrations
+        if (!registrations || this.latest?.deref() !== completed) return
+        this.discardProof()
         this.summary = Object.freeze({
           scope: Object.freeze(scope),
           stamp,
           expiresAt: performance.now() + RETAIN_MS,
-          registrations: completed,
+          registrations,
         })
         clearTimeout(this.expiry)
         this.expiry = setTimeout(() => {
@@ -148,8 +232,8 @@ export class ChildArtifactHistory {
   }
 
   dispose() {
-    this.disposed = true
-    this.latest = undefined
+    this.shutdown.abort()
+    this.discardProof()
     this.summary = undefined
     clearTimeout(this.expiry)
     this.expiry = undefined
