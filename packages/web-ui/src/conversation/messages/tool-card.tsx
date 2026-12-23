@@ -73,7 +73,12 @@ export function ConversationToolCard({
 }) {
   const [expanded, setExpanded] = useState(false)
   const deferredId = useContext(DeferredToolOutput)
-  const deferOutput = deferredId === node.id && !expanded && !presentation && !resultAppendix
+  const deferOutput =
+    deferredId === node.id &&
+    !expanded &&
+    !presentation &&
+    !resultAppendix &&
+    (node.name === 'read' || !onExpandedChange)
   const [hasMountedOutput, setHasMountedOutput] = useState(!deferOutput)
   // Once mounted, the output owns the raw-arguments disclosure and the reader's selection.
   const showOutput = hasMountedOutput || !deferOutput

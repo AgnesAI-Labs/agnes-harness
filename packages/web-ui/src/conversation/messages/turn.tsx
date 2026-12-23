@@ -1,4 +1,4 @@
-import type { UINode, UITurn } from '@agnes/protocol'
+import type { UINode, UISpan, UITurn } from '@agnes/protocol'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Disclosure } from '../../ui/disclosure.js'
 import { Bubble } from '../../x/index.js'
@@ -26,8 +26,26 @@ export const TURN_STATUS_KEYS: Record<UITurn['status'], string> = {
 }
 
 const LONG_TOOL_GROUP_SIZE = 50
+// The Host reserves these bundled tool IDs. Imported calls can have the same names,
+// so require the execution effect that foreign and native imports strip from their records.
+const BUILTIN_FILE_SEARCH = new Set(['find', 'grep', 'ls'])
 
-type Group = { key: string; members: Step[] }
+function executedFileSearches(trace: UISpan): Map<number, UISpan> {
+  const searches = new Map<number, UISpan>()
+  const pending = [trace]
+  for (let span = pending.pop(); span; span = pending.pop()) {
+    if (span.kind === 'tool') {
+      if (span.status === 'completed' && span.effectId && BUILTIN_FILE_SEARCH.has(span.name))
+        searches.set(span.startSeq, span)
+      continue
+    }
+    if (span.kind === 'subagent') continue
+    for (const child of span.children) pending.push(child)
+  }
+  return searches
+}
+
+type Group = { key: string; members: Step[]; unfinishedTools?: boolean }
 /** A one-line member of an activity group: a tool call, a decided approval or a thought. */
 type Step = { key: string; node: UINode; thought: boolean; group: Group }
 type Entry =
@@ -66,6 +84,7 @@ function TurnView({
       node.text.trim() &&
       !props.processStep?.(node),
   )
+  const deferLongGroupOutput = turn.status === 'completed' && hasAnswer
   const defaultProcessOpen = processActive || (turn.status === 'completed' && !hasAnswer)
   const [processOpen, setProcessOpen] = useState(defaultProcessOpen)
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set())
@@ -173,6 +192,13 @@ function TurnView({
       flow.push({ type: 'group', group })
     }
     const step: Step = { key: thought ? `think:${node.id}` : node.id, node, thought, group }
+    if (
+      node.kind === 'tool' &&
+      node.status !== 'completed' &&
+      node.status !== 'failed' &&
+      node.status !== 'cancelled'
+    )
+      group.unfinishedTools = true
     group.members.push(step)
     flow.push({ type: 'step', step })
   }
@@ -291,6 +317,35 @@ function TurnView({
         <ProcessStep nodeId={node.id} step={result} props={props} />
       </article>
     ) : null
+  }
+  let fileSearches: Map<number, UISpan> | undefined
+  const deferredOutputId = ({ group, node }: Step) => {
+    // Opening the process or group shows the rows. The individual card opens its output.
+    if (
+      !deferLongGroupOutput ||
+      group.members.length < LONG_TOOL_GROUP_SIZE ||
+      node.kind !== 'tool' ||
+      node.status !== 'completed' ||
+      node.presentation ||
+      node.delegatedTask ||
+      node.children?.length ||
+      node.slots?.length
+    )
+      return undefined
+    if (node.name === 'read') return node.id
+    if (
+      group.unfinishedTools ||
+      node.delegatedRole ||
+      node.depth ||
+      node.review ||
+      node.permissionDecision ||
+      !BUILTIN_FILE_SEARCH.has(node.name) ||
+      !turn.trace
+    )
+      return undefined
+    fileSearches ??= executedFileSearches(turn.trace)
+    const span = fileSearches.get(node.seq)
+    return span?.toolUseId === node.toolUseId && span.name === node.name ? node.id : undefined
   }
   const process = (
     <>
@@ -418,23 +473,9 @@ function TurnView({
                 </div>
               )
             }
-            // Eligibility follows the record, so opening the process or group only shows its rows.
-            const deferredOutputId =
-              turn.status === 'completed' &&
-              hasAnswer &&
-              step.group.members.length >= LONG_TOOL_GROUP_SIZE &&
-              node.kind === 'tool' &&
-              node.name === 'read' &&
-              node.status === 'completed' &&
-              !node.presentation &&
-              !node.delegatedTask &&
-              !node.children?.length &&
-              !node.slots?.length
-                ? node.id
-                : undefined
             return (
               <div key={step.key} className="turn-process-body turn-step" data-grouped={rail} hidden={!shown}>
-                <DeferredToolOutput.Provider value={deferredOutputId}>
+                <DeferredToolOutput.Provider value={deferredOutputId(step)}>
                   {stepResult(node) ?? <Message node={node} props={props} turnStatus={turn.status} />}
                 </DeferredToolOutput.Provider>
               </div>
