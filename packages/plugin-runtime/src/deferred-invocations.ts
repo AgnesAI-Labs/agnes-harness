@@ -49,14 +49,17 @@ export async function drainDeferredToolInvocations(
   if (call.sessionKey !== ctx.sessionKey || call.lane !== ctx.lane)
     throw new Error('Deferred invocation belongs to another session or lane')
   let continuation = ctx.turn.continuation()
-  if (!continuation && previous.approvalId) {
+  // An explicit continuation can settle the tool before the dispatcher sees its receipt.
+  let idleEffect = continuation ? undefined : await ctx.effects.status(call.id)
+  if (!continuation && previous.approvalId && idleEffect?.status !== 'responded') {
     // Approval rejection can settle the original receipt without reopening a turn.
     const resumed = await ctx.input.resumeParked()
     if (resumed === 'waiting' || resumed === false)
       return { outcome: 'parked', phase: 'deferred-tool-approval', reason: 'parked' }
     continuation = ctx.turn.continuation()
+    idleEffect = continuation ? undefined : await ctx.effects.status(call.id)
   }
-  if (!continuation && (await ctx.effects.status(call.id)).status !== 'responded') {
+  if (!continuation && idleEffect?.status !== 'responded') {
     if (receiptPending(previous) && !previous.approvalId) await queue.enqueue(call, signal)
     return null
   }
@@ -100,7 +103,7 @@ export async function drainDeferredToolInvocations(
     await queue.notify(signal)
   }
   try {
-    const effect = await ctx.effects.status(call.id)
+    const effect = idleEffect ?? (await ctx.effects.status(call.id))
     if (effect.status === 'responded') {
       if (Array.isArray(effect.result)) throw new Error('Deferred invocation receipt is not a tool result')
       await complete(

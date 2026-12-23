@@ -104,7 +104,7 @@ export class LoopsService extends Service implements LoopRegistryPort {
   resolve(selection: LoopSelection) {
     const factory = this.registry.resolve({ provider: selection.id, version: selection.version })
     const deferred = this.deferred
-    return withDeferredToolInvocations(factory, (key, lane) => deferred?.forSession(key, lane))
+    return withDeferredToolInvocations(factory, (key, lane) => deferred?.forDispatcher(key, lane))
   }
 
   catalog() {

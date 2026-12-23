@@ -1,5 +1,6 @@
 import type { Context } from '@agnes/cordis'
 import { scanAll } from '@agnes/core'
+import { isAnsweredParkedRun } from '@agnes/core/internal/answered-parked-run'
 import type { ToolResult } from '@agnes/extension-api'
 import {
   DEFERRED_INVOCATION_EVENT,
@@ -129,8 +130,8 @@ export function bindDeferredInvocations(a: Assembled, session: HostSession): () 
     },
   }
   const service = deferredInvocationsFor(a.pluginTree.root)
+  const release = service.bind(session.key, session.lane, ports, () => isAnsweredParkedRun(session))
   boundQueues.set(session, service)
-  const release = service.bind(session.key, session.lane, ports)
   return () => {
     if (boundQueues.get(session) === service) boundQueues.delete(session)
     release()
