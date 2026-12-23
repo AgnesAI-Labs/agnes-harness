@@ -579,6 +579,9 @@ export class PluginAdminPage {
       inventoryAuthoritative: false,
       loading: true,
       ...(this.#refreshOptions.preserveError ? {} : { error: undefined }),
+      ...(this.#state.communityRefresh?.kind === 'refreshing'
+        ? { communityRefresh: { kind: 'idle' as const } }
+        : {}),
     }
     this.render()
     let resolvedContext: AdminContext | undefined

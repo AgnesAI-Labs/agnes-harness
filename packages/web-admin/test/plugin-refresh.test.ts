@@ -835,7 +835,6 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
   }
   try {
     await page.start()
-    // Ignored when not on discover tab.
     await page.viewContext().refreshCommunityIndex()
     expect(refreshCatalog).not.toHaveBeenCalled()
 
@@ -843,7 +842,6 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
     expect(page.viewContext().state.catalog).toEqual([catalogItem])
     expect(page.viewContext().state.community?.totalReported).toBe(1)
 
-    // Start an older 60s background poll, then trigger manual refresh twice concurrently.
     const stalePoll = deferred()
     catalog.mockReturnValueOnce(stalePoll.promise)
     const pollPromise = page.viewContext().refreshCommunity()
@@ -858,7 +856,6 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
     expect(page.viewContext().state.catalog).toEqual([catalogItem])
     expect(page.viewContext().state.community?.totalReported).toBe(1)
 
-    // A background poll firing during an in-flight manual refresh joins it rather than issuing catalog/list.
     const callsBeforeJoin = catalog.mock.calls.length
     const joinedPoll = page.viewContext().refreshCommunity()
     expect(catalog.mock.calls.length).toBe(callsBeforeJoin)
@@ -874,7 +871,6 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
     expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
     expect(page.viewContext().state.catalog).toEqual([catalogItem])
 
-    // Stale 60s poll resolving after manual refresh must not overwrite newer data.
     stalePoll.resolve({
       items: [],
       nextCursor: null,
@@ -884,7 +880,6 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
     await pollPromise
     expect(page.viewContext().state.community?.totalReported).toBe(2)
 
-    // Daemon-reported failed snapshot maps error code and preserves retained items.
     refreshCatalog.mockResolvedValueOnce({
       items: [],
       nextCursor: null,
@@ -895,14 +890,60 @@ it('deduplicates manual community refreshes, fences stale polls, preserves state
     expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'failed', error: 'rate-limit' })
     expect(page.viewContext().state.community?.totalReported).toBe(2)
 
-    // Thrown request error preserves existing community and catalog.
     refreshCatalog.mockRejectedValueOnce(new Error('network down'))
     await page.viewContext().refreshCommunityIndex()
     expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'failed', error: 'request-failed' })
     expect(page.viewContext().state.community?.totalReported).toBe(2)
     expect(page.viewContext().state.catalog).toEqual([catalogItem])
 
-    // Context swap resets communityRefresh to idle and gates calls when capability is absent.
+    const invalidatedOnReject = deferred()
+    refreshCatalog.mockReturnValueOnce(invalidatedOnReject.promise)
+    const wedgedReject = page.viewContext().refreshCommunityIndex()
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'refreshing' })
+    overview.mockRejectedValueOnce(new Error('offline'))
+    await page.refresh({ settled: true })
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    invalidatedOnReject.resolve({
+      items: [],
+      nextCursor: null,
+      community: snapshot(9),
+      communityVersion: 3,
+    })
+    await wedgedReject
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    expect(page.viewContext().state.community?.totalReported).toBe(2)
+
+    const invalidatedOnReadOnly = deferred()
+    refreshCatalog.mockReturnValueOnce(invalidatedOnReadOnly.promise)
+    const wedgedReadOnly = page.viewContext().refreshCommunityIndex()
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'refreshing' })
+    overview.mockResolvedValueOnce({ context: baseContext })
+    await page.refresh({ settled: true })
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    invalidatedOnReadOnly.reject(new Error('stale error'))
+    await wedgedReadOnly
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+
+    const olderCatalog = deferred()
+    catalog.mockReturnValueOnce(olderCatalog.promise)
+    const failingCatalog = page.loadCatalog()
+    const newerRefresh = deferred()
+    refreshCatalog.mockReturnValueOnce(newerRefresh.promise)
+    const newerManual = page.viewContext().refreshCommunityIndex()
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'refreshing' })
+    olderCatalog.reject(new Error('catalog down'))
+    await failingCatalog
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'refreshing' })
+    newerRefresh.resolve({
+      items: [],
+      nextCursor: null,
+      community: snapshot(4),
+      communityVersion: 3,
+    })
+    await newerManual
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    expect(page.viewContext().state.community?.totalReported).toBe(4)
+
     const withoutRefresh = { ...baseContext, features: ['packages.community-discovery.v3'] }
     overview.mockResolvedValue({ context: withoutRefresh, inventory: { packages: [] } })
     catalog.mockResolvedValue({

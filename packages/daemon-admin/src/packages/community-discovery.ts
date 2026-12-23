@@ -278,12 +278,13 @@ export async function openCommunityDiscovery(options: {
         const delays = [60_000, 300_000, 900_000, 3_600_000]
         const delay = delays[Math.min(failures++, delays.length - 1)] ?? 3_600_000
         const failure = error instanceof SyncFailure ? error : new SyncFailure('network')
-        rateLimitUntil = failure.code === 'rate-limit' ? failure.retryAt : 0
+        const nextAttempt = Math.max(now() + delay, failure.retryAt)
+        rateLimitUntil = failure.code === 'rate-limit' ? nextAttempt : 0
         snapshot = {
           ...snapshot,
           state: 'failed',
           error: failure.code,
-          nextAttemptAt: new Date(Math.max(now() + delay, failure.retryAt)).toISOString(),
+          nextAttemptAt: new Date(nextAttempt).toISOString(),
         }
         await persist(snapshot).catch(() => undefined)
       } finally {
@@ -309,12 +310,10 @@ export async function openCommunityDiscovery(options: {
       }
       if (snapshot.state === 'failed' && snapshot.error === 'rate-limit' && rateLimitUntil > now())
         return read()
-      if (
-        snapshot.state === 'ready' &&
-        snapshot.lastSuccessAt !== null &&
-        now() - Date.parse(snapshot.lastSuccessAt) < MANUAL_REFRESH_COOLDOWN_MS
-      )
-        return read()
+      if (snapshot.state === 'ready' && snapshot.lastSuccessAt !== null) {
+        const elapsed = now() - Date.parse(snapshot.lastSuccessAt)
+        if (elapsed >= 0 && elapsed < MANUAL_REFRESH_COOLDOWN_MS) return read()
+      }
       await sync({ bypassHttpCache: true })
       return read()
     },

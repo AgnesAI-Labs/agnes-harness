@@ -85,7 +85,8 @@ export class CatalogReads {
           loading: false,
           error: safeMessage(error),
           connection: 'offline',
-          ...(state.communityRefresh?.kind === 'refreshing'
+          ...(communityGeneration === this.#communityGeneration &&
+          state.communityRefresh?.kind === 'refreshing'
             ? { communityRefresh: { kind: 'idle' as const } }
             : {}),
         }))

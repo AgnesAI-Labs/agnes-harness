@@ -3134,7 +3134,6 @@ describe('community plugin install and update hints', () => {
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     try {
-      // Hidden without feature capability.
       flushSync(() =>
         root.render(
           createElement(MarketTab, { view: makeView({ features: ['packages.community-discovery.v3'] }), t }),
@@ -3142,11 +3141,9 @@ describe('community plugin install and update hints', () => {
       )
       expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
 
-      // Hidden without packages.read permission.
       flushSync(() => root.render(createElement(MarketTab, { view: makeView({ canRead: false }), t })))
       expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
 
-      // Hidden when community discovery is disabled.
       flushSync(() =>
         root.render(
           createElement(MarketTab, {
@@ -3157,7 +3154,6 @@ describe('community plugin install and update hints', () => {
       )
       expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
 
-      // Disabled while backend snapshot is syncing.
       flushSync(() =>
         root.render(
           createElement(MarketTab, {
@@ -3168,7 +3164,6 @@ describe('community plugin install and update hints', () => {
       )
       expect(host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')?.disabled).toBe(true)
 
-      // Live controller + BFF fetch path: click refresh, keep cards during flight, update cards, handle failure & retry.
       const context: AdminContext = {
         profile: 'local-dev',
         clientId: 'web',
@@ -3243,7 +3238,6 @@ describe('community plugin install and update hints', () => {
           expect(host.querySelector('[data-testid="market-refresh"]')).not.toBeNull()
         })
 
-        // Click refresh -> calls catalog/refresh, disables button, keeps existing card visible.
         const refreshBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')!
         await act(async () => {
           refreshBtn().click()
@@ -3253,7 +3247,6 @@ describe('community plugin install and update hints', () => {
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
         expect(host.textContent).toContain('acme/existing')
 
-        // Resolve first refresh with newly listed plugin and newer version for installed plugin.
         await act(async () => {
           resolveRefresh?.(Response.json({ items: [], nextCursor: null, communityIndex: updatedSnapshot }))
         })
@@ -3265,7 +3258,6 @@ describe('community plugin install and update hints', () => {
         expect(host.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
         expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull()
 
-        // Second refresh fails with HTTP error -> keeps both cards visible and shows retryable error banner.
         await act(async () => {
           refreshBtn().click()
         })
@@ -3277,7 +3269,6 @@ describe('community plugin install and update hints', () => {
         )
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
 
-        // Third refresh returns snapshot with state === 'failed' -> renders specific error key while keeping cards.
         const retryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh-retry"]')!
         await act(async () => {
           retryBtn().click()
@@ -3289,7 +3280,6 @@ describe('community plugin install and update hints', () => {
         )
         expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
 
-        // Fourth refresh via retry succeeds and clears error banner.
         await act(async () => {
           retryBtn().click()
         })

@@ -732,7 +732,6 @@ it('refreshes on demand with Cache-Control: no-cache, coalesces concurrent calls
   expect(headersSeen[0]?.['cache-control']).toBeUndefined()
   expect(owner.read().items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/local-only'])
 
-  // Within the 10-second cooldown after a successful sync, manual refresh returns cached state without fetching.
   plugins = [first, added]
   const syncedAt = Date.parse(owner.read().lastSuccessAt ?? '')
   await vi.advanceTimersByTimeAsync(Math.max(0, syncedAt + 9_999 - Date.now()))
@@ -740,8 +739,6 @@ it('refreshes on demand with Cache-Control: no-cache, coalesces concurrent calls
   expect(network).toHaveBeenCalledTimes(1)
   expect(cooled.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/local-only'])
 
-  // After the 10-second cooldown, manual refresh fetches immediately with Cache-Control: no-cache,
-  // coalescing concurrent callers into one request and resetting the next 6-hour schedule.
   await vi.advanceTimersByTimeAsync(Math.max(1, syncedAt + 10_000 - Date.now()))
   const refreshTime = Date.now()
   holdNext = true
@@ -780,7 +777,6 @@ it('bypasses ordinary error backoff on manual refresh, respects rate-limit retry
   await vi.advanceTimersByTimeAsync(10_000)
   await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
 
-  // Ordinary network failure retains previous items and can be retried immediately by manual refresh.
   await vi.advanceTimersByTimeAsync(10_000)
   mode = 'network'
   const failedNet = await owner.refresh()
@@ -797,7 +793,6 @@ it('bypasses ordinary error backoff on manual refresh, respects rate-limit retry
   expect(afterRecovery).toMatchObject({ state: 'ready', error: null })
   expect(afterRecovery.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/plugin-2'])
 
-  // Rate-limit failure blocks manual refresh until retryAt, including after reopening from persisted cache.
   await vi.advanceTimersByTimeAsync(10_000)
   mode = 'rate-limit'
   const limited = await owner.refresh()
@@ -822,11 +817,62 @@ it('bypasses ordinary error backoff on manual refresh, respects rate-limit retry
   expect(unblocked).toMatchObject({ state: 'ready', error: null })
   expect(reopenedNetwork).toHaveBeenCalledTimes(1)
 
-  // Disabled and invalid configurations stay fail-closed on manual refresh.
   for (const config of [{ enabled: false }, { topics: ['secret-topic'] }]) {
     const disabled = await setup(async () => Response.json(index()), config)
     const result = await disabled.owner.refresh()
     expect(disabled.network).not.toHaveBeenCalled()
     expect(result.state).toBe('disabled')
   }
+})
+
+it('does not wedge manual refresh on a backward wall-clock jump and aligns in-memory rate-limit backoff with nextAttemptAt', async () => {
+  const first = entry('https://github.com/example/plugin-1', '@example/plugin-1')
+  const added = entry('https://github.com/example/plugin-2', '@example/plugin-2')
+  let clock = 1_700_000_000_000
+  let mode: 'first' | 'added' | 'network' | 'rate-limit-short' = 'first'
+  const directory = await mkdtemp(join(tmpdir(), 'agh-community-'))
+  directories.push(directory)
+  const network = vi.fn<typeof fetch>(async () => {
+    if (mode === 'network') return new Response('', { status: 503 })
+    if (mode === 'rate-limit-short')
+      return new Response('', { status: 429, headers: { 'retry-after': '60' } })
+    return Response.json(index(mode === 'added' ? [first, added] : [first]))
+  })
+  const owner = await openCommunityDiscovery({
+    directory,
+    fetch: network,
+    now: () => clock,
+    random: () => 0,
+  })
+  owners.push(owner)
+
+  const initial = await owner.refresh()
+  expect(initial.items.map((item) => item.id)).toEqual(['@example/plugin-1'])
+  expect(network).toHaveBeenCalledTimes(1)
+
+  mode = 'added'
+  clock -= 60_000
+  const afterClockJump = await owner.refresh()
+  expect(network).toHaveBeenCalledTimes(2)
+  expect(afterClockJump.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/plugin-2'])
+
+  clock += 10_000
+  mode = 'network'
+  await owner.refresh()
+  mode = 'rate-limit-short'
+  const limited = await owner.refresh()
+  expect(limited).toMatchObject({ state: 'failed', error: 'rate-limit' })
+  const callsAtLimit = network.mock.calls.length
+  const nextAttemptMs = Date.parse(limited.nextAttemptAt ?? '')
+  expect(nextAttemptMs).toBe(clock + 300_000)
+
+  mode = 'added'
+  clock += 120_000
+  expect((await owner.refresh()).error).toBe('rate-limit')
+  expect(network).toHaveBeenCalledTimes(callsAtLimit)
+
+  clock = nextAttemptMs
+  const recovered = await owner.refresh()
+  expect(recovered).toMatchObject({ state: 'ready', error: null })
+  expect(network).toHaveBeenCalledTimes(callsAtLimit + 1)
 })
