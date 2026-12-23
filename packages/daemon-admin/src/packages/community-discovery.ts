@@ -13,8 +13,16 @@ import { COMMUNITY_INDEX_URL, indexedCommunityCatalog } from './community-index.
 
 export type { CommunitySnapshot } from './community-catalog.js'
 
+export type CommunityDiscoveryHandle = {
+  read(): CommunitySnapshot
+  refresh(): Promise<CommunitySnapshot>
+  start(): void
+  close(): Promise<void>
+}
+
 type Repository = CommunitySnapshot['items'][number]
 const PERIOD = 6 * 60 * 60 * 1000
+const MANUAL_REFRESH_COOLDOWN_MS = 10_000
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_CACHE_BYTES = 8 * 1024 * 1024
 const LEGACY_TOPICS = ['agh-plugin', 'dsh-plugin'] as const
@@ -99,7 +107,7 @@ export async function openCommunityDiscovery(options: {
   fetch?: typeof fetch
   now?: () => number
   random?: () => number
-}) {
+}): Promise<CommunityDiscoveryHandle> {
   const now = options.now ?? Date.now
   const random = options.random ?? Math.random
   const fetcher = options.fetch ?? deploymentFetch
@@ -172,6 +180,11 @@ export async function openCommunityDiscovery(options: {
   let stopped = false
   let started = false
   let failures = 0
+  let rateLimitUntil = 0
+  if (snapshot.state === 'failed' && snapshot.error === 'rate-limit' && snapshot.nextAttemptAt) {
+    const parsed = Date.parse(snapshot.nextAttemptAt)
+    if (Number.isFinite(parsed)) rateLimitUntil = parsed
+  }
   const controller = new AbortController()
   const persist = async (value: CommunitySnapshot) => {
     const data = JSON.stringify({ version: 5, fingerprint, snapshot: value })
@@ -191,11 +204,18 @@ export async function openCommunityDiscovery(options: {
     )
     timer.unref()
   }
-  async function request(url: URL | string): Promise<unknown> {
+  async function request(
+    url: URL | string,
+    requestOptions?: { bypassHttpCache?: boolean },
+  ): Promise<unknown> {
     const response = await fetcher(url, {
       redirect: 'error',
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
-      headers: { Accept: 'application/json', 'User-Agent': 'Agnes-Harness-Community' },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'Agnes-Harness-Community',
+        ...(requestOptions?.bypassHttpCache ? { 'Cache-Control': 'no-cache' } : {}),
+      },
     })
     if (!response.ok) {
       await response.body?.cancel()
@@ -213,12 +233,12 @@ export async function openCommunityDiscovery(options: {
     }
     return boundedJson(response)
   }
-  async function collect(): Promise<{
+  async function collect(collectOptions?: { bypassHttpCache?: boolean }): Promise<{
     items: Repository[]
     totalReported: number
     collections?: CommunitySnapshot['collections']
   }> {
-    const index = await request(COMMUNITY_INDEX_URL)
+    const index = await request(COMMUNITY_INDEX_URL, collectOptions)
     try {
       const { items, collections } = indexedCommunityCatalog(index)
       return { items, totalReported: items.length, ...(collections?.length ? { collections } : {}) }
@@ -227,14 +247,14 @@ export async function openCommunityDiscovery(options: {
     }
   }
 
-  function sync(): Promise<void> {
+  function sync(syncOptions?: { bypassHttpCache?: boolean }): Promise<void> {
     if (active) return active
     if (stopped || !enabled) return Promise.resolve()
     clearTimeout(timer)
     snapshot = { ...snapshot, state: 'syncing' }
     active = (async () => {
       try {
-        const data = await collect()
+        const data = await collect(syncOptions)
         if (stopped) return
         const next: CommunitySnapshot = {
           items: data.items,
@@ -252,11 +272,13 @@ export async function openCommunityDiscovery(options: {
         }
         snapshot = next
         failures = 0
+        rateLimitUntil = 0
       } catch (error) {
         if (stopped) return
         const delays = [60_000, 300_000, 900_000, 3_600_000]
         const delay = delays[Math.min(failures++, delays.length - 1)] ?? 3_600_000
         const failure = error instanceof SyncFailure ? error : new SyncFailure('network')
+        rateLimitUntil = failure.code === 'rate-limit' ? failure.retryAt : 0
         snapshot = {
           ...snapshot,
           state: 'failed',
@@ -271,12 +293,30 @@ export async function openCommunityDiscovery(options: {
     })()
     return active
   }
+  function read(): CommunitySnapshot {
+    if (!enabled || !overrides.items.length) return structuredClone(snapshot)
+    if (presentation?.official !== snapshot)
+      presentation = { official: snapshot, combined: overlayCatalog(snapshot, overrides) }
+    return structuredClone(presentation.combined)
+  }
   return {
-    read(): CommunitySnapshot {
-      if (!enabled || !overrides.items.length) return structuredClone(snapshot)
-      if (presentation?.official !== snapshot)
-        presentation = { official: snapshot, combined: overlayCatalog(snapshot, overrides) }
-      return structuredClone(presentation.combined)
+    read,
+    async refresh(): Promise<CommunitySnapshot> {
+      if (stopped || !enabled) return read()
+      if (active) {
+        await active
+        return read()
+      }
+      if (snapshot.state === 'failed' && snapshot.error === 'rate-limit' && rateLimitUntil > now())
+        return read()
+      if (
+        snapshot.state === 'ready' &&
+        snapshot.lastSuccessAt !== null &&
+        now() - Date.parse(snapshot.lastSuccessAt) < MANUAL_REFRESH_COOLDOWN_MS
+      )
+        return read()
+      await sync({ bypassHttpCache: true })
+      return read()
     },
     start() {
       if (started || stopped || !enabled) return

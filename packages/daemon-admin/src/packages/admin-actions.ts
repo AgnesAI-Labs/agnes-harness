@@ -13,6 +13,7 @@ export const ACTIONS = {
   'candidates/approve': '_agnes/v1/plugins.candidates.approve',
   'candidates/reject': '_agnes/v1/plugins.candidates.reject',
   'catalog/list': '_agnes/v1/packages.catalog.list',
+  'catalog/refresh': '_agnes/v1/packages.catalog.refresh',
   'catalog/get': '_agnes/v1/packages.catalog.get',
   list: '_agnes/v1/packages.list',
   provenance: '_agnes/v1/packages.provenance',
