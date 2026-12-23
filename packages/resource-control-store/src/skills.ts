@@ -11,7 +11,11 @@ import {
 import type { SkillCatalogAdapter } from './adapters.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
-import { type ResourceOperationRecord, SkillJournalStore } from './skill-journal.js'
+import {
+  findSkillJournalOperation,
+  type ResourceOperationRecord,
+  SkillJournalStore,
+} from './skill-journal.js'
 import { readSkillView, skillListPage } from './skill-list.js'
 import { checkedSkillScanObservation, SkillScanReports, type SkillScanToken } from './skill-scan-reports.js'
 import {
@@ -174,16 +178,18 @@ export class SkillResourceStore {
     return item
   }
   private async operation(params: Record<string, unknown>, authority: ResourceAuthority) {
-    return this.journal.read(params.profile as string, (journal) => {
-      const row = journal.operations.find((value) => value.operation.operationId === params.operationId)
-      if (!row) throw rpcError('CAPABILITY_DENIED', { code: 'RESOURCE_OPERATION_UNAVAILABLE' })
-      if (
-        row.owner.principalId !== authority.principalId &&
-        !authority.permissions.includes('resources.reconcile')
-      )
-        throw rpcError('CAPABILITY_DENIED', { code: 'RESOURCE_OPERATION_OWNER_REQUIRED' })
-      return clone(row.operation)
-    })
+    const row = await findSkillJournalOperation(
+      this.journal,
+      params.profile as string,
+      params.operationId as string,
+    )
+    if (!row) throw rpcError('CAPABILITY_DENIED', { code: 'RESOURCE_OPERATION_UNAVAILABLE' })
+    if (
+      row.owner.principalId !== authority.principalId &&
+      !authority.permissions.includes('resources.reconcile')
+    )
+      throw rpcError('CAPABILITY_DENIED', { code: 'RESOURCE_OPERATION_OWNER_REQUIRED' })
+    return clone(row.operation)
   }
   private async effect(method: EffectMethod, params: Record<string, unknown>, authority: ResourceAuthority) {
     if (typeof params.resourceId === 'string' && params.resourceId.startsWith('skill/runtime/'))
