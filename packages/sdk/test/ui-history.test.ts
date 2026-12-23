@@ -5,7 +5,7 @@ import { createClient } from '../src/client.js'
 import { ProtocolViolation } from '../src/errors.js'
 import { memoryJournal } from '../src/journal.js'
 import { Session } from '../src/session.js'
-import { waitForUIHistoryDrain, waitForUIOpeningDrain } from '../src/session-reads.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain, waitForUIPatchDrain } from '../src/session-reads.js'
 import type { JsonRpcRequest } from '../src/transport/types.js'
 import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
@@ -13,6 +13,7 @@ const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
 const openingMethod = '_agnes/v1/session.projectUIOpening'
 const historyMethod = '_agnes/v1/session.projectUIHistory'
+const patchMethod = '_agnes/v1/session.projectUIPatch'
 const cancelMethod = '_agnes/v1/session.read.cancel'
 const emptyOpening = (sessionId: string, upto = 0) => ({
   timeline: { sessionId, upto, generation: 2, opState: null, nodes: [], turns: [] },
@@ -42,6 +43,37 @@ const historyPage = {
   startIndex: 0,
   totalNodes: 9,
 }
+
+const patchUpdate = {
+  kind: 'patch',
+  patch: { sessionId: 's', generation: 2, from: 7, upto: 9, opState: null, changes: [], turnChanges: [] },
+}
+const cancellableReads = [
+  {
+    method: historyMethod,
+    others: [openingMethod, patchMethod],
+    result: historyPage,
+    params: { sessionId: 's', cursor: 'opaque.+/_=', limit: 25, maxBytes: 65_536 },
+    read(session: Session, signal?: AbortSignal) {
+      const pending = session.projectUIHistory(
+        'opaque.+/_=',
+        { limit: 25, maxBytes: 65_536 },
+        signal ? { signal } : undefined,
+      )
+      return { pending, drain: () => waitForUIHistoryDrain(pending) }
+    },
+  },
+  {
+    method: patchMethod,
+    others: [openingMethod, historyMethod],
+    result: patchUpdate,
+    params: { sessionId: 's', after: 7, upto: 9, surface: 'web' },
+    read(session: Session, signal?: AbortSignal) {
+      const pending = session.projectUIPatch(7, 9, { surface: 'web' }, signal ? { signal } : undefined)
+      return { pending, drain: () => waitForUIPatchDrain(pending) }
+    },
+  },
+]
 
 function harness(methods: Record<string, Handler>, advertised?: string[], timeoutMs?: number) {
   const f = fakeEndpoint({
@@ -74,7 +106,7 @@ function harness(methods: Record<string, Handler>, advertised?: string[], timeou
   return { client, f, frames, session: (id = 's') => client.session.attach(id) }
 }
 
-describe('bounded UI opening and history SDK', () => {
+describe('UI projection reads in the SDK', () => {
   it('keeps the legacy full projectUI call unchanged', async () => {
     const timeline = {
       sessionId: 's',
@@ -277,21 +309,22 @@ describe('bounded UI opening and history SDK', () => {
     })
   })
 
-  it.each([
-    { history: false, opening: false },
-    { history: false, opening: true },
-    { history: true, opening: false },
-    { history: true, opening: true },
-  ])(
-    'cancels exact history frames with history=$history and opening=$opening support',
-    async (capabilities) => {
+  it.each(
+    cancellableReads.flatMap((readCase) =>
+      [false, true].flatMap((supported) =>
+        [false, true].map((otherSupported) => ({ ...readCase, supported, otherSupported })),
+      ),
+    ),
+  )(
+    '$method cancels only its own frames with support=$supported and other method support=$otherSupported',
+    async ({ method, others, result, params, read, supported, otherSupported }) => {
       const advertised = ['session.workspace.browse']
-      if (capabilities.history) advertised.push('session.projectUIHistory')
-      if (capabilities.opening) advertised.push('session.projectUIOpening')
+      if (supported) advertised.push(method.slice('_agnes/v1/'.length))
+      if (otherSupported) advertised.push(...others.map((name) => name.slice('_agnes/v1/'.length)))
       const replies: ((result: unknown) => void)[] = []
       const { session, frames } = harness(
         {
-          [historyMethod]: () => new Promise((resolve) => replies.push(resolve)),
+          [method]: () => new Promise((resolve) => replies.push(resolve)),
           [cancelMethod]: () => ({}),
         },
         advertised,
@@ -299,26 +332,24 @@ describe('bounded UI opening and history SDK', () => {
       const s = await session()
       const controller = new AbortController()
       const reason = new Error('view stopped')
-      const cursor = 'opaque.+/_='
-      const opts = { limit: 25, maxBytes: 65_536 }
-      const old = s.projectUIHistory(cursor, opts, { signal: controller.signal })
-      const aborted = old.catch((error: unknown) => error)
+      const old = read(s, controller.signal)
+      const aborted = old.pending.catch((error: unknown) => error)
       await flush()
-      const parallel = s.projectUIHistory(cursor, opts)
+      const parallel = read(s).pending
       void parallel.catch(() => undefined)
       await flush()
 
-      const requests = () => frames.filter(({ method }) => method === historyMethod)
+      const requests = () => frames.filter(({ method: name }) => name === method)
       const frame = {
         jsonrpc: '2.0',
         id: expect.any(Number),
-        method: historyMethod,
-        params: { sessionId: 's', cursor, ...opts },
+        method,
+        params,
       }
       expect(requests()).toEqual([
         {
           ...frame,
-          ...(capabilities.history ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } } : {}),
+          ...(supported ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } } : {}),
         },
         frame,
       ])
@@ -326,12 +357,12 @@ describe('bounded UI opening and history SDK', () => {
       controller.abort(reason)
       await expect(aborted).resolves.toBe(reason)
       let drained = false
-      const drain = waitForUIHistoryDrain(old)?.then(() => {
+      const drain = old.drain()?.then(() => {
         drained = true
       })
       await flush()
       expect(frames.filter(({ method }) => method === cancelMethod)).toEqual(
-        capabilities.history
+        supported
           ? [
               {
                 jsonrpc: '2.0',
@@ -342,106 +373,120 @@ describe('bounded UI opening and history SDK', () => {
             ]
           : [],
       )
-      replies[1]?.(historyPage)
-      await expect(parallel).resolves.toEqual(historyPage)
+      replies[1]?.(result)
+      await expect(parallel).resolves.toEqual(result)
       expect(drained).toBe(false)
       replies[0]?.(
-        capabilities.history
+        supported
           ? Promise.reject(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
-          : historyPage,
+          : result,
       )
       await drain
       expect(drained).toBe(true)
 
-      const reread = s.projectUIHistory(cursor, opts, { signal: new AbortController().signal })
+      const rereadController = new AbortController()
+      const reread = read(s, rereadController.signal).pending
       void reread.catch(() => undefined)
       await flush()
       expect(requests().at(-1)?.params).toEqual(frame.params)
       const rereadMeta = requests().at(-1)?._meta
-      if (capabilities.history) {
+      if (supported) {
         expect(rereadMeta).toEqual({ [META_KEY]: { readRequestId: expect.any(String) } })
         expect(rereadMeta).not.toEqual(requests()[0]?._meta)
       } else expect(rereadMeta).toBeUndefined()
-      replies[2]?.(historyPage)
-      await expect(reread).resolves.toEqual(historyPage)
+      replies[2]?.(result)
+      await expect(reread).resolves.toEqual(result)
+      rereadController.abort(reason)
+      await flush()
+      expect(frames.filter(({ method }) => method === cancelMethod)).toHaveLength(supported ? 1 : 0)
     },
   )
 
-  it('cancels a history read while initialization is queued and validates the next request', async () => {
-    let initialize!: (result: unknown) => void
-    const { client, frames } = harness({
-      initialize: () =>
-        new Promise((resolve) => {
-          initialize = resolve
-        }),
-      [historyMethod]: () => historyPage,
-    })
-    const s = new Session(client, 's')
-    const reason = new Error('selection changed')
-    await expect(s.projectUIHistory('opaque', {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
-    const controller = new AbortController()
-    const read = s.projectUIHistory('opaque', {}, { signal: controller.signal })
-    const aborted = expect(read).rejects.toBe(reason)
-    await flush()
-    controller.abort(reason)
-    await aborted
-    initialize({ protocolVersion: 1, agentCapabilities: {} })
-    const options = { signal: new AbortController().signal }
-    await expect(s.projectUIHistory('opaque', { limit: 0 }, options)).rejects.toBeInstanceOf(
-      ProtocolViolation,
-    )
-    expect(frames.filter(({ method }) => [historyMethod, cancelMethod].includes(method))).toEqual([])
-    await expect(s.projectUIHistory('opaque', {}, options)).resolves.toEqual(historyPage)
-  })
+  it.each(cancellableReads)(
+    '$method cancels before dispatch and validates the next request',
+    async ({ method, result, read }) => {
+      let initialize!: (result: unknown) => void
+      const { client, frames } = harness({
+        initialize: () =>
+          new Promise((resolve) => {
+            initialize = resolve
+          }),
+        [method]: () => result,
+      })
+      const s = new Session(client, 's')
+      const reason = new Error('selection changed')
+      await expect(read(s, AbortSignal.abort(reason)).pending).rejects.toBe(reason)
+      const controller = new AbortController()
+      const aborted = expect(read(s, controller.signal).pending).rejects.toBe(reason)
+      await flush()
+      controller.abort(reason)
+      await aborted
+      initialize({ protocolVersion: 1, agentCapabilities: {} })
+      const signal = new AbortController().signal
+      const invalid =
+        method === historyMethod
+          ? s.projectUIHistory('opaque', { limit: 0 }, { signal })
+          : s.projectUIPatch(-1, undefined, {}, { signal })
+      await expect(invalid).rejects.toBeInstanceOf(ProtocolViolation)
 
-  it.each([
-    { aborted: false, negotiated: false },
-    { aborted: true, negotiated: false },
-    { aborted: false, negotiated: true },
-    { aborted: true, negotiated: true },
-  ])(
-    'drains unanswered history at the RPC deadline (aborted=$aborted, negotiated=$negotiated)',
-    async ({ aborted, negotiated }) => {
+      const beforeSend = new AbortController()
+      const prepared = read(s, beforeSend.signal)
+      queueMicrotask(() => beforeSend.abort(reason))
+      await expect(prepared.pending).rejects.toBe(reason)
+      await prepared.drain()
+      expect(frames.filter((frame) => [method, cancelMethod].includes(frame.method))).toEqual([])
+      await expect(read(s, signal).pending).resolves.toEqual(result)
+    },
+  )
+
+  it.each(
+    cancellableReads.flatMap((readCase) =>
+      [false, true].flatMap((aborted) =>
+        [false, true].map((negotiated) => ({ ...readCase, aborted, negotiated })),
+      ),
+    ),
+  )(
+    'drains unanswered $method at the RPC deadline (aborted=$aborted, negotiated=$negotiated)',
+    async ({ method, result, params, read, aborted, negotiated }) => {
       let reply!: (result: unknown) => void
       const { session, frames } = harness(
         {
-          [historyMethod]: () =>
+          [method]: () =>
             new Promise((resolve) => {
               reply = resolve
             }),
           [cancelMethod]: () => ({}),
         },
-        negotiated ? ['session.workspace.browse', 'session.projectUIHistory'] : undefined,
+        negotiated ? ['session.workspace.browse', method.slice('_agnes/v1/'.length)] : undefined,
         100,
       )
       const s = await session()
       vi.useFakeTimers()
       const controller = new AbortController()
       const reason = new Error('view stopped')
-      const read = s.projectUIHistory('opaque', {}, { signal: controller.signal })
-      const failed = aborted
-        ? expect(read).rejects.toBe(reason)
-        : expect(read).rejects.toMatchObject({ kind: 'request-timeout', method: historyMethod })
+      const flight = read(s, controller.signal)
+      const failure = flight.pending.catch((error: unknown) => error)
       let drained = false
-      const drain = waitForUIHistoryDrain(read)?.then(() => {
+      const drain = flight.drain()?.then(() => {
         drained = true
       })
       await flush()
       await vi.advanceTimersByTimeAsync(40)
       if (aborted) {
         controller.abort(reason)
-        await failed
+        await expect(failure).resolves.toBe(reason)
       }
       await vi.advanceTimersByTimeAsync(59)
       expect(drained).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
-      await Promise.all([drain, failed])
+      if (!aborted) await expect(failure).resolves.toMatchObject({ kind: 'request-timeout', method })
+      await drain
       expect(drained).toBe(true)
       controller.abort(reason)
-      reply(historyPage)
+      reply(result)
       await flush()
-      const requests = frames.filter(({ method }) => method === historyMethod)
-      expect(requests.map(({ params }) => params)).toEqual([{ sessionId: 's', cursor: 'opaque' }])
+      const requests = frames.filter(({ method: name }) => name === method)
+      expect(requests.map(({ params }) => params)).toEqual([params])
       const { readRequestId } = (requests[0]?._meta?.[META_KEY] ?? {}) as { readRequestId?: string }
       expect(frames.filter(({ method }) => method === cancelMethod).map(({ params }) => params)).toEqual(
         negotiated ? [{ sessionId: 's', requestId: readRequestId }] : [],
@@ -452,6 +497,7 @@ describe('bounded UI opening and history SDK', () => {
   it.each([
     { method: openingMethod, result: emptyOpening('s') },
     { method: historyMethod, result: historyPage },
+    { method: patchMethod, result: patchUpdate },
   ])(
     'keeps $method available to a read-only scoped session and surfaces refusals without retry',
     async ({ method, result }) => {
@@ -472,7 +518,9 @@ describe('bounded UI opening and history SDK', () => {
       const read = () =>
         method === openingMethod
           ? scoped.projectUIOpening({}, options)
-          : scoped.projectUIHistory('opaque', {}, options)
+          : method === historyMethod
+            ? scoped.projectUIHistory('opaque', {}, options)
+            : scoped.projectUIPatch(7, undefined, {}, options)
       await expect(read()).resolves.toEqual(result)
 
       refusal = rpcError('CAPABILITY_DENIED')
@@ -596,14 +644,25 @@ describe('bounded UI opening and history SDK', () => {
   })
 
   it('preserves resync and cursor errors for the TUI state machine instead of guessing a replacement', async () => {
-    const resync = harness({
-      '_agnes/v1/session.projectUIPatch': () =>
-        Promise.reject(rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })),
-    })
-    await expect((await resync.session()).projectUIPatch(9)).rejects.toMatchObject({
-      code: -32603,
-      data: { code: UI_PROJECTION_RESYNC_REQUIRED },
-    })
+    const resync = harness(
+      {
+        [patchMethod]: () =>
+          Promise.reject(rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })),
+      },
+      ['session.workspace.browse', 'session.projectUIPatch'],
+    )
+    const session = await resync.session()
+    for (const signal of [undefined, new AbortController().signal]) {
+      await expect(
+        session.projectUIPatch(9, undefined, {}, signal ? { signal } : undefined),
+      ).rejects.toMatchObject({
+        code: -32603,
+        data: { code: UI_PROJECTION_RESYNC_REQUIRED },
+      })
+    }
+    expect(resync.f.calls.slice(-2)).toEqual(
+      Array.from({ length: 2 }, () => ({ method: patchMethod, params: { sessionId: 's', after: 9 } })),
+    )
 
     const stale = harness({
       '_agnes/v1/session.projectUIHistory': () =>

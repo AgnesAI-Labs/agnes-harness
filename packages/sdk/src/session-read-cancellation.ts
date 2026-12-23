@@ -7,7 +7,8 @@ import type { RequestOptions } from './rpc.js'
 
 export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
 export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
-export type ProjectionReadMethod = typeof uiOpeningMethod | typeof uiHistoryMethod
+export const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+export type ProjectionReadMethod = typeof uiOpeningMethod | typeof uiHistoryMethod | typeof uiPatchMethod
 type WorkspaceReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
 
 export type SessionReadBinding = {

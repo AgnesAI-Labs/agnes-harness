@@ -192,7 +192,7 @@ To cancel a `session.references.searchCancelable` request, send `_agnes/v1/sessi
 
 ## Session read cancellation
 
-`initialize` can advertise `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`. The array contains the cancellation methods offered by the admitted shared session worker for that connection, drawn from `session.workspace.browse`, `session.workspace.list`, `session.workspace.read`, `session.workspace.changes`, `session.projectUIOpening`, and `session.projectUIHistory`. The daemon lists `_agnes/v1/session.read.cancel` in `apis.list` while the admitted worker generation still supports a method from that array.
+`initialize` can advertise `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`. The array contains the cancellation methods offered by the admitted shared session worker for that connection, drawn from `session.workspace.browse`, `session.workspace.list`, `session.workspace.read`, `session.workspace.changes`, `session.projectUIOpening`, `session.projectUIHistory`, and `session.projectUIPatch`. The daemon lists `_agnes/v1/session.read.cancel` in `apis.list` while the admitted worker generation still supports a method from that array.
 
 When the array on the current connection includes the exact method, a client can set `_meta['ai.agnes.harness'].readRequestId` on the top-level JSON-RPC request. Each method uses its usual `params` and result schema. Use a fresh identifier for each read. These methods share the same active identifiers within a connection and session, and duplicates return `INVALID_PARAMS`. Omit the metadata if the method is absent from the array or cancellation is unnecessary. Ordinary RPC requests still run independently, even when their parameters are identical. Each tagged RPC can be cancelled individually.
 
@@ -225,6 +225,12 @@ Without the exact capability, the SDK also uses the ordinary frame and keeps the
 Pass `Session.projectUIHistory(cursor, opts, { signal })` an `AbortSignal` to stop waiting for an older page. The cursor comes from a successful opening or history page. Pass `{}` for the default page limits. An abort before dispatch rejects with `signal.reason` and sends no history request. After dispatch, abort still rejects with `signal.reason`. If the current connection negotiated `session.projectUIHistory`, the SDK also requests cancellation of that specific read.
 
 The SDK uses an ordinary request frame when the signal is omitted or the connection lacks this exact capability. An older server can continue processing an ordinary request after the caller stops waiting. The original RPC settles with its response, request timeout or disconnect. Each explicit history call uses its own request. The caller can request the same cursor again after cancellation. The SDK surfaces refusals, timeouts and cursor errors without automatic retries.
+
+### Cancel a UI patch in the SDK
+
+Pass an optional fourth argument to `Session.projectUIPatch(after, upto, opts, { signal })`. Use `undefined` for `upto` to read through the current head and `{}` for the default projection options. Aborting before dispatch rejects with `signal.reason` and sends no patch request. Aborting after dispatch also rejects with `signal.reason`. The SDK requests server-side cancellation for that read only if the current connection negotiated `session.projectUIPatch`.
+
+If the signal is omitted or the current connection lacks this method's cancellation capability, the SDK sends an ordinary request. An older server may continue processing after the caller stops waiting. The original RPC settles with its response, request timeout or disconnect. Each explicit patch call has its own request. The SDK surfaces refusals, timeouts, disconnections and `UI_PROJECTION_RESYNC_REQUIRED` to the caller without retrying or requesting a replacement projection.
 
 ## Session bookmarks
 

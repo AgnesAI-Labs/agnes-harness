@@ -553,13 +553,9 @@ export class Session {
     after: number,
     upto?: number,
     opts: Pick<SessionProjectUIPatchParams, 'surface'> = {},
+    options: { signal?: AbortSignal } = {},
   ): Promise<UIProjectionUpdate> {
-    return this.client.call<UIProjectionUpdate>('_agnes/v1/session.projectUIPatch', {
-      sessionId: this.id,
-      after,
-      ...(upto !== undefined ? { upto } : {}),
-      ...(opts.surface !== undefined ? { surface: opts.surface } : {}),
-    })
+    return this.reads.projectUIPatch(after, upto, opts, options.signal)
   }
 
   /**

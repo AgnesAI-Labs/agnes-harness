@@ -8,7 +8,7 @@ import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
 import { Session } from '../src/session.js'
-import { waitForUIHistoryDrain, waitForUIOpeningDrain } from '../src/session-reads.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain, waitForUIPatchDrain } from '../src/session-reads.js'
 import type { JsonRpcRequest } from '../src/transport/types.js'
 import { fakeEndpoint, flush } from './helpers/fake-endpoint.js'
 import { flakyEndpoint } from './helpers/flaky-endpoint.js'
@@ -95,12 +95,18 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
-  it.each(['opening', 'history'] as const)(
-    'retires old UI %s reads before using the replacement connection',
-    async (kind) => {
+  it.each([
+    { kind: 'opening', oldSupport: false, newSupport: true },
+    { kind: 'history', oldSupport: true, newSupport: true },
+    { kind: 'patch', oldSupport: true, newSupport: false },
+    { kind: 'patch', oldSupport: false, newSupport: true },
+  ] as const)(
+    'retires old UI $kind reads on reconnect (support $oldSupport to $newSupport)',
+    async ({ kind, oldSupport, newSupport }) => {
       const openingMethod = '_agnes/v1/session.projectUIOpening'
       const historyMethod = '_agnes/v1/session.projectUIHistory'
-      const method = kind === 'opening' ? openingMethod : historyMethod
+      const patchMethod = '_agnes/v1/session.projectUIPatch'
+      const method = { opening: openingMethod, history: historyMethod, patch: patchMethod }[kind]
       let resolveOld!: (value: unknown) => void
       const opening = (generation: number) => ({
         timeline: { sessionId: 's', upto: 0, generation, opState: null, nodes: [], turns: [] },
@@ -116,7 +122,11 @@ describe('reconnect', () => {
         startIndex: 0,
         totalNodes: 0,
       })
-      const result = kind === 'opening' ? opening : history
+      const result = {
+        opening,
+        history,
+        patch: (generation: number) => ({ kind: 'replace', timeline: opening(generation).timeline }),
+      }[kind]
       const f = flakyEndpoint({
         initialize: () => ({
           ...stockInitResult,
@@ -125,7 +135,9 @@ describe('reconnect', () => {
               [META_KEY]: {
                 sessionReadCancellation: [
                   'session.workspace.browse',
-                  ...(kind === 'history' || f.connects > 1 ? [method.slice('_agnes/v1/'.length)] : []),
+                  ...((f.connects === 1 ? oldSupport : newSupport)
+                    ? [method.slice('_agnes/v1/'.length)]
+                    : []),
                 ],
               },
             },
@@ -163,13 +175,21 @@ describe('reconnect', () => {
           const pending = session.projectUIOpening({ maxNodes: bound }, { signal })
           return { pending, drain: waitForUIOpeningDrain(pending) }
         }
+        if (kind === 'patch') {
+          const pending = session.projectUIPatch(bound, undefined, {}, { signal })
+          return { pending, drain: waitForUIPatchDrain(pending) }
+        }
         const pending = session.projectUIHistory('opaque', { limit: bound }, { signal })
         return { pending, drain: waitForUIHistoryDrain(pending) }
       }
-      const params = (bound: number) =>
-        kind === 'opening'
-          ? { sessionId: 's', maxNodes: bound }
-          : { sessionId: 's', cursor: 'opaque', limit: bound }
+      const params = (bound: number) => ({
+        sessionId: 's',
+        ...{
+          opening: { maxNodes: bound },
+          history: { cursor: 'opaque', limit: bound },
+          patch: { after: bound },
+        }[kind],
+      })
       const controller = new AbortController()
       const { pending: old, drain } = read(10, controller.signal)
       const oldClosed = expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
@@ -197,13 +217,13 @@ describe('reconnect', () => {
           connection: 1,
           method,
           params: params(10),
-          meta: kind === 'history' ? { [META_KEY]: { readRequestId: expect.any(String) } } : undefined,
+          meta: oldSupport ? { [META_KEY]: { readRequestId: expect.any(String) } } : undefined,
         },
         {
           connection: 2,
           method,
           params: params(12),
-          meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+          meta: newSupport ? { [META_KEY]: { readRequestId: expect.any(String) } } : undefined,
         },
       ])
     },

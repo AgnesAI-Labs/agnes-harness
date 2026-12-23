@@ -4,10 +4,12 @@ import {
   type MethodName,
   type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
+  type SessionProjectUIPatchParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
   type UIHistoryPage,
   type UIOpeningResult,
+  type UIProjectionUpdate,
   validateMethod,
 } from '@agnes/protocol'
 import type { Client } from './client.js'
@@ -21,6 +23,7 @@ import {
   supportsSessionReadCancellation,
   uiHistoryMethod,
   uiOpeningMethod,
+  uiPatchMethod,
 } from './session-read-cancellation.js'
 
 type ReadFlight = {
@@ -50,6 +53,11 @@ export function waitForUIOpeningDrain(opening: Promise<UIOpeningResult>): Promis
 /** Keep the projection queue occupied until the original history RPC settles. */
 export function waitForUIHistoryDrain(history: Promise<UIHistoryPage>): Promise<void> | undefined {
   return projectionDrains.get(history)
+}
+
+/** Keep the projection queue occupied until the original patch RPC settles. */
+export function waitForUIPatchDrain(patch: Promise<UIProjectionUpdate>): Promise<void> | undefined {
+  return projectionDrains.get(patch)
 }
 
 /** Observe an already-started promise, leaving its settlement independent of this caller. */
@@ -131,21 +139,39 @@ export class SessionReads {
     return this.projectionRead(uiHistoryMethod, params, signal, check)
   }
 
+  projectUIPatch(
+    after: number,
+    upto: number | undefined,
+    opts: Pick<SessionProjectUIPatchParams, 'surface'>,
+    signal?: AbortSignal,
+  ): Promise<UIProjectionUpdate> {
+    const params = {
+      sessionId: this.position().id,
+      after,
+      ...(upto !== undefined ? { upto } : {}),
+      ...(opts.surface !== undefined ? { surface: opts.surface } : {}),
+    }
+    return this.projectionRead(uiPatchMethod, params, signal)
+  }
+
   private projectionRead<M extends ProjectionReadMethod>(
     method: M,
     params: AppServerParams<M>,
     signal: AbortSignal | undefined,
-    check: (result: AppServerResult<M>) => void,
+    check?: (result: AppServerResult<M>) => void,
   ): Promise<AppServerResult<M>> {
     const readSignal = signal && AbortSignal.any([signal])
     const pending =
-      method === uiHistoryMethod && !readSignal
+      method !== uiOpeningMethod && !readSignal
         ? this.client.request(method, params)
         : this.dispatchProjection(method, params, readSignal)
-    const result = (readSignal ? waitForRead(pending, readSignal) : pending).then((value) => {
-      check(value)
-      return value
-    })
+    const observed = readSignal ? waitForRead(pending, readSignal) : pending
+    const result = check
+      ? observed.then((value) => {
+          check(value)
+          return value
+        })
+      : observed
     projectionDrains.set(result, settleRead(pending))
     return result
   }
