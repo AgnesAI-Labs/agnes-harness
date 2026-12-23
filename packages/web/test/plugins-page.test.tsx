@@ -8,7 +8,7 @@ import type {
   SkillImportResult,
 } from '@agnes/protocol'
 import { mountPluginAdmin, type PluginAdminViewContext } from '@agnes/web-admin/admin/plugins/admin'
-import type { AdminContext } from '@agnes/web-admin/admin/plugins/types'
+import { ADMIN_FEATURES, type AdminContext } from '@agnes/web-admin/admin/plugins/types'
 import {
   ComputerUseCapability,
   PushStack,
@@ -2997,6 +2997,310 @@ describe('community plugin install and update hints', () => {
           source: { type, ref: `${type}:./edge` },
         }),
       ).toMatchObject({ kind: 'managed-elsewhere' })
+    }
+  })
+
+  it('shows and runs manual community refresh with non-destructive progress, updates, and retryable errors', async () => {
+    const pin = (ch: string) => ch.repeat(40)
+    const gitSource = (repo: string, ch: string) => ({
+      type: 'git' as const,
+      ref: `git:https://github.com/${repo}.git#${pin(ch)}`,
+    })
+    const installed: PackageInstalledDescriptor[] = [
+      {
+        id: 'acme/existing',
+        version: '1.0.0',
+        source: gitSource('acme/existing', '1'),
+        integrity: `sha256-${'a'.repeat(64)}`,
+        trusted: true,
+        desired: 'enabled',
+        actual: 'running',
+        contributions: [],
+        blockers: [],
+      },
+    ]
+    const initialSnapshot: NonNullable<PackageCatalogPage['communityIndex']> = {
+      state: 'ready',
+      error: null,
+      totalReported: 1,
+      lastSuccessAt: '2026-12-23T00:00:00.000Z',
+      nextAttemptAt: null,
+      items: [
+        {
+          id: 'acme/existing',
+          name: 'acme/existing',
+          fullName: 'acme/existing',
+          description: 'Existing plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '1.0.0',
+              source: gitSource('acme/existing', '1'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+      ],
+    }
+    const updatedSnapshot: NonNullable<PackageCatalogPage['communityIndex']> = {
+      ...initialSnapshot,
+      totalReported: 2,
+      lastSuccessAt: '2026-12-23T00:01:00.000Z',
+      items: [
+        {
+          id: 'acme/existing',
+          name: 'acme/existing',
+          fullName: 'acme/existing',
+          description: 'Existing plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '2.0.0',
+              source: gitSource('acme/existing', '2'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+            {
+              version: '1.0.0',
+              source: gitSource('acme/existing', '1'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+        {
+          id: 'acme/brand-new',
+          name: 'acme/brand-new',
+          fullName: 'acme/brand-new',
+          description: 'Newly listed plugin',
+          author: 'Acme',
+          versions: [
+            {
+              version: '1.0.0',
+              source: gitSource('acme/brand-new', '3'),
+              compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+            },
+          ],
+        },
+      ],
+    }
+
+    const t = (key: string, vars?: Readonly<Record<string, string | number>>) =>
+      vars ? `${key} ${JSON.stringify(vars)}` : key
+
+    const makeView = (overrides: {
+      features?: readonly string[]
+      canRead?: boolean
+      snapshot?: NonNullable<PackageCatalogPage['communityIndex']>
+      communityRefresh?: PluginView['state']['communityRefresh']
+      refreshCommunityIndex?: () => Promise<void>
+    }): PluginView =>
+      ({
+        state: {
+          context: {
+            profile: 'local-dev',
+            clientId: 'web',
+            permissions: overrides.canRead === false ? [] : ['packages.read'],
+            features: overrides.features ?? [
+              'packages.community-discovery.v3',
+              ADMIN_FEATURES.communityRefresh,
+            ],
+            readOnly: false,
+          },
+          community: overrides.snapshot ?? initialSnapshot,
+          communityVersion: 3,
+          communityRefresh: overrides.communityRefresh,
+          catalog: [],
+          installed,
+          loading: false,
+        },
+        api: { catalog: vi.fn(async () => ({ items: [], nextCursor: null, community: initialSnapshot })) },
+        refreshCommunity: vi.fn(async () => {}),
+        refreshCommunityIndex: overrides.refreshCommunityIndex ?? vi.fn(async () => {}),
+        tab: 'discover',
+        query: '',
+        queryRaw: '',
+        kind: '',
+        t,
+        purposeText: t,
+        render: () => {},
+        can: (permission: string) => overrides.canRead !== false && permission === 'packages.read',
+        canEffect: () => true,
+        inspecting: () => false,
+        inspectFailure: () => undefined,
+        primaryAction: () => ({ disabled: false, run: () => undefined }),
+        loadCatalog: vi.fn(async () => {}),
+        inspect: vi.fn(),
+      }) as unknown as PluginView
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    try {
+      flushSync(() =>
+        root.render(
+          createElement(MarketTab, { view: makeView({ features: ['packages.community-discovery.v3'] }), t }),
+        ),
+      )
+      expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
+
+      flushSync(() => root.render(createElement(MarketTab, { view: makeView({ canRead: false }), t })))
+      expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
+
+      flushSync(() =>
+        root.render(
+          createElement(MarketTab, {
+            view: makeView({ snapshot: { ...initialSnapshot, state: 'disabled' } }),
+            t,
+          }),
+        ),
+      )
+      expect(host.querySelector('[data-testid="market-refresh"]')).toBeNull()
+
+      flushSync(() =>
+        root.render(
+          createElement(MarketTab, {
+            view: makeView({ snapshot: { ...initialSnapshot, state: 'syncing' } }),
+            t,
+          }),
+        ),
+      )
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')?.disabled).toBe(true)
+
+      const context: AdminContext = {
+        profile: 'local-dev',
+        clientId: 'web',
+        permissions: ['packages.read'],
+        features: [
+          'packages.community-discovery.v2',
+          'packages.community-discovery.v3',
+          ADMIN_FEATURES.communityRefresh,
+        ],
+        readOnly: false,
+      }
+      const dialogs = ['plugin-detail', 'source-dialog', 'plugin-confirm'].map((id) => {
+        const dialog = document.createElement('dialog')
+        dialog.id = id
+        document.body.append(dialog)
+        return dialog
+      })
+      let resolveRefresh: ((response: Response) => void) | undefined
+      let refreshAttempt = 0
+      const refreshCalls: string[] = []
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input)
+        if (url.endsWith('/overview')) return Response.json({ context, inventory: { packages: installed } })
+        if (url.endsWith('/surface-links')) return Response.json({ surfaces: [] })
+        if (url.endsWith('/tree/list')) return Response.json({ nodes: [] })
+        if (url.endsWith('/catalog/list'))
+          return Response.json({ items: [], nextCursor: null, communityIndex: initialSnapshot })
+        if (url.endsWith('/catalog/refresh')) {
+          refreshCalls.push(url)
+          refreshAttempt++
+          if (refreshAttempt === 1) {
+            return await new Promise<Response>((resolve) => {
+              resolveRefresh = resolve
+            })
+          }
+          if (refreshAttempt === 2) {
+            return Response.json(
+              { error: { code: 'ADMIN_UNAVAILABLE', message: 'Backend down' } },
+              { status: 503 },
+            )
+          }
+          if (refreshAttempt === 3) {
+            return Response.json({
+              items: [],
+              nextCursor: null,
+              communityIndex: { ...updatedSnapshot, state: 'failed', error: 'rate-limit' },
+            })
+          }
+          return Response.json({ items: [], nextCursor: null, communityIndex: updatedSnapshot })
+        }
+        return Response.json({}, { status: 404 })
+      })
+      let currentView: PluginAdminViewContext | undefined
+      const surfaceHost = document.body.appendChild(document.createElement('div'))
+      const controller = mountPluginAdmin({
+        surface: {
+          host: surfaceHost,
+          render(next) {
+            currentView = next
+            root.render(createElement(MarketTab, { view: next, t }))
+            return null
+          },
+        },
+      })
+      try {
+        await vi.waitFor(() => expect(currentView?.state.context?.profile).toBe('local-dev'))
+        await act(async () => {
+          await currentView!.selectTab('discover')
+        })
+        await vi.waitFor(() => {
+          expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
+          expect(host.querySelector('[data-testid="market-refresh"]')).not.toBeNull()
+        })
+
+        const refreshBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')!
+        expect(refreshBtn().classList.contains('plugin-market-refresh')).toBe(true)
+        const refreshSvg = refreshBtn().querySelector('svg')
+        const searchSvg = host.querySelector('.agh-search-bar-field > svg')
+        expect(refreshSvg?.getAttribute('width')).toBe('16')
+        expect(refreshSvg?.getAttribute('height')).toBe('16')
+        expect(refreshSvg?.getAttribute('width')).toBe(searchSvg?.getAttribute('width'))
+        await act(async () => {
+          refreshBtn().click()
+        })
+        await vi.waitFor(() => expect(refreshBtn().disabled).toBe(true))
+        expect(refreshCalls).toEqual(['/admin/plugins/api/catalog/refresh'])
+        expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(1)
+        expect(host.textContent).toContain('acme/existing')
+
+        await act(async () => {
+          resolveRefresh?.(Response.json({ items: [], nextCursor: null, communityIndex: updatedSnapshot }))
+        })
+        await vi.waitFor(() => {
+          expect(refreshBtn().disabled).toBe(false)
+          expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+        })
+        expect(host.textContent).toContain('acme/brand-new')
+        expect(host.textContent).toContain('community.updateAvailable {"version":"2.0.0"}')
+        expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull()
+
+        await act(async () => {
+          refreshBtn().click()
+        })
+        await vi.waitFor(() =>
+          expect(host.querySelector('[data-testid="market-refresh-error"]')).not.toBeNull(),
+        )
+        expect(host.querySelector('[data-testid="market-refresh-error"]')?.textContent).toContain(
+          'community.loadFailed',
+        )
+        expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+
+        const retryBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh-retry"]')!
+        await act(async () => {
+          retryBtn().click()
+        })
+        await vi.waitFor(() =>
+          expect(host.querySelector('[data-testid="market-refresh-error"]')?.textContent).toContain(
+            'community.error.rate-limit',
+          ),
+        )
+        expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+
+        await act(async () => {
+          retryBtn().click()
+        })
+        await vi.waitFor(() => expect(host.querySelector('[data-testid="market-refresh-error"]')).toBeNull())
+        expect(refreshCalls).toHaveLength(4)
+        expect(host.querySelectorAll('[data-testid="community-card"]')).toHaveLength(2)
+      } finally {
+        controller.dispose()
+        surfaceHost.remove()
+        for (const dialog of dialogs) dialog.remove()
+        fetchMock.mockRestore()
+      }
+    } finally {
+      flushSync(() => root.unmount())
+      host.remove()
     }
   })
 })

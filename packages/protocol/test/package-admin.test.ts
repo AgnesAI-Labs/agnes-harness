@@ -484,6 +484,7 @@ it('keeps the large index response budget scoped to catalogs and accepts only su
   const page = { items: [], nextCursor: null, communityIndex: snapshot }
   expect(validatePackageAdminData('PackageCatalogPage', page).ok).toBe(true)
   expect(validatePackageAdminCall('_agnes/v1/packages.catalog.list', 'result', page).ok).toBe(true)
+  expect(validatePackageAdminCall('_agnes/v1/packages.catalog.refresh', 'result', page).ok).toBe(true)
   expect(
     validatePackageAdminCall('_agnes/v1/clientModules.callService', 'result', { output: snapshot }).ok,
   ).toBe(false)
@@ -503,6 +504,23 @@ it('keeps the large index response budget scoped to catalogs and accepts only su
   const v3 = { profile: 'local-dev', communityVersion: 3 }
   expect(validatePackageAdminCall('_agnes/v1/packages.catalog.list', 'params', v3).ok).toBe(true)
   expect(validateMethod('_agnes/v1/packages.catalog.list', 'params', v3).ok).toBe(true)
+  for (const validRefresh of [{ profile: 'local-dev' }, { profile: 'local-dev', communityVersion: 2 }, v3]) {
+    expect(validatePackageAdminCall('_agnes/v1/packages.catalog.refresh', 'params', validRefresh).ok).toBe(
+      true,
+    )
+    expect(validateMethod('_agnes/v1/packages.catalog.refresh', 'params', validRefresh).ok).toBe(true)
+  }
+  for (const invalidRefresh of [
+    {},
+    { profile: 'local-dev', communityVersion: 4 },
+    { profile: 'local-dev', includeCommunity: true },
+    { profile: 'local-dev', unknown: true },
+  ]) {
+    expect(validatePackageAdminCall('_agnes/v1/packages.catalog.refresh', 'params', invalidRefresh).ok).toBe(
+      false,
+    )
+    expect(validateMethod('_agnes/v1/packages.catalog.refresh', 'params', invalidRefresh).ok).toBe(false)
+  }
 })
 
 it('keeps indexed version projections closed and requires compatibility only on v3', () => {
