@@ -5,10 +5,32 @@ import type { McpJournal, McpJournalStore } from './mcp-journal.js'
 import { observedRow, status } from './mcp-observation.js'
 
 type Request = { row: McpRow; controller: AbortController }
+type Target = Readonly<{ serverId: string; revision: string }>
+type BootConfirmation = Readonly<{
+  invitation: string
+  rows: readonly (Target & { sequence: number })[]
+  isCurrent(): boolean
+  adopt(): void
+}>
+export type McpBootHandoff = Readonly<{
+  signal: AbortSignal
+  confirm(input: {
+    snapshotRevision: string
+    targets: readonly Target[]
+    signal: AbortSignal
+  }): Promise<BootConfirmation | undefined>
+}>
+export type McpBootRecovery = McpBootHandoff & {
+  profile: string
+  publishSnapshot(): Promise<{ revision: string; isCurrent(): boolean }>
+}
+type BootSequence = (profile: string, serverId: string, revision: string, invitation: string) => number
+
 type Batch = {
   generation: number
   requests: Map<string, Request>
   operationIds: Set<string>
+  boot?: { targets: Target[]; revoked: AbortController }
 }
 
 export function affectsStartupObservation(kind: McpOperation['operation']['kind']): boolean {
@@ -23,13 +45,14 @@ export class McpStartupRecovery {
   constructor(
     private readonly journal: McpJournalStore,
     private readonly replyIsCurrent: (signal: AbortSignal) => boolean,
+    private readonly bootSequence: BootSequence,
   ) {}
 
   nextGeneration(): number {
     return ++this.generation
   }
 
-  async begin(profile: string, generation: number): Promise<Batch | undefined> {
+  async begin(profile: string, generation: number, allowHandoff: boolean): Promise<Batch | undefined> {
     return this.journal.txn(profile, (journal) => {
       const prior = this.batches.get(profile)
       if (prior && prior.generation >= generation) return { next: journal, result: undefined }
@@ -51,10 +74,13 @@ export class McpStartupRecovery {
         if (updated.trust === 'trusted' && updated.desired === 'enabled')
           requests.set(serverId, { row: updated, controller: new AbortController() })
       }
-      const batch = {
+      const batch: Batch = {
         generation,
         requests,
         operationIds: new Set(journal.operations.map(({ operation }) => operation.operationId)),
+        ...(allowHandoff
+          ? { boot: { targets: remoteTargets(journal), revoked: new AbortController() } }
+          : {}),
       }
       return {
         next: { ...journal, servers },
@@ -68,15 +94,28 @@ export class McpStartupRecovery {
   }
 
   retire(profile: string, serverId: string): void {
-    const requests = this.batches.get(profile)?.requests
-    if (!requests) return
-    const request = requests.get(serverId)
-    if (!request) return
-    requests.delete(serverId)
+    const boot = this.batches.get(profile)?.boot
+    if (boot?.targets.some((target) => target.serverId === serverId)) boot.revoked.abort()
+    this.observed(profile, serverId)
+  }
+
+  observed(profile: string, serverId: string, row?: McpRow): void {
+    const batch = this.batches.get(profile)
+    const request = batch?.requests.get(serverId)
+    if (!batch || !request) return
+    // The opt-in acquire can receive a live connecting frame before finding out that the
+    // Worker cannot confirm its proof. Keep the synchronous fallback eligible in that case.
+    if (batch.boot && row?.status.connectionState === 'connecting' && isRemote(row)) {
+      request.row = row
+      return
+    }
+    batch.requests.delete(serverId)
     request.controller.abort()
   }
 
   finish(batch: Batch): void {
+    batch.boot?.revoked.abort()
+    delete batch.boot
     for (const request of batch.requests.values()) request.controller.abort()
     batch.requests.clear()
     batch.operationIds.clear()
@@ -86,8 +125,30 @@ export class McpStartupRecovery {
     profile: string,
     batch: Batch,
     getAdapter: () => McpLifecycleAdapter | undefined,
+    boot?: McpBootRecovery,
+  ): Promise<void> {
+    if (boot && batch.boot?.targets.length) {
+      boot.signal.throwIfAborted()
+      const adapter = getAdapter()
+      const snapshot = await boot.publishSnapshot()
+      await this.restoreRequests(profile, batch, getAdapter, { signal: boot.signal, nonRemoteOnly: true })
+      if (await this.handoff(profile, batch, boot, snapshot, () => adapter === getAdapter())) return
+    }
+    await this.restoreRequests(profile, batch, getAdapter, boot)
+  }
+
+  private async restoreRequests(
+    profile: string,
+    batch: Batch,
+    getAdapter: () => McpLifecycleAdapter | undefined,
+    boot?: { signal: AbortSignal; nonRemoteOnly?: boolean },
   ): Promise<void> {
     for (const [serverId, request] of batch.requests) {
+      if (boot?.nonRemoteOnly && isRemote(request.row)) continue
+      boot?.signal.throwIfAborted()
+      const signal = boot
+        ? AbortSignal.any([boot.signal, request.controller.signal])
+        : request.controller.signal
       try {
         const started = await this.journal.inspect(profile, (journal) => {
           const adapter = getAdapter()
@@ -101,7 +162,7 @@ export class McpStartupRecovery {
               serverId,
               definition: current.definition,
               enabled: true,
-              signal: request.controller.signal,
+              signal,
             }),
           }
         })
@@ -119,8 +180,7 @@ export class McpStartupRecovery {
               ? { ...journal, servers: { ...journal.servers, [serverId]: observedRow(row, observed) } }
               : journal,
             result: undefined,
-            canCommit: () =>
-              started.adapter === getAdapter() && this.replyIsCurrent(request.controller.signal),
+            canCommit: () => started.adapter === getAdapter() && this.replyIsCurrent(signal),
           }
         })
       } catch {
@@ -129,6 +189,55 @@ export class McpStartupRecovery {
         batch.requests.delete(serverId)
       }
     }
+    boot?.signal.throwIfAborted()
+  }
+
+  private async handoff(
+    profile: string,
+    batch: Batch,
+    boot: McpBootRecovery,
+    snapshot: Awaited<ReturnType<McpBootRecovery['publishSnapshot']>>,
+    adapterIsCurrent: () => boolean,
+  ): Promise<boolean> {
+    const candidate = batch.boot
+    if (!candidate?.targets.length) return false
+    const { targets, revoked } = candidate
+    const signal = AbortSignal.any([boot.signal, revoked.signal])
+    const current = (journal: McpJournal) =>
+      !signal.aborted &&
+      this.generation === batch.generation &&
+      this.batches.get(profile) === batch &&
+      adapterIsCurrent() &&
+      snapshot.isCurrent() &&
+      jcs(remoteTargets(journal)) === jcs(targets) &&
+      !journal.operations.some(
+        ({ operation }) =>
+          (operation.state === 'received' || operation.state === 'running') &&
+          affectsStartupObservation(operation.kind) &&
+          targets.some(({ serverId }) => operation.target === `mcp/${serverId}`),
+      )
+    if (!(await this.journal.inspect(profile, current))) return false
+    // The Worker reports through the ordinary status observer while the journal queue is free.
+    const proof = await boot.confirm({ snapshotRevision: snapshot.revision, targets, signal })
+    if (!proof) return false
+    return this.journal.inspect(profile, (journal) => {
+      if (
+        !current(journal) ||
+        !proof.isCurrent() ||
+        proof.rows.length !== targets.length ||
+        !targets.every(({ serverId, revision }) =>
+          proof.rows.some(
+            (row) =>
+              row.serverId === serverId &&
+              row.revision === revision &&
+              this.bootSequence(profile, serverId, revision, proof.invitation) >= row.sequence,
+          ),
+        )
+      )
+        throw new Error('MCP boot observations did not confirm the current recovery batch')
+      proof.adopt()
+      return true
+    })
   }
 
   private current(
@@ -160,6 +269,16 @@ export class McpStartupRecovery {
       return undefined
     return row
   }
+}
+
+function isRemote(row: McpRow): boolean {
+  return row.definition.transport.kind !== 'stdio'
+}
+
+function remoteTargets(journal: McpJournal): Target[] {
+  return Object.values(journal.servers)
+    .filter((row) => row.trust === 'trusted' && row.desired === 'enabled' && isRemote(row))
+    .map(({ definition, revision }) => ({ serverId: definition.serverId, revision }))
 }
 
 function validObservation(serverId: string, revision: string, observed: McpStatus, failed: boolean): boolean {

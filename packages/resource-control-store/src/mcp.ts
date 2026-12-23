@@ -22,7 +22,11 @@ import {
 } from './mcp-definition-row.js'
 import { McpJournalStore } from './mcp-journal.js'
 import { observedRow, status, workerObservedRow } from './mcp-observation.js'
-import { affectsStartupObservation, McpStartupRecovery } from './mcp-startup-recovery.js'
+import {
+  affectsStartupObservation,
+  type McpBootRecovery,
+  McpStartupRecovery,
+} from './mcp-startup-recovery.js'
 import { changesMcpLifetime, McpWorkerObservations, type McpWorkerReport } from './mcp-worker-observations.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
@@ -151,11 +155,13 @@ export class McpResourceStore {
     private adapter?: McpLifecycleAdapter,
   ) {
     this.journal = new McpJournalStore(directory, scope)
-    this.startup = new McpStartupRecovery(this.journal, (signal) =>
-      this.workerObservations.replyIsCurrent(signal),
+    this.startup = new McpStartupRecovery(
+      this.journal,
+      (signal) => this.workerObservations.replyIsCurrent(signal),
+      (...args) => this.workerObservations.bootSequence(...args),
     )
-    this.workerObservations = new McpWorkerObservations(this.journal, (profile, serverId) =>
-      this.startup.retire(profile, serverId),
+    this.workerObservations = new McpWorkerObservations(this.journal, (...args) =>
+      this.startup.observed(...args),
     )
   }
   setAdapter(adapter: McpLifecycleAdapter): void {
@@ -224,14 +230,16 @@ export class McpResourceStore {
       throw rpcError('METHOD_NOT_FOUND', { method })
     return this.effect(method, params, authority)
   }
-  async recover(beforeTerminal?: (profile: string) => Promise<void>): Promise<void> {
+  async recover(beforeTerminal?: (profile: string) => Promise<void>, boot?: McpBootRecovery): Promise<void> {
     const generation = this.startup.nextGeneration()
     for (const profile of await this.journal.profiles()) {
-      const batch = await this.startup.begin(profile, generation)
+      if (boot && profile !== boot.profile) continue
+      boot?.signal.throwIfAborted()
+      const batch = await this.startup.begin(profile, generation, !!boot)
       if (!batch) continue
       try {
         await this.recoverProfile(profile, beforeTerminal)
-        if (this.adapter) await this.startup.restore(profile, batch, () => this.adapter)
+        if (this.adapter) await this.startup.restore(profile, batch, () => this.adapter, boot)
       } finally {
         this.startup.finish(batch)
       }

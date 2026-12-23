@@ -6,6 +6,7 @@ import { windowsWritePrivateFile } from '@agnes/system-node'
 import type { McpLifecycleAdapter, SkillCatalogAdapter } from './adapters.js'
 import type { ResourceStateStore } from './handler.js'
 import { McpResourceStore } from './mcp.js'
+import type { McpBootHandoff } from './mcp-startup-recovery.js'
 import type { ResourceAuthority } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 import { createSkillResourceStore, type SkillResourceStore } from './skills.js'
@@ -26,6 +27,7 @@ export class ResourceControlStore implements ResourceStateStore {
   private readonly tails = new Map<string, Promise<unknown>>()
   private readonly drives = new Map<string, Promise<unknown>>()
   private readonly snapshotRevisions = new Map<string, string>()
+  private readonly snapshotWrites = new Map<string, number>()
   private onSuccessfulSnapshot:
     | ((profile: string, change?: { skillControlRevision: string }) => void)
     | undefined
@@ -217,6 +219,30 @@ export class ResourceControlStore implements ResourceStateStore {
       this.mcp.recover((profile) => this.writeWorkerSnapshot(profile)),
     ])
   }
+  /** Local daemon assembly only. The publisher and the journal are checked again at handoff. */
+  async recoverWithMcpBootHandoff(profile: string, handoff: McpBootHandoff): Promise<void> {
+    assertResourceProfile(this.scope, profile)
+    handoff.signal.throwIfAborted()
+    const write = (name: string) => this.writeWorkerSnapshot(name)
+    await this.skills.recoverProfile(profile, write)
+    await this.mcp.recover(write, {
+      ...handoff,
+      profile,
+      publishSnapshot: async () => {
+        await write(profile)
+        const revision = this.snapshotRevisions.get(profile)
+        if (!revision) throw new Error('missing published resource snapshot')
+        return {
+          revision,
+          isCurrent: () =>
+            this.snapshotRevisions.get(profile) === revision &&
+            !this.snapshotWrites.has(profile) &&
+            !this.tails.has(profile) &&
+            !this.drives.has(profile),
+        }
+      },
+    })
+  }
   /** Called only after a successful effect's latest worker snapshot and terminal operation commit. */
   setSuccessfulSnapshotHandler(
     handler: (profile: string, change?: { skillControlRevision: string }) => void,
@@ -237,6 +263,16 @@ export class ResourceControlStore implements ResourceStateStore {
   }
   async writeWorkerSnapshot(profile: string): Promise<void> {
     assertResourceProfile(this.scope, profile)
+    this.snapshotWrites.set(profile, (this.snapshotWrites.get(profile) ?? 0) + 1)
+    try {
+      await this.publishWorkerSnapshot(profile)
+    } finally {
+      const remaining = (this.snapshotWrites.get(profile) ?? 1) - 1
+      if (remaining) this.snapshotWrites.set(profile, remaining)
+      else this.snapshotWrites.delete(profile)
+    }
+  }
+  private async publishWorkerSnapshot(profile: string): Promise<void> {
     const snapshot = {
       version: 1,
       profile,

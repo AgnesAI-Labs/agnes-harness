@@ -76,7 +76,7 @@ export class McpWorkerObservations {
 
   constructor(
     private readonly journal: McpJournalStore,
-    private readonly retireStartup: (profile: string, serverId: string) => void,
+    private readonly recordStartupObservation: (profile: string, serverId: string, row: McpRow) => void,
   ) {}
 
   async observe(
@@ -121,7 +121,7 @@ export class McpWorkerObservations {
           ...(isCurrent ? { canCommit: current } : {}),
           onCommit: () => {
             guarded?.commit()
-            this.retireStartup(profile, serverId)
+            this.recordStartupObservation(profile, serverId, updated)
           },
         }
       })
@@ -139,6 +139,15 @@ export class McpWorkerObservations {
       const key = this.key(profile, serverId)
       return !pending.has(key) && (this.rows.get(key)?.boundary ?? 0) <= boundary
     }
+  }
+
+  bootSequence(profile: string, serverId: string, revision: string, invitation: string): number {
+    const selected = this.rows.get(this.key(profile, serverId))?.selected
+    return selected?.invitation === invitation &&
+      selected.observation.id === invitation &&
+      selected.observation.revision === revision
+      ? selected.observation.sequence
+      : 0
   }
 
   admit(profile: string, op: McpOperation, changes: boolean): void {

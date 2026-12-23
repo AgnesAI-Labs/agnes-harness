@@ -9,6 +9,7 @@ import type {
 } from '@agnes/protocol'
 import { rpcError, validateResourceControlData } from '@agnes/protocol'
 import type { ResourceControlStore } from '@agnes/resource-control-store'
+import { createMcpBootHandoff } from './mcp-boot-handoff.js'
 
 type ResourceHello = Readonly<{
   snapshotRevision: string
@@ -16,9 +17,25 @@ type ResourceHello = Readonly<{
   mcp: readonly McpStatus[]
 }>
 type ResourceLink = Readonly<{
-  hello: Promise<Readonly<{ resources?: ResourceHello }>>
-  command(method: string, params: unknown, options: Readonly<{ timeoutMs: number }>): Promise<unknown>
+  hello: Promise<
+    Readonly<{
+      resources?: ResourceHello
+      workerKey?: unknown
+      workerKind?: unknown
+      workerGeneration?: unknown
+      profileHash?: unknown
+      mcpObservation?: unknown
+      mcpBootRegistration?: unknown
+      mcpBootConfirm?: unknown
+    }>
+  >
+  command(
+    method: string,
+    params: unknown,
+    options: Readonly<{ timeoutMs: number; signal?: AbortSignal }>,
+  ): Promise<unknown>
   close(reason: string): void
+  onExit?(exit: () => void): void
   alive?: boolean
   mcpObservation?: { invitation: string; bootIsCurrent: (serverId: string) => boolean } | undefined
 }>
@@ -52,10 +69,19 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     source?: NonNullable<Parameters<ResourceControlStore['mcp']['observeWorker']>[3]>
     legacyBootIsCurrent?: (serverId: string) => boolean
   }): void
+  /** Only new local Desktop IPC assembly supplies the fresh shared link from this daemon startup. */
+  startMcpBootRecovery(
+    launch: (
+      signal: AbortSignal,
+    ) => Promise<Awaited<ReturnType<ResourceAdapterOptions['pool']['acquireSharedWorker']>> | undefined>,
+  ): Promise<void>
+  stopMcpBootRecovery(): void
+  drainMcpBootRecovery(): Promise<void>
 } {
   const { store: localResourceStore, pool } = input
   const o = { profile: input.profile, workspaceRoot: input.workspaceRoot }
   const refreshPackageSkills = input.refreshPackageSkills
+  const boot = createMcpBootHandoff(input)
   let resourceCandidate = 0
   const snapshotPath = localResourceStore.snapshotPath(o.profile.name)
   const configuredRoot = (): string => {
@@ -167,15 +193,15 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     if (update.sessionKey !== '@shared' || !update.isCurrent()) return
     if (!validateResourceControlData('McpStatus', update.status).ok) return
     if (update.serverId !== update.status.serverId) return
-    void localResourceStore.mcp
-      .observeWorker(
+    boot.report(update.serverId, update.source, update.isCurrent, (isCurrent) =>
+      localResourceStore.mcp.observeWorker(
         o.profile.name,
         [update.status],
-        update.isCurrent,
+        isCurrent,
         update.source,
         update.legacyBootIsCurrent,
-      )
-      .catch(() => undefined)
+      ),
+    )
   }
   const removeSkill = async (
     profile: string,
@@ -488,7 +514,12 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
       },
     },
   })
-  return { observeMcpStatus }
+  return {
+    observeMcpStatus,
+    startMcpBootRecovery: boot.start,
+    stopMcpBootRecovery: boot.stop,
+    drainMcpBootRecovery: boot.drain,
+  }
 }
 
 type McpReply = {
