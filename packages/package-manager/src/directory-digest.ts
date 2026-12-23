@@ -344,12 +344,9 @@ export function hashDirectoryAsync(dir: string, opts: DigestOptions = {}): Promi
   return hashDirectoryWithRetries(dir, opts)
 }
 
-/** The ordinary inventory can recheck observations from this specific traversal under the lock. */
-export function hashObservedDirectoryAsync(
-  dir: string,
-  observeTree: ObserveDirectoryDigest,
-): Promise<string> {
-  return hashDirectoryWithRetries(dir, { exclude: [], observeTree })
+/** Internal hash options for a traversal whose observations are rechecked under the lock. */
+export function observedDirectoryDigestOptions(observeTree: ObserveDirectoryDigest): ObservedDigestOptions {
+  return { exclude: [], observeTree }
 }
 
 async function hashDirectoryWithRetries(dir: string, opts: ObservedDigestOptions): Promise<string> {

@@ -17,7 +17,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
 import { expect, it, vi } from 'vitest'
-import * as directoryDigest from '../src/directory-digest.js'
 import {
   createPackageManager,
   emptyLock,
@@ -28,6 +27,7 @@ import {
   writeLock,
 } from '../src/index.js'
 import { RuntimeGenerationSnapshotStore } from '../src/runtime-snapshots-generations.js'
+import * as sources from '../src/sources.js'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const points = [
@@ -54,15 +54,13 @@ it('lets another process uninstall during an ordinary inventory and returns the 
   const release = new Promise<void>((done) => {
     resume = done
   })
-  const hash = directoryDigest.hashObservedDirectoryAsync
-  const spy = vi
-    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
-    .mockImplementation(async (path, observe) => {
-      const digest = await hash(path, observe)
-      hashed()
-      await release
-      return digest
-    })
+  const hash = sources.hashDirectoryAsync
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (path, options) => {
+    const digest = await hash(path, options)
+    hashed()
+    await release
+    return digest
+  })
   let settled: Promise<unknown> | undefined
   try {
     mkdirSync(profile, { recursive: true })

@@ -25,10 +25,11 @@ type Read = {
   boundary: string
   directory: string
   promise: Promise<InstalledInventory>
+  verification: object | undefined
   queued?: { purpose: ReadOptions['purpose'] }
 }
 
-/** Ordinary observations may join a running scan. Fresh ones must precede its first locked read. */
+/** A scan can share an in-flight result within its verification scope. Fresh readers must join before locking. */
 export function createInventoryReads() {
   const pending = new Map<string, Read>()
   const latest = new Map<string, Read>()
@@ -52,6 +53,7 @@ export function createInventoryReads() {
       key: string,
       directory: string,
       opts: ReadOptions,
+      verification: object | undefined,
       start: (onLock: () => void, clear: () => void) => Promise<InstalledInventory>,
     ) {
       const prior = pending.get(key)
@@ -59,6 +61,7 @@ export function createInventoryReads() {
       if (
         prior?.boundary === boundary &&
         prior.directory === directory &&
+        prior.verification === verification &&
         (!opts.fresh || (prior.queued && prior.queued.purpose === opts.purpose))
       )
         return prior.promise
@@ -75,7 +78,7 @@ export function createInventoryReads() {
         if (pending.get(key) === read) pending.delete(key)
       }
       const reading = start(onLock, clear).finally(clear)
-      read = { directory, boundary, promise: reading }
+      read = { directory, boundary, promise: reading, verification }
       if (opts.fresh && !started) read.queued = { purpose: opts.purpose }
       pending.set(key, read)
       latest.set(key, read)

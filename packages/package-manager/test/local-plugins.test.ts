@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import * as directoryDigest from '../src/directory-digest.js'
 import { localPluginRoots } from '../src/local-source.js'
 import { localWorkspaceTrustHash } from '../src/local-workspace-trust.js'
 import { emptyLock, readLock, withLock, writeLock } from '../src/lockfile.js'
 import { createPackageManager } from '../src/manager.js'
+import * as sources from '../src/sources.js'
 
 const roots: string[] = []
 afterEach(() => {
@@ -86,17 +86,15 @@ it('discovers both roots, freezes edits, keeps disabled choices and reports brok
   const release = new Promise<void>((done) => {
     resume = done
   })
-  const hash = directoryDigest.hashObservedDirectoryAsync
-  const spy = vi
-    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
-    .mockImplementation(async (path, observe) => {
-      const digest = await hash(path, observe)
-      if (path === next.directory) {
-        hashed()
-        await release
-      }
-      return digest
-    })
+  const hash = sources.hashDirectoryAsync
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (path, options) => {
+    const digest = await hash(path, options)
+    if (path === next.directory) {
+      hashed()
+      await release
+    }
+    return digest
+  })
   const reading = f.manager.inventory(f.profileDir)
   const settled = Promise.allSettled([reading])
   try {

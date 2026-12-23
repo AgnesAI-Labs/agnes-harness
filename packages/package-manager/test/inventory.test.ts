@@ -19,7 +19,6 @@ import { dirname, join, sep } from 'node:path'
 import { setTimeout as delay, setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
-import * as directoryDigest from '../src/directory-digest.js'
 import {
   createPackageManager,
   emptyLock,
@@ -28,6 +27,7 @@ import {
   parseSource,
   readInventory,
   stableInventoryRows,
+  withPackageVerification,
   writeLock,
 } from '../src/index.js'
 import { inspectStaged } from '../src/inspect.js'
@@ -199,7 +199,8 @@ it.each([
     }
     return readdir(...args)
   }) as typeof readdir)
-  const reading = f.manager.inventory(f.profileDir, options)
+  const read = () => f.manager.inventory(f.profileDir, options)
+  const reading = canWrite ? withPackageVerification(read) : read()
   const readOutcome = Promise.allSettled([reading])
   let removing: Promise<void> | undefined
   try {
@@ -223,19 +224,17 @@ it.each([
 function pauseAfterOrdinaryHash(directory: string) {
   const entered = deferred<void>()
   const release = deferred<void>()
-  const hash = directoryDigest.hashObservedDirectoryAsync
+  const hash = sources.hashDirectoryAsync
   let held = false
-  const spy = vi
-    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
-    .mockImplementation(async (path, observe) => {
-      const digest = await hash(path, observe)
-      if (path === directory && !held) {
-        held = true
-        entered.resolve()
-        await release.promise
-      }
-      return digest
-    })
+  const spy = vi.spyOn(sources, 'hashDirectoryAsync').mockImplementation(async (path, options) => {
+    const digest = await hash(path, options)
+    if (path === directory && !held) {
+      held = true
+      entered.resolve()
+      await release.promise
+    }
+    return digest
+  })
   return { entered, release, spy }
 }
 
@@ -759,6 +758,27 @@ it('discards file observations made by a sibling that succeeds after an asset ro
 
 it('shares an ordinary in-flight read, then verifies bytes again even without a manager mutation', async () => {
   const f = await currentFixture()
+  const root = await asyncFs.realpath(f.directory)
+  const walks = vi.spyOn(asyncFs, 'readdir')
+  try {
+    await withPackageVerification(async () => {
+      const first = await f.manager.inventory(f.profileDir)
+      expect(await f.manager.inventory(f.profileDir)).toEqual(first)
+      expect(walks.mock.calls.filter(([path]) => path === root)).toHaveLength(1)
+      const displaced = join(f.root, 'displaced')
+      renameSync(f.directory, displaced)
+      cpSync(displaced, f.directory, { recursive: true })
+      writeFileSync(join(f.directory, 'index.mjs'), 'changed in the replacement tree')
+      try {
+        await expect(f.manager.inventory(f.profileDir)).rejects.toMatchObject({ code: 'E_PACKAGE_INTEGRITY' })
+      } finally {
+        rmSync(f.directory, { recursive: true })
+        renameSync(displaced, f.directory)
+      }
+    })
+  } finally {
+    walks.mockRestore()
+  }
   const [first, second] = await Promise.all([
     f.manager.inventory(f.profileDir),
     f.manager.inventory(f.profileDir),

@@ -9,7 +9,6 @@ import {
   validatePluginMetadata,
 } from '@agnes/protocol'
 import { collectRead, collectReadAsync, directoryDigestSteps, type ReadSteps } from './cooperative-read.js'
-import { hashObservedDirectoryAsync, type ObserveDirectoryDigest } from './directory-digest.js'
 import { PackageError } from './errors.js'
 import { exampleParentBlockers } from './example-parent.js'
 import { type InspectedUiEntry, inspectVerifiedTree } from './inspect.js'
@@ -33,7 +32,7 @@ import {
 } from './provenance.js'
 import { hashDirectory, packageDir, parseSource } from './sources.js'
 import { previousPackageDir } from './store.js'
-import { invalidatePackageVerification } from './verification-operation.js'
+import { invalidatePackageVerification, type VerifyObservedDirectory } from './verification-operation.js'
 import { verifyWorkspace } from './workspace.js'
 
 export type InstalledPackage = Readonly<{
@@ -149,9 +148,9 @@ function* verifyPackageDirectorySteps(
   directory: string,
   ceiling: readonly string[],
   cache?: InventoryVerificationCache,
-  observeTree?: ObserveDirectoryDigest,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<VerifiedPackageDirectory> {
-  capabilityHash(entry)
+  const checkedCapabilityHash = capabilityHash(entry)
   if (
     entry.contributions === undefined ||
     entry.treeIntegrity === undefined ||
@@ -161,19 +160,20 @@ function* verifyPackageDirectorySteps(
     throw new PackageError('E_LOCK_MISMATCH', 'installed inventory tree differs from lock', {
       detail: { id },
     })
-  const treeIntegrity = observeTree
+  const identity = {
+    version: entry.version,
+    integrity: entry.integrity,
+    treeIntegrity: entry.treeIntegrity,
+    capabilityHash: checkedCapabilityHash,
+  }
+  const treeIntegrity = verifyObservedDirectory
     ? yield {
-        async: () => hashObservedDirectoryAsync(directory, observeTree),
+        async: () => verifyObservedDirectory(directory, identity),
         sync: () => hashDirectory(directory, { exclude: [] }),
       }
     : yield* directoryDigestSteps(
         directory,
-        {
-          version: entry.version,
-          integrity: entry.integrity,
-          treeIntegrity: entry.treeIntegrity,
-          capabilityHash: capabilityHash(entry),
-        },
+        identity,
         false,
         // Workspace and local sources are folders the user edits; only AGH-stored trees settle.
         entry.source.type !== 'workspace' && entry.source.type !== 'local',
@@ -292,7 +292,7 @@ function* verifiedRollbackTarget(
     ceiling: readonly string[]
     verificationCache?: InventoryVerificationCache
   },
-  observeTree?: ObserveDirectoryDigest,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<InstalledPackage['verifiedRollbackTarget']> {
   if (entry.previous === null) return null
   const previous = entry.previous
@@ -321,7 +321,7 @@ function* verifiedRollbackTarget(
       previousPackageDir(options, id),
       options.ceiling,
       options.verificationCache,
-      observeTree,
+      verifyObservedDirectory,
     )
   } catch (error) {
     if (isReservedRowIdPackageError(error)) return null
@@ -391,7 +391,7 @@ function* inventoryRowSteps(
   id: string,
   entry: LockEntry,
   storeDirectory: string,
-  observeTree?: ObserveDirectoryDigest,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<InstalledPackage> {
   let directory: string | null = storeDirectory
   if (entry.trust === 'builtin') directory = options.builtinDirectory?.(id) ?? null
@@ -426,7 +426,7 @@ function* inventoryRowSteps(
       directory,
       options.ceiling ?? lock.policySnapshot.capabilityCeiling,
       options.verificationCache,
-      observeTree,
+      verifyObservedDirectory,
     )
     provenance = verifyCatalog(
       id,
@@ -503,7 +503,7 @@ function* inventoryRowSteps(
         ceiling: options.ceiling ?? lock.policySnapshot.capabilityCeiling,
         ...(options.verificationCache ? { verificationCache: options.verificationCache } : {}),
       },
-      observeTree,
+      verifyObservedDirectory,
     ),
   }
 }
@@ -527,7 +527,7 @@ function* inventoryReadSteps(lock: Lockfile, options: InventoryOptions): ReadSte
 
 function* scopedInventoryReadSteps(
   scope: InventoryScope,
-  observeTree?: ObserveDirectoryDigest,
+  verifyObservedDirectory?: VerifyObservedDirectory,
 ): ReadSteps<InstalledInventory> {
   const { lock, options } = scope
   const packages: InstalledPackage[] = []
@@ -535,7 +535,7 @@ function* scopedInventoryReadSteps(
   for (const [id, entry] of orderedEntries(lock)) {
     yield
     const directory = declareStorePath(options.dataDir, lock.profile, id, paths)
-    packages.push(yield* inventoryRowSteps(scope, id, entry, directory, observeTree))
+    packages.push(yield* inventoryRowSteps(scope, id, entry, directory, verifyObservedDirectory))
   }
   return finishInventory(lock.profile, packages)
 }
@@ -656,8 +656,11 @@ export function readInventoryAsync(
     : collectReadAsync(inventoryReadSteps(lock, options))
 }
 
-export function readObservedInventory(scope: InventoryScope, observeTree: ObserveDirectoryDigest) {
-  return collectReadAsync(scopedInventoryReadSteps(scope, observeTree))
+export function readObservedInventory(
+  scope: InventoryScope,
+  verifyObservedDirectory: VerifyObservedDirectory,
+) {
+  return collectReadAsync(scopedInventoryReadSteps(scope, verifyObservedDirectory))
 }
 
 /**

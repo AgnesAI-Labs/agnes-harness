@@ -14,7 +14,9 @@ import {
 import type { createInventoryReads } from './inventory-boundary.js'
 import { type Lockfile, withLock } from './lockfile.js'
 import {
+  activePackageVerification,
   invalidatePackageVerification,
+  observePackageVerification,
   withoutPackageVerification,
   withPackageVerification,
 } from './verification-operation.js'
@@ -172,8 +174,10 @@ export function createManagerInventory(input: ManagerInventoryInputs) {
       const kept = input.reads.settled(key, directory)
       if (kept) return kept
     }
+    // Only callers already in an explicit operation can share evidence between separate reads.
+    const verification = opts.fresh ? undefined : activePackageVerification()
     return (opts.fresh ? withoutPackageVerification : withPackageVerification)(() =>
-      input.reads.read(key, directory, opts, (onLock, clear) => {
+      input.reads.read(key, directory, opts, verification, (onLock, clear) => {
         const scan = async (purpose?: 'asset-delivery') => {
           await setImmediate()
           try {
@@ -189,7 +193,7 @@ export function createManagerInventory(input: ManagerInventoryInputs) {
             return scan()
           }
           if (opts.fresh) return input.locked(directory, () => scan(opts.purpose), onLock, 'fresh')
-          return observeInventory(directory, input, onLock, clear, scan)
+          return observeInventory(directory, input, onLock, clear, scan, verification)
         }
         return run()
       }),
@@ -203,6 +207,7 @@ async function observeInventory(
   onLock: () => void,
   clear: () => void,
   scan: () => Promise<InstalledInventory>,
+  verification: ReturnType<typeof activePackageVerification>,
 ) {
   const snapshot = () => {
     const lock = input.load(directory)
@@ -227,9 +232,10 @@ async function observeInventory(
   const { scope, state } = before.snapshot
 
   const trees: Tree[] = []
-  const [verified] = await Promise.allSettled([
-    readObservedInventory(scope, (directory, root, paths) => trees.push({ directory, root, paths })),
-  ])
+  const evidence = observePackageVerification(verification, (directory, root, paths) => {
+    trees.push({ directory, root, paths })
+  })
+  const [verified] = await Promise.allSettled([readObservedInventory(scope, evidence.verify)])
   try {
     const published = await withLock(directory, async () => {
       const stillCurrent = () => !recoveryPending(directory) && snapshot().state === state
@@ -237,11 +243,13 @@ async function observeInventory(
       // Keep the existing runtime validator and its refusal order. It checks records, directories,
       // bytes and bindings under the lock, even when the runtime state bytes match the snapshot.
       await input.readPins(directory)
-      if (!stillCurrent()) return
+      if (!stillCurrent() || !evidence.acceptsReuse()) return
       if (verified.status === 'rejected') throw verified.reason
-      if (!(await currentTrees(trees)) || !stillCurrent()) return
+      if (!(await currentTrees(trees)) || !stillCurrent() || !evidence.acceptsReuse()) return
+      const inventory = input.project(verified.value)
+      evidence.publish()
       clear()
-      return input.project(verified.value)
+      return inventory
     })
     if (published) return published
   } catch (error) {
