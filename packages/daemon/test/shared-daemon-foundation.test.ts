@@ -554,17 +554,31 @@ describe('generation-bound discovery and Web credential', () => {
       readDaemonDiscovery(changed, { processIdentity: async () => ({ state: 'dead' as const }) }),
     ).resolves.toBeNull()
 
-    await expect(
-      readDaemonDiscovery(scope, {
-        processIdentity: async () => ({ state: 'unknown' as const, reason: 'EPERM' }),
-      }),
-    ).rejects.toThrow('identity is unavailable')
     // The refusal says why, so a launcher can tell a missing native helper from a permission fault.
+    const refusals: Array<[string, (pid: number) => Promise<host.ProcessIdentity>]> = [
+      ['EPERM', async () => ({ state: 'unknown', reason: 'EPERM' })],
+      ['helper unavailable', async () => ({ state: 'unknown', reason: 'helper unavailable' })],
+      [
+        'identity query failed',
+        () => {
+          throw new Error('synchronous lookup error')
+        },
+      ],
+      ['identity query failed', () => Promise.reject(new Error('asynchronous lookup error'))],
+    ]
+    for (const [reason, processIdentity] of refusals) {
+      await expect(readDaemonDiscovery(scope, { processIdentity })).rejects.toMatchObject({
+        message: 'daemon discovery owner identity is unavailable',
+        code: 'E_DAEMON_DISCOVERY',
+        reason,
+      })
+    }
     await expect(
       readDaemonDiscovery(scope, {
-        processIdentity: async () => ({ state: 'unknown' as const, reason: 'helper unavailable' }),
+        processIdentity: async (pid) =>
+          pid === lock.owner.pid ? { state: 'alive', startId: lock.owner.processStartId } : { state: 'dead' },
       }),
-    ).rejects.toMatchObject({ code: 'E_DAEMON_DISCOVERY', reason: 'helper unavailable' })
+    ).resolves.toMatchObject({ owner: { pid: lock.owner.pid, generation: lock.owner.generation } })
     await lock.release()
 
     // A newly acquired owner may briefly see the previous generation's descriptor before it

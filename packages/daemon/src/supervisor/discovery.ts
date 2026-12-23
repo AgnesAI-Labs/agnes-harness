@@ -14,6 +14,7 @@ import {
 import { resolveOwnerIdentity } from './owner-identity.js'
 import type { Owner } from './owner-record.js'
 import { readOwner } from './owner-record.js'
+import { queryProcessIdentityWithDeadline } from './process-identity-deadline.js'
 import type { DaemonScope } from './scope.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: Windows private file validation and publication.
@@ -136,27 +137,6 @@ function sameOwner(owner: Owner, candidate: DaemonDiscovery['owner']): boolean {
     owner.generation === candidate.generation &&
     owner.startedAt === candidate.startedAt
   )
-}
-
-async function identity(
-  pid: number,
-  query: (pid: number) => Promise<ProcessIdentity>,
-  timeoutMs: number,
-): Promise<ProcessIdentity> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      Promise.resolve().then(() => query(pid)),
-      new Promise<ProcessIdentity>((resolve) => {
-        timer = setTimeout(() => resolve({ state: 'unknown', reason: 'identity deadline' }), timeoutMs)
-        timer.unref()
-      }),
-    ])
-  } catch {
-    return { state: 'unknown', reason: 'identity query failed' }
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
 }
 
 async function readJsonFile(path: string, maxBytes: number, mode: number): Promise<unknown | undefined> {
@@ -319,7 +299,7 @@ export async function readDaemonDiscovery(
   // may survive until the new daemon publishes its ready record; it is stale, not a scope conflict.
   // Scope mismatches are refused only when the descriptor belongs to the current owner generation.
   if (!sameOwner(owner, parsed.owner)) return null
-  const found = await identity(
+  const found = await queryProcessIdentityWithDeadline(
     owner.pid,
     async (pid) =>
       resolveOwnerIdentity(scope.home, owner, await (options.processIdentity ?? defaultProcessIdentity)(pid)),
