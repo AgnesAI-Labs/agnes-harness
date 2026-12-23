@@ -153,51 +153,75 @@ export function startWorkbench(paths, port, locale) {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
 
-  const ended = new Promise((resolve) => {
-    child.once('close', (code, signal) => resolve({ code, signal }))
+  const startup = Promise.withResolvers()
+  const { promise: ended, resolve: resolveEnded } = Promise.withResolvers()
+  let hasEnded = false
+  const startupTimer = setTimeout(
+    () => startup.reject(new Error('Timed out waiting for the local Harness workbench')),
+    STARTUP_TIMEOUT_MS,
+  )
+  const ready = startup.promise.finally(() => {
+    clearTimeout(startupTimer)
+    child.off('message', onMessage)
   })
 
-  let startupTimer
-  const ready = new Promise((resolve, reject) => {
-    startupTimer = setTimeout(
-      () => reject(new Error('Timed out waiting for the local Harness workbench')),
-      STARTUP_TIMEOUT_MS,
+  function onMessage(message) {
+    if (message?.type === 'workbench-ready') {
+      if (message.url !== url) {
+        startup.reject(new Error('The local Harness workbench reported an unexpected address'))
+        return
+      }
+      const cloudFrameOrigin =
+        typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
+      startup.resolve({ url, cloudFrameOrigin })
+    } else if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
+      startup.reject(new Error(message.message))
+    }
+  }
+
+  function onEnd(code, signal) {
+    if (hasEnded) return
+    hasEnded = true
+    startup.reject(
+      new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`),
     )
-    child.on('message', (message) => {
-      if (message?.type === 'workbench-ready') {
-        if (message.url !== url) {
-          reject(new Error('The local Harness workbench reported an unexpected address'))
-          return
-        }
-        const cloudFrameOrigin =
-          typeof message.cloudFrameOrigin === 'string' ? message.cloudFrameOrigin : undefined
-        resolve({ url, cloudFrameOrigin })
-      }
-      if (message?.type === 'workbench-failed' && typeof message.message === 'string') {
-        reject(new Error(message.message))
-      }
-    })
-    child.on('error', () => reject(new Error('Could not start the local Harness runtime')))
-    child.once('close', (code, signal) => {
-      reject(new Error(`The local Harness runtime exited before startup (${code ?? signal ?? 'unknown'})`))
-    })
-  }).finally(() => clearTimeout(startupTimer))
+    resolveEnded({ code, signal })
+  }
+
+  child.on('message', onMessage)
+  // Disconnecting IPC from the parent can leave 'close' undelivered after 'exit'.
+  child.once('exit', onEnd)
+  child.once('close', onEnd)
+  child.on('error', () => {
+    startup.reject(new Error('Could not start the local Harness runtime'))
+    // Only a failed spawn has no child to wait for. IPC and kill errors can leave it alive.
+    if (child.pid === undefined) onEnd(child.exitCode, child.signalCode)
+  })
 
   let stopping
   function stop() {
-    stopping ??= new Promise((resolve) => {
-      let forcedTimeout
-      const gracePeriod = setTimeout(() => {
-        child.kill('SIGKILL')
-        forcedTimeout = setTimeout(resolve, 1_000)
-      }, SHUTDOWN_TIMEOUT_MS)
-      if (child.connected) child.disconnect()
-      void ended.then(() => {
-        clearTimeout(gracePeriod)
-        clearTimeout(forcedTimeout)
-        resolve()
-      })
+    if (stopping) return stopping
+    // Callers awaiting shutdown first can still observe the rejection from ready later.
+    void ready.catch(() => {})
+    startup.reject(new Error('The local Harness workbench startup was cancelled'))
+    if (hasEnded) {
+      stopping = Promise.resolve()
+      return stopping
+    }
+
+    const stopped = Promise.withResolvers()
+    stopping = stopped.promise
+    let forcedTimeout
+    const gracePeriod = setTimeout(() => {
+      forcedTimeout = setTimeout(stopped.resolve, 1_000)
+      child.kill('SIGKILL')
+    }, SHUTDOWN_TIMEOUT_MS)
+    void ended.then(() => {
+      clearTimeout(gracePeriod)
+      clearTimeout(forcedTimeout)
+      stopped.resolve()
     })
+    if (child.connected) child.disconnect()
     return stopping
   }
 
