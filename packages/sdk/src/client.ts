@@ -72,6 +72,7 @@ import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
 import { loadRequestedSession, loadSessionHistory } from './session-history-request.js'
+import { captureJobsReadCapability, requireJobsReadCapability } from './session-jobs-capability.js'
 import { captureSessionListCapabilities, listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
 import * as reads from './session-read-cancellation.js'
@@ -797,7 +798,7 @@ export class Client {
         protocolVersion: 1,
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
-          _meta: { [META_KEY]: { capabilities: { permission: true } } },
+          _meta: { [META_KEY]: { capabilities: { permission: true }, jobsReadIfChanged: true } },
         },
       }
       const metadata: Record<string, unknown> = { clientId }
@@ -817,7 +818,7 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
-      return reads.captureInitializeInfo(r, auth?.kind === 'local')
+      return captureJobsReadCapability(reads.captureInitializeInfo(r, auth?.kind === 'local'))
     } finally {
       clearTimeout(timer)
       if (this.initAbort === abort) this.initAbort = undefined
@@ -850,6 +851,7 @@ export class Client {
       } while (generation !== this.initPromise)
       o.checkCapabilities?.(info)
     }
+    requireJobsReadCapability(method, info)
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }

@@ -179,7 +179,7 @@ describe('createClient', () => {
       protocolVersion: 1,
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
-        _meta: { [META_KEY]: { capabilities: { permission: true } } },
+        _meta: { [META_KEY]: { capabilities: { permission: true }, jobsReadIfChanged: true } },
       },
       _meta: { [META_KEY]: { auth: { kind: 'local' }, clientId: 'cid-1' } },
     })

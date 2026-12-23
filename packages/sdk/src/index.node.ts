@@ -115,6 +115,7 @@ export type { ResourceControlClient, ResourceControlRpc } from './resource-contr
 export { createResourceControlClient } from './resource-control.node.js'
 export * from './rpc.js'
 export * from './session.js'
+export { createSessionJobsPoller } from './session-jobs-poller.js'
 export * from './sign.node.js'
 export * from './surface.node.js'
 export * from './text.js'
