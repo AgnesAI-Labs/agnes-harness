@@ -2,7 +2,7 @@ import type { LocalGate } from '@agnes/plugin-runtime/host'
 import { rpcError } from '@agnes/protocol'
 import { admitWorkerCommand } from './commands.js'
 import type { SessionCommandFrame } from './frames.js'
-import { bindHistoryCutReader, parseHistoryCutReader } from './history-read-access.js'
+import { bindHistoryRead, parseHistoryCutReader } from './history-read-access.js'
 import { bindUIOpeningRead } from './ui-opening-read-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
 
@@ -12,6 +12,7 @@ export const sessionReadCapabilities = {
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
   sessionWorkspaceChangesCancellation: true,
   sessionUIOpeningCancellation: true,
+  sessionUIHistoryCancellation: true,
 } as const
 
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
@@ -26,15 +27,18 @@ export class SessionReadCancellation {
   private stopping?: Promise<void>
 
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
-    const reader = frame.method === 'projectUIHistory' ? parseHistoryCutReader(frame) : undefined
+    const history = frame.method === 'projectUIHistory'
+    const reader = history ? parseHistoryCutReader(frame) : undefined
     if (frame.cancellableRead !== true) return
-    const opening = frame.method === 'projectUIOpening' && Object.hasOwn(frame, 'cancellableRead')
+    const explicit = Object.hasOwn(frame, 'cancellableRead')
+    const opening = frame.method === 'projectUIOpening' && explicit
+    const historyRead = history && explicit
     if (frame.method === 'workspaceFiles') {
       const { operation, browse } = frame.params ?? {}
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges' && reader === undefined && !opening) return
+    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -49,7 +53,7 @@ export class SessionReadCancellation {
     else this.active.set(requestId, entry)
     const signal = entry.controller.signal
     let releaseAccess: (() => void) | undefined
-    if (reader !== undefined) releaseAccess = bindHistoryCutReader(frame, reader, signal)
+    if (historyRead) releaseAccess = bindHistoryRead(frame, signal, reader)
     else if (opening) releaseAccess = bindUIOpeningRead(frame, signal)
     return {
       signal,

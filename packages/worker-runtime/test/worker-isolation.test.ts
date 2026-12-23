@@ -503,22 +503,22 @@ describe('shared worker: one session’s frame error stays with that session', (
     })
 
     const peerReader = '00000000-0000-4000-8000-000000000002'
+    const historyOpts = { surface: 'web', limit: 2, maxBytes: 16384 }
     const history = (requestId: string, sessionKey: string, frame: Record<string, unknown> = {}) =>
       encodeFrame({
         kind: 'command',
         requestId,
         sessionKey,
         method: 'projectUIHistory',
-        params: { cut: 12, beforeIndex: 4, surface: 'web', limit: 2, maxBytes: 16384 },
+        params: { cut: 12, beforeIndex: 4, ...historyOpts },
         ...frame,
       })
-    const historyArgs = [12, 4, { surface: 'web', limit: 2, maxBytes: 16384 }]
+    const historyArgs = [12, 4, historyOpts]
     link.push(
       Buffer.concat([
         history('legacy-history', 'a'),
         cancel('legacy-history', 'a'),
         history('forged-history', 'a', {
-          cancellableRead: true,
           params: { cut: '12', beforeIndex: 4, ...historyOptIn, reader: historyReader, signal: {} },
         }),
         cancel('forged-history', 'a'),
@@ -540,6 +540,7 @@ describe('shared worker: one session’s frame error stays with that session', (
       { ...historyOptIn, historyCutReader: `${historyReader}\n` },
       { ...historyOptIn, params: { cut: 12 } },
       { ...historyOptIn, params: { cut: '12', beforeIndex: 4 } },
+      { cancellableRead: true, params: { cut: '12', beforeIndex: 4 } },
     ]
     for (const [index, frame] of invalidFrames.entries()) {
       const id = `invalid-history-${index}`
@@ -548,28 +549,39 @@ describe('shared worker: one session’s frame error stays with that session', (
     }
     expect(projectHistory).not.toHaveBeenCalled()
 
-    projectHistory.mockRejectedValueOnce(rpcError('CAPABILITY_DENIED'))
-    link.push(history('denied-history', 'a', historyOptIn))
-    expect(await replyTo(fromWorker, 'denied-history')).toMatchObject({
-      error: { data: { code: 'CAPABILITY_DENIED' } },
-    })
-    fromWorker.splice(
-      fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'denied-history'),
-      1,
-    )
-    link.push(Buffer.concat([cancel('denied-history', 'a'), history('denied-history', 'a', historyOptIn)]))
-    expect(await replyTo(fromWorker, 'denied-history')).toMatchObject({ result: { cut: 12, nodes: [] } })
+    const cancelOnly = { cancellableRead: true }
+    for (const [id, optIn, access] of [
+      ['denied-history', historyOptIn, { reader: historyReader, signal: expect.any(AbortSignal) }],
+      ['denied-history-cancel-only', cancelOnly, { signal: expect.any(AbortSignal) }],
+    ] as const) {
+      projectHistory.mockRejectedValueOnce(rpcError('CAPABILITY_DENIED'))
+      link.push(history(id, 'a', optIn))
+      expect(await replyTo(fromWorker, id)).toMatchObject({ error: { data: { code: 'CAPABILITY_DENIED' } } })
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === id),
+        1,
+      )
+      link.push(Buffer.concat([cancel(id, 'a'), history(id, 'a', optIn)]))
+      expect(await replyTo(fromWorker, id)).toMatchObject({ result: { cut: 12, nodes: [] } })
+      expect(projectHistory.mock.lastCall).toStrictEqual(['a', ...historyArgs, access])
+    }
 
     const projectionReady = deferred()
     const releaseProjection = deferred()
     heldProjection = { key: 'a', ready: projectionReady.resolve, wait: releaseProjection.promise }
     try {
-      link.push(history('history', 'a', historyOptIn))
+      link.push(
+        history('history', 'a', {
+          ...cancelOnly,
+          params: { cut: 12, beforeIndex: 4, ...historyOpts, ...historyOptIn, reader: historyReader },
+        }),
+      )
       await projectionReady.promise
-      expect(projectHistory).toHaveBeenLastCalledWith('a', ...historyArgs, {
-        reader: historyReader,
-        signal: expect.any(AbortSignal),
-      })
+      expect(projectHistory.mock.lastCall).toStrictEqual([
+        'a',
+        ...historyArgs,
+        { signal: expect.any(AbortSignal) },
+      ])
       const access = projectHistory.mock.lastCall?.[4] as { signal: AbortSignal }
       link.push(
         Buffer.concat([
@@ -581,11 +593,7 @@ describe('shared worker: one session’s frame error stays with that session', (
       expect(await replyTo(fromWorker, 'peer-history')).toMatchObject({ result: { cut: 12, nodes: [] } })
       expect(access.signal.aborted).toBe(false)
       link.push(
-        Buffer.concat([
-          cancel('history', 'a'),
-          cancel('history', 'a'),
-          history('history', 'a', historyOptIn),
-        ]),
+        Buffer.concat([cancel('history', 'a'), cancel('history', 'a'), history('history', 'a', cancelOnly)]),
       )
       expect(await replyTo(fromWorker, 'history')).toMatchObject({
         error: { message: 'Worker operation failed.' },
@@ -606,7 +614,7 @@ describe('shared worker: one session’s frame error stays with that session', (
       fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'history'),
       1,
     )
-    link.push(Buffer.concat([cancel('history', 'a'), history('history', 'a', historyOptIn)]))
+    link.push(Buffer.concat([cancel('history', 'a'), history('history', 'a', cancelOnly)]))
     expect(await replyTo(fromWorker, 'history')).toMatchObject({ result: { cut: 12, nodes: [] } })
 
     const opening = (requestId: string, sessionKey: string, maxNodes: number, optIn?: boolean) =>
@@ -705,7 +713,7 @@ describe('shared worker: one session’s frame error stays with that session', (
     heldProjection = { key: 'a', ready: closeProjection.resolve, wait: afterClose.promise }
     try {
       link.push(changes('close-read', 'a'))
-      link.push(history('close-history', 'a', historyOptIn))
+      link.push(history('close-history', 'a', cancelOnly))
       await Promise.all([beforeClose.promise, closeProjection.promise])
       heldProjection = { key: 'a', ready: closeOpening.resolve, wait: afterClose.promise }
       link.push(opening('close-opening', 'a', 1, true))

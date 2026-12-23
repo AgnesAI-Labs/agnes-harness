@@ -1,7 +1,7 @@
 import type { HostSession } from '@agnes/host'
 import type { SessionCommandFrame } from './frames.js'
 
-type HistoryReadAccess = { reader: string; signal: AbortSignal }
+type HistoryReadAccess = { reader?: string; signal: AbortSignal }
 
 const uuidV4 = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i
 const active = new WeakMap<object, HistoryReadAccess>()
@@ -21,8 +21,8 @@ export function parseHistoryCutReader(frame: SessionCommandFrame): string | unde
 }
 
 /** Only the private wire registry can bind history access to a command and its live read signal. */
-export function bindHistoryCutReader(frame: SessionCommandFrame, reader: string, signal: AbortSignal) {
-  active.set(frame, { reader, signal })
+export function bindHistoryRead(frame: SessionCommandFrame, signal: AbortSignal, reader?: string) {
+  active.set(frame, reader === undefined ? { signal } : { reader, signal })
   return () => active.delete(frame)
 }
 
@@ -47,7 +47,7 @@ export function projectSessionHistory(
     (maxBytes !== undefined && !Number.isSafeInteger(maxBytes)) ||
     (surface !== undefined && typeof surface !== 'string')
   )
-    throw new Error('invalid history cut reader params')
+    throw new Error('invalid history read params')
 
   // Core exposes this fourth argument only to trusted server-side reads.
   const project = session.projectUIHistory as (

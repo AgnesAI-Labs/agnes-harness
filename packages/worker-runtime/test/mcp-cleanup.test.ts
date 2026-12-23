@@ -331,6 +331,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     throw rpcError('CAPABILITY_DENIED')
   })
   const projectUIHistory = vi.fn(async () => ({ cut: 12 }))
+  const projectUIPatch = vi.fn(async () => ({ cut: 13 }))
   const projectUIOpening = vi.fn(async (_opts: { surface: string }, _signal?: AbortSignal) => ({
     cut: 12,
     nodes: [],
@@ -350,6 +351,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       latest: () => null,
       projectUIHistory,
       projectUIOpening,
+      projectUIPatch,
     }),
   })
   const push = (target: typeof f, ...frames: unknown[]) =>
@@ -369,7 +371,6 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   const historyCommand = (requestId: string) => ({
     ...readCommand(requestId),
     method: 'projectUIHistory',
-    historyCutReader: '00000000-0000-4000-8000-000000000001',
     params: { cut: 12, beforeIndex: 4 },
   })
   const openingCommand = (requestId: string) => ({
@@ -423,6 +424,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
         readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
       ),
       { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
+      { ...historyCommand('queued-reader'), historyCutReader: '00000000-0000-4000-8000-000000000001' },
       historyCommand('queued-history'),
       openingCommand('queued-opening'),
     ]
@@ -434,7 +436,12 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     expect(projectUIHistory).not.toHaveBeenCalled()
     expect(projectUIOpening).toHaveBeenCalledOnce()
     expect(gate.isOpen).toBe(false)
-    push(f, readCommand('disconnect', 'read'), openingCommand('disconnect-opening'))
+    push(
+      f,
+      readCommand('disconnect', 'read'),
+      openingCommand('disconnect-opening'),
+      historyCommand('history'),
+    )
 
     const replacement = await fixture()
     await runWorker({ ...replacement.env, AGNES_WORKER_GENERATION: '2' }, replacement.io)
@@ -452,6 +459,17 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       .toMatchObject([{ result: { cut: 12, nodes: [] } }])
     expect(projectUIOpening).toHaveBeenLastCalledWith({ surface: 'web' }, expect.any(AbortSignal))
     const replacementSignal = projectUIOpening.mock.lastCall?.[1]
+    push(
+      replacement,
+      cancel('history'),
+      historyCommand('history'),
+      { ...historyCommand('patch'), method: 'projectUIPatch', params: { after: 12 } },
+      cancel('patch'),
+    )
+    await expect.poll(() => replies(replacement, 'history')).toMatchObject([{ result: { cut: 12 } }])
+    expect(projectUIHistory).toHaveBeenCalledExactlyOnceWith(12, 4, {}, { signal: expect.any(AbortSignal) })
+    await expect.poll(() => replies(replacement, 'patch')).toMatchObject([{ result: { cut: 13 } }])
+    expect(projectUIPatch).toHaveBeenCalledExactlyOnceWith(12, undefined, {})
 
     const replacementGate = enterRead.mock.instances.at(-1) as LocalGate
     for (const fatal of [false, true]) {
@@ -493,6 +511,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   expect(replies(f, 'disconnect')).toEqual([])
   expect(replies(f, 'disconnect-opening')).toEqual([])
   expect(replies(f, 'active-opening')).toEqual([])
+  expect(replies(f, 'history')).toEqual([])
   expect(mocks.sessionClose).toHaveBeenCalledOnce()
 })
 
@@ -526,6 +545,7 @@ it.each(['session', 'service'])(
       ])
       expect(hello).toHaveProperty('sessionWorkspaceChangesCancellation', true)
       expect(hello).toHaveProperty('sessionUIOpeningCancellation', true)
+      expect(hello).toHaveProperty('sessionUIHistoryCancellation', true)
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
@@ -533,6 +553,7 @@ it.each(['session', 'service'])(
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
       expect(hello).not.toHaveProperty('sessionWorkspaceChangesCancellation')
       expect(hello).not.toHaveProperty('sessionUIOpeningCancellation')
+      expect(hello).not.toHaveProperty('sessionUIHistoryCancellation')
       expect(hello).not.toHaveProperty('historyCutReader')
     }
   },
@@ -605,7 +626,13 @@ it('rejects browse cancellation capability on service workers', () => {
 
 const browseCapability = { sessionReadCancellation: ['session.workspace.browse'] }
 
-it.each(['sessionWorkspaceChangesCancellation', 'sessionUIOpeningCancellation'])(
+const independentCancellationFlags = [
+  'sessionWorkspaceChangesCancellation',
+  'sessionUIOpeningCancellation',
+  'sessionUIHistoryCancellation',
+]
+
+it.each(independentCancellationFlags)(
   'requires the base browse capability on the shared session worker for %s',
   (capability) => {
     const hello = { ...sharedHello, ...browseCapability, [capability]: true }
@@ -619,12 +646,15 @@ it.each(['sessionWorkspaceChangesCancellation', 'sessionUIOpeningCancellation'])
   },
 )
 
-it.each([undefined, false, 1, 'true', null, {}])('rejects malformed changes and opening flags %j', (flag) => {
-  for (const capability of ['sessionWorkspaceChangesCancellation', 'sessionUIOpeningCancellation'])
-    expect(() => parseWorkerHello({ ...sharedHello, ...browseCapability, [capability]: flag })).toThrow(
-      'invalid worker hello',
-    )
-})
+it.each([undefined, false, 1, 'true', null, {}])(
+  'rejects malformed independent cancellation flags %j',
+  (flag) => {
+    for (const capability of independentCancellationFlags)
+      expect(() => parseWorkerHello({ ...sharedHello, ...browseCapability, [capability]: flag })).toThrow(
+        'invalid worker hello',
+      )
+  },
+)
 
 it.each([
   { additional: ['session.workspace.list'] },
@@ -643,6 +673,7 @@ it.each([
   { additional: ['session.workspace.browse'] },
   { additional: ['session.workspace.changes'] },
   { additional: ['session.projectUIOpening'] },
+  { additional: ['session.projectUIHistory'] },
   { additional: ['session.workspace.list', 'session.workspace.list'] },
 ])('rejects additional cancellation capabilities outside the allowlist $additional', ({ additional }) => {
   expect(() =>
