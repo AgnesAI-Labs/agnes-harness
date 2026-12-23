@@ -1,4 +1,5 @@
 import {
+  type ConnectionStatusEvent,
   isMcpServerRowId,
   type McpConnection,
   mcpPublicToolName,
@@ -12,6 +13,7 @@ import { explicitTurnTools } from '../src/explicit-turn-tools.js'
 import { withMcpCatalogReadScope } from '../src/mcp-catalog-scope.js'
 import { leaseMcpConnection } from '../src/mcp-connection-pool.js'
 import { createMcpInitialCatalogs } from '../src/mcp-initial-catalogs.js'
+import { mcpRowObservers } from '../src/mcp-row-installations.js'
 import { type McpServerSnapshotEntry, mcpServerRowsFromDefinitions } from '../src/mcp-server-rows.js'
 
 function stdioEntry(
@@ -48,6 +50,23 @@ function oauthEntry(serverId: string): McpServerSnapshotEntry {
 
 const fakeOpener = { connect: vi.fn(async () => ({ id: 'x' }) as never) }
 
+async function mountFactories(rows: ReturnType<typeof mcpServerRowsFromDefinitions>['rows']) {
+  const lifetime = new AbortController()
+  const log = { debug() {}, info() {}, warn() {}, error() {} }
+  const api = {
+    registerTool: () => () => undefined,
+    registerResource: () => () => undefined,
+    ctx: { log, signal: lifetime.signal },
+  }
+  const table = new MemTable('tool_index')
+  const namespace = new MemNamespace()
+  const ctx = {
+    signal: lifetime.signal,
+    adapters: { storage: { table: () => table, namespace: () => namespace } },
+  }
+  return Promise.all(rows.map(async (row) => (await row.factory(ctx as never))?.(api as never)))
+}
+
 describe('mcpServerRowsFromDefinitions', () => {
   it('derives one row per definition, id shaped ext:agnes/mcp-<slug>-<hash8>', () => {
     const { rows, skipped } = mcpServerRowsFromDefinitions(
@@ -76,7 +95,8 @@ describe('mcpServerRowsFromDefinitions', () => {
       { tools: { prefix: mcpStablePrefix('my.server-2') }, resources: ['mcp'], artifacts: true },
     ])
     for (const [index, id] of ['gh', 'my.server-2'].entries()) {
-      const prefix = rows[index]!.manifest.capabilities.tools!.prefix
+      const prefix = rows[index]?.manifest.capabilities.tools?.prefix
+      if (!prefix) throw new Error(`missing tool prefix for ${id}`)
       expect(mcpPublicToolName(id, 'ping').startsWith(prefix)).toBe(true)
       const other = index === 0 ? 'my.server-2' : 'gh'
       expect(mcpPublicToolName(other, 'ping').startsWith(prefix)).toBe(false)
@@ -144,37 +164,79 @@ describe('mcpServerRowsFromDefinitions', () => {
     expect(skipped).toEqual([{ serverId: 'broken', reason: expect.stringContaining('schema') }])
   })
 
+  it.each(['status only', 'status and first attempt', 'live generation restore'])(
+    'reports the factory lifecycle with %s',
+    async (scenario) => {
+      const f = catalogFixture()
+      const entry = { ...stdioEntry('catalog'), definition: f.definition }
+      const onStatus = vi.fn<(id: string, event: ConnectionStatusEvent) => void>()
+      const onFirstAttempt = vi.fn<(id: string, ready: Promise<unknown>) => void>()
+      const observed = vi.fn<(event: ConnectionStatusEvent) => void>()
+      let factoryEntry: McpServerSnapshotEntry = entry
+      if (scenario === 'live generation restore') {
+        const options = {}
+        mcpRowObservers.set(options, () => ({
+          mount: () => ({ onStatus: observed, onFirstAttempt: (ready, report) => report?.(ready) }),
+        }))
+        const { rows } = mcpServerRowsFromDefinitions([entry], f.opener, options)
+        const metadata = rows[0]?.generation
+        if (!metadata) throw new Error('missing live generation metadata')
+        factoryEntry = metadata.data as unknown as McpServerSnapshotEntry
+      }
+      const { rows } = mcpServerRowsFromDefinitions([factoryEntry], f.opener, {
+        onStatus,
+        ...(scenario === 'status only' ? {} : { onFirstAttempt }),
+      })
+      const disposers = await mountFactories(rows)
+      try {
+        expect(onStatus.mock.calls[0]).toEqual(['catalog', { state: 'connecting' }])
+        if (scenario !== 'status only') {
+          expect(onFirstAttempt).toHaveBeenCalledExactlyOnceWith('catalog', expect.any(Promise))
+          await expect(onFirstAttempt.mock.calls[0]?.[1]).resolves.toEqual({})
+        }
+        await vi.waitFor(() => expect(onStatus.mock.calls.at(-1)?.[1].state).toBe('ready'))
+        f.load(async () => [{ name: 'next', description: 'next', inputSchema: { type: 'object' } }])
+        for (const changed of f.toolsChanged) changed()
+        await vi.waitFor(() =>
+          expect(onStatus.mock.lastCall?.[1]).toMatchObject({ state: 'ready', tools: [{ name: 'next' }] }),
+        )
+        expect(onStatus.mock.calls.every(([id]) => id === 'catalog')).toBe(true)
+        expect(onStatus.mock.calls.map(([, event]) => event.state)).toEqual([
+          'connecting',
+          'ready',
+          'connecting',
+          'ready',
+        ])
+        expect(onFirstAttempt).toHaveBeenCalledTimes(scenario === 'status only' ? 0 : 1)
+        if (scenario === 'live generation restore')
+          expect(observed.mock.calls).toEqual(onStatus.mock.calls.map(([, event]) => [event]))
+      } finally {
+        for (const dispose of disposers) await dispose?.()
+      }
+    },
+  )
+
   it("a factory's connect closes over its own server's definition, not another row's", async () => {
     const opener = {
-      connect: vi.fn(async (definition: McpServerDefinitionInput) => ({ id: definition.serverId }) as never),
+      connect: vi.fn(
+        async ({ serverId }: McpServerDefinitionInput): Promise<McpConnection> => ({
+          id: serverId,
+          async listTools() {
+            return []
+          },
+          async callTool() {
+            return { content: [] }
+          },
+          async close() {},
+        }),
+      ),
     }
     const { rows } = mcpServerRowsFromDefinitions([stdioEntry('gh'), stdioEntry('linear')], opener)
-    // Duck-typed: only the members mcpServerExtension's own factory actually calls.
-    const fakeApi = {
-      registerTool: () => () => undefined,
-      registerResource: () => () => undefined,
-      ctx: { log: { debug() {}, info() {}, warn() {}, error() {} } },
-    }
-    const table = new MemTable('tool_index')
-    const ns = new MemNamespace()
-    const fakeCtx = {
-      signal: new AbortController().signal,
-      adapters: { storage: { table: () => table, namespace: () => ns } },
-      secrets: () => '',
-      profile: {},
-      log: { debug() {}, info() {}, warn() {}, error() {} },
-    }
-
-    for (const row of rows) {
-      // DynamicExtension.factory's general type allows undefined/a Promise (SeamInitContext-driven
-      // factories built by other callers may need that); this one is always a plain sync
-      // ExtensionFactory -- mcpServerExtension's own factory never returns either.
-      const factory = row.factory(fakeCtx as never) as unknown as (api: typeof fakeApi) => void
-      factory(fakeApi)
-    }
+    const disposers = await mountFactories(rows)
     await vi.waitFor(() => expect(opener.connect).toHaveBeenCalledTimes(2))
     const connected = opener.connect.mock.calls.map(([definition]) => definition.serverId).sort()
     expect(connected).toEqual(['gh', 'linear'])
+    for (const dispose of disposers) await dispose?.()
   })
 })
 

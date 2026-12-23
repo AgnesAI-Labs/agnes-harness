@@ -14,6 +14,7 @@ import {
   type McpInitialCatalogs,
   settledWithin,
 } from './mcp-initial-catalogs.js'
+import { createMcpRowInstallations, mcpRowObservers } from './mcp-row-installations.js'
 import {
   type McpServerRowsResult,
   type McpServerSnapshotEntry,
@@ -25,24 +26,9 @@ export type McpRowHost = Readonly<{
   extensionRows: Host['extensionRows']
 }>
 
-/** One server's live catalog, kept for `tools()` pagination independent of the status frame the
- *  daemon already has - the same content, read back on demand instead of streamed. */
-type Catalog = Readonly<{
-  revision: string
-  catalogRevision: string
-  tools: Extract<ConnectionStatusEvent, { state: 'ready' }>['tools']
-}>
-
 const observedAt = (): string => new Date().toISOString()
 
-/**
- * Turns one server's live `ConnectionStatusEvent` into the full `McpStatus` the daemon's journal
- * expects, filling in what a single event does not itself carry: which definition revision this row
- * is running, and a timestamp. `revision` is this row's own mount identity input, not a live read -
- * a row survives unchanged across `apply()` calls exactly because its revision did not change, so
- * whichever revision is current when the event fires is the one this status is about.
- * `bindingKind` is a remote server's secret binding, which decides what a 401 or 403 means.
- */
+/** A status uses the definition and binding captured when its Host installation started. */
 function toMcpStatus(
   serverId: string,
   revision: string,
@@ -152,8 +138,7 @@ export type McpRowRuntime = Readonly<{
     entries: readonly McpServerSnapshotEntry[],
     options?: { settleCatalogs?: boolean },
   ): Promise<McpRowApplyResult>
-  /** This server's last-known status, or `undefined` if it has never been part of any applied
-   *  snapshot. Read after an out-of-band status frame, or by a caller that only has a serverId. */
+  /** This server's current installation or snapshot skip status, if one is available. */
   status(serverId: string): McpStatus | undefined
   /** Join first attempts still inside their original deadline. Named tools skip unrelated cold servers. */
   prepareTurn?(
@@ -161,7 +146,7 @@ export type McpRowRuntime = Readonly<{
     explicitTools?: () => Iterable<string>,
     evidence?: McpCatalogEvidence,
   ): Promise<void>
-  /** Wait for the current row's ready/failure observation, including a generation remount. */
+  /** Wait for the observed installation's ready/failure or retirement. */
   waitForStatus(serverId: string, timeoutMs?: number, signal?: AbortSignal): Promise<McpStatus | undefined>
   /** A page of this server's live tool catalog, or `undefined` if it has no row, no successful sync
    *  yet, or `expectedRevision` no longer matches its current one (the daemon's own guard against
@@ -200,11 +185,8 @@ export type McpRowRuntime = Readonly<{
  * a turn is usable in that turn, as it was when the resource manager connected everything up front
  *. Host's own apply never waits on a connection.
  *
- * Which rows are "ours" is tracked here rather than matched by id prefix: `agnes/mcp-*` also names
- * other builtin extensions. Only a successful apply replaces that set; a rejected apply leaves Host on
- * its previous rows (Host restores them itself) and this runtime on its previous set, so the caller's
- * retry starts from the same place. Callers serialize `apply` (boot runs before any reload can start,
- * and reloads are single-flighted by the worker's resource slot).
+ * Ownership includes all attempted MCP row ids, because individual Host containers may publish
+ * successfully even when the overall publication fails. The worker resource slot serializes apply.
  */
 export function createMcpRowRuntime(
   deps: Readonly<{
@@ -223,27 +205,32 @@ export function createMcpRowRuntime(
   }>,
 ): McpRowRuntime {
   let owned: ReadonlySet<string> = new Set()
-  // The daemon-authored revision each present server is currently mounted at - not necessarily what
-  // the row was actually identity-mounted under, see `epochs` below - so a status event (which does
-  // not itself carry one) can still be turned into a complete McpStatus. Rebuilt on every apply().
   const revisions = new Map<string, string>()
-  // Bumped by reconnect(); folded into the identity mcpServerRowsFromDefinitions mounts a server's
-  // row under, so a forced reconnect remounts (and thus reconnects) even when the daemon's own
-  // revision for this server has not changed. Never reported as this server's `observedRevision` -
-  // `revisions` above keeps the real one for that.
   const epochs = new Map<string, number>()
-  // Set by signOut(): the revision a server was signed out at. While its entry still has that
-  // revision, apply() leaves it unmounted; reconnect() or a new revision ends it.
-  const signedOut = new Map<string, string>()
-  // Every present server's last-known status, kept across apply() calls: an unchanged row fires no
-  // fresh event, so its status here is exactly the one still-accurate answer for it.
-  const statuses = new Map<string, McpStatus>()
-  const catalogs = new Map<string, Catalog>()
+  const signedOut = new Map<string, ReadonlySet<string>>()
+  const staticStatuses = new Map<string, McpStatus>()
   const statusChanged = new Set<() => void>()
-  const displayNames = new Map<string, string>()
-  const bindingKinds = new Map<string, string>()
+  const notify = () => {
+    for (const changed of statusChanged) changed()
+  }
   const cap = deps.firstAttemptTimeoutMs ?? FIRST_ATTEMPT_TIMEOUT_MS
   const initialCatalogs = deps.initialCatalogs ?? createMcpInitialCatalogs()
+  const installations = createMcpRowInstallations(
+    initialCatalogs,
+    cap,
+    (mount, event) => ({
+      status: toMcpStatus(mount.serverId, mount.revision, event, mount.bindingKind),
+      ...(event.state === 'ready' ? { tools: event.tools } : {}),
+    }),
+    (serverId, observation) => {
+      staticStatuses.delete(serverId)
+      deps.onStatus?.(serverId, observation.status)
+      notify()
+    },
+    notify,
+  )
+  const status = (serverId: string) =>
+    installations.current(serverId)?.published?.status ?? staticStatuses.get(serverId)
   return Object.freeze({
     apply: withMcpCatalogReadScope(
       async (
@@ -251,97 +238,80 @@ export function createMcpRowRuntime(
         options?: { settleCatalogs?: boolean },
       ): Promise<McpRowApplyResult> => {
         await deps.beforeApply?.(entries)
-        const present = new Set(entries.map((entry) => entry.definition.serverId))
-        for (const serverId of [...revisions.keys()])
-          if (!present.has(serverId)) {
+        const present = new Set<string>()
+        for (const { definition, revision } of entries) {
+          present.add(definition.serverId)
+          revisions.set(definition.serverId, revision)
+        }
+        // Disabled and untrusted entries are skipped for their own reason.
+        const dropped = new Set(
+          entries
+            .filter(
+              ({ definition, revision, desired, trust }) =>
+                signedOut.get(definition.serverId)?.has(revision) &&
+                desired === 'enabled' &&
+                trust === 'trusted',
+            )
+            .map(({ definition }) => definition.serverId),
+        )
+        const publication = installations.begin()
+        let published = false
+        let started: Promise<unknown>[]
+        let rowIds: readonly string[]
+        let skipped: McpServerRowsResult['skipped']
+        try {
+          const rowOptions = { startupCatalogWaitMs: cap }
+          mcpRowObservers.set(rowOptions, ({ definition, revision }) =>
+            publication.row(definition.serverId, revision, epochs.get(definition.serverId)),
+          )
+          const mounting = entries.filter(({ definition }) => !dropped.has(definition.serverId))
+          const derived = mcpServerRowsFromDefinitions(mounting, deps.opener, rowOptions)
+          skipped = derived.skipped
+          const others = deps.host.extensionRows.current().filter((row) => !owned.has(row.id))
+          const prepared = derived.rows.map((dynamic) =>
+            deps.host.extensionRows.prepare({ extensionId: dynamic.spec.id, dynamic }),
+          )
+          rowIds = Object.freeze(prepared.map((row) => row.id))
+          // Do not republish the ordinary Host tree for an initially empty set.
+          if (owned.size || prepared.length) {
+            owned = new Set([...owned, ...rowIds])
+            const report = await deps.host.extensionRows.apply([...others, ...prepared])
+            assertHostPublication(report.publication)
+          }
+          owned = new Set(rowIds)
+          for (const serverId of revisions.keys()) {
+            if (present.has(serverId)) continue
             revisions.delete(serverId)
-            statuses.delete(serverId)
-            catalogs.delete(serverId)
             epochs.delete(serverId)
             signedOut.delete(serverId)
-            for (const notify of statusChanged) notify()
+            staticStatuses.delete(serverId)
           }
-        displayNames.clear()
-        bindingKinds.clear()
-        for (const entry of entries) {
-          revisions.set(entry.definition.serverId, entry.revision)
-          displayNames.set(entry.definition.serverId, entry.definition.displayName)
-          if (entry.definition.transport.kind !== 'stdio')
-            bindingKinds.set(entry.definition.serverId, entry.definition.secretBinding.kind)
+          for (const {
+            definition: { serverId },
+            revision,
+          } of entries) {
+            if (signedOut.get(serverId)?.has(revision)) continue
+            signedOut.delete(serverId)
+            staticStatuses.delete(serverId)
+          }
+          for (const { serverId, reason } of skipped)
+            staticStatuses.set(serverId, statusForSkip(serverId, reason))
+          for (const serverId of dropped) staticStatuses.set(serverId, statusForSignOut(serverId))
+          published = true
+        } finally {
+          started = publication.finish(published)
         }
-        for (const [serverId, revision] of signedOut)
-          if (revisions.get(serverId) !== revision) signedOut.delete(serverId)
-        // A signed-out server that would otherwise run gets no row; a disabled or untrusted one is
-        // skipped for that reason, as before.
-        const dropped = entries.filter(
-          (entry) =>
-            signedOut.has(entry.definition.serverId) &&
-            entry.desired === 'enabled' &&
-            entry.trust === 'trusted',
-        )
-        // A row's extension starts while Host applies it, so by the time Host's apply resolves this
-        // holds exactly the rows Host (re)mounted in this call -- never an unchanged row.
-        const started: Promise<unknown>[] = []
-        const mounting = entries
-          .filter((entry) => !dropped.includes(entry))
-          .map((entry) => {
-            const epoch = epochs.get(entry.definition.serverId)
-            return epoch === undefined ? entry : { ...entry, revision: `${entry.revision}#${epoch}` }
-          })
-        const { rows, skipped } = mcpServerRowsFromDefinitions(mounting, deps.opener, {
-          // The same bound apply() waits. A later turn joins only the time still left on this attempt.
-          startupCatalogWaitMs: cap,
-          onFirstAttempt: (serverId, ready) => {
-            started.push(ready)
-            // Named turns join this attempt. Unrelated servers stay in the background.
-            initialCatalogs.track(ready, cap, serverId)
-          },
-          onStatus: (serverId, event) => {
-            const revision = revisions.get(serverId)
-            // A signed-out server's row is going or gone; what it reports no longer describes it.
-            if (revision === undefined || signedOut.has(serverId)) return
-            const status = toMcpStatus(serverId, revision, event, bindingKinds.get(serverId))
-            statuses.set(serverId, status)
-            if (event.state === 'ready')
-              catalogs.set(serverId, { revision, catalogRevision: event.catalogRevision, tools: event.tools })
-            else catalogs.delete(serverId)
-            deps.onStatus?.(serverId, status)
-            for (const notify of statusChanged) notify()
-          },
-        })
-        const others = deps.host.extensionRows.current().filter((row) => !owned.has(row.id))
-        const prepared = rows.map((dynamic) =>
-          deps.host.extensionRows.prepare({ extensionId: dynamic.spec.id, dynamic }),
-        )
-        // A composition may apply only part of this desired set. Retain ownership of attempted ids
-        // too, so retry/replacement cannot mistake partially published MCP rows for unrelated code.
-        // A fresh empty MCP set owns nothing to publish. Keep policy/status synchronization, but
-        // do not re-verify and republish the entire ordinary Host tree just to add zero rows.
-        if (owned.size || prepared.length) {
-          owned = new Set([...owned, ...prepared.map((row) => row.id)])
-          const report = await deps.host.extensionRows.apply([...others, ...prepared])
-          assertHostPublication(report.publication)
+        for (const { serverId } of skipped) {
+          const skippedStatus = staticStatuses.get(serverId)
+          if (skippedStatus) deps.onStatus?.(serverId, skippedStatus)
         }
-        const rowIds = Object.freeze(prepared.map((row) => row.id))
-        owned = new Set(rowIds)
+        notify()
         // Cold startup publishes the rows and returns. Named turns and live edits still wait.
         if (options?.settleCatalogs !== false) await settledWithin(started, cap)
-        for (const { serverId, reason } of skipped) {
-          const status = statusForSkip(serverId, reason)
-          statuses.set(serverId, status)
-          catalogs.delete(serverId)
-          deps.onStatus?.(serverId, status)
-          for (const notify of statusChanged) notify()
-        }
-        for (const entry of dropped) {
-          statuses.set(entry.definition.serverId, statusForSignOut(entry.definition.serverId))
-          catalogs.delete(entry.definition.serverId)
-          for (const notify of statusChanged) notify()
-        }
         const settled = new Map<string, McpStatus>()
         for (const serverId of present) {
-          const status = statuses.get(serverId)
-          if (status) settled.set(serverId, status)
+          const observed = status(serverId)
+          if (observed) settled.set(serverId, observed)
         }
         return Object.freeze({ rowIds, skipped, statuses: settled })
       },
@@ -351,10 +321,11 @@ export function createMcpRowRuntime(
       // request joins those attempts inside the deadline they already started with.
       await initialCatalogs.settle(signal, explicitTools, evidence)
     },
-    status: (serverId) => statuses.get(serverId),
+    status,
     waitForStatus(serverId, timeoutMs = cap, signal) {
       if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'))
-      const observed = statuses.get(serverId)
+      const installation = installations.current(serverId)
+      const observed = status(serverId)
       if (observed?.connectionState !== 'connecting') return Promise.resolve(observed)
       return new Promise((resolve, reject) => {
         const finish = (status: McpStatus | undefined, aborted = false) => {
@@ -365,8 +336,12 @@ export function createMcpRowRuntime(
           else resolve(status)
         }
         const changed = () => {
-          const status = statuses.get(serverId)
-          if (status?.connectionState !== 'connecting') finish(status)
+          const current = installations.current(serverId)
+          if (current !== installation) finish(current ? undefined : status(serverId))
+          else {
+            const observed = status(serverId)
+            if (observed?.connectionState !== 'connecting') finish(observed)
+          }
         }
         const abort = () => finish(undefined, true)
         const timer = setTimeout(
@@ -388,23 +363,28 @@ export function createMcpRowRuntime(
       })
     },
     tools(serverId, expectedRevision, cursor) {
-      const catalog = catalogs.get(serverId)
-      if (!catalog || catalog.revision !== expectedRevision) return undefined
-      return catalogPage(serverId, catalog.catalogRevision, catalog.tools, cursor)
+      const observed = installations.current(serverId)?.published
+      const catalogRevision = observed?.status.catalogRevision
+      if (!observed?.tools || !catalogRevision || observed.status.observedRevision !== expectedRevision)
+        return undefined
+      return catalogPage(serverId, catalogRevision, observed.tools, cursor)
     },
     reconnect(serverId) {
+      if (!revisions.has(serverId)) return
       epochs.set(serverId, (epochs.get(serverId) ?? 0) + 1)
       signedOut.delete(serverId)
     },
     signOut(serverId) {
       const revision = revisions.get(serverId)
-      if (revision !== undefined) signedOut.set(serverId, revision)
+      if (revision === undefined || signedOut.get(serverId)?.has(revision)) return
+      const mounted = installations.current(serverId)?.mount.revision
+      signedOut.set(serverId, new Set(mounted === undefined ? [revision] : [revision, mounted]))
+      // The stored sign-in is already gone. A failed unmount cannot make this authorization live.
+      installations.revoke(serverId)
+      staticStatuses.set(serverId, statusForSignOut(serverId))
+      notify()
     },
-    connecting() {
-      return [...displayNames]
-        .filter(([serverId]) => statuses.get(serverId)?.connectionState === 'connecting')
-        .map(([serverId, displayName]) => Object.freeze({ serverId, displayName }))
-    },
+    connecting: installations.connecting,
   })
 }
 
@@ -424,7 +404,7 @@ const PAGE_SIZE = 100
 function catalogPage(
   serverId: string,
   catalogRevision: string,
-  tools: Catalog['tools'],
+  tools: Extract<ConnectionStatusEvent, { state: 'ready' }>['tools'],
   cursor?: string,
 ): McpToolCatalogPage {
   const offset = cursor === undefined ? 0 : /^(?:0|[1-9][0-9]*)$/.test(cursor) ? Number(cursor) : -1

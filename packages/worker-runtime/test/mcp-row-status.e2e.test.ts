@@ -1,10 +1,14 @@
-import type { McpConnection, McpServerOpener } from '@agnes/base'
-import type { Host } from '@agnes/host'
+import { type McpConnection, type McpServerOpener, mcpPublicToolName } from '@agnes/base'
+import type { Host, HostPublicationReport } from '@agnes/host'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
+import type { McpServerDefinitionInput, McpStatus } from '@agnes/protocol'
 import { createWorkerMcpServerOpener } from '@agnes/resource-control-worker'
 import { describe, expect, it, vi } from 'vitest'
+import { createMcpInitialCatalogs } from '../src/mcp-initial-catalogs.js'
 import { createMcpRowRuntime } from '../src/mcp-row-runtime.js'
 import type { McpServerSnapshotEntry } from '../src/mcp-server-rows.js'
+import { generationExtensionRestorer } from '../src/runtime-generation-restore.js'
+import { fixtureTool } from './mcp-review-fixture.js'
 import { ALPHA_PREFIX, cleanup, countingOpener, entry, hostDir, testHost, tool } from './mcp-row-test-host.js'
 
 describe('createMcpRowRuntime first connection attempts', () => {
@@ -353,5 +357,430 @@ describe('createMcpRowRuntime row shape and failure handling', () => {
       expect(() => runtime.tools('alpha', 'r1', 'not-a-number')).toThrow('invalid MCP tool cursor')
       expect(() => runtime.tools('alpha', 'r1', '999')).toThrow('invalid MCP tool cursor')
     })
+  })
+})
+
+function gatedCatalogs() {
+  const mounts: Array<{
+    refresh(): Promise<void>
+    block(): () => void
+    unauthorized(): void
+  }> = []
+  let gate: Promise<void> | undefined
+  const opener: McpServerOpener = {
+    async prepare(definition) {
+      const name = `mount-${mounts.length + 1}`
+      const firstRead = gate
+      gate = undefined
+      return {
+        key: name,
+        async connect() {
+          let readGate = firstRead
+          let unauthorized = false
+          const listeners = new Set<() => void>()
+          let read = () => {}
+          mounts.push({
+            refresh: () =>
+              new Promise<void>((resolve) => {
+                read = () => {
+                  setImmediate(resolve)
+                }
+                for (const listener of listeners) listener()
+              }),
+            block: () =>
+              installGate((pending) => {
+                readGate = pending
+              }),
+            unauthorized: () => {
+              unauthorized = true
+            },
+          })
+          return {
+            id: definition.serverId,
+            async listTools() {
+              await readGate
+              read()
+              if (unauthorized) throw Object.assign(new Error('synthetic denial'), { code: 401 })
+              return [fixtureTool(name)]
+            },
+            async callTool() {
+              return { content: [] }
+            },
+            async close() {},
+            onToolsChanged(listener) {
+              listeners.add(listener)
+              return () => listeners.delete(listener)
+            },
+          }
+        },
+      }
+    },
+    async connect() {
+      throw new Error('expected the prepared opener')
+    },
+  }
+  function installGate(install: (pending: Promise<void>) => void) {
+    let release!: () => void
+    install(
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
+    cleanup.push(async () => release())
+    return release
+  }
+  return {
+    opener,
+    mounts,
+    blockNext: () =>
+      installGate((pending) => {
+        gate = pending
+      }),
+  }
+}
+
+describe('MCP observations follow Host installations', () => {
+  it.each(['same definition', 'new definition'] as const)(
+    'ignores callbacks from an older composition after partial publication of a %s',
+    async (update) => {
+      const primary = await testHost()
+      const retained = await testHost()
+      const { opener, mounts, blockNext } = gatedCatalogs()
+      let partial = false
+      const reports: McpStatus[] = []
+      const host: Pick<Host, 'extensionRows'> = {
+        extensionRows: {
+          current: primary.extensionRows.current,
+          prepare(input) {
+            retained.extensionRows.prepare(input)
+            return primary.extensionRows.prepare(input)
+          },
+          async apply(rows) {
+            const report = await primary.extensionRows.apply(rows)
+            if (!partial) {
+              await retained.extensionRows.apply(rows)
+              return report
+            }
+            const publication: HostPublicationReport = {
+              operation: 'extension-rows',
+              ok: false,
+              recovery: 'retry-same-input',
+              containers: [
+                { compositionHash: 'primary', status: 'applied' },
+                { compositionHash: 'retained', status: 'failed', error: 'synthetic refusal' },
+              ],
+            }
+            return { ...report, publication }
+          },
+        },
+      }
+      const runtime = createMcpRowRuntime({ host, opener, onStatus: (_id, status) => reports.push(status) })
+      await runtime.apply([entry('alpha')])
+      const old = mounts[1]
+      if (!old) throw new Error('missing retained installation')
+      const revision = update === 'same definition' ? 'r1' : 'r2'
+      if (update === 'same definition') runtime.reconnect('alpha')
+      const release = blockNext()
+      partial = true
+      await expect(runtime.apply([entry('alpha', revision)])).rejects.toThrow('E_COMPOSITION_PUBLICATION')
+      expect(runtime.status('alpha')?.connectionState).toBe('connecting')
+      let settled = false
+      const waiter = runtime.waitForStatus('alpha').then((status) => {
+        settled = true
+        return status
+      })
+      const releaseOld = old.block()
+      const reportsBefore = reports.length
+      const refreshingOld = old.refresh()
+      releaseOld()
+      await refreshingOld
+      old.unauthorized()
+      await old.refresh()
+      expect(settled).toBe(false)
+      expect(reports).toHaveLength(reportsBefore)
+      expect(runtime.tools('alpha', revision)).toBeUndefined()
+
+      release()
+      await expect(waiter).resolves.toMatchObject({ connectionState: 'ready', observedRevision: revision })
+      expect(runtime.tools('alpha', revision)?.items.map((item) => item.name)).toEqual(['mount-3'])
+      partial = false
+      await runtime.apply([entry('alpha', revision)])
+      expect(runtime.tools('alpha', revision)?.items.map((item) => item.name)).toEqual(['mount-4'])
+    },
+  )
+
+  it('keeps the old installation and its own binding when Host refuses the new publication', async () => {
+    const primary = await testHost()
+    const { opener, mounts } = gatedCatalogs()
+    let refuse = false
+    const reports: McpStatus[] = []
+    const runtime = createMcpRowRuntime({
+      host: {
+        extensionRows: {
+          ...primary.extensionRows,
+          async apply(rows) {
+            if (!refuse) return primary.extensionRows.apply(rows)
+            const old = mounts[0]
+            if (!old) throw new Error('missing incumbent installation')
+            old.unauthorized()
+            await old.refresh()
+            expect(runtime.status('alpha')?.connectionState).toBe('unavailable')
+            throw new Error('synthetic refusal')
+          },
+        },
+      },
+      opener,
+      onStatus: (_id, status) => reports.push(status),
+    })
+    const http = {
+      serverId: 'alpha',
+      displayName: 'alpha',
+      transport: { kind: 'http', url: 'https://mcp.example.test/api' },
+      secretBinding: { kind: 'none' },
+    } satisfies McpServerDefinitionInput
+    const original: McpServerSnapshotEntry = { ...entry('alpha', 'r1', null), definition: http }
+    await runtime.apply([original])
+    refuse = true
+    await expect(
+      runtime.apply([
+        {
+          ...original,
+          revision: 'r2',
+          definition: { ...http, secretBinding: { kind: 'oauth' } },
+        },
+      ]),
+    ).rejects.toThrow('synthetic refusal')
+    expect(reports.at(-1)).toMatchObject({
+      connectionState: 'unavailable',
+      observedRevision: null,
+      lastSafeError: { code: 'MCP_AUTH_REQUIRED' },
+    })
+    expect(runtime.status('alpha')).toEqual(reports.at(-1))
+  })
+
+  it('keeps the installed catalog on reconnect refusal and publishes the restored installation after rollback', async () => {
+    const primary = await testHost()
+    const { opener, mounts } = gatedCatalogs()
+    const reports: McpStatus[] = []
+    type Input = Parameters<Host['extensionRows']['prepare']>[0]
+    let initial: Input | undefined
+    let phase: 'accept' | 'refuse' | 'rollback' = 'accept'
+    const runtime = createMcpRowRuntime({
+      opener,
+      onStatus: (_id, status) => reports.push(status),
+      host: {
+        extensionRows: {
+          ...primary.extensionRows,
+          prepare(input) {
+            initial ??= input
+            return primary.extensionRows.prepare(input)
+          },
+          async apply(rows) {
+            if (phase === 'refuse') throw new Error('synthetic refusal before replacement')
+            const previous = primary.extensionRows.current()
+            const report = await primary.extensionRows.apply(rows)
+            if (phase !== 'rollback') return report
+            if (!initial) throw new Error('missing original definition')
+            const restore = primary.extensionRows.prepare(initial)
+            await primary.extensionRows.apply(previous.map((row) => (row.id === restore.id ? restore : row)))
+            throw new Error('synthetic rollback after replacement')
+          },
+        },
+      },
+    })
+    await runtime.apply([entry('alpha')])
+    const original = runtime.status('alpha')
+    runtime.reconnect('alpha')
+    phase = 'refuse'
+    await expect(runtime.apply([entry('alpha')])).rejects.toThrow('synthetic refusal')
+    expect(runtime.status('alpha')).toEqual(original)
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-1'])
+
+    phase = 'rollback'
+    reports.length = 0
+    await expect(runtime.apply([entry('alpha', 'r2')])).rejects.toThrow('synthetic rollback')
+    await expect(runtime.waitForStatus('alpha')).resolves.toMatchObject({
+      connectionState: 'ready',
+      observedRevision: 'r1',
+    })
+    expect(
+      reports.map(({ connectionState, observedRevision }) => [connectionState, observedRevision]),
+    ).toEqual([
+      ['connecting', null],
+      ['ready', 'r1'],
+    ])
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-3'])
+    expect(runtime.tools('alpha', 'r2')).toBeUndefined()
+    expect(mounts).toHaveLength(3)
+  })
+
+  it.each(['disable', 'remove'] as const)(
+    'mounts a fresh installation after %s and same-version replay',
+    async (change) => {
+      const host = await testHost()
+      const { opener, blockNext } = gatedCatalogs()
+      const reports: McpStatus[] = []
+      const runtime = createMcpRowRuntime({ host, opener, onStatus: (_id, status) => reports.push(status) })
+      const definition = entry('alpha')
+      await runtime.apply([definition])
+      expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-1'])
+      await runtime.apply(change === 'disable' ? [{ ...definition, desired: 'disabled' }] : [])
+      expect(runtime.tools('alpha', 'r1')).toBeUndefined()
+      expect(runtime.status('alpha')?.connectionState).toBe(change === 'disable' ? 'disabled' : undefined)
+
+      const release = blockNext()
+      reports.length = 0
+      await runtime.apply([definition], { settleCatalogs: false })
+      await runtime.apply([{ ...definition }])
+      expect(reports.map(({ connectionState }) => connectionState)).toEqual(['connecting'])
+      const waiter = runtime.waitForStatus('alpha')
+      release()
+      await expect(waiter).resolves.toMatchObject({ connectionState: 'ready', observedRevision: 'r1' })
+      expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-2'])
+    },
+  )
+
+  it('revokes observations at sign-out even if Host refuses to release the old authorization', async () => {
+    const primary = await testHost()
+    const { opener, mounts, blockNext } = gatedCatalogs()
+    const reports: McpStatus[] = []
+    let refuse = false
+    const runtime = createMcpRowRuntime({
+      opener,
+      onStatus: (_id, status) => reports.push(status),
+      host: {
+        extensionRows: {
+          ...primary.extensionRows,
+          apply(rows) {
+            if (refuse) return Promise.reject(new Error('synthetic unmount refusal'))
+            return primary.extensionRows.apply(rows)
+          },
+        },
+      },
+    })
+    const definition = entry('alpha')
+    const releaseOld = blockNext()
+    await runtime.apply([definition], { settleCatalogs: false })
+    const old = mounts[0]
+    if (!old) throw new Error('missing signed-in installation')
+    const waiter = runtime.waitForStatus('alpha')
+    const preparing = runtime.prepareTurn?.()
+    runtime.signOut('alpha')
+    await expect(waiter).resolves.toMatchObject({ lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' } })
+    await preparing
+    refuse = true
+    await expect(runtime.apply([definition])).rejects.toThrow('synthetic unmount refusal')
+
+    releaseOld()
+    await old.refresh()
+    expect(runtime.status('alpha')).toMatchObject({ lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' } })
+    expect(runtime.tools('alpha', 'r1')).toBeUndefined()
+    expect(reports.map(({ connectionState }) => connectionState)).toEqual(['connecting'])
+
+    runtime.reconnect('alpha')
+    await expect(runtime.apply([definition])).rejects.toThrow('synthetic unmount refusal')
+    expect(runtime.status('alpha')).toMatchObject({ lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' } })
+    refuse = false
+    await runtime.apply([definition])
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-2'])
+  })
+
+  it('restores the surviving catalog when an extra Host installation of the same live plan retires', async () => {
+    const primary = await testHost()
+    const restored = await testHost()
+    const { opener, mounts, blockNext } = gatedCatalogs()
+    const reports: McpStatus[] = []
+    const initialCatalogs = createMcpInitialCatalogs()
+    let data: NonNullable<Parameters<Host['extensionRows']['prepare']>[0]['dynamic']>['generation']
+    const runtime = createMcpRowRuntime({
+      opener,
+      initialCatalogs,
+      onStatus: (_id, status) => reports.push(status),
+      host: {
+        extensionRows: {
+          ...primary.extensionRows,
+          prepare(input) {
+            data = input.dynamic?.generation
+            return primary.extensionRows.prepare(input)
+          },
+        },
+      },
+    })
+    const definition = entry('alpha', 'r1', [fixtureTool('mount-2')])
+    await runtime.apply([definition])
+    runtime.reconnect('alpha')
+    await runtime.apply([definition])
+    const incumbent = mounts[1]
+    if (!data || !incumbent) throw new Error('missing live generation')
+    const originalTool = mcpPublicToolName('alpha', 'mount-2')
+    expect(tool(primary, originalTool)).toBeDefined()
+
+    const restore = generationExtensionRestorer({ env: {} } as never, opener, initialCatalogs)
+    const dynamic = await restore(data)
+    const prepare = () => restored.extensionRows.prepare({ extensionId: dynamic.spec.id, dynamic })
+    const originalRows = restored.extensionRows.current()
+    const release = blockNext()
+    reports.length = 0
+    await restored.extensionRows.apply([...originalRows, prepare()])
+    expect(reports.map(({ connectionState }) => connectionState)).toEqual(['connecting'])
+    await incumbent.refresh()
+    expect(reports.map(({ connectionState }) => connectionState)).toEqual(['connecting'])
+    const turn = new AbortController()
+    const waiting = runtime.waitForStatus('alpha', undefined, turn.signal)
+    turn.abort()
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    const preparing = runtime.prepareTurn?.(undefined, () => [`${ALPHA_PREFIX}ping`])
+    release()
+    await preparing
+    expect(runtime.status('alpha')).toMatchObject({ connectionState: 'ready', observedRevision: 'r1' })
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-3'])
+
+    const extra = mounts[2]
+    if (!extra) throw new Error('missing extra Host installation')
+    const releaseRefresh = extra.block()
+    const refreshing = extra.refresh()
+    const unmount = restored.extensionRows.apply(originalRows)
+    await vi.waitFor(() =>
+      expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-2']),
+    )
+    const reportCount = reports.length
+    releaseRefresh()
+    await Promise.all([unmount, refreshing])
+    expect(reports).toHaveLength(reportCount)
+    expect(tool(primary, originalTool)).toBeDefined()
+    await incumbent.refresh()
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-2'])
+    expect(reports.slice(reportCount).map(({ connectionState }) => connectionState)).toEqual([
+      'connecting',
+      'ready',
+    ])
+
+    const releasePending = blockNext()
+    await restored.extensionRows.apply([...originalRows, prepare()])
+    let settled = false
+    const recovering = initialCatalogs.settle().then(() => {
+      settled = true
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(settled).toBe(false)
+    const retirePending = restored.extensionRows.apply(originalRows)
+    await vi.waitFor(() => expect(settled).toBe(true))
+    releasePending()
+    await Promise.all([retirePending, recovering])
+    expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-2'])
+
+    runtime.signOut('alpha')
+    const releaseRevoked = blockNext()
+    await restored.extensionRows.apply([...originalRows, prepare()])
+    expect(mounts).toHaveLength(5)
+    let recovered = false
+    const recoveryAfterSignOut = initialCatalogs.settle().then(() => {
+      recovered = true
+    })
+    await vi.waitFor(() => expect(recovered).toBe(true))
+    releaseRevoked()
+    await recoveryAfterSignOut
+    await restored.extensionRows.apply(originalRows)
+    expect(runtime.status('alpha')).toMatchObject({ lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT' } })
   })
 })
