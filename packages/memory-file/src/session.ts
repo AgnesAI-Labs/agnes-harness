@@ -357,7 +357,7 @@ export function openMemory(input: OpenMemoryInput): MemorySession {
     return config as MemorySettings & { mode: 'ask' | 'auto' }
   }
   const inspect = async (): Promise<MemoryInspection> => {
-    const all = store.files('view', true).map(({ content: _, ...entry }) => entry)
+    const all = store.fileMetadata()
     const index = all.find((entry) => entry.path === 'MEMORY.md')
     const files =
       all.length <= MAX_FILES
