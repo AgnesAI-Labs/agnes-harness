@@ -61,8 +61,74 @@ async function fixture(setup?: (worker: Worker) => void) {
   using side = new DatabaseSync(join(dataDir, 'tables/daemon.db'))
   side.exec('CREATE TABLE session_workspaces(session_key,cwd,title)')
   side.prepare("INSERT INTO session_workspaces VALUES('one',?,'first')").run(workspace)
-  return { thread, workers, paths, workspace }
+  return { thread, workers, paths, workspace, dataDir }
 }
+
+it('refuses stale admin results at delivery, recovers on fresh grants and awaits worker shutdown', async () => {
+  const { LocalEndpoint } = await import('@agnes/daemon-foundation/local/endpoint')
+  let onReply = () => {}
+  const { thread, workers, workspace, dataDir } = await fixture((worker) => {
+    worker.on('message', () => onReply())
+  })
+  vi.doMock('../src/history-thread.js', () => ({ createBundledHistoryThread: () => thread }))
+  onTestFinished(() => {
+    vi.doUnmock('../src/history-thread.js')
+  })
+  const { createAppServerAdmin } = await import('../src/app-server.js')
+  const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'local' })
+  onTestFinished(() => endpoint.close())
+  let closeReader: (() => void | Promise<void>) | undefined
+  let scope = [workspace]
+  const historyPaths = vi.fn(async () => scope)
+  const admin = createAppServerAdmin({
+    home: dataDir,
+    dataDir,
+    profileDir: dataDir,
+    resolveProfile: async () => {
+      throw new Error('unused')
+    },
+    workspaces: async () => ({ items: [] }),
+    historyPaths,
+    historyAuditView: async () => undefined,
+    ownHistoryReader: (close) => {
+      closeReader = close
+    },
+  })
+  const search = async (signal = new AbortController().signal) => {
+    const handle = await admin.bindHistoryAudit({ conn: endpoint.conn, clock: Date.now, signal })
+    return admin.history(query, handle)
+  }
+  const closed = { data: { code: 'INVALID_PARAMS', reason: 'INDEX' } }
+  for (const change of ['revoke', 'principal', 'directory', 'close']) {
+    expect((await search()).items.map((item) => item.sessionId)).toEqual(['one'])
+    const ready = gate()
+    const release = gate()
+    onReply = () => {
+      historyPaths.mockImplementationOnce(async () => {
+        ready.open()
+        await release.wait
+        return scope
+      })
+    }
+    const controller = new AbortController()
+    const pending = search(controller.signal)
+    await Promise.race([ready.wait, pending])
+    onReply = () => {}
+    if (change === 'revoke') controller.abort()
+    if (change === 'principal') endpoint.establishPrincipal('other')
+    if (change === 'directory') scope = []
+    const closing = change === 'close' ? closeReader?.() : undefined
+    release.open()
+    await expect(pending).rejects.toMatchObject(
+      change === 'close' ? closed : { data: { code: 'CAPABILITY_DENIED' } },
+    )
+    await closing
+    scope = [workspace]
+    endpoint.establishPrincipal('local')
+  }
+  expect(workers.map((worker) => worker.threadId)).toEqual([-1])
+  await expect(search()).rejects.toMatchObject(closed)
+})
 
 it('isolates ordinary reads, snapshots only query fields and retries safe reader failures', async () => {
   const { thread, workers, paths } = await fixture()

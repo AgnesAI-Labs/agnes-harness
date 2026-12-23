@@ -1,8 +1,19 @@
-import type { Worker } from 'node:worker_threads'
+import { Worker } from 'node:worker_threads'
 import { HistoryIndexError, type HistoryPage } from '@agnes/history-index'
 import { rpcError } from '@agnes/protocol'
 import type { AdminHistoryParams } from '@agnes/protocol/gen/app-server'
 import type { HistoryRead, HistoryReply } from './history-worker.js'
+
+export function createBundledHistoryThread(dataDir: string) {
+  const url = (import.meta as ImportMeta & { readonly AGNES_HISTORY_WORKER_URL?: string })
+    .AGNES_HISTORY_WORKER_URL
+  if (url === undefined) return undefined
+  if (!/^data:text\/javascript;base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) throw new HistoryIndexError('INDEX')
+  return createHistoryThread(
+    dataDir,
+    (dir) => new Worker(new URL(url), { workerData: dir, env: {}, execArgv: [] }),
+  )
+}
 
 const historyCodes = new Set<HistoryIndexError['code']>([
   'LEDGER',

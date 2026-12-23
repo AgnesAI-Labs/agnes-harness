@@ -7,6 +7,7 @@ import type { CallContext } from '@agnes/daemon-foundation/local/endpoint'
 import {
   createHistoryDirectoryReader,
   HistoryIndexError,
+  type HistoryPage,
   type HistoryView,
   searchHistoryDirectory,
 } from '@agnes/history-index'
@@ -45,6 +46,7 @@ import {
 import { authorizeCloudConnection } from './cloud-authorization.js'
 import { type CredentialConfiguration, savedCredentialConfigurations } from './credential-references.js'
 import { createCredentialAdmin } from './credentials.js'
+import { createBundledHistoryThread } from './history-thread.js'
 import { createWebhookService, type TriggerSessionInput } from './webhooks/service.js'
 
 /** Local settings owner exposes only read/save operations to authenticated RPC adapters. */
@@ -71,7 +73,7 @@ type AdminOptions = {
   credentialConfigurations?(): Promise<CredentialConfiguration[]>
   onCredentialDeleted?(id: string): void | Promise<void>
   plan?(input: AdminPlanParams): Promise<{ active: boolean; text: string }>
-  ownHistoryReader?(close: () => void): void
+  ownHistoryReader?(close: () => void | Promise<void>): void
   historyPaths?(signal?: AbortSignal): Promise<readonly string[]>
   historyAuditView?(caller: CallContext): Promise<(HistoryView & { close?(): void }) | undefined>
   workspaces(): Promise<{ items: { path: string; available: boolean }[] }>
@@ -306,8 +308,11 @@ async function webhookSecrets(options: AdminOptions) {
 }
 
 function historyMethods(options: AdminOptions) {
-  const reader = options.ownHistoryReader ? createHistoryDirectoryReader(options.dataDir) : undefined
-  if (reader) options.ownHistoryReader?.(reader.close)
+  const thread = options.ownHistoryReader ? createBundledHistoryThread(options.dataDir) : undefined
+  const reader =
+    options.ownHistoryReader && !thread ? createHistoryDirectoryReader(options.dataDir) : undefined
+  const close = thread?.close ?? reader?.close
+  if (close) options.ownHistoryReader?.(close)
   const auditCalls = new WeakMap<
     object,
     { view?: HistoryView & { close?(): void }; signal: AbortSignal; live(): boolean }
@@ -342,16 +347,26 @@ function historyMethods(options: AdminOptions) {
       const requireCurrent = () => {
         if (options.historyAuditView && !grant?.live()) throw new HistoryIndexError('DENIED')
       }
-      try {
+      const paths = async () => {
         requireCurrent()
         const workspaces = options.historyPaths
           ? await options.historyPaths(grant?.signal)
           : (await options.workspaces()).items.filter((item) => item.available).map((item) => item.path)
         requireCurrent()
+        return workspaces
+      }
+      try {
+        requireCurrent()
         const view = grant?.view
-        const page = await (reader && !view
-          ? reader.search(input, { workspaces })
-          : searchHistoryDirectory(options.dataDir, input, { workspaces, view }))
+        let page: HistoryPage
+        if (thread && !view) page = await thread.search(input, paths, grant?.signal)
+        else {
+          const workspaces = await paths()
+          page =
+            reader && !view
+              ? reader.search(input, { workspaces })
+              : await searchHistoryDirectory(options.dataDir, input, { workspaces, view })
+        }
         requireCurrent()
         return { items: page.items, truncated: page.truncated, ...(page.next ? { next: page.next } : {}) }
       } catch (error) {
