@@ -226,9 +226,11 @@
   /* Hold the action position as the active tab changes. */
   .plugins-page-action-slot {
     display: flex;
+    align-items: center;
     justify-content: end;
     flex: 0 0 10rem;
     inline-size: 10rem;
+    min-block-size: 36px;
   }
   .plugins-page-action-slot > *,
   .plugins-page-action-slot .agh-menu-anchor,

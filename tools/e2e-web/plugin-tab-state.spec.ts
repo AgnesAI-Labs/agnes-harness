@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures.js'
-import { chooseWorkspace, homePage, preferences } from './ui.js'
+import { preferences } from './ui.js'
 
-test('both plugin catalogs keep the toolbar visible and use the light reference colors', async ({
+test('plugin tabs align while both catalogs keep sticky controls and the light reference colors', async ({
   page,
   runtime,
 }) => {
@@ -51,6 +51,29 @@ test('both plugin catalogs keep the toolbar visible and use the light reference 
     scrollport.evaluate((element, position) => {
       element.scrollTop = position
     }, top)
+  const tabTop = async () => (await tablist.boundingBox())?.y ?? -1
+  const installedTabTop = await tabTop()
+  const installedContentTop = (await panel.getByTestId('plugin-browser').boundingBox())?.y ?? -1
+  for (const tab of ['market', 'skills', 'mcp', 'review', 'plugins']) {
+    const button = page.getByRole('tab').filter({ has: page.getByTestId(`plugins-tab-${tab}`) })
+    await button.click()
+    await expect(button).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(tabTop).toBeCloseTo(installedTabTop, 0)
+    if (tab === 'skills') {
+      const selected = page.getByTestId('skills-segment-toolbar').getByRole('tab', { selected: true })
+      const { color, backgroundColor } = await selected.evaluate((element) => {
+        const style = getComputedStyle(element)
+        return { color: style.color, backgroundColor: style.backgroundColor }
+      })
+      await selected.hover()
+      await expect(selected).toHaveCSS('color', color)
+      await expect(selected).toHaveCSS('background-color', backgroundColor)
+    }
+    if (tab === 'skills' || tab === 'mcp' || tab === 'review') {
+      const content = page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)
+      await expect.poll(async () => (await content.boundingBox())?.y).toBeCloseTo(installedContentTop, 0)
+    }
+  }
   for (const tab of ['plugins', 'market']) {
     const catalog = page.locator(`.plugins-page-panel[data-plugin-tab="${tab}"]`)
     if (tab === 'market') {
@@ -87,9 +110,7 @@ test('plugin tabs preserve search and the reading position across pointer and hi
 }) => {
   await page.setViewportSize({ width: 1440, height: 640 })
   await preferences(page, 'zh-CN')
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime, 'zh-CN')
-  await homePage(page, 'plugins', 'market')
+  await page.goto(new URL('/?page=plugins&tab=market', runtime.url).href)
   const home = page.locator('#home-page')
   const installed = page.getByTestId('plugins-tab-plugins')
   const market = page.getByTestId('plugins-tab-market')

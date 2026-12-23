@@ -90,19 +90,25 @@
   }
   /* The catalog controls share one sticky grid row with an opaque backing across both columns. */
   @media (min-width: 1200px) {
-    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) {
+    .plugins-page-tabs {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
       align-items: start;
       column-gap: var(--s16);
       row-gap: var(--s28);
     }
-    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) > .agh-scroll-tabs-viewport {
-      grid-column: 1;
+    .plugins-page-tabs > .agh-scroll-tabs-viewport {
+      grid-column: 1 / -1;
       grid-row: 1;
       margin-bottom: 0;
       min-width: 0;
       z-index: 5;
+    }
+    .plugins-page-tabs > .agh-scroll-tabs-panel {
+      grid-column: 1 / -1;
+    }
+    .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden])) > .agh-scroll-tabs-viewport {
+      grid-column: 1;
     }
     .plugins-page-tabs:has(.plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]):not([hidden]))::after {
       content: "";
@@ -233,6 +239,14 @@
   .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
     flex: 1 1 100%;
     width: 100%;
+  }
+  @media (min-width: 1200px) {
+    .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] {
+      flex-wrap: nowrap;
+    }
+    .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown))) {
+      flex-basis: 0;
+    }
   }
   .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field:is(:focus-within, :has(input:not(:placeholder-shown))) > input {
     padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16));

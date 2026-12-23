@@ -283,7 +283,8 @@
     background: transparent;
     border-color: transparent;
   }
-  .agh-segmented > .agh-segmented-option[data-selected="true"] {
+  .agh-segmented > .agh-segmented-option[data-selected="true"],
+  .agh-segmented > .agh-segmented-option[data-selected="true"]:hover:not(:disabled) {
     border-color: currentColor;
     color: var(--agnes-text-primary);
     font-weight: var(--font-weight-medium);

@@ -123,7 +123,7 @@ Switch tracks share green (`#15803D`) when on and muted gray (`#B1B1B1`) when of
 
 Horizontal page tabs use 54px height, 40px minimum width, 16px padding and an 8px gap on desktop. Text is 14px regular, with medium brand text and a 1px full-width underline on the selected tab. Narrow layouts keep the tab strip scrollable.
 
-Segmented selectors use a neutral track and a filled selection thumb, both with 12px corners and a 2px inset, with 13px regular labels and 13px medium selected labels at desktop size. Inline selectors fit their options, and full-width selectors distribute the available space.
+Segmented selectors use a neutral track and a filled selection thumb, both with 12px corners and a 2px inset, with 13px regular labels and 13px medium selected labels at desktop size. The selected option keeps the same colors on hover. Inline selectors fit their options, and full-width selectors distribute the available space.
 
 Dropdowns and filters use a neutral 1px border at rest. Hover, keyboard focus, and expanded states use a solid 1px brand border without a halo. An applied filter retains the brand border, text, and chevron. Focused text and search fields use the same solid 1px brand border.
 
@@ -258,6 +258,8 @@ The expanded desktop sidebar follows the 288px reference: 16px horizontal gutter
 In the default light theme, sidebar conversation and folder names use `#424656`, and section headings such as Projects use `#888A94`. Conversation names and section headings use 13px regular with 150% line height. Folder names use 13px medium with a 16px line height.
 
 Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. At full desktop width, tabs, filters and search stay at the top of the shared page scrollport over an opaque row on both plugin catalogs. Narrow layouts wrap the existing filters without changing search, switch or menu behavior.
+
+The plugin page reserves the header action height even on tabs without an action. At full desktop width, every tab uses the same gap below the tab strip, including the catalogs with inline filters. Each tab keeps its own scroll position.
 
 Plugin marketplace cards use the same 776px content cap, with three columns at full width and fewer columns as space shrinks. Card insets and both grid gaps are 16px; icon/title gaps are 12px, card section gaps 16px, and capability/version and version/chevron gaps 4px. Existing catalog data, filters, version selection, installation and error actions retain their owners.
 
