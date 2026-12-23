@@ -1,3 +1,4 @@
+import type { ConnectionState } from '@agnes/daemon-foundation/local/endpoint'
 import type { HostSession } from '@agnes/host'
 import {
   type ContentBlock,
@@ -7,19 +8,51 @@ import {
 } from '@agnes/protocol'
 import { sessionReferences } from '@agnes/worker-runtime'
 
-export function callReferences(
+type ReferenceInput = Parameters<typeof sessionReferences>[2]
+type RemoteReferences = {
+  referenceFoldersBinding?: symbol
+  references?: (operation: 'search' | 'resolve', input: unknown, signal?: AbortSignal) => Promise<unknown>
+}
+
+const negotiatedFolders = new WeakMap<ConnectionState, symbol>()
+
+/** Record the worker admitted when this authenticated connection initialized. */
+export function negotiateReferenceFolders(conn: ConnectionState, binding: symbol | undefined): boolean {
+  if (binding === undefined) return false
+  negotiatedFolders.set(conn, binding)
+  return true
+}
+
+export function requireReferenceFolders(
+  conn: ConnectionState,
+  session: HostSession,
+  binding: symbol | undefined,
+): void {
+  const remote = session as unknown as RemoteReferences
+  if (
+    binding === undefined ||
+    negotiatedFolders.get(conn) !== binding ||
+    remote.referenceFoldersBinding !== binding ||
+    typeof remote.references !== 'function'
+  )
+    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' })
+}
+
+export async function callReferences(
   session: HostSession,
   operation: 'search' | 'resolve',
-  input: unknown,
+  input: ReferenceInput,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const remote = session as unknown as {
-    references?: (operation: string, input: unknown, signal?: AbortSignal) => Promise<unknown>
-  }
+  const remote = session as unknown as RemoteReferences
   const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : undefined
-  return remote.references
+  const result = remote.references
     ? remote.references(operation, input, bounded)
-    : sessionReferences(session, operation, input as string | ReferenceSelection[], bounded)
+    : sessionReferences(session, operation, input, bounded)
+  if (typeof input === 'string' || Array.isArray(input)) return result
+  const combined = await result
+  bounded?.throwIfAborted()
+  return combined
 }
 
 /** Client text cannot forge a receipt. Only backend-resolved blocks acquire reference metadata. */

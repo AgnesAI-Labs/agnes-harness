@@ -10,8 +10,9 @@ import {
   type ResolvedProfile,
   sha256hex,
 } from '@agnes/host'
+import { META_KEY, type SessionReferenceSearchResult } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
 import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
@@ -52,6 +53,7 @@ function buildProfile(dataDir: string): ResolvedProfile {
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const step of cleanup.splice(0)) step()
 })
 const tempDir = (prefix: string): string => {
@@ -81,6 +83,12 @@ it('forks a session into one that can read an added directory, leaving the paren
   mkdirSync(join(extra, 'lib'))
   const secret = join(extra, 'lib', 'note.txt')
   writeFileSync(secret, 'library-marker-7341')
+  mkdirSync(join(workspace, 'src'))
+  for (let n = 0; n < 41; n++) {
+    const suffix = String(n).padStart(2, '0')
+    mkdirSync(join(workspace, 'src', `match-${suffix}`))
+    if (n < 21) writeFileSync(join(workspace, 'src', `match-${suffix}.txt`), 'reference')
+  }
   const profile = buildProfile(dir)
   const profileFile = join(dir, 'profile.json')
   writeFileSync(profileFile, JSON.stringify(profile))
@@ -88,6 +96,7 @@ it('forks a session into one that can read an added directory, leaving the paren
   const tables = adaptHostTables(storage.tables('@agnes/daemon'))
   process.env.AGNES_FAKE_WORKER_READ = '1'
   process.env.AGNES_FAKE_WORKER_TURNS = '4'
+  vi.stubEnv('AGNES_FAKE_WORKER_REFERENCES', '1')
   const sup = await startSupervisor({
     config: configFor(dir),
     profile,
@@ -105,8 +114,50 @@ it('forks a session into one that can read an added directory, leaving the paren
     transport: localSdkTransport(sup.socketPath),
     journal: memoryJournal('fork-dir-e2e'),
   })
+  const connectedClient = () =>
+    createClient({ transport: localSdkTransport(sup.socketPath), journal: memoryJournal('folder-browse') })
+  const connected = connectedClient()
+  const recovered = connectedClient()
   try {
+    const getCapabilities = async (client: typeof sdk) =>
+      (await client.initialize()).capabilities._meta as
+        | Record<string, { sessionReferenceFolders?: unknown }>
+        | undefined
+    const cold = (await getCapabilities(sdk))?.[META_KEY]
+    console.info('Folder capability on the first connection:', cold?.sessionReferenceFolders === true)
     const parent = await sdk.session.new({ cwd: workspace })
+    const params = { sessionId: parent.id, query: 'file src/match-' }
+    const search = '_agnes/v1/session.references.search'
+    const combined = { ...params, includeFolders: true }
+    if (cold?.sessionReferenceFolders !== true) {
+      await expect(sdk.call(search, combined)).rejects.toMatchObject({
+        data: { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' },
+      })
+    }
+    expect(await getCapabilities(connected)).toMatchObject({ [META_KEY]: { sessionReferenceFolders: true } })
+    const legacy = await connected.call<SessionReferenceSearchResult>(search, params)
+    expect(legacy.items).toHaveLength(20)
+    expect(legacy.truncated).toBe(true)
+    expect(legacy).not.toHaveProperty('folders')
+    const oldBrowse = await connected.call<{ entries: { kind: string; name: string }[] }>(
+      '_agnes/v1/session.workspace.browse',
+      { sessionId: parent.id, path: 'src' },
+    )
+    const paths = oldBrowse.entries
+      .filter((entry) => entry.kind === 'directory' && entry.name.startsWith('match-'))
+      .map((entry) => `src/${entry.name}`)
+    expect(paths).toHaveLength(41)
+    const expected = { ...legacy, folders: { paths: paths.slice(0, 40), truncated: true } }
+    await expect(connected.call(search, combined)).resolves.toEqual(expected)
+    await expect(
+      connected.call('_agnes/v1/session.references.searchCancelable', { ...combined, requestId: 'browse' }),
+    ).resolves.toEqual(expected)
+    writeFileSync(join(workspace, '.gitignore'), 'src/match-00/\n')
+    await expect(connected.call(search, combined)).resolves.toEqual({
+      ...legacy,
+      folders: { paths: paths.slice(1), truncated: false },
+    })
+
     await expect(parent.prompt('first turn')).resolves.toMatchObject({ reason: 'completed' })
     const { timeline } = await parent.projectUIOpening({ surface: 'tui' })
     const at = timeline.turns.findLast((t) => t.forkable && t.endSeq !== undefined)?.endSeq
@@ -156,6 +207,28 @@ it('forks a session into one that can read an added directory, leaving the paren
     expect(log[0]?.text).toContain('library-marker-7341')
     expect(log[1]).toMatchObject({ isError: false, text: 'FS_ERROR:E_FS_DENIED' })
 
+    expect(sup.retireSharedWorkerNow()).toBe(true)
+    const unavailable = { data: { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' } }
+    await expect(connected.call(search, combined)).rejects.toMatchObject({
+      data: { code: expect.any(String) },
+    })
+    const resumed = await recovered.session.new({ cwd: workspace, sessionKey: 'folder-replacement' })
+    const reopenedBrowse = { ...combined, sessionId: resumed.id }
+    // Creating a session can start the replacement after initialize, so negotiate on a new connection.
+    const replacement = connectedClient()
+    try {
+      expect(await getCapabilities(replacement)).toMatchObject({
+        [META_KEY]: { sessionReferenceFolders: true },
+      })
+      await expect(connected.call(search, reopenedBrowse)).rejects.toMatchObject(unavailable)
+      await expect(replacement.call(search, reopenedBrowse)).resolves.toEqual({
+        ...legacy,
+        folders: { paths: paths.slice(1), truncated: false },
+      })
+    } finally {
+      await replacement.close()
+    }
+
     const empty = { q: { text: 'no-match' } }
     await expect(sdk.session.list(empty)).resolves.toEqual({ items: [] })
     tables.table('session_principal_ownership').exec(
@@ -166,6 +239,8 @@ it('forks a session into one that can read an added directory, leaving the paren
     for (const params of [empty, { cursor: 'bad' }])
       await expect(sdk.session.list(params)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
   } finally {
+    await recovered.close()
+    await connected.close()
     await sdk.close()
     await sup.close()
     storage.close()

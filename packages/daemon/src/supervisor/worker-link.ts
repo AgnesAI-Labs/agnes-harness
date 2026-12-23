@@ -60,6 +60,7 @@ export const sessionOpenFrame = (opts: SessionOpenParams): SessionOpenParams => 
 
 export type WorkerCommandOptions = {
   historySignal?: AbortSignal
+  signal?: AbortSignal
   timeoutMs?: number
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
 }
@@ -99,6 +100,10 @@ export class WorkerSessionChannel {
 
   get alive(): boolean {
     return !this.closed && this.worker.alive
+  }
+
+  get referenceFoldersBinding(): symbol | undefined {
+    return this.alive ? this.worker.referenceFoldersBinding : undefined
   }
 
   command(
@@ -165,9 +170,25 @@ export class WorkerLink {
   >()
   private nextId = 1
   alive = true
+  private admittedReferenceFolders: symbol | undefined
   private readonly exitHandlers: Array<() => void> = []
   private readonly frameChains = new Map<string, Promise<void>>()
   private readonly failedSessions = new Set<string>()
+
+  /** Publish capabilities from the hello verified by the pool after boot admission. */
+  admit(hello: WorkerHello): this {
+    if (
+      hello.workerKey === '@shared' &&
+      hello.workerKind === 'session' &&
+      hello.sessionReferenceFolders === true
+    )
+      this.admittedReferenceFolders ??= Symbol()
+    return this
+  }
+
+  get referenceFoldersBinding(): symbol | undefined {
+    return this.alive ? this.admittedReferenceFolders : undefined
+  }
 
   constructor(
     private readonly socket: Duplex,
@@ -610,10 +631,15 @@ export class WorkerLink {
     options: WorkerCommandOptions,
   ): Promise<unknown> {
     if (!this.alive) return Promise.reject(new Error('worker link closed'))
+    const requestSignal = options.signal
+    if (requestSignal?.aborted) return Promise.reject(requestSignal.reason)
     const requestId = `s${this.nextId++}`
     const signal = options.historySignal
     const cancel = () => {
       if (this.alive && sessionKey) this.send({ kind: 'session.open.cancel', requestId, sessionKey })
+    }
+    const cancelCommand = () => {
+      this.settle(requestId, (pending) => pending.reject(requestSignal?.reason))
     }
     const result = new Promise<unknown>((resolve, reject) => {
       const pending: {
@@ -635,11 +661,15 @@ export class WorkerLink {
         }, options.timeoutMs)
         pending.timer.unref()
       }
+      requestSignal?.addEventListener('abort', cancelCommand, { once: true })
       this.send({ kind: 'command', requestId, ...(sessionKey ? { sessionKey } : {}), method, params })
       signal?.addEventListener('abort', cancel, { once: true })
       if (signal?.aborted) cancel()
     })
-    return result.finally(() => signal?.removeEventListener('abort', cancel))
+    return result.finally(() => {
+      signal?.removeEventListener('abort', cancel)
+      requestSignal?.removeEventListener('abort', cancelCommand)
+    })
   }
 
   close(reason: string): void {

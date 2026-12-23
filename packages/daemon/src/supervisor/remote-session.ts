@@ -5,6 +5,7 @@ import { FEEDBACK_PROVIDER_ID, type HostSession } from '@agnes/host'
 import {
   type Actor,
   type EventEnvelope,
+  rpcError,
   type SessionToolFilter,
   VOICE_LINK_TIMEOUT_MS,
 } from '@agnes/protocol'
@@ -27,6 +28,7 @@ export const REGISTER_CACHE_EVENT_TYPES: readonly string[] = ['budget.state']
 
 /** How long a viewer's live previews may wait on a worker's snapshot. */
 export const PREVIEW_SNAPSHOT_TIMEOUT_MS = 2_000
+const REFERENCE_ABORT_TIMEOUT_MS = 10_000
 
 /**
  * A core `Session`-shaped subset a worker-backed session exposes to daemon's in-process RPC
@@ -264,18 +266,37 @@ export class RemoteSession {
     return this.link.command('undo', input)
   }
 
+  get referenceFoldersBinding(): symbol | undefined {
+    return this.link.referenceFoldersBinding
+  }
+
   async references(operation: 'search' | 'resolve', input: unknown, signal?: AbortSignal): Promise<unknown> {
     signal?.throwIfAborted()
+    const combined =
+      operation === 'search' &&
+      typeof input === 'object' &&
+      input !== null &&
+      'includeFolders' in input &&
+      input.includeFolders === true
+    if (combined && this.referenceFoldersBinding === undefined)
+      throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' })
     const runId = signal ? `reference:${randomUUID()}` : undefined
     const abort = () => {
-      if (runId) void this.link.command('abort', { runId }).catch(() => undefined)
+      if (runId)
+        void this.link
+          .command('abort', { runId }, combined ? { timeoutMs: REFERENCE_ABORT_TIMEOUT_MS } : undefined)
+          .catch(() => undefined)
     }
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      return await this.link.command('references', { operation, input, ...(runId ? { runId } : {}) })
+      return await this.link.command(
+        'references',
+        { operation, input, ...(runId ? { runId } : {}) },
+        combined && signal ? { signal } : undefined,
+      )
     } finally {
       signal?.removeEventListener('abort', abort)
-      abort()
+      if (!combined) abort()
     }
   }
 

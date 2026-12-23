@@ -5,6 +5,7 @@ import { type PermissionContext, permissionEffectAdmission, rpcError } from '@ag
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { SharedSessionChannel } from '../../worker-runtime/src/shared-session-channel.js'
 import { encodeFrame } from '../src/supervisor/framing.js'
+import { RemoteSession } from '../src/supervisor/remote-session.js'
 import { WorkerLink } from '../src/supervisor/worker-link.js'
 import { closeUnpublishedSession, fenceWorker } from '../src/supervisor/worker-process-exit.js'
 
@@ -136,6 +137,80 @@ describe('WorkerLink command settlement', () => {
     )
     await expect(command).rejects.toThrow('session mismatch')
     expect(link.alive).toBe(true)
+  })
+
+  it('keeps legacy reference input and cancels only the combined worker command', async () => {
+    const { link, socket } = setup()
+    const key = 'session-a'
+    const channel = link.session(key, {
+      binding: {
+        version: 1,
+        sessionKey: key,
+        workspaceId: 'a'.repeat(64),
+        revision: 1,
+        canonicalRoot: '/workspace',
+      },
+    })
+    const reply = (requestId: string, result: unknown) =>
+      socket.emit('data', encodeFrame({ kind: 'reply', sessionKey: key, requestId, result }))
+    reply('s1', { sessionKey: key, writerRunId: 'writer', generation: 1, lastSeq: 0 })
+    await channel.hello
+    const remote = new RemoteSession(key, 'writer', 1, channel, '/workspace')
+    const input = { query: 'file src/', includeFolders: true }
+    const legacy = { items: [], truncated: false }
+    const folders = { ...legacy, folders: { paths: ['src/sub'], truncated: false } }
+    await expect(remote.references('search', input)).rejects.toMatchObject({
+      data: { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' },
+    })
+    const legacySearch = remote.references('search', input.query)
+    const frame = (index: number) =>
+      JSON.parse(String(socket.writes[index])) as {
+        method: string
+        requestId: string
+        sessionKey: string
+        params: Record<string, unknown>
+      }
+    const legacyRequest = frame(1)
+    expect(legacyRequest).toMatchObject({ method: 'references', params: { input: input.query } })
+
+    socket.emit(
+      'data',
+      encodeFrame({
+        kind: 'hello',
+        token: 'token',
+        workerKey: '@shared',
+        workerKind: 'session',
+        workerGeneration: 1,
+        profileHash: 'profile',
+        sessionReferenceFolders: true,
+      }),
+    )
+    const hello = await link.hello
+    expect(remote.referenceFoldersBinding).toBeUndefined()
+    link.admit(hello)
+    const controller = new AbortController()
+    const combined = remote.references('search', input, controller.signal)
+    const searchRequest = frame(2)
+    const runId = searchRequest.params.runId
+    expect(searchRequest).toMatchObject({
+      method: 'references',
+      sessionKey: key,
+      params: { input, runId: expect.stringMatching(/^reference:/) },
+    })
+    controller.abort()
+    const cancellation = frame(3)
+    expect(cancellation).toMatchObject({ method: 'abort', sessionKey: key, params: { runId } })
+    await expect(combined).rejects.toMatchObject({ name: 'AbortError' })
+    reply(searchRequest.requestId, folders)
+    reply(cancellation.requestId, {})
+    reply(legacyRequest.requestId, legacy)
+    await expect(legacySearch).resolves.toEqual(legacy)
+    expect(socket.writes.slice(2).map((_, index) => frame(index + 2).method)).toEqual(['references', 'abort'])
+
+    const disconnected = remote.references('search', input)
+    socket.emit('close')
+    await expect(disconnected).rejects.toThrow('worker link closed')
+    expect(remote.referenceFoldersBinding).toBeUndefined()
   })
 
   it('routes logs by their frame session and rejects a session frame without a key', async () => {

@@ -506,7 +506,7 @@ export class WorkerPool {
           // A worker that exits before reading the gate resets the pipe on Linux (ECONNRESET). Its
           // exit is handled on its own; unheard, the stream error would crash the daemon.
           gate?.on('error', () => undefined).end('start\n')
-          slot.link = link
+          slot.link = link.admit(h)
           link.onExit(() => {
             this.o.runtimeDelivery?.workerExited(slot.generation)
             if (slot.link === link) slot.link = undefined

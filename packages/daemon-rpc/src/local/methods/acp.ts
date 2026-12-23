@@ -24,6 +24,7 @@ import {
   fromAcpPrompt,
   type HarnessMeta,
   type Inbox,
+  META_KEY,
   publicErrorCode,
   type RpcError,
   rpcError,
@@ -41,7 +42,7 @@ import { authenticatedInputActor, unattendedActor } from '../delivered-by.js'
 import { createFollowUpRunner } from '../follow-up-runner.js'
 import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
-import { resolvePromptReferences } from '../references.js'
+import { negotiateReferenceFolders, resolvePromptReferences } from '../references.js'
 import { createSessionWithAdmission, type InternalSessionOrigin } from '../session-create.js'
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
@@ -57,6 +58,8 @@ import { throwWorkspaceRpcError } from './workspaces.js'
 
 export type LocalContext = {
   sessionPromptTitles?: boolean
+  /** Opaque identity of the currently admitted session worker with folder search support. */
+  referenceFoldersBinding?: () => symbol | undefined
   profileFeatures?: readonly string[]
   host: Host
   registry: Registry<SessionEntry>
@@ -105,9 +108,8 @@ export type LocalContext = {
   continueFollowUps?: ReturnType<typeof createFollowUpRunner>
 }
 
-const HARNESS = 'ai.agnes.harness'
 const pocket = (o: unknown): Record<string, unknown> =>
-  (o as { _meta?: Record<string, Record<string, unknown>> } | undefined)?._meta?.[HARNESS] ?? {}
+  (o as { _meta?: Record<string, Record<string, unknown>> } | undefined)?._meta?.[META_KEY] ?? {}
 
 /**
  * The event classes a `session/load` replays: what a reopened transcript is made of. `tool/call` is
@@ -610,13 +612,14 @@ export function registerAcp(
     // is a no-op on the credentialed path and the only path that reaches it when there is no gate.
     const clientId = pocket(params).clientId
     if (typeof clientId === 'string') c.conn.clientId = clientId
+    const referenceFolders = negotiateReferenceFolders(c.conn, cx.referenceFoldersBinding?.())
     return {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
         ...(cx.workspaces.admitsExtraRoots ? { sessionCapabilities: { additionalDirectories: {} } } : {}),
         _meta: {
-          'ai.agnes.harness': {
+          [META_KEY]: {
             hardTurnBudget: true,
             turnMaxSteps: true,
             turnTimeLimit: true,
@@ -624,6 +627,7 @@ export function registerAcp(
             unattendedRefusal: true,
             sessionOpen: true,
             sessionLoadPreparation: true,
+            ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,
@@ -815,9 +819,9 @@ export function registerAcp(
       return {
         stopReason: toAcpStopReason(out.reason as Exclude<TurnEndReason, 'error'>),
         _meta: {
-          [HARNESS]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
+          [META_KEY]: { phase: 'terminalQuiescence', turnEnd: { reason: out.reason } },
           ...(out.error
-            ? { [`${HARNESS}.turnError`]: { code: out.error.code, message: out.error.message } }
+            ? { [`${META_KEY}.turnError`]: { code: out.error.code, message: out.error.message } }
             : {}),
         },
       }

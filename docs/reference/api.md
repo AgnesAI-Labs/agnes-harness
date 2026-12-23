@@ -174,11 +174,13 @@ Without `sidebar`, the server checks session ownership for the signed-in account
 
 ## Workspace folders in reference search
 
-`_agnes/v1/session.references.search` takes `{ sessionId, query }`, and `_agnes/v1/session.references.searchCancelable` also requires `requestId`. For a file browse query, send `includeFolders: true` only if `initialize` on the current connection reports `agentCapabilities._meta['ai.agnes.harness'].sessionReferenceFolders === true`. Omit the field for ordinary searches. Both methods reject other values with `INVALID_PARAMS`.
+`_agnes/v1/session.references.search` takes `{ sessionId, query }`, and `_agnes/v1/session.references.searchCancelable` also requires `requestId`. For a file browse query, send `includeFolders: true` only if `initialize` on the current connection reports `agentCapabilities._meta['ai.agnes.harness'].sessionReferenceFolders === true`. Omit the field for ordinary searches. Both methods reject other values of `includeFolders` with `INVALID_PARAMS`. With folder results enabled, they also reject queries outside file browsing.
 
 Both methods still return `items` and `truncated` for reference candidates. A supported, explicitly selected browse returns `folders: { paths, truncated }` alongside them, including an empty `paths` array when there are no matches. `paths` contains up to 40 nonempty slash-separated paths relative to the current workspace, with a daemon limit of 4096 UTF-16 code units per path. `folders.truncated` reports clipping of directory results independently of the top-level `truncated`. Both fields within `folders` are required, and the object is closed to extra fields.
 
-The current daemon omits `sessionReferenceFolders` and rejects folder selection with `SEMANTIC_REJECTED` and `data.code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE'` after checking session ownership. Use the separate search and `_agnes/v1/session.workspace.browse` calls only if the connection is known to lack the capability before sending the search. On a supporting connection, treat a missing `folders` field as a protocol failure. Surface refusals, cancellations and connection failures from the selected call directly.
+The daemon advertises this capability when its shared session worker is ready and declares support. A connection initialized before that worker is ready, or with an older worker, may omit the capability. Use the separate search and `_agnes/v1/session.workspace.browse` calls only if the connection is known to lack the capability before sending the search.
+
+For a combined request, the daemon checks ownership for both search and workspace browsing, then rechecks both before releasing results. The response is bound to the session and worker authorized for the request. A request without matching negotiation can fail with `SEMANTIC_REJECTED` and `data.code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE'`. After a worker replacement, initialize a new connection to negotiate support again. Treat a missing `folders` field as a protocol failure. Surface refusals, cancellations and connection failures directly.
 
 ## Session bookmarks
 

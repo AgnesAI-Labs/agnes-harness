@@ -8,7 +8,7 @@ import {
 } from '@agnes/daemon-foundation/storage/session-ownership'
 import { withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
 import { sessionKey as canonicalSessionKey } from '@agnes/host'
-import type { EventEnvelope } from '@agnes/protocol'
+import { type EventEnvelope, META_KEY } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { registerSessionList } from '../src/local/methods/session-list.js'
@@ -189,8 +189,17 @@ describe('authenticated session ownership RPC guard', () => {
       identity: { principalId: 'other-principal', authKind: 'jwt', credentialKind: 'jwt' },
     })
     try {
-      for (const endpoint of [owner, reconnect, stranger])
-        await expect(endpoint.handle(initialize)).resolves.toMatchObject({ result: { protocolVersion: 1 } })
+      for (const endpoint of [owner, reconnect, stranger]) {
+        const handshake = await endpoint.handle(initialize)
+        expect(handshake).toMatchObject({ result: { protocolVersion: 1 } })
+        expect(handshake).not.toHaveProperty([
+          'result',
+          'agentCapabilities',
+          '_meta',
+          META_KEY,
+          'sessionReferenceFolders',
+        ])
+      }
       const created = (await owner.handle({
         jsonrpc: '2.0',
         id: 2,
@@ -226,6 +235,15 @@ describe('authenticated session ownership RPC guard', () => {
         { method: '_agnes/v1/session.deliverables', params: { sessionId } },
         { method: '_agnes/v1/session.navigationCards', params: { sessionId } },
         { method: '_agnes/v1/session.workspace.list', params: { sessionId } },
+        { method: '_agnes/v1/session.workspace.browse', params: { sessionId } },
+        {
+          method: '_agnes/v1/session.references.search',
+          params: { sessionId, query: '', includeFolders: true },
+        },
+        {
+          method: '_agnes/v1/session.references.searchCancelable',
+          params: { sessionId, query: '', includeFolders: true, requestId: 'stranger-reference' },
+        },
         { method: '_agnes/v1/session.workspace.changes', params: { sessionId } },
         { method: '_agnes/v1/session.workspace.read', params: { sessionId, path: 'report.md' } },
         { method: '_agnes/v1/session.undo.preview', params: { sessionId } },

@@ -182,6 +182,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   // The ledger workers decide create-or-resume by; this read reaches it only under the default persistence.
   const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
+    referenceFoldersBinding: () => state.pool.businessWorker()?.link.referenceFoldersBinding,
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
       activationBarrier,
