@@ -1,5 +1,6 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import { type createSqliteStorage, readStoredSessionView, type ScanRead } from '@agnes/host'
+import { createSqliteStorage, readStoredSessionView, type ScanRead } from '@agnes/host'
+import { daemonArtifactHistoryStamp } from '@agnes/host/internal/daemon-artifact-history-stamp'
 import {
   type EventEnvelope,
   type RequestHeader,
@@ -18,6 +19,34 @@ export type SessionViewRead = (
   sessionId: string,
   options: { maxNodes?: number; signal?: AbortSignal },
 ) => Promise<unknown>
+
+type SessionFactRead = (sessionId: string) => ScanRead<EventEnvelope>
+type SqliteStorage = ReturnType<typeof createSqliteStorage>
+const defaultArtifactHistoryStorage = new WeakMap<SessionFactRead, SqliteStorage>()
+
+function sqliteSessionFactRead(storage: SqliteStorage): SessionFactRead {
+  return (key) => (query) => storage.scan(key, query)
+}
+
+/** Only opening the built-in ledger can associate its own fresh reader with its storage. */
+export function openDefaultSessionLedger(options: Parameters<typeof createSqliteStorage>[0]) {
+  const storage = createSqliteStorage(options)
+  const sessionFactRead = sqliteSessionFactRead(storage)
+  defaultArtifactHistoryStorage.set(sessionFactRead, storage)
+  return { storage, sessionFactRead }
+}
+
+/** An invalidation hint for this exact reader and child. Host also fences scan and connection reuse. */
+export function artifactHistoryStamp(read: SessionFactRead, childKey: string): symbol | undefined {
+  const storage = defaultArtifactHistoryStorage.get(read)
+  return storage && daemonArtifactHistoryStamp(storage, childKey)
+}
+
+/** A reader borrowed from a different assembly may still scan, but cannot supply a stamp here. */
+export function sessionFactReadForStorage(read: SessionFactRead, storage?: SqliteStorage): SessionFactRead {
+  const source = defaultArtifactHistoryStorage.get(read)
+  return source && source !== storage ? (key) => read(key) : read
+}
 
 const MAX_RETAINED_ARTIFACT_ROOTS = 4096
 const MAX_SINGLE_EVENT_BYTES = 16 * 1024 * 1024 + 65_536
@@ -106,9 +135,7 @@ function compactArtifactHistoryEnvelopes(
 }
 
 /** Bounded, read-only roots from the daemon-owned ledger; never opens a worker or writer lease. */
-export function artifactHistoryReader(
-  read: (sessionId: string) => ScanRead<EventEnvelope>,
-): TrustedArtifactHistory {
+export function artifactHistoryReader(read: SessionFactRead): TrustedArtifactHistory {
   return Object.freeze({
     async read(sessionId, laneId, signal) {
       const scan = read(sessionId)
@@ -197,12 +224,13 @@ export function artifactHistoryReader(
  */
 export function storageReads(
   o: {
-    sessionFactRead?: (sessionId: string) => ScanRead<EventEnvelope>
+    sessionFactRead?: SessionFactRead
     sessionViewRead?: SessionViewRead
     profile: { persistence?: unknown }
   },
-  storage: ReturnType<typeof createSqliteStorage>,
-): { sessionFactRead: (sessionId: string) => ScanRead<EventEnvelope>; sessionViewRead?: SessionViewRead } {
+  storage: SqliteStorage,
+  defaultFactRead?: SessionFactRead,
+): { sessionFactRead: SessionFactRead; sessionViewRead?: SessionViewRead } {
   const sessionViewRead =
     o.sessionViewRead ??
     (o.profile.persistence === undefined
@@ -210,7 +238,9 @@ export function storageReads(
           readStoredSessionView(storage, key, options)
       : undefined)
   return {
-    sessionFactRead: o.sessionFactRead ?? ((key) => (query) => storage.scan(key, query)),
+    sessionFactRead: o.sessionFactRead
+      ? sessionFactReadForStorage(o.sessionFactRead)
+      : (defaultFactRead ?? sqliteSessionFactRead(storage)),
     ...(sessionViewRead ? { sessionViewRead } : {}),
   }
 }

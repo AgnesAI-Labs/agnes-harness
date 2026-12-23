@@ -43,7 +43,7 @@ import { acquireOwnerLock } from './owner-lock.js'
 import { createProfileInspection } from './profile-inspection.js'
 import { openDaemonLogs } from './runtime-log.js'
 import { canonicalPath, daemonProfileLoader, resolveDaemonProfile, resolveDaemonScope } from './scope.js'
-import { storageReads } from './session-reads.js'
+import { openDefaultSessionLedger, sessionFactReadForStorage, storageReads } from './session-reads.js'
 import { prepareDaemonSocketPaths, removeDaemonSocketFallback } from './socket-paths.js'
 import { watchWindowsStopRequest } from './stop-request.js'
 import { adaptHostTables } from './storage-adapters.js'
@@ -84,6 +84,10 @@ export async function startSupervisor(
 }> {
   const workerEntry = o.workerEntry
   if (workerEntry === undefined) throw new Error('supervisor requires a worker executable entry')
+  if (o.sessionFactRead) {
+    const sessionFactRead = sessionFactReadForStorage(o.sessionFactRead, ownership?.storage)
+    if (sessionFactRead !== o.sessionFactRead) o = { ...o, sessionFactRead }
+  }
   prepareDaemonSocketPaths(o.config)
   if (o.profile.adapters?.secrets?.kind === 'file') secretsDirectory(o.profile, o.config)
   const composition = o.profile.composition
@@ -236,13 +240,21 @@ export async function startProductionSupervisor(
     })
     const stopDiagnostics = installDiagnosticJournal(o.config.home ?? o.config.dataDir)
     lifetime.own({ dispose: stopDiagnostics })
-    const storage = (deps.createStorage ?? createSqliteStorage)({
+    const storageOptions = {
       file: join(o.config.dataDir, 'sessions.db'),
       tablesDir: join(o.config.dataDir, 'tables'),
       ...(o.clock ? { clock: o.clock } : {}),
-    })
+    }
+    const defaultLedger =
+      deps.createStorage === undefined &&
+      deps.start === undefined &&
+      o.sessionFactRead === undefined &&
+      o.profile.persistence === undefined
+        ? openDefaultSessionLedger(storageOptions)
+        : undefined
+    const storage = defaultLedger?.storage ?? (deps.createStorage ?? createSqliteStorage)(storageOptions)
     lifetime.own({ dispose: () => storage.close() })
-    const reads = storageReads(o, storage)
+    const reads = storageReads(o, storage, defaultLedger?.sessionFactRead)
     const telemetry = o.telemetry ?? (await openProductionTelemetry(o, home, reads.sessionFactRead, storage))
     lifetime.own({ dispose: telemetry.dispose })
     const supervisor = await (deps.start ?? startSupervisor)(
