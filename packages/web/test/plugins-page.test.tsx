@@ -461,6 +461,8 @@ it('groups marketplace releases and opens or installs the selected release', asy
     integrity: 'sha256-' + 'a'.repeat(64),
     license: 'MIT',
     contributions: [],
+    provides: ['tool'],
+    metadata: { displayName: 'Panel', summary: 'A panel', description: 'A panel' },
     compatibility: 'supported',
     sourceId: 'local',
     retrievedAt: '2026-10-14T00:00:00Z',
@@ -524,6 +526,7 @@ it('groups marketplace releases and opens or installs the selected release', asy
     flushSync(() => root.render(createElement(MarketTab, { view, t: (key) => key })))
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
     expect(host.textContent).not.toContain('Hidden example')
+    expect(host.querySelector('[data-testid="market-card"] footer .agh-meta')?.textContent).toBe('Tools:')
     const combo = host.querySelector(
       '[data-testid="market-card"] footer [data-testid="plugin-version-picker"] [role="combobox"]',
     )

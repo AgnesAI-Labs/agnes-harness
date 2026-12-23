@@ -56,7 +56,7 @@ Marketplace gallery cards use **16px padding on all four sides** and **16px hori
 
 Plugin-page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars; shared search-field semantics and responsive wrapping stay intact.
 
-In marketplace card footers, capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
+In marketplace card footers, capability and version labels use 12px text. A localized colon follows the capability label when present. Capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
 
 Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-dialog-inset` (20px by default), used by shared Dialog content/close controls and by the native settings shell through `--settings-gutter`. Settings navigation uses 16px horizontal item padding with 2px gaps; shared settings rows and values use 8px icon/text/chevron gaps. Other consumers of these shared components inherit the spacing. Preserve each dialog’s supported size and responsive presentation; the layered settings frame remains 640 × 560px.
 
