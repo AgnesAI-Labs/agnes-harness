@@ -5,7 +5,6 @@ import {
   draftFeedbackSkill,
   FEEDBACK_PROVIDER_ID,
   type Host,
-  HostError,
   type HostSession,
   manageMemory,
   outwardCheckpointEnforced,
@@ -34,7 +33,7 @@ import { projectSessionHistory } from './history-read-access.js'
 import type { McpRowChange, McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
-import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
+import { isProfileCommand, profileServiceCommand } from './profile-commands.js'
 import { sessionProviderSelections } from './provider-selections.js'
 import { RECORD_READ_COMMANDS, recordReadCommand } from './record-read-commands.js'
 import { commandReferences } from './references.js'

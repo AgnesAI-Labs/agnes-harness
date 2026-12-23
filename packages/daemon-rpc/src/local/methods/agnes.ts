@@ -14,7 +14,6 @@ import type {
 import { checkPermissionTurn } from '@agnes/daemon-foundation/registry'
 import type { TicketPort } from '@agnes/daemon-foundation/storage/lister'
 import type { SidebarSessionPort } from '@agnes/daemon-foundation/storage/sidebar-sessions'
-import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
 import {
   ActivationInProgressError,
   payloadOnlyRoutes,
@@ -40,7 +39,6 @@ import {
   publicRejectionRpc,
   rpcError,
   type SessionAttachParams,
-  type ThinkingLevel,
   type UINode,
   type UIProjectionNodeChange,
   type UITimeline,
