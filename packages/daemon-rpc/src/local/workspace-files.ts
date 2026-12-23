@@ -5,14 +5,16 @@ import {
   type SessionReferenceCancelParams,
   type SessionReferenceSearchCancelableParams,
   type SessionReferenceSearchParams,
+  type SessionWorkspaceChangesParams,
 } from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
   registerWorkspaceReadCancellation,
-  type WorkspaceFileSession,
+  type WorkspaceReadSession,
   type WorkspaceSessionSource,
-  workspaceReadMethods,
+  workspaceChangesMethod,
+  workspaceFileReadMethods,
   workspaceReadModes,
   workspaceReadRequestId,
 } from './workspace-read-cancellation.js'
@@ -101,31 +103,40 @@ export function registerWorkspaceFiles(
     return {}
   })
   const cancellableRead = registerWorkspaceReadCancellation(ep, cx, requireOwner)
-  ep.register('_agnes/v1/session.workspace.changes', async (params, call) => {
-    const p = params as {
-      sessionId: string
-      scope?: 'session' | 'turn'
-      path?: string
-      expectedRevision?: string
+  ep.register(`_agnes/v1/${workspaceChangesMethod}`, async (params, call) => {
+    const { sessionId, ...input } = params as SessionWorkspaceChangesParams
+    requireOwner(workspaceChangesMethod, sessionId, call)
+    const requestId = workspaceReadRequestId(sessionId, call)
+    const session = cx.registry.require(sessionId).session as WorkspaceReadSession
+    if (requestId !== undefined) {
+      const dispatch =
+        typeof session.workspaceChanges === 'function'
+          ? session.workspaceChanges.bind(session, input)
+          : undefined
+      return cancellableRead(workspaceChangesMethod, session, sessionId, requestId, call, dispatch)
     }
-    requireOwner('session.workspace.changes', p.sessionId, call)
-    const session = cx.registry.require(p.sessionId).session
-    const { sessionId, ...input } = p
-    const remote = session as unknown as { workspaceChanges?: (request: typeof input) => Promise<unknown> }
-    return remote.workspaceChanges ? remote.workspaceChanges(input) : sessionWorkspaceChanges(session, input)
+    return session.workspaceChanges
+      ? session.workspaceChanges(input)
+      : sessionWorkspaceChanges(session, input)
   })
-  for (const method of workspaceReadMethods) {
+  for (const method of workspaceFileReadMethods) {
     const { operation, browse } = workspaceReadModes[method]
     ep.register(`_agnes/v1/${method}`, async (params, call) => {
       const p = params as { sessionId: string; path?: string }
       requireOwner(method, p.sessionId, call)
       const requestId = workspaceReadRequestId(p.sessionId, call)
-      const session = cx.registry.require(p.sessionId).session as WorkspaceFileSession
-      if (requestId !== undefined)
-        return cancellableRead(method, session, p.sessionId, p.path ?? '', requestId, call)
+      const session = cx.registry.require(p.sessionId).session as WorkspaceReadSession
+      const path = p.path ?? ''
+      if (requestId !== undefined) {
+        const dispatch =
+          typeof session.workspaceFiles === 'function'
+            ? session.workspaceFiles.bind(session, operation, path, browse)
+            : undefined
+        return cancellableRead(method, session, p.sessionId, requestId, call, dispatch)
+      }
       return session.workspaceFiles
-        ? session.workspaceFiles(operation, p.path ?? '', browse)
-        : sessionWorkspaceFiles(session, operation, p.path ?? '', browse)
+        ? session.workspaceFiles(operation, path, browse)
+        : sessionWorkspaceFiles(session, operation, path, browse)
     })
   }
 }

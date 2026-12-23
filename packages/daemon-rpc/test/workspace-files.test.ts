@@ -156,13 +156,13 @@ describe('session workspace files', () => {
       const call = (id: number, method: string, params: unknown) =>
         ep.handle({ jsonrpc: '2.0', id, method, params })
 
-      for (const operation of ['list', 'read'])
+      for (const operation of ['list', 'read', 'changes'])
         await expect(
           ep.handle({
             jsonrpc: '2.0',
             id: 53,
             method: `_agnes/v1/session.workspace.${operation}`,
-            params: { sessionId, path: operation === 'read' ? 'report.md' : '' },
+            params: operation === 'read' ? { sessionId, path: 'report.md' } : { sessionId },
             _meta: { [META_KEY]: { readRequestId: 'no-worker-capability' } },
           }),
         ).resolves.toMatchObject({

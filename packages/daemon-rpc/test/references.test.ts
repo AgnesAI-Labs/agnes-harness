@@ -1,7 +1,7 @@
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcRequest } from '@agnes/daemon-foundation/rpc'
 import type { HostSession } from '@agnes/host'
-import { type ContentBlock, META_KEY, rpcError } from '@agnes/protocol'
+import { type ContentBlock, META_KEY, rpcError, type SessionWorkspaceChangesParams } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { registerAcp } from '../src/local/methods/acp.js'
 import { type AgnesContext, registerAgnes } from '../src/local/methods/agnes.js'
@@ -10,12 +10,16 @@ import { registerWorkspaceFiles } from '../src/local/workspace-files.js'
 import { negotiateWorkspaceReadCancellation } from '../src/local/workspace-read-cancellation.js'
 
 const browseMethod = '_agnes/v1/session.workspace.browse'
-const workspaceMethods = [
+const changesMethod = 'session.workspace.changes'
+const workspaceFileMethods = [
   'session.workspace.browse',
   'session.workspace.list',
   'session.workspace.read',
 ] as const
-type WorkspaceOperation = 'browse' | 'list' | 'read'
+const workspaceMethods = [...workspaceFileMethods, changesMethod]
+type WorkspaceOperation = 'browse' | 'list' | 'read' | 'changes'
+type ChangesInput = Omit<SessionWorkspaceChangesParams, 'sessionId'>
+type Cancellation = { signal: AbortSignal; binding: symbol }
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const unavailableRead = {
   error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
@@ -42,6 +46,17 @@ const file = (path: string) => ({
   truncated: false,
   text: 'note',
 })
+const changes = (scope: ChangesInput['scope'] = 'session') => ({
+  scope,
+  revision: 'a'.repeat(64),
+  observedAt: '2026-09-18T00:00:00.000Z',
+  fromSeq: 0,
+  toSeq: 2,
+  turn: null,
+  truncated: false,
+  unrecorded: false,
+  files: [],
+})
 
 function workspaceReadRpc() {
   const connectors: LocalEndpoint[] = []
@@ -53,31 +68,29 @@ function workspaceReadRpc() {
   const owned = new Map<string, string>()
   const sessions = new Map<string, { session: HostSession }>()
   const remote = (sessionId: string, binding: symbol | undefined, methods = worker.methods) => {
+    const respond = (path: string, result: unknown, cancel?: Cancellation) => {
+      if (!cancel) return Promise.resolve(result)
+      if (cancel.binding !== binding) throw new Error('Read used a different worker binding')
+      const key = JSON.stringify([sessionId, path])
+      const signal = cancel.signal
+      let abort: () => void
+      return new Promise((resolve, reject) => {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        work.set(key, { signal, complete: () => resolve(result), reject })
+      }).finally(() => {
+        signal.removeEventListener('abort', abort)
+        work.delete(key)
+      })
+    }
     const result = {
       sessionReadCancellationBinding: binding,
       sessionReadCancellationMethods: methods,
-      workspaceFiles: vi.fn(
-        (
-          operation: string,
-          path: string,
-          _browse: boolean,
-          cancel?: { signal: AbortSignal; binding: symbol },
-        ) => {
-          const result = operation === 'read' ? file(path) : listing(path)
-          if (!cancel) return Promise.resolve(result)
-          if (cancel.binding !== binding) throw new Error('Read used a different worker binding')
-          const key = JSON.stringify([sessionId, path])
-          const signal = cancel.signal
-          let abort: () => void
-          return new Promise((resolve, reject) => {
-            abort = () => reject(signal.reason)
-            signal.addEventListener('abort', abort, { once: true })
-            work.set(key, { signal, complete: () => resolve(result), reject })
-          }).finally(() => {
-            signal.removeEventListener('abort', abort)
-            work.delete(key)
-          })
-        },
+      workspaceFiles: vi.fn((operation: string, path: string, _browse: boolean, cancel?: Cancellation) =>
+        respond(path, operation === 'read' ? file(path) : listing(path), cancel),
+      ),
+      workspaceChanges: vi.fn((input: ChangesInput, cancel?: Cancellation) =>
+        respond(input.path ?? '', changes(input.scope), cancel),
       ),
     }
     sessions.set(sessionId, { session: result as unknown as HostSession })
@@ -137,6 +150,12 @@ function workspaceReadRpc() {
       rpc(ep, 'initialize', { protocolVersion: 1, _meta: { [META_KEY]: { clientId: 'same-label' } } }),
     browse: (ep: LocalEndpoint, sessionId: string, path: string, metadata?: JsonRpcRequest['_meta']) =>
       rpc(ep, browseMethod, { sessionId, path }, metadata),
+    changes: (
+      ep: LocalEndpoint,
+      sessionId: string,
+      input: ChangesInput,
+      metadata?: JsonRpcRequest['_meta'],
+    ) => rpc(ep, `_agnes/v1/${changesMethod}`, { sessionId, ...input }, metadata),
     read: (
       ep: LocalEndpoint,
       sessionId: string,
@@ -235,13 +254,13 @@ it.each(['list', 'read'] as const)(
       const binding = Symbol()
       const supported = ['session.workspace.browse', `session.workspace.${operation}`]
       f.worker.binding = binding
-      f.worker.methods = [...supported, 'session.workspace.changes']
+      f.worker.methods = [...supported, 'session.workspace.unknown']
       f.owned.set('one', 'owner')
       expect(await f.initialize(partial)).toHaveProperty(capability, supported)
 
-      f.worker.methods = workspaceMethods
-      const remote = f.remote('one', binding, workspaceMethods)
-      expect(await f.initialize(full)).toHaveProperty(capability, workspaceMethods)
+      f.worker.methods = workspaceFileMethods
+      const remote = f.remote('one', binding, workspaceFileMethods)
+      expect(await f.initialize(full)).toHaveProperty(capability, workspaceFileMethods)
       await expect(f.read(partial, 'one', 'not-negotiated', 'id', other)).resolves.toMatchObject(
         unavailableRead,
       )
@@ -269,6 +288,56 @@ it.each(['list', 'read'] as const)(
   },
 )
 
+it('requires the connection, current worker and session to support changes cancellation', async () => {
+  const f = workspaceReadRpc()
+  const old = f.connect()
+  const current = f.connect()
+  const binding = Symbol()
+  const input = { scope: 'turn', path: 'report.md', expectedRevision: 'revision' } as const
+  const tagged = { [META_KEY]: { readRequestId: 'changes' } }
+  try {
+    f.worker.binding = binding
+    f.worker.methods = workspaceFileMethods
+    f.owned.set('one', 'owner')
+    expect(await f.initialize(old)).toHaveProperty(capability, workspaceFileMethods)
+    f.worker.methods = workspaceMethods
+    expect.soft(await f.initialize(current)).toHaveProperty(capability, workspaceMethods)
+
+    const limited = f.remote('one', binding, workspaceFileMethods)
+    await expect.soft(f.changes(current, 'one', input, tagged)).resolves.toMatchObject(unavailableRead)
+    expect.soft(limited.workspaceChanges).not.toHaveBeenCalled()
+    const remote = f.remote('one', binding)
+    await expect.soft(f.changes(old, 'one', input, tagged)).resolves.toMatchObject(unavailableRead)
+    await expect
+      .soft(f.changes(current, 'one', input, { [META_KEY]: { readRequestId: '' } }))
+      .resolves.toMatchObject({ error: { message: 'INVALID_PARAMS' } })
+    f.worker.methods = workspaceFileMethods
+    await expect.soft(f.changes(current, 'one', input, tagged)).resolves.toMatchObject(unavailableRead)
+    expect.soft(remote.workspaceChanges).not.toHaveBeenCalled()
+
+    const ordinary = [f.changes(old, 'one', input), f.changes(old, 'one', input)]
+    for (const request of ordinary) await expect(request).resolves.toHaveProperty('result', changes('turn'))
+    expect.soft(remote.workspaceChanges.mock.calls).toEqual([[input], [input]])
+
+    f.worker.methods = workspaceMethods
+    const chosen = f.changes(current, 'one', input, tagged)
+    const work = f.pending('one', input.path)
+    expect(remote.workspaceChanges).toHaveBeenLastCalledWith(input, { binding, signal: work.signal })
+    work.complete()
+    await expect(chosen).resolves.toHaveProperty('result', changes('turn'))
+
+    const stale = f.changes(current, 'one', input, tagged)
+    const staleWork = f.pending('one', input.path)
+    f.worker.methods = workspaceFileMethods
+    await expect(f.cancel(current, 'one', 'changes')).resolves.toMatchObject(unavailableRead)
+    expect(staleWork.signal.aborted).toBe(false)
+    staleWork.complete()
+    await expect(stale).resolves.toMatchObject(unavailableRead)
+  } finally {
+    await f.close()
+  }
+})
+
 it('cancels only the matching workspace read while A to B to A, other sessions and connections overlap', async () => {
   const f = workspaceReadRpc()
   const first = f.connect()
@@ -284,12 +353,12 @@ it('cancels only the matching workspace read while A to B to A, other sessions a
     }
     for (const ep of [first, second, stranger])
       expect(await f.initialize(ep)).toHaveProperty(capability, workspaceMethods)
-    const a1 = f.read(first, 'one', 'a', 'r\0id', 'read')
-    const a2 = f.read(second, 'one', 'other-connection', 'r\0id', 'list')
-    const other = f.read(first, 'two', 'other-session', 'r\0id', 'list')
+    const a1 = f.read(first, 'one', 'a', 'r\0id', 'changes')
+    const a2 = f.read(second, 'one', 'other-connection', 'r\0id', 'changes')
+    const other = f.read(first, 'two', 'other-session', 'r\0id', 'changes')
     const separator = f.read(first, 'one\0r', 'separator', 'id')
     await expect.soft(f.cancel(stranger, 'one', 'r\0id')).resolves.toMatchObject(deniedRead)
-    for (const operation of ['browse', 'list', 'read'] as const) {
+    for (const operation of ['browse', 'list', 'read', 'changes'] as const) {
       await expect.soft(f.read(stranger, 'one', 'denied', 'id', operation)).resolves.toMatchObject({
         error: { message: 'CAPABILITY_DENIED', data: { method: `session.workspace.${operation}` } },
       })
@@ -304,7 +373,7 @@ it('cancels only the matching workspace read while A to B to A, other sessions a
     for (const result of cancellations) await expect.soft(result).resolves.toHaveProperty('result', {})
     expect(original.signal.aborted).toBe(true)
     await expect(a1).resolves.toMatchObject(cancelledRead)
-    const a3 = f.read(first, 'one', 'a', 'a3', 'read')
+    const a3 = f.read(first, 'one', 'a', 'a3', 'changes')
     await expect(f.cancel(first, 'one', 'b')).resolves.toHaveProperty('result', {})
     await expect(b).resolves.toMatchObject(cancelledRead)
     await expect(f.cancel(first, 'one', 'r\0id')).resolves.toHaveProperty('result', {})
@@ -318,19 +387,24 @@ it('cancels only the matching workspace read while A to B to A, other sessions a
       expect(pending.signal.aborted).toBe(false)
       pending.complete()
     }
-    await expect(a2).resolves.toHaveProperty('result', listing('other-connection'))
-    await expect(other).resolves.toHaveProperty('result', listing('other-session'))
+    await expect(a2).resolves.toHaveProperty('result', changes())
+    await expect(other).resolves.toHaveProperty('result', changes())
     await expect(separator).resolves.toHaveProperty('result', listing('separator'))
-    await expect(a3).resolves.toHaveProperty('result', file('a'))
+    await expect(a3).resolves.toHaveProperty('result', changes())
     expect(f.work.size).toBe(0)
   } finally {
     await f.close()
   }
 })
 
-it.each(['browse', 'list', 'read'] as const)(
+it.each([
+  ['browse', listing('reconnected')],
+  ['list', listing('reconnected')],
+  ['read', file('reconnected')],
+  ['changes', changes()],
+] satisfies [WorkspaceOperation, unknown][])(
   'drops late %s results after cancellation, owner revocation, session replacement and disconnect',
-  async (operation) => {
+  async (operation, reconnectedResult) => {
     const f = workspaceReadRpc()
     const first = f.connect()
     const read = (ep: LocalEndpoint, path: string) => f.read(ep, 'one', path, 'id', operation)
@@ -394,10 +468,7 @@ it.each(['browse', 'list', 'read'] as const)(
       const freshWork = f.pending('one', 'reconnected')
       expect(freshWork.signal.aborted).toBe(false)
       freshWork.complete()
-      await expect(fresh).resolves.toHaveProperty(
-        'result',
-        operation === 'read' ? file('reconnected') : listing('reconnected'),
-      )
+      await expect(fresh).resolves.toHaveProperty('result', reconnectedResult)
       expect(f.work.size).toBe(0)
     } finally {
       await f.close()
