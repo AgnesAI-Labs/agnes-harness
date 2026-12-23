@@ -8,6 +8,7 @@ import {
   DEFAULT_COMPUTER_USE,
   hashInput,
   type ResolvedProfile,
+  SCAN_PAGE_MAX,
   sha256hex,
 } from '@agnes/host'
 import {
@@ -94,11 +95,22 @@ function configFor(dir: string): DaemonConfig {
   }
 }
 
-async function startFixtureSupervisor(dir: string, workspace: string) {
+async function startFixtureSupervisor(dir: string, workspace: string, reopenOwnership = false) {
   const profile = buildProfile(dir)
   const profileFile = join(dir, 'profile.json')
   writeFileSync(profileFile, JSON.stringify(profile))
-  const storage = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+  const openStorage = () =>
+    createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+  if (reopenOwnership) {
+    // Seed and reopen SQLite because the history reader requires a verifiable ownership file identity.
+    const seeded = openStorage()
+    try {
+      seeded.tables('@agnes/daemon')
+    } finally {
+      await seeded.close()
+    }
+  }
+  const storage = openStorage()
   const tables = adaptHostTables(storage.tables('@agnes/daemon'))
   const sup = await startSupervisor({
     config: configFor(dir),
@@ -278,14 +290,14 @@ const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
 const changesMethod = '_agnes/v1/session.workspace.changes'
 const openingMethod = '_agnes/v1/session.projectUIOpening'
+const historyMethod = '_agnes/v1/session.projectUIHistory'
 const workspaceMethods = [browseMethod, listMethod, readMethod, changesMethod] as const
 type WorkspaceMethod = (typeof workspaceMethods)[number]
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
-const observedReadMethods = new Set<string>([...workspaceMethods, openingMethod, cancelReadMethod])
+const cancellableWireMethods = [...workspaceMethods, openingMethod, historyMethod]
+const observedReadMethods = new Set([...cancellableWireMethods, cancelReadMethod])
 const cancellationMeta = ['agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation']
-const cancellableMethods = [...workspaceMethods, openingMethod].map((method) =>
-  method.slice('_agnes/v1/'.length),
-)
+const cancellableMethods = cancellableWireMethods.map((method) => method.slice('_agnes/v1/'.length))
 const readRefusal = (code: string) => ({ rpc: { message: 'SEMANTIC_REJECTED', data: { code } } })
 const cancelledRead = readRefusal('SESSION_READ_CANCELLED')
 const unavailableRead = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
@@ -323,7 +335,7 @@ function observingClient(
   })
 }
 
-it('scopes cancellable workspace reads and UI openings to a local connection, session and worker', async () => {
+it('scopes cancellable workspace and UI projection reads to a local connection, session and worker', async () => {
   const dir = tempDir('agnes-browse-data-')
   const workspace = tempDir('agnes-browse-ws-')
   for (const path of ['A', 'B']) {
@@ -331,9 +343,9 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
     writeFileSync(join(workspace, path, `${path}.txt`), `file in ${path}`)
   }
   vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION', '1')
-  vi.stubEnv('AGNES_FAKE_WORKER_TURNS', '4')
+  vi.stubEnv('AGNES_FAKE_WORKER_TURNS', '128')
   const adopt = vi.spyOn(WorkerPool.prototype, 'adopt')
-  const { sup, storage } = await startFixtureSupervisor(dir, workspace).catch((error: unknown) => {
+  const { sup, storage } = await startFixtureSupervisor(dir, workspace, true).catch((error: unknown) => {
     adopt.mockRestore()
     throw error
   })
@@ -426,6 +438,13 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
     ...frame,
     _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
   })
+  const expectSdkCancellation = (frame: ReturnType<typeof frameFor>, sessionId: string) => {
+    const meta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId?: string } | undefined
+    expect(sdkFrames.splice(0)).toEqual([
+      withReadId(frame),
+      frameFor(cancelReadMethod, { sessionId, requestId: meta?.readRequestId }),
+    ])
+  }
   const ordinaryFrame = (method: WorkspaceMethod, sessionId: string, dir: string) =>
     frameFor(method, readParams(method, sessionId, dir))
   const optedInFrame = (method: WorkspaceMethod, sessionId: string, dir: string) =>
@@ -575,16 +594,7 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
       abortSdkRead = () => abort.abort(reason)
       await expect(sdkRead(session, method, 'B', abort.signal)).rejects.toBe(reason)
       await sentCancel
-      const sdkMeta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId: string } | undefined
-      expect(sdkFrames.splice(0)).toEqual([
-        optedInFrame(method, id, 'B'),
-        {
-          jsonrpc: '2.0',
-          id: expect.any(Number),
-          method: cancelReadMethod,
-          params: { sessionId: id, requestId: sdkMeta?.readRequestId },
-        },
-      ])
+      expectSdkCancellation(ordinaryFrame(method, id, 'B'), id)
       reportCancel = undefined
       abortSdkRead = undefined
       await expect(sdkRead(session, method, 'B')).resolves.toMatchObject(readResult(method, 'B'))
@@ -603,59 +613,66 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
     const worker = adopt.mock.lastCall?.[0]
     if (!worker) throw new Error('expected a connected session worker')
     const writes = vi.spyOn(worker, 'write')
-    const workerFrames = () =>
-      writes.mock.calls.map(([bytes]) => JSON.parse(String(bytes)) as SupervisorToWorker)
-    const openingCommands = () =>
+    const workerFrames = (spy = writes) =>
+      spy.mock.calls.map(([bytes]) => JSON.parse(String(bytes)) as SupervisorToWorker)
+    const commandEnvelope = { kind: 'command', requestId: expect.any(String), sessionKey: id }
+    const projectionCommand = (method: string, params: unknown) => ({ ...commandEnvelope, method, params })
+    const projectionCommands = (method: string) =>
       workerFrames()
         .filter((frame) => 'kind' in frame && frame.kind === 'command' && 'sessionKey' in frame)
-        .filter((frame) => frame.method === 'projectUIOpening')
+        .filter((frame) => frame.method === method)
+    const cancelProjection = async (
+      frame: ReturnType<typeof frameFor>,
+      command: ReturnType<typeof projectionCommand>,
+      read: (signal: AbortSignal) => Promise<unknown>,
+    ) => {
+      const prior = projectionCommands(command.method)
+      const abort = new AbortController()
+      const reason = new Error(`${command.method} no longer needed`)
+      // Hold replies so cancellation addresses an admitted, unsettled worker command.
+      worker.pause()
+      const abandoned = read(abort.signal).catch((error: unknown) => error)
+      await vi.waitFor(() => expect(projectionCommands(command.method)).toEqual([...prior, command]), {
+        timeout: 10_000,
+      })
+      abort.abort(reason)
+      expect(await abandoned).toBe(reason)
+      await vi.waitFor(
+        () => {
+          const [request, cancel] = sdkFrames
+          expect(sdkReplies.get(request?.id ?? '')).toMatchObject({ error: cancelledRead.rpc })
+          expect(sdkReplies.get(cancel?.id ?? '')).toHaveProperty('result', {})
+        },
+        { timeout: 10_000 },
+      )
+      expectSdkCancellation(frame, id)
+      expect(workerFrames()).toContainEqual({
+        kind: 'session.read.cancel',
+        requestId: projectionCommands(command.method).at(-1)?.requestId,
+        sessionKey: id,
+      })
+      worker.resume()
+    }
+    const historyOptions = { limit: 1 }
+    const historyFrame = (cursor: string) =>
+      frameFor(historyMethod, { sessionId: id, cursor, ...historyOptions })
     const bounded = { timeline: { sessionId: id }, history: { hasEarlier: true, cursor: expect.any(String) } }
     try {
       const initial = await session.projectUIOpening(openingOptions)
       expect(initial).toMatchObject(bounded)
       expect(initial.timeline.nodes).toHaveLength(1)
       expect(sdkFrames.splice(0)).toEqual([openingFrame])
-      const plainCommand = {
-        kind: 'command',
-        requestId: expect.any(String),
-        sessionKey: id,
-        method: 'projectUIOpening',
-        params: { ...openingOptions, maxBytes: expect.any(Number) },
-      }
-      expect(openingCommands()).toEqual([plainCommand])
+      const maxBytes = expect.any(Number)
+      const plainCommand = projectionCommand('projectUIOpening', { ...openingOptions, maxBytes })
+      expect(projectionCommands('projectUIOpening')).toEqual([plainCommand])
       await expect(session.prompt('advance the projection cut')).resolves.toMatchObject({
         reason: 'completed',
       })
 
-      // Hold replies at the worker socket so the exact in-flight opening can be cancelled without a race.
-      const abort = new AbortController()
-      const reason = new Error('opening no longer needed')
-      worker.pause()
-      const abandoned = session
-        .projectUIOpening(openingOptions, { signal: abort.signal })
-        .catch((error: unknown) => error)
-      await vi.waitFor(
-        () => expect(openingCommands()).toEqual([plainCommand, { ...plainCommand, cancellableRead: true }]),
-        { timeout: 10_000 },
+      const cancellableOpening = { ...plainCommand, cancellableRead: true }
+      await cancelProjection(openingFrame, cancellableOpening, (signal) =>
+        session.projectUIOpening(openingOptions, { signal }),
       )
-      abort.abort(reason)
-      expect(await abandoned).toBe(reason)
-      const request = sdkFrames[0]
-      if (!request) throw new Error('expected an opening request on the SDK socket')
-      await vi.waitFor(() => expect(sdkReplies.get(request.id)).toMatchObject({ error: cancelledRead.rpc }), {
-        timeout: 10_000,
-      })
-      const readId = (request._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
-      expect(sdkFrames.splice(0)).toEqual([
-        withReadId(openingFrame),
-        frameFor(cancelReadMethod, { sessionId: id, requestId: readId }),
-      ])
-      expect(workerFrames()).toContainEqual({
-        kind: 'session.read.cancel',
-        requestId: openingCommands()[1]?.requestId,
-        sessionKey: id,
-      })
-      worker.resume()
 
       const patch = await session.projectUIPatch(initial.timeline.upto, undefined, openingOptions)
       expect(patch).toMatchObject({ kind: 'patch', patch: { from: initial.timeline.upto, sessionId: id } })
@@ -672,6 +689,48 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
         kind: 'patch',
         patch: { from: next.timeline.upto, upto: next.timeline.upto },
       })
+
+      for (const historical of [false, true]) {
+        let opening = next
+        if (historical) {
+          for (let i = 0; i < 100 && session.lastSeq <= SCAN_PAGE_MAX; i++)
+            await session.prompt(`extend the history ${i}`)
+          await session.attach()
+          opening = await session.projectUIOpening(openingOptions)
+          expect(sdkFrames.splice(0)).toEqual([openingFrame])
+          expect(opening.timeline.upto).toBeGreaterThan(SCAN_PAGE_MAX)
+          const advance = await session.prompt('advance past the history cut')
+          expect(advance.lastSeq).toBeGreaterThan(opening.timeline.upto)
+        }
+        const cut = opening.timeline.upto
+        if (!opening.history.hasEarlier) throw new Error('expected a history continuation')
+        const { cursor, startIndex: beforeIndex, totalNodes } = opening.history
+        const frame = historyFrame(cursor)
+        const params = { cut, beforeIndex, surface: 'web', ...historyOptions, maxBytes }
+        const command = projectionCommand('projectUIHistory', params)
+        const readerEligible = historical && process.platform === 'darwin'
+        const reader = readerEligible ? { historyCutReader: expect.stringMatching(/^[\da-f-]{36}$/i) } : {}
+        const prior = projectionCommands('projectUIHistory')
+        const cancellable = { ...command, cancellableRead: true, ...reader }
+        await cancelProjection(frame, cancellable, (signal) =>
+          session.projectUIHistory(cursor, historyOptions, { signal }),
+        )
+        const page = await session.projectUIHistory(cursor, historyOptions)
+        expect(page).toMatchObject({ sessionId: id, cut, startIndex: beforeIndex - 1, totalNodes })
+        expect(page.nodes).toHaveLength(1)
+        expect(sdkFrames.splice(0)).toEqual([frame])
+        const retrySession = historical ? session : legacySession
+        const observed = historical ? sdkFrames : oldFrames
+        observed.length = 0
+        await expect(
+          retrySession.projectUIHistory(cursor, historyOptions, { signal: new AbortController().signal }),
+        ).resolves.toEqual(page)
+        expect(observed.splice(0)).toEqual([historical ? withReadId(frame) : frame])
+        const sameReader = projectionCommands('projectUIHistory')[prior.length]?.historyCutReader
+        const plain = readerEligible ? { ...cancellable, historyCutReader: sameReader } : command
+        const retry = historical ? { ...plain, cancellableRead: true } : plain
+        expect(projectionCommands('projectUIHistory')).toEqual([...prior, cancellable, plain, retry])
+      }
     } finally {
       worker.resume()
       writes.mockRestore()
@@ -727,6 +786,18 @@ it('scopes cancellable workspace reads and UI openings to a local connection, se
     })
     expect(reopened).toMatchObject(bounded)
     expect(reopened.timeline.nodes).toHaveLength(1)
+    if (!reopened.history.hasEarlier) throw new Error('expected a replacement history continuation')
+    const { cursor } = reopened.history
+    const newWorker = adopt.mock.lastCall?.[0]
+    if (!newWorker || newWorker === worker) throw new Error('expected a replacement worker socket')
+    using replacementWrites = vi.spyOn(newWorker, 'write')
+    await expect(session.projectUIHistory(cursor, historyOptions, { signal })).rejects.toMatchObject(
+      unavailableRead,
+    )
+    expect(sdkFrames.splice(0)).toEqual([withReadId(historyFrame(cursor))])
+    expect(workerFrames(replacementWrites)).not.toContainEqual(
+      expect.objectContaining({ method: 'projectUIHistory' }),
+    )
     for (const method of workspaceMethods) {
       await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
         unavailableRead,
