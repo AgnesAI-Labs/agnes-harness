@@ -320,10 +320,26 @@ function openSqliteStorage(
       params.push(...types)
     }
     const order = qy.order === 'desc' ? 'DESC' : 'ASC'
-    const own = preparedStatement(
-      db,
-      `SELECT ${lean ? LEAN_COLUMNS : '*'} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ${order} LIMIT ?`,
-    ).all(...params, take) as unknown as Row[]
+    const { fromSeq, toSeq } = qy
+    // Keep walking ancestry even when a layer cannot contribute rows. Keep list filters on
+    // the SQL path because the added upper bound can exceed SQLite's parameter limit.
+    const emptyInheritedRange =
+      seen.size > 1 &&
+      fromSeq !== undefined &&
+      toSeq !== undefined &&
+      Number.isSafeInteger(fromSeq) &&
+      Number.isSafeInteger(toSeq) &&
+      fromSeq > toSeq &&
+      typeof key === 'string' &&
+      (qy.lane === undefined || typeof qy.lane === 'string') &&
+      (qy.type === undefined || typeof qy.type === 'string') &&
+      (qy.order === undefined || qy.order === 'asc' || qy.order === 'desc')
+    const own = emptyInheritedRange
+      ? []
+      : (preparedStatement(
+          db,
+          `SELECT ${lean ? LEAN_COLUMNS : '*'} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ${order} LIMIT ?`,
+        ).all(...params, take) as unknown as Row[])
     let rows = lean ? leanEvents(own.map(rowToEvent)) : own.map(rowToEvent)
     if (parent) {
       const upper = qy.toSeq === undefined ? parent.boundarySeq : Math.min(qy.toSeq, parent.boundarySeq)

@@ -623,6 +623,10 @@ describe('storage-sqlite', () => {
     expect(reopened.ui.diagnostics().applied).toBe(1_001)
     // Rows are folded while the open verifies them; nothing reads them a second time.
     expect(scannedFrom).toEqual([])
+    await s.createChild('cached', 1_001, 'history-child')
+    await expect(s.scan('history-child', { fromSeq: 1, toSeq: 1_001 })).rejects.toMatchObject({
+      code: 'E_SCAN_TRUNCATED',
+    })
     await reopened.log.close()
   })
   it('reports an op cell written as a cell to crash reclaim', async () => {
@@ -922,6 +926,10 @@ describe('storage-sqlite', () => {
       (await s.commit('c', { events: [ev('session/start', {})], expectedWriterRunId: 'r9' })).seqs,
     ).toEqual([3])
     expect((await s.scan('c', { fromSeq: 1, limit: 10 })).map((e) => e.seq)).toEqual([1, 2, 3])
+    expect((await s.scan('c', { fromSeq: 2, order: 'desc', limit: 2 })).map((e) => e.seq)).toEqual([3, 2])
+    expect((await s.scan('c', { fromSeq: 3, limit: 10 })).map((e) => e.seq)).toEqual([3])
+    expect((await s.scanLean('c', { fromSeq: 3, limit: 1 })).map((e) => e.seq)).toEqual([3])
+    await expect(s.scan('c', { fromSeq: 3, limit: 0 })).rejects.toMatchObject({ code: 'E_SCAN_UNBOUNDED' })
     await expect(s.historyReadStamp?.('c')).resolves.toBeUndefined()
     expect(typeof (await s.historyReadStamp?.('p'))).toBe('symbol')
   })
@@ -990,6 +998,9 @@ describe('storage-sqlite', () => {
       }
       root.run('middle', 1, 'root')
       await expect(read()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+      await expect(s.scan('leaf', { fromSeq: 4, limit: 1 })).rejects.toMatchObject({
+        code: 'E_LEDGER_INTEGRITY',
+      })
       root.run(null, null, 'root')
       root.run('root', 4, 'middle')
       expect(daemonArtifactHistoryStamp(s, 'early')).toBeUndefined()

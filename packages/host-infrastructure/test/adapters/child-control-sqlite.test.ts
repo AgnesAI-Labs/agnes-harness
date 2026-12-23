@@ -190,7 +190,29 @@ describe('sqlite child control', () => {
     })
     expect(again.status).toBe('existing')
     if (created.status !== 'created') throw new Error('missing child')
-    const current = (await s.lookupByKey('parent/child'))!
+    const current = await s.lookupByKey(input.childKey)
+    if (!current) throw new Error('missing child record')
+    expect(current.unboundedFloorMicro).toBe(1_000_000n)
+    const peer = new DatabaseSync(s.file)
+    try {
+      const readFloor = async () => (await s.lookupByKey(input.childKey))?.unboundedFloorMicro
+      peer
+        .prepare('UPDATE child_unbounded_floors SET floor_micro = ? WHERE child_key = ?')
+        .run('1000001', input.childKey)
+      expect(await readFloor()).toBe(1_000_001n)
+      peer.exec('DROP TABLE child_unbounded_floors')
+      expect(await readFloor()).toBeUndefined()
+      peer.exec('CREATE TABLE child_unbounded_floors (child_key TEXT PRIMARY KEY, floor_micro TEXT NOT NULL)')
+      const insert = peer.prepare('INSERT INTO child_unbounded_floors VALUES (?, ?)')
+      insert.run(input.childKey, 'invalid')
+      await expect(readFloor()).rejects.toThrow(SyntaxError)
+      peer.prepare('DELETE FROM child_unbounded_floors').run()
+      expect(await readFloor()).toBeUndefined()
+      insert.run(input.childKey, '1000000')
+      expect(await readFloor()).toBe(current.unboundedFloorMicro)
+    } finally {
+      peer.close()
+    }
     expect(await s.casState(current.childKey, current.stateRevision, 'idle')).toBe(true)
     const idle = (await s.lookupByKey(current.childKey))!
     expect(await s.casState(idle.childKey, idle.stateRevision, 'running')).toBe(false)
