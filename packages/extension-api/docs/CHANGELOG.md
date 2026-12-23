@@ -66,6 +66,11 @@ system-input wake path, without owner-identity input or additional approval auth
 
 Introduce an opt-in desktop companion contract for host-reviewed releases. The Host
 checks the installed row against its own approved source, revision, tree and capabilities.
+Only the approved managed service receives `ProfileManagedInit.companion.stateDirectory`,
+an owner-only directory stable across restarts in that profile. Use `init.assertCurrent()`
+to verify the release before starting work. During a stream, `init.companion.assertActive()`
+checks the current instance and activation without rereading the release. Register cleanup
+with `init.onShutdown()` to release running resources after revocation.
 Existing plugins and bundled applications require no migration.
 
 ## 5.32.0

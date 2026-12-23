@@ -1,6 +1,18 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { Context, type Fiber } from '@agnes/cordis'
+import type { ProfileManagedHandle, ProfileManagedInit } from '@agnes/extension-api'
 import type { ResolvedPackage } from '@agnes/host-common/profile/types'
 import {
   type ApprovedCompanionRelease,
@@ -18,6 +30,9 @@ import {
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { afterEach, assert, expect, it } from 'vitest'
 import * as authority from '../src/assemble/host-grants.js'
+import { createRowServiceHost } from '../src/ext-host/row-services.js'
+import { ProfileManagedResources } from '../src/profile/managed.js'
+import type { ProfileStreams } from '../src/profile/streams.js'
 
 const manifestVersion = (directory: string): string =>
   (JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as { version: string }).version
@@ -308,19 +323,17 @@ function companionFixture() {
   const exportName = 'main'
   const declaredCapabilities = {
     store: true,
-    managedServices: [
-      {
-        id: 'skypilot',
-        scope: 'profile' as const,
-        artifact: { kind: 'in-process' as const },
-        healthPath: '/health',
-        apiVersion: '1.0.0',
-        listeners: [],
-        startupTimeoutMs: 5000,
-        shutdownTimeoutMs: 5000,
-        requires: [],
-      },
-    ],
+    managedServices: ['sibling', 'skypilot'].map((id) => ({
+      id,
+      scope: 'profile' as const,
+      artifact: { kind: 'in-process' as const },
+      healthPath: '/health',
+      apiVersion: '1.0.0',
+      listeners: [],
+      startupTimeoutMs: 5000,
+      shutdownTimeoutMs: 5000,
+      requires: [],
+    })),
   }
   const plugins = [{ id: rowId, export: exportName, apiRange: '^5.0.0', capabilities: declaredCapabilities }]
   const manifest = join(directory, 'package.json')
@@ -378,8 +391,141 @@ function companionFixture() {
   const row = { ...origin, packageId, snapshotId: integrity, rowId, exportName }
   const pin = (source: RuntimePluginSnapshot, approved: ApprovedCompanionRelease = release) =>
     authority.pinOptionalBundledRowGrants([pkg], () => source, undefined, undefined, undefined, [approved])
-  return { row, pkg, current, release, pin, installed, entry }
+  return { row, pkg, current, release, pin, installed, entry, declaredCapabilities }
 }
+
+it('grants private profile state only to the approved managed service and stops it on revocation', async () => {
+  const { row, pkg, current, release, pin, declaredCapabilities } = companionFixture()
+  const dataDir = mkdtempSync(join(tmpdir(), 'agh-companion-state-'))
+  temporary.push(dataDir)
+  const stateRoot = join(dataDir, 'companions')
+  const managers: ProfileManagedResources[] = []
+  const mount = async (profile: string, approved = release) => {
+    let epoch = 'first'
+    const managed = new ProfileManagedResources(
+      join(stateRoot, profile),
+      () => {
+        throw new Error('no wakes')
+      },
+      () => epoch,
+    )
+    managers.push(managed)
+    const describe = () => ({ integrity: pkg.integrity, declaredCapabilities })
+    const host = createRowServiceHost(describe, {
+      managed,
+      streams: {} as ProfileStreams,
+      companion: { stateRoot, profile },
+      hostGrants: pin(current, approved),
+      describe,
+      namespace() {
+        const data = new Map<string, unknown>()
+        return {
+          get: (key) => data.get(key),
+          set: (key, value) => data.set(key, value),
+          delete: (key) => data.delete(key),
+          entries: () => [...data].map(([key, value]) => ({ key, value })),
+          transaction: (fn) => fn(),
+        }
+      },
+    })
+    const root = new Context()
+    const origins = new WeakMap<Fiber, RowOrigin>()
+    host.installRoot(root, { lookup: (fiber) => origins.get(fiber) })
+    const stopped: string[] = []
+    const handles = new Map<string, ProfileManagedHandle<ProfileManagedInit>>()
+    await root.plugin((ctx) => {
+      origins.set(ctx.fiber, row)
+      for (const { id } of declaredCapabilities.managedServices)
+        handles.set(
+          id,
+          ctx.profileRuntime.register({
+            id,
+            configSchema: {
+              type: 'object',
+              properties: { companion: { type: 'object' } },
+              additionalProperties: false,
+            },
+            defaultConfig: { companion: { stateDirectory: 'forged' } },
+            async start(init) {
+              init.onShutdown(async (reason) => {
+                stopped.push(`${id}:${reason}`)
+                return { state: 'settled' }
+              })
+              init.ready()
+              return init
+            },
+          }),
+        )
+    })
+    await managed.publish()
+    const app = handles.get('skypilot')
+    const sibling = handles.get('sibling')
+    assert.isDefined(app)
+    assert.isDefined(sibling)
+    return {
+      managed,
+      stopped,
+      app,
+      sibling,
+      reactivate() {
+        epoch = 'next'
+      },
+    }
+  }
+  try {
+    const other = await mount('unapproved', { ...release, commit: 'b'.repeat(40) })
+    expect(await other.app.get()).not.toHaveProperty('companion')
+    const first = await mount('first')
+    expect(await first.sibling.get()).not.toHaveProperty('companion')
+    const init = await first.app.get()
+    expect(init.bundledApp).toBeUndefined()
+    assert.isDefined(init.companion)
+    const { stateDirectory } = init.companion
+    expect(dirname(stateDirectory)).toBe(stateRoot)
+    if (process.platform !== 'win32') expect(statSync(stateDirectory).mode & 0o777).toBe(0o700)
+    init.assertCurrent()
+    init.companion.assertActive()
+    await first.managed.retireDropped([{ id: row.rowId, disabled: true }])
+    expect(init.signal.aborted).toBe(true)
+    expect(() => init.assertCurrent()).toThrow()
+    expect(() => init.companion?.assertActive()).toThrow()
+    expect(first.stopped).toEqual(['skypilot:disable'])
+    await first.managed.publish()
+    const restarted = await first.app.get()
+    expect(restarted.companion?.stateDirectory).toBe(stateDirectory)
+    const second = await mount('second')
+    const separate = await second.app.get()
+    assert.isDefined(separate.companion)
+    expect(separate.companion.stateDirectory).not.toBe(stateDirectory)
+    second.reactivate()
+    expect(() => separate.assertCurrent()).toThrow()
+    expect(() => separate.companion?.assertActive()).toThrow()
+    await expect(second.app.get()).rejects.toThrow()
+    await second.managed.publish()
+    expect(separate.signal.aborted).toBe(true)
+    expect((await second.app.get()).companion?.stateDirectory).toBe(separate.companion.stateDirectory)
+    await second.managed.close()
+    expect(second.stopped).toContain('skypilot:exit')
+    if (process.platform !== 'win32') {
+      chmodSync(stateDirectory, 0o755)
+      await first.managed.publish('upgrade', true)
+      await expect(first.app.get()).rejects.toThrow()
+      chmodSync(stateDirectory, 0o700)
+      await first.managed.publish('upgrade', true)
+    }
+    const active = await first.app.get()
+    assert.isDefined(active.companion)
+    pkg.enabled = false
+    active.companion.assertActive()
+    expect(() => active.assertCurrent()).toThrow()
+    await first.managed.publish('disable')
+    expect(active.signal.aborted).toBe(true)
+    expect(() => active.companion?.assertActive()).toThrow()
+    await expect(first.app.get()).rejects.toThrow()
+  } finally {
+    for (const managed of managers) await managed.close()
+  }
+})
 
 it('grants only the explicitly approved market companion and rechecks trust, activation and disk bytes', () => {
   const { row, pkg, current, release, pin, installed, entry } = companionFixture()

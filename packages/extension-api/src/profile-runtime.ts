@@ -17,6 +17,13 @@ export interface ProfileManagedInit {
   /** Present only for a release-whitelisted bundled package whose payload matches the shipped
    * digest. Release assembly decides this; plugins cannot request it. Added in 5.22. */
   readonly bundledApp?: BundledAppGrant
+  /** Only the reviewed desktop companion service receives this profile's private directory.
+   * Check assertCurrent() before new work and release the instance in onShutdown. Added in 5.33. */
+  readonly companion?: {
+    readonly stateDirectory: string
+    /** Check the live instance and activation on each frame without rereading the release tree. */
+    assertActive(): void
+  }
   readonly config: JsonValue
   readonly listeners: Readonly<Record<string, { host: '127.0.0.1'; port: number }>>
   assertCurrent(): void

@@ -44,6 +44,7 @@ export function installProfileRuntime(
     hostGrants?(origin: Readonly<RowOrigin>): HostCapabilityGrant
     /** Backend inputs for rows whose release grant includes `bundledApp`. */
     bundledApp?: BundledAppHost
+    companion?: { stateRoot: string; profile: string }
     namespace(owner: string, name: string): import('@agnes/extension-api').PersistenceMetadataNamespace
     describe(
       packageId: string,
@@ -324,9 +325,15 @@ export function installProfileRuntime(
         )
       if (!descriptor || descriptor.artifact.kind !== 'in-process' || row.capabilities?.store !== true)
         throw rpcError('CAPABILITY_DENIED')
+      const companionHost = descriptor.id === 'skypilot' ? deps.companion : undefined
+      const grants = deps.bundledApp || companionHost ? deps.hostGrants?.(row.origin) : undefined
       const bundledApp =
-        deps.bundledApp && deps.hostGrants?.(row.origin).bundledApp === true
+        deps.bundledApp && grants?.bundledApp === true
           ? { host: deps.bundledApp, packageId: row.origin.packageId, service: definition.id }
+          : undefined
+      const companion =
+        companionHost && grants?.companion === 'skypilot'
+          ? { ...companionHost, current: () => deps.hostGrants?.(row.origin).companion === 'skypilot' }
           : undefined
       const legacyChannelServices =
         definition.id === 'channel' &&
@@ -341,6 +348,7 @@ export function installProfileRuntime(
         ...(legacyChannelServices ? { legacyChannelServices: true } : {}),
         ...(meta ? { channelMeta: meta } : {}),
         ...(bundledApp ? { bundledApp } : {}),
+        ...(companion ? { companion } : {}),
         definition,
         descriptor,
         store: ownedStore(deps.namespace(row.owner, `managed:${definition.id}`), () => {}, true),

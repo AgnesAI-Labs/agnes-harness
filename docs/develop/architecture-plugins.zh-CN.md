@@ -245,3 +245,5 @@ Extension API 5.31.0 新增包级 `agnes.sharedTools`（1 到 128 个唯一工�
 Extension API 5.32.0 将只读内联导航卡扩展为支持已声明的只读自定义 Intelligent UI 组件（要求空 `actionIds` 与 `actions`、字面量静态数据及清单 `fallback` / `propsSchema` / `maxPropsBytes` 精确校验），新增 `BoundWakes.supportsCustomNavigationCard` 能力探测，并新增失败关闭的 `UNDECLARED_CUSTOM_COMPONENT` 信号以在不丢弃唤醒投递的前提下安全降级未声明的自定义卡片。
 
 5.33.0 为桌面伴生插件引入宿主审核的发行身份。宿主仅向匹配已审核源码、提交、版本、安装内容和能力的受信启用行授予伴生权限。已有插件无需修改。
+
+只有已审核的 profile 托管服务会收到 `ProfileManagedInit.companion`。其 `stateDirectory` 仅当前系统用户可访问，同一包在同一 profile 中重启时沿用该目录。服务在接受新任务前调用 `init.assertCurrent()` 核验发行身份。处理数据流时用 `init.companion.assertActive()` 检查实例及其激活是否仍然有效，无需重新读取发行包。插件行失去授权后，宿主触发 `init.signal` 并在声明的超时内执行 `onShutdown`。

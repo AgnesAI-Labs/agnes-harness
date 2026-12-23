@@ -151,6 +151,7 @@ export function createRowHosts(
     managed: proc.profileManaged,
     streams: proc.profileStreams,
     hostGrants,
+    companion: { stateRoot: join(deps.dataDir, 'companions'), profile: ctx.profile.name },
     ...bundledAppBackend(ctx, scope),
     namespace: (owner, name) =>
       proc.adapters.storage.metadata.namespace(owner, `profile:${ctx.profile.name}:${name}`),
