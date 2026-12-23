@@ -52,6 +52,7 @@ import { mapCore } from './agnes.js'
 import { authPromptError } from './prompt-error.js'
 import { createSessionBtw } from './session-btw.js'
 import { registerSessionIntegrity } from './session-integrity.js'
+import { supportsSessionExactLookup } from './session-list.js'
 import { throwWorkspaceRpcError } from './workspaces.js'
 
 export type LocalContext = {
@@ -627,6 +628,7 @@ export function registerAcp(
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
+            ...(supportsSessionExactLookup(cx) ? { sessionExactLookup: true } : {}),
             ...(cx.workspaces.admitsExtraRoots ? { forkAdditionalDirectories: true } : {}),
           },
         },

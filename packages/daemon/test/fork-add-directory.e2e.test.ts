@@ -124,6 +124,15 @@ it('forks a session into one that can read an added directory, leaving the paren
       additionalDirectories: [extra],
     })
     expect(byId.get(parent.id)).not.toHaveProperty('additionalDirectories')
+    expect((await sdk.initialize()).capabilities._meta).toMatchObject({
+      'ai.agnes.harness': { sessionExactLookup: true },
+    })
+    for (const exactSessionId of [parent.id, child.id]) {
+      await expect(sdk.session.list({ q: { exactSessionId } })).resolves.toEqual({
+        items: [byId.get(exactSessionId)],
+      })
+    }
+    await expect(sdk.session.list({ q: { exactSessionId: 'agnes:' } })).resolves.toEqual({ items: [] })
     const q = { cwd: `${workspace}/`, prefix: 'no-match', text: 'agnes:' }
     const first = await sdk.session.list({ q, limit: 1 })
     expect(first.items).toEqual(listed.items.slice(0, 1))

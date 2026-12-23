@@ -453,13 +453,9 @@ export class SessionRegistry implements Registry<SessionEntry> {
  * and every row would report `preset: null`. `SessionImpl.preset` is a public field that is live and
  * current - it is exactly what `setPreset`/`setModel` mutate - so it is read directly instead.
  *
- * Wired to the `_agnes/v1/session.list` RPC handler in `methods/agnes.ts` as the default `cx.lister`
- * (`index.ts`). Its own query/page shape (`{ q?: string; cwd?: string; cursor?: string; limit?: number }` in,
- * `{ items, cursor? }` out) is this class's own, not the wire's - `SessionListParams.q` is a
- * three-field filter object and `PageSessionMeta`'s continuation field is `next`, not `cursor`; the
- * RPC handler is where that translation happens. cwd is the one wire filter retained separately,
- * because a live Host session records it and silently ignoring an exact workspace query would mix
- * unrelated task trees.
+ * `methods/session-list.ts` translates wire filters into an internal query and maps `cursor` to
+ * `next` in the response. `sessionIds` limits the scope when supplied. An empty array returns no
+ * items. Matching `cwd` exactly keeps task trees from different workspaces separate.
  */
 export class RegistryLister implements SessionLister {
   constructor(private readonly reg: SessionRegistry) {}
