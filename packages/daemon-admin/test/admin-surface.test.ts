@@ -143,8 +143,10 @@ describe('local package admin surface trust boundary', () => {
       (await s.selectionRequest('diagnostics', 'POST', {}, { Origin: 'http://evil.invalid' })).status,
     ).toBe(403)
     expect((await s.selectionRequest('diagnostics/doctor', 'POST', {})).status).toBe(503)
+    expect((await s.selectionRequest('diagnostics/doctor')).status).toBe(503)
     const denied = await server(undefined, undefined, { diagnostics, permissions: [] })
     expect((await denied.selectionRequest('diagnostics')).status).toBe(403)
+    expect((await denied.selectionRequest('diagnostics/doctor')).status).toBe(403)
     const invalid = await server(undefined, undefined, {
       diagnostics: { export: async () => ({ ...bundle, password: 'secret' }) },
     })
@@ -170,6 +172,7 @@ describe('local package admin surface trust boundary', () => {
     await expect(
       (await supported.selectionRequest('diagnostics/doctor', 'POST', {})).json(),
     ).resolves.toEqual({ sections: [{ name: 'credentials', status: 'ok' }] })
+    expect((await supported.selectionRequest('diagnostics/doctor')).status).toBe(404)
   })
 
   it('returns a session tool catalog only through the authorized exact-origin BFF', async () => {
@@ -786,11 +789,26 @@ it('reads real selection catalogs and protects defaults with the existing admin 
   for (const route of ['model-slots', 'model-adapters', 'defaults'])
     expect((await noRead.selectionRequest(route)).status).toBe(403)
   // Recovery refuses writes, while both independent reads remain available.
+  const entered = deferred<void>()
+  const pendingSlots = deferred<typeof slots>()
+  modelSlots.get.mockImplementationOnce(() => {
+    entered.resolve()
+    return pendingSlots.promise
+  })
+  const inFlight = s.selectionRequest('model-slots')
+  await entered.promise
   s.invoke.mockRejectedValueOnce(new Error('recovery'))
-  await s.request('context')
+  try {
+    expect(await (await s.request('context')).json()).toMatchObject({ readOnly: true })
+  } finally {
+    pendingSlots.resolve(slots)
+  }
+  expect(await (await inFlight).json()).toEqual({ ...slots, canSave: false })
   expect((await s.selectionRequest('model-slots', 'POST', slots)).status).toBe(409)
   expect(await (await s.selectionRequest('model-slots')).json()).toEqual({ ...slots, canSave: false })
   expect((await s.selectionRequest('model-adapters')).status).toBe(200)
+  expect(await (await s.request('context')).json()).toMatchObject({ readOnly: false })
+  expect(await (await s.selectionRequest('model-slots')).json()).toEqual({ ...slots, canSave: true })
   // Reading settings requires no catalog provider at all.
   const configOnly = await server(undefined, undefined, { modelSlots })
   expect((await configOnly.selectionRequest('model-slots')).status).toBe(200)
