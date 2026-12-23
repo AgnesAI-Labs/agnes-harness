@@ -285,6 +285,78 @@
     }
   }
 
+  html[data-agh-desktop-chrome] #main-content[data-home-page="mhs"] .mhs-embed-page:has(
+    > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]:not([data-agh-mhs-ready])
+  ) {
+    position: relative;
+    background: #f7f7f5;
+
+    & > iframe {
+      visibility: hidden;
+    }
+
+    &:not(:has(> .mhs-embed-bar))::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 5px;
+      height: 5px;
+      margin: auto;
+      translate: 0 -10px;
+      border-radius: 50%;
+      color: #686f84;
+      background: currentColor;
+      box-shadow: -10px 0 currentColor, 10px 0 currentColor;
+      opacity: 0.65;
+      pointer-events: none;
+
+      @media (prefers-reduced-motion: no-preference) {
+        animation: agh-mhs-loading-pulse 1.4s ease-in-out infinite;
+      }
+    }
+
+    &:not(:has(> .mhs-embed-bar))::after {
+      content: "Loading MHS…";
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding-block-start: 22px;
+      color: #6b7280;
+      font-size: 12px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+
+    &:lang(zh):not(:has(> .mhs-embed-bar))::after {
+      content: "正在加载 MHS…";
+    }
+  }
+
+  @keyframes agh-mhs-loading-pulse {
+    50% { opacity: 0.3; }
+  }
+
+  /* Align the MHS site's 56px navigation row with the docked sidebar controls. */
+  html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
+  body[data-agnes-region="app"]:not(.sidebar-collapsed):not([data-agh-active-backend="cloud"]):has(
+    > #agh-desktop-chrome:not([hidden])
+  ):has(
+    > #app-root
+      > #main-content[data-home-page="mhs"]
+      iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]
+  ) {
+    & > #app-root > #main-content {
+      border-top-width: max(0px, calc(var(--agh-mac-caption-center) - 28px));
+    }
+
+    & > #agh-desktop-chrome::after {
+      /* The embedded links occupy the caption area on this page. */
+      pointer-events: none;
+      -webkit-app-region: no-drag;
+    }
+  }
+
   #agh-desktop-chrome .agh-desktop-mark {
     display: block;
     flex: none;

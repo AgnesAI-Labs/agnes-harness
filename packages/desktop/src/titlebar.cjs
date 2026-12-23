@@ -142,7 +142,33 @@ function mountCaption() {
   updateHistory()
 }
 
+function installMhsReveal() {
+  const origin = 'https://agh.agnes-ai.cn'
+  const selector =
+    '#main-content[data-home-page="mhs"] iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]'
+  const readyAttribute = 'data-agh-mhs-ready'
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== origin || event.data !== 'agh:mhs-presentation-ready') return
+    const frame = document.querySelector(selector)
+    if (frame && event.source === frame.contentWindow) frame.setAttribute(readyAttribute, '')
+  })
+
+  window.addEventListener(
+    'load',
+    (event) => {
+      const frame = event.target
+      if (!(frame instanceof HTMLIFrameElement) || !frame.matches(selector)) return
+      // Fail open if the site could not load its expected markup or the injection failed.
+      if (!frame.hasAttribute(readyAttribute))
+        window.setTimeout(() => frame.setAttribute(readyAttribute, ''), 750)
+    },
+    true,
+  )
+}
+
 if (process.isMainFrame && location.origin === trustedOrigin) {
+  installMhsReveal()
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()

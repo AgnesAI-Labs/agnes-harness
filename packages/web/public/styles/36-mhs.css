@@ -53,6 +53,9 @@
     overflow: hidden;
     scrollbar-gutter: auto;
   }
+  .retained-mhs-page:not([hidden]) {
+    display: contents;
+  }
   .mhs-embed-page {
     flex: 1;
     min-height: 0;

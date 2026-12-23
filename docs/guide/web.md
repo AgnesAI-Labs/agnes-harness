@@ -37,6 +37,8 @@ The **MHS** sidebar entry embeds the online MHS website in the main area (`https
 
 Because the MHS page loads external online sites, it requires network access and is not bundled with Harness. The main Web page admits only explicit site and Hub origins in `frame-src` (never wildcards); `AGNES_MHS_SITE_URL` and `AGNES_MHS_HUB_URL` can configure explicit `https:` (or loopback/private-IPv4 `http:`) origins for local or staging environments. `cos-agent-default.agnes-ai.cn` and `cos-agent-default.agnes-ai.com` remain permitted only for images and media; scripts and API connections retain their existing policy.
 
+Harness Desktop applies bundled presentation styles to the embedded MHS website at its official origin. The browser workbench, Hub console, and configured alternate sites use their own styles. After opening MHS, Desktop keeps its page loaded while you use another part of the workbench.
+
 ```sh
 node agnes.mjs serve
 ```

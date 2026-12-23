@@ -33,6 +33,8 @@ Surface 挂载表通过持久本地连接接收生命周期失效通知和重连
 
 MHS 页面实时加载外部站点，需要联网访问，不随 Harness 安装包分发。主 Web 页仅在 `frame-src` 中放行明确的站点与 Hub 来源（不使用通配符），可通过 `AGNES_MHS_SITE_URL` 与 `AGNES_MHS_HUB_URL` 为本地或测试环境指定明确的 `https:`（或回环/私网 IPv4 `http:`）地址；图片和媒体额外放行 `cos-agent-default.agnes-ai.cn` 与 `cos-agent-default.agnes-ai.com`，脚本和 API 连接沿用既有策略。
 
+Harness 桌面端会为受信任的 MHS 官网内嵌页面应用桌面样式。样式随桌面应用分发，网页端、控制台和配置的其他站点地址仍使用各自的样式。首次打开 MHS 后，切换到工作台其他页面时，桌面端会保留已加载的页面。
+
 ```sh
 node agnes.mjs serve
 ```

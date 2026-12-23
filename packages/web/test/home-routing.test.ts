@@ -654,3 +654,97 @@ it('preserves aghHomeSelection across session-controller and local-workbench-bus
     uninstallHistory()
   }
 })
+
+it('retains the desktop MHS iframe across home switches until a reload is needed', async () => {
+  const { Context } = await import('@agnes/cordis')
+  const { LocaleService } = await import('@agnes/web-client')
+  const { createDocumentLocaleSource } = await import('@agnes/web-ui')
+  const { waitFor } = await import('@testing-library/dom')
+  const { act, createElement } = await import('react')
+  const { createRoot } = await import('react-dom/client')
+  const { registerBuiltinHomeEntries } = await import('../src/pages/entries.js')
+  const { HomePageHost } = await import('../src/pages/host.js')
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  const ctx = new Context()
+  const locale = new LocaleService(ctx, 'en')
+  const source = createDocumentLocaleSource({})
+  const host = document.createElement('main')
+  document.body.append(host)
+  const root = createRoot(host)
+  let unregister = registerBuiltinHomeEntries()
+  const getIframe = () => host.querySelector('[data-testid="mhs-embed-frame"]')
+  const settings = (window as unknown as { happyDOM: { settings: { fetch: { interceptor: unknown } } } })
+    .happyDOM.settings
+  const previousInterceptor = settings.fetch.interceptor
+  settings.fetch.interceptor = {
+    beforeAsyncRequest: async () => new Response('<!doctype html><title>MHS fixture</title>'),
+  }
+  document.documentElement.setAttribute('data-agh-desktop-chrome', 'mac')
+  try {
+    homeNavigation.open('mhs')
+    await act(async () =>
+      root.render(
+        createElement(HomePageHost, {
+          locale,
+          source: source.source,
+          data: {
+            call: async () => {
+              throw new Error('unused')
+            },
+            sessionId: () => undefined,
+            openSettings: () => undefined,
+            startDraft: () => undefined,
+          },
+          onActive: () => undefined,
+        }),
+      ),
+    )
+    const original = await waitFor(() => {
+      const frame = getIframe()
+      if (!frame) throw new Error('MHS iframe missing')
+      return frame
+    })
+    await act(async () => homeNavigation.close())
+    expect(getIframe()).toBe(original)
+    expect(original.closest('[hidden]')).not.toBeNull()
+
+    await act(async () => homeNavigation.open('mhs'))
+    expect(getIframe()).toBe(original)
+    expect(original.closest('[hidden]')).toBeNull()
+
+    await act(async () => homeNavigation.open('mhs'))
+    expect(getIframe()).toBe(original)
+
+    await act(async () => homeNavigation.close())
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('online'))
+    })
+    expect(getIframe()).toBe(original)
+
+    await act(async () => homeNavigation.open('mhs'))
+    const reconnected = getIframe()
+    expect(reconnected).not.toBeNull()
+    expect(reconnected).not.toBe(original)
+
+    await act(async () => {
+      unregister()
+      unregister = registerBuiltinHomeEntries()
+    })
+    expect(getIframe()).not.toBeNull()
+    expect(getIframe()).not.toBe(reconnected)
+
+    await act(async () => unregister())
+    expect(getIframe()).toBeNull()
+  } finally {
+    await act(async () => {
+      root.unmount()
+      unregister()
+    })
+    document.documentElement.removeAttribute('data-agh-desktop-chrome')
+    settings.fetch.interceptor = previousInterceptor
+    source.dispose()
+    await ctx.fiber.dispose()
+    host.remove()
+  }
+})
