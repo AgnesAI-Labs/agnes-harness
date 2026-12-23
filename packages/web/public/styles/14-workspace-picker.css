@@ -246,7 +246,7 @@
   .composer-picker-popover.agnes-ui-popover {
     filter: none;
   }
-  /* Shared composer picker surface. Each picker supplies its own content width and scroll region. */
+  /* Shared anchored surface. Each popover supplies its own content width and scroll region. */
   .composer-picker-popover :is(.ant-popover-container, .ant-popover-inner),
   .session-usage > .agh-disclosure-content > .usage-popover {
     box-sizing: border-box;
@@ -263,6 +263,9 @@
   }
   .workspace-picker-surface :is(.ant-popover-container, .ant-popover-inner) {
     width: min(242px, calc(100vw - 32px));
+  }
+  .agnes-feedback-popover :is(.ant-popover-container, .ant-popover-inner) {
+    width: min(360px, calc(100vw - 32px));
   }
   :is(.composer-permission-anchor, .composer-picker-anchor) {
     display: inline-flex;

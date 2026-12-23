@@ -1,4 +1,5 @@
 import { realpath } from 'node:fs/promises'
+import { basename } from 'node:path'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { accessible, settled, translated } from './quality.js'
@@ -475,11 +476,13 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
     name: locale === 'en' ? 'Choose a workspace' : '选择工作区',
     exact: true,
   })
-  const picker = page.getByRole('region', {
+  const picker = page.getByRole('dialog', {
     name: locale === 'en' ? 'Select workspace' : '选择工作区',
     exact: true,
   })
   const chip = page.locator('#composer-workspace')
+  const label = chip.locator('[data-workspace-label]')
+  const workspaceName = basename(workspacePath)
   let choosingFromPicker = false
   // Diagnostics can finish after the workspace chip is ready and open the first-run overlay.
   await page.addLocatorHandler(
@@ -498,7 +501,7 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
     .toBe(true)
   // Skipping setup can select the workspace while the chip is becoming enabled.
   if (!(await workspace.isVisible())) await expect(chip).toBeEnabled({ timeout: 30_000 })
-  if (!(await workspace.isVisible()) && (await chip.getAttribute('title')) !== workspacePath) {
+  if (!(await workspace.isVisible()) && (await label.textContent()) !== workspaceName) {
     choosingFromPicker = true
     await chip.click()
     await expect(picker).toBeVisible()
@@ -525,7 +528,7 @@ export async function chooseWorkspace(page: Page, runtime: Pick<Runtime, 'worksp
       .click()
   }
   await expect(workspace).toBeHidden()
-  await expect(chip).toHaveAttribute('title', workspacePath)
+  await expect(label).toHaveText(workspaceName)
   const names = page.locator('.workspace-heading .workspace-name')
   await expect(names.filter({ hasText: /^w$/ })).toHaveCount(1)
   expect((await names.allTextContents()).every((name) => name.trim().length > 0)).toBe(true)

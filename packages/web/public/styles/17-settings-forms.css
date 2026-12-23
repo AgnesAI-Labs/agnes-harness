@@ -663,6 +663,16 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  .feedback-reasons .appearance-option {
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s8);
+  }
+  .feedback-reasons .appearance-option-name {
+    font-size: var(--font-size-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
   .agnes-settings-choices--inline .appearance-option-name {
     color: inherit;
     font-size: var(--font-size-xs);
@@ -699,7 +709,8 @@
     color: var(--agnes-text-tertiary);
   }
   #config-form .appearance-option input,
-  .runtime-settings .appearance-option input {
+  .runtime-settings .appearance-option input,
+  .feedback-reasons .appearance-option input {
     flex: 0 0 auto;
     width: 1rem;
     height: 1rem;
