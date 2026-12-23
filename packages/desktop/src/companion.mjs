@@ -1,0 +1,74 @@
+import { once } from 'node:events'
+import { chmodSync } from 'node:fs'
+import { createServer } from 'node:net'
+
+// Allow the companion to restart after macOS grants screen recording access.
+const RESTART_WINDOW_MS = 60_000
+
+export function serveCompanionAttestations(child) {
+  let active
+  let pending = Promise.resolve()
+
+  function close() {
+    if (!active) return
+    clearTimeout(active.timer)
+    active.server.close()
+    for (const socket of active.peers) socket.destroy()
+    active = undefined
+  }
+
+  function expireWhenIdle() {
+    if (active.peers.size) return
+    clearTimeout(active.timer)
+    active.timer = setTimeout(close, RESTART_WINDOW_MS).unref()
+  }
+
+  async function attest(digest) {
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return false
+    if (active?.digest === digest) {
+      expireWhenIdle()
+      return true
+    }
+
+    const path = `/tmp/agh-sp-${digest}.sock`
+    const server = createServer()
+    try {
+      await once(server.listen(path), 'listening')
+      chmodSync(path, 0o600)
+    } catch {
+      server.close()
+      return false
+    }
+
+    close()
+    const peers = new Set()
+    active = { digest, server, peers }
+    // The native peer checks Desktop's signature and holds this read-only connection until exit.
+    server.on('connection', (socket) => {
+      clearTimeout(active.timer)
+      peers.add(socket)
+      socket.once('data', () => socket.destroy())
+      socket.on('error', () => socket.destroy())
+      socket.once('close', () => {
+        peers.delete(socket)
+        if (active?.server === server) expireWhenIdle()
+      })
+      socket.write(`${digest}\n`)
+    })
+    expireWhenIdle()
+    return true
+  }
+
+  child.on('message', (message) => {
+    if (message?.type !== 'companion-attest') return
+    const { digest } = message
+    pending = pending.then(async () => {
+      if (!child.connected) return
+      const ok = await attest(digest)
+      if (!child.connected) return close()
+      child.send({ type: 'companion-attested', digest, ok })
+    })
+  })
+  child.once('disconnect', close)
+  child.once('exit', close)
+}

@@ -8,6 +8,7 @@ import {
   validateMethod,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
+import { attestDesktopLaunch } from './companion-attestation.js'
 
 const companionRow = 'ext:yuzigewmy.skypilot/main'
 
@@ -55,6 +56,7 @@ function composerSelection(body: Record<string, unknown>): ProfileServiceCallPar
 /** Same-origin profile relay. Reconciles the current roster without opening a session. */
 export function profileServiceRelay(input: {
   client: Client
+  attest?(digest: string): Promise<void>
   origin: string
   profile: string
   initialize(): Promise<unknown>
@@ -118,6 +120,13 @@ export function profileServiceRelay(input: {
           ) {
             input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
             return true
+          }
+          if (params.service === 'skypilot.launch' && 'input' in params) {
+            const proof = await input.client.call<{ output: { digest: string } }>(
+              '_agnes/v1/extension.callScoped',
+              { extension: params.extension, service: 'skypilot.companion.attest', input: {} },
+            )
+            await (input.attest ?? attestDesktopLaunch)(proof.output.digest)
           }
         }
         const method =
