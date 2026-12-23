@@ -20,6 +20,7 @@ import {
 } from '@agnes/extension-api'
 import { ProviderLifetime } from '@agnes/host-common/assemble/provider-lifetime'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
+import { sqliteHistoryReadStamps } from './storage-history-stamp.js'
 import { retainProcessStore } from './storage-live.js'
 import { sqlitePersistenceProvider } from './storage-sqlite-provider.js'
 
@@ -351,7 +352,10 @@ function bridge(
       : {}),
     close: () => call(() => store.close()),
   }
-  return { ...children, ...ledger }
+  const storage: HostPersistence = { ...children, ...ledger }
+  const historyReadStamp = sqliteHistoryReadStamps.get(store)
+  if (historyReadStamp) sqliteHistoryReadStamps.set(storage, (key) => call(() => historyReadStamp(key)))
+  return storage
 }
 
 function accept(provider: PersistenceProvider, source: string): PersistenceProvider {
@@ -377,6 +381,7 @@ class PersistenceProviderRegistry extends ProviderRegistry<PersistenceProvider> 
   ): () => Promise<void> {
     this.validate(source, provider)
     const lifetime = new ProviderLifetime('persistence', provider.id)
+    const builtinSqlite = provider === sqlitePersistenceProvider
     const wrapped: PersistenceProvider = {
       ...provider,
       open: (options) =>
@@ -443,6 +448,12 @@ class PersistenceProviderRegistry extends ProviderRegistry<PersistenceProvider> 
                 }
               },
             })
+            // A provider that returns a genuine SQLite store still cannot opt into the Host hint.
+            const historyReadStamp = builtinSqlite ? sqliteHistoryReadStamps.get(store) : undefined
+            if (historyReadStamp)
+              sqliteHistoryReadStamps.set(view, (key) =>
+                instance.run(() => historyReadStamp(key), owner ? lifetime.signal : undefined),
+              )
             return { view, close }
           }, options.signal)
           .then(({ view, close }) => {

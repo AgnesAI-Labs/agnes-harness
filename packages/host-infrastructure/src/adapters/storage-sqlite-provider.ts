@@ -7,6 +7,7 @@ import {
   type PersistenceSessionStore,
 } from '@agnes/extension-api'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
+import { sqliteHistoryReadStamps } from './storage-history-stamp.js'
 import { createSqliteStorage, type TableStore } from './storage-sqlite.js'
 
 /**
@@ -32,7 +33,8 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
       tablesDir: join(options.dataDir, 'tables'),
       ...(options.clock ? { clock: options.clock } : {}),
     })
-    return {
+    const { historyReadStamp, ...childControl } = storage
+    const store = {
       contextV2: storage.contextV2,
       open: storage.open,
       commit: (key, tx) => storage.commit(key, tx as Parameters<StorageAdapter['commit']>[1]),
@@ -52,11 +54,13 @@ export const sqlitePersistenceProvider: PersistenceProvider = definePersistenceP
       createChild: storage.createChild,
       discardNewSession: storage.discardNewSession,
       close: storage.close,
-      childControl: storage,
+      childControl,
       reclaim: storage.crashReclaim,
       sqlite: { dialect: 'sqlite', tables: storage.tables },
       metadata: sqliteMetadata(storage.tables),
     } satisfies PersistenceSessionStore & Pick<StorageAdapter, 'contextV2'>
+    if (historyReadStamp) sqliteHistoryReadStamps.set(store, historyReadStamp.bind(storage))
+    return store
   },
 })
 

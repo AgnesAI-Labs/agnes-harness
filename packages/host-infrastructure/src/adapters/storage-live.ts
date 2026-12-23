@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { CoreError } from '@agnes/core'
 import { type PersistenceProvider, ProviderError } from '@agnes/extension-api'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
+import { sqliteHistoryReadStamps } from './storage-history-stamp.js'
 import type { HostPersistence } from './storage-provider.js'
 import type { TableHandle } from './storage-sqlite.js'
 
@@ -162,5 +163,13 @@ export async function retainProcessStore(
           }
         },
       })
+  const historyReadStamp = sqliteHistoryReadStamps.get(storage)
+  if (historyReadStamp)
+    Object.defineProperty(view, 'historyReadStamp', {
+      value: async (key: string) => {
+        assertOpen()
+        return historyReadStamp(key).finally(assertOpen)
+      },
+    })
   return view
 }
