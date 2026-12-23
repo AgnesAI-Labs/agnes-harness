@@ -59,6 +59,10 @@ const workspaceReadWorkerHello = {
   ...browseWorkerHello,
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
 }
+const workspaceChangesWorkerHello = {
+  ...workspaceReadWorkerHello,
+  sessionWorkspaceChangesCancellation: true,
+} as const
 
 async function openBrowseSession({ link, socket }: ReturnType<typeof setup>, key = 'session-a') {
   const channel = link.session(key, {
@@ -83,7 +87,10 @@ async function openBrowseSession({ link, socket }: ReturnType<typeof setup>, key
 
 async function setupBrowse(
   workerGeneration = 1,
-  helloFrame: typeof browseWorkerHello & { sessionReadCancellationAdditional?: string[] } = browseWorkerHello,
+  helloFrame: typeof browseWorkerHello & {
+    sessionReadCancellationAdditional?: string[]
+    sessionWorkspaceChangesCancellation?: true
+  } = browseWorkerHello,
 ) {
   const connection = setup()
   connection.socket.emit('data', encodeFrame({ ...helloFrame, workerGeneration }))
@@ -97,7 +104,7 @@ async function setupBrowse(
 describe('WorkerLink workspace read cancellation', () => {
   const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
 
-  it.each([
+  it.each<{ helloFrame: NonNullable<Parameters<typeof setupBrowse>[1]>; additional: readonly string[] }>([
     { helloFrame: browseWorkerHello, additional: [] },
     {
       helloFrame: workspaceReadWorkerHello,
@@ -111,18 +118,33 @@ describe('WorkerLink workspace read cancellation', () => {
       helloFrame: { ...browseWorkerHello, sessionReadCancellationAdditional: ['session.workspace.read'] },
       additional: ['session.workspace.read'],
     },
+    {
+      helloFrame: { ...browseWorkerHello, sessionWorkspaceChangesCancellation: true },
+      additional: ['session.workspace.changes'],
+    },
+    {
+      helloFrame: workspaceChangesWorkerHello,
+      additional: [
+        ...workspaceReadWorkerHello.sessionReadCancellationAdditional,
+        'session.workspace.changes',
+      ],
+    },
   ])('publishes the admitted method snapshot for $additional', async ({ helloFrame, additional }) => {
     const connection = setup()
     const { link, socket } = connection
     const { channel, remote } = await openBrowseSession(connection)
     socket.emit('data', encodeFrame(helloFrame))
     const hello = await link.hello
+    link.admit({ ...hello })
     const { signal } = new AbortController()
     expect(remote.sessionReadCancellationBinding).toBeUndefined()
     expect(link.sessionReadCancellationMethods).toBeUndefined()
     await expect(
       remote.workspaceFiles('list', '', true, { signal, binding: Symbol() }),
     ).rejects.toMatchObject(unavailable)
+    await expect(remote.workspaceChanges({}, { signal, binding: Symbol() })).rejects.toMatchObject(
+      unavailable,
+    )
     expect(socket.writes).toHaveLength(1)
     link.admit(hello)
     const binding = remote.sessionReadCancellationBinding
@@ -133,15 +155,14 @@ describe('WorkerLink workspace read cancellation', () => {
     expect(channel.sessionReadCancellationMethods).toEqual(methods)
     expect(remote.sessionReadCancellationMethods).toEqual(methods)
     expect(Object.isFrozen(remote.sessionReadCancellationMethods)).toBe(true)
-    socket.emit('data', encodeFrame(workspaceReadWorkerHello))
+    const duplicate = additional.includes('session.workspace.changes')
+      ? browseWorkerHello
+      : workspaceChangesWorkerHello
+    socket.emit('data', encodeFrame(duplicate))
     const ping = link.command('ping', {})
     socket.reply(socket.lastFrame().requestId, { result: true })
     await ping
     link.admit(await link.hello)
-    link.admit({
-      ...hello,
-      sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
-    })
     expect(remote.sessionReadCancellationBinding).toBe(binding)
     expect(remote.sessionReadCancellationMethods).toEqual(methods)
   })
@@ -151,6 +172,7 @@ describe('WorkerLink workspace read cancellation', () => {
     { helloFrame: { ...sessionWorkerHello, workerKind: 'service' }, cancellable: false },
     { helloFrame: browseWorkerHello, cancellable: true },
     { helloFrame: workspaceReadWorkerHello, cancellable: true },
+    { helloFrame: workspaceChangesWorkerHello, cancellable: true },
   ])(
     'keeps ordinary worker command frames without explicit cancellation',
     async ({ helloFrame, cancellable }) => {
@@ -178,6 +200,18 @@ describe('WorkerLink workspace read cancellation', () => {
         socket.reply(requestId, { result: [] }, 'session-a')
         await expect(read).resolves.toEqual([])
       }
+      const params = { scope: 'turn', path: 'src/example.txt', expectedRevision: 'revision-1' } as const
+      const changes = remote.workspaceChanges(params)
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: 'session-a',
+        method: 'workspaceChanges',
+        params,
+      })
+      socket.reply(requestId, { result: { status: 'ready' } }, 'session-a')
+      await expect(changes).resolves.toEqual({ status: 'ready' })
     },
   )
 
@@ -211,11 +245,110 @@ describe('WorkerLink workspace read cancellation', () => {
       ...workspaceReadWorkerHello,
       sessionReadCancellationAdditional: ['session.workspace.read', 'session.workspace.undo'],
     },
+    { ...workspaceReadWorkerHello, sessionReadCancellationAdditional: ['session.workspace.changes'] },
   ])('rejects an invalid additional workspace read offer', async (helloFrame) => {
     const { link, socket } = setup()
     socket.emit('data', encodeFrame(helloFrame))
     await vi.waitFor(() => expect(link.alive).toBe(false))
     expect(link.sessionReadCancellationMethods).toBeUndefined()
+  })
+
+  it.each([
+    { ...sessionWorkerHello, sessionWorkspaceChangesCancellation: true },
+    { ...workspaceChangesWorkerHello, workerKind: 'service' },
+    { ...workspaceChangesWorkerHello, workerKey: 'dedicated' },
+    { ...browseWorkerHello, sessionWorkspaceChangesCancellation: false },
+    { ...browseWorkerHello, sessionWorkspaceChangesCancellation: 'true' },
+    { ...browseWorkerHello, sessionWorkspaceChangesCancellation: null },
+  ])('rejects an invalid workspace changes cancellation offer', async (helloFrame) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(helloFrame))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+    expect(link.sessionReadCancellationMethods).toBeUndefined()
+  })
+
+  it('closes the link on a malformed duplicate hello', async () => {
+    const { link, socket } = await setupBrowse(1, workspaceChangesWorkerHello)
+    socket.emit(
+      'data',
+      encodeFrame({ ...workspaceChangesWorkerHello, sessionWorkspaceChangesCancellation: 1 }),
+    )
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+    expect(link.sessionReadCancellationMethods).toBeUndefined()
+  })
+
+  it.each([browseWorkerHello, workspaceReadWorkerHello])(
+    'refuses changes opt-in with a legacy worker hello',
+    async (helloFrame) => {
+      const { socket, remote, binding } = await setupBrowse(1, helloFrame)
+      const changes = remote.workspaceChanges({}, { signal: new AbortController().signal, binding })
+      expect(socket.writes).toHaveLength(1)
+      await expect(changes).rejects.toMatchObject(unavailable)
+    },
+  )
+
+  it('rejects pre-aborted changes and stale worker bindings without writing', async () => {
+    const previous = await setupBrowse(1, workspaceChangesWorkerHello)
+    previous.socket.emit('close')
+    const { socket, remote, binding } = await setupBrowse(2, workspaceChangesWorkerHello)
+    const reason = new Error('already stopped')
+    await expect(remote.workspaceChanges({}, { signal: AbortSignal.abort(reason), binding })).rejects.toBe(
+      reason,
+    )
+    const signal = new AbortController().signal
+    await expect(remote.workspaceChanges({}, { signal, binding: previous.binding })).rejects.toMatchObject(
+      unavailable,
+    )
+    expect(socket.writes).toHaveLength(1)
+  })
+
+  it('cancels workspace changes A → B → A independently of another session and a plain call', async () => {
+    const connection = await setupBrowse(1, workspaceChangesWorkerHello)
+    const { socket, remote, binding } = connection
+    const { remote: sibling } = await openBrowseSession(connection, 'session-b')
+    const plain = remote.workspaceChanges({ path: 'A' })
+    const plainId = socket.lastFrame().requestId
+    const caller = new AbortController()
+    const siblingRead = sibling.workspaceChanges({ path: 'A' }, { signal: caller.signal, binding })
+    const siblingId = socket.lastFrame().requestId
+    const cancelledIds: string[] = []
+    for (const path of ['A', 'B', 'A']) {
+      const params = { scope: 'turn', path, expectedRevision: 'revision-1' } as const
+      const controller = new AbortController()
+      const changes = remote.workspaceChanges(params, { signal: controller.signal, binding })
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: 'session-a',
+        method: 'workspaceChanges',
+        params,
+        cancellableRead: true,
+      })
+      if (cancelledIds.length < 2) {
+        const reason = new Error(`left ${path}`)
+        const rejected = expect(changes).rejects.toBe(reason)
+        controller.abort(reason)
+        await rejected
+        expect(socket.lastFrame()).toEqual({
+          kind: 'session.read.cancel',
+          requestId,
+          sessionKey: 'session-a',
+        })
+        cancelledIds.push(requestId)
+      } else {
+        expect(new Set([plainId, siblingId, ...cancelledIds, requestId]).size).toBe(5)
+        for (const id of cancelledIds) socket.reply(id, { result: 'late' }, 'session-a')
+        socket.reply(requestId, { result: 'current A' }, 'session-a')
+        await expect(changes).resolves.toBe('current A')
+        controller.abort()
+        expect(socket.lastFrame().requestId).toBe(requestId)
+      }
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    }
+    socket.reply(plainId, { result: 'plain' }, 'session-a')
+    socket.reply(siblingId, { result: 'sibling' }, 'session-b')
+    await expect(Promise.all([plain, siblingRead])).resolves.toEqual(['plain', 'sibling'])
   })
 
   it('cancels A → B → A by worker request id while concurrent reads, turns and writes finish', async () => {
@@ -354,11 +487,11 @@ describe('WorkerLink workspace read cancellation', () => {
     'settles a pending enhanced read on %s and keeps its old binding unusable',
     async (end) => {
       vi.useFakeTimers()
-      const { socket, channel, remote, binding } = await setupBrowse(1, workspaceReadWorkerHello)
+      const { socket, channel, remote, binding } = await setupBrowse(1, workspaceChangesWorkerHello)
       const controller = new AbortController()
       const pending = channel.readWorkspace(
-        'session.workspace.read',
-        'src/example.txt',
+        'session.workspace.changes',
+        { path: 'src/example.txt' },
         { signal: controller.signal, binding },
         10_000,
       )
@@ -415,15 +548,25 @@ describe('WorkerLink workspace read cancellation', () => {
     },
   )
 
-  it.each(['session.workspace.browse', 'session.workspace.list', 'session.workspace.read'] as const)(
+  it.each([
+    'session.workspace.browse',
+    'session.workspace.list',
+    'session.workspace.read',
+    'session.workspace.changes',
+  ] as const)(
     'sends one timeout cancellation for %s and clears the deadline and listener',
     async (method) => {
       vi.useFakeTimers()
-      const { socket, channel, binding } = await setupBrowse(1, workspaceReadWorkerHello)
+      const { socket, channel, binding } = await setupBrowse(1, workspaceChangesWorkerHello)
       const controller = new AbortController()
-      const pending = channel.readWorkspace(method, 'src', { signal: controller.signal, binding }, 10)
+      const cancellation = { signal: controller.signal, binding }
+      const pending =
+        method === 'session.workspace.changes'
+          ? channel.readWorkspace(method, { path: 'src' }, cancellation, 10)
+          : channel.readWorkspace(method, 'src', cancellation, 10)
       const { requestId } = socket.lastFrame()
-      const rejected = expect(pending).rejects.toThrow('worker command workspaceFiles timed out')
+      const command = method === 'session.workspace.changes' ? 'workspaceChanges' : 'workspaceFiles'
+      const rejected = expect(pending).rejects.toThrow(`worker command ${command} timed out`)
       await vi.advanceTimersByTimeAsync(10)
       await rejected
       expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
@@ -437,11 +580,11 @@ describe('WorkerLink workspace read cancellation', () => {
 
   it.each(['refusal', 'wrong session'] as const)('settles a %s reply without resending', async (kind) => {
     vi.useFakeTimers()
-    const { socket, channel, binding } = await setupBrowse()
+    const { socket, channel, binding } = await setupBrowse(1, workspaceChangesWorkerHello)
     const controller = new AbortController()
     const pending = channel.readWorkspace(
-      'session.workspace.browse',
-      'src',
+      'session.workspace.changes',
+      { path: 'src' },
       { signal: controller.signal, binding },
       10,
     )

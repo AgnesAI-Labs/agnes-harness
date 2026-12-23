@@ -20,6 +20,7 @@ import type {
 import type { SessionReadCancellationOptions, WorkerSessionChannel } from './worker-link.js'
 import {
   type SessionReadCancellationMethod,
+  type WorkspaceChangesInput,
   workspaceReadCancellationMethod,
   workspaceReadCancellationUnavailable,
 } from './workspace-read-cancellation.js'
@@ -255,12 +256,13 @@ export class RemoteSession {
     }
   }
 
-  workspaceChanges(input: {
-    scope?: 'session' | 'turn'
-    path?: string
-    expectedRevision?: string
-  }): Promise<unknown> {
-    return this.link.command('workspaceChanges', input)
+  workspaceChanges(
+    input: WorkspaceChangesInput,
+    cancellation?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    return cancellation === undefined
+      ? this.link.command('workspaceChanges', input)
+      : this.link.readWorkspace('session.workspace.changes', input, cancellation)
   }
 
   undoPreview(input: { turn?: number }): Promise<unknown> {

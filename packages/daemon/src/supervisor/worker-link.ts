@@ -28,6 +28,7 @@ import { skillInstallReplyError } from './skill-install-error.js'
 import { isMediaRelease } from './worker-media-permits.js'
 import {
   type SessionReadCancellationMethod,
+  type WorkspaceReadRequest,
   workspaceReadCancellationOffer,
   workspaceReadCancellationUnavailable,
   workspaceReadModes,
@@ -73,6 +74,11 @@ export type WorkerCommandOptions = {
 }
 
 export type SessionReadCancellationOptions = Readonly<{ signal: AbortSignal; binding: symbol }>
+type CancellableWorkspaceRead = [
+  ...WorkspaceReadRequest,
+  cancellation: SessionReadCancellationOptions,
+  timeoutMs?: number,
+]
 
 type PendingWorkerRequest = {
   sessionKey?: string
@@ -144,15 +150,8 @@ export class WorkerSessionChannel {
       : this.worker.sessionReadCancellationMethods
   }
 
-  readWorkspace(
-    method: SessionReadCancellationMethod,
-    path: string,
-    cancellation: SessionReadCancellationOptions,
-    timeoutMs?: number,
-  ): Promise<unknown> {
-    if (!this.sessionReadCancellationMethods?.includes(method))
-      return Promise.reject(workspaceReadCancellationUnavailable())
-    return this.worker.commandCancellableWorkspaceRead(this, method, path, cancellation, timeoutMs)
+  readWorkspace(...read: CancellableWorkspaceRead): Promise<unknown> {
+    return this.worker.commandCancellableWorkspaceRead(this, ...read)
   }
 
   command(
@@ -399,9 +398,9 @@ export class WorkerLink {
   private processFrame(frame: WorkerToSupervisor): void | Promise<void> {
     if (frame.kind === 'hello') {
       const hello = parseWorkerHello(frame)
+      const methods = workspaceReadCancellationOffer(hello)
       if (this.resolveHello) {
         // A link offers a single immutable method set, published only when the pool admits this hello.
-        const methods = workspaceReadCancellationOffer(hello)
         if (methods) this.offeredSessionReads = { hello, methods }
         this.resolveHello(hello)
         this.resolveHello = undefined
@@ -693,10 +692,7 @@ export class WorkerLink {
 
   async commandCancellableWorkspaceRead(
     channel: WorkerSessionChannel,
-    method: SessionReadCancellationMethod,
-    path: string,
-    { signal, binding }: SessionReadCancellationOptions,
-    timeoutMs?: number,
+    ...[method, input, { signal, binding }, timeoutMs]: CancellableWorkspaceRead
   ): Promise<unknown> {
     const isAdmitted = () =>
       typeof binding === 'symbol' &&
@@ -707,13 +703,14 @@ export class WorkerLink {
     signal.throwIfAborted()
     const { sessionKey } = channel
     const requestId = `s${this.nextId++}`
-    const { operation, browse } = workspaceReadModes[method]
+    const isChanges = method === 'session.workspace.changes'
+    const workerMethod = isChanges ? 'workspaceChanges' : 'workspaceFiles'
     const frame = encodeFrame({
       kind: 'command',
       requestId,
       sessionKey,
-      method: 'workspaceFiles',
-      params: { operation, path, browse },
+      method: workerMethod,
+      params: isChanges ? input : { ...workspaceReadModes[method], path: input },
       cancellableRead: true,
     })
     return new Promise((resolve, reject) => {
@@ -744,7 +741,7 @@ export class WorkerLink {
       this.pending.set(requestId, pending)
       if (timeoutMs) {
         pending.timer = setTimeout(
-          () => cancel(new Error('worker command workspaceFiles timed out')),
+          () => cancel(new Error(`worker command ${workerMethod} timed out`)),
           timeoutMs,
         )
         pending.timer.unref()
