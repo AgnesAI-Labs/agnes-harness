@@ -18,6 +18,7 @@ import {
 } from '@agnes/protocol/workspace-change-summary'
 import { normalizeWorkspacePath, sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
+import { registerWorkspaceListBatch } from './workspace-list-batch.js'
 import {
   negotiatedChangeSummaryBinding,
   negotiatedConditionalReadBinding,
@@ -46,6 +47,7 @@ export {
 
 type SessionSource = WorkspaceSessionSource & {
   referenceFoldersBinding?: () => symbol | undefined
+  readOwnerStamp?: () => symbol | undefined
 }
 
 function workspaceFileDispatch(
@@ -193,7 +195,12 @@ export function registerWorkspaceFiles(
     request?.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     return {}
   })
-  const { read: cancellableRead, beginProjection } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
+  const {
+    read: cancellableRead,
+    beginProjection,
+    beginListBatch,
+  } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
+  registerWorkspaceListBatch(ep, cx, requireOwner, beginListBatch)
   ep.register(workspaceChangesRpc, async (params, call) => {
     const { sessionId, ...input } = params as SessionWorkspaceChangesParams
     requireOwner(workspaceChangesMethod, sessionId, call)

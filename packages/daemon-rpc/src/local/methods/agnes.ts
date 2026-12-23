@@ -35,12 +35,10 @@ import {
   type CostLedger,
   type EventEnvelope,
   type ExtUiResponseParams,
-  META_KEY,
   type ParticipantListResult,
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
-  type SessionWorkspaceListBatchParams,
   type ThinkingLevel,
   type UINode,
   type UIProjectionNodeChange,
@@ -69,9 +67,11 @@ import { registerWorkspaceFiles } from '../workspace-files.js'
 import {
   negotiatedChangeSummaryBinding,
   negotiatedConditionalReadBinding,
+  negotiatedListBatchBinding,
   negotiatedReadBinding,
   sessionReadCancelMethod,
   workspaceChangeSummaryMethod,
+  workspaceListBatchRpc,
   workspaceReadIfChangedMethod,
 } from '../workspace-read-cancellation.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
@@ -513,6 +513,7 @@ export function apisFamilies(
     workspaceReadCancellation?: boolean
     workspaceReadIfChanged?: boolean
     workspaceChangeSummary?: boolean
+    workspaceListBatch?: boolean
   } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
@@ -530,6 +531,7 @@ export function apisFamilies(
     merged.get('session')?.methods.push(`_agnes/v1/${workspaceReadIfChangedMethod}`)
   if (identity.workspaceChangeSummary)
     merged.get('session')?.methods.push(`_agnes/v1/${workspaceChangeSummaryMethod}`)
+  if (identity.workspaceListBatch) merged.get('session')?.methods.push(workspaceListBatchRpc)
   return [...merged.values()]
 }
 
@@ -571,14 +573,6 @@ export function registerAgnes(
   const requireOwner = requireSessionOwner(cx)
   registerIntelligentUi(ep, cx, requireOwner)
   const beginProjectionRead = registerWorkspaceFiles(ep, cx, requireOwner)
-  ep.register('_agnes/v1/session.workspace.listBatch', (params, call) => {
-    const { sessionId } = params as SessionWorkspaceListBatchParams
-    requireOwner('session.workspace.list', sessionId, call)
-    const metadata = call.metadata?.[META_KEY]
-    if (metadata && typeof metadata === 'object' && Object.hasOwn(metadata, 'readRequestId'))
-      throw rpcError('INVALID_PARAMS', { reason: 'Batch workspace lists require per-item request IDs.' })
-    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' })
-  })
   const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner, beginProjectionRead)
   registerSessionProjections(ep, cx, requireOwner, beginProjectionRead)
   registerFileUpload(ep, cx, requireOwner)
@@ -1598,6 +1592,7 @@ export function registerAgnes(
         workspaceReadCancellation: negotiatedReadBinding(c.conn, cx) !== undefined,
         workspaceReadIfChanged: negotiatedConditionalReadBinding(c.conn, cx) !== undefined,
         workspaceChangeSummary: negotiatedChangeSummaryBinding(c.conn, cx) !== undefined,
+        workspaceListBatch: negotiatedListBatchBinding(c.conn, cx) !== undefined,
       }),
     }
   })

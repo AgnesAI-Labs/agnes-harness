@@ -117,6 +117,7 @@ type OpeningResponseLifecycle = {
   verify: () => void
   commit: () => void
   release: () => void
+  refreshWorkspaceListBatch?: (result: unknown) => unknown
 }
 
 type OpeningResponse = {
@@ -133,7 +134,7 @@ export type CallContext = {
   clock: () => number
   signal: AbortSignal
   beforeRespond?: (verify: () => void) => void
-  /** Available only to the opening, history, and patch handlers. The endpoint owns release after registration. */
+  /** Available to the UI projection and workspace batch handlers. The endpoint owns release after registration. */
   openingResponse?: (lifecycle: OpeningResponseLifecycle) => void
   metadata?: Record<string, unknown>
 }
@@ -282,6 +283,7 @@ const isRpcError = (e: unknown): e is RpcError =>
 
 const managedInputCountMethod = '_agnes/v1/managedInput.count'
 const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+const workspaceListBatchMethod = '_agnes/v1/session.workspace.listBatch'
 
 function isPatchResyncError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || utilTypes.isProxy(error)) return false
@@ -371,6 +373,9 @@ export class LocalEndpoint implements RpcEndpoint {
     const checked = this.checkOpeningResponse(message, opening)
     if (checked === message) {
       opening.verifiedForSend = true
+    } else if (opening.method === workspaceListBatchMethod && !checked.error) {
+      // Both socket transports may already have encoded the original response.
+      this.openingReplies.set(checked, opening)
     } else {
       opening.refusal = checked
       this.settleOpening(opening, false)
@@ -383,7 +388,7 @@ export class LocalEndpoint implements RpcEndpoint {
     if (!opening?.lifecycle) return
     const commit = sent && opening.verifiedForSend === true
     this.settleOpening(opening, commit)
-    if (commit) this.openingReplies.delete(message)
+    if (commit && opening.method !== workspaceListBatchMethod) this.openingReplies.delete(message)
   }
 
   private checkResponse(message: JsonRpcResponse, verify?: () => void): JsonRpcResponse {
@@ -401,7 +406,13 @@ export class LocalEndpoint implements RpcEndpoint {
     const checked = this.checkResponse(message, opening.beforeRespond)
     if (checked !== message) return checked
     try {
+      if (opening.method === workspaceListBatchMethod && !this.accepting)
+        return fail(message.id, rpcError('CAPABILITY_DENIED'))
       opening.lifecycle.verify()
+      if (opening.method === workspaceListBatchMethod && opening.lifecycle.refreshWorkspaceListBatch) {
+        const result = opening.lifecycle.refreshWorkspaceListBatch(message.result)
+        if (result !== message.result) return ok(message.id, result)
+      }
       return message
     } catch (e) {
       if (
@@ -621,7 +632,8 @@ export class LocalEndpoint implements RpcEndpoint {
     const opening: OpeningResponse | undefined =
       call.method === '_agnes/v1/session.projectUIOpening' ||
       call.method === '_agnes/v1/session.projectUIHistory' ||
-      call.method === uiPatchMethod
+      call.method === uiPatchMethod ||
+      (call.method === workspaceListBatchMethod && id !== undefined)
         ? { method: call.method }
         : undefined
     let awaitingHandoff = false
@@ -642,7 +654,8 @@ export class LocalEndpoint implements RpcEndpoint {
               if (opening.lifecycle !== undefined) throw new Error('opening response registration is closed')
               opening.lifecycle = lifecycle
               this.pendingOpenings.add(opening)
-              if (this.closed) this.settleOpening(opening, false)
+              if (this.closed || (!this.accepting && opening.method === workspaceListBatchMethod))
+                this.settleOpening(opening, false)
             },
           }),
           ...(isRequest(call) && call._meta ? { metadata: call._meta } : {}),
@@ -665,15 +678,15 @@ export class LocalEndpoint implements RpcEndpoint {
       if (opening?.lifecycle !== undefined) {
         if (verify) opening.beforeRespond = verify
         const prepared = this.checkOpeningResponse(response, opening)
-        if (prepared !== response) return prepared
+        if (prepared.error) return prepared
         if (forSend) {
           // The original response object identifies this handoff even if a request ID is reused.
-          this.openingReplies.set(response, opening)
+          this.openingReplies.set(prepared, opening)
           awaitingHandoff = true
         } else {
           this.settleOpening(opening, true)
         }
-        return response
+        return prepared
       }
       if (verify) this.responseChecks.set(response, verify)
       return this.checkResponse(response, verify)
@@ -745,6 +758,9 @@ export class LocalEndpoint implements RpcEndpoint {
   /** Refuse new client calls while leaving the outbound queue open for the shutdown notice. */
   stopIntake(): void {
     this.accepting = false
+    for (const opening of this.pendingOpenings) {
+      if (opening.method === workspaceListBatchMethod) this.settleOpening(opening, false)
+    }
   }
 
   async close(): Promise<void> {

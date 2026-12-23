@@ -7,6 +7,7 @@ import {
   type SessionReadCancelParams,
   type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangesParams,
+  type SessionWorkspaceListBatchParams,
   type SessionWorkspaceReadIfChangedParams,
   toRpcError,
   validateMethod,
@@ -17,6 +18,9 @@ export const workspaceChangesMethod = 'session.workspace.changes'
 export const workspaceChangeSummaryMethod = 'session.workspace.changeSummary'
 export const workspaceReadMethod = 'session.workspace.read'
 export const workspaceReadIfChangedMethod = 'session.workspace.readIfChanged'
+const workspaceListMethod = 'session.workspace.list'
+const workspaceListBatchMethod = 'session.workspace.listBatch'
+export const workspaceListBatchRpc = `_agnes/v1/${workspaceListBatchMethod}` as const
 const workspaceChangeSummaryTimeoutMs = 30_000
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
@@ -24,7 +28,7 @@ export const uiPatchReadMethod = 'session.projectUIPatch'
 const browseMethod = 'session.workspace.browse'
 export const workspaceReadModes = {
   [browseMethod]: { operation: 'list', browse: true },
-  'session.workspace.list': { operation: 'list', browse: false },
+  [workspaceListMethod]: { operation: 'list', browse: false },
   [workspaceReadMethod]: { operation: 'read', browse: false },
 } as const
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
@@ -35,6 +39,7 @@ type BoundReadMethod =
   | WorkspaceReadMethod
   | typeof workspaceReadIfChangedMethod
   | typeof workspaceChangeSummaryMethod
+  | typeof workspaceListBatchMethod
 const cancellableMethods: WorkspaceReadMethod[] = [
   ...workspaceFileReadMethods,
   workspaceChangesMethod,
@@ -48,6 +53,7 @@ type WorkspaceReadCapability = {
   readonly sessionReadCancellationMethods?: readonly WorkspaceReadMethod[] | undefined
   readonly workspaceReadIfChangedBinding?: () => symbol | undefined
   readonly workspaceChangeSummaryBinding?: () => symbol | undefined
+  readonly workspaceListBatchBinding?: () => symbol | undefined
   readonly commandCancellableWorkspaceRead?: unknown
 }
 
@@ -69,18 +75,23 @@ type WorkerReadGrant = {
 }
 type ConditionalReadGrant = WorkerReadGrant & { readonly kind: 'conditional' }
 type ChangeSummaryGrant = WorkerReadGrant & { readonly kind: 'summary' }
-type ReadBinding = symbol | ConditionalReadGrant | ChangeSummaryGrant
+type ListBatchGrant = WorkerReadGrant & { readonly kind: 'listBatch'; readonly compactBinding: symbol }
+type ReadBinding = symbol | ConditionalReadGrant | ChangeSummaryGrant | ListBatchGrant
 const conditionalReads = new WeakMap<ConnectionState, ConditionalReadGrant>()
 const changeSummaries = new WeakMap<ConnectionState, ChangeSummaryGrant>()
+const listBatches = new WeakMap<ConnectionState, ListBatchGrant>()
 export const workspaceReadCancellationUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
 export const workspaceReadIfChangedUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
 export const workspaceChangeSummaryUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
+export const workspaceListBatchUnavailable = () =>
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' })
 function unavailableRead(method?: BoundReadMethod) {
   if (method === workspaceChangeSummaryMethod) return workspaceChangeSummaryUnavailable()
   if (method === workspaceReadIfChangedMethod) return workspaceReadIfChangedUnavailable()
+  if (method === workspaceListBatchMethod) return workspaceListBatchUnavailable()
   return workspaceReadCancellationUnavailable()
 }
 
@@ -214,6 +225,30 @@ export function negotiatedChangeSummaryBinding(conn: ConnectionState, cx: Worksp
   return undefined
 }
 
+export function negotiateWorkspaceListBatch(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+  const worker = cx.sessionReadCancellationWorker?.()
+  const binding = negotiatedReadBinding(conn, cx, workspaceListMethod)
+  if (!worker || typeof binding !== 'symbol' || worker.sessionReadCancellationBinding !== binding) return {}
+  const compactBinding = worker.workspaceListBatchBinding?.()
+  if (typeof compactBinding !== 'symbol') return {}
+  listBatches.set(conn, { kind: 'listBatch', worker, binding, compactBinding })
+  return { workspaceListBatch: true as const }
+}
+
+export function negotiatedListBatchBinding(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+  const grant = listBatches.get(conn)
+  if (!grant) return undefined
+  const worker = cx.sessionReadCancellationWorker?.()
+  if (
+    worker === grant.worker &&
+    grant.binding === negotiatedReadBinding(conn, cx, workspaceListMethod) &&
+    grant.compactBinding === worker.workspaceListBatchBinding?.()
+  )
+    return grant
+  listBatches.delete(conn)
+  return undefined
+}
+
 export function workspaceReadRequestId(sessionId: string, call: CallContext): string | undefined {
   const pocket = call.metadata?.[META_KEY]
   if (!pocket || typeof pocket !== 'object' || !Object.hasOwn(pocket, 'readRequestId')) return undefined
@@ -224,6 +259,7 @@ export function workspaceReadRequestId(sessionId: string, call: CallContext): st
 }
 
 export type WorkspaceReadCancellation = { signal: AbortSignal; binding: symbol }
+export type WorkspaceListBatchAccess = WorkspaceReadCancellation & { itemSignals: readonly AbortSignal[] }
 type WorkspaceReadDispatch<T> = (cancellation: WorkspaceReadCancellation) => Promise<T>
 type WorkspaceReadCondition = Pick<SessionWorkspaceReadIfChangedParams, 'path' | 'revision'>
 
@@ -245,6 +281,11 @@ export type WorkspaceReadSession = HostSession &
       input: Pick<SessionWorkspaceChangeSummaryParams, 'mode'>,
       access: WorkspaceReadCancellation,
     ) => Promise<unknown>
+    readonly workspaceListBatchAccess?: (workerBinding: symbol) => symbol | undefined
+    workspaceListBatch?: (
+      input: Pick<SessionWorkspaceListBatchParams, 'items'>,
+      access: WorkspaceListBatchAccess,
+    ) => Promise<unknown>
     readonly workspaceReadIfChangedAccess?: (workerBinding: symbol) => symbol | undefined
     workspaceReadIfChanged?: (
       condition: WorkspaceReadCondition,
@@ -263,6 +304,16 @@ function sessionProjectionAccess(
 }
 
 function sessionReadBinding(session: WorkspaceReadSession, binding: ReadBinding, method: BoundReadMethod) {
+  if (method === workspaceListBatchMethod) {
+    if (
+      typeof binding !== 'symbol' &&
+      binding.kind === 'listBatch' &&
+      session.sessionReadCancellationBinding === binding.binding &&
+      offersRead(session, workspaceListMethod)
+    )
+      return session.workspaceListBatchAccess?.(binding.compactBinding)
+    return undefined
+  }
   if (method === workspaceChangeSummaryMethod) {
     if (
       typeof binding !== 'symbol' &&
@@ -296,7 +347,12 @@ type ActiveRead = {
   authorize?: () => void
 }
 type OwnerCheck = (method: string, sessionId: string, call: CallContext) => void
-type WorkspaceSessionEntry = { session: HostSession; generation?: number; ac?: AbortController }
+type WorkspaceSessionEntry = {
+  session: HostSession
+  generation?: number
+  ac?: AbortController
+  fenced?: boolean
+}
 export type WorkspaceSessionSource = WorkspaceReadCancellationSource & {
   registry: {
     readonly permissionScope?: object
@@ -314,6 +370,7 @@ export function registerWorkspaceReadCancellation(
   const readBinding = (conn: ConnectionState, method?: BoundReadMethod) => {
     if (method === workspaceChangeSummaryMethod) return negotiatedChangeSummaryBinding(conn, cx)
     if (method === workspaceReadIfChangedMethod) return negotiatedConditionalReadBinding(conn, cx)
+    if (method === workspaceListBatchMethod) return negotiatedListBatchBinding(conn, cx)
     return negotiatedReadBinding(conn, cx, method)
   }
   const requireBinding = (conn: ConnectionState, method?: BoundReadMethod): ReadBinding => {
@@ -356,6 +413,29 @@ export function registerWorkspaceReadCancellation(
     return {}
   })
 
+  const claimReads = (conn: ConnectionState, sessionId: string, claimed: ReadonlyMap<string, ActiveRead>) => {
+    const sessions = active.get(conn) ?? new Map<string, Map<string, ActiveRead>>()
+    const requests = sessions.get(sessionId) ?? new Map<string, ActiveRead>()
+    for (const requestId of claimed.keys()) {
+      if (requests.has(requestId))
+        throw rpcError('INVALID_PARAMS', { reason: 'Duplicate active session read request ID.' })
+    }
+
+    active.set(conn, sessions)
+    sessions.set(sessionId, requests)
+    for (const [requestId, request] of claimed) requests.set(requestId, request)
+    return {
+      has: (requestId: string) => requests.get(requestId) === claimed.get(requestId),
+      release: () => {
+        for (const [requestId, request] of claimed) {
+          if (requests.get(requestId) === request) requests.delete(requestId)
+        }
+        if (requests.size === 0 && sessions.get(sessionId) === requests) sessions.delete(sessionId)
+        if (sessions.size === 0 && active.get(conn) === sessions) active.delete(conn)
+      },
+    }
+  }
+
   const beginRead = (
     method: BoundReadMethod,
     session: WorkspaceReadSession,
@@ -379,11 +459,6 @@ export function registerWorkspaceReadCancellation(
       return { access: { signal: call.signal, binding: accessBinding }, verifyBinding, release: () => {} }
     }
 
-    const sessions = active.get(call.conn) ?? new Map<string, Map<string, ActiveRead>>()
-    const requests = sessions.get(sessionId) ?? new Map<string, ActiveRead>()
-    if (requests.has(requestId))
-      throw rpcError('INVALID_PARAMS', { reason: 'Duplicate active session read request ID.' })
-
     const controller = new AbortController()
     const signal = AbortSignal.any([call.signal, controller.signal])
     const request: ActiveRead = {
@@ -394,27 +469,20 @@ export function registerWorkspaceReadCancellation(
       controller,
       ...(authorize ? { authorize } : {}),
     }
-    active.set(call.conn, sessions)
-    sessions.set(sessionId, requests)
-    requests.set(requestId, request)
+    const claim = claimReads(call.conn, sessionId, new Map([[requestId, request]]))
     return {
       access: { signal, binding: accessBinding },
       verifyBinding: () => {
         verifyBinding()
-        if (method === uiPatchReadMethod && requests.get(requestId) !== request) throw unavailableRead(method)
+        if (method === uiPatchReadMethod && !claim.has(requestId)) throw unavailableRead(method)
       },
-      release: () => {
-        if (requests.get(requestId) !== request) return
-        requests.delete(requestId)
-        if (requests.size === 0) sessions.delete(sessionId)
-        if (sessions.size === 0) active.delete(call.conn)
-      },
+      release: claim.release,
     }
   }
 
   return {
     read: async <T>(
-      method: Exclude<BoundReadMethod, ProjectionReadMethod>,
+      method: Exclude<BoundReadMethod, ProjectionReadMethod | typeof workspaceListBatchMethod>,
       session: WorkspaceReadSession,
       sessionId: string,
       requestId: string | undefined,
@@ -493,5 +561,43 @@ export function registerWorkspaceReadCancellation(
       call: CallContext,
       authorize: () => void,
     ) => beginRead(method, session, sessionId, requestId, call, requireBinding(call.conn, method), authorize),
+    beginListBatch: (
+      session: WorkspaceReadSession,
+      sessionId: string,
+      items: SessionWorkspaceListBatchParams['items'],
+      call: CallContext,
+      authorize: () => void,
+    ) => {
+      const method = workspaceListBatchMethod
+      const binding = requireBinding(call.conn, method)
+      const accessBinding = sessionReadBinding(session, binding, method)
+      if (typeof accessBinding !== 'symbol') throw unavailableRead(method)
+      authorize()
+      const requests = new Map<string, ActiveRead>(
+        items.map(({ requestId }) => [
+          requestId,
+          { session, binding, accessBinding, method, controller: new AbortController(), authorize },
+        ]),
+      )
+      if (requests.size !== items.length) throw rpcError('INVALID_PARAMS')
+      const claim = claimReads(call.conn, sessionId, requests)
+      return {
+        access: {
+          signal: call.signal,
+          binding: accessBinding,
+          itemSignals: Object.freeze(Array.from(requests.values(), ({ controller }) => controller.signal)),
+        },
+        verify: () => {
+          authorize()
+          if (
+            readBinding(call.conn, method) !== binding ||
+            sessionReadBinding(session, binding, method) !== accessBinding ||
+            items.some(({ requestId }) => !claim.has(requestId))
+          )
+            throw rpcError('CAPABILITY_DENIED', { method, sessionId })
+        },
+        release: claim.release,
+      }
+    },
   }
 }

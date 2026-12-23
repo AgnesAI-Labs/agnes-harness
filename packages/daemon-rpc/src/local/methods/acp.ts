@@ -48,6 +48,7 @@ import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
 import {
   negotiateWorkspaceChangeSummary,
+  negotiateWorkspaceListBatch,
   negotiateWorkspaceReadCancellation,
   negotiateWorkspaceReadIfChanged,
   type WorkspaceReadCancellationSource,
@@ -637,6 +638,7 @@ export function registerAcp(
             ...negotiateWorkspaceReadCancellation(c.conn, cx),
             ...negotiateWorkspaceReadIfChanged(c.conn, cx),
             ...negotiateWorkspaceChangeSummary(c.conn, cx),
+            ...negotiateWorkspaceListBatch(c.conn, cx),
             ...(c.conn.authKind === 'local' &&
             c.conn.credentialKind === 'local' &&
             c.conn.localListener === 'web' &&
