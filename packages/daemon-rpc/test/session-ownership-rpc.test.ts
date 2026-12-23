@@ -192,13 +192,8 @@ describe('authenticated session ownership RPC guard', () => {
       for (const endpoint of [owner, reconnect, stranger]) {
         const handshake = await endpoint.handle(initialize)
         expect(handshake).toMatchObject({ result: { protocolVersion: 1 } })
-        expect(handshake).not.toHaveProperty([
-          'result',
-          'agentCapabilities',
-          '_meta',
-          META_KEY,
-          'sessionReferenceFolders',
-        ])
+        for (const capability of ['sessionReferenceFolders', 'sessionReadCancellation'])
+          expect(handshake).not.toHaveProperty(['result', 'agentCapabilities', '_meta', META_KEY, capability])
       }
       const created = (await owner.handle({
         jsonrpc: '2.0',
@@ -221,6 +216,13 @@ describe('authenticated session ownership RPC guard', () => {
       ).resolves.toMatchObject({
         result: { sessionId, tools: expect.any(Array), resources: expect.any(Array) },
       })
+      const cancelRead = {
+        method: '_agnes/v1/session.read.cancel',
+        params: { sessionId, requestId: 'read-cancel' },
+      }
+      await expect.soft(reconnect.handle({ jsonrpc: '2.0', id: 6, ...cancelRead })).resolves.toMatchObject({
+        error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
+      })
       for (const request of [
         { method: 'session/load', params: { sessionId, cwd: h.dataDir, mcpServers: [] } },
         { method: '_agnes/v1/session.open', params: { sessionId, cwd: h.dataDir, requestId: 'stranger' } },
@@ -236,6 +238,7 @@ describe('authenticated session ownership RPC guard', () => {
         { method: '_agnes/v1/session.navigationCards', params: { sessionId } },
         { method: '_agnes/v1/session.workspace.list', params: { sessionId } },
         { method: '_agnes/v1/session.workspace.browse', params: { sessionId } },
+        cancelRead,
         {
           method: '_agnes/v1/session.references.search',
           params: { sessionId, query: '', includeFolders: true },

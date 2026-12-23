@@ -1,6 +1,11 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { HostSession } from '@agnes/host'
-import { fileReferenceBrowse, rpcError, type SessionReferenceSearchParams } from '@agnes/protocol'
+import {
+  fileReferenceBrowse,
+  rpcError,
+  type SessionReadCancelParams,
+  type SessionReferenceSearchParams,
+} from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 
@@ -84,6 +89,11 @@ export function registerWorkspaceFiles(
     requireOwner('session.references.cancel', p.sessionId, call)
     active.get(call.conn)?.get(`${p.sessionId}\0${p.requestId}`)?.abort()
     return {}
+  })
+  ep.register('_agnes/v1/session.read.cancel', async (params, call) => {
+    const { sessionId } = params as SessionReadCancelParams
+    requireOwner('session.read.cancel', sessionId, call)
+    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
   })
   ep.register('_agnes/v1/session.workspace.changes', async (params, call) => {
     const p = params as {

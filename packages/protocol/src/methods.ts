@@ -164,6 +164,7 @@ export type MethodName =
   | '_agnes/v1/session.jobs.control'
   | '_agnes/v1/session.workspace.list'
   | '_agnes/v1/session.workspace.browse'
+  | '_agnes/v1/session.read.cancel'
   | '_agnes/v1/session.fileUpload'
   | '_agnes/v1/session.references.search'
   | '_agnes/v1/session.references.searchCancelable'
@@ -436,6 +437,7 @@ export const METHODS: Record<MethodName, MethodSpec> = {
     A.SessionWorkspaceListParams,
     A.SessionWorkspaceListResult,
   ),
+  '_agnes/v1/session.read.cancel': clientRequest(A.SessionReadCancelParams, A.Empty),
   '_agnes/v1/session.fileUpload': clientRequest(A.FileUploadParams, A.FileUploadResultSchema),
   '_agnes/v1/session.references.search': clientRequest(
     A.SessionReferenceSearchParams,

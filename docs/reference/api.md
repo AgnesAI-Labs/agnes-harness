@@ -182,6 +182,12 @@ The daemon advertises this capability when its shared session worker is ready an
 
 For a combined request, the daemon checks ownership for both search and workspace browsing, then rechecks both before releasing results. The response is bound to the session and worker authorized for the request. A request without matching negotiation can fail with `SEMANTIC_REJECTED` and `data.code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE'`. After a worker replacement, initialize a new connection to negotiate support again. Treat a missing `folders` field as a protocol failure. Surface refusals, cancellations and connection failures directly.
 
+## Session read cancellation
+
+`_agnes/v1/session.read.cancel` takes exactly `{ sessionId, requestId }`. The two strings must be 1–512 and 1–128 characters long, respectively. The success result is `Empty` (`{}`). The daemon checks session ownership independently for each cancellation request. This release omits the capability from `initialize` and rejects valid requests from the session owner with `SEMANTIC_REJECTED` and `data.code` `SESSION_READ_CANCELLATION_UNAVAILABLE`. The refusal leaves pending reads and reference searches running. Reference searches continue to use `_agnes/v1/session.references.cancel`.
+
+A daemon that supports read cancellation can advertise the supported method names in `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation` in its `initialize` response. Only if the array on the current connection contains the read's method name, such as `session.workspace.browse`, may the client set `_meta['ai.agnes.harness'].readRequestId` on the top-level JSON-RPC request. Keep the read's `params` as usual. Use a distinct identifier for each pending cancellable read on that connection and session, and send it as `requestId` to cancel the read. If the array is absent, empty, or omits the method, send the ordinary read. Surface refusals and disconnections without automatically resending.
+
 ## Session bookmarks
 
 A session keeps a list of bookmarked user prompts with its other presentation preferences, so every device sees the same list. `client.session.setBookmarks(sessionId, bookmarks)` (`_agnes/v1/session.bookmarks.set`, params `{ sessionId, bookmarks: string[] }`) replaces the whole list and returns `SessionPreferences`:

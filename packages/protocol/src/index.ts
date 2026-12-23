@@ -216,6 +216,7 @@ export type {
   SessionProjectUIParams,
   SessionProjectUIPatchParams,
   SessionQueuedControlInput,
+  SessionReadCancelParams,
   SessionReadToolDetailParams,
   SessionReadToolDetailResult,
   SessionReferenceCancelParams,

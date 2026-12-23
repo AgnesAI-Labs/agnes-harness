@@ -168,6 +168,12 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 处理合并请求时，守护进程分别核验搜索和工作区浏览的会话归属，并在返回前再次核验。响应绑定到该请求获准使用的会话和 Worker。缺少对应协商的请求可能以 `SEMANTIC_REJECTED` 被拒绝，`data.code` 为 `SESSION_REFERENCE_FOLDERS_UNAVAILABLE`。Worker 换代后，请建立新连接并初始化，重新协商此能力。响应缺少 `folders` 应视为协议错误。所选调用发生拒绝、取消或连接失败时，直接向调用方报告。
 
+## 取消会话读取
+
+`_agnes/v1/session.read.cancel` 只接受 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。成功结果为 `Empty`（`{}`）。守护进程对每次取消请求独立核验会话归属。当前版本在 `initialize` 响应中省略该能力，并对会话所有者发出的有效取消请求返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLATION_UNAVAILABLE`。拒绝后，正在处理的读取与引用搜索继续运行。引用搜索仍使用 `_agnes/v1/session.references.cancel`。
+
+支持读取取消的守护进程可通过 `initialize` 响应中的 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation` 数组声明支持的方法名。只有当当前连接的数组包含读取方法名（例如 `session.workspace.browse`）时，客户端才可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`。读取请求照常使用原有 `params`。同一连接和会话中的每个待处理可取消读取使用独立标识，取消时将该标识作为 `requestId` 发送。数组缺失、为空或未列出相应方法时，照常发送读取请求。收到拒绝或断开连接时，直接报告结果，禁止自动重发。
+
 ## 会话书签
 
 会话把书签过的用户提问和其他展示偏好存在一起，所以各台设备看到同一份列表。`client.session.setBookmarks(sessionId, bookmarks)`（`_agnes/v1/session.bookmarks.set`，参数 `{ sessionId, bookmarks: string[] }`）整体替换列表，返回 `SessionPreferences`：

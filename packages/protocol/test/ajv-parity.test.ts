@@ -494,6 +494,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
 
   FileUploadParams: AgnesGen.FileUploadParams,
   FileUploadResultSchema: AgnesGen.FileUploadResultSchema,
+  SessionReadCancelParams: AgnesGen.SessionReadCancelParams,
   SessionReferenceSearchParams: AgnesGen.SessionReferenceSearchParams,
   SessionReferenceSearchCancelableParams: AgnesGen.SessionReferenceSearchCancelableParams,
   SessionReferenceCancelParams: AgnesGen.SessionReferenceCancelParams,
@@ -2442,6 +2443,19 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       })),
     ],
     note: 'Cancelable search uses a separate protocol method',
+  },
+  SessionReadCancelParams: {
+    valid: { sessionId: rep(512), requestId: rep(128) },
+    invalid: [
+      { requestId: 'r' },
+      { sessionId: 's' },
+      { sessionId: '', requestId: 'r' },
+      { sessionId: 's', requestId: '' },
+      { sessionId: rep(513), requestId: 'r' },
+      { sessionId: 's', requestId: rep(129) },
+      { sessionId: 's', requestId: 'r', runId: 'run' },
+    ],
+    note: 'One scoped read cancellation with no turn or worker identifier',
   },
   SessionReferenceCancelParams: {
     valid: { sessionId: 'owned', requestId: 'request-1' },
@@ -10762,6 +10776,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionReferenceSearchCancelableParams',
     result: 'SessionReferenceSearchResult',
   },
+  '_agnes/v1/session.read.cancel': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'SessionReadCancelParams',
+    result: 'Empty',
+  },
   '_agnes/v1/session.references.cancel': {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
     params: 'SessionReferenceCancelParams',
@@ -12029,6 +12048,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.references.search': AGNES_SAMPLES.SessionReferenceSearchParams as Sample,
   '_agnes/v1/session.references.searchCancelable':
     AGNES_SAMPLES.SessionReferenceSearchCancelableParams as Sample,
+  '_agnes/v1/session.read.cancel': AGNES_SAMPLES.SessionReadCancelParams as Sample,
   '_agnes/v1/session.references.cancel': {
     note: 'Cancel one scoped reference search',
     valid: { sessionId: 'owned', requestId: 'request-1' },
@@ -13447,6 +13467,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListResult as Sample,
   '_agnes/v1/session.references.search': AGNES_SAMPLES.SessionReferenceSearchResult as Sample,
   '_agnes/v1/session.references.searchCancelable': AGNES_SAMPLES.SessionReferenceSearchResult as Sample,
+  '_agnes/v1/session.read.cancel': AGNES_SAMPLES.Empty as Sample,
   '_agnes/v1/session.references.cancel': AGNES_SAMPLES.Empty as Sample,
   '_agnes/v1/session.workspace.read': AGNES_SAMPLES.SessionWorkspaceReadResult as Sample,
 

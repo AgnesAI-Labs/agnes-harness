@@ -144,6 +144,7 @@ describe('apis.list / auth.claim', () => {
       '_agnes/v1/session.references.cancel',
     ])
       expect(r.result.families.find((f) => f.name === 'session')?.methods).toContain(method)
+    expect(methodsOf(r.result.families)).not.toContain('_agnes/v1/session.read.cancel')
     expect(methodsOf(r.result.families)).toContain('_agnes/v1/jobs.enqueue') // local ⇒ protected submit
     await ep.close()
     await h.close()

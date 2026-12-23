@@ -255,7 +255,24 @@ it('cancels only the matching session reference request', async () => {
     }),
   )
   await vi.waitFor(() => expect(signals.size).toBe(2))
-  await ep.handle(request(3, '_agnes/v1/session.references.cancel', { sessionId: 'one', requestId: 'same' }))
+  const cancelParams = { sessionId: 'one', requestId: 'same' }
+  const cancelRead = (id: number, params: unknown) =>
+    ep.handle(request(id, '_agnes/v1/session.read.cancel', params))
+  await expect(cancelRead(3, cancelParams)).resolves.toMatchObject({
+    error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
+  })
+  await expect(cancelRead(4, { ...cancelParams, requestId: 'r'.repeat(129) })).resolves.toMatchObject({
+    error: { message: 'INVALID_PARAMS' },
+  })
+  await expect(cancelRead(5, { ...cancelParams, runId: 'same' })).resolves.toMatchObject({
+    error: { message: 'INVALID_PARAMS' },
+  })
+  expect(signals.get('one')?.aborted).toBe(false)
+  expect(signals.get('two')?.aborted).toBe(false)
+  expect(listings).toEqual([])
+  await expect(
+    ep.handle(request(6, '_agnes/v1/session.references.cancel', cancelParams)),
+  ).resolves.toHaveProperty('result', {})
   expect(signals.get('one')?.aborted).toBe(true)
   expect(signals.get('two')?.aborted).toBe(false)
   replies.get('one')?.({
@@ -266,15 +283,19 @@ it('cancels only the matching session reference request', async () => {
   replies.get('two')?.({ items: [], truncated: false })
   await expect(one).resolves.toHaveProperty('error')
   await expect(two).resolves.toHaveProperty('result', { items: [], truncated: false })
-  await ep.handle(request(4, '_agnes/v1/session.workspace.browse', { sessionId: 'one', path: 'src' }))
-  await ep.handle(request(5, '_agnes/v1/session.workspace.list', { sessionId: 'one', path: 'src' }))
+  await expect(
+    ep.handle(request(7, '_agnes/v1/session.workspace.browse', { sessionId: 'one', path: 'src' })),
+  ).resolves.toMatchObject({ result: { path: 'src', revision: 'test', entries: [] } })
+  await expect(
+    ep.handle(request(8, '_agnes/v1/session.workspace.list', { sessionId: 'one', path: 'src' })),
+  ).resolves.toMatchObject({ result: { path: 'src', revision: 'test', entries: [] } })
   expect(listings).toEqual([
     { operation: 'list', path: 'src', browse: true },
     { operation: 'list', path: 'src', browse: false },
   ])
 
   const disconnected = ep.handle(
-    request(6, '_agnes/v1/session.references.search', { sessionId: 'two', query: '', includeFolders: true }),
+    request(9, '_agnes/v1/session.references.search', { sessionId: 'two', query: '', includeFolders: true }),
   )
   await ep.close()
   expect(signals.get('two')?.aborted).toBe(true)

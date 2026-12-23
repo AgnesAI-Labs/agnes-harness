@@ -399,6 +399,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.jobs.control',
         '_agnes/v1/session.workspace.list',
         '_agnes/v1/session.workspace.browse',
+        '_agnes/v1/session.read.cancel',
         '_agnes/v1/session.references.search',
         '_agnes/v1/session.references.searchCancelable',
         '_agnes/v1/session.references.cancel',

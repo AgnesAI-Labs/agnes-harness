@@ -121,6 +121,7 @@
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`
 - `_agnes/v1/session.references.search`
