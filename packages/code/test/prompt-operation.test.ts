@@ -276,10 +276,10 @@ describe('the prompt operation', () => {
     expect(render('minimal-code', true)).toEqual(render('minimal-code'))
     const guarded = render('minimal-code-dv', true)
     expect(guarded).toContain(loadPrompt('delivery-first'))
-    expect(guarded).toContain('Never query web/code search engines')
-    expect(guarded).toContain('installing ordinary packages and utilities needed for the work stays normal')
+    expect(guarded).toContain('never query web/code search engines')
+    expect(guarded).not.toContain('installing ordinary packages')
     expect(guarded).toContain(
-      'never probe for, install, or invoke any unrequested specialized external solver or game engine',
+      'never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine',
     )
     const contract = 'When a model or pipeline leaves an input conversion unspecified'
     expect(guarded).toContain(contract)
@@ -463,7 +463,7 @@ describe('the command isolation fact', () => {
   const POSIX_FULL =
     'Full access: the harness does not confine commands; installing software needs no approval.'
   const POSIX_FULL_SELF_CONTAINED =
-    'Full access: commands run directly in the local environment; installing ordinary packages, runtimes, libraries, and build tools needed for the work needs no approval. Never probe for, install, or invoke any unrequested specialized external solver or game engine, even for verification.'
+    'Full access: commands run directly in the local environment. Never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, even for verification.'
 
   it('says off Windows that a full-access session without a boundary runs commands unconfined', () => {
     // What such a session reports: no backend at all, or the unconfined file-only fallback.
@@ -487,7 +487,7 @@ describe('the command isolation fact', () => {
       return (c?.runtimeContext?.environment as Record<string, unknown> | undefined)?.commandIsolation
     }
     expect(isolationFor('minimal-code-dv', true)).toBe(POSIX_FULL_SELF_CONTAINED)
-    expect(isolationFor('minimal-code-dv', true)).toContain('installing ordinary packages')
+    expect(isolationFor('minimal-code-dv', true)).not.toContain('installing')
     expect(isolationFor('minimal-code-dv', true)).toContain('specialized external solver or game engine')
     expect(isolationFor('minimal-code-dv', false)).toBe(POSIX_FULL)
     expect(isolationFor('minimal-code', true)).toBe(POSIX_FULL)

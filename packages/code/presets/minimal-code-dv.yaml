@@ -10,3 +10,5 @@ tools:
   collapse_repeated_output: true
   edit_echo: true
   leave_background_running: true
+  timeouts:
+    shell: 1800000

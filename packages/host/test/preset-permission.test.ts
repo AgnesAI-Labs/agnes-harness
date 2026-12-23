@@ -157,6 +157,10 @@ describe('resolving a recipe under a chosen permission', () => {
           collapse_repeated_output: true,
           edit_echo: true,
           leave_background_running: true,
+          timeouts: {
+            ...((coding.doc.tools as { timeouts?: object }).timeouts ?? {}),
+            shell: 1800000,
+          },
         },
       })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {

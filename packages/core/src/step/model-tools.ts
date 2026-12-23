@@ -110,7 +110,7 @@ export function directShellView(
       brief.edit += ' On success the changed lines are shown with context; no need to read the file back.'
       if (unattended)
         brief.shell +=
-          ' Installing ordinary packages, runtimes, libraries, and build tools needed for the work stays normal. Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or game engine—not even for verification or double-checking.'
+          ' Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine—not even for verification or double-checking.'
     }
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(
