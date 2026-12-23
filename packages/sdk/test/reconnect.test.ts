@@ -96,6 +96,51 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('does not move a TUI opening waiting on the first attach to the reconnected transport', async () => {
+    let releaseAttach!: () => void
+    const attaching = new Promise<void>((resolve) => {
+      releaseAttach = resolve
+    })
+    const openingMethod = '_agnes/v1/session.projectUIOpening'
+    const openedOn: number[] = []
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      'session/new': () => ({ sessionId: 's' }),
+      '_agnes/v1/session.attach': async () => {
+        const generation = f.connects
+        if (generation === 1) await attaching
+        return { generation, lastSeq: 0, resolvedProfileHash: null }
+      },
+      [openingMethod]: () => {
+        openedOn.push(f.connects)
+        return {
+          timeline: { sessionId: 's', upto: 0, generation: f.connects, opState: null, nodes: [], turns: [] },
+          history: { hasEarlier: false, startIndex: 0, totalNodes: 0 },
+        }
+      },
+    })
+    const c = client(f)
+    const s = await c.session.new({ cwd: '/w' })
+    const first = Promise.allSettled([s.attach({ filter: { preview: true } })])
+    await flush()
+    const old = s.projectUIOpening({ surface: 'tui' })
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    try {
+      f.drop()
+      await expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+      await restored
+      releaseAttach()
+      await first
+      await s.attach({ filter: { preview: true } })
+      await expect(s.projectUIOpening({ surface: 'tui' })).resolves.toMatchObject({
+        timeline: { generation: 2 },
+      })
+      expect(openedOn).toEqual([2])
+    } finally {
+      releaseAttach()
+    }
+  })
+
   it.each([
     { kind: 'opening', oldSupport: false, newSupport: true },
     { kind: 'history', oldSupport: true, newSupport: true },

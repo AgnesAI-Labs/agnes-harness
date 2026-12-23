@@ -608,8 +608,11 @@ export class Session {
       ...(opts.maxNodes !== undefined ? { maxNodes: opts.maxNodes } : {}),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
     }
-    return this.reads.projectUIOpening(params, options.signal, (result) =>
-      checkOpeningResult(this.id, result, params.maxNodes, params.maxBytes),
+    return this.reads.projectUIOpening(
+      params,
+      options.signal,
+      (result) => checkOpeningResult(this.id, result, params.maxNodes, params.maxBytes),
+      opts.surface === 'tui' ? this.stream.pendingInitialAttachment() : undefined,
     )
   }
 
@@ -1034,9 +1037,11 @@ export class Session {
         session.enders.add(end)
         if (stream.closed) end()
         const ensure = stream.ensureAttached({ ...requestedFilter, acpUpdates: false }, cursor)
+        const stopInitialReads = stream.initialAttachmentConsumer(ensure)
         void ensure.catch(end)
         const finish = async (): Promise<IteratorResult<LedgerEvent>> => {
           done = true
+          stopInitialReads?.()
           end()
           if (stream.epoch === epoch || stream.closed) await session.flushCursor().catch(() => undefined)
           return { value: undefined as never, done: true }

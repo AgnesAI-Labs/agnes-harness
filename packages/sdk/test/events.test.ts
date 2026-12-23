@@ -110,6 +110,29 @@ afterEach(() => {
 })
 
 describe('Session.events()', () => {
+  it('rejects an opening waiting on the initial event subscription when replay overflows', async () => {
+    let releaseAttach!: () => void
+    const attachReply = new Promise<void>((resolve) => {
+      releaseAttach = resolve
+    })
+    const { c, f, push } = setup(1, { attachReply })
+    const s = await c.session.new({ cwd: '/w' })
+    const events = s.events({ cursor: { fromSeq: 0, generation: 1 }, preview: true })[Symbol.asyncIterator]()
+    const opening = s.projectUIOpening({ surface: 'tui' })
+    const rejected = expect(opening).rejects.toMatchObject({ kind: 'transport-closed' })
+    try {
+      await flush()
+      push(1)
+      push(2)
+      await rejected
+      expect(f.calls.some(({ method }) => method === '_agnes/v1/session.projectUIOpening')).toBe(false)
+    } finally {
+      releaseAttach()
+      await events.return?.()
+      await c.close()
+    }
+  })
+
   it.each(['events first', 'join first'])('shares the explicit opening cursor (%s)', async (order) => {
     const journal = memoryJournal('cid')
     await journal.setCursor('s', { fromSeq: 2, generation: 1 })

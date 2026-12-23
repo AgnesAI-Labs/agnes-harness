@@ -15,6 +15,7 @@ const openingMethod = '_agnes/v1/session.projectUIOpening'
 const historyMethod = '_agnes/v1/session.projectUIHistory'
 const patchMethod = '_agnes/v1/session.projectUIPatch'
 const cancelMethod = '_agnes/v1/session.read.cancel'
+const attachMethod = '_agnes/v1/session.attach'
 const emptyOpening = (sessionId: string, upto = 0) => ({
   timeline: { sessionId, upto, generation: 2, opState: null, nodes: [], turns: [] },
   history: { hasEarlier: false as const, startIndex: 0, totalNodes: 0 },
@@ -107,6 +108,137 @@ function harness(methods: Record<string, Handler>, advertised?: string[], timeou
 }
 
 describe('UI projection reads in the SDK', () => {
+  it('waits for the pending initial TUI subscription and cancels only the caller that aborts', async () => {
+    let releaseAttach!: () => void
+    const attaching = new Promise<void>((resolve) => {
+      releaseAttach = resolve
+    })
+    const { client, f } = harness(
+      {
+        'session/new': () => ({ sessionId: 's' }),
+        [attachMethod]: async () => {
+          await attaching
+          return { generation: 2, lastSeq: 9, resolvedProfileHash: null }
+        },
+        [openingMethod]: () => emptyOpening('s'),
+      },
+      ['session.projectUIOpening'],
+    )
+    const s = await client.session.new({ cwd: '/tmp' })
+    const events = s.events({ cursor: { fromSeq: 7, generation: 2 }, preview: true })[Symbol.asyncIterator]()
+    const controller = new AbortController()
+    const reason = new Error('caller cancelled')
+    const cancelled = s.projectUIOpening({ surface: 'tui', maxNodes: 1 }, { signal: controller.signal })
+    const live = s.projectUIOpening({ surface: 'tui', maxNodes: 2 })
+    const drain = waitForUIOpeningDrain(cancelled)
+    try {
+      await expect(s.projectUIOpening({ surface: 'web' })).resolves.toEqual(emptyOpening('s'))
+      expect(f.calls.filter(({ method }) => method === openingMethod)).toEqual([
+        { method: openingMethod, params: { sessionId: 's', surface: 'web' } },
+      ])
+      controller.abort(reason)
+      await expect(cancelled).rejects.toBe(reason)
+      expect(drain).toBeDefined()
+      await drain
+      expect(s.attached).toBe(false)
+      releaseAttach()
+      await expect(live).resolves.toEqual(emptyOpening('s'))
+      expect(f.calls.filter(({ method }) => method === attachMethod)).toEqual([
+        {
+          method: attachMethod,
+          params: {
+            sessionId: 's',
+            cursor: { fromSeq: 7, generation: 2 },
+            filter: { acpUpdates: false, preview: true },
+          },
+        },
+      ])
+      expect(f.calls.filter(({ method }) => method === openingMethod)).toEqual([
+        { method: openingMethod, params: { sessionId: 's', surface: 'web' } },
+        { method: openingMethod, params: { sessionId: 's', surface: 'tui', maxNodes: 2 } },
+      ])
+      expect(f.calls.some(({ method }) => method === cancelMethod)).toBe(false)
+    } finally {
+      releaseAttach()
+      await events.return?.()
+      await Promise.allSettled([cancelled, live])
+    }
+  })
+
+  it.each(['detach', 'replacement', 'generation change'] as const)(
+    'rejects an opening bound to the first attach after %s',
+    async (change) => {
+      let releaseAttach!: () => void
+      const attaching = new Promise<void>((resolve) => {
+        releaseAttach = resolve
+      })
+      const generation = change === 'generation change' ? 3 : 2
+      const opening = emptyOpening('s')
+      opening.timeline.generation = generation
+      const { client, f } = harness({
+        'session/new': () => ({ sessionId: 's' }),
+        '_agnes/v1/session.detach': () => ({}),
+        [attachMethod]: async () => {
+          await attaching
+          return { generation, lastSeq: 9, resolvedProfileHash: null }
+        },
+        [openingMethod]: () => opening,
+      })
+      const s = await client.session.new({ cwd: '/tmp' })
+      const initial = s.attach({ cursor: { fromSeq: 7, generation: 2 }, filter: { preview: true } })
+      const settled = Promise.allSettled([initial])
+      await flush()
+      const old = s.projectUIOpening({ surface: 'tui' })
+      const rejected = expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+      try {
+        if (change === 'detach') await s.detach()
+        const next = change === 'replacement' ? s.attach({ filter: { lanes: ['main'] } }) : undefined
+        if (change !== 'generation change') await rejected
+        releaseAttach()
+        await Promise.all([settled, next, rejected])
+        expect(f.calls.filter(({ method }) => method === openingMethod)).toEqual([])
+        await expect(s.projectUIOpening({ surface: 'tui' })).resolves.toEqual(opening)
+        expect(f.calls.filter(({ method }) => method === openingMethod)).toHaveLength(1)
+      } finally {
+        releaseAttach()
+        await Promise.allSettled([old, settled])
+      }
+    },
+  )
+
+  it('rejects a dispatched opening when its initial event consumer returns, while the RPC drains', async () => {
+    let releaseOpening!: () => void
+    const opening = new Promise<ReturnType<typeof emptyOpening>>((resolve) => {
+      releaseOpening = () => resolve(emptyOpening('s'))
+    })
+    const { client, f } = harness({
+      'session/new': () => ({ sessionId: 's' }),
+      [openingMethod]: () => opening,
+    })
+    const s = await client.session.new({ cwd: '/tmp' })
+    const events = s.events({ cursor: { fromSeq: 7, generation: 2 }, preview: true })[Symbol.asyncIterator]()
+    const old = s.projectUIOpening({ surface: 'tui' })
+    const rejected = expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+    let drained = false
+    const drain = waitForUIOpeningDrain(old)?.then(() => {
+      drained = true
+    })
+    try {
+      await vi.waitFor(() => expect(f.calls.some(({ method }) => method === openingMethod)).toBe(true))
+      await events.return?.()
+      await rejected
+      expect(drained).toBe(false)
+      expect(s.attached).toBe(true)
+      releaseOpening()
+      expect(drain).toBeDefined()
+      await drain
+    } finally {
+      releaseOpening()
+      await events.return?.()
+      await Promise.allSettled([old])
+    }
+  })
+
   it('keeps the legacy full projectUI call unchanged', async () => {
     const timeline = {
       sessionId: 's',

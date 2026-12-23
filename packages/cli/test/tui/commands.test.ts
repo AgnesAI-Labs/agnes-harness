@@ -21,16 +21,13 @@ import {
 } from '../../src/tui/commands.js'
 import { displayWidth, FakeTerminal } from '../../src/tui/terminal.js'
 import { TuiTheme } from '../../src/tui/theme.js'
-import { scriptedEndpoint } from '../fake-endpoint.js'
+import { FAKE_SESSION_ID, scriptedEndpoint } from '../fake-endpoint.js'
 import { screenOf } from './harness.js'
 
 const FORKED_ID = 'agnes:local:default:cli:dm:main:thread:f1'
 
 /**
- * A `TuiApp` never `start()`-ed: `runSlash` only ever touches `app.session` and
- * `app.session.client`, never the render/projection machinery, so the endpoint here answers
- * exactly what the twelve commands' real sdk calls need and nothing app.start() would additionally
- * require (no `_agnes/v1/session.projectUI` handler, in particular).
+ * A TUI with real SDK request handling for direct `runSlash` calls, before the live projection starts.
  */
 async function unstartedApp(
   models: Array<{
@@ -243,15 +240,12 @@ describe('SLASH_COMMANDS (cli 稿 §9.3 and PM7)', () => {
 
 describe('runSlash', () => {
   it('uses the app locale for the context command', async () => {
-    const app = {
-      locale: 'zh-CN',
-      session: {
-        client: {},
-        projectUIOpening: async () => ({ timeline: { nodes: [] } }),
-      },
-    } as unknown as TuiApp
-
-    await expect(runSlash(app, '/context')).resolves.toMatchObject({ title: '上下文分解' })
+    const { app, client } = await unstartedApp()
+    try {
+      await expect(runSlash(app, '/context')).resolves.toMatchObject({ title: '上下文分解' })
+    } finally {
+      await client.close()
+    }
   })
 
   it('/theme menu selects, repaints and persists across TUI instances', async () => {
@@ -1267,6 +1261,17 @@ describe('runSlash', () => {
         expect(result.text).toContain('321 / 128000')
         expect(result.text).toContain('累计美元费用：未提供')
         expect(result.text).toContain('未完整提供')
+        expect(ep.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toEqual([])
+        expect(ep.calls.filter((call) => call.method === '_agnes/v1/session.projectUIOpening')).toEqual([
+          {
+            method: '_agnes/v1/session.projectUIOpening',
+            params: { sessionId: session.id, surface: 'tui', maxNodes: 1 },
+          },
+        ])
+        ep.on('_agnes/v1/session.projectUIOpening', () => {
+          throw rpcError('CAPABILITY_DENIED')
+        })
+        await expect(runSlash(app, command)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
       } finally {
         await client.close()
       }
@@ -2403,24 +2408,154 @@ describe('app.ts wiring: key routing through the editor reaches the real command
     }
   })
 
-  it('typing "/cost" opens a readable report that consumes keys until Escape', async () => {
-    const { app, term, client } = await liveApp()
+  it.each([
+    ['/cost', '会话用量尚未提供。'],
+    ['/usage', '会话用量尚未提供。'],
+    ['/context', '上下文分解'],
+  ])(
+    'typing %s at startup opens a readable report that consumes keys until Escape',
+    async (command, report) => {
+      let releaseAttach!: () => void
+      let releaseReport!: () => void
+      let opened = false
+      const attaching = new Promise<void>((resolve) => {
+        releaseAttach = resolve
+      })
+      const reporting = new Promise<void>((resolve) => {
+        releaseReport = resolve
+      })
+      const { app, term, client, ep } = await liveApp((endpoint) =>
+        endpoint
+          .on('_agnes/v1/session.attach', async () => {
+            await attaching
+            return { generation: 1, lastSeq: 0, resolvedProfileHash: 'h' }
+          })
+          .on('_agnes/v1/session.projectUI', async () => {
+            // A report overtaken by the attach binds at generation zero and finishes at one.
+            if (opened) await reporting
+            opened = true
+            return { sessionId: FAKE_SESSION_ID, upto: 0, generation: 1, opState: null, turns: [], nodes: [] }
+          }),
+      )
+      const invoked = vi.spyOn(app, 'command')
+      const attaches = () => ep.calls.filter((call) => call.method === '_agnes/v1/session.attach')
+      const openings = () => ep.calls.filter((call) => call.method === '_agnes/v1/session.projectUIOpening')
+      try {
+        term.feed(command)
+        term.feed('\r')
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const openingsBeforeAttach = openings().length
+        expect(app.session.generation).toBe(0)
+        expect(attaches()).toEqual([
+          {
+            method: '_agnes/v1/session.attach',
+            params: {
+              sessionId: FAKE_SESSION_ID,
+              cursor: { fromSeq: 0, generation: 1 },
+              filter: { acpUpdates: false, preview: true },
+            },
+          },
+        ])
+        releaseAttach()
+        await vi.waitFor(() => expect(app.session.attached).toBe(true))
+        releaseReport()
+        await expect(invoked.mock.results[0]?.value).resolves.toBeUndefined()
+        expect(openingsBeforeAttach).toBe(1)
+        await vi.waitFor(async () => expect((await screenOf(term, 40, 12)).join('\n')).toContain(report))
+        expect(attaches()).toHaveLength(1)
+        expect(openings()).toHaveLength(2)
+        term.feed('this must not become a prompt')
+        term.feed('\x1b')
+        await vi.waitFor(async () => expect((await screenOf(term, 40, 12)).join('\n')).not.toContain(report))
+        expect(ep.calls.filter((call) => call.method === 'session/prompt')).toEqual([])
+      } finally {
+        releaseAttach()
+        releaseReport()
+        await app.stop()
+        await client.close()
+      }
+    },
+  )
+
+  it('opens /cost without attaching when the startup opening was refused', async () => {
+    const { app, term, client, ep } = await liveApp((endpoint) =>
+      endpoint.on('_agnes/v1/session.projectUI', (params) => {
+        if ((params as { maxNodes?: number }).maxNodes !== 1) throw rpcError('CAPABILITY_DENIED')
+        return {
+          sessionId: FAKE_SESSION_ID,
+          upto: 0,
+          generation: 1,
+          opState: null,
+          turns: [],
+          nodes: [],
+        }
+      }),
+    )
     try {
       term.feed('/cost')
       term.feed('\r')
       await vi.waitFor(async () =>
         expect((await screenOf(term, 40, 12)).join('\n')).toContain('会话用量尚未提供。'),
       )
-      term.feed('this must not become a prompt')
-      term.feed('\x1b')
-      await vi.waitFor(async () =>
-        expect((await screenOf(term, 40, 12)).join('\n')).not.toContain('会话用量尚未提供。'),
-      )
+      expect(ep.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toEqual([])
     } finally {
       await app.stop()
       await client.close()
     }
   })
+
+  it.each(['stopped', 'closed', 'switched', 'stale', 'refused'] as const)(
+    '/cost preserves startup failures when it is %s',
+    async (failure) => {
+      let releaseAttach!: () => void
+      const attaching = new Promise<void>((resolve) => {
+        releaseAttach = resolve
+      })
+      const { app, term, client, ep } = await liveApp((endpoint) =>
+        endpoint.on('_agnes/v1/session.attach', async (params) => {
+          if ((params as { sessionId: string }).sessionId === FAKE_SESSION_ID) {
+            await attaching
+            if (failure === 'stale') throw rpcError('GENERATION_STALE', { generation: 2 })
+            if (failure === 'refused') throw rpcError('CAPABILITY_DENIED')
+          }
+          return { generation: 1, lastSeq: 0, resolvedProfileHash: 'h' }
+        }),
+      )
+      const command = vi.spyOn(app, 'command')
+      const callsForFirstSession = (method: string) =>
+        ep.calls.filter(
+          (call) =>
+            call.method === method && (call.params as { sessionId: string }).sessionId === FAKE_SESSION_ID,
+        )
+      try {
+        term.feed('/cost')
+        term.feed('\r')
+        const result = command.mock.results[0]?.value
+        if (failure === 'stopped') await app.stop()
+        if (failure === 'closed') await client.close()
+        if (failure === 'switched') {
+          term.feed(`/resume ${FORKED_ID}`)
+          term.feed('\r')
+          await vi.waitFor(() => expect(app.session.id).toBe(FORKED_ID))
+        }
+        releaseAttach()
+        if (failure === 'stale' || failure === 'refused') {
+          await expect(result).rejects.toMatchObject({
+            data: { code: failure === 'stale' ? 'GENERATION_STALE' : 'CAPABILITY_DENIED' },
+          })
+        } else {
+          await expect(result).rejects.toBeInstanceOf(Error)
+        }
+        expect(callsForFirstSession('_agnes/v1/session.projectUIOpening')).toHaveLength(1)
+        expect(callsForFirstSession('_agnes/v1/session.attach')).toHaveLength(1)
+        expect(app.usagePanel.open).toBe(false)
+      } finally {
+        releaseAttach()
+        await app.stop()
+        await client.close()
+      }
+    },
+  )
 
   it('/btw shows the side answer in a panel that Escape closes, and a late answer is dropped', async () => {
     let release!: () => void

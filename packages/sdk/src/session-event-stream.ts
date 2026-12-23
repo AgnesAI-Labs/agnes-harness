@@ -12,6 +12,18 @@ import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 
 type AttachIntent = { filter: AttachFilter; cursor?: Cursor; resume?: boolean }
 type AttachAttempt = { intent?: AttachIntent; sentCursor?: Cursor; promise: Promise<void> }
+type InitialAttachment = {
+  attempt: AttachAttempt
+  lifetime: AbortController
+  generation?: number
+  hasConsumer?: boolean
+}
+
+export type PendingInitialAttachment = {
+  ready: Promise<void>
+  signal: AbortSignal
+  isCurrent(): boolean
+}
 
 const DEFAULT_FILTER = { acpUpdates: false }
 
@@ -44,6 +56,8 @@ export class SessionEventStream {
   lastApplied = 0
   private currentFilter: AttachFilter = DEFAULT_FILTER
   private pending: AttachAttempt | null = null
+  // Undefined until the first attempt, null once that attempt has been superseded.
+  private initialAttachment: InitialAttachment | null | undefined
   private detaching: Promise<void> | null = null
   overflowed = false
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null
@@ -84,11 +98,13 @@ export class SessionEventStream {
 
   setGeneration(generation: number): void {
     if (generation === this.generation) return
+    if (this.initialAttachment?.generation !== undefined) this.retireInitialAttachment()
     this.generation = generation
     this.onReadBindingChanged()
   }
 
   loseAttachment(): void {
+    this.retireInitialAttachment()
     this.attached = false
     this.onReadBindingChanged()
   }
@@ -116,6 +132,34 @@ export class SessionEventStream {
     return this.subscribe()
   }
 
+  pendingInitialAttachment(): PendingInitialAttachment | undefined {
+    const initial = this.initialAttachment
+    if (!initial || this.pending !== initial.attempt || this.generation !== 0 || this.attached) return
+    return {
+      ready: initial.attempt.promise,
+      signal: initial.lifetime.signal,
+      isCurrent: () =>
+        !initial.lifetime.signal.aborted &&
+        this.initialAttachment === initial &&
+        this.attached &&
+        this.generation === initial.generation &&
+        (!initial.attempt.sentCursor || initial.attempt.sentCursor.generation === this.generation),
+    }
+  }
+
+  initialAttachmentConsumer(attaching: Promise<void>): (() => void) | undefined {
+    const initial = this.initialAttachment
+    if (!initial || initial.attempt.promise !== attaching || initial.hasConsumer) return
+    initial.hasConsumer = true
+    // Releasing the projection's iterator retires dependent reads without detaching the session.
+    return () => initial.lifetime.abort(new TransportClosed({ reason: 'closed' }))
+  }
+
+  private retireInitialAttachment(): void {
+    this.initialAttachment?.lifetime.abort(new TransportClosed({ reason: 'closed' }))
+    this.initialAttachment = null
+  }
+
   ensureAttached(filter: AttachFilter, cursor?: Cursor): Promise<void> {
     if (this.closed || this.overflowed) return Promise.resolve()
     if (this.pending && followsAttempt(this.pending, filter, cursor, true)) return this.pending.promise
@@ -137,6 +181,8 @@ export class SessionEventStream {
     }
     const epoch = this.epoch
     const detaching = this.detaching
+    const initial = this.initialAttachment === undefined && this.generation === 0
+    this.retireInitialAttachment()
     const attempt: AttachAttempt = {
       ...(intent ? { intent } : {}),
       promise: Promise.resolve()
@@ -149,6 +195,7 @@ export class SessionEventStream {
           if (this.pending === attempt) this.pending = null
         }),
     }
+    if (initial) this.initialAttachment = { attempt, lifetime: new AbortController() }
     this.pending = attempt
     return attempt.promise
   }
@@ -191,6 +238,7 @@ export class SessionEventStream {
       throw new ProtocolViolation('session.attach result precedes the observed generation')
     this.currentFilter = filter
     this.generation = result.generation
+    if (this.initialAttachment?.attempt === attempt) this.initialAttachment.generation = result.generation
     this.lastServerSeq = result.lastSeq
     if (params.cursor) {
       const { fromSeq } = params.cursor
@@ -221,6 +269,7 @@ export class SessionEventStream {
   }
 
   private invalidate(): void {
+    this.retireInitialAttachment()
     this.epoch++
     this.pending = null
     if (this.recoveryTimer) clearTimeout(this.recoveryTimer)

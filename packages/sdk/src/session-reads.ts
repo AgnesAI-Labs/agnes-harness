@@ -19,6 +19,7 @@ import type { Client } from './client.js'
 import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
 import type { Session } from './session.js'
+import type { PendingInitialAttachment } from './session-event-stream.js'
 import {
   callCancellableSessionRead,
   conditionalWorkspaceReadMethod,
@@ -175,8 +176,9 @@ export class SessionReads {
     params: SessionProjectUIOpeningParams,
     signal: AbortSignal | undefined,
     check: (result: UIOpeningResult) => void,
+    attachment?: PendingInitialAttachment,
   ): Promise<UIOpeningResult> {
-    return this.projectionRead(uiOpeningMethod, params, signal, check)
+    return this.projectionRead(uiOpeningMethod, params, signal, check, attachment)
   }
 
   projectUIHistory(
@@ -207,13 +209,18 @@ export class SessionReads {
     params: AppServerParams<M>,
     signal: AbortSignal | undefined,
     check?: (result: AppServerResult<M>) => void,
+    attachment?: PendingInitialAttachment,
   ): Promise<AppServerResult<M>> {
     const readSignal = signal && AbortSignal.any([signal])
     const pending =
       method !== uiOpeningMethod && !readSignal
         ? this.client.request(method, params)
-        : this.dispatchProjection(method, params, readSignal)
-    const observed = readSignal ? waitForRead(pending, readSignal) : pending
+        : this.dispatchProjection(method, params, readSignal, attachment)
+    const observedSignal =
+      attachment && readSignal
+        ? AbortSignal.any([attachment.signal, readSignal])
+        : (attachment?.signal ?? readSignal)
+    const observed = observedSignal ? waitForRead(pending, observedSignal) : pending
     const result = check
       ? observed.then((value) => {
           check(value)
@@ -228,39 +235,50 @@ export class SessionReads {
     method: M,
     params: AppServerParams<M>,
     signal?: AbortSignal,
+    attachment?: PendingInitialAttachment,
   ): Promise<AppServerResult<M>> {
-    return this.withReadBinding(signal, async (info, binding) => {
-      const supported = supportsSessionReadCancellation(info, method)
-      const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
-      if (method !== uiOpeningMethod || supported) return dispatch()
-      const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
-      legacyOpenings.set(info, openings)
-      const id = params.sessionId
-      for (let previous = openings.get(id); previous; previous = openings.get(id))
-        await waitForRead(previous, signal)
-      signal?.throwIfAborted()
-      const pending = dispatch()
-      openings.set(
-        id,
-        settleRead(pending).finally(() => {
-          openings.delete(id)
-        }),
-      )
-      return pending
-    })
+    return this.withReadBinding(
+      signal,
+      async (info, binding) => {
+        const supported = supportsSessionReadCancellation(info, method)
+        const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
+        if (method !== uiOpeningMethod || supported) return dispatch()
+        const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
+        legacyOpenings.set(info, openings)
+        const id = params.sessionId
+        for (let previous = openings.get(id); previous; previous = openings.get(id))
+          await waitForRead(previous, signal)
+        signal?.throwIfAborted()
+        const pending = dispatch()
+        openings.set(
+          id,
+          settleRead(pending).finally(() => {
+            openings.delete(id)
+          }),
+        )
+        return pending
+      },
+      undefined,
+      attachment,
+    )
   }
 
   private async withReadBinding<T>(
     signal: AbortSignal | undefined,
     read: (info: InitializeInfo, binding: SessionReadBinding) => Promise<T>,
     workspaceCurrent?: () => boolean,
+    attachment?: PendingInitialAttachment,
   ): Promise<T> {
     signal?.throwIfAborted()
     const scope = this.scope
-    const { id, generation, attached } = this.position()
+    const session = this.position()
+    const { id } = session
+    let { generation, attached } = session
     let disconnected = false
+    const connectionLost = attachment && new AbortController()
     const off = this.client.on('reconnecting', () => {
       disconnected = true
+      connectionLost?.abort(new TransportClosed({ reason: 'closed' }))
     })
     const isCurrent = () => {
       const current = this.position()
@@ -272,10 +290,30 @@ export class SessionReads {
         current.id === id &&
         current.generation === generation &&
         (workspaceCurrent?.() ?? true) &&
+        (attachment?.isCurrent() ?? true) &&
         (!attached || current.attached)
       )
     }
     try {
+      if (attachment && connectionLost) {
+        if (this.client.connectionState === 'reconnecting' || this.client.isClosed)
+          throw new TransportClosed({ reason: 'closed' })
+        const signals = [attachment.signal, connectionLost.signal]
+        if (signal) signals.push(signal)
+        const waiting = AbortSignal.any(signals)
+        await waitForRead(attachment.ready, waiting)
+        waiting.throwIfAborted()
+        // Bind to the generation confirmed by this exact initial subscription.
+        if (
+          session !== this.position() ||
+          !attachment.isCurrent() ||
+          this.client.connectionState !== 'connected'
+        )
+          throw new TransportClosed({ reason: 'closed' })
+        generation = session.generation
+        attached = session.attached
+        if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
+      }
       const initializing = this.client.initialize()
       const info = await waitForRead(initializing, signal)
       const result = await read(info, { initializing, isCurrent })
