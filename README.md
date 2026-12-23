@@ -19,15 +19,15 @@ For deployments with cloud connection support, see the [cloud workbench integrat
 <img src="https://img.shields.io/badge/node-%E2%89%A5%2024.10-339933" alt="Node.js 24.10 or later" />
 <img src="https://img.shields.io/badge/checks-macOS%20%C2%B7%20Linux-3b8fff" alt="Maintained checks: macOS and Linux" />
 
+[Quickstart](docs/guide/quickstart.md) · [Installation](docs/guide/install.md) · [Architecture](#architecture) · [Write a plugin](#write-a-plugin) · [Try the examples](docs/guide/demo.md) · [Hackathon projects](docs/community/hackathons/README.md) · [Documentation](docs/README.md)
+
+Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0](LICENSE)
+
 **Desktop downloads**
 
 [Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-windows-x64-setup.exe) · [macOS Apple silicon (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-arm64.dmg) · [macOS Intel (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-x64.dmg)
 
 [Release notes and checksums](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest)
-
-[Quickstart](docs/guide/quickstart.md) · [Installation](docs/guide/install.md) · [Architecture](#architecture) · [Write a plugin](#write-a-plugin) · [Try the examples](docs/guide/demo.md) · [Hackathon projects](docs/community/hackathons/README.md) · [Documentation](docs/README.md)
-
-Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0](LICENSE)
 
 </div>
 
