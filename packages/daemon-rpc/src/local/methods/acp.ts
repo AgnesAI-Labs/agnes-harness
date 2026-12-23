@@ -44,6 +44,7 @@ import { toSessionUpdates } from '../project.js'
 import type { PrompterRouter } from '../prompter.js'
 import { negotiateReferenceFolders, resolvePromptReferences } from '../references.js'
 import { createSessionWithAdmission, type InternalSessionOrigin } from '../session-create.js'
+import { negotiateJobsReadIfChanged } from '../session-jobs.js'
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
 import { WorkspaceReadAttachEndpoint } from '../workspace-read-attach.js'
@@ -614,9 +615,8 @@ export function registerAcp(
     // Capabilities travel in clientCapabilities._meta, which is where sdk writes them. params._meta
     // is InitializeMeta { auth?, clientId? } with additionalProperties:false - it has no capabilities
     // key, and reading one from there leaves permission false for every client there is.
-    const declared = pocket((params as { clientCapabilities?: unknown }).clientCapabilities).capabilities as
-      | { permission?: boolean }
-      | undefined
+    const clientMeta = pocket((params as { clientCapabilities?: unknown }).clientCapabilities)
+    const declared = clientMeta.capabilities as { permission?: boolean } | undefined
     c.conn.capabilities.permission = declared?.permission === true
     // A label, not an identity: it never becomes principalId, and nothing buckets on it. authGate
     // has already set it from this same pocket before this handler ever runs; setting it again here
@@ -639,6 +639,7 @@ export function registerAcp(
             sessionOpen: true,
             sessionLoadPreparation: true,
             ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
+            ...negotiateJobsReadIfChanged(c.conn, cx.sessionOwnership && clientMeta.jobsReadIfChanged),
             ...negotiateWorkspaceReadCancellation(c.conn, cx),
             ...negotiateWorkspaceReadIfChanged(c.conn, cx),
             ...negotiateWorkspaceChangeSummary(c.conn, cx),

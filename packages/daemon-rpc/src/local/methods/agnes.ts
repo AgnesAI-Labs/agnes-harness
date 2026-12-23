@@ -62,7 +62,12 @@ import { registerFileUpload } from '../file-upload.js'
 import { enqueueFollowUp } from '../follow-up-runner.js'
 import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVerifier } from '../prompter.js'
 import { resolvePromptReferences } from '../references.js'
-import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
+import {
+  jobsReadIfChangedMethod,
+  registerSessionJobs,
+  type SessionJobServices,
+  supportsJobsReadIfChanged,
+} from '../session-jobs.js'
 import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
 import { prepareWorkspaceReadOnAttach } from '../workspace-read-attach.js'
@@ -516,6 +521,7 @@ export function apisFamilies(
     workspaceReadIfChanged?: boolean
     workspaceChangeSummary?: boolean
     workspaceListBatch?: boolean
+    jobsReadIfChanged?: boolean
   } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
@@ -534,6 +540,7 @@ export function apisFamilies(
   if (identity.workspaceChangeSummary)
     merged.get('session')?.methods.push(`_agnes/v1/${workspaceChangeSummaryMethod}`)
   if (identity.workspaceListBatch) merged.get('session')?.methods.push(workspaceListBatchRpc)
+  if (identity.jobsReadIfChanged) merged.get('session')?.methods.push(jobsReadIfChangedMethod)
   return [...merged.values()]
 }
 
@@ -578,7 +585,7 @@ export function registerAgnes(
   const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner, beginProjectionRead)
   registerSessionProjections(ep, cx, requireOwner, beginProjectionRead)
   registerFileUpload(ep, cx, requireOwner)
-  registerSessionJobs(ep, cx.sessionServices, requireOwner)
+  registerSessionJobs(ep, cx.sessionServices, requireOwner, cx.registry.permissionScope ?? cx.registry)
   registerSessionGrants(ep, cx, requireOwner)
   registerToolRecordReads(ep, cx, requireOwner)
   const computerUseControl = createBlockedComputerUseControlPlane(cx.lockedPackageMutations, cx.computerUse)
@@ -1598,6 +1605,7 @@ export function registerAgnes(
         workspaceReadIfChanged: negotiatedConditionalReadBinding(c.conn, cx) !== undefined,
         workspaceChangeSummary: negotiatedChangeSummaryBinding(c.conn, cx) !== undefined,
         workspaceListBatch: negotiatedListBatchBinding(c.conn, cx) !== undefined,
+        jobsReadIfChanged: supportsJobsReadIfChanged(c.conn),
       }),
     }
   })
