@@ -2,9 +2,8 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InstalledInventory } from './inventory.js'
 
-// Small policy/lock files are change sentinels ONLY for joining a pending scan, never authority
-// for skipping byte verification. A scan itself always reads current policy; installed bytes are
-// re-read unless hashDirectory's file size/mtime/inode signature is unchanged (sources.ts).
+// Small policy/lock files are change sentinels for pending and settled reuse. A verifying read
+// checks current policy and the installed trees itself.
 export const readBoundary = (
   directory: string,
   files = ['agnes-lock.json', 'plugin-capabilities.json', 'package-sources.json'],
@@ -32,11 +31,13 @@ type Read = {
 /** Ordinary observations may join a running scan. Fresh ones must precede its first locked read. */
 export function createInventoryReads() {
   const pending = new Map<string, Read>()
+  const latest = new Map<string, Read>()
   const settled = new Map<string, { boundary: string; inventory: InstalledInventory }>()
   // Only settled callers can reuse a completed scan. Never publish one across an invalidation.
   let epoch = 0
   function forget(key: string) {
     pending.delete(key)
+    latest.delete(key)
     settled.delete(key)
     epoch++
   }
@@ -77,16 +78,23 @@ export function createInventoryReads() {
       read = { directory, boundary, promise: reading }
       if (opts.fresh && !started) read.queued = { purpose: opts.purpose }
       pending.set(key, read)
+      latest.set(key, read)
+      // An older scan can finish after a replacement even when the admission boundary matches again.
+      const maySettle = () => {
+        if (latest.get(key) !== read) return false
+        latest.delete(key)
+        return atStart === epoch
+      }
       reading.then(
         (inventory) => {
           try {
-            if (atStart === epoch && boundary === readBoundary(directory))
-              settled.set(key, { boundary, inventory })
+            if (maySettle() && boundary === readBoundary(directory)) settled.set(key, { boundary, inventory })
           } catch {
             // An unreadable boundary leaves nothing to reuse.
           }
         },
         () => {
+          maySettle()
           if (atStart === epoch) settled.delete(key)
         },
       )

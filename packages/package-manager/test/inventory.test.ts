@@ -3,19 +3,23 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import {
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
+import * as asyncFs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
-import { setImmediate } from 'node:timers/promises'
+import { setTimeout as delay, setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as directoryDigest from '../src/directory-digest.js'
 import {
   createPackageManager,
   emptyLock,
@@ -41,6 +45,10 @@ import { previousPackageDir } from '../src/store.js'
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const roots: string[] = []
 
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>()),
+}))
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((done) => {
@@ -49,7 +57,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-async function currentFixture(withUiEntries = false) {
+async function currentFixture(withUiEntries = false, extraFiles = 0) {
   const root = mkdtempSync(join(tmpdir(), 'agnes-inventory-round-'))
   roots.push(root)
   const profileDir = join(root, 'profiles', 'local-dev')
@@ -105,6 +113,11 @@ async function currentFixture(withUiEntries = false) {
     join(directory, 'agnes.client.json'),
     JSON.stringify({ client: { entry: './client.js', streams: ['events'] } }),
   )
+  if (extraFiles) {
+    const resources = join(directory, 'resources')
+    mkdirSync(resources)
+    for (let index = 0; index < extraFiles; index++) writeFileSync(join(resources, `${index}.txt`), '')
+  }
   const tree = hashDirectory(directory, { exclude: [] })
   const source = { type: 'file' as const, ref: 'file:./round' }
   const checked = await inspectStaged({
@@ -163,6 +176,289 @@ async function currentFixture(withUiEntries = false) {
 }
 
 const assetDelivery = { fresh: true, purpose: 'asset-delivery' } as const
+
+it.each([
+  ['ordinary', {}, true],
+  ['fresh', { fresh: true }, false],
+  ['asset delivery', assetDelivery, false],
+] as const)('%s inventory and a concurrent uninstall', async (_name, options, canWrite) => {
+  const f = await currentFixture()
+  const writer = createPackageManager({ dataDir: f.root, agnesVersion: '0.1.0', references: async () => [] })
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const root = await asyncFs.realpath(f.directory)
+  const readdir = asyncFs.readdir
+  let held = false
+  const spy = vi.spyOn(asyncFs, 'readdir').mockImplementation((async (
+    ...args: Parameters<typeof readdir>
+  ) => {
+    if (!held && String(args[0]) === root) {
+      held = true
+      entered.resolve()
+      await release.promise
+    }
+    return readdir(...args)
+  }) as typeof readdir)
+  const reading = f.manager.inventory(f.profileDir, options)
+  const readOutcome = Promise.allSettled([reading])
+  let removing: Promise<void> | undefined
+  try {
+    await entered.promise
+    removing = writer.remove(f.profileDir, f.id)
+    const window = delay(180, false)
+    const wroteDuringHash = await Promise.race([removing.then(() => true), window])
+    await window
+    release.resolve()
+    const [inventory] = await Promise.all([reading, removing])
+    expect(wroteDuringHash).toBe(canWrite)
+    expect(inventory.packages.map((row) => row.id)).toEqual(canWrite ? [] : [f.id])
+    expect((await f.manager.inventory(f.profileDir, { settled: true })).packages).toEqual([])
+  } finally {
+    release.resolve()
+    await Promise.allSettled([readOutcome, removing])
+    spy.mockRestore()
+  }
+})
+
+function pauseAfterOrdinaryHash(directory: string) {
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const hash = directoryDigest.hashObservedDirectoryAsync
+  let held = false
+  const spy = vi
+    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
+    .mockImplementation(async (path, observe) => {
+      const digest = await hash(path, observe)
+      if (path === directory && !held) {
+        held = true
+        entered.resolve()
+        await release.promise
+      }
+      return digest
+    })
+  return { entered, release, spy }
+}
+
+it.each(['disable', 'update', 'deny capability', 'deny source', 'lower ceiling'] as const)(
+  'revalidates an ordinary inventory when the administrator changes %s',
+  async (change) => {
+    const f = await currentFixture()
+    const writer = createPackageManager({
+      dataDir: f.root,
+      agnesVersion: '0.1.0',
+      references: async () => [],
+    })
+    const source = parseSource('file:./next')
+    const next = join(f.profileDir, 'next')
+    cpSync(f.directory, next, { recursive: true })
+    const manifest = join(next, 'package.json')
+    writeFileSync(
+      manifest,
+      JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '2.0.0' }),
+    )
+    const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+    const reading = f.manager.inventory(f.profileDir)
+    const outcome = Promise.allSettled([reading])
+    try {
+      await entered.promise
+      expect(existsSync(join(f.profileDir, '.agnes-lock.lock'))).toBe(false)
+      switch (change) {
+        case 'disable':
+          await writer.setEnabled(f.profileDir, f.id, false)
+          break
+        case 'update': {
+          const preview = await writer.inspect(f.profileDir, source)
+          await writer.update(f.profileDir, f.id, source, { expectedIntegrity: preview.integrity })
+          break
+        }
+        case 'deny capability':
+          writeFileSync(join(f.profileDir, 'plugin-capabilities.json'), JSON.stringify({ deny: ['ui'] }))
+          break
+        case 'deny source':
+          writeFileSync(
+            join(f.profileDir, 'package-sources.json'),
+            JSON.stringify({ allowedSources: 'official-only' }),
+          )
+          break
+        case 'lower ceiling':
+          f.lock.policySnapshot.capabilityCeiling = []
+          await withLock(f.profileDir, async () => writeLock(f.profileDir, f.lock))
+          break
+      }
+      release.resolve()
+      if (change === 'deny source') {
+        await expect(reading).rejects.toMatchObject({ code: 'E_PACKAGE_SOURCE_POLICY' })
+        await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toMatchObject({
+          code: 'E_PACKAGE_SOURCE_POLICY',
+        })
+      } else {
+        const current = await reading
+        const row = current.packages[0]
+        if (change === 'disable') expect(row?.enabled).toBe(false)
+        if (change === 'update') {
+          expect(row?.entry.version).toBe('2.0.0')
+          expect(row?.verifiedRollbackTarget?.version).toBe('1.0.0')
+        }
+        if (change === 'deny capability')
+          expect(row?.blockers).toContainEqual({
+            code: 'policy',
+            references: ['capability-blocked', 'ui'],
+          })
+        if (change === 'lower ceiling') expect(row?.blockers).not.toHaveLength(0)
+        expect(current).toEqual(await f.manager.inventory(f.profileDir, { fresh: true }))
+      }
+    } finally {
+      release.resolve()
+      await outcome
+      spy.mockRestore()
+    }
+  },
+)
+
+it('refuses bytes changed after ordinary hashing and discards the settled result', async () => {
+  const f = await currentFixture()
+  await f.manager.inventory(f.profileDir)
+  const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+  const reading = f.manager.inventory(f.profileDir)
+  const outcome = Promise.allSettled([reading])
+  try {
+    await entered.promise
+    writeFileSync(join(f.directory, 'index.mjs'), 'damaged bytes')
+    release.resolve()
+    await expect(reading).rejects.toMatchObject({ detail: { reason: 'tree-changed' } })
+    await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toBeDefined()
+  } finally {
+    release.resolve()
+    await outcome
+    spy.mockRestore()
+  }
+})
+
+it.each(['policy', 'recovery', 'file and policy', 'directory'] as const)(
+  'checks %s changes during an ordinary inventory’s final locked scan',
+  async (change) => {
+    const f = await currentFixture(false, 800)
+    const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+    const reading = f.manager.inventory(f.profileDir)
+    const outcome = Promise.allSettled([reading])
+    const policy = join(f.profileDir, 'plugin-capabilities.json')
+    const runtimeTemp = join(f.profileDir, '.agnes-runtime-snapshots.json.tmp')
+    try {
+      await entered.promise
+      const mutation = setImmediate().then(() => {
+        if (!existsSync(join(f.profileDir, '.agnes-lock.lock'))) return false
+        if (change === 'policy' || change === 'file and policy')
+          writeFileSync(policy, JSON.stringify({ deny: ['ui'] }))
+        if (change === 'recovery') writeFileSync(runtimeTemp, 'abandoned temporary state')
+        if (change === 'file and policy') writeFileSync(join(f.directory, 'resources', '799.txt'), 'changed')
+        if (change === 'directory') {
+          const resources = join(f.directory, 'resources')
+          renameSync(resources, join(f.root, 'moved'))
+          writeFileSync(resources, 'directory replaced with a file')
+        }
+        return true
+      })
+      release.resolve()
+      expect(await mutation).toBe(true)
+      if (change === 'policy') {
+        expect((await reading).packages[0]?.blockers).toContainEqual({
+          code: 'policy',
+          references: ['capability-blocked', 'ui'],
+        })
+      } else if (change === 'recovery') {
+        expect((await reading).packages[0]?.id).toBe(f.id)
+        expect(existsSync(runtimeTemp)).toBe(false)
+      } else {
+        await expect(reading).rejects.toMatchObject({ detail: { reason: 'tree-changed' } })
+        await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toBeDefined()
+      }
+    } finally {
+      release.resolve()
+      await outcome
+      spy.mockRestore()
+    }
+  },
+)
+
+it('rechecks an ordinary inventory after an installed file is linked by a concurrent reader', async () => {
+  const f = await currentFixture()
+  const before = await f.manager.inventory(f.profileDir, { fresh: true })
+  const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+  const reading = f.manager.inventory(f.profileDir)
+  const outcome = Promise.allSettled([reading])
+  try {
+    await entered.promise
+    const file = join(f.directory, 'index.mjs')
+    linkSync(file, join(f.root, 'linked.mjs'))
+    release.resolve()
+    expect(await reading).toEqual(before)
+  } finally {
+    release.resolve()
+    await outcome
+    spy.mockRestore()
+  }
+})
+
+it('revalidates a runtime snapshot added during an ordinary scan', async () => {
+  const f = await currentFixture()
+  const writer = createPackageManager({ dataDir: f.root, agnesVersion: '0.1.0' })
+  const entry = f.lock.packages[f.id]
+  assert(entry?.treeIntegrity)
+  const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+  const reading = f.manager.inventory(f.profileDir)
+  const outcome = Promise.allSettled([reading])
+  try {
+    await entered.promise
+    expect(existsSync(join(f.profileDir, '.agnes-lock.lock'))).toBe(false)
+    const pin = await writer.pinRuntimeSnapshot(f.profileDir, {
+      pinId: 'inventory-pin',
+      operationId: 'inventory-pin',
+      purpose: 'recovery',
+      packageId: f.id,
+      selector: {
+        kind: 'installed',
+        expectedIntegrity: entry.integrity,
+        expectedTreeIntegrity: entry.treeIntegrity,
+      },
+    })
+    const file = join(pin.snapshot.directory, 'index.mjs')
+    // Replace the pin's file so this only damages the runtime tree if it shares a hard link.
+    rmSync(file)
+    writeFileSync(file, 'invalid runtime code')
+    release.resolve()
+    await expect(reading).rejects.toMatchObject({ detail: { reason: 'runtime-tree-mismatch' } })
+    await expect(f.manager.inventory(f.profileDir, { settled: true })).rejects.toMatchObject({
+      detail: { reason: 'runtime-tree-mismatch' },
+    })
+  } finally {
+    release.resolve()
+    await outcome
+    spy.mockRestore()
+  }
+})
+
+it('does not settle an older read when a newer scan has completed at the same boundary', async () => {
+  const f = await currentFixture()
+  const policy = join(f.profileDir, 'plugin-capabilities.json')
+  const { entered, release, spy } = pauseAfterOrdinaryHash(f.directory)
+  const reading = f.manager.inventory(f.profileDir)
+  const outcome = Promise.allSettled([reading])
+  try {
+    await entered.promise
+    writeFileSync(policy, JSON.stringify({ deny: ['ui'] }))
+    const denied = await f.manager.inventory(f.profileDir)
+    expect(denied.packages[0]?.blockers).not.toHaveLength(0)
+    rmSync(policy)
+    const newer = await f.manager.inventory(f.profileDir)
+    release.resolve()
+    expect(await reading).toEqual(newer)
+    expect(await f.manager.inventory(f.profileDir, { settled: true })).toBe(newer)
+  } finally {
+    release.resolve()
+    await outcome
+    spy.mockRestore()
+  }
+})
 
 async function assetInventoryFixture() {
   const f = await currentFixture()

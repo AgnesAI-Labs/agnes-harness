@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as directoryDigest from '../src/directory-digest.js'
 import { localPluginRoots } from '../src/local-source.js'
 import { localWorkspaceTrustHash } from '../src/local-workspace-trust.js'
 import { emptyLock, readLock, withLock, writeLock } from '../src/lockfile.js'
@@ -77,11 +78,40 @@ it('discovers both roots, freezes edits, keeps disabled choices and reports brok
   expect(next.enabled).toBe(false)
   expect(next.entry.integrity).not.toBe(first.entry.integrity)
   expect(readFileSync(join(pin.snapshot.directory, 'plugin.ts'), 'utf8')).not.toContain('new')
-  writeFileSync(join(pkg, 'package.json'), '{bad json')
-  await f.manager.refreshLocalPlugins(f.profileDir)
-  expect(
-    (await f.manager.inventory(f.profileDir)).packages.find((p) => p.id === 'package-tool')?.localFailure,
-  ).toContain('Check package.json')
+  let hashed = () => {}
+  let resume = () => {}
+  const entered = new Promise<void>((done) => {
+    hashed = done
+  })
+  const release = new Promise<void>((done) => {
+    resume = done
+  })
+  const hash = directoryDigest.hashObservedDirectoryAsync
+  const spy = vi
+    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
+    .mockImplementation(async (path, observe) => {
+      const digest = await hash(path, observe)
+      if (path === next.directory) {
+        hashed()
+        await release
+      }
+      return digest
+    })
+  const reading = f.manager.inventory(f.profileDir)
+  const settled = Promise.allSettled([reading])
+  try {
+    await entered
+    writeFileSync(join(pkg, 'package.json'), '{bad json')
+    await f.manager.refreshLocalPlugins(f.profileDir)
+    resume()
+    expect((await reading).packages.find((p) => p.id === 'package-tool')?.localFailure).toContain(
+      'Check package.json',
+    )
+  } finally {
+    resume()
+    await settled
+    spy.mockRestore()
+  }
   rmSync(pkg, { recursive: true })
   await f.manager.refreshLocalPlugins(f.profileDir)
   expect(

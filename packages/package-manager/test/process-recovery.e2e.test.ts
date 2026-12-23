@@ -16,7 +16,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import * as directoryDigest from '../src/directory-digest.js'
 import {
   createPackageManager,
   emptyLock,
@@ -40,6 +41,80 @@ const points = [
   'previous-saved',
   'finished',
 ]
+
+it('lets another process uninstall during an ordinary inventory and returns the committed roster', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-process-inventory-'))
+  const profile = join(root, 'profiles', 'local-dev')
+  const manager = createPackageManager({ dataDir: root, cwd: root, agnesVersion: '0.1.0' })
+  let hashed = () => {}
+  let resume = () => {}
+  const entered = new Promise<void>((done) => {
+    hashed = done
+  })
+  const release = new Promise<void>((done) => {
+    resume = done
+  })
+  const hash = directoryDigest.hashObservedDirectoryAsync
+  const spy = vi
+    .spyOn(directoryDigest, 'hashObservedDirectoryAsync')
+    .mockImplementation(async (path, observe) => {
+      const digest = await hash(path, observe)
+      hashed()
+      await release
+      return digest
+    })
+  let settled: Promise<unknown> | undefined
+  try {
+    mkdirSync(profile, { recursive: true })
+    cpSync(join(fixtures, 'pkg-a'), join(root, 'candidate'), { recursive: true })
+    const seams = ['approval', 'checkpoint', 'billing', 'verifier', 'repair', 'artifacts', 'principals']
+    writeLock(profile, {
+      ...emptyLock('local-dev', '0.1.0'),
+      resolvedProfileHash: `sha256-${'0'.repeat(64)}`,
+      seams: Object.fromEntries(seams.map((name) => [name, { provider: 'local' }])),
+      policySnapshot: { capabilityCeiling: ['tools'], workspacePackages: 'require-project-trust' },
+    })
+    const source = parseSource('file:./candidate')
+    const preview = await manager.inspect(profile, source)
+    await manager.install(profile, source, { expectedIntegrity: preview.integrity })
+    const reading = manager.inventory(profile)
+    settled = Promise.allSettled([reading])
+    await entered
+    const child = spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--import',
+        'tsx',
+        '--eval',
+        `
+        import { createPackageManager } from '../src/index.ts'
+        const [dataDir, profile, id] = process.argv.slice(1)
+        const manager = createPackageManager({ dataDir, agnesVersion: '0.1.0', references: async () => [] })
+        await manager.remove(profile, id)
+        `,
+        root,
+        profile,
+        preview.id,
+      ],
+      {
+        cwd: dirname(fileURLToPath(import.meta.url)),
+        stdio: ['ignore', 'inherit', 'inherit'],
+        timeout: 10_000,
+      },
+    )
+    expect(await once(child, 'close')).toEqual([0, null])
+    resume()
+    expect((await reading).packages).toEqual([])
+    expect(await manager.inventory(profile, { fresh: true })).toEqual(await reading)
+  } finally {
+    resume()
+    await settled
+    spy.mockRestore()
+    rmSync(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
 it.each(points)(
   'recovers after an actual child exits at %s without running finally',
   async (point) => {
