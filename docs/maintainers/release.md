@@ -28,6 +28,17 @@ Release from an explicit source revision and a reviewed distribution tree. Publi
 - Enable and verify Security → Advisories → Report a vulnerability on the public repository. Keep [SECURITY.md](../../SECURITY.md) accurate about the reporting channel.
 - About, topics, documentation links, and version notes point to usable content. Demonstration material comes from real runs.
 
+## Desktop installer assets
+
+Use these fixed asset names on every desktop release so the README's `/releases/latest/download/` links remain valid.
+
+- `Agnes-Harness-macos-arm64.dmg`
+- `Agnes-Harness-macos-x64.dmg`
+- `Agnes-Harness-windows-x64-setup.exe`
+- `SHA256SUMS.txt` containing the SHA-256 checksums for the three installers.
+
+Publish the files to the release for the new source revision, regenerate the checksum file, and mark the release as Latest once all three assets are available. Record the version and source revision in the release title, tag, and notes.
+
 <a id="npm-分发门"></a>
 
 ## npm distribution gate

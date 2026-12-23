@@ -22,6 +22,17 @@
 - 公开后启用并实测 Security → Advisories → Report a vulnerability，再按 [SECURITY.md](../../SECURITY.md) 更新报告入口状态。
 - About、topics、文档入口与版本说明指向实际可用内容；演示素材来自真实运行。
 
+## 桌面端安装包
+
+每次发布桌面端使用以下固定文件名，保持 README 中的 `/releases/latest/download/` 下载链接有效。
+
+- `Agnes-Harness-macos-arm64.dmg`
+- `Agnes-Harness-macos-x64.dmg`
+- `Agnes-Harness-windows-x64-setup.exe`
+- `SHA256SUMS.txt`，记录三个安装包的 SHA-256 校验值。
+
+将文件上传至对应新源码版本的 Release，重新生成校验文件，三个安装包齐全后将该 Release 标记为 Latest。版本号与源码 revision 记录在发布标题、标签和说明中。
+
 ## npm 分发门
 
 以下条目由 [release-readiness guard](../../tools/guards/src/release-readiness.test.ts) 与[机器清单](../../tools/guards/release-readiness-todos.json)保持一致。它约束 npm 分发，源码许可按根 LICENSE 生效。

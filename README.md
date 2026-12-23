@@ -21,7 +21,7 @@ For deployments with cloud connection support, see the [cloud workbench integrat
 
 **Desktop downloads**
 
-[Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-0.1.0-033863d38-windows-x64-setup.exe) · [macOS Apple silicon (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-0.1.0-033863d38-macos-arm64.dmg) · [macOS Intel (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-0.1.0-033863d38-macos-x64.dmg)
+[Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-windows-x64-setup.exe) · [macOS Apple silicon (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-arm64.dmg) · [macOS Intel (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-x64.dmg)
 
 [Release notes and checksums](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest)
 
