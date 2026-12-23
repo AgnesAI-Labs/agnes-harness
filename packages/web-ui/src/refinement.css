@@ -274,12 +274,16 @@
     align-items: stretch;
     gap: var(--s2);
     padding: var(--s2);
+    max-width: 100%;
+    min-width: 0;
+    margin: 0;
+    border: 0;
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
   }
-  .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
-    visibility: hidden;
+  .agh-segmented[data-block="true"] {
+    display: flex;
   }
   .agh-segmented-thumb {
     position: absolute;
@@ -294,9 +298,17 @@
       width var(--motion-base) var(--ease-fluid-spring);
     pointer-events: none;
   }
+  .agh-segmented:not(:has([data-selected="true"])) > .agh-segmented-thumb {
+    visibility: hidden;
+  }
   .agh-segmented > .agh-segmented-option {
     position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
     gap: var(--s4);
+    min-width: 0;
     min-height: var(--control-height-xs);
     height: auto;
     padding: 0 var(--s12);
@@ -306,7 +318,11 @@
     background: transparent;
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-medium);
+    line-height: var(--line-sm);
     white-space: nowrap;
+  }
+  .agh-segmented[data-block="true"] > .agh-segmented-option {
+    flex: 1 1 0;
   }
   .agh-segmented > .agh-segmented-option:hover {
     color: var(--agnes-text-primary);
@@ -319,26 +335,6 @@
     font-weight: var(--font-weight-semibold);
     background: transparent;
     box-shadow: none;
-  }
-  .agh-segmented {
-    max-width: 100%;
-    min-width: 0;
-    margin: 0;
-    border: 0;
-  }
-  .agh-segmented[data-block="true"] {
-    display: flex;
-  }
-  .agh-segmented[data-block="true"] > .agh-segmented-option {
-    flex: 1 1 0;
-  }
-  .agh-segmented > .agh-segmented-option {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    min-width: 0;
-    line-height: var(--line-sm);
   }
   .agh-segmented-option > span {
     display: inline-flex;

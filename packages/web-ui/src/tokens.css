@@ -938,14 +938,14 @@
     font-weight: var(--font-weight-semibold);
     line-height: var(--line-md);
   }
+  .agnes-settings-card p,
+  .agnes-settings-page .config-heading p {
+    color: var(--agnes-text-secondary);
+    line-height: 1.6;
+  }
   .agnes-settings-page .config-heading p {
     margin: var(--s2) 0 0;
     font-size: var(--font-size-sm);
-  }
-  .agnes-settings-page .config-heading p,
-  .agnes-settings-card p {
-    color: var(--agnes-text-secondary);
-    line-height: 1.6;
   }
   /* A link inside settings copy must be identifiable without comparing two text colors. */
   .agnes-settings-card p a,
@@ -983,7 +983,6 @@
     box-shadow: none;
     min-width: 0;
   }
-  .agnes-settings-card > h3,
   .agnes-settings-card > p,
   .agnes-settings-card .config-accounts-heading h3,
   .agnes-settings-card .config-accounts-heading p {
@@ -1173,13 +1172,6 @@
     overflow-wrap: anywhere;
     vertical-align: top;
   }
-  /* The header is a quiet caption row on the card's soft fill, aligned with its cells. */
-  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) thead th {
-    background: var(--agnes-bg-card);
-  }
-  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tbody > tr:hover > td {
-    background: var(--agnes-bg-card);
-  }
   :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) th {
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
@@ -1188,6 +1180,11 @@
   }
   :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tr:last-child > td {
     border-bottom: 0;
+  }
+  /* The header is a quiet caption row on the card's soft fill, aligned with its cells. */
+  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) thead th,
+  :is(.agnes-settings-card, .agnes-settings-page) table:not(.ant-table table) tbody > tr:hover > td {
+    background: var(--agnes-bg-card);
   }
   .agnes-settings-card .agh-disclosure-summary {
     cursor: pointer;
@@ -1385,9 +1382,7 @@
   }
   .agnes-settings-card h3 {
     margin: 0;
-    font-size: var(--font-size-body);
     font-weight: 600;
-    line-height: 1.6;
   }
   .agnes-settings-card small {
     color: var(--agnes-text-tertiary);
@@ -1673,16 +1668,11 @@
     margin: 0 0 var(--s16);
   }
   /* Vertical rhythm for whatever a step shows: buttons, disclosure, fields and states never touch. */
+  .agnes-first-run-choices + *,
   .agnes-first-run
     [data-testid="first-run-guide"]
     > :is(.agh-btn, .agh-disclosure, .agnes-settings-state, p)
     + * {
-    margin-top: var(--s12);
-  }
-  .agnes-first-run-choices + * {
-    margin-top: var(--s12);
-  }
-  .agnes-first-run .agh-disclosure > .agh-disclosure-content > .agh-btn {
     margin-top: var(--s12);
   }
   .agnes-first-run [data-testid="first-run-workspace"] {
@@ -1704,6 +1694,9 @@
     border-color: var(--agnes-line-emphasis);
     border-radius: var(--radius-card);
     white-space: normal;
+  }
+  .agnes-first-run .agh-disclosure > .agh-disclosure-content > .agh-btn {
+    margin-top: var(--s12);
   }
   .agnes-first-run-choices > .agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-input-border-focus);
