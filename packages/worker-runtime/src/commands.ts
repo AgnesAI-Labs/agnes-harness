@@ -30,6 +30,7 @@ import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
 import { GRANT_COMMANDS, grantCommand } from './grant-commands.js'
 import { deliverSessionSystemInput } from './handoff-input.js'
+import { projectSessionHistory } from './history-read-access.js'
 import type { McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
@@ -543,11 +544,7 @@ export async function handleCommand(
         ...(p.maxBytes === undefined ? {} : { maxBytes: Number(p.maxBytes) }),
       } as never)
     case 'projectUIHistory':
-      return session.projectUIHistory(Number(p.cut), Number(p.beforeIndex), {
-        ...(p.surface ? { surface: p.surface } : {}),
-        ...(p.limit === undefined ? {} : { limit: Number(p.limit) }),
-        ...(p.maxBytes === undefined ? {} : { maxBytes: Number(p.maxBytes) }),
-      } as never)
+      return projectSessionHistory(session, cmd, o.readSignal)
     case 'append':
       return session.append(p.tx as never)
     case 'setPreset': {

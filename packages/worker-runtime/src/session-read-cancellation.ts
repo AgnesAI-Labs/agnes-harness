@@ -2,9 +2,11 @@ import type { LocalGate } from '@agnes/plugin-runtime/host'
 import { rpcError } from '@agnes/protocol'
 import { admitWorkerCommand } from './commands.js'
 import type { SessionCommandFrame } from './frames.js'
+import { bindHistoryCutReader, parseHistoryCutReader } from './history-read-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
 
 export const sessionReadCapabilities = {
+  historyCutReader: true,
   sessionReadCancellation: ['session.workspace.browse'],
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
   sessionWorkspaceChangesCancellation: true,
@@ -14,7 +16,7 @@ const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANC
 
 type ReadRegistration = { signal: AbortSignal; release(): void }
 
-/** One registry per session worker link. Only live, explicitly opted-in workspace reads have entries. */
+/** One registry per session worker link. Only live, explicitly opted-in reads have entries. */
 export class SessionReadCancellation {
   private readonly active = new Map<string, { sessionKey: string; controller: AbortController }>()
   private readonly gateWaiters = new Set<(error?: unknown) => void>()
@@ -22,13 +24,14 @@ export class SessionReadCancellation {
   private stopping?: Promise<void>
 
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
+    const reader = frame.method === 'projectUIHistory' ? parseHistoryCutReader(frame) : undefined
     if (frame.cancellableRead !== true) return
     if (frame.method === 'workspaceFiles') {
       const { operation, browse } = frame.params ?? {}
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges') return
+    } else if (frame.method !== 'workspaceChanges' && reader === undefined) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -41,9 +44,12 @@ export class SessionReadCancellation {
     const entry = { sessionKey, controller: new AbortController() }
     if (this.stopping) entry.controller.abort(cancelled())
     else this.active.set(requestId, entry)
+    const releaseReader =
+      reader === undefined ? undefined : bindHistoryCutReader(frame, reader, entry.controller.signal)
     return {
       signal: entry.controller.signal,
       release: () => {
+        releaseReader?.()
         if (this.active.get(requestId) === entry) this.active.delete(requestId)
       },
     }

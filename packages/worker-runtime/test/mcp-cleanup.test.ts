@@ -330,6 +330,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   const runWorkspace = vi.fn(async () => {
     throw rpcError('CAPABILITY_DENIED')
   })
+  const projectUIHistory = vi.fn(async () => ({ cut: 12 }))
   mocks.createHost.mockResolvedValue({
     close: mocks.hostClose,
     extensionRows: { current: () => [] },
@@ -343,6 +344,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       preset: { name: 'default' },
       d: { log: {}, workspaceInvocation: { run: runWorkspace } },
       latest: () => null,
+      projectUIHistory,
     }),
   })
   const push = (target: typeof f, ...frames: unknown[]) =>
@@ -358,6 +360,12 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     method: 'workspaceFiles',
     cancellableRead: true,
     params: { operation, browse, path: '' },
+  })
+  const historyCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'projectUIHistory',
+    historyCutReader: '00000000-0000-4000-8000-000000000001',
+    params: { cut: 12, beforeIndex: 4 },
   })
   const cancel = (requestId: string) => ({ kind: 'session.read.cancel', requestId, sessionKey: 'session' })
   const cancelledReply = { sessionKey: 'session', error: { data: { code: 'SESSION_READ_CANCELLED' } } }
@@ -392,12 +400,14 @@ it('cancels reads before gate admission and isolates a replacement worker link',
         readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
       ),
       { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
+      historyCommand('queued-history'),
     ]
     push(f, ...queued.flatMap((request) => [request, cancel(request.requestId), cancel(request.requestId)]))
     await expect
       .poll(() => queued.map(({ requestId }) => replies(f, requestId)))
       .toMatchObject(queued.map(() => [cancelledReply]))
     expect(runWorkspace).not.toHaveBeenCalled()
+    expect(projectUIHistory).not.toHaveBeenCalled()
     expect(gate.isOpen).toBe(false)
     push(f, readCommand('disconnect', 'read'))
 
@@ -479,11 +489,13 @@ it.each(['session', 'service'])(
         'session.workspace.read',
       ])
       expect(hello).toHaveProperty('sessionWorkspaceChangesCancellation', true)
+      expect(hello).toHaveProperty('historyCutReader', true)
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
       expect(hello).not.toHaveProperty('sessionWorkspaceChangesCancellation')
+      expect(hello).not.toHaveProperty('historyCutReader')
     }
   },
 )
@@ -501,6 +513,22 @@ it('accepts older worker hellos and preserves unknown external worker fields', (
   expect(parseWorkerHello(sharedHello)).toEqual(sharedHello)
   const externalHello = { ...sharedHello, externalFeature: { version: 1 } }
   expect(parseWorkerHello(externalHello)).toEqual(externalHello)
+})
+
+it('accepts a history cut reader offer independently of workspace capabilities', () => {
+  const hello = { ...sharedHello, historyCutReader: true }
+  expect(parseWorkerHello(hello)).toEqual(hello)
+})
+
+it.each([undefined, false, 1, 'true', null, {}])('rejects an invalid history cut reader offer %j', (flag) => {
+  expect(() => parseWorkerHello({ ...sharedHello, historyCutReader: flag })).toThrow('invalid worker hello')
+})
+
+it.each([
+  { ...sharedHello, workerKind: 'service' },
+  { ...sharedHello, workerKey: 'other' },
+])('rejects a history cut reader offer from $workerKind $workerKey', (hello) => {
+  expect(() => parseWorkerHello({ ...hello, historyCutReader: true })).toThrow()
 })
 
 it.each([false, 1, 'true', null, {}])('rejects an invalid reference folder flag %j', (flag) => {

@@ -145,6 +145,7 @@ export type WorkerHello = {
   kind: 'hello'
   artifactMedia?: 1
   sessionReferenceFolders?: true
+  historyCutReader?: true
   sessionReadCancellation?: readonly ['session.workspace.browse']
   sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
   sessionWorkspaceChangesCancellation?: true
@@ -174,6 +175,11 @@ export function parseWorkerHello(value: unknown): WorkerHello {
   if (
     Object.hasOwn(hello, 'sessionReferenceFolders') &&
     (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)
+  )
+    throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'historyCutReader') &&
+    (hello.workerKind !== 'session' || hello.historyCutReader !== true)
   )
     throw new Error('invalid worker hello')
   const reads = hello.sessionReadCancellation
@@ -349,8 +355,10 @@ export type SessionCommandFrame = {
   requestId: string
   sessionKey: string
   method: SessionMethod
-  /** Opt-in on a supervisor-generated requestId for a negotiated workspace read. */
+  /** Opt-in on a supervisor-generated requestId for a negotiated read. */
   cancellableRead?: true
+  /** Private to authenticated projectUIHistory frames from the supervisor. */
+  historyCutReader?: string
   params: Record<string, unknown>
 }
 export type SessionTailFrame = {

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
 import type { Host, HostSession, Prompter } from '@agnes/host'
+import { rpcError } from '@agnes/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { handleCommand } from '../src/commands.js'
 import type { ReplyFrame } from '../src/frames.js'
 import { encodeFrame, JsonlDecoder } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
@@ -54,8 +56,30 @@ function frameFrom<T>(fromWorker: unknown[], match: (frame: Record<string, unkno
 const replyTo = (fromWorker: unknown[], requestId: string) =>
   frameFrom<ReplyFrame>(fromWorker, (frame) => frame.kind === 'reply' && frame.requestId === requestId)
 
+const historyReader = '00000000-0000-4000-8000-000000000001'
+const historyOptIn = { historyCutReader: historyReader, cancellableRead: true } as const
+
+it('keeps the three-argument history call without wire registration', async () => {
+  const projectUIHistory = vi.fn(async () => ({ cut: 12 }))
+  await expect(
+    handleCommand(
+      { projectUIHistory } as unknown as HostSession,
+      {
+        kind: 'command',
+        method: 'projectUIHistory',
+        sessionKey: 'owned',
+        requestId: 'synthetic',
+        ...historyOptIn,
+        params: { cut: 12, beforeIndex: 4 },
+      },
+      { host: {} as Host, aborts: new Map(), readSignal: new AbortController().signal },
+    ),
+  ).resolves.toEqual({ cut: 12 })
+  expect(projectUIHistory).toHaveBeenCalledWith(12, 4, {})
+})
+
 describe('shared worker: one session’s frame error stays with that session', () => {
-  it('isolates workspace read cancellation from peer reads, concurrent turns and pending approvals', async () => {
+  it('isolates workspace and history read cancellation from peer reads, turns and approvals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wiso-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const profile = join(root, 'profile.json')
@@ -79,6 +103,14 @@ describe('shared worker: one session’s frame error stays with that session', (
     const releaseSlowStats = deferred()
     let heldResult: { ready: () => void; wait: Promise<void> } | undefined
     let heldHistory: { ready: () => void; wait: Promise<void> } | undefined
+    let heldProjection: { key: string; ready: () => void; wait: Promise<void> } | undefined
+    const projectHistory = vi.fn(async (key: string, ..._args: unknown[]) => {
+      if (heldProjection?.key === key) {
+        heldProjection.ready()
+        await heldProjection.wait
+      }
+      return { cut: 12, nodes: [] }
+    })
     const historyRows = new Map<string, number>()
     const workspace = await realpath(await mkdtemp(join(tmpdir(), 'wiso-workspace-')))
     cleanup.push(() => rm(workspace, { recursive: true, force: true }))
@@ -152,6 +184,7 @@ describe('shared worker: one session’s frame error stays with that session', (
           return page
         },
         latest: () => undefined,
+        projectUIHistory: (...args: unknown[]) => projectHistory(key, ...args),
         preset: { name: 'standard' },
         // Session A's turn asks the supervisor for an approval; B's turn just completes.
         run: async () => {
@@ -219,7 +252,8 @@ describe('shared worker: one session’s frame error stays with that session', (
           requestId: `run:${key}`,
           sessionKey: key,
           method: 'run',
-          params: { runId: key, until: 'turn-end' },
+          ...historyOptIn,
+          params: { runId: key, until: 'turn-end', reader: historyReader },
         }),
       )
     run('a')
@@ -440,6 +474,113 @@ describe('shared worker: one session’s frame error stays with that session', (
       error: { data: { code: 'SESSION_READ_CANCELLED' } },
     })
 
+    const peerReader = '00000000-0000-4000-8000-000000000002'
+    const history = (requestId: string, sessionKey: string, frame: Record<string, unknown> = {}) =>
+      encodeFrame({
+        kind: 'command',
+        requestId,
+        sessionKey,
+        method: 'projectUIHistory',
+        params: { cut: 12, beforeIndex: 4, surface: 'web', limit: 2, maxBytes: 16384 },
+        ...frame,
+      })
+    const historyArgs = [12, 4, { surface: 'web', limit: 2, maxBytes: 16384 }]
+    link.push(
+      Buffer.concat([
+        history('legacy-history', 'a'),
+        cancel('legacy-history', 'a'),
+        history('forged-history', 'a', {
+          cancellableRead: true,
+          params: { cut: '12', beforeIndex: 4, ...historyOptIn, reader: historyReader, signal: {} },
+        }),
+        cancel('forged-history', 'a'),
+      ]),
+    )
+    for (const id of ['legacy-history', 'forged-history'])
+      expect(await replyTo(fromWorker, id)).toMatchObject({ result: { cut: 12, nodes: [] } })
+    expect(projectHistory.mock.calls.splice(0)).toEqual([
+      ['a', ...historyArgs],
+      ['a', 12, 4, {}],
+    ])
+
+    const invalidFrames = [
+      { historyCutReader: historyReader },
+      { ...historyOptIn, cancellableRead: false },
+      { ...historyOptIn, historyCutReader: null },
+      { ...historyOptIn, historyCutReader: '00000000-0000-1000-8000-000000000001' },
+      { ...historyOptIn, historyCutReader: '00000000-0000-4000-7000-000000000001' },
+      { ...historyOptIn, historyCutReader: `${historyReader}\n` },
+      { ...historyOptIn, params: { cut: 12 } },
+      { ...historyOptIn, params: { cut: '12', beforeIndex: 4 } },
+    ]
+    for (const [index, frame] of invalidFrames.entries()) {
+      const id = `invalid-history-${index}`
+      link.push(history(id, 'a', frame))
+      expect(await replyTo(fromWorker, id)).toMatchObject({ error: { message: 'Worker operation failed.' } })
+    }
+    expect(projectHistory).not.toHaveBeenCalled()
+
+    projectHistory.mockRejectedValueOnce(rpcError('CAPABILITY_DENIED'))
+    link.push(history('denied-history', 'a', historyOptIn))
+    expect(await replyTo(fromWorker, 'denied-history')).toMatchObject({
+      error: { data: { code: 'CAPABILITY_DENIED' } },
+    })
+    fromWorker.splice(
+      fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'denied-history'),
+      1,
+    )
+    link.push(Buffer.concat([cancel('denied-history', 'a'), history('denied-history', 'a', historyOptIn)]))
+    expect(await replyTo(fromWorker, 'denied-history')).toMatchObject({ result: { cut: 12, nodes: [] } })
+
+    const projectionReady = deferred()
+    const releaseProjection = deferred()
+    heldProjection = { key: 'a', ready: projectionReady.resolve, wait: releaseProjection.promise }
+    try {
+      link.push(history('history', 'a', historyOptIn))
+      await projectionReady.promise
+      expect(projectHistory).toHaveBeenLastCalledWith('a', ...historyArgs, {
+        reader: historyReader,
+        signal: expect.any(AbortSignal),
+      })
+      const access = projectHistory.mock.lastCall?.[4] as { signal: AbortSignal }
+      link.push(
+        Buffer.concat([
+          cancel('history', 'b'),
+          cancel(historyReader, 'a'),
+          history('peer-history', 'b', { ...historyOptIn, historyCutReader: peerReader }),
+        ]),
+      )
+      expect(await replyTo(fromWorker, 'peer-history')).toMatchObject({ result: { cut: 12, nodes: [] } })
+      expect(access.signal.aborted).toBe(false)
+      link.push(
+        Buffer.concat([
+          cancel('history', 'a'),
+          cancel('history', 'a'),
+          history('history', 'a', historyOptIn),
+        ]),
+      )
+      expect(await replyTo(fromWorker, 'history')).toMatchObject({
+        error: { message: 'Worker operation failed.' },
+      })
+      expect(access.signal.aborted).toBe(true)
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'history'),
+        1,
+      )
+    } finally {
+      heldProjection = undefined
+      releaseProjection.resolve()
+    }
+    expect(await replyTo(fromWorker, 'history')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+    fromWorker.splice(
+      fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'history'),
+      1,
+    )
+    link.push(Buffer.concat([cancel('history', 'a'), history('history', 'a', historyOptIn)]))
+    expect(await replyTo(fromWorker, 'history')).toMatchObject({ result: { cut: 12, nodes: [] } })
+
     // A reply for A's request that names session B used to exit the whole worker.
     link.push(encodeFrame({ kind: 'reply', requestId: ask.requestId, sessionKey: 'b', result: 'wrong' }))
     await vi.waitFor(() =>
@@ -455,20 +596,47 @@ describe('shared worker: one session’s frame error stays with that session', (
     expect(await replyTo(fromWorker, 'run:a')).toMatchObject({ result: { reason: 'allowed-once' } })
     const beforeClose = deferred()
     const afterClose = deferred()
+    const closeProjection = deferred()
     heldResult = { ready: beforeClose.resolve, wait: afterClose.promise }
+    heldProjection = { key: 'a', ready: closeProjection.resolve, wait: afterClose.promise }
     try {
       link.push(changes('close-read', 'a'))
-      await beforeClose.promise
+      link.push(history('close-history', 'a', historyOptIn))
+      await Promise.all([beforeClose.promise, closeProjection.promise])
       link.push(encodeFrame({ kind: 'session.close', requestId: 'close-a', sessionKey: 'a', reason: 'test' }))
       expect(await replyTo(fromWorker, 'close-a')).toMatchObject({ result: {} })
     } finally {
       afterClose.resolve()
       heldResult = undefined
+      heldProjection = undefined
     }
     expect(await replyTo(fromWorker, 'close-read')).toMatchObject({
       error: { data: { code: 'SESSION_READ_CANCELLED' } },
     })
+    expect(await replyTo(fromWorker, 'close-history')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
     expect(exit).not.toHaveBeenCalled()
+
+    const disconnectReady = deferred()
+    const releaseDisconnect = deferred()
+    heldProjection = { key: 'b', ready: disconnectReady.resolve, wait: releaseDisconnect.promise }
+    try {
+      link.push(history('disconnect-history', 'b', historyOptIn))
+      await disconnectReady.promise
+      const access = projectHistory.mock.lastCall?.[4] as { signal: AbortSignal }
+      link.destroy()
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0))
+      expect(access.signal.aborted).toBe(true)
+    } finally {
+      releaseDisconnect.resolve()
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(fromWorker).not.toContainEqual(
+      expect.objectContaining({ kind: 'reply', requestId: 'disconnect-history' }),
+    )
+    expect(JSON.stringify(fromWorker)).not.toContain(historyReader)
+    expect(JSON.stringify(fromWorker)).not.toContain(peerReader)
     expect(fromWorker).not.toContainEqual(expect.objectContaining({ kind: 'session.interrupted' }))
   })
 })
