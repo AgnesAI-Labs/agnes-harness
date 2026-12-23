@@ -2,8 +2,8 @@
 // it drives - resend-before-attach ordering, -32004/-32005 recovery, backoff (including the
 // OVERLOADED override), an in-flight prompt() settling off a post-reconnect notification, and
 // the shutting_down latch that turns the next drop into a real close instead of a retry.
-import { META_KEY } from '@agnes/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { META_KEY, rpcError, validateMethod } from '@agnes/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
@@ -18,7 +18,7 @@ const actor = { id: 'u', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 // A real ledger row, for the one test that exercises events() itself.
 const ev = (seq: number, gen = 1) => ({
   jsonrpc: '2.0' as const,
-  method: '_agnes/v1/session.event',
+  method: '_agnes/v1/session.event' as const,
   params: {
     sessionId: 's',
     event: {
@@ -343,11 +343,16 @@ describe('reconnect', () => {
   })
   it('resends pending before re-attaching, from lastApplied verbatim, and emits reconnected', async () => {
     const attaches: unknown[] = []
+    let releaseRecovery!: () => void
+    const recovery = new Promise<void>((resolve) => {
+      releaseRecovery = resolve
+    })
     let submitCalls = 0
     const f = flakyEndpoint({
       initialize: stockInit,
-      '_agnes/v1/session.attach': (p) => {
+      '_agnes/v1/session.attach': async (p) => {
         attaches.push(p)
+        if (attaches.length === 2) await recovery
         return { generation: 1, lastSeq: 0, resolvedProfileHash: null }
       },
       '_agnes/v1/submit': () => {
@@ -360,9 +365,9 @@ describe('reconnect', () => {
     const journal = memoryJournal('cid')
     const c = client(f, { journal })
     expect(c.connectionState).toBe('idle')
-    const s = await c.session.attach('s')
+    const s = await c.session.attach('s', { filter: { preview: true } })
     expect(c.connectionState).toBe('connected')
-    const it = s.events()[Symbol.asyncIterator]()
+    const it = s.events({ preview: true })[Symbol.asyncIterator]()
     const p1 = it.next()
     f.notify(ev(1))
     await p1
@@ -386,6 +391,10 @@ describe('reconnect', () => {
     f.drop()
     expect(c.connectionState).toBe('reconnecting')
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting'])
+    await vi.waitFor(() => expect(attaches).toHaveLength(2))
+    const joining = s.joinEventStream()
+    releaseRecovery()
+    await joining
     await reconnected
     expect(c.connectionState).toBe('connected')
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting', 'connected', 'reconnected'])
@@ -395,7 +404,11 @@ describe('reconnect', () => {
     const iAttach = order.lastIndexOf('_agnes/v1/session.attach')
     expect(iSubmit).toBeGreaterThan(-1)
     expect(iSubmit).toBeLessThan(iAttach)
-    expect(attaches.at(-1)).toMatchObject({ cursor: { fromSeq: 2, generation: 1 } })
+    expect(attaches).toHaveLength(2)
+    expect(attaches.at(-1)).toMatchObject({
+      cursor: { fromSeq: 2, generation: 1 },
+      filter: { preview: true },
+    })
     expect(await journal.pending('s')).toEqual([])
 
     // Resumed exactly where it left off: row 2 is not replayed, row 3 is not lost.
@@ -404,6 +417,7 @@ describe('reconnect', () => {
     f.notify(ev(3))
     expect((await p3).value.seq).toBe(3)
     await it.return?.()
+    await c.close()
   })
 
   it('recovers other sessions and emits reconnected when one replay is uncertain', async () => {
@@ -515,6 +529,50 @@ describe('reconnect', () => {
     // Exclusive convention: fromSeq 39 is what resumes exactly at row 40.
     expect(attaches.at(-1)).toMatchObject({ cursor: { fromSeq: 39, generation: 1 } })
     await it.return?.()
+  })
+
+  it.each([
+    rpcError('GENERATION_STALE', { generation: 2 }),
+    rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 40 }),
+  ])('disregards recovery advice superseded by a newer generation ($data.code)', async (error) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let attaches = 0
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      '_agnes/v1/session.attach': async (params) => {
+        if (++attaches === 2) {
+          await pending
+          throw error
+        }
+        const cursor = (params as { cursor?: { generation: number } }).cursor
+        return { generation: cursor?.generation ?? 1, lastSeq: 0, resolvedProfileHash: null }
+      },
+    })
+    const c = client(f)
+    const s = await c.session.attach('s')
+    const changed = vi.fn()
+    const gap = vi.fn()
+    c.on('generationChanged', changed)
+    c.on('gap', gap)
+    const settled = Promise.allSettled([s.recover()])
+    await vi.waitFor(() => expect(attaches).toBe(2))
+    const notification = ev(4, 3)
+    expect(validateMethod(notification.method, 'params', notification.params)).toMatchObject({ ok: true })
+    s.onNotification(notification.method, notification.params)
+    release()
+
+    expect
+      .soft(await settled)
+      .toMatchObject([{ status: 'rejected', reason: { code: error.code, data: error.data } }])
+    expect.soft(changed).not.toHaveBeenCalled()
+    expect.soft(gap).not.toHaveBeenCalled()
+    expect.soft(attaches).toBe(2)
+    expect.soft(s.cursor()).toEqual({ fromSeq: 4, generation: 3 })
+    await s.flushCursor()
+    expect(await c.journal.cursor('s')).toEqual({ fromSeq: 0, generation: 3 })
   })
 
   it('settles an in-flight prompt via terminalQuiescence after reconnect, matched by promptTurnId', async () => {

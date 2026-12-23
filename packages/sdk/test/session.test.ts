@@ -939,8 +939,13 @@ describe('Session', () => {
     })
     try {
       const scoped = await c.session.load('s1', { permission: 'read-only' })
+      const joined = scoped.joinEventStream()
       const attached = await c.session.attach('s1')
+      await joined
       expect(attached).not.toBe(scoped)
+      expect(scoped.attached).toBe(true)
+      expect(scoped.cursor()).toEqual(attached.cursor())
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(1)
       expect(Object.getOwnPropertyDescriptor(scoped, 'client')).toBeUndefined()
       expect(Reflect.set(scoped, 'id', 'other-session')).toBe(false)
       const ordinary = await c.session.load('s1')
@@ -1288,7 +1293,7 @@ describe('Session', () => {
   })
 
   it('coalesces concurrent recovery after one worker reclamation', async () => {
-    let attaches = 0
+    let reclaimed = false
     let loads = 0
     let releaseLoad!: () => void
     const loadReleased = new Promise<void>((resolve) => {
@@ -1300,11 +1305,11 @@ describe('Session', () => {
       'session/load': async () => {
         loads++
         await loadReleased
+        reclaimed = false
         return {}
       },
       '_agnes/v1/session.attach': () => {
-        attaches++
-        if (attaches === 2 || attaches === 3) throw rpcError('SESSION_NOT_FOUND', { sessionId: 'coalesced' })
+        if (reclaimed) throw rpcError('SESSION_NOT_FOUND', { sessionId: 'coalesced' })
         return { generation: 1, lastSeq: 4, resolvedProfileHash: null }
       },
     })
@@ -1316,6 +1321,7 @@ describe('Session', () => {
     const s = await c.session.new({ cwd: '/workspace' })
     await s.attach()
 
+    reclaimed = true
     const first = s.recover()
     const second = s.recover()
     await flush()
@@ -1323,7 +1329,9 @@ describe('Session', () => {
     releaseLoad()
     await expect(Promise.all([first, second])).resolves.toEqual([undefined, undefined])
     expect(loads).toBe(1)
-    expect(attaches).toBe(4)
+    expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(3)
+    expect(s.attached).toBe(true)
+    await c.close()
   })
 
   it.each([false, true])(
@@ -1803,6 +1811,47 @@ describe('Session', () => {
     expect(seen).toEqual([notice])
   })
 })
+
+it.each(['overload', 'timeout'])(
+  'shares an attach %s without retrying or writing a command',
+  async (failure) => {
+    vi.useFakeTimers()
+    const f = fakeEndpoint({
+      initialize: init,
+      'session/new': () => ({ sessionId: 's' }),
+      '_agnes/v1/session.attach': () => {
+        if (failure === 'overload') throw rpcError('OVERLOADED', { retryAfterMs: 5 })
+        return new Promise(() => {})
+      },
+    })
+    const c = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+      timeouts: { request: 10 },
+    })
+    try {
+      const s = await c.session.new({ cwd: '/w' })
+      const stream = s.events({ preview: true })[Symbol.asyncIterator]()
+      const result = Promise.allSettled([stream.next(), s.joinEventStream()])
+      await vi.advanceTimersByTimeAsync(1000)
+      const reason =
+        failure === 'overload'
+          ? { data: expect.objectContaining({ code: 'OVERLOADED' }) }
+          : { kind: 'request-timeout' }
+      expect(await result).toEqual([
+        { status: 'rejected', reason: expect.objectContaining(reason) },
+        { status: 'rejected', reason: expect.objectContaining(reason) },
+      ])
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(1)
+      expect(s.attached).toBe(false)
+      expect(await s.pendingCommands()).toEqual([])
+    } finally {
+      await c.close()
+      vi.useRealTimers()
+    }
+  },
+)
 
 it('recovers only the overloaded subscription and respects explicit detach', async () => {
   const f = fakeEndpoint({

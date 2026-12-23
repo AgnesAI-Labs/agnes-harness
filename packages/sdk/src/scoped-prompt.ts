@@ -92,6 +92,7 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
   finished.set(session, onFinish)
   const reads = new Set([
     'attach',
+    'joinEventStream',
     'detach',
     'events',
     'onPreview',
