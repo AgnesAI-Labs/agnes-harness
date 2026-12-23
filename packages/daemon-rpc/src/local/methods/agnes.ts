@@ -64,7 +64,12 @@ import { resolvePromptReferences } from '../references.js'
 import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
 import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
-import { negotiatedReadBinding, sessionReadCancelMethod } from '../workspace-read-cancellation.js'
+import {
+  negotiatedConditionalReadBinding,
+  negotiatedReadBinding,
+  sessionReadCancelMethod,
+  workspaceReadIfChangedMethod,
+} from '../workspace-read-cancellation.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
 import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
@@ -500,7 +505,10 @@ export function mapCore(e: unknown): never {
 /** Exported so both branches of every predicate are reachable from a table-driven test. */
 export function apisFamilies(
   cx: AgnesContext,
-  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & { workspaceReadCancellation?: boolean } = cx,
+  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & {
+    workspaceReadCancellation?: boolean
+    workspaceReadIfChanged?: boolean
+  } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
   const merged = new Map<string, Family>()
@@ -513,6 +521,8 @@ export function apisFamilies(
     else merged.set(f.name, { name: f.name, methods: [...f.methods], guidance: f.guidance })
   }
   if (identity.workspaceReadCancellation) merged.get('session')?.methods.push(sessionReadCancelMethod)
+  if (identity.workspaceReadIfChanged)
+    merged.get('session')?.methods.push(`_agnes/v1/${workspaceReadIfChangedMethod}`)
   return [...merged.values()]
 }
 
@@ -1571,6 +1581,7 @@ export function registerAgnes(
         authKind: c.conn.authKind ?? 'jwt',
         credentialKind: c.conn.credentialKind ?? 'jwt',
         workspaceReadCancellation: negotiatedReadBinding(c.conn, cx) !== undefined,
+        workspaceReadIfChanged: negotiatedConditionalReadBinding(c.conn, cx) !== undefined,
       }),
     }
   })

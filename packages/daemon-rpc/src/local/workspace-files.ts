@@ -7,15 +7,22 @@ import {
   type SessionReferenceSearchParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceReadIfChangedParams,
+  type SessionWorkspaceReadIfChangedResult,
+  type SessionWorkspaceReadResult,
+  validateMethod,
 } from '@agnes/protocol'
-import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
+import { normalizeWorkspacePath, sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
+  negotiatedConditionalReadBinding,
   registerWorkspaceReadCancellation,
   type WorkspaceReadSession,
   type WorkspaceSessionSource,
   workspaceChangesMethod,
   workspaceFileReadMethods,
+  workspaceReadIfChangedMethod,
+  workspaceReadIfChangedUnavailable,
+  workspaceReadMethod,
   workspaceReadModes,
   workspaceReadRequestId,
 } from './workspace-read-cancellation.js'
@@ -31,6 +38,26 @@ export {
 type SessionSource = WorkspaceSessionSource & {
   referenceFoldersBinding?: () => symbol | undefined
 }
+
+function workspaceFileDispatch(
+  session: WorkspaceReadSession,
+  operation: 'list' | 'read',
+  path: string,
+  browse: boolean,
+) {
+  return typeof session.workspaceFiles === 'function'
+    ? session.workspaceFiles.bind(session, operation, path, browse)
+    : undefined
+}
+
+const ordinaryReadRpc = `_agnes/v1/${workspaceReadMethod}`
+const conditionalReadRpc = `_agnes/v1/${workspaceReadIfChangedMethod}`
+
+function requireWorkspaceReadBody(file: SessionWorkspaceReadResult | undefined, method: string) {
+  if (file?.binary === false && file.truncated === false && file.text === undefined)
+    throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method })
+}
+
 export function registerWorkspaceFiles(
   ep: LocalEndpoint,
   cx: SessionSource,
@@ -108,7 +135,7 @@ export function registerWorkspaceFiles(
     const { sessionId, ...input } = params as SessionWorkspaceChangesParams
     requireOwner(workspaceChangesMethod, sessionId, call)
     const requestId = workspaceReadRequestId(sessionId, call)
-    const session = cx.registry.require(sessionId).session as WorkspaceReadSession
+    const session: WorkspaceReadSession = cx.registry.require(sessionId).session
     if (requestId !== undefined) {
       const dispatch =
         typeof session.workspaceChanges === 'function'
@@ -126,24 +153,57 @@ export function registerWorkspaceFiles(
       const p = params as { sessionId: string; path?: string }
       requireOwner(method, p.sessionId, call)
       const requestId = workspaceReadRequestId(p.sessionId, call)
-      const session = cx.registry.require(p.sessionId).session as WorkspaceReadSession
+      const session: WorkspaceReadSession = cx.registry.require(p.sessionId).session
       const path = p.path ?? ''
-      if (requestId !== undefined) {
-        const dispatch =
-          typeof session.workspaceFiles === 'function'
-            ? session.workspaceFiles.bind(session, operation, path, browse)
-            : undefined
-        return cancellableRead(method, session, p.sessionId, requestId, call, dispatch)
-      }
-      return session.workspaceFiles
-        ? session.workspaceFiles(operation, path, browse)
-        : sessionWorkspaceFiles(session, operation, path, browse)
+      const pending =
+        requestId === undefined
+          ? session.workspaceFiles
+            ? session.workspaceFiles(operation, path, browse)
+            : sessionWorkspaceFiles(session, operation, path, browse)
+          : cancellableRead(
+              method,
+              session,
+              p.sessionId,
+              requestId,
+              call,
+              workspaceFileDispatch(session, operation, path, browse),
+            )
+      if (method !== workspaceReadMethod) return pending
+      const result = await pending
+      requireWorkspaceReadBody(result as SessionWorkspaceReadResult | undefined, ordinaryReadRpc)
+      return result
     })
   }
-  ep.register('_agnes/v1/session.workspace.readIfChanged', async (params, call) => {
-    const { sessionId } = params as SessionWorkspaceReadIfChangedParams
-    requireOwner('session.workspace.readIfChanged', sessionId, call)
-    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+  ep.register(conditionalReadRpc, async (params, call): Promise<SessionWorkspaceReadIfChangedResult> => {
+    const { sessionId, path, revision } = params as SessionWorkspaceReadIfChangedParams
+    requireOwner(workspaceReadIfChangedMethod, sessionId, call)
+    const requestId = workspaceReadRequestId(sessionId, call)
+    if (negotiatedConditionalReadBinding(call.conn, cx) === undefined)
+      throw workspaceReadIfChangedUnavailable()
+    const session: WorkspaceReadSession = cx.registry.require(sessionId).session
+    const result = await cancellableRead(
+      workspaceReadIfChangedMethod,
+      session,
+      sessionId,
+      requestId,
+      call,
+      workspaceFileDispatch(session, 'read', path, false),
+    )
+    const validation = validateMethod(ordinaryReadRpc, 'result', result)
+    if (!validation.ok)
+      throw rpcError('INTERNAL_ERROR', {
+        code: 'RESULT_INVALID',
+        method: conditionalReadRpc,
+        errors: validation.errors,
+      })
+    const file = result as SessionWorkspaceReadResult
+    const normalizedPath = normalizeWorkspacePath(path)
+    if (!normalizedPath || file.path !== normalizedPath)
+      throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method: conditionalReadRpc })
+    requireWorkspaceReadBody(file, conditionalReadRpc)
+    if (file.path === path && file.revision === revision && !file.binary && !file.truncated)
+      return { unchanged: true, path, revision }
+    return { unchanged: false, file }
   })
   return beginProjection
 }

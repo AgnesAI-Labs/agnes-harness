@@ -11,6 +11,8 @@ import {
 
 export const sessionReadCancelMethod = '_agnes/v1/session.read.cancel'
 export const workspaceChangesMethod = 'session.workspace.changes'
+export const workspaceReadMethod = 'session.workspace.read'
+export const workspaceReadIfChangedMethod = 'session.workspace.readIfChanged'
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
 export const uiPatchReadMethod = 'session.projectUIPatch'
@@ -18,12 +20,13 @@ const browseMethod = 'session.workspace.browse'
 export const workspaceReadModes = {
   [browseMethod]: { operation: 'list', browse: true },
   'session.workspace.list': { operation: 'list', browse: false },
-  'session.workspace.read': { operation: 'read', browse: false },
+  [workspaceReadMethod]: { operation: 'read', browse: false },
 } as const
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const workspaceFileReadMethods = Object.keys(workspaceReadModes) as readonly WorkspaceFileReadMethod[]
 type ProjectionReadMethod = typeof uiOpeningReadMethod | typeof uiHistoryReadMethod | typeof uiPatchReadMethod
 type WorkspaceReadMethod = WorkspaceFileReadMethod | typeof workspaceChangesMethod | ProjectionReadMethod
+type BoundReadMethod = WorkspaceReadMethod | typeof workspaceReadIfChangedMethod
 const cancellableMethods: WorkspaceReadMethod[] = [
   ...workspaceFileReadMethods,
   workspaceChangesMethod,
@@ -48,8 +51,15 @@ const negotiated = new WeakMap<
   ConnectionState,
   { binding: symbol; methods: readonly WorkspaceReadMethod[] }
 >()
+const conditionalReads = new WeakMap<ConnectionState, symbol>()
 export const workspaceReadCancellationUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+export const workspaceReadIfChangedUnavailable = () =>
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+const unavailableRead = (method?: BoundReadMethod) =>
+  method === workspaceReadIfChangedMethod
+    ? workspaceReadIfChangedUnavailable()
+    : workspaceReadCancellationUnavailable()
 
 function currentWorker(cx: WorkspaceReadCancellationSource): WorkspaceReadCapability | undefined {
   return cx.sessionReadCancellationWorker
@@ -100,6 +110,28 @@ export function negotiatedReadBinding(
   return undefined
 }
 
+function conditionalReadWorkerBinding(cx: WorkspaceReadCancellationSource): symbol | undefined {
+  const worker = cx.sessionReadCancellationWorker?.()
+  const binding = worker?.sessionReadCancellationBinding
+  if (typeof binding === 'symbol' && worker?.sessionReadCancellationMethods?.includes(workspaceReadMethod))
+    return binding
+}
+
+export function negotiateWorkspaceReadIfChanged(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+  const binding = conditionalReadWorkerBinding(cx)
+  if (binding === undefined) return {}
+  conditionalReads.set(conn, binding)
+  return { workspaceReadIfChanged: true as const }
+}
+
+export function negotiatedConditionalReadBinding(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+  const binding = conditionalReads.get(conn)
+  if (binding === undefined) return undefined
+  if (binding === conditionalReadWorkerBinding(cx)) return binding
+  conditionalReads.delete(conn)
+  return undefined
+}
+
 export function workspaceReadRequestId(sessionId: string, call: CallContext): string | undefined {
   const pocket = call.metadata?.[META_KEY]
   if (!pocket || typeof pocket !== 'object' || !Object.hasOwn(pocket, 'readRequestId')) return undefined
@@ -127,8 +159,10 @@ export type WorkspaceReadSession = HostSession &
     ) => Promise<unknown>
   }
 
-function sessionReadBinding(session: WorkspaceReadSession, binding: symbol, method: WorkspaceReadMethod) {
-  if (session.sessionReadCancellationBinding !== binding || !offersRead(session, method)) return undefined
+function sessionReadBinding(session: WorkspaceReadSession, binding: symbol, method: BoundReadMethod) {
+  const workerMethod = method === workspaceReadIfChangedMethod ? workspaceReadMethod : method
+  if (session.sessionReadCancellationBinding !== binding || !offersRead(session, workerMethod))
+    return undefined
   return method === uiPatchReadMethod ? session.uiPatchCancellationBinding : binding
 }
 
@@ -136,7 +170,7 @@ type ActiveRead = {
   session: WorkspaceReadSession
   binding: symbol
   accessBinding: symbol
-  method: WorkspaceReadMethod
+  method: BoundReadMethod
   controller: AbortController
   authorize?: () => void
 }
@@ -154,9 +188,13 @@ export function registerWorkspaceReadCancellation(
   requireOwner: OwnerCheck,
 ) {
   const active = new WeakMap<ConnectionState, Map<string, Map<string, ActiveRead>>>()
-  const requireBinding = (conn: ConnectionState, method?: WorkspaceReadMethod): symbol => {
-    const binding = negotiatedReadBinding(conn, cx, method)
-    if (binding === undefined) throw workspaceReadCancellationUnavailable()
+  const readBinding = (conn: ConnectionState, method?: BoundReadMethod) =>
+    method === workspaceReadIfChangedMethod
+      ? negotiatedConditionalReadBinding(conn, cx)
+      : negotiatedReadBinding(conn, cx, method)
+  const requireBinding = (conn: ConnectionState, method?: BoundReadMethod): symbol => {
+    const binding = readBinding(conn, method)
+    if (binding === undefined) throw unavailableRead(method)
     return binding
   }
 
@@ -175,7 +213,8 @@ export function registerWorkspaceReadCancellation(
       }
       throw error
     }
-    const binding = requireBinding(call.conn, request?.method)
+    const binding = readBinding(call.conn, request?.method)
+    if (binding === undefined) throw workspaceReadCancellationUnavailable()
     if (
       request?.binding === binding &&
       cx.registry.get(sessionId)?.session === request.session &&
@@ -189,17 +228,27 @@ export function registerWorkspaceReadCancellation(
   })
 
   const beginRead = (
-    method: WorkspaceReadMethod,
+    method: BoundReadMethod,
     session: WorkspaceReadSession,
     sessionId: string,
-    requestId: string,
+    requestId: string | undefined,
     call: CallContext,
     binding: symbol,
     authorize?: () => void,
   ) => {
     const accessBinding = sessionReadBinding(session, binding, method)
-    if (typeof accessBinding !== 'symbol') throw workspaceReadCancellationUnavailable()
+    if (typeof accessBinding !== 'symbol') throw unavailableRead(method)
     call.signal.throwIfAborted()
+    const verifyBinding = () => {
+      if (
+        requireBinding(call.conn, method) !== binding ||
+        sessionReadBinding(session, binding, method) !== accessBinding
+      )
+        throw unavailableRead(method)
+    }
+    if (requestId === undefined) {
+      return { access: { signal: call.signal, binding: accessBinding }, verifyBinding, release: () => {} }
+    }
 
     const sessions = active.get(call.conn) ?? new Map<string, Map<string, ActiveRead>>()
     const requests = sessions.get(sessionId) ?? new Map<string, ActiveRead>()
@@ -222,12 +271,8 @@ export function registerWorkspaceReadCancellation(
     return {
       access: { signal, binding: accessBinding },
       verifyBinding: () => {
-        if (
-          requireBinding(call.conn, method) !== binding ||
-          sessionReadBinding(session, binding, method) !== accessBinding ||
-          (method === uiPatchReadMethod && requests.get(requestId) !== request)
-        )
-          throw workspaceReadCancellationUnavailable()
+        verifyBinding()
+        if (method === uiPatchReadMethod && requests.get(requestId) !== request) throw unavailableRead(method)
       },
       release: () => {
         if (requests.get(requestId) !== request) return
@@ -240,15 +285,15 @@ export function registerWorkspaceReadCancellation(
 
   return {
     read: async (
-      method: Exclude<WorkspaceReadMethod, ProjectionReadMethod>,
+      method: Exclude<BoundReadMethod, ProjectionReadMethod>,
       session: WorkspaceReadSession,
       sessionId: string,
-      requestId: string,
+      requestId: string | undefined,
       call: CallContext,
       dispatch: WorkspaceReadDispatch | undefined,
     ) => {
       const binding = requireBinding(call.conn, method)
-      if (!dispatch) throw workspaceReadCancellationUnavailable()
+      if (!dispatch) throw unavailableRead(method)
       const read = beginRead(method, session, sessionId, requestId, call, binding)
       const verify = () => {
         read.access.signal.throwIfAborted()

@@ -48,6 +48,7 @@ import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
 import {
   negotiateWorkspaceReadCancellation,
+  negotiateWorkspaceReadIfChanged,
   type WorkspaceReadCancellationSource,
 } from '../workspace-read-cancellation.js'
 // A value import from agnes.ts, not a runtime cycle: agnes.ts's own import of `Feed`/`LocalContext`
@@ -633,6 +634,7 @@ export function registerAcp(
             sessionLoadPreparation: true,
             ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
             ...negotiateWorkspaceReadCancellation(c.conn, cx),
+            ...negotiateWorkspaceReadIfChanged(c.conn, cx),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,
