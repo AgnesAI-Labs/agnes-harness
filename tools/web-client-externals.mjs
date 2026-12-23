@@ -13,6 +13,7 @@ function readImportMap(
 /** Resolve plugin externals using the served map with host-only modules excluded. */
 export function clientImportMap(html) {
   const imports = readImportMap(html)
+  delete imports['@agnes/protocol/workspace-change-summary']
   delete imports['@agnes/sdk/workspace-read-scope']
   return imports
 }

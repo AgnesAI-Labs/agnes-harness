@@ -249,6 +249,13 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'web-client': join(repoPackages, 'web', 'tools', 'vendor', 'web-client-entry.js'),
       'web-ui': join(repoPackages, 'web', 'tools', 'vendor', 'web-ui-entry.js'),
       protocol: join(repoPackages, 'web', 'tools', 'vendor', 'protocol-entry.js'),
+      'workspace-change-summary': join(
+        repoPackages,
+        'web',
+        'tools',
+        'vendor',
+        'workspace-change-summary-entry.js',
+      ),
       'sdk-browser': join(repoPackages, 'web', 'tools', 'vendor', 'sdk-browser-entry.js'),
       'workspace-read-scope': join(repoPackages, 'web', 'tools', 'vendor', 'workspace-read-scope-entry.js'),
       'web-units-shell': join(repoPackages, 'web', 'tools', 'vendor', 'web-units-shell-entry.js'),

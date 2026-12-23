@@ -225,6 +225,7 @@ beforeEach(async () => {
     'web-client',
     'web-ui',
     'protocol',
+    'workspace-change-summary',
     'sdk-browser',
     'workspace-read-scope',
     'web-units-shell',
@@ -290,6 +291,8 @@ describe('native file notifications', () => {
   })
 
   it('publishes application and style changes without rewriting unaffected bundles', async () => {
+    const summary = output('vendor/workspace-change-summary.js')
+    expect(await readFile(summary, 'utf8')).toContain('workspace-change-summary')
     const vendor = await stat(output('vendor/conversation.js'))
     await writeFile(source('src/app.ts'), 'console.log("changed-app")')
     await until(() => expect(rebuilt).toHaveBeenCalledTimes(1))
@@ -305,6 +308,11 @@ describe('native file notifications', () => {
     expect(css).toContain('.fixture-vendor')
     expect(await readdir(output('vendor'))).not.toContain('conversation.css')
     expect(await readFile(output('vendor/workspace-read-scope.js'), 'utf8')).toContain('workspace-read-scope')
+
+    await writeFile(source('src/workspace-change-summary.ts'), 'console.log("rebuilt-summary")')
+    await until(() => expect(rebuilt).toHaveBeenCalledTimes(3))
+    expect(await readFile(summary, 'utf8')).toContain('rebuilt-summary')
+    expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
   })
 
   it('keeps the last page after a late build failure and retries the application edit', async () => {

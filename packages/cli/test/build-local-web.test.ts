@@ -13,6 +13,8 @@ import { resolveLaunchResources } from '../launch/resources.js'
 const base = resolve('packages/web')
 const workspaceReadScopeSpecifier = '@agnes/sdk/workspace-read-scope'
 const workspaceReadScopeAsset = '/vendor/workspace-read-scope.js'
+const workspaceChangeSummarySpecifier = '@agnes/protocol/workspace-change-summary'
+const workspaceChangeSummaryAsset = '/vendor/workspace-change-summary.js'
 
 function emittedModules(builds: readonly BuildResult[]) {
   return new Map(
@@ -58,12 +60,53 @@ function expectSharedWorkspaceReadScope(
   expect(copies).toHaveLength(1)
   expect(emitted.get(join(output, workspaceReadScopeAsset))?.exports).toEqual([
     'subscribeWorkspaceReadScope',
+    'workspaceListBatch',
     'workspaceReadScope',
   ])
   for (const specifier of ['@agnes/sdk/browser', workspaceReadScopeSpecifier]) {
     const entry = join(output, imports[specifier] ?? '')
     const graph = staticModules(emitted, output, imports, [entry])
     expect(graph.has(copies[0] ?? ''), `${specifier} reaches the SDK workspace read scope`).toBe(true)
+  }
+}
+
+function workbenchColdModules(
+  emitted: ReturnType<typeof emittedModules>,
+  output: string,
+  imports: Readonly<Record<string, string>>,
+) {
+  // bootstrap chooses recovery or the normal workbench with import(). The workbench is
+  // mandatory on a normal cold load even though that first edge is dynamic.
+  const workbench = [...emitted].find(([, metadata]) => metadata.entryPoint === 'src/app.ts')
+  expect(workbench, 'normal workbench entry').toBeDefined()
+  return staticModules(emitted, output, imports, [
+    join(output, 'app.js'),
+    join(output, 'theme.js'),
+    workbench?.[0] ?? '',
+  ])
+}
+
+function expectSharedWorkspaceChangeSummary(
+  emitted: ReturnType<typeof emittedModules>,
+  output: string,
+  imports: Readonly<Record<string, string>>,
+  cold: ReadonlySet<string>,
+) {
+  const entry = join(output, workspaceChangeSummaryAsset)
+  expect(imports[workspaceChangeSummarySpecifier]).toBe(workspaceChangeSummaryAsset)
+  expect(emitted.get(entry)?.exports).toEqual(['projectWorkspaceChangeSummary'])
+  expect(cold.has(entry)).toBe(true)
+
+  const projectionCopies = [...emitted.keys()].filter(
+    (file) => emitted.get(file)?.inputs['../protocol/src/workspace-change-summary.ts'],
+  )
+  const schemaCopies = [...cold].filter((file) => emitted.get(file)?.inputs['../protocol/gen/ts/agnes-v1.ts'])
+  expect(projectionCopies).toHaveLength(1)
+  expect(schemaCopies).toHaveLength(1)
+  for (const specifier of [workspaceChangeSummarySpecifier, '@agnes/sdk/browser', '@agnes/protocol']) {
+    const graph = staticModules(emitted, output, imports, [join(output, imports[specifier] ?? '')])
+    expect(graph, specifier).toContain(schemaCopies[0])
+    if (specifier !== '@agnes/protocol') expect(graph, specifier).toContain(projectionCopies[0])
   }
 }
 
@@ -101,29 +144,22 @@ it('builds local web assets with the shared platform vendor modules', async () =
         ),
       ).toBe(true)
     }
-    // bootstrap chooses recovery or the normal workbench with import(). The workbench is
-    // mandatory on a normal cold load even though that first edge is dynamic.
-    const workbench = [...emitted].find(([, metadata]) => metadata.entryPoint === 'src/app.ts')
-    expect(workbench, 'normal workbench entry').toBeDefined()
-    const cold = staticModules(emitted, output, imports, [
-      join(output, 'app.js'),
-      join(output, 'theme.js'),
-      workbench?.[0] ?? '',
-    ])
+    const cold = workbenchColdModules(emitted, output, imports)
+    const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     for (const schema of ['agnes-v1', 'package-admin']) {
       const protocolCopies = [...cold].filter((file) =>
         Object.keys(emitted.get(file)?.inputs ?? {}).some((input) =>
           input.endsWith(`/protocol/gen/ts/${schema}.ts`),
         ),
       )
-      expect(protocolCopies.length, schema).toBeLessThanOrEqual(1)
+      expect(protocolCopies.length, `${schema}; cold graph has ${coldJsBytes} bytes`).toBeLessThanOrEqual(1)
     }
-    const coldJsBytes = [...cold].reduce((bytes, file) => bytes + (emitted.get(file)?.bytes ?? 0), 0)
     // Keep the plot engine and offline diagnostics renderer out of home; allow a small
     // margin above the measured delivery graph, rather than the old 9 MiB ceiling. Measured at
     // Combined budget after dynamic catalog configuration, visual upload controls, and Channel Hub
     // (session.channels.*/channels.auth.*, conversation-header draft/channel state, local QR SVG).
     expect(coldJsBytes).toBeLessThan(6.92 * 1024 * 1024)
+    expectSharedWorkspaceChangeSummary(emitted, output, imports, cold)
     for (const file of cold)
       for (const input of Object.keys(emitted.get(file)?.inputs ?? {}))
         expect(input).not.toMatch(
@@ -267,6 +303,7 @@ it('builds local web assets with the shared platform vendor modules', async () =
       expect(importMap, `${page} import map`).toBeDefined()
       const imports = (JSON.parse(importMap ?? '{}') as { imports: Record<string, string> }).imports
       expect(imports[workspaceReadScopeSpecifier], page).toBe(workspaceReadScopeAsset)
+      expect(imports[workspaceChangeSummarySpecifier], page).toBe(workspaceChangeSummaryAsset)
       for (const build of builds) {
         for (const [file, metadata] of Object.entries(build.metafile?.outputs ?? {})) {
           // The platform's explicit CJS bridge binds only React to the import-map singleton.
@@ -349,6 +386,7 @@ it('rejects a local package when an HTML or import-map asset is missing', async 
       'vendor/web-client.js',
       'vendor/web-ui.js',
       'vendor/protocol.js',
+      'vendor/workspace-change-summary.js',
       'vendor/sdk-browser.js',
       'vendor/workspace-read-scope.js',
       'vendor/web-units-shell.js',
@@ -377,18 +415,21 @@ it.each([
   { mode: 'production', development: false },
   { mode: 'development', development: true },
 ])(
-  'shares the SDK workspace read scope in the standalone $mode Web build',
+  'shares the workspace vendor modules in the standalone $mode Web build',
   async ({ development }) => {
     const output = await mkdtemp(join(tmpdir(), 'agnes-standalone-web-build-'))
     try {
       const { copyWebPublic, webBuildGroups } = await import('../../web/tools/build.js')
       const groups = webBuildGroups(output, development)
-      const builds = [await groups.app(), await groups.react(), await groups.platform()]
+      const builds = [await groups.app(), await groups.react(), await groups.platform(), await groups.theme()]
       await copyWebPublic(output)
       const page = await readFile(join(output, 'index.html'), 'utf8')
       const imports = JSON.parse(page.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '{}')
         .imports as Record<string, string>
-      expectSharedWorkspaceReadScope(emittedModules(builds), output, imports)
+      const emitted = emittedModules(builds)
+      expectSharedWorkspaceReadScope(emitted, output, imports)
+      const cold = workbenchColdModules(emitted, output, imports)
+      expectSharedWorkspaceChangeSummary(emitted, output, imports, cold)
     } finally {
       await rm(output, { recursive: true, force: true })
     }

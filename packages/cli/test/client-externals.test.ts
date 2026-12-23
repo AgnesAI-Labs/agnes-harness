@@ -12,6 +12,13 @@ import {
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { checkPackagedClientModules } from '../tools/client-module-check.js'
 
+const workspaceChangeSummary = '@agnes/protocol/workspace-change-summary'
+const workspaceChangeSummaryImports = [
+  `import { projectWorkspaceChangeSummary } from '${workspaceChangeSummary}'; export const project = projectWorkspaceChangeSummary`,
+  `export const load = () => import('${workspaceChangeSummary}')`,
+  `export { projectWorkspaceChangeSummary } from '${workspaceChangeSummary}'`,
+]
+
 it.each(['@agnes/web-ui', '@agnes/web-client', 'react/jsx-runtime'])(
   'resolves emitted client imports through the served map: %s',
   async (specifier) => {
@@ -56,25 +63,30 @@ it('fails closed for a missing map or a mapped CommonJS require', () => {
   ).toThrow('require-call')
 })
 
-it('emits the workspace read scope as a host import while refusing it in presentation bundles', async () => {
-  const scope = '@agnes/sdk/workspace-read-scope'
-  const result = await build({
-    stdin: {
-      contents: `export { workspaceReadScope } from '${scope}'`,
-      resolveDir: join(import.meta.dirname, '../../web'),
-    },
-    bundle: true,
-    format: 'esm',
-    platform: 'browser',
-    plugins: [clientPlatformExternals],
-    metafile: true,
-    write: false,
-  })
-  expect(Object.values(result.metafile.outputs).flatMap(({ imports }) => imports)).toMatchObject([
-    { path: scope, external: true },
-  ])
-  expect(() => assertClientExternals(result.metafile)).toThrow(`external "${scope}"`)
-})
+it.each([
+  {
+    specifier: '@agnes/sdk/workspace-read-scope',
+    contents: "export { workspaceReadScope } from '@agnes/sdk/workspace-read-scope'",
+  },
+  ...workspaceChangeSummaryImports.map((contents) => ({ specifier: workspaceChangeSummary, contents })),
+])(
+  'emits a host external and refuses it in presentation bundles: $contents',
+  async ({ specifier, contents }) => {
+    const result = await build({
+      stdin: { contents, resolveDir: join(import.meta.dirname, '../../web') },
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      plugins: [clientPlatformExternals],
+      metafile: true,
+      write: false,
+    })
+    expect(Object.values(result.metafile.outputs).flatMap(({ imports }) => imports)).toMatchObject([
+      { path: specifier, external: true },
+    ])
+    expect(() => assertClientExternals(result.metafile)).toThrow(`external "${specifier}"`)
+  },
+)
 
 it('ships client packages whose external imports all resolve, and refuses a broken packaged entry', async () => {
   const output = await mkdtemp(join(tmpdir(), 'agh-client-imports-'))
@@ -141,11 +153,22 @@ it('ships client packages whose external imports all resolve, and refuses a brok
 
     const readScope = '@agnes/sdk/workspace-read-scope'
     expect(CLIENT_PLATFORM_IMPORTS).not.toContain(readScope)
+    expect(CLIENT_PLATFORM_IMPORTS).not.toContain(workspaceChangeSummary)
     const webHtml = `<script type="importmap">${JSON.stringify({
-      imports: { ...imports, [readScope]: '/vendor/workspace-read-scope.js' },
+      imports: {
+        ...imports,
+        [readScope]: '/vendor/workspace-read-scope.js',
+        [workspaceChangeSummary]: '/vendor/workspace-change-summary.js',
+      },
     })}</script>`
     await writeFile(entry, `export * from '${readScope}'`)
     await expect(checkPackagedClientModules(payload, webHtml)).rejects.toThrow(`external "${readScope}"`)
+    for (const contents of workspaceChangeSummaryImports) {
+      await writeFile(entry, contents)
+      await expect(checkPackagedClientModules(payload, webHtml), contents).rejects.toThrow(
+        `external "${workspaceChangeSummary}"`,
+      )
+    }
   } finally {
     await rm(output, { recursive: true, force: true })
   }

@@ -39,6 +39,7 @@ async function writeWebFixture(directory: string): Promise<void> {
       'vendor/web-client.js',
       'vendor/web-ui.js',
       'vendor/protocol.js',
+      'vendor/workspace-change-summary.js',
       'vendor/sdk-browser.js',
       'vendor/workspace-read-scope.js',
       'vendor/web-units-shell.js',
@@ -88,6 +89,8 @@ describe('local launch resources', () => {
       workerEntry: join(backend, 'worker.mjs'),
       webRoot: web,
     })
+    await rm(join(web, 'vendor/workspace-change-summary.js'))
+    expect(() => resolveLaunchResources(entry, { allowSource: true })).toThrow(/resources are unavailable/)
   })
 
   it('finds a packaged output after its directory is renamed', async () => {
@@ -99,7 +102,7 @@ describe('local launch resources', () => {
     expect(resources.webRoot).toBe(join(directory, 'web'))
   })
 
-  it.each(['resources.html', 'vendor/workspace-read-scope.js'])(
+  it.each(['resources.html', 'vendor/workspace-read-scope.js', 'vendor/workspace-change-summary.js'])(
     'requires packaged asset %s',
     async (asset) => {
       const directory = await packagedDirectory()
