@@ -1,13 +1,14 @@
 import type { UINode } from '@agnes/protocol'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { CURSOR_MARKER, Text, VStack } from '../../src/tui/component.js'
-import { Renderer } from '../../src/tui/renderer.js'
+import { type Component, CURSOR_MARKER, Text, VStack } from '../../src/tui/component.js'
+import { FooterRenderer } from '../../src/tui/footer-renderer.js'
+import { Renderer, type ScreenRenderer } from '../../src/tui/renderer.js'
 import { FakeTerminal } from '../../src/tui/terminal.js'
 import { Timeline } from '../../src/tui/views/timeline.js'
 import { ToolCard } from '../../src/tui/views/tool-card.js'
 import { emulate, screenOf } from './harness.js'
 
-const renderers: Renderer[] = []
+const renderers: ScreenRenderer[] = []
 let exitListeners: ReturnType<typeof process.listeners>
 beforeEach(() => {
   exitListeners = process.listeners('exit')
@@ -294,22 +295,6 @@ describe('Renderer bookkeeping', () => {
     expect((await emulate(term, 10, 4)).lines.slice(0, 2)).toEqual(['one', 'two'])
   })
 
-  it('coalesces many requestRender calls into one repaint', async () => {
-    const term = new FakeTerminal({ columns: 10, rows: 4 })
-    const t = new Text('a')
-    const r = createRenderer(term, new VStack([t]))
-    r.start()
-    const before = term.writes.length
-    for (const ch of ['b', 'c', 'd']) {
-      t.set(ch)
-      r.requestRender()
-    }
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(term.writes.length).toBe(before + 1)
-    expect(r.lastFrame).toEqual(['d'])
-  })
-
   it('feeds input to the root and repaints when it was consumed', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     const seen: string[] = []
@@ -417,37 +402,86 @@ describe('Renderer bookkeeping', () => {
   })
 })
 
-it('a queued repaint cannot write after stop returned control to the shell', async () => {
-  const term = new FakeTerminal({ columns: 20, rows: 4 })
-  const text = new Text('before')
-  const renderer = createRenderer(term, new VStack([text]))
-  renderer.start()
-  text.set('late overwrite')
-  renderer.requestRender()
-  renderer.stop()
-  const count = term.writes.length
-  await Promise.resolve()
-  expect(term.writes).toHaveLength(count)
-  expect(term.raw).toBe(false)
-  renderer.requestRender()
-  renderer.stop()
-  await Promise.resolve()
-  expect(term.writes).toHaveLength(count)
-})
+describe.each(['fullscreen', 'footer'] as const)('%s render scheduling', (mode) => {
+  function create(term: FakeTerminal, root: Component): ScreenRenderer {
+    if (mode === 'fullscreen') return createRenderer(term, root)
+    const renderer = new FooterRenderer(term, root, { takeSettled: () => [] })
+    renderers.push(renderer)
+    return renderer
+  }
 
-it('restart repaints its screen and stale queued work does not consume the new repaint', async () => {
-  const term = new FakeTerminal({ columns: 20, rows: 4 })
-  const text = new Text('before')
-  const renderer = createRenderer(term, new VStack([text]))
-  renderer.start()
-  renderer.requestRender()
-  renderer.stop()
-  renderer.start()
-  text.set('after restart')
-  renderer.requestRender()
-  await Promise.resolve()
-  expect((await screenOf(term, 20, 4))[0]).toBe('after restart')
-  renderer.stop()
+  it('coalesces requests in the same turn and defers a request made while drawing', async () => {
+    const term = new FakeTerminal({ columns: 10, rows: 4 })
+    let text = 'a'
+    const renderer = create(term, {
+      render: () => {
+        const line = text
+        if (line === 'd') {
+          text = 'e'
+          renderer.requestRender()
+        }
+        return [line]
+      },
+      invalidate() {},
+    })
+    renderer.start()
+    await Promise.resolve()
+    const initialWrites = term.writes.length
+
+    for (const line of ['b', 'c', 'd']) {
+      text = line
+      renderer.requestRender()
+    }
+    expect(renderer.lastFrame).toEqual(['a'])
+    expect(term.writes).toHaveLength(initialWrites)
+    await Promise.resolve()
+    expect(renderer.lastFrame).toEqual(['d'])
+    expect(term.writes).toHaveLength(initialWrites + 1)
+    await Promise.resolve()
+    expect(renderer.lastFrame).toEqual(['e'])
+    expect(term.writes).toHaveLength(initialWrites + 2)
+  })
+
+  it('a queued repaint cannot write after stop returned control to the shell', async () => {
+    const term = new FakeTerminal({ columns: 20, rows: 4 })
+    const text = new Text('before')
+    const renderer = create(term, new VStack([text]))
+    renderer.start()
+    await Promise.resolve()
+    text.set('late overwrite')
+    renderer.requestRender()
+    renderer.stop()
+    const count = term.writes.length
+    await Promise.resolve()
+    expect(term.writes).toHaveLength(count)
+    expect(term.raw).toBe(false)
+    renderer.requestRender()
+    renderer.stop()
+    await Promise.resolve()
+    expect(term.writes).toHaveLength(count)
+  })
+
+  it('restart repaints its screen and stale queued work does not consume the new repaint', async () => {
+    const term = new FakeTerminal({ columns: 20, rows: 4 })
+    const text = new Text('before')
+    const renderer = create(term, new VStack([text]))
+    renderer.start()
+    await Promise.resolve()
+    renderer.requestRender()
+    renderer.stop()
+    renderer.start()
+    // After the old request and the footer's cursor reply, but before the new request runs.
+    const restartedFrame = Promise.resolve().then(() => {
+      const frame = renderer.lastFrame
+      text.set('after restart')
+      return frame
+    })
+    renderer.requestRender()
+    expect(await restartedFrame).toEqual(['before'])
+    expect(renderer.lastFrame).toEqual(['after restart'])
+    const lines = await screenOf(term, 20, 4)
+    expect(mode === 'fullscreen' ? lines[0] : lines.at(-1)).toBe('after restart')
+  })
 })
 
 it('outputs safe transcript once after restoring the shell, never the active frame', async () => {
