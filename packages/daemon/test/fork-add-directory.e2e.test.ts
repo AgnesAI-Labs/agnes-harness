@@ -10,22 +10,31 @@ import {
   type ResolvedProfile,
   sha256hex,
 } from '@agnes/host'
-import { type ApisListResult, META_KEY, type SessionReferenceSearchResult } from '@agnes/protocol'
+import {
+  type ApisListResult,
+  META_KEY,
+  type SessionReferenceSearchResult,
+  type UIOpeningResult,
+} from '@agnes/protocol'
 import {
   createClient,
   type JsonRpcRequest,
+  type JsonRpcResponse,
   memoryJournal,
   type PermissionOutcome,
   RpcConnection,
   type Session,
   TransportClosed,
+  type UIOpeningOptions,
   unixTransport,
 } from '@agnes/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
+import type { SupervisorToWorker } from '../src/supervisor/frames.js'
 import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
 import { adaptHostTables } from '../src/supervisor/storage-adapters.js'
 import { startSupervisor } from '../src/supervisor/supervisor.js'
+import { WorkerPool } from '../src/supervisor/worker-pool.js'
 import { localSdkTransport } from './local-socket-path.js'
 
 // A real supervisor and a real worker process (scripted model) over the internal wire: the path
@@ -268,25 +277,39 @@ const browseMethod = '_agnes/v1/session.workspace.browse'
 const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
 const changesMethod = '_agnes/v1/session.workspace.changes'
+const openingMethod = '_agnes/v1/session.projectUIOpening'
 const workspaceMethods = [browseMethod, listMethod, readMethod, changesMethod] as const
 type WorkspaceMethod = (typeof workspaceMethods)[number]
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
-const workspaceReadFrames = new Set<string>([...workspaceMethods, cancelReadMethod])
+const observedReadMethods = new Set<string>([...workspaceMethods, openingMethod, cancelReadMethod])
 const cancellationMeta = ['agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation']
-const cancellableMethods = workspaceMethods.map((method) => method.slice('_agnes/v1/'.length))
+const cancellableMethods = [...workspaceMethods, openingMethod].map((method) =>
+  method.slice('_agnes/v1/'.length),
+)
 const readRefusal = (code: string) => ({ rpc: { message: 'SEMANTIC_REJECTED', data: { code } } })
 const cancelledRead = readRefusal('SESSION_READ_CANCELLED')
 const unavailableRead = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
 const duplicateRead = { rpc: { message: 'INVALID_PARAMS' } }
 
-function observingClient(path: string, clientId: string, onRequest: (request: JsonRpcRequest) => void) {
+function observingClient(
+  path: string,
+  clientId: string,
+  onRequest: (request: JsonRpcRequest) => void,
+  onResponse?: (response: JsonRpcResponse) => void,
+) {
   return createClient({
     transport: localSdkTransport(path),
     journal: memoryJournal(clientId),
     transportFactories: {
       unix: (options) => async (handlers) => {
         if (options.kind !== 'unix') throw new Error('expected a local transport')
-        const wire = await unixTransport(options)(handlers)
+        const wire = await unixTransport(options)({
+          ...handlers,
+          onMessage(message) {
+            if ('id' in message && !('method' in message)) onResponse?.(message)
+            handlers.onMessage(message)
+          },
+        })
         return {
           ...wire,
           send(message) {
@@ -300,7 +323,7 @@ function observingClient(path: string, clientId: string, onRequest: (request: Js
   })
 }
 
-it('scopes cancellable workspace reads to a local connection, session and admitted worker', async () => {
+it('scopes cancellable workspace reads and UI openings to a local connection, session and worker', async () => {
   const dir = tempDir('agnes-browse-data-')
   const workspace = tempDir('agnes-browse-ws-')
   for (const path of ['A', 'B']) {
@@ -309,23 +332,34 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
   }
   vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION', '1')
   vi.stubEnv('AGNES_FAKE_WORKER_TURNS', '4')
-  const { sup, storage } = await startFixtureSupervisor(dir, workspace)
+  const adopt = vi.spyOn(WorkerPool.prototype, 'adopt')
+  const { sup, storage } = await startFixtureSupervisor(dir, workspace).catch((error: unknown) => {
+    adopt.mockRestore()
+    throw error
+  })
   const transport = localSdkTransport(sup.socketPath)
   const oldFrames: JsonRpcRequest[] = []
   let abortLegacyRead: (() => void) | undefined
   const old = observingClient(sup.socketPath, 'browse-before-worker', (frame) => {
-    if (workspaceReadFrames.has(frame.method)) oldFrames.push(frame)
-    if (frame.method === listMethod || frame.method === readMethod) abortLegacyRead?.()
+    if (observedReadMethods.has(frame.method)) oldFrames.push(frame)
+    if (frame.method === listMethod || frame.method === readMethod || frame.method === openingMethod)
+      abortLegacyRead?.()
   })
   const sdkFrames: JsonRpcRequest[] = []
+  const sdkReplies = new Map<JsonRpcRequest['id'], JsonRpcResponse>()
   let abortSdkRead: (() => void) | undefined
   let reportCancel: (() => void) | undefined
-  const sdk = observingClient(sup.socketPath, 'browse-sdk', (frame) => {
-    if (!workspaceReadFrames.has(frame.method)) return
-    sdkFrames.push(frame)
-    if (frame.method === cancelReadMethod) reportCancel?.()
-    else abortSdkRead?.()
-  })
+  const sdk = observingClient(
+    sup.socketPath,
+    'browse-sdk',
+    (frame) => {
+      if (!observedReadMethods.has(frame.method)) return
+      sdkFrames.push(frame)
+      if (frame.method === cancelReadMethod) reportCancel?.()
+      else abortSdkRead?.()
+    },
+    (reply) => sdkReplies.set(reply.id, reply),
+  )
   const openWire = unixTransport(transport)
   const rpcOptions = { requestTimeoutMs: 10_000 }
   const localRpc = () => new RpcConnection(openWire, rpcOptions)
@@ -382,16 +416,20 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     if (method === listMethod) return session.workspaceList(dir, options)
     return session.workspaceBrowse(dir, options)
   }
-  const ordinaryFrame = (method: WorkspaceMethod, sessionId: string, dir: string) => ({
+  const frameFor = (method: string, params: unknown) => ({
     jsonrpc: '2.0',
     id: expect.any(Number),
     method,
-    params: readParams(method, sessionId, dir),
+    params,
   })
-  const optedInFrame = (method: WorkspaceMethod, sessionId: string, dir: string) => ({
-    ...ordinaryFrame(method, sessionId, dir),
+  const withReadId = (frame: ReturnType<typeof frameFor>) => ({
+    ...frame,
     _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
   })
+  const ordinaryFrame = (method: WorkspaceMethod, sessionId: string, dir: string) =>
+    frameFor(method, readParams(method, sessionId, dir))
+  const optedInFrame = (method: WorkspaceMethod, sessionId: string, dir: string) =>
+    withReadId(ordinaryFrame(method, sessionId, dir))
   const workspaceRead = (
     rpc: RpcConnection,
     method: WorkspaceMethod,
@@ -428,6 +466,16 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     ).resolves.toMatchObject(readResult(changesMethod, 'A'))
     expect(sessionMethods(await old.apis())).not.toContain(cancelReadMethod)
     expect(oldFrames).toEqual(workspaceMethods.map((method) => ordinaryFrame(method, id, 'A')))
+    const openingOptions = { surface: 'web', maxNodes: 1 } satisfies UIOpeningOptions
+    const openingFrame = frameFor(openingMethod, { sessionId: id, ...openingOptions })
+    const legacyOpening = new AbortController()
+    const legacyReason = new Error('legacy opening no longer needed')
+    abortLegacyRead = () => legacyOpening.abort(legacyReason)
+    await expect(
+      legacySession.projectUIOpening(openingOptions, { signal: legacyOpening.signal }),
+    ).rejects.toBe(legacyReason)
+    abortLegacyRead = undefined
+    expect(oldFrames.slice(workspaceMethods.length)).toEqual([openingFrame])
     await expect(old.call(cancelReadMethod, { sessionId: id, requestId: 'A-first' })).rejects.toMatchObject(
       unavailableRead,
     )
@@ -552,6 +600,83 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     await expect(turn).resolves.toMatchObject({ reason: 'completed' })
     expect(readFileSync(join(dir, 'permission-dispatched'), 'utf8')).toBe('yes')
 
+    const worker = adopt.mock.lastCall?.[0]
+    if (!worker) throw new Error('expected a connected session worker')
+    const writes = vi.spyOn(worker, 'write')
+    const workerFrames = () =>
+      writes.mock.calls.map(([bytes]) => JSON.parse(String(bytes)) as SupervisorToWorker)
+    const openingCommands = () =>
+      workerFrames()
+        .filter((frame) => 'kind' in frame && frame.kind === 'command' && 'sessionKey' in frame)
+        .filter((frame) => frame.method === 'projectUIOpening')
+    const bounded = { timeline: { sessionId: id }, history: { hasEarlier: true, cursor: expect.any(String) } }
+    try {
+      const initial = await session.projectUIOpening(openingOptions)
+      expect(initial).toMatchObject(bounded)
+      expect(initial.timeline.nodes).toHaveLength(1)
+      expect(sdkFrames.splice(0)).toEqual([openingFrame])
+      const plainCommand = {
+        kind: 'command',
+        requestId: expect.any(String),
+        sessionKey: id,
+        method: 'projectUIOpening',
+        params: { ...openingOptions, maxBytes: expect.any(Number) },
+      }
+      expect(openingCommands()).toEqual([plainCommand])
+      await expect(session.prompt('advance the projection cut')).resolves.toMatchObject({
+        reason: 'completed',
+      })
+
+      // Hold replies at the worker socket so the exact in-flight opening can be cancelled without a race.
+      const abort = new AbortController()
+      const reason = new Error('opening no longer needed')
+      worker.pause()
+      const abandoned = session
+        .projectUIOpening(openingOptions, { signal: abort.signal })
+        .catch((error: unknown) => error)
+      await vi.waitFor(
+        () => expect(openingCommands()).toEqual([plainCommand, { ...plainCommand, cancellableRead: true }]),
+        { timeout: 10_000 },
+      )
+      abort.abort(reason)
+      expect(await abandoned).toBe(reason)
+      const request = sdkFrames[0]
+      if (!request) throw new Error('expected an opening request on the SDK socket')
+      await vi.waitFor(() => expect(sdkReplies.get(request.id)).toMatchObject({ error: cancelledRead.rpc }), {
+        timeout: 10_000,
+      })
+      const readId = (request._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
+      expect(sdkFrames.splice(0)).toEqual([
+        withReadId(openingFrame),
+        frameFor(cancelReadMethod, { sessionId: id, requestId: readId }),
+      ])
+      expect(workerFrames()).toContainEqual({
+        kind: 'session.read.cancel',
+        requestId: openingCommands()[1]?.requestId,
+        sessionKey: id,
+      })
+      worker.resume()
+
+      const patch = await session.projectUIPatch(initial.timeline.upto, undefined, openingOptions)
+      expect(patch).toMatchObject({ kind: 'patch', patch: { from: initial.timeline.upto, sessionId: id } })
+      if (patch.kind !== 'patch') throw new Error('expected an incremental patch')
+      expect(patch.patch.upto).toBeGreaterThan(initial.timeline.upto)
+      expect(patch.patch.changes.length).toBeGreaterThan(0)
+      const next = await session.projectUIOpening(openingOptions, { signal: new AbortController().signal })
+      expect(next).toMatchObject({ ...bounded, timeline: { sessionId: id, upto: patch.patch.upto } })
+      expect(next.timeline.nodes).toHaveLength(1)
+      expect(sdkFrames.splice(0)).toEqual([withReadId(openingFrame)])
+      await expect(
+        session.projectUIPatch(next.timeline.upto, undefined, openingOptions),
+      ).resolves.toMatchObject({
+        kind: 'patch',
+        patch: { from: next.timeline.upto, upto: next.timeline.upto },
+      })
+    } finally {
+      worker.resume()
+      writes.mockRestore()
+    }
+
     // The duplicate refusal confirms admission. Close as it arrives, before dispatching any later reply.
     for (const method of workspaceMethods) {
       const connection = method === browseMethod ? firstConnection : disconnectOnDuplicate()
@@ -593,6 +718,15 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     for (const method of staleMethods)
       await expect(sdkRead(session, method, 'A', signal)).rejects.toMatchObject(unavailableRead)
     expect(sdkFrames.splice(0)).toEqual(staleMethods.map((method) => optedInFrame(method, id, 'A')))
+    await expect(session.projectUIOpening(openingOptions, { signal })).rejects.toMatchObject(unavailableRead)
+    expect(sdkFrames.splice(0)).toEqual([withReadId(openingFrame)])
+    await expect(session.projectUIOpening(openingOptions)).resolves.toMatchObject(bounded)
+    expect(sdkFrames.splice(0)).toEqual([openingFrame])
+    const reopened = await replacement.request<UIOpeningResult>(openingMethod, openingFrame.params, {
+      metadata: { [META_KEY]: { readRequestId: 'new-worker-opening' } },
+    })
+    expect(reopened).toMatchObject(bounded)
+    expect(reopened.timeline.nodes).toHaveLength(1)
     for (const method of workspaceMethods) {
       await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
         unavailableRead,
@@ -617,6 +751,7 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
       ])
     }
   } finally {
+    adopt.mockRestore()
     await Promise.all([
       first.close(),
       second.close(),
