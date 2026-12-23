@@ -1,11 +1,27 @@
 import type { UINode } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CURSOR_MARKER, Text, VStack } from '../../src/tui/component.js'
 import { Renderer } from '../../src/tui/renderer.js'
 import { FakeTerminal } from '../../src/tui/terminal.js'
 import { Timeline } from '../../src/tui/views/timeline.js'
 import { ToolCard } from '../../src/tui/views/tool-card.js'
 import { emulate, screenOf } from './harness.js'
+
+const renderers: Renderer[] = []
+let exitListeners: ReturnType<typeof process.listeners>
+beforeEach(() => {
+  exitListeners = process.listeners('exit')
+})
+afterEach(() => {
+  for (const renderer of renderers.splice(0)) renderer.stop()
+  expect(process.listeners('exit')).toEqual(exitListeners)
+})
+
+function createRenderer(...args: ConstructorParameters<typeof Renderer>): Renderer {
+  const renderer = new Renderer(...args)
+  renderers.push(renderer)
+  return renderer
+}
 
 describe('Renderer differential output', () => {
   // Replaying only the second frame onto a seeded screen shows both halves of the claim at once: the
@@ -15,7 +31,7 @@ describe('Renderer differential output', () => {
     const term = new FakeTerminal({ columns: 10, rows: 5 })
     const a = new Text('aaa')
     const b = new Text('bbb')
-    const r = new Renderer(term, new VStack([a, b]))
+    const r = createRenderer(term, new VStack([a, b]))
     r.start()
     const first = term.writes.length
     b.set('ccc')
@@ -30,7 +46,7 @@ describe('Renderer differential output', () => {
   it('rewrites a changed row in place and presents the frame atomically', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 5 })
     const row = new Text('aaa')
-    const r = new Renderer(term, new VStack([row]))
+    const r = createRenderer(term, new VStack([row]))
     r.start()
     const first = term.writes.length
     row.set('ccc')
@@ -51,7 +67,7 @@ describe('Renderer differential output', () => {
   it('does not erase after a row that fills the terminal width, and clears the tail of a shorter one', async () => {
     const term = new FakeTerminal({ columns: 6, rows: 3 })
     const row = new Text('abcdef', { wrap: false })
-    const r = new Renderer(term, new VStack([row]))
+    const r = createRenderer(term, new VStack([row]))
     r.start()
     const first = term.writes.length
     row.set('uvwxyz')
@@ -68,7 +84,10 @@ describe('Renderer differential output', () => {
 
   it('positions the hardware cursor at CURSOR_MARKER', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 3 })
-    const r = new Renderer(term, new VStack([new Text('x'), new Text(`ab${CURSOR_MARKER}`, { wrap: false })]))
+    const r = createRenderer(
+      term,
+      new VStack([new Text('x'), new Text(`ab${CURSOR_MARKER}`, { wrap: false })]),
+    )
     r.start()
     const joined = term.writes.join('')
     expect(joined).not.toContain('\x00')
@@ -81,7 +100,7 @@ describe('Renderer differential output', () => {
   it('re-renders everything on resize', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 3 })
     const t = new Text('hello world foo')
-    const r = new Renderer(term, new VStack([t]))
+    const r = createRenderer(term, new VStack([t]))
     r.start()
     expect((await emulate(term, 10, 3)).lines).toEqual(['hello', 'world foo', ''])
     const before = r.lastFrame.length
@@ -97,7 +116,7 @@ describe('Renderer differential output', () => {
 describe('Renderer as a terminal actually draws it', () => {
   it('clears stale visible frames when a new renderer starts', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
-    new Renderer(term, new VStack([new Text('fresh')])).start()
+    createRenderer(term, new VStack([new Text('fresh')])).start()
     const screen = await emulate(term, 12, 3, { seed: 'STALE\r\nQueued: old' })
     expect(screen.lines).toEqual(['fresh', '', ''])
   })
@@ -105,7 +124,7 @@ describe('Renderer as a terminal actually draws it', () => {
   it('leaves no trace of a longer previous line after a shorter one replaces it', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
     const t = new Text('OLD LONG LINE', { wrap: false })
-    const r = new Renderer(term, new VStack([t]))
+    const r = createRenderer(term, new VStack([t]))
     r.start()
     expect((await emulate(term, 12, 3)).lines[0]).toBe('OLD LONG LIN')
     t.set('new')
@@ -118,7 +137,7 @@ describe('Renderer as a terminal actually draws it', () => {
     const a = new Text('first')
     const b = new Text('second')
     const stack = new VStack([a, b])
-    const r = new Renderer(term, stack)
+    const r = createRenderer(term, stack)
     r.start()
     expect((await emulate(term, 12, 4)).lines.slice(0, 3)).toEqual(['first', 'second', ''])
     stack.remove(b)
@@ -128,7 +147,7 @@ describe('Renderer as a terminal actually draws it', () => {
 
   it('puts the cursor on the column the marker sits in, counting wide characters as two', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
-    const r = new Renderer(
+    const r = createRenderer(
       term,
       new VStack([new Text('head'), new Text(`中文a${CURSOR_MARKER}b`, { wrap: false })]),
     )
@@ -141,13 +160,13 @@ describe('Renderer as a terminal actually draws it', () => {
 
   it('hides the cursor when no component asked for one', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
-    new Renderer(term, new VStack([new Text('only text')])).start()
+    createRenderer(term, new VStack([new Text('only text')])).start()
     expect((await emulate(term, 12, 3)).cursorHidden).toBe(true)
   })
 
   it('a line exactly the terminal width does not push the next line down', async () => {
     const term = new FakeTerminal({ columns: 8, rows: 4 })
-    const r = new Renderer(term, new VStack([new Text('abcdefgh', { wrap: false }), new Text('tail')]))
+    const r = createRenderer(term, new VStack([new Text('abcdefgh', { wrap: false }), new Text('tail')]))
     r.start()
     const screen = await emulate(term, 8, 4)
     expect(screen.lines[0]).toBe('abcdefgh')
@@ -157,7 +176,7 @@ describe('Renderer as a terminal actually draws it', () => {
   it('a frame taller than the terminal shows its last rows, not a pile on the bottom one', async () => {
     const term = new FakeTerminal({ columns: 8, rows: 3 })
     const lines = ['l1', 'l2', 'l3', 'l4', 'l5'].map((s) => new Text(s))
-    const r = new Renderer(term, new VStack(lines))
+    const r = createRenderer(term, new VStack(lines))
     r.start()
     expect((await emulate(term, 8, 3)).lines).toEqual(['l3', 'l4', 'l5'])
     expect(r.lastFrame).toEqual(['l3', 'l4', 'l5'])
@@ -165,7 +184,7 @@ describe('Renderer as a terminal actually draws it', () => {
 
   it('repaints the whole screen after a resize instead of leaving the old width behind', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 4 })
-    const r = new Renderer(term, new VStack([new Text('alpha beta gamma')]))
+    const r = createRenderer(term, new VStack([new Text('alpha beta gamma')]))
     r.start()
     expect((await emulate(term, 12, 4)).lines.slice(0, 2)).toEqual(['alpha beta', 'gamma'])
     const mark = term.writes.length
@@ -183,14 +202,14 @@ describe('Renderer as a terminal actually draws it', () => {
   it('an erase sequence in text is defanged into visible characters, not obeyed', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 4 })
     const middle = new Text('a\x1b[2Jb', { wrap: false })
-    const r = new Renderer(term, new VStack([new Text('top'), middle, new Text('bottom')]))
+    const r = createRenderer(term, new VStack([new Text('top'), middle, new Text('bottom')]))
     r.start()
     expect((await emulate(term, 12, 4)).lines).toEqual(['top', 'a[2Jb', 'bottom', ''])
   })
 
   it('a cursor-move sequence in text cannot relocate the row being written', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 4 })
-    const r = new Renderer(
+    const r = createRenderer(
       term,
       new VStack([new Text('one'), new Text('x\x1b[5;10Hy', { wrap: false }), new Text('three')]),
     )
@@ -203,7 +222,7 @@ describe('Renderer as a terminal actually draws it', () => {
   it('remembers the defanged line, so a later frame still repairs the row', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 4 })
     const middle = new Text('a\x1b[2Jb', { wrap: false })
-    const r = new Renderer(term, new VStack([new Text('top'), middle]))
+    const r = createRenderer(term, new VStack([new Text('top'), middle]))
     r.start()
     expect(r.lastFrame).toEqual(['top', 'a[2Jb'])
     middle.set('clean')
@@ -213,7 +232,7 @@ describe('Renderer as a terminal actually draws it', () => {
 
   it('keeps the styling a component asked for while removing everything else', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
-    const r = new Renderer(term, new VStack([new Text('\x1b[1mbold\x1b[22m', { wrap: false })]))
+    const r = createRenderer(term, new VStack([new Text('\x1b[1mbold\x1b[22m', { wrap: false })]))
     r.start()
     expect(term.writes.join('')).toContain('\x1b[1mbold\x1b[22m')
     expect((await emulate(term, 12, 3)).lines[0]).toBe('bold')
@@ -225,7 +244,7 @@ describe('Renderer as a terminal actually draws it', () => {
   // differs anyway.
   it('repaints after a resize that changes the rows but not a single line', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 6 })
-    const r = new Renderer(term, new VStack([new Text('alpha')]))
+    const r = createRenderer(term, new VStack([new Text('alpha')]))
     r.start()
     const mark = term.writes.length
     term.resize(12, 4)
@@ -236,7 +255,7 @@ describe('Renderer as a terminal actually draws it', () => {
 
   it('a stray cursor marker or control byte in text never reaches the terminal', async () => {
     const term = new FakeTerminal({ columns: 12, rows: 3 })
-    const r = new Renderer(
+    const r = createRenderer(
       term,
       new VStack([new Text(`a${CURSOR_MARKER}b${CURSOR_MARKER}c\x07d`, { wrap: false })]),
     )
@@ -253,7 +272,7 @@ describe('Renderer as a terminal actually draws it', () => {
 describe('Renderer bookkeeping', () => {
   it('writes nothing at all when a frame is identical to the last', () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
-    const r = new Renderer(term, new VStack([new Text('same')]))
+    const r = createRenderer(term, new VStack([new Text('same')]))
     r.start()
     const before = term.writes.length
     r.renderNow()
@@ -263,7 +282,7 @@ describe('Renderer bookkeeping', () => {
 
   it('redraw clears the screen and paints every row again, though nothing changed', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
-    const r = new Renderer(term, new VStack([new Text('one'), new Text('two')]))
+    const r = createRenderer(term, new VStack([new Text('one'), new Text('two')]))
     r.start()
     const before = term.writes.length
     r.redraw()
@@ -278,7 +297,7 @@ describe('Renderer bookkeeping', () => {
   it('coalesces many requestRender calls into one repaint', async () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     const t = new Text('a')
-    const r = new Renderer(term, new VStack([t]))
+    const r = createRenderer(term, new VStack([t]))
     r.start()
     const before = term.writes.length
     for (const ch of ['b', 'c', 'd']) {
@@ -306,7 +325,7 @@ describe('Renderer bookkeeping', () => {
       },
       invalidate(): void {},
     }
-    const r = new Renderer(term, root)
+    const r = createRenderer(term, root)
     r.start()
     const before = term.writes.length
     term.feed('k')
@@ -319,7 +338,7 @@ describe('Renderer bookkeeping', () => {
   it('stop unsubscribes, shows the cursor and leaves raw mode', () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     const t = new Text('a')
-    const r = new Renderer(term, new VStack([t]))
+    const r = createRenderer(term, new VStack([t]))
     r.start()
     expect(term.raw).toBe(true)
     r.stop()
@@ -334,7 +353,7 @@ describe('Renderer bookkeeping', () => {
   it('turns bracketed paste on and off, and hands a paste split across chunks over whole', () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     const seen: string[] = []
-    const r = new Renderer(term, {
+    const r = createRenderer(term, {
       render: () => ['a'],
       handleInput: (d) => seen.push(d) > 0,
       invalidate() {},
@@ -351,7 +370,7 @@ describe('Renderer bookkeeping', () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     term.pasteBursts = true
     const seen: string[] = []
-    const r = new Renderer(term, {
+    const r = createRenderer(term, {
       render: () => ['a'],
       handleInput: (d) => seen.push(d) > 0,
       invalidate() {},
@@ -367,7 +386,7 @@ describe('Renderer bookkeeping', () => {
   it('gives the terminal back when the process exits without stopping it', () => {
     const term = new FakeTerminal({ columns: 10, rows: 4 })
     const before = process.listeners('exit')
-    const r = new Renderer(term, { render: () => ['a'], handleInput: () => false, invalidate() {} })
+    const r = createRenderer(term, { render: () => ['a'], handleInput: () => false, invalidate() {} })
     r.start()
     const hook = process.listeners('exit').find((listener) => !before.includes(listener))
     expect(hook).toBeDefined()
@@ -382,7 +401,7 @@ describe('Renderer bookkeeping', () => {
   it('does not push a full-height fixed chrome frame into scrollback on stop', async () => {
     const term = new FakeTerminal({ columns: 20, rows: 4 })
     term.write('USER HISTORY\r\none\r\ntwo\r\nthree\r\nfour')
-    const renderer = new Renderer(
+    const renderer = createRenderer(
       term,
       new VStack([new Text('HEADER'), new Text('EDITOR'), new Text('STATUS'), new Text('HINTS')]),
     )
@@ -401,7 +420,7 @@ describe('Renderer bookkeeping', () => {
 it('a queued repaint cannot write after stop returned control to the shell', async () => {
   const term = new FakeTerminal({ columns: 20, rows: 4 })
   const text = new Text('before')
-  const renderer = new Renderer(term, new VStack([text]))
+  const renderer = createRenderer(term, new VStack([text]))
   renderer.start()
   text.set('late overwrite')
   renderer.requestRender()
@@ -419,7 +438,7 @@ it('a queued repaint cannot write after stop returned control to the shell', asy
 it('restart repaints its screen and stale queued work does not consume the new repaint', async () => {
   const term = new FakeTerminal({ columns: 20, rows: 4 })
   const text = new Text('before')
-  const renderer = new Renderer(term, new VStack([text]))
+  const renderer = createRenderer(term, new VStack([text]))
   renderer.start()
   renderer.requestRender()
   renderer.stop()
@@ -433,7 +452,7 @@ it('restart repaints its screen and stale queued work does not consume the new r
 
 it('outputs safe transcript once after restoring the shell, never the active frame', async () => {
   const term = new FakeTerminal({ columns: 20, rows: 5 })
-  const renderer = new Renderer(term, new VStack([new Text('HEADER'), new Text('EDITOR')]))
+  const renderer = createRenderer(term, new VStack([new Text('HEADER'), new Text('EDITOR')]))
   renderer.start()
   renderer.renderNow()
   expect((await emulate(term, 20, 5)).scrollback).toEqual([])
@@ -450,7 +469,7 @@ it('outputs safe transcript once after restoring the shell, never the active fra
 })
 it('wraps exit lines and removes executable control sequences', async () => {
   const term = new FakeTerminal({ columns: 5, rows: 4 })
-  const renderer = new Renderer(term, new VStack([new Text('live')]))
+  const renderer = createRenderer(term, new VStack([new Text('live')]))
   renderer.start()
   renderer.stop(['1234567890', '\x1b[31mred\x1b[0m', '\x1b[2J', '  x'])
   const screen = await emulate(term, 5, 4)
@@ -470,7 +489,7 @@ it('exits with only the current tool state after planned and running updates', a
     reservedRows: () => 0,
     nodeView: (node) => (node.kind === 'tool' ? new ToolCard(node) : new Text(node.id)),
   })
-  const renderer = new Renderer(term, timeline)
+  const renderer = createRenderer(term, timeline)
   renderer.start()
   for (const status of ['planned', 'running', 'completed'] as const) {
     const node: ToolNode = {
