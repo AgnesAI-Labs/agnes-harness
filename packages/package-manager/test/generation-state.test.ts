@@ -296,6 +296,18 @@ describe('generation record shape gate', () => {
 })
 
 describe('pin read-modify-write', () => {
+  it('checks the expected generation under the pin lock before filling a missing loop', async () => {
+    const { store, generation, pinFile } = fixture()
+    const expected = generation().id
+    const winner = store.pin('s', generation().id, PINS)
+    const loop = { id: 'loop', version: '1.0.0' }
+    const before = readFileSync(pinFile('s'), 'utf8')
+    await expect(store.recordLoop('s', loop, expected)).rejects.toThrow('E_GENERATION_BINDING_CONFLICT')
+    expect(readFileSync(pinFile('s'), 'utf8')).toBe(before)
+    await store.recordLoop('s', loop, winner.generationId)
+    expect(store.session('s')).toEqual({ ...winner, loop })
+  })
+
   it('keeps the loop and resources digest across successive writers', async () => {
     const { store, generation, pinFile } = fixture()
     const snapshot = generation()

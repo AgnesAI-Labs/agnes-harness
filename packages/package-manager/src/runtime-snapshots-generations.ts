@@ -17,6 +17,7 @@ import {
   type RuntimeTarget,
   type RuntimeTargetArtifact,
 } from '@agnes/plugin-runtime/host'
+import type { LoopSelection } from '@agnes/protocol'
 import {
   mkdirDurablySync,
   publishFileDurablySync,
@@ -136,6 +137,8 @@ export type PluginGenerationSnapshot = Readonly<{
   resourcesDigest?: string
   resources?: RuntimeGenerationResourceSnapshot
 }>
+type SessionLoop = Readonly<LoopSelection>
+
 export type SessionGenerationPin = Readonly<{
   /** Monotonic integer of the format the pin was written in. */
   formatVersion: number
@@ -146,7 +149,7 @@ export type SessionGenerationPin = Readonly<{
    * carries them; only the key and generation of a pin written by a newer AGH are decoded.
    */
   seams?: readonly PinnedSeam[]
-  loop?: Readonly<{ id: string; version: string }>
+  loop?: SessionLoop
   resourcesDigest?: string
 }>
 
@@ -382,7 +385,12 @@ export class RuntimeGenerationSnapshotStore {
   }
 
   /** Binds the session's first generation. A pin already published by another worker wins and is returned. */
-  pin(sessionKey: string, generationId: string, seams: readonly PinnedSeam[]): SessionGenerationPin {
+  pin(
+    sessionKey: string,
+    generationId: string,
+    seams: readonly PinnedSeam[],
+    loop?: SessionLoop,
+  ): SessionGenerationPin {
     if (!existsSync(join(this.directory(generationId), 'generation.json')))
       throw new Error(`E_GENERATION_SNAPSHOT_MISSING: generation ${generationId} cannot be bound`)
     this.#ensure('sessions')
@@ -391,9 +399,13 @@ export class RuntimeGenerationSnapshotStore {
       sessionKey,
       generationId,
       seams,
+      ...(loop ? { loop } : {}),
     }
-    if (!publishFileDurablySync(this.pinPath(sessionKey), JSON.stringify(pin)))
-      return this.session(sessionKey) as SessionGenerationPin
+    if (!publishFileDurablySync(this.pinPath(sessionKey), JSON.stringify(pin))) {
+      const winner = this.session(sessionKey)
+      if (!winner) throw new Error('E_GENERATION_PIN_MISSING: session is not bound')
+      return winner
+    }
     this.#confirmPresent(generationId, () => removeFileDurablySync(this.pinPath(sessionKey)))
     return Object.freeze(pin)
   }
@@ -559,16 +571,13 @@ export class RuntimeGenerationSnapshotStore {
     return Object.freeze(pin)
   }
 
-  /**
-   * Every new session replaces the pin it published moments earlier, which is when Windows readers
-   * (Defender, the search indexer, another process reading pins) tend to hold it: a rename over an open
-   * file fails there. The async rename waits for them (up to 1 s) without blocking this worker's other
-   * sessions, where the sync replace could only spin for 100 ms.
-   */
-  async recordLoop(sessionKey: string, loop: Readonly<{ id: string; version: string }>): Promise<void> {
+  /** Rechecks the binding under its lock and backfills old pins with a cooperative Windows rename. */
+  async recordLoop(sessionKey: string, loop: SessionLoop, expectedGenerationId?: string): Promise<void> {
     await this.#lockedPinAsync(sessionKey, async () => {
       const pin = this.session(sessionKey)
       if (!pin) throw new Error('E_GENERATION_PIN_MISSING: session is not bound')
+      if (expectedGenerationId !== undefined && pin.generationId !== expectedGenerationId)
+        throw new Error('E_GENERATION_BINDING_CONFLICT: session was bound by another worker')
       if (pin.loop && (pin.loop.id !== loop.id || pin.loop.version !== loop.version))
         throw new Error('E_GENERATION_LOOP_INCOMPATIBLE: session loop differs from its generation pin')
       if (pin.loop) return

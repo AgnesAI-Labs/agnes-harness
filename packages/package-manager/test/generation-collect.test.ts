@@ -669,11 +669,12 @@ describe('adopt, pin and collect across stores', () => {
     const { worker, collector, old, stop } = scenario()
     const collecting = collector.collect(new Set())
     await stop(1).reached
-    worker.pin('session-a', old.id, [])
+    const loop = { id: 'loop', version: '1.0.0' }
+    worker.pin('session-a', old.id, [], loop)
     stop(1).open()
     stop(2).open()
     expect(await collecting).toEqual([])
-    expect(worker.session('session-a')?.generationId).toBe(old.id)
+    expect(worker.session('session-a')).toMatchObject({ generationId: old.id, loop })
     expect(worker.read(old.id).id).toBe(old.id)
   })
 
@@ -714,7 +715,9 @@ describe('adopt, pin and collect across stores', () => {
     stop(1).open()
     // The claim is made; the verdict (second probe) has not been reached.
     await stop(2).reached
-    expect(() => worker.pin('session-a', old.id, [])).toThrow('E_GENERATION_SNAPSHOT_MISSING')
+    expect(() => worker.pin('session-a', old.id, [], { id: 'loop', version: '1.0.0' })).toThrow(
+      'E_GENERATION_SNAPSHOT_MISSING',
+    )
     expect(worker.session('session-a')).toBeUndefined()
     expect(() => worker.setHead('composition-b', old.id)).toThrow('E_GENERATION_SNAPSHOT_MISSING')
     expect(worker.headId('composition-b')).toBeUndefined()

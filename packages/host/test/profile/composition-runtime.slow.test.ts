@@ -22,6 +22,7 @@ import {
   capabilityHash,
   emptyLock,
   hashDirectory,
+  RuntimeGenerationSnapshotStore,
   type RuntimePluginSnapshot,
   writeLock,
 } from '@agnes/package-manager'
@@ -354,6 +355,8 @@ it('drains a disabled business bundle while existing sessions retain their code'
     expect(await fixture.host.sessionBundleCatalog?.()).not.toHaveProperty('acme/a#a')
     expect(normal.currentTools().resolve('fixture_2')).toBeDefined()
     expect(a.loop).toEqual({ id: 'fixture.business', version: '1.0.0' })
+    const generations = new RuntimeGenerationSnapshotStore(join(dataDir, 'profiles', 'local-dev'))
+    expect(generations.session(a.key)?.loop).toEqual(a.loop)
     expect(a.currentTools().resolve('fixture_0')).toBeDefined()
     await expect(
       fixture.host.createSession({ key: 'disabled-business', cwd: dataDir, bundles: ['acme/a#a'] }),
@@ -1673,6 +1676,7 @@ it('follows a role child to the registries its Host binds after opening it', asy
     })
     const session = f.host.kernel.get(child.key)
     if (!session) throw new Error('role child is not open')
+    expect(new RuntimeGenerationSnapshotStore(f.profileDir).session(child.key)?.loop).toEqual(session.loop)
     // The child was announced before its Host bound its runtime registries; this one is the bound one.
     session.currentTools().add(liveProbe(), { source: 'fixture', trust: 'builtin' })
     const expected = f.host.compositionSessions?.().find((entry) => entry.sessionKey === child.key)
