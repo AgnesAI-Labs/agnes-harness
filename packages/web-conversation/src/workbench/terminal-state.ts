@@ -78,6 +78,7 @@ export function mergeTerminalRead(
   const previousDetail = previous.job
   const jobs = new Map<string, SessionJob>()
   for (const [id, row] of rows) {
+    if (context.removed.has(id)) continue
     const known = previousDetail?.id === id ? previousDetail : previous.jobs.get(id)
     jobs.set(id, mergeJob(known, row, detail?.id === id ? detail : undefined))
   }

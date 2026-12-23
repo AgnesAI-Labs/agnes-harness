@@ -1,4 +1,4 @@
-import type { Session } from '@agnes/sdk/browser'
+import { createSessionJobsPoller, type Session } from '@agnes/sdk/browser'
 import {
   subscribeWorkspaceReadScope,
   workspaceListBatch,
@@ -16,7 +16,12 @@ export type FileReadScope = Readonly<{
 
 type BatchItems = Parameters<typeof workspaceListBatch>[2]
 
-const panelScopes = new WeakMap<Session, FileReadScope>()
+type WorkbenchReads = {
+  fileScope: FileReadScope
+  createJobsPoller: () => ReturnType<typeof createSessionJobsPoller>
+}
+
+const panelReads = new WeakMap<Session, WorkbenchReads>()
 
 function observeScope(session?: Session): FileReadScope {
   let wasBound = false
@@ -35,20 +40,36 @@ function observeScope(session?: Session): FileReadScope {
 /** Host entry point. The returned Session is the usual restricted panel view. */
 export function workbenchSessionView(session: Session): Session {
   const view = pluginSession(session)
-  let scope = panelScopes.get(view)
-  if (!scope) {
-    scope = {
-      ...observeScope(session),
-      listBatch: (token, items) => workspaceListBatch(session, token, items),
+  let reads = panelReads.get(view)
+  if (!reads) {
+    reads = {
+      fileScope: {
+        ...observeScope(session),
+        listBatch: (token, items) => workspaceListBatch(session, token, items),
+      },
+      createJobsPoller: () => createSessionJobsPoller(session),
     }
-    panelScopes.set(view, scope)
+    panelReads.set(view, reads)
   }
   // The Dock can observe a live binding before it mounts a preview.
-  scope.snapshot()
+  reads.fileScope.snapshot()
   return view
 }
 
 /** Workbench readers observe the current scope and use the batch closure only on a Host-bound view. */
 export function fileReadScope(session: Session | undefined): FileReadScope {
-  return (session && panelScopes.get(session)) ?? observeScope(session)
+  return (session && panelReads.get(session)?.fileScope) ?? observeScope(session)
+}
+
+/** Each built-in terminal poller uses only the binding for its exact Dock view. */
+export function workbenchJobsPoller(session: Session) {
+  return (
+    panelReads.get(session)?.createJobsPoller() ??
+    createSessionJobsPoller({
+      get id() {
+        return session.id
+      },
+      jobsRead: (...args) => session.jobsRead(...args),
+    })
+  )
 }

@@ -232,13 +232,21 @@ SDK 拒绝未经请求或非法的授权，且仅在选择补协商的 Session �
 
 ## 按版本读取会话作业
 
-协议预留了 `_agnes/v1/session.jobs.readIfChanged`。当前守护进程尚未注册处理器，也不声明该能力。当前 SDK 和 Web 工作台使用 `_agnes/v1/session.jobs.read`。该方法的 `SessionJobsReadResult` 仍要求提供 `jobs` 和 `completions`，并可包含 `job`。
+客户端在 `initialize` 中通过 `clientCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged: true` 选择启用条件读取。如果连接已认证，且守护进程提供会话归属解析和作业服务，守护进程会返回 `agentCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged: true`。连接上的协商和凭据仍有效时，守护进程会在 `apis.list` 中列出 `_agnes/v1/session.jobs.readIfChanged`。直接调用同样需要协商。读取仍要求会话归属和作业服务准入。守护进程还会检查受限权限回合，并在发出任一种成功响应前复核凭据、归属和受限权限回合。
 
-条件请求只接受 `{ sessionId, jobId?, ifVersion? }`。两个 ID 沿用普通读取的限制。`ifVersion` 和响应中的 `version` 都必须是恰好 64 个小写十六进制字符。省略版本或版本不匹配时，返回 `{ changed: true, version, snapshot }`，其中 `snapshot` 为完整的 `SessionJobsReadResult`。只有合法版本匹配时才返回 `{ changed: false, version }`，并原样返回请求的版本。两种响应均要求各自列出的字段，且拒绝额外字段。版本覆盖完整结果，包括长度相同但内容发生变化的结果。
+请求只接受 `{ sessionId, jobId?, ifVersion? }`。两个 ID 沿用普通读取的 1–512 字符限制。`ifVersion` 和响应中的 `version` 都是由恰好 64 个小写十六进制字符组成的不透明值。版本覆盖会话、可选作业筛选条件和完整公开快照，包括顺序变化和长度不变的内容变化。省略版本或版本不匹配时，返回 `{ changed: true, version, snapshot }`，其中 `snapshot` 为完整的 `SessionJobsReadResult`。版本匹配时返回 `{ changed: false, version }`，原样返回请求的版本。两种响应均要求各自列出的全部字段，且拒绝额外字段。
 
-运行时实现后，守护进程仅在当前连接明确支持此方法且具备 `session.jobs.read` 准入资格时，声明 `agentCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged === true`。直接调用同样需要协商和授权。守护进程在处理调用及发出响应前都核验访问权限，沿用普通完整读取、校验和错误映射，并将 `ifVersion` 留在守护进程内。版本命中时，发给客户端的响应省略快照正文。扩展仍收到普通读取请求。此方法不增加权限或作业控制能力。
+每个获准的条件读取都会调用扩展的普通读取并校验完整快照，版本匹配时也是如此。`ifVersion` 留在守护进程内，只有版本匹配时发给客户端的响应才省略快照。此方法不增加服务端缓存、轮询频率承诺或作业控制能力。普通 `_agnes/v1/session.jobs.read` 和 `Session.jobsRead(jobId?)` 照常返回 `jobs`、`completions` 和可选的 `job`，响应不含版本字段。旧客户端继续使用普通读取。旧守护进程未声明能力时，新客户端可在发请求前选择普通读取。
 
-连接未声明支持时，客户端在发请求前选用普通读取。条件请求发出后，遇到拒绝、故障或非法响应时直接报告，不重发普通读取。客户端只有在确认响应版本与请求版本相等，并仍在同一连接、同一授权绑定下持有该版本对应的完整快照时，才能使用 `changed: false`。快照必须对应同一会话和同一可选作业筛选条件。缺少有效基线时，后续已协商的读取应省略 `ifVersion`，以获取完整快照。
+只有在响应版本与请求版本相等，且仍持有同一连接、授权绑定、会话和作业筛选条件下的完整基线时，才使用 `changed: false`。遇到断连、撤权、绑定失效或读取失败时丢弃基线。下次已协商的读取若没有有效基线，则省略 `ifVersion`。条件请求发出后，遇到拒绝、超时、断连或无效响应时直接报告，不重发普通读取。
+
+SDK 的 Node 和浏览器入口均提供可选的 `createSessionJobsPoller(session)`，用于反复读取。每个轮询器绑定一个会话句柄。`read(jobId?)` 返回 `{ changed, snapshot }`，在有效的版本命中时复用只读的条件读取快照。轮询器采用实际握手获得的能力，仅保留当前目标的基线。重连、连接关闭、会话代次变化或读取失败都会清除基线。新读取会取代尚未完成的读取。调用方负责调度读取，停止使用时调用 `dispose()` 结束等待并丢弃迟到的响应。
+
+对于使用原有 `jobsRead` 方法的原生 `Session`，若未协商该能力，轮询器通过受当前握手约束的 `client.request` 发送普通的 `_agnes/v1/session.jobs.read`。对于自定义会话句柄、覆写了 `jobsRead` 的句柄或单回合权限视图，轮询器调用该句柄自身的 `jobsRead`。两种普通读取路径都返回 `changed: true` 和快照。
+
+Web 工作台内置终端通过私有工厂使用 SDK 轮询器。该工厂仅可通过 Host 为该面板会话视图建立的绑定使用。提供给插件的受限会话视图沿用现有权限，且不暴露该工厂。条件请求仍需通过 SDK 的能力协商和守护进程的授权检查。版本有效命中时，终端跳过更新。访问遭拒时，终端直接报告错误，不重试列表读取。
+
+若终端在可见时收到条件详情读取的 `JOB_NOT_FOUND`，可单独读取列表。内置作业服务在找不到详情时可能在内部抛出 `JOB_NOT_FOUND`。若响应中的 `data.code` 为 `INTERNAL`，终端会先显示错误，并在有有效诊断 ID 时一并显示。下一次终端可见且作业和读取绑定均未改变时，终端会单独检查列表。若列表包含该作业或达到 128 条的上限，终端保留原错误。恢复成功时，返回的快照仅用于更新列表数据。
 
 ## 工作区变更摘要契约
 

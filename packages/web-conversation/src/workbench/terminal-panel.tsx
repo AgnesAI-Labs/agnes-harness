@@ -1,8 +1,8 @@
-import type { SessionJob, SessionJobsReadResult } from '@agnes/protocol'
+import type { SessionJob } from '@agnes/protocol'
 import type { Session } from '@agnes/sdk/browser'
 import type { UiExtensionContext } from '@agnes/web-client'
 import { appServerErrorMessage, Button, ConfirmDialog, IconButton, Menu, SettingsState } from '@agnes/web-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChildAgentReport } from './child-report.js'
 import { panelContext } from './context.js'
 import { isVisibleTerminalJob, terminalCount } from './tab-counts.js'
@@ -16,6 +16,7 @@ import {
   terminalShellScope,
   terminalShells,
 } from './terminal-preferences.js'
+import { terminalReadError, terminalReads } from './terminal-reads.js'
 import {
   attachedTerminalHistory,
   mergeTerminalRead,
@@ -48,7 +49,7 @@ function markClosed(id: string) {
 
 type Input = Parameters<Session['jobsControl']>[0]
 type PendingInput = {
-  sessionId: string
+  session: Session | undefined
   jobId: string
   alive: boolean
   sending: boolean
@@ -63,16 +64,6 @@ function attachments(id: string): string[] | undefined {
   } catch {
     return undefined
   }
-}
-
-function terminalReadRefused(cause: unknown) {
-  const code = (cause as { data?: { code?: string } } | null | undefined)?.data?.code
-  return (
-    code === 'CAPABILITY_DENIED' ||
-    code === 'AUTH_INVALID' ||
-    code === 'CLAIM_DENIED' ||
-    code === 'SESSION_NOT_FOUND'
-  )
 }
 
 /** A panel owns only subscriptions and attached tabs. The session owns every process. */
@@ -95,11 +86,11 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     [busy, setBusy] = useState(false),
     [inputBlocked, setInputBlocked] = useState(false)
   const pendingInput = useRef<PendingInput | undefined>(undefined)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const queue: PendingInput = {
-      sessionId: sessionId ?? '',
+      session,
       jobId: active,
-      alive: true,
+      alive: panelVisible,
       sending: false,
       text: '',
     }
@@ -108,8 +99,17 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       queue.alive = false
       queue.text = '' // Detach discards unsent UI input; an accepted send and the process remain owned by the session.
     }
-  }, [sessionId, active])
+  }, [session, active, panelVisible])
   const [refresh, setRefresh] = useState(0)
+  const reads = useRef<ReturnType<typeof terminalReads>>()
+  const invalidateRead = () => {
+    reads.current?.dispose()
+    reads.current = undefined
+  }
+  const refreshRead = () => {
+    invalidateRead()
+    setRefresh((value) => value + 1)
+  }
   const shellScope = terminalShellScope(
     terminalBackend?.remoteOrigin,
     terminalBackend?.platform,
@@ -128,13 +128,14 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   const [notice, setNotice] = useState('')
   const [dismissed, setDismissed] = useState('')
   const [missingChild, setMissingChild] = useState('')
-  const scope = useRef(session?.id),
+  const scope = useRef<object>(),
     restored = useRef(false)
   // A tab the composer asked for, held until a jobs read names it, and the selection already applied.
   const requestedJob = useRef(''),
     handledSelection = useRef<unknown>()
-  scope.current = session?.id
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const sessionId = session?.id
+    scope.current = {}
     restored.current = false
     requestedJob.current = ''
     handledSelection.current = undefined
@@ -155,9 +156,12 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     setActionError('')
     setReadError('')
     setNames(sessionId ? terminalNames(sessionId) : {})
-  }, [sessionId])
+    return () => {
+      scope.current = undefined
+    }
+  }, [session])
   // A child agent named in the composer tray is a job of this session, so its tab opens here.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const childId = (context.selection as { childId?: unknown } | null | undefined)?.childId
     if (typeof childId !== 'string' || !childId || handledSelection.current === context.selection) return
     handledSelection.current = context.selection
@@ -168,32 +172,27 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     setActive(wanted)
   }, [context.selection])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a completed control receipt restarts polling immediately.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!session || !panelVisible) return
-    let alive = true
+    const reader = terminalReads(session)
+    reads.current = reader
+    const current = () => reads.current === reader
+    const visible = () => current() && document.visibilityState !== 'hidden'
     const poll = async () => {
       try {
-        let value: SessionJobsReadResult
-        let detailMissing = false
         const targetId = active || requestedJob.current
         const wantDetail = Boolean(targetId && (restored.current || targetId.startsWith(CHILD_JOB_PREFIX)))
-        try {
-          // An output response already contains the job list; steady-state polling needs one read.
-          value = await session.jobsRead(wantDetail ? targetId : undefined)
-        } catch (cause) {
-          if (!alive || document.visibilityState === 'hidden') return
-          if (!wantDetail) throw cause
-          value = await session.jobsRead()
-          if (!alive) return
-          if (terminalReadRefused(cause) || value.jobs.some((job) => job.id === targetId)) throw cause
-          detailMissing = true
-        }
-        if (!alive) return
+        const epoch = reader.epoch
+        const generation = session.generation
+        const result = await reader.read(wantDetail ? targetId : undefined, visible)
+        if (!current() || !result || reader.epoch !== epoch || session.generation !== generation) return
+        const { snapshot: value, detailMissing } = result
+        const detail = wantDetail && !detailMissing ? value.job : undefined
         const rows = new Map(value.jobs.map((row) => [row.id, row]))
         const removedIds = removed.current
         const hasJob = (id: string) =>
           rows.has(id) ||
-          value.job?.id === id ||
+          detail?.id === id ||
           Boolean(attachedTerminalHistory(snapshotRef.current, id, removedIds))
         const wanted = requestedJob.current
         let initial: string[] | undefined
@@ -226,7 +225,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
           setActive('')
         }
         setSnapshot((previous) =>
-          mergeTerminalRead(previous, rows, value.job, {
+          mergeTerminalRead(previous, rows, detail, {
             initial,
             active,
             wanted,
@@ -237,14 +236,15 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
         terminalCount.set(session.id, value.jobs.filter(isVisibleTerminalJob).length)
         setReadError('')
       } catch (cause) {
-        if (alive)
-          setReadError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
+        if (current())
+          setReadError(terminalReadError(cause, document.documentElement.lang) ?? t('workbench.error'))
       }
     }
     const stop = visiblePoll(poll, 1000)
     // Closing the dock, switching sessions and disposing registration only detach the UI.
     return () => {
-      alive = false
+      reader.dispose()
+      if (current()) reads.current = undefined
       stop()
     }
   }, [session, panelVisible, active, refresh, t])
@@ -259,6 +259,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       }
   }, [sessionId, ids, snapshot.restored])
   const selectTab = (id: string) => {
+    if (id !== active) invalidateRead()
     requestedJob.current = ''
     setMissingChild('')
     setActive(id)
@@ -271,6 +272,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     setActive(id)
   }
   const detach = (id: string) => {
+    refreshRead()
     if (sessionId && snapshot.jobs.get(id)?.owner === 'human') markClosed(sessionId)
     removed.current.add(id)
     if (sessionId)
@@ -279,19 +281,28 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       } catch {
         /* memory only */
       }
-    setSnapshot((state) => ({ ...state, ids: state.ids.filter((value) => value !== id) }))
+    setSnapshot((state) => {
+      const jobs = new Map(state.jobs)
+      jobs.delete(id)
+      return {
+        ...state,
+        jobs,
+        job: state.job?.id === id ? undefined : state.job,
+        ids: state.ids.filter((value) => value !== id),
+      }
+    })
     setActive((value) =>
       value === id ? (ids.find((next) => next !== id && snapshot.jobs.has(next)) ?? '') : value,
     )
   }
   const control = async (input: Input, closeId?: string) => {
     if (!session) return false
-    const id = session.id
+    const attachment = scope.current
     setBusy(true)
     if (input.operation !== 'send') setInputBlocked(true)
     try {
       const result = await session.jobsControl(input)
-      if (scope.current !== id) return false
+      if (scope.current !== attachment) return false
       setActionError('')
       if ('id' in result.output) {
         const receipt = result.output
@@ -300,14 +311,14 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
         if (input.operation === 'open') attach(receipt.id)
       }
       if (closeId) detach(closeId)
-      setRefresh((value) => value + 1)
+      else refreshRead()
       return true
     } catch (cause) {
-      if (scope.current === id)
+      if (scope.current === attachment)
         setActionError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
       return false
     } finally {
-      if (scope.current === id) {
+      if (scope.current === attachment) {
         setBusy(false)
         if (input.operation !== 'send') setInputBlocked(false)
       }
@@ -315,7 +326,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   }
   const sendInput = (jobId: string, text: string) => {
     const queue = pendingInput.current
-    if (!queue?.alive || queue.sessionId !== sessionId || queue.jobId !== jobId) return
+    if (!queue?.alive || queue.session !== session || queue.jobId !== jobId) return
     if (new TextEncoder().encode(queue.text + text).length > 65536) {
       setDismissed('')
       setNotice(t('workbench.terminal.inputFull'))
@@ -476,11 +487,14 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
                 exitTone={job.code === 0 ? 'neutral' : 'danger'}
                 onData={(text) => sendInput(job.id, text)}
                 onResize={(columns, rows) => {
-                  const id = session.id
+                  const attachment = scope.current
                   void session
                     .jobsControl({ operation: 'resize', jobId: job.id, columns, rows })
+                    .then(() => {
+                      if (scope.current === attachment) refreshRead()
+                    })
                     .catch((cause) => {
-                      if (scope.current === id)
+                      if (scope.current === attachment)
                         setActionError(
                           appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
                         )
