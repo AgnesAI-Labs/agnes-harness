@@ -66,6 +66,7 @@ import { bindSettlementAttempt, executeWithReceipt } from './action-outcome.js'
 import { contextReceipt } from './context-receipt.js'
 import { submittedForCall } from './deferred.js'
 import { deferredMarker } from './deferred-marker.js'
+import { resetLookupRepeat } from './lookup-repeat.js'
 import { catalogDispatch, searchCatalogAdmission, visibleCatalog } from './mcp-catalog.js'
 import { toolMemoryPort } from './memory-approval.js'
 import { snapshotToolNavigationCard, toolNavigationCardRows } from './navigation-card.js'
@@ -77,7 +78,7 @@ import { channelResult, policyDenial, toolChannel } from './policy-denial.js'
 import { decideToolPolicy } from './policy-review.js'
 import { honouredPrefixes, prefixActivation, prefixCommand } from './prefix-approval.js'
 import { touchesAghConfig } from './preflight-paths.js'
-import { withRepeatReminder } from './repeat-reminder.js'
+import { withToolResultReminder } from './repeat-reminder.js'
 import { boundOfferGuard, callImageInput, fixedRenderer, inheritOffer } from './request-offer.js'
 import { terminalDecisionRefusal } from './terminal-decision-refusal.js'
 import {
@@ -1552,19 +1553,21 @@ export async function approveAndExecute(
         : undefined
     const settledResult =
       marker.present && !deferred ? errorResult('invalid or unregistered deferred job') : finalResult
-    // A deferred call has no result yet: it neither counts toward a repeat nor breaks one.
-    const recordedResult = deferred
-      ? settledResult
-      : withRepeatReminder(
-          s,
-          call.name,
-          call.args,
-          settledResult,
-          receiptAttempt(s, call.toolUseId),
-          s.preset.tools.outputMaxBytes,
-        )
     if (marker.present && !deferred) failed = true
     const identifiedLoopCall = await hasLoopEffect(s, call)
+    const recordedResult = deferred
+      ? settledResult
+      : withToolResultReminder(
+          s,
+          call,
+          settledResult,
+          originallySuccessful &&
+            !marker.present &&
+            !settledResult.isError &&
+            verdict.verdict === 'pass' &&
+            !terminalSignal.aborted,
+          receiptAttempt(s, call.toolUseId),
+        )
     const settlement = {
       call,
       effect,
@@ -1597,6 +1600,7 @@ export async function approveAndExecute(
     })
     await commitToolSettlement(s, settlement, attempt, failed, resultRows, verifierSignal, history?.deps)
     cancelled = settlement.cancelled
+    if (cancelled) resetLookupRepeat(s)
     const succeeded = !failed && !cancelled && !result.isError && !recordedResult.isError
     if (!settlement.deferred && succeeded && verdict.verdict === 'pass')
       await fence.markUncertainEffectsVerified(s, call.toolUseId, fenceCall)
