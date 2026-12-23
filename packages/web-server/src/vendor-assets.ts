@@ -17,6 +17,7 @@ export const VENDOR_ENTRY_NAMES = new Set([
   'web-ui',
   'protocol',
   'sdk-browser',
+  'workspace-read-scope',
   'web-units-shell',
   'web-locale-catalog',
   'goal-renderers',

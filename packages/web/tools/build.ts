@@ -120,6 +120,8 @@ export function webBuildGroups(out: string, development = false) {
           'web-ui': join(root, 'tools', 'vendor', 'web-ui-entry.js'),
           protocol: join(root, 'tools', 'vendor', 'protocol-entry.js'),
           'sdk-browser': join(root, 'tools', 'vendor', 'sdk-browser-entry.js'),
+          // Keep the Session implementation and its workspace read scope in the same split build.
+          'workspace-read-scope': join(root, 'tools', 'vendor', 'workspace-read-scope-entry.js'),
           'web-units-shell': join(root, 'tools', 'vendor', 'web-units-shell-entry.js'),
           'web-locale-catalog': join(root, 'tools', 'vendor', 'web-locale-catalog-entry.js'),
           'goal-renderers': join(root, 'tools', 'vendor', 'goal-renderers-entry.js'),

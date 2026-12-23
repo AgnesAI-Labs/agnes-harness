@@ -2,13 +2,19 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** Read the same import map copied into source, dev, local and SEA Web roots. */
-export function clientImportMap(
+function readImportMap(
   html = readFileSync(new URL('../packages/web/public/index.html', import.meta.url), 'utf8'),
 ) {
   const body = html.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1]
   if (!body) throw new Error('Client import map is missing')
   return JSON.parse(body).imports
+}
+
+/** Resolve plugin externals using the served map with host-only modules excluded. */
+export function clientImportMap(html) {
+  const imports = readImportMap(html)
+  delete imports['@agnes/sdk/workspace-read-scope']
+  return imports
 }
 
 /** Check emitted imports (including re-exports and dynamic imports), not build option patterns. */
@@ -32,7 +38,7 @@ export function assertClientExternals(metafile, imports = clientImportMap()) {
 export const clientPlatformExternals = {
   name: 'client-platform-externals',
   setup(build) {
-    const imports = clientImportMap()
+    const imports = readImportMap()
     build.onResolve({ filter: /^[^./]/ }, ({ path }) => {
       if (Object.hasOwn(imports, path)) return { path, external: true }
     })

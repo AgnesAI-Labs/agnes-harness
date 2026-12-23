@@ -57,6 +57,7 @@ const requiredWebAssets = [
   'vendor/web-ui.js',
   'vendor/protocol.js',
   'vendor/sdk-browser.js',
+  'vendor/workspace-read-scope.js',
   'vendor/web-units-shell.js',
   'vendor/web-locale-catalog.js',
   'vendor/goal-renderers.js',

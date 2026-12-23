@@ -226,6 +226,7 @@ beforeEach(async () => {
     'web-ui',
     'protocol',
     'sdk-browser',
+    'workspace-read-scope',
     'web-units-shell',
     'web-locale-catalog',
     'goal-renderers',
@@ -303,6 +304,7 @@ describe('native file notifications', () => {
     expect(css).toContain('.changed-public')
     expect(css).toContain('.fixture-vendor')
     expect(await readdir(output('vendor'))).not.toContain('conversation.css')
+    expect(await readFile(output('vendor/workspace-read-scope.js'), 'utf8')).toContain('workspace-read-scope')
   })
 
   it('keeps the last page after a late build failure and retries the application edit', async () => {

@@ -4,7 +4,11 @@ import { join } from 'node:path'
 import { CLIENT_PLATFORM_IMPORTS } from '@agnes/protocol'
 import { build } from 'esbuild'
 import { expect, it } from 'vitest'
-import { assertClientExternals, clientImportMap } from '../../../tools/web-client-externals.mjs'
+import {
+  assertClientExternals,
+  clientImportMap,
+  clientPlatformExternals,
+} from '../../../tools/web-client-externals.mjs'
 import { copyBundledExamples, copyBundledPlugins } from '../tools/build-local.js'
 import { checkPackagedClientModules } from '../tools/client-module-check.js'
 
@@ -50,6 +54,26 @@ it('fails closed for a missing map or a mapped CommonJS require', () => {
       outputs: { 'client.js': { imports: [{ path: 'react', kind: 'require-call', external: true }] } },
     }),
   ).toThrow('require-call')
+})
+
+it('emits the workspace read scope as a host import while refusing it in presentation bundles', async () => {
+  const scope = '@agnes/sdk/workspace-read-scope'
+  const result = await build({
+    stdin: {
+      contents: `export { workspaceReadScope } from '${scope}'`,
+      resolveDir: join(import.meta.dirname, '../../web'),
+    },
+    bundle: true,
+    format: 'esm',
+    platform: 'browser',
+    plugins: [clientPlatformExternals],
+    metafile: true,
+    write: false,
+  })
+  expect(Object.values(result.metafile.outputs).flatMap(({ imports }) => imports)).toMatchObject([
+    { path: scope, external: true },
+  ])
+  expect(() => assertClientExternals(result.metafile)).toThrow(`external "${scope}"`)
 })
 
 it('ships client packages whose external imports all resolve, and refuses a broken packaged entry', async () => {
@@ -114,6 +138,14 @@ it('ships client packages whose external imports all resolve, and refuses a brok
     await checkPackagedClientModules(payload)
     await writeFile(entry, `export * from 'unmapped-package'`)
     await expect(checkPackagedClientModules(payload)).rejects.toThrow('external "unmapped-package"')
+
+    const readScope = '@agnes/sdk/workspace-read-scope'
+    expect(CLIENT_PLATFORM_IMPORTS).not.toContain(readScope)
+    const webHtml = `<script type="importmap">${JSON.stringify({
+      imports: { ...imports, [readScope]: '/vendor/workspace-read-scope.js' },
+    })}</script>`
+    await writeFile(entry, `export * from '${readScope}'`)
+    await expect(checkPackagedClientModules(payload, webHtml)).rejects.toThrow(`external "${readScope}"`)
   } finally {
     await rm(output, { recursive: true, force: true })
   }

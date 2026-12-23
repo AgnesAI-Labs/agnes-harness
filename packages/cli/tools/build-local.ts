@@ -250,6 +250,7 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
       'web-ui': join(repoPackages, 'web', 'tools', 'vendor', 'web-ui-entry.js'),
       protocol: join(repoPackages, 'web', 'tools', 'vendor', 'protocol-entry.js'),
       'sdk-browser': join(repoPackages, 'web', 'tools', 'vendor', 'sdk-browser-entry.js'),
+      'workspace-read-scope': join(repoPackages, 'web', 'tools', 'vendor', 'workspace-read-scope-entry.js'),
       'web-units-shell': join(repoPackages, 'web', 'tools', 'vendor', 'web-units-shell-entry.js'),
       'web-locale-catalog': join(repoPackages, 'web', 'tools', 'vendor', 'web-locale-catalog-entry.js'),
       'goal-renderers': join(repoPackages, 'web', 'tools', 'vendor', 'goal-renderers-entry.js'),

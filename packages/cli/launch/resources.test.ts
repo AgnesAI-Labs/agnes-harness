@@ -40,6 +40,7 @@ async function writeWebFixture(directory: string): Promise<void> {
       'vendor/web-ui.js',
       'vendor/protocol.js',
       'vendor/sdk-browser.js',
+      'vendor/workspace-read-scope.js',
       'vendor/web-units-shell.js',
       'vendor/web-locale-catalog.js',
       'vendor/goal-renderers.js',
@@ -96,11 +97,18 @@ describe('local launch resources', () => {
     expect(resources.daemonEntry).toBe(join(directory, 'daemon.mjs'))
     expect(resources.workerEntry).toBe(join(directory, 'worker.mjs'))
     expect(resources.webRoot).toBe(join(directory, 'web'))
-    await rm(join(directory, 'web', 'resources.html'))
-    expect(() => resolveLaunchResources(pathToFileURL(join(directory, 'agnes.mjs')).href)).toThrow(
-      /resources are unavailable/,
-    )
   })
+
+  it.each(['resources.html', 'vendor/workspace-read-scope.js'])(
+    'requires packaged asset %s',
+    async (asset) => {
+      const directory = await packagedDirectory()
+      await rm(join(directory, 'web', asset))
+      expect(() => resolveLaunchResources(pathToFileURL(join(directory, 'agnes.mjs')).href)).toThrow(
+        /resources are unavailable/,
+      )
+    },
+  )
 
   it('fails production lookup when sibling resources are incomplete', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'agnes-launch-resources-missing-'))

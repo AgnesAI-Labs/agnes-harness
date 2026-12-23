@@ -4,10 +4,68 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createWebServer } from '@agnes/web/server'
+import type { BuildResult, Metafile } from 'esbuild'
 import { expect, it } from 'vitest'
 import { assertClientExternals } from '../../../tools/web-client-externals.mjs'
 import { readUiCss } from '../../../tools/web-style-source.mjs'
 import { resolveLaunchResources } from '../launch/resources.js'
+
+const base = resolve('packages/web')
+const workspaceReadScopeSpecifier = '@agnes/sdk/workspace-read-scope'
+const workspaceReadScopeAsset = '/vendor/workspace-read-scope.js'
+
+function emittedModules(builds: readonly BuildResult[]) {
+  return new Map(
+    builds
+      .flatMap((build) => Object.entries(build.metafile?.outputs ?? {}))
+      .map(([file, metadata]) => [resolve(base, file), metadata] as const),
+  )
+}
+
+function staticModules(
+  emitted: ReadonlyMap<string, Metafile['outputs'][string]>,
+  output: string,
+  imports: Readonly<Record<string, string>>,
+  pending: string[],
+) {
+  const visited = new Set<string>()
+  while (pending.length) {
+    const file = pending.pop()
+    if (!file || visited.has(file)) continue
+    const metadata = emitted.get(file)
+    if (!metadata) throw new Error(`Missing emitted module: ${file}`)
+    visited.add(file)
+    for (const dependency of metadata.imports) {
+      if (dependency.kind === 'dynamic-import') continue
+      const mapped = imports[dependency.path]
+      pending.push(dependency.external && mapped ? join(output, mapped) : resolve(base, dependency.path))
+    }
+  }
+  return visited
+}
+
+function expectSharedWorkspaceReadScope(
+  emitted: ReturnType<typeof emittedModules>,
+  output: string,
+  imports: Readonly<Record<string, string>>,
+) {
+  expect(imports[workspaceReadScopeSpecifier]).toBe(workspaceReadScopeAsset)
+  const copies = [...emitted]
+    .filter(([, metadata]) =>
+      Object.keys(metadata.inputs).includes('../sdk/src/workspace-read-scope-state.ts'),
+    )
+    .map(([file]) => file)
+  expect(copies).toHaveLength(1)
+  expect(emitted.get(join(output, workspaceReadScopeAsset))?.exports).toEqual([
+    'subscribeWorkspaceReadScope',
+    'workspaceReadScope',
+  ])
+  for (const specifier of ['@agnes/sdk/browser', workspaceReadScopeSpecifier]) {
+    const entry = join(output, imports[specifier] ?? '')
+    const graph = staticModules(emitted, output, imports, [entry])
+    expect(graph.has(copies[0] ?? ''), `${specifier} reaches the SDK workspace read scope`).toBe(true)
+  }
+}
 
 it('builds local web assets with the shared platform vendor modules', async () => {
   const output = await mkdtemp(join(tmpdir(), 'agnes-local-web-build-'))
@@ -17,16 +75,12 @@ it('builds local web assets with the shared platform vendor modules', async () =
 
     // Gate the emitted static module graph, including import-map vendors. Dynamic page chunks
     // must stay outside it. Bytes are deterministic and avoid machine-dependent build time gates.
-    const base = resolve('packages/web')
-    const emitted = new Map(
-      builds
-        .flatMap((build) => Object.entries(build.metafile?.outputs ?? {}))
-        .map(([file, metadata]) => [resolve(base, file), metadata] as const),
-    )
+    const emitted = emittedModules(builds)
     const pageHtml = await readFile(join(output, 'index.html'), 'utf8')
     const imports: Record<string, string> = JSON.parse(
       pageHtml.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '{}',
     ).imports
+    expectSharedWorkspaceReadScope(emitted, output, imports)
     const channelDraftCopies = [...emitted].filter(([, metadata]) =>
       Object.keys(metadata.inputs).some((input) => input === 'src/channels/draft-channel-state.ts'),
     )
@@ -51,20 +105,11 @@ it('builds local web assets with the shared platform vendor modules', async () =
     // mandatory on a normal cold load even though that first edge is dynamic.
     const workbench = [...emitted].find(([, metadata]) => metadata.entryPoint === 'src/app.ts')
     expect(workbench, 'normal workbench entry').toBeDefined()
-    const cold = new Set<string>()
-    const pending = [join(output, 'app.js'), join(output, 'theme.js'), workbench?.[0] ?? '']
-    while (pending.length) {
-      const file = pending.pop()
-      if (!file || cold.has(file)) continue
-      const metadata = emitted.get(file)
-      if (!metadata) throw new Error(`Missing emitted module: ${file}`)
-      cold.add(file)
-      for (const dependency of metadata.imports) {
-        if (dependency.kind === 'dynamic-import') continue
-        const mapped = imports[dependency.path]
-        pending.push(dependency.external && mapped ? join(output, mapped) : resolve(base, dependency.path))
-      }
-    }
+    const cold = staticModules(emitted, output, imports, [
+      join(output, 'app.js'),
+      join(output, 'theme.js'),
+      workbench?.[0] ?? '',
+    ])
     for (const schema of ['agnes-v1', 'package-admin']) {
       const protocolCopies = [...cold].filter((file) =>
         Object.keys(emitted.get(file)?.inputs ?? {}).some((input) =>
@@ -221,6 +266,7 @@ it('builds local web assets with the shared platform vendor modules', async () =
       const importMap = source.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1]
       expect(importMap, `${page} import map`).toBeDefined()
       const imports = (JSON.parse(importMap ?? '{}') as { imports: Record<string, string> }).imports
+      expect(imports[workspaceReadScopeSpecifier], page).toBe(workspaceReadScopeAsset)
       for (const build of builds) {
         for (const [file, metadata] of Object.entries(build.metafile?.outputs ?? {})) {
           // The platform's explicit CJS bridge binds only React to the import-map singleton.
@@ -304,6 +350,7 @@ it('rejects a local package when an HTML or import-map asset is missing', async 
       'vendor/web-ui.js',
       'vendor/protocol.js',
       'vendor/sdk-browser.js',
+      'vendor/workspace-read-scope.js',
       'vendor/web-units-shell.js',
       'vendor/web-locale-catalog.js',
       'vendor/goal-renderers.js',
@@ -325,3 +372,26 @@ it('rejects a local package when an HTML or import-map asset is missing', async 
     await rm(output, { recursive: true, force: true })
   }
 }, 30_000)
+
+it.each([
+  { mode: 'production', development: false },
+  { mode: 'development', development: true },
+])(
+  'shares the SDK workspace read scope in the standalone $mode Web build',
+  async ({ development }) => {
+    const output = await mkdtemp(join(tmpdir(), 'agnes-standalone-web-build-'))
+    try {
+      const { copyWebPublic, webBuildGroups } = await import('../../web/tools/build.js')
+      const groups = webBuildGroups(output, development)
+      const builds = [await groups.app(), await groups.react(), await groups.platform()]
+      await copyWebPublic(output)
+      const page = await readFile(join(output, 'index.html'), 'utf8')
+      const imports = JSON.parse(page.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? '{}')
+        .imports as Record<string, string>
+      expectSharedWorkspaceReadScope(emittedModules(builds), output, imports)
+    } finally {
+      await rm(output, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
