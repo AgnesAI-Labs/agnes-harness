@@ -502,6 +502,7 @@ describe('protocol src boundary', () => {
                 'PackageCatalogDescriptor',
                 'PackageCatalogGetParams',
                 'PackageCatalogListParams',
+                'PackageCatalogRefreshParams',
                 'PackageCatalogPage',
                 'PackageDisableParams',
                 'PackageEnableParams',
