@@ -256,6 +256,7 @@ async function ignoreFiles(
   rel: string,
   authority: WorkspaceAuthority,
   strict = false,
+  signal?: AbortSignal,
 ): Promise<IgnoreFile[]> {
   const chain = ['']
   if (rel !== '') {
@@ -265,6 +266,7 @@ async function ignoreFiles(
   const files: IgnoreFile[] = []
   for (const base of chain) {
     for (const name of ['.gitignore', '.aghignore']) {
+      signal?.throwIfAborted()
       const text = await readInsideText(root, base, name, authority, strict)
       if (text !== undefined) files.push(compileIgnore(base, text))
     }
@@ -305,32 +307,45 @@ function compareEntries(left: WorkspaceEntry, right: WorkspaceEntry): number {
   return nameCollator.compare(left.name, right.name)
 }
 
-async function classify(dirAbs: string, name: string, authority: WorkspaceAuthority): Promise<WorkspaceKind> {
+async function classify(
+  dirAbs: string,
+  name: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<WorkspaceKind> {
   const abs = join(dirAbs, name)
   try {
     const info = await lstat(abs)
     await assertDocumentPath(authority.readScope, abs)
+    signal?.throwIfAborted()
     await authority.stat(abs)
     if (info.isSymbolicLink()) return 'other'
     if (info.isDirectory()) return 'directory'
     if (info.isFile()) return 'file'
     return 'other'
   } catch {
+    signal?.throwIfAborted()
     return 'other'
   }
 }
 
-async function classifyEntries(dirAbs: string, names: readonly string[], authority: WorkspaceAuthority) {
+async function classifyEntries(
+  dirAbs: string,
+  names: readonly string[],
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+) {
   const pending = names.entries()
   const kinds: (WorkspaceKind | undefined)[] = []
   const worker = async () => {
     for (const [index, name] of pending) {
+      signal?.throwIfAborted()
       try {
         await assertDocumentPath(authority.readScope, join(dirAbs, name))
       } catch {
         continue
       }
-      kinds[index] = await classify(dirAbs, name, authority)
+      kinds[index] = await classify(dirAbs, name, authority, signal)
     }
   }
   const workers = Array.from({ length: Math.min(CLASSIFY_CONCURRENCY, names.length) }, worker)
@@ -346,23 +361,27 @@ export async function listWorkspace(
   authority: WorkspaceAuthority,
   includeGit = true,
   strictIgnore = false,
+  signal?: AbortSignal,
 ): Promise<WorkspaceList> {
+  signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   const root = await canonicalRoot(cwd)
   const dirAbs = await resolveInside(root, rel, authority)
   const info = await stat(dirAbs)
   if (!info.isDirectory()) throw invalid()
-  const files = await ignoreFiles(root, rel, authority, strictIgnore)
+  const files = await ignoreFiles(root, rel, authority, strictIgnore, signal)
   const gitState: GitStatus = includeGit
     ? await gitStatus(root, authority)
     : { marks: new Map(), status: 'unavailable' }
   const marks = gitState.marks
+  signal?.throwIfAborted()
   const names = listCanonicalDirectorySync(dirAbs)
     .filter((name) => name !== '.' && name !== '..' && name.length <= 255 && !name.includes('\0'))
     .sort(nameCollator.compare)
   const scanned = names.length > MAX_SCAN_ENTRIES
   if (scanned) names.length = MAX_SCAN_ENTRIES
-  const kinds = await classifyEntries(dirAbs, names, authority)
+  const kinds = await classifyEntries(dirAbs, names, authority, signal)
+  signal?.throwIfAborted()
   const entries: WorkspaceEntry[] = []
   const directories = new Map<string, WorkspaceEntry>()
   for (const [index, name] of names.entries()) {
@@ -391,18 +410,32 @@ export async function listWorkspace(
   }
 }
 
+type WorkspaceReferenceCandidates = { paths: readonly string[] | AsyncIterable<string>; truncated: boolean }
+
 /** Validate name-only search candidates with the same ignore and workspace authority as exact reads. */
 export async function authorizeWorkspaceReferenceCandidates(
   cwd: string,
   authority: WorkspaceAuthority,
   signal: AbortSignal,
-  candidates: readonly string[],
+  candidates: readonly string[] | ((root: string) => Promise<WorkspaceReferenceCandidates>),
   limit: number,
 ): Promise<{ paths: string[]; truncated: boolean }> {
+  signal.throwIfAborted()
   const root = await canonicalRoot(cwd)
   await resolveInside(root, '', authority)
+  signal.throwIfAborted()
+  let ranked: WorkspaceReferenceCandidates
+  if (typeof candidates === 'function') {
+    ranked = await candidates(root)
+    // The enumeration can outlive root authority. Recheck it before admitting names.
+    signal.throwIfAborted()
+    await resolveInside(root, '', authority)
+    signal.throwIfAborted()
+  } else {
+    ranked = { paths: candidates, truncated: false }
+  }
   const cached = new Map<string, IgnoreFile[] | null>()
-  let truncated = false
+  let truncated = ranked.truncated
   const rulesFor = async (dir: string): Promise<IgnoreFile[] | null> => {
     if (cached.has(dir)) return cached.get(dir) ?? null
     const parent = dir ? dir.split('/').slice(0, -1).join('/') : ''
@@ -439,7 +472,7 @@ export async function authorizeWorkspaceReferenceCandidates(
     }
   }
   const paths: string[] = []
-  for (const candidate of candidates) {
+  for await (const candidate of ranked.paths) {
     signal.throwIfAborted()
     let rel: string
     try {
@@ -465,6 +498,7 @@ export async function authorizeWorkspaceReferenceCandidates(
       signal.throwIfAborted()
     }
   }
+  signal.throwIfAborted()
   return { paths, truncated }
 }
 
