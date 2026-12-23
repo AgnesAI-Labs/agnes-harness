@@ -13,11 +13,13 @@ import {
 import {
   clearResources,
   createDocumentLocaleSource,
+  PushPage,
   PushStack,
   searchParamRoute,
   UiLocaleProvider,
+  usePushStack,
 } from '@agnes/web-ui'
-import { act, createElement } from 'react'
+import { act, createElement, Fragment, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PluginAdminApi } from '../src/admin/plugins/api.js'
@@ -184,24 +186,33 @@ async function mount(
   source: ReturnType<typeof setup>['source'],
   openSession: (target: StartedSession) => void,
   focus?: { id: string; start?: boolean },
+  strict = false,
 ) {
   function Page() {
-    return createElement(BusinessAgentGallery, { data: useBusinessAgents(source), openSession, focus })
+    const nav = usePushStack()
+    return createElement(
+      Fragment,
+      null,
+      createElement(BusinessAgentGallery, { data: useBusinessAgents(source), openSession, focus }),
+      createElement('button', {
+        type: 'button',
+        'data-testid': 'cover-review',
+        onClick: () => nav.open('details'),
+      }),
+      createElement(PushPage, { id: 'details', title: 'Details' }),
+    )
   }
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   roots.push(root)
   // Agent FDE is a page whose starts open as pages inside it, named in `?view=`.
-  await act(async () =>
-    root.render(
-      createElement(
-        PushStack,
-        { rootTitle: 'Agent FDE', route: searchParamRoute('view') },
-        createElement(Page),
-      ),
-    ),
+  const page = createElement(
+    PushStack,
+    { rootTitle: 'Agent FDE', route: searchParamRoute('view') },
+    createElement(Page),
   )
+  await act(async () => root.render(strict ? createElement(StrictMode, null, page) : page))
   await vi.waitFor(() => expect(host.querySelector('[data-testid="business-agents-gallery"]')).not.toBeNull())
   return host
 }
@@ -211,6 +222,13 @@ const click = (selector: string) =>
     if (!node) throw new Error(selector)
     node.click()
   })
+const startReport = '[data-testid="business-agent-start-data-report-work"]'
+const confirmLaunch = '[data-testid="agent-launch-confirm"]'
+const backButton = '[data-testid="push-back"]'
+const retry = '[data-testid="agent-start-retry"]'
+const reviewRoute = () => new URL(location.href).searchParams.get('view')
+const waitForLaunchReview = () =>
+  vi.waitFor(() => expect(document.querySelector(confirmLaunch)).not.toBeNull())
 
 it('does not read the agent catalog until an enabled picker asks for it', async () => {
   const connect = vi.fn(setup({ ready: true }).source.connect)
@@ -250,7 +268,7 @@ it('asks once with what the package gets, then installs, trusts, enables and ope
   const kit = setup()
   const opened: StartedSession[] = []
   await mount(kit.source, (target) => opened.push(target))
-  await click('[data-testid="business-agent-start-data-report-work"]')
+  await click(startReport)
   await vi.waitFor(() => expect(document.querySelector('[data-testid="agent-start-gets"]')).not.toBeNull())
   // Inspecting is all that has happened before the user agrees.
   expect(kit.calls).toEqual(['inspect'])
@@ -276,10 +294,8 @@ it('asks once with what the package gets, then installs, trusts, enables and ope
   expect(review?.querySelector('[data-testid="install-review-unverified"]')).not.toBeNull()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   await click('[data-testid="agent-start-confirm"]')
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-testid="agent-launch-confirm"]')).not.toBeNull(),
-  )
-  await click('[data-testid="agent-launch-confirm"]')
+  await waitForLaunchReview()
+  await click(confirmLaunch)
   await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: 5000 })
   expect(kit.calls).toEqual(['inspect', 'install', 'trust', 'enable'])
   expect(opened[0]).toEqual({
@@ -295,12 +311,10 @@ it('finishes the review route before handing off the started session without a l
     await mount(setup({ ready: true }).source, (target) =>
       opened.push({ target, view: new URL(location.href).searchParams.get('view') }),
     )
-    await click('[data-testid="business-agent-start-data-report-work"]')
-    await vi.waitFor(() =>
-      expect(document.querySelector('[data-testid="agent-launch-confirm"]')).not.toBeNull(),
-    )
-    expect(new URL(location.href).searchParams.get('view')).toBeTruthy()
-    await click('[data-testid="agent-launch-confirm"]')
+    await click(startReport)
+    await waitForLaunchReview()
+    expect(reviewRoute()).toBeTruthy()
+    await click(confirmLaunch)
     await vi.waitFor(() => expect(opened).toHaveLength(1))
     expect(opened).toEqual([
       { target: { sessionId: 'agent-session', prompt: 'Summarise the sample CSV.' }, view: null },
@@ -323,11 +337,9 @@ it('opens a session at once for a ready agent, and refuses package changes witho
   )
   expect(resolve).not.toHaveBeenCalled()
   expect(prepare).not.toHaveBeenCalled()
-  await click('[data-testid="business-agent-start-data-report-work"]')
-  await vi.waitFor(() =>
-    expect(document.querySelector('[data-testid="agent-launch-confirm"]')).not.toBeNull(),
-  )
-  await click('[data-testid="agent-launch-confirm"]')
+  await click(startReport)
+  await waitForLaunchReview()
+  await click(confirmLaunch)
   await vi.waitFor(() => expect(opened).toHaveLength(1))
   expect(ready.calls).toEqual([])
   expect(document.querySelector('[data-testid="agent-start-gets"]')).toBeNull()
@@ -361,7 +373,7 @@ it('marks the card another surface points at, and starts it when asked to', asyn
 it('opens a start as a page inside Agent FDE, and 返回 cancels it before anything is installed', async () => {
   const kit = setup()
   const host = await mount(kit.source, () => {})
-  await click('[data-testid="business-agent-start-data-report-work"]')
+  await click(startReport)
   await vi.waitFor(() => expect(document.querySelector('[data-testid="agent-start-confirm"]')).not.toBeNull())
   expect(new URL(location.href).searchParams.get('view')).toBe('agent-data-report-work')
   expect([...host.querySelectorAll('.agh-push-crumbs li')].map((item) => item.textContent)).toEqual([
@@ -372,7 +384,7 @@ it('opens a start as a page inside Agent FDE, and 返回 cancels it before anyth
   expect(host.querySelector('[data-testid="business-agents-gallery"]')?.closest('[hidden]')).not.toBeNull()
   // No dialog: the start is the page.
   expect(document.querySelector('[role="dialog"]')).toBeNull()
-  await click('[data-testid="push-back"]')
+  await click(backButton)
   await vi.waitFor(() => expect(document.querySelector('[data-testid="agent-start-confirm"]')).toBeNull())
   expect(kit.calls).toEqual(['inspect'])
 })
@@ -384,6 +396,155 @@ it('opens the start of an agent from a link that names its page', async () => {
   await vi.waitFor(() => expect(document.querySelector('[data-testid="agent-start-confirm"]')).not.toBeNull())
   expect(kit.calls).toEqual(['inspect'])
 })
+
+it.each(['back', 'breadcrumb', 'cancel'] as const)(
+  'discards the unsubmitted launch review on %s',
+  async (way) => {
+    const kit = setup({ ready: true })
+    const { api } = await kit.source.connect()
+    const prepared = await api.prepareAgent(`${ID}#work`)
+    const prepare = vi
+      .spyOn(api, 'prepareAgent')
+      .mockResolvedValueOnce({ ...prepared, launchTicket: 'discarded-ticket' })
+      .mockResolvedValueOnce({ ...prepared, launchTicket: 'new-ticket' })
+    const start = vi.spyOn(api, 'startAgent')
+    const uuid = vi.spyOn(crypto, 'randomUUID')
+    const back = vi.spyOn(history, 'back')
+    const go = vi.spyOn(history, 'go')
+    const open = vi.fn()
+    try {
+      await mount(kit.source, open)
+      await click(startReport)
+      await waitForLaunchReview()
+      const discardedId = uuid.mock.results.at(-1)?.value
+      await click('[data-testid="cover-review"]')
+      expect(document.querySelector(confirmLaunch)?.closest('[hidden]')).not.toBeNull()
+      await click(backButton)
+      await vi.waitFor(() => expect(reviewRoute()).toBe('agent-data-report-work'))
+      expect(document.querySelector(confirmLaunch)?.closest('[hidden]')).toBeNull()
+      expect(prepare).toHaveBeenCalledOnce()
+      if (way === 'breadcrumb') await click('[data-testid="cover-review"]')
+      back.mockClear()
+      go.mockClear()
+      await click(
+        way === 'breadcrumb'
+          ? '[data-testid="push-crumb-0"]'
+          : way === 'cancel'
+            ? '[data-testid="agent-start-cancel"]'
+            : backButton,
+      )
+      await vi.waitFor(() => expect(reviewRoute()).toBeNull())
+      expect(back.mock.calls.length + go.mock.calls.length).toBe(1)
+      expect(start).not.toHaveBeenCalled()
+      await click(startReport)
+      await waitForLaunchReview()
+      expect(prepare).toHaveBeenCalledTimes(2)
+      const newId = uuid.mock.results.at(-1)?.value
+      expect(newId).not.toBe(discardedId)
+      await click(confirmLaunch)
+      await vi.waitFor(() => expect(open).toHaveBeenCalledOnce())
+      expect(start.mock.calls).toEqual([['new-ticket', newId]])
+    } finally {
+      uuid.mockRestore()
+      back.mockRestore()
+      go.mockRestore()
+    }
+  },
+)
+
+it('reopens a review when preparation finishes in the background and completes its launch there once', async () => {
+  const kit = setup({ ready: true })
+  const { api } = await kit.source.connect()
+  const prepared = await api.prepareAgent(`${ID}#work`)
+  let preparedInBackground = () => {}
+  let startedInBackground = () => {}
+  const prepare = vi
+    .spyOn(api, 'prepareAgent')
+    .mockReturnValue(new Promise((resolve) => (preparedInBackground = () => resolve(prepared))))
+  const start = vi
+    .spyOn(api, 'startAgent')
+    .mockReturnValue(
+      new Promise((resolve) => (startedInBackground = () => resolve({ sessionId: 'background-session' }))),
+    )
+  const open = vi.fn()
+  // Cache the catalog so the deep link starts during Strict Mode's initial effects.
+  await mount(kit.source, open)
+  for (const root of roots.splice(0)) await act(async () => root.unmount())
+  document.body.replaceChildren()
+  history.replaceState(null, '', '/?view=agent-data-report-work')
+  await mount(kit.source, open, undefined, true)
+  await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+  const background = '[data-testid="agent-start-background"]'
+  await click(background)
+  await vi.waitFor(() => expect(reviewRoute()).toBeNull())
+  await act(async () => preparedInBackground())
+  await waitForLaunchReview()
+  await click(confirmLaunch)
+  await click(background)
+  await vi.waitFor(() => expect(reviewRoute()).toBeNull())
+  await click(startReport)
+  expect(document.querySelector(background)).not.toBeNull()
+  await click(background)
+  await vi.waitFor(() => expect(reviewRoute()).toBeNull())
+  await act(async () => startedInBackground())
+  expect(open.mock.calls).toEqual([[{ sessionId: 'background-session' }]])
+  expect(start).toHaveBeenCalledOnce()
+  expect(reviewRoute()).toBeNull()
+})
+
+it.each(['success', 'failure', 'receipt success', 'receipt failure'] as const)(
+  'isolates a late %s from an unmounted gallery',
+  async (outcome) => {
+    const old = setup({ ready: true })
+    const { api } = await old.source.connect()
+    let release = () => {}
+    const pending = new Promise<void>((resolve) => (release = resolve))
+    const isReceipt = outcome.startsWith('receipt')
+    const start = vi.spyOn(api, 'startAgent').mockImplementation(async () => {
+      if (!isReceipt) await pending
+      if (outcome === 'success') return { sessionId: 'old-session' }
+      throw new Error('lost start response')
+    })
+    const read = vi.fn<PluginAdminApi['readAgent']>().mockRejectedValueOnce(new Error('receipt unavailable'))
+    read.mockImplementation(async () => {
+      await pending
+      if (outcome === 'receipt success') return { state: 'completed', sessionId: 'old-receipt-session' }
+      throw new Error('failed receipt')
+    })
+    api.readAgent = read
+    const oldOpen = vi.fn()
+    await mount(old.source, oldOpen)
+    await click(startReport)
+    await waitForLaunchReview()
+    await click(confirmLaunch)
+    const operationId = start.mock.calls[0]?.[1]
+    if (isReceipt) {
+      await vi.waitFor(() => expect(document.querySelector(retry)).not.toBeNull())
+      await click(retry)
+      expect(read.mock.calls).toEqual([[operationId], [operationId]])
+    }
+    if (outcome.endsWith('failure')) {
+      await click(backButton)
+      await vi.waitFor(() => expect(reviewRoute()).toBeNull())
+    }
+    for (const root of roots.splice(0)) await act(async () => root.unmount())
+    document.body.replaceChildren()
+    history.replaceState(null, '', '/')
+    const newOpen = vi.fn()
+    await mount(setup({ ready: true }).source, newOpen)
+    await click(startReport)
+    await waitForLaunchReview()
+    const historyLength = history.length
+    await act(async () => release())
+    expect(oldOpen).not.toHaveBeenCalled()
+    expect(newOpen).not.toHaveBeenCalled()
+    expect(reviewRoute()).toBe('agent-data-report-work')
+    expect(history.length).toBe(historyLength)
+    expect(document.querySelector(confirmLaunch)).not.toBeNull()
+    expect(read.mock.calls).toEqual(isReceipt ? [[operationId], [operationId]] : [])
+    expect(start).toHaveBeenCalledOnce()
+  },
+)
 
 it.each(['lost', 'unknown'] as const)(
   'keeps the original launch operation after a %s response',
@@ -435,16 +596,12 @@ it.each(['lost', 'unknown'] as const)(
     const opened: StartedSession[] = []
     try {
       await mount(kit.source, (session) => opened.push(session))
-      await click('[data-testid="business-agent-start-data-report-work"]')
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-testid="agent-launch-confirm"]')).not.toBeNull(),
-      )
-      await click('[data-testid="agent-launch-confirm"]')
-      await vi.waitFor(() =>
-        expect(document.querySelector('[data-testid="agent-start-retry"]')).not.toBeNull(),
-      )
+      await click(startReport)
+      await waitForLaunchReview()
+      await click(confirmLaunch)
+      await vi.waitFor(() => expect(document.querySelector(retry)).not.toBeNull())
       expect(sessions).toEqual(['synthetic-session-1'])
-      await click('[data-testid="agent-start-retry"]')
+      await click(retry)
       if (outcome === 'lost') {
         await vi.waitFor(() =>
           expect(opened).toEqual([{ sessionId: 'synthetic-session-1', prompt: 'Summarise the sample CSV.' }]),
@@ -461,19 +618,15 @@ it.each(['lost', 'unknown'] as const)(
         // A recheck keeps the failure panel with a busy action instead of the running steps.
         let release = () => {}
         hold = new Promise<void>((resolve) => (release = resolve))
-        await click('[data-testid="agent-start-retry"]')
+        await click(retry)
         expect(document.querySelector('[data-testid="agent-start-error"]')).not.toBeNull()
-        expect(document.querySelector('[data-testid="agent-start-retry"]')?.getAttribute('aria-busy')).toBe(
-          'true',
-        )
+        expect(document.querySelector(retry)?.getAttribute('aria-busy')).toBe('true')
         expect(
           document.querySelector('[data-testid="agent-start-new-intent"]')?.hasAttribute('disabled'),
         ).toBe(true)
-        release()
+        await act(async () => release())
         await vi.waitFor(() =>
-          expect(
-            document.querySelector('[data-testid="agent-start-retry"]')?.getAttribute('aria-busy'),
-          ).not.toBe('true'),
+          expect(document.querySelector(retry)?.getAttribute('aria-busy')).not.toBe('true'),
         )
         expect(opened).toEqual([])
       }
@@ -577,7 +730,7 @@ it.each(['en', 'zh-CN'] as const)(
       await vi.waitFor(() =>
         expect(host.querySelector('[data-testid="business-agent-start-data-report-work"]')).not.toBeNull(),
       )
-      await click('[data-testid="business-agent-start-data-report-work"]')
+      await click(startReport)
       await vi.waitFor(() =>
         expect(document.querySelector('[data-testid="agent-start-review"]')).not.toBeNull(),
       )
