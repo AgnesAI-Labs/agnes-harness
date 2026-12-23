@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events'
 import type { Duplex } from 'node:stream'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
 import type {
@@ -65,6 +66,18 @@ export type WorkerCommandOptions = {
   onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
 }
 
+export type SessionReadCancellationOptions = Readonly<{ signal: AbortSignal; binding: symbol }>
+
+type PendingWorkerRequest = {
+  sessionKey?: string
+  resolve: (value: unknown) => void
+  reject: (error: unknown) => void
+  onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
+  timer?: ReturnType<typeof setTimeout>
+  cancellableRead?: true
+  cleanup?: () => void
+}
+
 /** Session-scoped view of the shared process connection. */
 export class WorkerSessionChannel {
   readonly hello: Promise<SessionOpenResult>
@@ -73,6 +86,7 @@ export class WorkerSessionChannel {
   readonly permissionScoped: boolean
   private closing: Promise<void> | undefined
   private closed = false
+  private opened = false
 
   constructor(
     readonly sessionKey: string,
@@ -90,6 +104,12 @@ export class WorkerSessionChannel {
       ...(onHistoryProgress ? { onHistoryProgress } : {}),
       ...(historySignal ? { historySignal } : {}),
     })
+    void this.hello.then(
+      () => {
+        this.opened = true
+      },
+      () => undefined,
+    )
   }
 
   assertReusable(options: Pick<SessionOpenParams, 'resumePermission' | 'outwardCommandRules'>) {
@@ -104,6 +124,20 @@ export class WorkerSessionChannel {
 
   get referenceFoldersBinding(): symbol | undefined {
     return this.alive ? this.worker.referenceFoldersBinding : undefined
+  }
+
+  get sessionReadCancellationBinding(): symbol | undefined {
+    return this.opened && !this.closed
+      ? this.worker.sessionReadCancellationBindingFor(this.sessionKey)
+      : undefined
+  }
+
+  browseWorkspace(
+    path: string,
+    cancellation: SessionReadCancellationOptions,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    return this.worker.commandCancellableBrowse(this, path, cancellation, timeoutMs)
   }
 
   command(
@@ -158,19 +192,11 @@ export class WorkerLink {
   private readonly sessionRequests = new Map<string, AbortController>()
   readonly hello: Promise<WorkerHello>
   private resolveHello!: (hello: WorkerHello) => void
-  private readonly pending = new Map<
-    string,
-    {
-      sessionKey?: string
-      resolve: (value: unknown) => void
-      reject: (error: unknown) => void
-      onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
-      timer?: ReturnType<typeof setTimeout>
-    }
-  >()
+  private readonly pending = new Map<string, PendingWorkerRequest>()
   private nextId = 1
   alive = true
   private admittedReferenceFolders: symbol | undefined
+  private admittedSessionReadCancellation: symbol | undefined
   private readonly exitHandlers: Array<() => void> = []
   private readonly frameChains = new Map<string, Promise<void>>()
   private readonly failedSessions = new Set<string>()
@@ -183,11 +209,30 @@ export class WorkerLink {
       hello.sessionReferenceFolders === true
     )
       this.admittedReferenceFolders ??= Symbol()
+    const reads = hello.sessionReadCancellation
+    this.admittedSessionReadCancellation =
+      hello.workerKey === '@shared' &&
+      hello.workerKind === 'session' &&
+      Array.isArray(reads) &&
+      reads.length === 1 &&
+      reads[0] === 'session.workspace.browse'
+        ? (this.admittedSessionReadCancellation ?? Symbol())
+        : undefined
     return this
   }
 
   get referenceFoldersBinding(): symbol | undefined {
     return this.alive ? this.admittedReferenceFolders : undefined
+  }
+
+  get sessionReadCancellationBinding(): symbol | undefined {
+    return this.alive && !this.socket.destroyed && !this.socket.writableEnded
+      ? this.admittedSessionReadCancellation
+      : undefined
+  }
+
+  sessionReadCancellationBindingFor(sessionKey: string): symbol | undefined {
+    return this.failedSessions.has(sessionKey) ? undefined : this.sessionReadCancellationBinding
   }
 
   constructor(
@@ -325,6 +370,7 @@ export class WorkerLink {
   private failSession(sessionKey: string, error: unknown): void {
     this.permissionFence.closeSession(sessionKey)
     this.failedSessions.add(sessionKey)
+    this.rejectSessionReads(sessionKey, error)
     this.sessionRequests.get(sessionKey)?.abort('stopped')
     this.sessionRequests.delete(sessionKey)
     try {
@@ -482,20 +528,21 @@ export class WorkerLink {
     for (const handler of this.exitHandlers) handler()
   }
 
-  private settle(
-    requestId: string,
-    complete: (pending: {
-      sessionKey?: string
-      resolve: (value: unknown) => void
-      reject: (error: unknown) => void
-    }) => void,
-  ): boolean {
+  private settle(requestId: string, complete: (pending: PendingWorkerRequest) => void): boolean {
     const pending = this.pending.get(requestId)
     if (!pending) return false
     this.pending.delete(requestId)
     if (pending.timer !== undefined) clearTimeout(pending.timer)
+    pending.cleanup?.()
     complete(pending)
     return true
+  }
+
+  private rejectSessionReads(sessionKey: string, error: unknown): void {
+    for (const [requestId, pending] of this.pending) {
+      if (pending.cancellableRead && pending.sessionKey === sessionKey)
+        this.settle(requestId, (request) => request.reject(error))
+    }
   }
 
   private send(frame: unknown): void {
@@ -568,6 +615,7 @@ export class WorkerLink {
   }
 
   async closeSession(sessionKey: string, reason: string, options: WorkerCommandOptions = {}): Promise<void> {
+    this.rejectSessionReads(sessionKey, new Error(reason))
     this.permissionFence.closeSession(sessionKey)
     this.revokeSessionRequests(sessionKey)
     try {
@@ -624,6 +672,77 @@ export class WorkerLink {
     )
   }
 
+  async commandCancellableBrowse(
+    channel: WorkerSessionChannel,
+    path: string,
+    { signal, binding }: SessionReadCancellationOptions,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    const verifyBinding = () => {
+      if (
+        typeof binding !== 'symbol' ||
+        binding !== this.sessionReadCancellationBinding ||
+        binding !== channel.sessionReadCancellationBinding
+      )
+        throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+    }
+    verifyBinding()
+    signal.throwIfAborted()
+    const { sessionKey } = channel
+    const requestId = `s${this.nextId++}`
+    const frame = encodeFrame({
+      kind: 'command',
+      requestId,
+      sessionKey,
+      method: 'workspaceFiles',
+      params: { operation: 'list', path, browse: true },
+      cancellableRead: true,
+    })
+    return new Promise((resolve, reject) => {
+      let sent = false
+      let cancelAfterWrite = false
+      const sendCancel = () => {
+        if (binding !== channel.sessionReadCancellationBinding) return
+        try {
+          this.send({ kind: 'session.read.cancel', requestId, sessionKey })
+        } catch {
+          // Local settlement is final even if the worker can no longer receive the control frame.
+        }
+      }
+      const cancel = (error: unknown) => {
+        if (!this.settle(requestId, (request) => request.reject(error))) return
+        // A synchronous abort inside write must follow the command on the wire.
+        if (sent) sendCancel()
+        else cancelAfterWrite = true
+      }
+      const listener = addAbortListener(signal, () => cancel(signal.reason))
+      const pending: PendingWorkerRequest = {
+        sessionKey,
+        resolve,
+        reject,
+        cancellableRead: true,
+        cleanup: () => listener[Symbol.dispose](),
+      }
+      this.pending.set(requestId, pending)
+      if (timeoutMs) {
+        pending.timer = setTimeout(
+          () => cancel(new Error('worker command workspaceFiles timed out')),
+          timeoutMs,
+        )
+        pending.timer.unref()
+      }
+      try {
+        verifyBinding()
+        signal.throwIfAborted()
+        this.socket.write(frame)
+        sent = true
+        if (cancelAfterWrite) sendCancel()
+      } catch (error) {
+        this.settle(requestId, (request) => request.reject(error))
+      }
+    })
+  }
+
   private sendCommand(
     sessionKey: string | undefined,
     method: WorkerMethod | SessionMethod,
@@ -674,6 +793,7 @@ export class WorkerLink {
 
   close(reason: string): void {
     if (!this.alive) return
+    this.admittedSessionReadCancellation = undefined
     this.send({ kind: 'close', reason })
     this.socket.end()
     this.markDead()

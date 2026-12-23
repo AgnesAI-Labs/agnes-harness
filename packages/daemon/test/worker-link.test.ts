@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
-import { EventEmitter } from 'node:events'
+import { EventEmitter, getEventListeners } from 'node:events'
 import type { Socket } from 'node:net'
 import { type PermissionContext, permissionEffectAdmission, rpcError } from '@agnes/protocol'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -22,8 +22,16 @@ class FakeSocket extends EventEmitter {
     return this
   }
 
-  reply(requestId: string, value: { result?: unknown; error?: { code: string; message: string } }): void {
-    this.emit('data', encodeFrame({ kind: 'reply', requestId, ...value }))
+  reply(
+    requestId: string,
+    value: { result?: unknown; error?: { code: string; message: string } },
+    sessionKey?: string,
+  ): void {
+    this.emit('data', encodeFrame({ kind: 'reply', requestId, ...value, sessionKey }))
+  }
+
+  lastFrame(): { requestId: string; kind: string } {
+    return JSON.parse(String(this.writes.at(-1)))
   }
 }
 
@@ -37,6 +45,344 @@ function setup() {
 }
 
 afterEach(() => vi.useRealTimers())
+
+const sessionWorkerHello = {
+  kind: 'hello',
+  token: 'token',
+  workerKey: '@shared',
+  workerKind: 'session',
+  workerGeneration: 1,
+  profileHash: 'profile',
+}
+const browseWorkerHello = { ...sessionWorkerHello, sessionReadCancellation: ['session.workspace.browse'] }
+
+async function openBrowseSession({ link, socket }: ReturnType<typeof setup>, key = 'session-a') {
+  const channel = link.session(key, {
+    binding: {
+      version: 1,
+      sessionKey: key,
+      workspaceId: 'a'.repeat(64),
+      revision: 1,
+      canonicalRoot: '/work',
+    },
+  })
+  socket.reply(
+    socket.lastFrame().requestId,
+    {
+      result: { sessionKey: key, writerRunId: 'writer', generation: 1, lastSeq: 0 },
+    },
+    key,
+  )
+  await channel.hello
+  return { channel, remote: new RemoteSession(key, 'writer', 1, channel, '/work') }
+}
+
+async function setupBrowse(workerGeneration = 1) {
+  const connection = setup()
+  connection.socket.emit('data', encodeFrame({ ...browseWorkerHello, workerGeneration }))
+  connection.link.admit(await connection.link.hello)
+  const session = await openBrowseSession(connection)
+  const binding = session.remote.sessionReadCancellationBinding
+  if (binding === undefined) throw new Error('browse worker did not publish its binding')
+  return { ...connection, ...session, binding }
+}
+
+describe('WorkerLink workspace browse cancellation', () => {
+  const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
+
+  it('publishes a stable browse binding only after the shared worker is admitted', async () => {
+    const connection = setup()
+    const { link, socket } = connection
+    const { remote } = await openBrowseSession(connection)
+    socket.emit('data', encodeFrame(browseWorkerHello))
+    const hello = await link.hello
+    const { signal } = new AbortController()
+    expect(remote.sessionReadCancellationBinding).toBeUndefined()
+    await expect(
+      remote.workspaceFiles('list', '', true, { signal, binding: Symbol() }),
+    ).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(1)
+    link.admit(hello)
+    const binding = remote.sessionReadCancellationBinding
+    expect(typeof binding).toBe('symbol')
+    expect(binding).toBe(link.sessionReadCancellationBinding)
+    link.admit(hello)
+    expect(remote.sessionReadCancellationBinding).toBe(binding)
+  })
+
+  it.each([
+    { ...sessionWorkerHello, sessionReferenceFolders: true },
+    { ...sessionWorkerHello, workerKind: 'service' },
+  ])('keeps ordinary worker commands for a hello without browse capability', async (helloFrame) => {
+    const connection = setup()
+    const { link, socket } = connection
+    socket.emit('data', encodeFrame(helloFrame))
+    link.admit(await link.hello)
+    const { remote } = await openBrowseSession(connection)
+    expect(remote.sessionReadCancellationBinding).toBeUndefined()
+    const read = remote.workspaceFiles('list', 'src', true)
+    const { requestId } = socket.lastFrame()
+    expect(socket.lastFrame()).toEqual({
+      kind: 'command',
+      requestId,
+      sessionKey: 'session-a',
+      method: 'workspaceFiles',
+      params: { operation: 'list', path: 'src', browse: true },
+    })
+    socket.reply(requestId, { result: [] }, 'session-a')
+    await expect(read).resolves.toEqual([])
+  })
+
+  it.each([
+    { sessionReadCancellation: true },
+    { sessionReadCancellation: [] },
+    { sessionReadCancellation: ['session.workspace.read'] },
+    { sessionReadCancellation: ['session.workspace.browse', 'session.workspace.browse'] },
+  ])(
+    'rejects a malformed browse capability $sessionReadCancellation',
+    async ({ sessionReadCancellation }) => {
+      const { link, socket } = setup()
+      socket.emit('data', encodeFrame({ ...sessionWorkerHello, sessionReadCancellation }))
+      await vi.waitFor(() => expect(link.alive).toBe(false))
+      expect(link.sessionReadCancellationBinding).toBeUndefined()
+    },
+  )
+
+  it('cancels A → B → A by worker request id and leaves concurrent reads and turns alone', async () => {
+    const connection = await setupBrowse()
+    const { socket, remote, channel, binding } = connection
+    const { remote: sibling } = await openBrowseSession(connection, 'session-b')
+    const turn = channel.command('run', { runId: 'turn' })
+    const turnId = socket.lastFrame().requestId
+    const siblingRead = sibling.workspaceFiles('list', 'src', true, {
+      signal: new AbortController().signal,
+      binding,
+    })
+    const siblingId = socket.lastFrame().requestId
+    const sameSessionRead = remote.workspaceFiles('read', 'src/example.txt')
+    const sameSessionId = socket.lastFrame().requestId
+    expect(socket.lastFrame()).not.toHaveProperty('cancellableRead')
+    const sameSessionBrowse = remote.workspaceFiles('list', 'concurrent', true, {
+      signal: new AbortController().signal,
+      binding,
+    })
+    const sameSessionBrowseId = socket.lastFrame().requestId
+    const navigationIds: string[] = []
+    for (const path of ['A', 'B', 'A']) {
+      const controller = new AbortController()
+      const read = remote.workspaceFiles('list', path, true, { signal: controller.signal, binding })
+      const requestId = socket.lastFrame().requestId
+      navigationIds.push(requestId)
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: 'session-a',
+        method: 'workspaceFiles',
+        cancellableRead: true,
+        params: { operation: 'list', path, browse: true },
+      })
+      if (navigationIds.length === 3) {
+        for (const priorId of navigationIds.slice(0, -1))
+          socket.reply(priorId, { result: 'late' }, 'session-a')
+        socket.reply(requestId, { result: 'current A' }, 'session-a')
+        await expect(read).resolves.toBe('current A')
+        const lastFrame = socket.lastFrame()
+        controller.abort()
+        expect(socket.lastFrame()).toEqual(lastFrame)
+      } else {
+        const reason = new Error(`left ${path}`)
+        controller.abort(reason)
+        expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+        expect(socket.lastFrame()).toEqual({
+          kind: 'session.read.cancel',
+          requestId,
+          sessionKey: 'session-a',
+        })
+        const writeCount = socket.writes.length
+        controller.abort()
+        expect(socket.writes).toHaveLength(writeCount)
+        await expect(read).rejects.toBe(reason)
+      }
+    }
+    expect(new Set([turnId, siblingId, sameSessionId, sameSessionBrowseId, ...navigationIds]).size).toBe(7)
+    expect(navigationIds.every((id) => /^s\d+$/.test(id))).toBe(true)
+    socket.reply(turnId, { result: 'turn done' }, 'session-a')
+    socket.reply(sameSessionId, { result: 'file' }, 'session-a')
+    socket.reply(sameSessionBrowseId, { result: 'concurrent browse' }, 'session-a')
+    socket.reply(siblingId, { result: 'sibling' }, 'session-b')
+    await expect(Promise.all([turn, sameSessionRead, sameSessionBrowse, siblingRead])).resolves.toEqual([
+      'turn done',
+      'file',
+      'concurrent browse',
+      'sibling',
+    ])
+  })
+
+  it('refuses stale, pre-aborted and non-browse opt-in without writing a command', async () => {
+    const { socket, remote, binding } = await setupBrowse()
+    const reason = new Error('already stopped')
+    const { signal } = new AbortController()
+    await expect(
+      remote.workspaceFiles('list', 'src', true, { signal: AbortSignal.abort(reason), binding }),
+    ).rejects.toBe(reason)
+    await expect(
+      remote.workspaceFiles('list', '', true, { signal, binding: Symbol() }),
+    ).rejects.toMatchObject(unavailable)
+    await expect(remote.workspaceFiles('list', '', false, { signal, binding })).rejects.toMatchObject(
+      unavailable,
+    )
+    await expect(
+      remote.workspaceFiles('read', 'src/example.txt', true, { signal, binding }),
+    ).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(1)
+  })
+
+  it.each(['abort', 'close'] as const)('rechecks %s during serialization before writing', async (change) => {
+    const { socket, remote, binding } = await setupBrowse()
+    const controller = new AbortController()
+    const reason = new Error('aborted while building the frame')
+    let closing: Promise<void> | undefined
+    const path = {
+      toJSON() {
+        if (change === 'abort') controller.abort(reason)
+        else closing = remote.close()
+        return 'src'
+      },
+    } as unknown as string
+    const read = remote.workspaceFiles('list', path, true, { signal: controller.signal, binding })
+    if (change === 'abort') {
+      await expect(read).rejects.toBe(reason)
+      expect(socket.writes).toHaveLength(1)
+    } else {
+      await expect(read).rejects.toMatchObject(unavailable)
+      const { kind, requestId } = socket.lastFrame()
+      expect(kind).toBe('session.close')
+      expect(socket.writes).toHaveLength(2)
+      socket.reply(requestId, { result: {} }, 'session-a')
+      await closing
+    }
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it.each(['session close', 'session interrupted', 'link disconnect'] as const)(
+    'settles a pending browse on %s and keeps its old binding unusable',
+    async (end) => {
+      vi.useFakeTimers()
+      const { socket, remote, channel, binding } = await setupBrowse()
+      const controller = new AbortController()
+      const pending = channel.browseWorkspace('src', { signal: controller.signal, binding }, 10_000)
+      const rejected = expect(pending).rejects.toThrow(/session closed|interrupted|worker link closed/)
+      const oldId = socket.lastFrame().requestId
+      if (end === 'session close') {
+        const close = remote.close()
+        const { kind, requestId } = socket.lastFrame()
+        expect(kind).toBe('session.close')
+        socket.reply(requestId, { result: {} }, 'session-a')
+        await close
+      } else if (end === 'session interrupted') {
+        socket.emit(
+          'data',
+          encodeFrame({ kind: 'session.interrupted', sessionKey: 'session-a', reason: 'interrupted' }),
+        )
+      } else {
+        socket.emit('close')
+      }
+      await rejected
+      expect(remote.sessionReadCancellationBinding).toBeUndefined()
+      const writeCount = socket.writes.length
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+      expect(vi.getTimerCount()).toBe(0)
+      controller.abort()
+      socket.reply(oldId, { result: 'late' }, 'session-a')
+      expect(socket.writes).toHaveLength(writeCount)
+      const replacement = await setupBrowse(2)
+      expect(replacement.binding).not.toBe(binding)
+      await expect(
+        replacement.remote.workspaceFiles('list', 'src', true, {
+          signal: new AbortController().signal,
+          binding,
+        }),
+      ).rejects.toMatchObject(unavailable)
+      expect(replacement.socket.writes).toHaveLength(1)
+      const recovered = replacement.remote.workspaceFiles('list', 'src', true, {
+        signal: new AbortController().signal,
+        binding: replacement.binding,
+      })
+      const replacementId = replacement.socket.lastFrame().requestId
+      expect(replacementId).toBe(oldId)
+      socket.reply(oldId, { result: 'old link' }, 'session-a')
+      replacement.socket.reply(replacementId, { result: 'new link' }, 'session-a')
+      await expect(recovered).resolves.toBe('new link')
+    },
+  )
+
+  it('sends one timeout cancellation and clears the deadline and listener', async () => {
+    vi.useFakeTimers()
+    const { socket, channel, binding } = await setupBrowse()
+    const controller = new AbortController()
+    const pending = channel.browseWorkspace('src', { signal: controller.signal, binding }, 10)
+    const { requestId } = socket.lastFrame()
+    const rejected = expect(pending).rejects.toThrow('worker command workspaceFiles timed out')
+    await vi.advanceTimersByTimeAsync(10)
+    await rejected
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    socket.reply(requestId, { result: 'late' }, 'session-a')
+    controller.abort()
+    expect(socket.writes).toHaveLength(3)
+  })
+
+  it.each(['refusal', 'wrong session'] as const)('settles a %s reply without resending', async (kind) => {
+    vi.useFakeTimers()
+    const { socket, channel, binding } = await setupBrowse()
+    const controller = new AbortController()
+    const pending = channel.browseWorkspace('src', { signal: controller.signal, binding }, 10)
+    const { requestId } = socket.lastFrame()
+    const error = { code: 'DENIED', message: 'refused' }
+    if (kind === 'refusal') {
+      socket.reply(requestId, { error }, 'session-a')
+      await expect(pending).rejects.toEqual(error)
+    } else {
+      socket.reply(requestId, { result: 'wrong' }, 'session-b')
+      await expect(pending).rejects.toThrow('worker reply session mismatch')
+    }
+    controller.abort()
+    expect(socket.writes).toHaveLength(2)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it.each(['command write fails', 'cancel write fails', 'abort during write'] as const)(
+    'releases the read when %s',
+    async (fault) => {
+      vi.useFakeTimers()
+      const { socket, channel, binding } = await setupBrowse()
+      const controller = new AbortController()
+      const reason = new Error('aborted')
+      const injected = new Error('injected write failure')
+      const write = socket.write.bind(socket)
+      vi.spyOn(socket, 'write').mockImplementation((data) => {
+        const { kind } = JSON.parse(data.toString())
+        if (fault === 'command write fails' && kind === 'command') throw injected
+        if (fault === 'cancel write fails' && kind === 'session.read.cancel') throw injected
+        if (fault === 'abort during write' && kind === 'command') controller.abort(reason)
+        return write(data)
+      })
+      const result = channel.browseWorkspace('src', { signal: controller.signal, binding }, 10)
+      if (fault === 'cancel write fails') controller.abort(reason)
+      await expect(result).rejects.toBe(fault === 'command write fails' ? injected : reason)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+      controller.abort()
+      expect(socket.writes.map((bytes) => JSON.parse(bytes.toString()).kind)).toEqual([
+        'session.open',
+        ...(fault === 'command write fails' ? [] : ['command']),
+        ...(fault === 'abort during write' ? ['session.read.cancel'] : []),
+      ])
+    },
+  )
+})
 
 describe('WorkerLink command settlement', () => {
   it('forwards only decision invalidation scope from the worker, never extra data', async () => {
@@ -272,6 +618,8 @@ describe('WorkerLink command settlement', () => {
 
   it('prevents a closed session channel from commanding a replacement with the same key', async () => {
     const { link, socket } = setup()
+    socket.emit('data', encodeFrame(browseWorkerHello))
+    link.admit(await link.hello)
     const old = link.session('session-a', {
       binding: {
         version: 1,
@@ -281,6 +629,7 @@ describe('WorkerLink command settlement', () => {
         canonicalRoot: '/workspace',
       },
     })
+    expect(old.sessionReadCancellationBinding).toBeUndefined()
     socket.emit(
       'data',
       encodeFrame({
@@ -291,6 +640,8 @@ describe('WorkerLink command settlement', () => {
       }),
     )
     await old.hello
+    const binding = old.sessionReadCancellationBinding
+    if (binding === undefined) throw new Error('open channel did not publish its binding')
     const closing = old.closeSession()
     socket.emit(
       'data',
@@ -320,6 +671,13 @@ describe('WorkerLink command settlement', () => {
     await replacement.hello
     const writesBeforeStaleCalls = socket.writes.length
 
+    expect(replacement.sessionReadCancellationBinding).toBe(binding)
+    expect(old.sessionReadCancellationBinding).toBeUndefined()
+    await expect(
+      old.browseWorkspace('', { signal: new AbortController().signal, binding }),
+    ).rejects.toMatchObject({
+      data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' },
+    })
     await expect(old.command('ping', {})).rejects.toThrow('worker session channel closed')
     await expect(old.tail(1)).rejects.toThrow('worker session channel closed')
     expect(socket.writes).toHaveLength(writesBeforeStaleCalls)
