@@ -23,9 +23,11 @@ import {
   historyCutParams,
   historyCutReaderUnavailable,
 } from './worker-history-read.js'
-import type { SessionReadCancellationOptions, WorkerSessionChannel } from './worker-link.js'
+import type { WorkerSessionChannel } from './worker-link.js'
+import type { UIOpeningOptions } from './worker-ui-opening-read.js'
 import {
   type SessionReadCancellationMethod,
+  type SessionReadCancellationOptions,
   type WorkspaceChangesInput,
   workspaceReadCancellationMethod,
   workspaceReadCancellationUnavailable,
@@ -636,8 +638,8 @@ export class RemoteSession {
     return this.link.command('projectUIPatch', { after, upto, ...o })
   }
 
-  projectUIOpening(o: { surface?: string; maxNodes?: number; maxBytes?: number } = {}): Promise<unknown> {
-    return this.link.command('projectUIOpening', o)
+  projectUIOpening(opts: UIOpeningOptions = {}, access?: SessionReadCancellationOptions): Promise<unknown> {
+    return this.link.projectUIOpening(opts, access)
   }
 
   /** A registry session has its own binding even when the pool reuses a channel. */

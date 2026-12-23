@@ -35,11 +35,12 @@ class FakeSocket extends EventEmitter {
   }
 }
 
-function setup() {
+function setup(onActivity?: (sessionKey: string) => void) {
   const socket = new FakeSocket()
   const link = new WorkerLink(socket as unknown as Socket, {
     onEvent() {},
     async onRequest() {},
+    ...(onActivity ? { onActivity } : {}),
   })
   return { link, socket }
 }
@@ -64,7 +65,11 @@ const workspaceChangesWorkerHello = {
   sessionWorkspaceChangesCancellation: true,
 } as const
 
-async function openBrowseSession({ link, socket }: ReturnType<typeof setup>, key = 'session-a') {
+async function openBrowseSession(
+  { link, socket }: ReturnType<typeof setup>,
+  key = 'session-a',
+  generation = 1,
+) {
   const channel = link.session(key, {
     binding: {
       version: 1,
@@ -77,12 +82,12 @@ async function openBrowseSession({ link, socket }: ReturnType<typeof setup>, key
   socket.reply(
     socket.lastFrame().requestId,
     {
-      result: { sessionKey: key, writerRunId: 'writer', generation: 1, lastSeq: 0 },
+      result: { sessionKey: key, writerRunId: 'writer', generation, lastSeq: 0 },
     },
     key,
   )
   await channel.hello
-  return { channel, remote: new RemoteSession(key, 'writer', 1, channel, '/work') }
+  return { channel, remote: new RemoteSession(key, 'writer', generation, channel, '/work') }
 }
 
 async function setupBrowse(
@@ -90,9 +95,11 @@ async function setupBrowse(
   helloFrame: typeof browseWorkerHello & {
     sessionReadCancellationAdditional?: string[]
     sessionWorkspaceChangesCancellation?: true
+    sessionUIOpeningCancellation?: true
   } = browseWorkerHello,
+  onActivity?: (sessionKey: string) => void,
 ) {
-  const connection = setup()
+  const connection = setup(onActivity)
   connection.socket.emit('data', encodeFrame({ ...helloFrame, workerGeneration }))
   connection.link.admit(await connection.link.hello)
   const session = await openBrowseSession(connection)
@@ -100,6 +107,309 @@ async function setupBrowse(
   if (binding === undefined) throw new Error('browse worker did not publish its binding')
   return { ...connection, ...session, binding }
 }
+
+describe('WorkerLink UI opening cancellation', () => {
+  const method = 'session.projectUIOpening'
+  const openingHello = { ...browseWorkerHello, sessionUIOpeningCancellation: true } as const
+  const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
+
+  it.each([
+    { hello: sessionWorkerHello, duplicate: openingHello, methods: undefined },
+    {
+      hello: { ...browseWorkerHello, historyCutReader: true },
+      duplicate: openingHello,
+      methods: ['session.workspace.browse'],
+    },
+    { hello: openingHello, duplicate: browseWorkerHello, methods: ['session.workspace.browse', method] },
+  ])(
+    'offers opening from the admitted first hello only ($methods)',
+    async ({ hello, duplicate, methods }) => {
+      const connection = setup()
+      const { link, socket } = connection
+      const { remote } = await openBrowseSession(connection)
+      socket.emit('data', encodeFrame(hello))
+      const original = await link.hello
+      link.admit({ ...original })
+      expect(remote.sessionReadCancellationMethods).toBeUndefined()
+      link.admit(original)
+      socket.emit('data', encodeFrame(duplicate))
+      const ping = link.command('ping', {})
+      socket.reply(socket.lastFrame().requestId, { result: true })
+      await ping
+      expect(link.sessionReadCancellationMethods).toEqual(methods)
+      expect(remote.sessionReadCancellationMethods).toEqual(methods)
+
+      const { signal } = new AbortController()
+      const opts = {
+        surface: 'web',
+        maxNodes: 0,
+        maxBytes: 1024,
+        signal,
+        readRequestId: 'client-id',
+        cancellableRead: true,
+      }
+      const plain = remote.projectUIOpening(opts)
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: 'session-a',
+        method: 'projectUIOpening',
+        params: { surface: 'web', maxNodes: 0, maxBytes: 1024 },
+      })
+      socket.reply(requestId, { result: 'plain opening' }, 'session-a')
+      await expect(plain).resolves.toBe('plain opening')
+      if (methods?.includes(method)) return
+      const binding = remote.sessionReadCancellationBinding ?? Symbol()
+      await expect(remote.projectUIOpening(opts, { signal, binding })).rejects.toMatchObject(unavailable)
+      expect(socket.lastFrame().requestId).toBe(requestId)
+    },
+  )
+
+  it.each([
+    { ...sessionWorkerHello, sessionUIOpeningCancellation: true },
+    { ...sessionWorkerHello, workerKind: 'service', sessionUIOpeningCancellation: true },
+    { ...openingHello, workerKey: 'dedicated' },
+    { ...openingHello, sessionUIOpeningCancellation: false },
+    { ...openingHello, sessionUIOpeningCancellation: 'true' },
+    { ...openingHello, sessionUIOpeningCancellation: null },
+    { ...browseWorkerHello, sessionReadCancellationAdditional: [method] },
+  ])('rejects invalid opening capability %j', async (hello) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(hello))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+    expect(link.sessionReadCancellationMethods).toBeUndefined()
+  })
+
+  it('rejects a stale worker binding and a pre-cancelled opening without writing', async () => {
+    const previous = await setupBrowse(1, openingHello)
+    previous.socket.emit('close')
+    const { socket, remote, binding } = await setupBrowse(2, openingHello)
+    const reason = new Error('stopped before dispatch')
+    await expect(remote.projectUIOpening({}, { signal: AbortSignal.abort(reason), binding })).rejects.toBe(
+      reason,
+    )
+    await expect(
+      remote.projectUIOpening({}, { signal: new AbortController().signal, binding: previous.binding }),
+    ).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(1)
+  })
+
+  it('isolates cancelled A → B → A openings from patch, history, browse, runs and approvals', async () => {
+    const { socket, channel, remote, binding } = await setupBrowse(1, openingHello)
+    const concurrent = [
+      ['projectUIPatch', { after: 1 }],
+      ['projectUIHistory', { cut: 1, beforeIndex: 1 }],
+      ['run', { runId: 'turn' }],
+      ['decideApproval', { id: 'pending-approval', verdict: 'allow' }],
+    ] as const
+    const otherRequests = concurrent.map(([name, params]) => {
+      const result = channel.command(name, params)
+      return { requestId: socket.lastFrame().requestId, result }
+    })
+    const browse = remote.workspaceFiles('list', '', true, { signal: new AbortController().signal, binding })
+    otherRequests.push({ requestId: socket.lastFrame().requestId, result: browse })
+    const openings = ['A', 'B', 'A'].map((surface) => {
+      const controller = new AbortController()
+      const params = { surface, maxNodes: 4, maxBytes: 1024 }
+      const opts = { ...params, requestId: 'external', historyCutReader: 'reader', cancellableRead: true }
+      const result = remote.projectUIOpening(opts, { signal: controller.signal, binding })
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: 'session-a',
+        method: 'projectUIOpening',
+        params,
+        cancellableRead: true,
+      })
+      return { controller, requestId, result }
+    })
+    const [first, second, current] = openings
+    if (!first || !second || !current) throw new Error('expected three openings')
+    for (const { controller, requestId, result } of [first, second]) {
+      const reason = new Error('obsolete opening')
+      const rejected = expect(result).rejects.toBe(reason)
+      controller.abort(reason)
+      await rejected
+      expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
+    }
+    const followUp = remote.projectUIPatch(1)
+    const followUpId = socket.lastFrame().requestId
+    socket.reply(current.requestId, { result: 'current' }, 'session-a')
+    socket.reply(second.requestId, { result: 'late B' }, 'session-a')
+    socket.reply(first.requestId, { result: 'late A' }, 'session-a')
+    await expect(current.result).resolves.toBe('current')
+    const writes = socket.writes.length
+    current.controller.abort()
+    for (const { requestId } of otherRequests) socket.reply(requestId, { result: 'done' }, 'session-a')
+    await expect(Promise.all(otherRequests.map(({ result }) => result))).resolves.toEqual(
+      Array(5).fill('done'),
+    )
+    expect(socket.writes).toHaveLength(writes)
+    socket.reply(followUpId, { result: 'patch' }, 'session-a')
+    await expect(followUp).resolves.toBe('patch')
+  })
+
+  it.each(['close', 'interrupt', 'replace', 'disconnect'] as const)(
+    'retires an in-flight opening on %s',
+    async (operation) => {
+      const activity = vi.fn()
+      const connection = await setupBrowse(1, openingHello, activity)
+      const { socket, channel, remote, binding } = connection
+      const controller = new AbortController()
+      const access = { signal: controller.signal, binding }
+      const opening = remote.projectUIOpening({}, access)
+      const oldId = socket.lastFrame().requestId
+      const reason = {
+        close: 'session closed',
+        interrupt: 'session interrupted',
+        replace: 'worker session replaced',
+        disconnect: 'worker link closed',
+      }[operation]
+      const rejected = expect(opening).rejects.toThrow(reason)
+      let nextConnection = connection
+      if (operation === 'disconnect') {
+        socket.emit('close')
+        nextConnection = await setupBrowse(2, openingHello)
+      } else if (operation !== 'replace') {
+        if (operation === 'interrupt') {
+          socket.emit('data', encodeFrame({ kind: 'session.interrupted', sessionKey: 'session-a', reason }))
+          await rejected
+        }
+        const closed = channel.closeSession()
+        socket.reply(socket.lastFrame().requestId, { result: null }, 'session-a')
+        await closed
+      }
+      const { remote: next } =
+        operation === 'disconnect' ? nextConnection : await openBrowseSession(nextConnection, remote.key, 2)
+      await rejected
+      if (operation !== 'disconnect') {
+        expect(socket.writes.map((frame) => JSON.parse(String(frame)))).toContainEqual({
+          kind: 'session.read.cancel',
+          requestId: oldId,
+          sessionKey: 'session-a',
+        })
+      }
+      const sent = socket.writes.length
+      await expect(remote.projectUIOpening({}, access)).rejects.toMatchObject(unavailable)
+      if (operation === 'replace') await channel.closeSession()
+      controller.abort()
+      expect(socket.writes).toHaveLength(sent)
+      const nextBinding = next.sessionReadCancellationBinding ?? Symbol()
+      const nextOpening = next.projectUIOpening(
+        {},
+        { signal: new AbortController().signal, binding: nextBinding },
+      )
+      const nextId = nextConnection.socket.lastFrame().requestId
+      if (operation === 'disconnect') expect(nextId).toBe(oldId)
+      activity.mockClear()
+      socket.reply(oldId, { result: 'stale' }, 'session-a')
+      nextConnection.socket.reply(nextId, { result: 'new' }, 'session-a')
+      await expect(nextOpening).resolves.toBe('new')
+      expect(activity).toHaveBeenCalledTimes(operation === 'disconnect' ? 0 : 1)
+    },
+  )
+
+  it('preserves a replacement opened during cancellation of the closing channel', async () => {
+    const connection = await setupBrowse(1, openingHello)
+    const { socket, channel, remote, binding } = connection
+    const access = { signal: new AbortController().signal, binding }
+    const pending = remote.projectUIOpening({}, access)
+    const rejected = expect(pending).rejects.toThrow('session closed')
+    let reopened: ReturnType<typeof openBrowseSession> | undefined
+    socket.once('write', () => {
+      reopened = openBrowseSession(connection, remote.key, 2)
+    })
+    const closing = channel.closeSession()
+    await rejected
+    if (!reopened) throw new Error('replacement did not open')
+    const { remote: replacement } = await reopened
+    expect(socket.lastFrame().kind).toBe('session.open')
+    await closing
+    const opening = replacement.projectUIOpening({}, access)
+    socket.reply(socket.lastFrame().requestId, { result: 'replacement opening' }, replacement.key)
+    await expect(opening).resolves.toBe('replacement opening')
+  })
+
+  it('passes through revocation and worker refusal without retaining an opening', async () => {
+    const { socket, remote, binding } = await setupBrowse(1, openingHello)
+    const revoked = rpcError('CAPABILITY_DENIED')
+    const controller = new AbortController()
+    const first = remote.projectUIOpening({}, { signal: controller.signal, binding })
+    const firstId = socket.lastFrame().requestId
+    const cancelled = expect(first).rejects.toBe(revoked)
+    controller.abort(revoked)
+    await cancelled
+    expect(socket.lastFrame()).toEqual({
+      kind: 'session.read.cancel',
+      requestId: firstId,
+      sessionKey: 'session-a',
+    })
+
+    const secondController = new AbortController()
+    const second = remote.projectUIOpening({}, { signal: secondController.signal, binding })
+    const secondId = socket.lastFrame().requestId
+    const error = { code: 'DENIED', message: 'opening refused' }
+    socket.reply(secondId, { error }, 'session-a')
+    await expect(second).rejects.toEqual(error)
+    secondController.abort()
+    expect(socket.lastFrame().requestId).toBe(secondId)
+  })
+
+  it('drops a legacy opening when its channel is superseded without sending a cancellation control', async () => {
+    const connection = await setupBrowse()
+    const { socket, remote } = connection
+    const legacy = remote.projectUIOpening({ surface: 'web' })
+    const legacyId = socket.lastFrame().requestId
+    const rejected = expect(legacy).rejects.toThrow('worker session replaced')
+    const { remote: replacement } = await openBrowseSession(connection)
+    await rejected
+    const current = replacement.projectUIOpening({ surface: 'web' })
+    const currentId = socket.lastFrame().requestId
+    socket.reply(currentId, { result: 'replacement' }, 'session-a')
+    socket.reply(legacyId, { result: 'late' }, 'session-a')
+    await expect(current).resolves.toBe('replacement')
+    expect(socket.writes.map((frame) => JSON.parse(String(frame)).kind)).toEqual([
+      'session.open',
+      'command',
+      'session.open',
+      'command',
+    ])
+  })
+
+  it('times out and cancels a registered opening even if another opening succeeds', async () => {
+    vi.useFakeTimers()
+    const { socket, channel, remote, binding } = await setupBrowse(1, openingHello)
+    const access = { signal: new AbortController().signal, binding }
+    const timedOut = channel.projectUIOpening({}, access, 10)
+    const { requestId } = socket.lastFrame()
+    const rejected = expect(timedOut).rejects.toThrow('worker command projectUIOpening timed out')
+    const success = remote.projectUIOpening({}, access)
+    socket.reply(socket.lastFrame().requestId, { result: 'new opening' }, 'session-a')
+    await expect(success).resolves.toBe('new opening')
+    await vi.advanceTimersByTimeAsync(10)
+    await rejected
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
+    expect(vi.getTimerCount()).toBe(0)
+    socket.reply(requestId, { result: 'late' }, 'session-a')
+  })
+
+  it('writes the command before cancellation when abort reenters the write', async () => {
+    const { socket, remote, binding } = await setupBrowse(1, openingHello)
+    const controller = new AbortController()
+    const reason = new Error('cancelled during write')
+    socket.once('write', () => controller.abort(reason))
+    await expect(remote.projectUIOpening({}, { signal: controller.signal, binding })).rejects.toBe(reason)
+    const [request, cancel] = socket.writes.slice(1).map((frame) => JSON.parse(String(frame)))
+    expect(request).toMatchObject({ method: 'projectUIOpening', cancellableRead: true })
+    expect(cancel).toEqual({
+      kind: 'session.read.cancel',
+      requestId: request.requestId,
+      sessionKey: 'session-a',
+    })
+  })
+})
 
 describe('WorkerLink history cut readers', () => {
   const helloFrame = { ...sessionWorkerHello, historyCutReader: true }

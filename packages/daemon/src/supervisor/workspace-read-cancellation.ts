@@ -1,5 +1,7 @@
+import { addAbortListener } from 'node:events'
 import { rpcError } from '@agnes/protocol'
-import type { WorkerHello } from './frames.js'
+import type { SessionCommandFrame, WorkerHello } from './frames.js'
+import { encodeFrame } from './framing.js'
 
 export const workspaceReadModes = {
   'session.workspace.browse': { operation: 'list', browse: true },
@@ -8,7 +10,11 @@ export const workspaceReadModes = {
 } as const
 
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
-export type SessionReadCancellationMethod = WorkspaceFileReadMethod | 'session.workspace.changes'
+export const uiOpeningReadMethod = 'session.projectUIOpening'
+export type SessionReadCancellationMethod =
+  | WorkspaceFileReadMethod
+  | 'session.workspace.changes'
+  | typeof uiOpeningReadMethod
 
 export type WorkspaceChangesInput = {
   scope?: 'session' | 'turn'
@@ -19,6 +25,23 @@ export type WorkspaceChangesInput = {
 export type WorkspaceReadRequest =
   | [method: WorkspaceFileReadMethod, path: string]
   | [method: 'session.workspace.changes', input: WorkspaceChangesInput]
+
+export type SessionReadCancellationOptions = Readonly<{ signal: AbortSignal; binding: symbol }>
+export type CancellableWorkspaceRead = [
+  ...WorkspaceReadRequest,
+  cancellation: SessionReadCancellationOptions,
+  timeoutMs?: number,
+]
+
+export function workspaceReadCommand(
+  ...[method, input, { signal, binding }, timeoutMs]: CancellableWorkspaceRead
+) {
+  const command =
+    method === 'session.workspace.changes'
+      ? { method: 'workspaceChanges' as const, params: input }
+      : { method: 'workspaceFiles' as const, params: { ...workspaceReadModes[method], path: input } }
+  return { method, command, signal, binding, timeoutMs }
+}
 
 export const workspaceReadCancellationUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
@@ -35,7 +58,7 @@ export function workspaceReadCancellationMethod(
   return undefined
 }
 
-export function workspaceReadCancellationOffer(
+function workspaceReadCancellationOffer(
   hello: WorkerHello,
 ): readonly SessionReadCancellationMethod[] | undefined {
   const base = hello.sessionReadCancellation
@@ -48,9 +71,11 @@ export function workspaceReadCancellationOffer(
     base[0] === 'session.workspace.browse'
   const hasAdditional = Object.hasOwn(hello, 'sessionReadCancellationAdditional')
   const changes = Object.getOwnPropertyDescriptor(hello, 'sessionWorkspaceChangesCancellation')
-  if (changes && (!hasBrowse || changes.value !== true)) throw new Error('invalid worker hello')
+  const opening = Object.getOwnPropertyDescriptor(hello, 'sessionUIOpeningCancellation')
+  if ((changes && changes.value !== true) || (opening && opening.value !== true))
+    throw new Error('invalid worker hello')
   if (!hasBrowse) {
-    if (hasAdditional) throw new Error('invalid worker hello')
+    if (hasAdditional || changes || opening) throw new Error('invalid worker hello')
     return undefined
   }
 
@@ -69,5 +94,111 @@ export function workspaceReadCancellationOffer(
     }
   }
   if (changes) methods.push('session.workspace.changes')
+  if (opening) methods.push(uiOpeningReadMethod)
   return Object.freeze(methods)
+}
+
+export class WorkerReadCancellation {
+  private offered?: {
+    hello: WorkerHello
+    generation: WorkerHello['workerGeneration']
+    methods: readonly SessionReadCancellationMethod[]
+  }
+  binding: symbol | undefined
+
+  observe(frame: WorkerHello, hello: WorkerHello, first: boolean): void {
+    const methods = workspaceReadCancellationOffer(frame)
+    if (first && methods) this.offered = { hello, generation: frame.workerGeneration, methods }
+  }
+
+  admit(hello: WorkerHello): void {
+    if (this.offered?.hello === hello && this.offered.generation === hello.workerGeneration)
+      this.binding ??= Symbol()
+  }
+
+  get methods(): readonly SessionReadCancellationMethod[] | undefined {
+    return this.binding === undefined ? undefined : this.offered?.methods
+  }
+}
+
+export type CancellableReadOptions = {
+  signal: AbortSignal
+  isAdmitted: () => boolean
+  unavailable: () => unknown
+}
+
+type CancellableReadWaiter = {
+  sessionKey: string
+  resolve: (value: unknown) => void
+  reject: (error: unknown) => void
+  timer?: ReturnType<typeof setTimeout>
+  cancellableRead: true
+  cancelOnSessionEnd?: (error: unknown) => void
+  cleanup: () => void
+}
+
+/** Registers the wait before writing so synchronous cancellation follows its command. */
+export async function dispatchCancellableRead(
+  command: SessionCommandFrame,
+  { signal, isAdmitted, unavailable }: CancellableReadOptions,
+  port: {
+    register: (pending: CancellableReadWaiter) => void
+    reject: (error: unknown) => boolean
+    write: (frame: Buffer) => void
+    writable: () => boolean
+  },
+  timeoutMs?: number,
+): Promise<unknown> {
+  const frame = encodeFrame(command)
+  return new Promise((resolve, reject) => {
+    let sent = false
+    let cancelAfterWrite = false
+    const sendCancel = () => {
+      // Retiring an opening or private history binding still permits cancelling its own request.
+      const retires = command.historyCutReader || command.method === 'projectUIOpening'
+      if (retires ? !port.writable() : !isAdmitted()) return
+      try {
+        port.write(
+          encodeFrame({
+            kind: 'session.read.cancel',
+            requestId: command.requestId,
+            sessionKey: command.sessionKey,
+          }),
+        )
+      } catch {
+        // Local settlement is final even if the worker cannot receive its control frame.
+      }
+    }
+    const cancel = (error: unknown) => {
+      if (!port.reject(error)) return
+      if (sent) sendCancel()
+      else cancelAfterWrite = true
+    }
+    const listener = addAbortListener(signal, () => cancel(signal.reason))
+    const pending: CancellableReadWaiter = {
+      sessionKey: command.sessionKey,
+      resolve,
+      reject,
+      cancellableRead: true,
+      ...(command.historyCutReader ? { cancelOnSessionEnd: cancel } : {}),
+      cleanup: () => listener[Symbol.dispose](),
+    }
+    port.register(pending)
+    if (timeoutMs) {
+      pending.timer = setTimeout(
+        () => cancel(new Error(`worker command ${command.method} timed out`)),
+        timeoutMs,
+      )
+      pending.timer.unref()
+    }
+    try {
+      if (!isAdmitted()) throw unavailable()
+      signal.throwIfAborted()
+      port.write(frame)
+      sent = true
+      if (cancelAfterWrite) sendCancel()
+    } catch (error) {
+      port.reject(error)
+    }
+  })
 }
