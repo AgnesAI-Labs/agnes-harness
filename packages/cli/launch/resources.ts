@@ -66,6 +66,7 @@ const requiredWebAssets = [
   // （CSS mask 取不到图），所以它属于"必备"而不是"可选"。
   'brand-mark.png',
   'welcome-brand-mark.svg',
+  'schedules-empty.png',
 ] as const
 
 function webRoot(root: string): string | undefined {

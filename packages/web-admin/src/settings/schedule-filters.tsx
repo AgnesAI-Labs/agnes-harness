@@ -67,7 +67,7 @@ export function ScheduleFilters({
           onChange={(event) => onSearch(event.target.value)}
         />
       </Field>
-      <Field label={ux('taskStatus')}>
+      <Field label={ux('taskStatus')} data-filtered={value !== 'all'}>
         <SettingsPickerSelect
           data-testid="schedules-status-filter"
           aria-label={ux('taskStatus')}

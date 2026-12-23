@@ -289,6 +289,7 @@ it('updates an expanded history with its parent list while preserving loaded old
   })
   const host = await mount(createElement(SchedulesPage, { api: daemon, t }))
   await vi.waitFor(() => expect(host.querySelector('[data-testid="schedule-history-open"]')).not.toBeNull())
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="schedules-run-now"]')?.disabled).toBe(true)
   await click('schedule-history-open', host)
   await vi.waitFor(() => expect(host.textContent).toContain('Running output'))
   finished = true
@@ -296,6 +297,7 @@ it('updates an expanded history with its parent list while preserving loaded old
   await vi.waitFor(() =>
     expect(host.querySelector('[data-testid="schedules-outcome"]')?.getAttribute('data-outcome')).toBe('ran'),
   )
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="schedules-run-now"]')?.disabled).toBe(false)
   await vi.waitFor(() => expect(host.textContent).toContain('Finished output'))
   await click('schedule-records-more', host)
   await vi.waitFor(() => expect(host.textContent).toContain('Result 1'))
@@ -337,6 +339,13 @@ it('collects results, pages history, preserves saved instructions and persists h
   expect(host.querySelector('[data-testid="schedule-record-session"]')?.getAttribute('href')).toBe(
     '/?session=s1',
   )
+  const details = must(
+    host.querySelector<HTMLButtonElement>('[data-testid="schedule-record-details"] button[aria-expanded]'),
+    'saved instructions disclosure',
+  )
+  expect(details.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => details.click())
+  expect(details.getAttribute('aria-expanded')).toBe('true')
   expect(host.textContent).toContain('Original instructions')
   expect(host.textContent).toContain('4 s')
   await click('schedule-records-more', host)
@@ -569,14 +578,7 @@ it.each(['active', 'ended'] as const)(
     expect(items[3]?.textContent).toContain(ux('reason.previous_approval_expired'))
     expect(items[3]?.textContent).toContain(ux('needsAttention'))
     expect(items[3]?.querySelector('a')?.getAttribute('href')).toBe('/?session=r1')
-    // DOM behind the top alignment: the actions column is the row's direct child and the run history
-    // sits inside the copy column, so expanding it grows only that column. Layout itself is CSS.
-    const row = must(host.querySelector('[data-testid="schedules-row"]'), 'schedules-row')
-    expect(row.classList.contains('automation-row')).toBe(true)
-    if (status === 'active')
-      expect(must(row.querySelector('.agh-list-row-actions'), 'row actions').parentElement).toBe(row)
-    const copy = must(row.querySelector('.agh-list-row-copy'), 'row copy')
-    expect(copy.contains(must(row.querySelector('.automation-history'), 'run history'))).toBe(true)
+    expect(host.querySelector('[data-testid="schedules-enabled"]') !== null).toBe(status === 'active')
   },
 )
 
@@ -757,9 +759,13 @@ it('describes a schedule rule in words, and hosts its primary action where the p
   expect(describeSchedule({ after_seconds: 7200 }, t, words)).toBe('ruleAfter(hours(2))')
   const slot = document.createElement('div')
   document.body.append(slot)
-  const host = await mount(createElement(SchedulesPage, { api: api([standup]), t, actionsHost: slot }))
-  expect(slot.querySelector('[data-testid="schedules-new"]')).not.toBeNull()
-  expect(host.querySelector('[data-testid="schedules-new"]')).toBeNull()
+  const host = await mount(createElement(SchedulesPage, { api: api(), t, actionsHost: slot }))
+  const empty = must(host.querySelector('[data-testid="schedules-empty"]'), 'empty schedules')
+  expect(empty.textContent).toBe(t('schedulesEmpty'))
+  expect(empty.querySelector('img')?.getAttribute('alt')).toBe('')
+  expect(document.querySelectorAll('[data-testid="schedules-new"]')).toHaveLength(1)
+  await click('schedules-new', slot)
+  expect(document.querySelector('#schedules-editor')).not.toBeNull()
 })
 
 it('round-trips a task through the form and orders Agnes AI models first', () => {

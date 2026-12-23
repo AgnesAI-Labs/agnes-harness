@@ -365,11 +365,73 @@
   .home-page-action-slot:empty {
     display: none;
   }
+  .home-page[data-testid="home-page-automation"] {
+    max-width: calc(var(--chat-content-width) + 2 * var(--s24));
+  }
+  .home-page-body > .automation-panel:has(.automation-list-tools) {
+    gap: var(--s28);
+  }
+  .automation-list-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s16);
+  }
+  .automation-list-tools > .automation-filter-button.agh-btn {
+    margin-inline-start: auto;
+    border-radius: var(--radius-sm);
+  }
+  :is(.automation-list-tools, .schedule-inbox .schedule-records-toolbar) > .agh-segmented {
+    min-block-size: var(--s32);
+  }
+  :is(.automation-list-tools, .schedule-inbox .schedule-records-toolbar)
+    > .agh-segmented
+    > .agh-segmented-thumb {
+    border-radius: var(--radius-sm);
+  }
+  .automation-list-tools > .automation-toolbar,
+  .automation-list-tools > .automation-filter-panel {
+    flex-basis: 100%;
+    min-width: 0;
+  }
   .automation-panel {
     min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s16);
+  }
+  .home-page:has(.agh-push-root:not([hidden]) .agh-loadable[data-state="ready"] .automation-empty) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding-block-end: clamp(var(--s32), 14dvh, 8rem);
+  }
+  .home-page-body:has(.agh-loadable[data-state="ready"] .automation-empty) {
+    flex: 1;
+  }
+  .automation-panel > .agh-loadable[data-state="ready"]:has(.automation-empty),
+  .automation-panel > .agh-loadable[data-state="ready"] > .agh-loadable-content:has(.automation-empty) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .automation-panel .automation-empty {
+    align-self: center;
+    padding-block: 0;
+  }
+  .automation-empty .agh-empty-state-icon {
+    width: auto;
+    height: auto;
+    margin: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .automation-empty h3 {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: normal;
   }
   /* Records stack under the filter row that acts on them; without this grid the row and the
      first record (or the empty state) touch. */
@@ -386,15 +448,114 @@
     gap: var(--s8) var(--s12);
     min-width: 0;
   }
+  .schedule-records .schedule-records-toolbar {
+    justify-content: space-between;
+  }
+  .schedule-records :is(.schedule-records-toolbar, .schedule-receipt-actions) > .agh-btn,
+  .schedule-records .schedule-records-more.agh-btn {
+    border-radius: var(--radius-sm);
+  }
+  .schedule-records-note {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .schedule-inbox .schedule-records-note {
+    flex-basis: 100%;
+  }
+  .schedule-records .schedule-receipt-list {
+    display: grid;
+    gap: var(--s16);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .schedule-records .schedule-receipt {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--s16) var(--s12);
+    min-width: 0;
+    padding: var(--s16);
+    border: 0;
+    border-radius: var(--s24);
+    background: var(--agnes-bg-surface);
+  }
+  .automation-task-footer .schedule-receipt {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--agnes-line-subtle);
+  }
+  .schedule-receipt .schedule-receipt-success {
+    color: var(--agnes-status-success-text);
+    background: var(--agnes-status-success-bg);
+    border-color: transparent;
+  }
+  .schedule-receipt .schedule-receipt-unread {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    border-color: transparent;
+  }
+  .schedule-records .schedule-receipt::before {
+    content: none;
+  }
+  .schedule-records .schedule-receipt > .agh-list-row-icon {
+    display: flex;
+    width: 2.25rem;
+    height: 2.25rem;
+  }
+  .schedule-records .schedule-receipt > .agh-list-row-copy {
+    display: grid;
+    gap: var(--s4);
+  }
+  .schedule-records .schedule-receipt .agh-list-row-heading > h3 {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-semibold);
+  }
+  .schedule-records .schedule-receipt > .agh-list-row-copy > p {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-xs);
+  }
+  .schedule-records .schedule-receipt > .agh-list-row-copy > .schedule-receipt-summary {
+    margin-block-start: var(--s8);
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    white-space: pre-wrap;
+  }
+  .schedule-records .schedule-receipt-details {
+    margin-block-start: var(--s8);
+    border-top: 1px solid var(--agnes-line-subtle);
+  }
+  .schedule-receipt-actions {
+    grid-column: 2 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--s8);
+  }
+  .schedule-records .schedule-records-more {
+    justify-self: center;
+  }
+  .schedule-inbox-empty h3 {
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-body);
+    font-weight: var(--font-weight-regular);
+    letter-spacing: normal;
+  }
+  @media (max-width: 600px) {
+    .schedule-receipt-actions {
+      grid-column: 1 / -1;
+    }
+  }
   /* The list's own filters sit in an elevated card, so they read as one control rather than as loose page copy. */
   .automation-toolbar {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    align-items: end;
     flex-wrap: wrap;
-    gap: var(--s8) var(--s16);
+    gap: var(--s16);
     min-width: 0;
-    padding: var(--s8) var(--s12);
+    padding: var(--s16);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
@@ -406,21 +567,37 @@
   .automation-toolbar > :nth-child(2) {
     flex: 0 1 13rem;
   }
-  .automation-toolbar > .automation-toolbar-switch {
-    align-self: end;
-    margin-inline-start: auto;
-    min-block-size: var(--control-height);
+  .automation-toolbar > [data-filtered="true"] > .select-picker-trigger:not(:disabled) {
+    border-color: var(--agnes-brand-primary);
+    color: var(--agnes-brand-primary);
   }
-  .automation-toolbar-switch {
+  .automation-toolbar > [data-filtered="true"] .select-picker-chevron {
+    color: inherit;
+  }
+  .automation-toolbar > .automation-toolbar-switch {
     display: inline-flex;
     align-items: center;
     gap: var(--s8);
+    min-block-size: var(--control-height-form);
+    margin-inline-start: auto;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-sm);
     white-space: nowrap;
   }
-  /* Studio-grade empty state card: subtle radial ambient glow on an elevated card surface. */
-  .automation-panel .agh-empty-state {
+  @media (max-width: 600px) {
+    .automation-toolbar {
+      gap: var(--s12);
+      padding: var(--s12);
+    }
+    .automation-toolbar > .agh-field {
+      flex-basis: 100%;
+      max-width: none;
+    }
+    .automation-toolbar > .automation-toolbar-switch {
+      margin-inline-start: 0;
+    }
+  }
+  .automation-panel .agh-empty-state:not(.automation-empty, .schedule-inbox-empty) {
     box-sizing: border-box;
     max-width: none;
     padding: 3.5rem var(--s24);
@@ -439,9 +616,11 @@
     box-shadow: none;
   }
   .automation-panel .agh-list-row.automation-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--s24) var(--s12);
     min-width: 0;
-    align-items: flex-start;
-    gap: var(--s12);
     padding: var(--s16);
     border: 0;
     border-radius: var(--s24);
@@ -450,48 +629,64 @@
   .automation-task-list > .automation-row::before {
     content: none;
   }
+  .automation-row > .agh-list-row-icon {
+    width: 2.25rem;
+    height: 2.25rem;
+  }
   .automation-row > .agh-list-row-copy {
     display: grid;
     gap: var(--s4);
   }
   .automation-row .agh-list-row-heading > h3,
   .automation-row .agh-list-row-title {
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-body);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-semibold);
     line-height: 1.5;
   }
-  .automation-row .agh-list-row-copy > p {
+  .automation-row > .agh-list-row-copy > p {
     font-size: var(--font-size-xs);
     font-weight: var(--font-weight-regular);
     line-height: 1.5;
   }
-  .automation-panel .agh-list-row.automation-row > .agh-list-row-actions {
-    align-self: flex-start;
-    gap: var(--s8);
+  .automation-row > .agh-list-row-actions {
+    gap: var(--s12);
   }
-  .automation-run-action.agh-btn {
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-regular);
+  .automation-task-footer {
+    grid-column: 2 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s8) var(--s16);
+    min-width: 0;
   }
-  .automation-run-action.agh-btn:not(:disabled, [aria-disabled="true"]) {
+  .automation-task-footer > :is(.schedule-records, .agh-disclosure) {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+  .automation-task-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--s8) var(--s16);
+    margin-inline-start: auto;
+  }
+  .automation-history-action.agh-btn {
     color: var(--agnes-action-soft-text);
     background: var(--agnes-action-soft-bg);
     border-color: transparent;
   }
-  .automation-run-action.agh-btn:not(:disabled, [aria-disabled="true"], :focus-visible) {
-    box-shadow: none;
-  }
-  .automation-run-action.agh-btn:hover:not(:disabled, [aria-disabled="true"]) {
+  .automation-history-action.agh-btn:hover {
     background: var(--agnes-action-soft-hover);
   }
-  @media (max-width: 600px) {
+  @media (max-width: 767px) {
     .automation-panel .agh-list-row.automation-row {
-      flex-wrap: wrap;
+      grid-template-columns: minmax(0, 1fr) auto;
     }
-    .automation-panel .agh-list-row.automation-row > .agh-list-row-actions {
-      flex: 1 0 100%;
-      justify-content: flex-end;
-      flex-wrap: wrap;
+    .automation-task-footer {
+      grid-column: 1 / -1;
     }
   }
   .automation-control-feedback {
@@ -538,9 +733,16 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s8);
-    color: var(--agnes-text-secondary);
+    padding: var(--s4) var(--s8);
+    border-radius: var(--radius-full);
+    color: var(--agnes-status-success-text);
+    background: var(--agnes-status-success-bg);
     font-size: var(--font-size-xs);
     white-space: nowrap;
+  }
+  .automation-status[data-outcome="not-run"] {
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
   }
   .automation-note,
   .automation-dialog-lead {

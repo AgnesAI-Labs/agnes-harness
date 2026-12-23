@@ -31,6 +31,7 @@ export const FILES = new Set([
   // do not allow arbitrary .png files. Copy it from packages/web/public into the distribution alongside style.css.
   'brand-mark.png',
   'welcome-brand-mark.svg',
+  'schedules-empty.png',
   // The browser-tab icon: the brand mark in its own blue on an off-white tile, so it reads on
   // light and dark tab strips alike. The mask above is white-on-transparent and cannot serve as one.
   'favicon.png',
