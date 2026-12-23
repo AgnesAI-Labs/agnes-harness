@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { captureDaemonOwnerFile, observeDaemonOwnership } from './daemon-ownership-stamp.js'
 import { sqliteArtifactHistoryMarker } from './sqlite-artifact-history-stamp.js'
+import type { SnapshotReader } from './sqlite-explicit-continuation.js'
 import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import type { SqliteStorage, TableStore } from './storage-sqlite.js'
 
@@ -267,14 +268,23 @@ export function recoverableLedger(
   assemble: (
     db: DatabaseSync,
     retire: (e: unknown) => void,
-  ) => { storage: SqliteStorage; readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> },
+  ) => {
+    storage: SqliteStorage
+    readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker>
+    readExplicitContinuation: SnapshotReader
+  },
   closeOwned: () => Promise<void>,
-): { storage: SqliteStorage; artifactHistoryStamp(childKey: string): symbol | undefined } {
+): {
+  storage: SqliteStorage
+  artifactHistoryStamp(childKey: string): symbol | undefined
+  inspectExplicitContinuation: SnapshotReader
+} {
   let retireCurrent: ((error: unknown) => void) | undefined
   let current: SqliteStorage | undefined
   let readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> | undefined
   let historyStamp: { marker: string; stamp: symbol } | undefined
   let readArtifactMarker: ReturnType<typeof sqliteArtifactHistoryMarker> | undefined
+  let readExplicitContinuation: SnapshotReader | undefined
   let artifactStamps: { marker: string; keys: Map<string, symbol>; keyBytes: number } | undefined
   const path = file === ':memory:' ? file : canonicalFile(file)
   let generation = 0
@@ -297,6 +307,7 @@ export function recoverableLedger(
       readHistoryMarker = undefined
       historyStamp = undefined
       readArtifactMarker = undefined
+      readExplicitContinuation = undefined
       artifactStamps = undefined
       generation++
       memoryLost = file === ':memory:'
@@ -308,6 +319,7 @@ export function recoverableLedger(
       current = ledger.storage
       if (!closing) {
         readHistoryMarker = ledger.readHistoryMarker
+        readExplicitContinuation = ledger.readExplicitContinuation
         if (file !== ':memory:') readArtifactMarker = sqliteArtifactHistoryMarker(db)
       }
       return current
@@ -409,6 +421,7 @@ export function recoverableLedger(
       readHistoryMarker = undefined
       historyStamp = undefined
       readArtifactMarker = undefined
+      readExplicitContinuation = undefined
       artifactStamps = undefined
       if (closePromise) return closePromise
       closePromise = Promise.allSettled([
@@ -425,6 +438,18 @@ export function recoverableLedger(
     },
   }
   const originalScan = storage.scan
+  const inspectExplicitContinuation: SnapshotReader = (key) => {
+    const inspect = readExplicitContinuation
+    if (!inspect || Object.getOwnPropertyDescriptor(storage, 'scan')?.value !== originalScan) return 'unknown'
+    try {
+      // Only a normal ledger operation may reopen and initialize a connection after retirement.
+      assertCaptureComplete(path)
+      const result = inspect(key)
+      return inspect === readExplicitContinuation ? result : 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  }
   function artifactHistoryStamp(childKey: string): symbol | undefined {
     const readMarker = readArtifactMarker
     try {
@@ -458,5 +483,5 @@ export function recoverableLedger(
     }
     artifactStamps = undefined
   }
-  return { storage, artifactHistoryStamp }
+  return { storage, artifactHistoryStamp, inspectExplicitContinuation }
 }
