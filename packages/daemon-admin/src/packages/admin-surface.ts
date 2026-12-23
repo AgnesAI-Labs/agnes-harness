@@ -969,8 +969,12 @@ export function createAdminSurface(options: AdminSurfaceOptions) {
         const result = await options.invoke(name, body)
         if (
           !validatePackageAdminCall(method, 'result', result).ok ||
-          (method === '_agnes/v1/packages.catalog.list' &&
-            !validCatalogProjection(body as PackageCatalogListParams, result as PackageCatalogPage))
+          ((method === '_agnes/v1/packages.catalog.list' ||
+            method === '_agnes/v1/packages.catalog.refresh') &&
+            !validCatalogProjection(
+              body as Pick<PackageCatalogListParams, 'includeCommunity' | 'communityVersion'>,
+              result as PackageCatalogPage,
+            ))
         ) {
           error(response, 502, 'E_ADMIN_RESPONSE', '', responseCause(`result/${name}`))
           return true

@@ -56,6 +56,7 @@ export type {
   PackageCatalogGetParams,
   PackageCatalogListParams,
   PackageCatalogPage,
+  PackageCatalogRefreshParams,
   PackageCollectionSummary,
   PackageCommunityCompatibility,
   PackageCommunityProvides,

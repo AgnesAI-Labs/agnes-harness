@@ -11,6 +11,7 @@ import type {
   DaemonNotice,
   PackageCatalogGetParams,
   PackageCatalogListParams,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
@@ -37,6 +38,7 @@ import {
   METHODS,
   normalizeRpcError,
   type RpcError,
+  rpcError,
   validatePackageAdminCall,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
@@ -305,6 +307,31 @@ export function localPackageAdmin(
             : includeCommunity !== undefined && features.includes('packages.community-discovery.v1')
               ? { includeCommunity }
               : {}),
+        })
+        if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
+          throw new Error('The backend returned an invalid community catalog projection.')
+        return result
+      }
+      case 'catalog/refresh': {
+        const { communityVersion, profile } = params as PackageCatalogRefreshParams
+        const features = (await client.initialize()).features ?? []
+        if (!features.includes('packages.community-discovery.refresh.v1')) {
+          const denied = rpcError('CAPABILITY_DENIED')
+          throw Object.assign(new Error(denied.message), {
+            code: denied.code,
+            data: denied.data,
+            rpc: denied,
+          })
+        }
+        const version =
+          communityVersion === 3 && features.includes('packages.community-discovery.v3')
+            ? 3
+            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
+              ? 2
+              : undefined
+        const result = await client.packages.catalog.refresh({
+          profile,
+          ...(version !== undefined ? { communityVersion: version } : {}),
         })
         if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
           throw new Error('The backend returned an invalid community catalog projection.')

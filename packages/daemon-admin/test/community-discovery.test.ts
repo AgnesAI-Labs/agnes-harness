@@ -702,3 +702,177 @@ it('truncates declared collections with >64 valid members instead of dropping th
     '@acme/plug-0',
   ])
 })
+
+it('refreshes on demand with Cache-Control: no-cache, coalesces concurrent calls, enforces 10s cooldown, and preserves overrides', async () => {
+  fakeTimers()
+  const first = entry('https://github.com/example/plugin-1', '@example/plugin-1')
+  const added = entry('https://github.com/example/plugin-2', '@example/plugin-2')
+  const localOnly = entry('https://github.com/fork/local-only', '@example/local-only')
+  let plugins = [first]
+  let releaseConcurrent: (() => void) | undefined
+  let holdNext = false
+  const headersSeen: Array<Record<string, string>> = []
+  const { owner, directory, network } = await setup(
+    async (_url, init) => {
+      headersSeen.push(Object.fromEntries(new Headers(init?.headers).entries()))
+      if (holdNext) {
+        holdNext = false
+        await new Promise<void>((resolve) => {
+          releaseConcurrent = resolve
+        })
+      }
+      return Response.json(index(plugins))
+    },
+    { overrides: [localOnly] },
+  )
+  owner.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
+  expect(network).toHaveBeenCalledTimes(1)
+  expect(headersSeen[0]?.['cache-control']).toBeUndefined()
+  expect(owner.read().items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/local-only'])
+
+  plugins = [first, added]
+  const syncedAt = Date.parse(owner.read().lastSuccessAt ?? '')
+  await vi.advanceTimersByTimeAsync(Math.max(0, syncedAt + 9_999 - Date.now()))
+  const cooled = await owner.refresh()
+  expect(network).toHaveBeenCalledTimes(1)
+  expect(cooled.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/local-only'])
+
+  await vi.advanceTimersByTimeAsync(Math.max(1, syncedAt + 10_000 - Date.now()))
+  const refreshTime = Date.now()
+  holdNext = true
+  const p1 = owner.refresh()
+  const p2 = owner.refresh()
+  expect(network).toHaveBeenCalledTimes(2)
+  releaseConcurrent?.()
+  const [r1, r2] = await Promise.all([p1, p2])
+  expect(headersSeen[1]?.['cache-control']).toBe('no-cache')
+  expect(r1.items.map((item) => item.id)).toEqual([
+    '@example/plugin-1',
+    '@example/plugin-2',
+    '@example/local-only',
+  ])
+  expect(r2).toEqual(r1)
+  expect(Date.parse(r1.nextAttemptAt ?? '')).toBeGreaterThanOrEqual(refreshTime + 6 * 3600_000)
+  const persisted = JSON.parse(await readFile(join(directory, 'community-discovery-cache.json'), 'utf8'))
+  expect(persisted.snapshot.items.map((item: { id: string }) => item.id)).toEqual([
+    '@example/plugin-1',
+    '@example/plugin-2',
+  ])
+})
+
+it('bypasses ordinary error backoff on manual refresh, respects rate-limit retryAt across restart, and stays fail-closed when disabled', async () => {
+  fakeTimers()
+  const first = entry('https://github.com/example/plugin-1', '@example/plugin-1')
+  const recovered = entry('https://github.com/example/plugin-2', '@example/plugin-2')
+  let mode: 'ok' | 'network' | 'invalid-data' | 'rate-limit' | 'recovered' = 'ok'
+  const { owner, directory, network } = await setup(async () => {
+    if (mode === 'network') return new Response('', { status: 503 })
+    if (mode === 'invalid-data') return new Response('not JSON')
+    if (mode === 'rate-limit') return new Response('', { status: 429, headers: { 'retry-after': '120' } })
+    return Response.json(index(mode === 'recovered' ? [first, recovered] : [first]))
+  })
+  owner.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  await vi.waitFor(() => expect(owner.read().state).toBe('ready'))
+
+  await vi.advanceTimersByTimeAsync(10_000)
+  mode = 'network'
+  const failedNet = await owner.refresh()
+  expect(failedNet).toMatchObject({ state: 'failed', error: 'network' })
+  expect(failedNet.items.map((item) => item.id)).toEqual(['@example/plugin-1'])
+
+  mode = 'invalid-data'
+  const failedData = await owner.refresh()
+  expect(failedData).toMatchObject({ state: 'failed', error: 'invalid-data' })
+  expect(failedData.items.map((item) => item.id)).toEqual(['@example/plugin-1'])
+
+  mode = 'recovered'
+  const afterRecovery = await owner.refresh()
+  expect(afterRecovery).toMatchObject({ state: 'ready', error: null })
+  expect(afterRecovery.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/plugin-2'])
+
+  await vi.advanceTimersByTimeAsync(10_000)
+  mode = 'rate-limit'
+  const limited = await owner.refresh()
+  expect(limited).toMatchObject({ state: 'failed', error: 'rate-limit' })
+  expect(limited.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/plugin-2'])
+  const callsAtLimit = network.mock.calls.length
+
+  mode = 'recovered'
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect((await owner.refresh()).error).toBe('rate-limit')
+  expect(network).toHaveBeenCalledTimes(callsAtLimit)
+
+  await owner.close()
+  const reopenedNetwork = vi.fn<typeof fetch>(async () => Response.json(index([first, recovered])))
+  const reopened = await openCommunityDiscovery({ directory, fetch: reopenedNetwork, random: () => 0 })
+  owners.push(reopened)
+  expect((await reopened.refresh()).error).toBe('rate-limit')
+  expect(reopenedNetwork).not.toHaveBeenCalled()
+
+  await vi.advanceTimersByTimeAsync(60_000)
+  const unblocked = await reopened.refresh()
+  expect(unblocked).toMatchObject({ state: 'ready', error: null })
+  expect(reopenedNetwork).toHaveBeenCalledTimes(1)
+
+  for (const config of [{ enabled: false }, { topics: ['secret-topic'] }]) {
+    const disabled = await setup(async () => Response.json(index()), config)
+    const result = await disabled.owner.refresh()
+    expect(disabled.network).not.toHaveBeenCalled()
+    expect(result.state).toBe('disabled')
+  }
+})
+
+it('does not wedge manual refresh on a backward wall-clock jump and aligns in-memory rate-limit backoff with nextAttemptAt', async () => {
+  const first = entry('https://github.com/example/plugin-1', '@example/plugin-1')
+  const added = entry('https://github.com/example/plugin-2', '@example/plugin-2')
+  let clock = 1_700_000_000_000
+  let mode: 'first' | 'added' | 'network' | 'rate-limit-short' = 'first'
+  const directory = await mkdtemp(join(tmpdir(), 'agh-community-'))
+  directories.push(directory)
+  const network = vi.fn<typeof fetch>(async () => {
+    if (mode === 'network') return new Response('', { status: 503 })
+    if (mode === 'rate-limit-short')
+      return new Response('', { status: 429, headers: { 'retry-after': '60' } })
+    return Response.json(index(mode === 'added' ? [first, added] : [first]))
+  })
+  const owner = await openCommunityDiscovery({
+    directory,
+    fetch: network,
+    now: () => clock,
+    random: () => 0,
+  })
+  owners.push(owner)
+
+  const initial = await owner.refresh()
+  expect(initial.items.map((item) => item.id)).toEqual(['@example/plugin-1'])
+  expect(network).toHaveBeenCalledTimes(1)
+
+  mode = 'added'
+  clock -= 60_000
+  const afterClockJump = await owner.refresh()
+  expect(network).toHaveBeenCalledTimes(2)
+  expect(afterClockJump.items.map((item) => item.id)).toEqual(['@example/plugin-1', '@example/plugin-2'])
+
+  clock += 10_000
+  mode = 'network'
+  await owner.refresh()
+  mode = 'rate-limit-short'
+  const limited = await owner.refresh()
+  expect(limited).toMatchObject({ state: 'failed', error: 'rate-limit' })
+  const callsAtLimit = network.mock.calls.length
+  const nextAttemptMs = Date.parse(limited.nextAttemptAt ?? '')
+  expect(nextAttemptMs).toBe(clock + 300_000)
+
+  mode = 'added'
+  clock += 120_000
+  expect((await owner.refresh()).error).toBe('rate-limit')
+  expect(network).toHaveBeenCalledTimes(callsAtLimit)
+
+  clock = nextAttemptMs
+  const recovered = await owner.refresh()
+  expect(recovered).toMatchObject({ state: 'ready', error: null })
+  expect(network).toHaveBeenCalledTimes(callsAtLimit + 1)
+})

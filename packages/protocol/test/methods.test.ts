@@ -314,6 +314,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/plugins.candidates.approve',
         '_agnes/v1/plugins.candidates.reject',
         '_agnes/v1/packages.catalog.list',
+        '_agnes/v1/packages.catalog.refresh',
         '_agnes/v1/packages.disable',
         '_agnes/v1/packages.docs.get',
         '_agnes/v1/packages.enable',

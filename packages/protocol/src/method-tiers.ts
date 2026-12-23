@@ -60,6 +60,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/plugins.candidates.approve': 'admin',
   '_agnes/v1/plugins.candidates.reject': 'admin',
   '_agnes/v1/packages.catalog.list': 'admin',
+  '_agnes/v1/packages.catalog.refresh': 'admin',
   '_agnes/v1/packages.catalog.get': 'admin',
   '_agnes/v1/packages.provenance': 'admin',
   '_agnes/v1/packages.docs.get': 'admin',

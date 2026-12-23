@@ -158,6 +158,8 @@ export async function initializeRuntime(
                 ? {
                     community: (profile: string) =>
                       profile === o.profile.name ? community.read() : undefined,
+                    refreshCommunity: (profile: string) =>
+                      profile === o.profile.name ? community.refresh() : Promise.resolve(undefined),
                     ...(typeof AGNES_VERSION === 'string' ? { agnesVersion: AGNES_VERSION } : {}),
                   }
                 : {}),
