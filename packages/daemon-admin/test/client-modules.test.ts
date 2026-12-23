@@ -279,102 +279,119 @@ function webArtifact(packageId: string, revision: string, disabled = false) {
 }
 
 describe('client module immutable snapshots', () => {
-  it('serves the session generation roster and assets after the installed plugin is removed', async () => {
-    const f = fixture(),
-      row = await archivedFixture(f, [
-        {
-          entry: './dist/index.js',
-          intelligentComponents: [
+  it.each(['same', 'different'])(
+    'serves the session generation roster and assets after removal with %s archive revisions',
+    async (revisions) => {
+      const f = fixture()
+      const client: ClientContribution = {
+        entry: './dist/index.js',
+        intelligentComponents: [
+          {
+            kind: '@acme/panel/diff@1',
+            propsSchema: { type: 'object' },
+            maxPropsBytes: 256,
+            fallback: 'Use the preset table.',
+            accessibility: { label: 'Differences', keyboard: true },
+          },
+        ],
+      }
+      const row = await archivedFixture(f, [client])
+      const store = new RuntimeGenerationSnapshotStore(f.root)
+      const archive = (pkg: InstalledPackage, generation: number) =>
+        store.create(
+          archivedArtifact(pkg),
+          [
             {
-              kind: '@acme/panel/diff@1',
-              propsSchema: { type: 'object' },
-              maxPropsBytes: 256,
-              fallback: 'Use the preset table.',
-              accessibility: { label: 'Differences', keyboard: true },
+              generation,
+              trusted: true,
+              snapshot: {
+                snapshotId: pkg.entry.integrity,
+                integrity: pkg.entry.integrity,
+                profile: 'local-dev',
+                packageId: pkg.id,
+                version: pkg.entry.version,
+                source: pkg.entry.source,
+                treeIntegrity: hashDirectory(f.packageDirectory, { exclude: [] }),
+                capabilityHash: pkg.capabilityHash,
+                directory: f.packageDirectory,
+                contributions: pkg.contributions,
+              },
             },
           ],
-        },
-      ])
-    const store = new RuntimeGenerationSnapshotStore(f.root)
-    const snapshot = store.create(
-      archivedArtifact(row),
-      [
-        {
-          generation: 1,
-          trusted: true,
-          snapshot: {
-            snapshotId: row.entry.integrity,
-            integrity: row.entry.integrity,
-            profile: 'local-dev',
-            packageId: row.id,
-            version: '1.0.0',
-            source: row.entry.source,
-            treeIntegrity: hashDirectory(f.packageDirectory, { exclude: [] }),
-            capabilityHash: row.capabilityHash,
-            directory: f.packageDirectory,
-            contributions: row.contributions,
-          },
-        },
-      ],
-      'test',
-    )
-    store.pin('old-session', snapshot.id, [])
-    const another = store.create(decodeRuntimeTargetArtifact(snapshot.artifact), snapshot.sources, 'test')
-    store.pin('other-session', another.id, [])
-    rmSync(f.packageDirectory, { recursive: true })
-    const empty: InstalledInventory = { profile: 'local-dev', hash: 'empty', packages: [] }
-    const registry = createClientModuleRegistry({ snapshotDirectory: () => f.snapshots })
-    try {
-      const input = {
-        profile: 'local-dev',
-        profileDirectory: f.root,
-        inventory: empty,
-        actual: async () => undefined,
-        refreshInventory: async () => empty,
-      }
-      const [roster, currentRoster, otherRoster] = await Promise.all([
-        registry.list({ ...input, sessionId: 'old-session' }),
-        registry.list(input),
-        registry.list({ ...input, sessionId: 'other-session' }),
-      ])
-      expect(currentRoster.modules).toEqual([])
-      expect(roster.rows?.[0]?.binding?.availability).toBe('history-only')
-      expect(roster.modules).toEqual([])
-      const renderer = roster.rows?.[0]
-      expect(renderer).toMatchObject({
-        intelligentComponents: [{ kind: '@acme/panel/diff@1' }],
-        rendererDataUrl: expect.stringContaining(`/plugins/generations/${snapshot.id}/`),
-      })
-      expect(renderer).not.toHaveProperty('entryUrl')
-      expect(renderer).not.toHaveProperty('styleUrls')
-      expect(renderer).not.toHaveProperty('documentAdmission')
-      expect(otherRoster.revision).not.toBe(roster.revision)
-      expect(otherRoster.rows?.[0]?.rendererDataUrl).toContain(`/plugins/generations/${another.id}/`)
-      const path = renderer?.rendererDataUrl?.split('?')[0]
-      if (!path) throw new Error('missing generation renderer data URL')
-      expect(await registry.read({ ...input, path, purpose: 'document' })).toEqual({ found: false })
-      const asset = await registry.read({ ...input, path, purpose: 'isolated-component' })
-      expect(asset.found).toBe(true)
-      if (asset.found) expect(Buffer.from(asset.base64, 'base64').toString()).toContain('"v1"')
-      const archived = join(snapshot.sources[0]!.snapshot.directory, 'dist', 'index.js')
-      const saved = readFileSync(archived)
+          'test',
+        )
+      const snapshot = archive(row, 1)
+      store.pin('old-session', snapshot.id, [])
+      const originalSource = 'export const value = "v1"\n'
+      const otherSource = revisions === 'same' ? originalSource : 'export const value = "v2"\n'
+      if (revisions === 'different') writeFileSync(join(f.packageDirectory, 'dist', 'index.js'), otherSource)
+      const another =
+        revisions === 'same'
+          ? store.create(decodeRuntimeTargetArtifact(snapshot.artifact), snapshot.sources, 'test')
+          : archive(await archivedFixture(f, [client]), 2)
+      store.pin('other-session', another.id, [])
+      rmSync(f.packageDirectory, { recursive: true })
+      const empty: InstalledInventory = { profile: 'local-dev', hash: 'empty', packages: [] }
+      const registry = createClientModuleRegistry({ snapshotDirectory: () => f.snapshots })
       try {
-        writeFileSync(archived, 'tampered after the roster was read')
-        expect((await registry.list({ ...input, sessionId: 'old-session' })).rows).toEqual([])
-        expect(await registry.read({ ...input, path, purpose: 'isolated-component' })).toEqual({
-          found: false,
+        const input = {
+          profile: 'local-dev',
+          profileDirectory: f.root,
+          inventory: empty,
+          actual: async () => undefined,
+          refreshInventory: async () => empty,
+        }
+        const [roster, currentRoster, otherRoster] = await Promise.all([
+          registry.list({ ...input, sessionId: 'old-session' }),
+          registry.list(input),
+          registry.list({ ...input, sessionId: 'other-session' }),
+        ])
+        expect(currentRoster.modules).toEqual([])
+        expect(roster.rows?.[0]?.binding?.availability).toBe('history-only')
+        expect(roster.modules).toEqual([])
+        const renderer = roster.rows?.[0]
+        expect(renderer).toMatchObject({
+          intelligentComponents: [{ kind: '@acme/panel/diff@1' }],
+          rendererDataUrl: expect.stringContaining(`/plugins/generations/${snapshot.id}/`),
         })
+        expect(renderer).not.toHaveProperty('entryUrl')
+        expect(renderer).not.toHaveProperty('styleUrls')
+        expect(renderer).not.toHaveProperty('documentAdmission')
+        expect(otherRoster.revision).not.toBe(roster.revision)
+        expect(otherRoster.rows?.[0]?.rendererDataUrl).toContain(`/plugins/generations/${another.id}/`)
+        const path = renderer?.rendererDataUrl?.split('?')[0]
+        const otherPath = otherRoster.rows?.[0]?.rendererDataUrl?.split('?')[0]
+        const archiveDirectory = snapshot.sources[0]?.snapshot.directory
+        if (!path || !otherPath || !archiveDirectory) throw new Error('missing generation fixture')
+        expect(await registry.read({ ...input, path, purpose: 'document' })).toEqual({ found: false })
+        const readRenderer = (path: string) =>
+          registry.read({ ...input, path, purpose: 'isolated-component' })
+        const rendererBytes = (source: string) => ({
+          found: true,
+          base64: Buffer.from(source).toString('base64'),
+        })
+        expect(await readRenderer(path)).toEqual(rendererBytes(originalSource))
+        const archived = join(archiveDirectory, 'dist', 'index.js')
+        const saved = readFileSync(archived)
+        try {
+          writeFileSync(archived, 'tampered after the roster was read')
+          expect((await registry.list({ ...input, sessionId: 'old-session' })).rows).toEqual([])
+          expect(await readRenderer(path)).toEqual({ found: false })
+          expect(await readRenderer(otherPath)).toEqual(rendererBytes(otherSource))
+        } finally {
+          writeFileSync(archived, saved)
+        }
+        expect((await registry.list({ ...input, sessionId: 'old-session' })).rows).toHaveLength(1)
+        expect(await readRenderer(path)).toEqual(rendererBytes(originalSource))
+        expect((await registry.list(input)).modules).toEqual([])
+        store.releaseSession('old-session')
+        expect(await readRenderer(path)).toEqual({ found: false })
+        expect(await readRenderer(otherPath)).toEqual(rendererBytes(otherSource))
       } finally {
-        writeFileSync(archived, saved)
+        registry.close()
       }
-      expect((await registry.list({ ...input, sessionId: 'old-session' })).rows).toHaveLength(1)
-      expect((await registry.list(input)).modules).toEqual([])
-      store.releaseSession('old-session')
-      expect(await registry.read({ ...input, path, purpose: 'isolated-component' })).toEqual({ found: false })
-    } finally {
-      registry.close()
-    }
-  })
+    },
+  )
 
   it('never exposes current-installation session intelligentComponents rows to an unpinned legacy session', async () => {
     const f = fixture()
@@ -858,6 +875,7 @@ describe('client module immutable snapshots', () => {
     expect(await refused).toEqual({ found: false })
     expect(revoked.modules).toEqual([])
     expect(revoked.statuses).toEqual([])
+    expect(existsSync(join(files.snapshots, row.id, row.entry.integrity))).toBe(false)
     expect(
       await registry.read({
         ...input,
@@ -1316,60 +1334,69 @@ describe('client module immutable snapshots', () => {
     registry.close()
   })
 
-  it('retains a disabled/deleted client snapshot while desired or lastGood references it', async () => {
+  it('keeps disabled or deleted client bytes through the last artifact reference and grace period', async () => {
     const files = fixture()
     const row = installed({ directory: files.packageDirectory })
     const enabledArtifact = webArtifact(row.id, row.entry.integrity)
     const disabledArtifact = webArtifact(row.id, row.entry.integrity, true)
-    let refs: { desired?: typeof enabledArtifact; lastGood?: typeof enabledArtifact } = {
+    let refs: {
+      desired?: typeof enabledArtifact
+      previous?: typeof enabledArtifact
+      lastGood?: typeof enabledArtifact
+    } = {
       desired: enabledArtifact,
       lastGood: enabledArtifact,
     }
+    let now = new Date('2026-09-18T00:00:00.000Z')
+    let current = inventory(row)
     const registry = createClientModuleRegistry({
       snapshotDirectory: () => files.snapshots,
-      retentionMs: 1,
+      clock: () => now,
+      retentionMs: 1_000,
       runtimeArtifacts: () => refs,
     })
-    const input = {
+    const input = () => ({
       profile: 'local-dev',
       profileDirectory: files.root,
-      inventory: inventory(row),
+      inventory: current,
       actual: async () => undefined,
-      refreshInventory: async () => inventory(row),
-    }
-    const first = await registry.list(input)
-    const module = first.modules[0]
-    if (!module) throw new Error('missing initial module')
-    refs = { desired: disabledArtifact, lastGood: disabledArtifact }
-    const disabled = installed({ directory: files.packageDirectory, enabled: false })
-    expect((await registry.list({ ...input, inventory: inventory(disabled) })).modules).toEqual([])
-    expect(
-      await registry.read({
-        ...input,
-        inventory: { ...inventory(disabled), packages: [] },
-        path: module.entryUrl,
+      refreshInventory: async () => current,
+    })
+    const bytes = join(files.snapshots, row.id, row.entry.integrity, 'dist', 'index.js')
+    const emptyArtifact = encodeRuntimeTargetArtifact(
+      buildRuntimeTarget({
+        rows: [],
+        resources: { mcp: [], skills: {} },
+        resourceRevision: 'c'.repeat(64),
+        compositeRevision: 'd'.repeat(64),
       }),
-    ).toEqual({ found: false })
-    refs = {
-      desired: encodeRuntimeTargetArtifact(
-        buildRuntimeTarget({
-          rows: [],
-          resources: { mcp: [], skills: {} },
-          resourceRevision: 'c'.repeat(64),
-          compositeRevision: 'd'.repeat(64),
-        }),
-      ),
+    )
+    try {
+      const {
+        modules: [module],
+      } = await registry.list(input())
+      if (!module) throw new Error('missing initial module')
+      refs = { desired: disabledArtifact, lastGood: disabledArtifact }
+      current = inventory({ ...row, enabled: false })
+      expect((await registry.list(input())).modules).toEqual([])
+      refs = { desired: emptyArtifact, previous: disabledArtifact }
+      current = { ...current, packages: [] }
+      now = new Date('2026-09-18T00:00:05.000Z')
+      expect(await registry.read({ ...input(), path: module.entryUrl })).toEqual({ found: false })
+      expect(existsSync(bytes)).toBe(true)
+
+      refs = { desired: emptyArtifact }
+      await registry.list(input())
+      now = new Date('2026-09-18T00:00:05.999Z')
+      await registry.list(input())
+      expect(existsSync(bytes)).toBe(true)
+      now = new Date('2026-09-18T00:00:06.000Z')
+      await registry.list(input())
+      expect(existsSync(bytes)).toBe(false)
+      expect(await registry.read({ ...input(), path: module.entryUrl })).toEqual({ found: false })
+    } finally {
+      registry.close()
     }
-    await registry.list({ ...input, inventory: inventory(disabled) })
-    await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(
-      await registry.read({
-        ...input,
-        inventory: { ...inventory(disabled), packages: [] },
-        path: module.entryUrl,
-      }),
-    ).toEqual({ found: false })
-    registry.close()
   })
 
   it('copies relative dynamic imports into the same immutable snapshot', async () => {
@@ -1933,28 +1960,50 @@ describe('client module immutable snapshots', () => {
         integrity: `sha256-${'9'.repeat(64)}`,
       })
       const registry = createClientModuleRegistry({ snapshotDirectory: () => files.snapshots })
-      const result = await registry.list({
+      const previous = installed({ directory: files.packageDirectory, integrity: `sha256-${'0'.repeat(64)}` })
+      const previousInput = {
         profile: 'local-dev',
         profileDirectory: files.root,
-        inventory: { ...inventory(row), packages: [row, ...(companion ? [other] : [])] },
+        inventory: inventory(previous),
         actual: async () => undefined,
-        refreshInventory: async () => {
-          // The identity change is observed after the complete batch is copied, including packages
-          // later in the roster. Every published package must still pass this final verification.
-          if (companion)
-            expect(
-              existsSync(join(files.snapshots, 'acme/second', other.entry.integrity, 'dist/index.js')),
-            ).toBe(true)
-          return { ...inventory(changed), packages: [changed, ...(companion ? [other] : [])] }
-        },
-      })
-      expect(result.modules.map((module) => module.packageId)).toEqual(companion ? ['acme/second'] : [])
-      expect(result.statuses.find((status) => status.packageId === row.id)).toMatchObject({
-        state: 'blocked',
-        reason: 'resources-invalid',
-      })
-      expect(existsSync(join(files.snapshots, 'acme/panel', row.entry.integrity))).toBe(false)
-      registry.close()
+        refreshInventory: async () => inventory(previous),
+      }
+      try {
+        if (companion)
+          expect((await registry.list(previousInput)).modules[0]?.revision).toBe(previous.entry.integrity)
+        const result = await registry.list({
+          ...previousInput,
+          inventory: { ...inventory(row), packages: [row, ...(companion ? [other] : [])] },
+          refreshInventory: async () => {
+            // The identity change is observed after the complete batch is copied, including packages
+            // later in the roster. Every published package must still pass this final verification.
+            if (companion)
+              expect(
+                existsSync(join(files.snapshots, 'acme/second', other.entry.integrity, 'dist/index.js')),
+              ).toBe(true)
+            return { ...inventory(changed), packages: [changed, ...(companion ? [other] : [])] }
+          },
+        })
+        expect(result.modules.map((module) => module.packageId)).toEqual(companion ? ['acme/second'] : [])
+        expect(result.statuses.find((status) => status.packageId === row.id)).toMatchObject({
+          state: 'blocked',
+          reason: 'resources-invalid',
+        })
+        expect(existsSync(join(files.snapshots, 'acme/panel', row.entry.integrity))).toBe(false)
+        const saved = JSON.parse(readFileSync(join(files.snapshots, '_client-modules.json'), 'utf8'))
+        if (companion) {
+          expect(saved.packages[row.id].retained).toEqual([
+            { revision: previous.entry.integrity, expiresAt: expect.any(String) },
+          ])
+          expect(Object.keys(saved.packages[row.id].declarations)).toEqual([previous.entry.integrity])
+          expect(saved.packages[row.id]).not.toHaveProperty('current')
+          expect((await registry.list(previousInput)).modules[0]?.revision).toBe(previous.entry.integrity)
+        } else {
+          expect(saved.packages).not.toHaveProperty(row.id)
+        }
+      } finally {
+        registry.close()
+      }
     },
   )
 
