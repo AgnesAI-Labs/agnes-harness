@@ -1311,22 +1311,36 @@ describe('methods (I1 set)', () => {
   })
 
   it('list pages SessionMeta and accepts an optional query', () => {
-    expect(validateMethod('_agnes/v1/session.list', 'params', {}).ok).toBe(true)
-    expect(
-      validateMethod('_agnes/v1/session.list', 'params', {
-        q: { cwd: '/work', prefix: 'x', text: 'hello' },
-        cursor: 'c1',
-        limit: 20,
-      }).ok,
-    ).toBe(true)
-    // The legacy and sidebar shapes share a union; invalid input is rejected at that boundary.
-    expect(validateMethod('_agnes/v1/session.list', 'params', { limit: 0 }).ok).toBe(false)
     const sidebar = { groupId: 'unassigned' }
-    expect(validateMethod('_agnes/v1/session.list', 'params', { sidebar, limit: 5 }).ok).toBe(true)
+    const exact = { exactSessionId: 's' }
     for (const input of [
+      {},
+      { q: {}, cursor: '' },
+      { q: { cwd: '/work', prefix: 'x', text: 'hello' }, cursor: 'c1', limit: 20, includePromptTitles: true },
+      { sidebar, limit: 5 },
+      { q: exact },
+      { q: exact, limit: 1, includePromptTitles: false },
+      { q: { exactSessionId: 's'.repeat(512) }, limit: 500, includePromptTitles: true },
+    ])
+      expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(true)
+    for (const input of [
+      { limit: 0 },
       { sidebar, limit: 0 },
       { sidebar, limit: 6 },
       { sidebar, q: { cwd: '/work' } },
+      { sidebar, q: exact },
+      { q: { exactSessionId: '' } },
+      { q: { exactSessionId: 's'.repeat(513) } },
+      { q: { exactSessionId: 1 } },
+      { q: exact, limit: 0 },
+      { q: exact, limit: 501 },
+      { q: exact, cursor: '' },
+      { q: exact, cursor: 'c1' },
+      { q: { ...exact, cwd: '' } },
+      { q: { ...exact, prefix: '' } },
+      { q: { ...exact, text: '' } },
+      { q: { ...exact, unknown: true } },
+      { q: exact, unknown: true },
     ])
       expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(false)
     const meta = {

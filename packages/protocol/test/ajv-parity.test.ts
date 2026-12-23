@@ -5504,22 +5504,27 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     note: 'one page row of session.list; lastSeq/generation boundaries and the five required fields',
   },
   SessionListParams: {
-    valid: {
-      q: { cwd: '/work', prefix: 'x', text: 'hello' },
-      cursor: 'c1',
-      limit: 20,
-      includePromptTitles: true,
-    },
+    valid: { q: { exactSessionId: rep(512) }, limit: 500, includePromptTitles: true },
     invalid: [
       { limit: 0 }, // boundary: one below minimum:1
       { limit: 501 }, // boundary: one above maximum:500
       { cursor: rep(4097) }, // boundary: maxLength:4096
+      { q: { exactSessionId: '' } },
+      { q: { exactSessionId: rep(513) } },
+      { q: { exactSessionId: null } },
+      { q: { exactSessionId: 's' }, cursor: '' },
+      { q: { exactSessionId: 's' }, cursor: 'c1' },
+      { q: { exactSessionId: 's', cwd: '/work' } },
+      { q: { exactSessionId: 's', prefix: 'x' } },
+      { q: { exactSessionId: 's', text: 'hello' } },
+      { q: { exactSessionId: 's', unknown: true } },
+      { sidebar: { groupId: 'unassigned' }, q: { exactSessionId: 's' } },
       { sidebar: { groupId: 'unassigned' }, q: {} },
       { sidebar: { groupId: 'unassigned' }, limit: 6 },
       { includePromptTitles: 'true' },
       { sidebar: { groupId: 'unassigned' }, includePromptTitles: true },
     ],
-    note: 'every field is optional; the three boundaries are limit range and cursor length',
+    note: 'exact lookup accepts a bounded ID without a cursor, other filters or sidebar',
   },
   PageSessionMeta: {
     valid: {
@@ -7126,9 +7131,16 @@ const PRESET_SAMPLES: Record<string, Sample> = {
 const task20Fixtures = loadJsonl(`${pkgRoot}fixtures/configs/task20.jsonl`) as Array<
   FixtureRow & { kind: string; name: string }
 >
-// Extend the existing diagnostics parity contract: legacy bundles remain valid,
-// while collector URLs or credential fields never become part of the public DTO.
-AGNES_SAMPLES.SessionLegacyListParams = AGNES_SAMPLES.SessionListParams!
+AGNES_SAMPLES.SessionLegacyListParams = {
+  valid: {
+    q: { cwd: '/work', prefix: 'x', text: 'hello' },
+    cursor: 'c1',
+    limit: 20,
+    includePromptTitles: true,
+  },
+  invalid: (AGNES_SAMPLES.SessionListParams as Sample).invalid,
+  note: 'ordinary filters can be combined with a cursor, limit and prompt titles',
+}
 AGNES_SAMPLES.SessionSidebarListParams = {
   valid: { sidebar: { groupId: 'unassigned' }, cursor: rep(4096), limit: 5 },
   invalid: [
@@ -7173,6 +7185,8 @@ AGNES_SAMPLES.SessionGroupsResult = {
   note: 'global readiness controls initial selection',
 }
 
+// Extend the existing diagnostics parity contract: legacy bundles remain valid,
+// while collector URLs or credential fields never become part of the public DTO.
 AGNES_SAMPLES.DiagnosticsExportResult!.invalid.push(
   ...[
     {

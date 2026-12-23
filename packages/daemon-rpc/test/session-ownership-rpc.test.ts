@@ -102,9 +102,12 @@ describe('authenticated session ownership RPC guard', () => {
     const groups = vi.fn(async () => ({ items: [], ready: true }))
     const list = vi.fn(async () => ({ items: [], total: 0, revision: 'v1' }))
     const legacy = vi.fn(async () => ({ items: [] }))
+    const sessionOwnership = new MemorySessionPrincipalOwnership()
+    const enumerate = vi.spyOn(sessionOwnership, 'activeSessionIds')
     const endpoint = h.endpoint({
       identity: { principalId: 'sidebar-owner', authKind: 'jwt', credentialKind: 'jwt' },
       sidebarSessions: { groups, list },
+      sessionOwnership,
       lister: { list: legacy },
     })
     try {
@@ -122,6 +125,17 @@ describe('authenticated session ownership RPC guard', () => {
         }),
       ).resolves.toMatchObject({ result: { total: 0, revision: 'v1' } })
       expect(list).toHaveBeenCalledWith('sidebar-owner', { groupId: 'unassigned', limit: 5 })
+      await expect(
+        endpoint.handle({
+          jsonrpc: '2.0',
+          id: 5,
+          method: '_agnes/v1/session.list',
+          params: { q: { exactSessionId: 'known' } },
+        }),
+      ).resolves.toMatchObject({
+        error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_EXACT_LOOKUP_UNAVAILABLE' } },
+      })
+      expect(enumerate).not.toHaveBeenCalled()
       expect(legacy).not.toHaveBeenCalled()
       for (const params of [
         { sidebar: { groupId: 'unassigned' }, q: {} },

@@ -19,6 +19,8 @@ export function registerSessionList(ep: LocalEndpoint, cx: ListContext) {
         ...(p.limit !== undefined ? { limit: p.limit } : {}),
       })
     }
+    if (p.q?.exactSessionId !== undefined)
+      throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_EXACT_LOOKUP_UNAVAILABLE' })
     if (!cx.lister) throw rpcError('INTERNAL_ERROR', { code: 'NO_LISTER' })
     const q = p.q?.text ?? p.q?.prefix
     // A deleted workspace can still match its recorded path even when it no longer resolves.

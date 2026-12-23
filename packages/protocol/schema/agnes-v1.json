@@ -7104,6 +7104,11 @@
     "SessionLegacyListParams": {
       "type": "object",
       "additionalProperties": false,
+      "not": {
+        "type": "object",
+        "required": ["q", "cursor"],
+        "properties": { "q": { "type": "object", "required": ["exactSessionId"] } }
+      },
       "properties": {
         "includePromptTitles": {
           "type": "boolean",
@@ -7112,7 +7117,20 @@
         "q": {
           "type": "object",
           "additionalProperties": false,
+          "not": {
+            "anyOf": [
+              { "type": "object", "required": ["exactSessionId", "cwd"] },
+              { "type": "object", "required": ["exactSessionId", "prefix"] },
+              { "type": "object", "required": ["exactSessionId", "text"] }
+            ]
+          },
           "properties": {
+            "exactSessionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "Look up one known session ID without a cursor or other filters. Send only when initialize reports ai.agnes.harness.sessionExactLookup === true."
+            },
             "cwd": {
               "type": "string"
             },

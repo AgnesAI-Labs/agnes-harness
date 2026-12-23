@@ -270,6 +270,27 @@ describe('validation refusal descriptions', () => {
     const { Type } = await import('@sinclair/typebox')
     const { validateAgainst } = await import('@agnes/protocol-validation')
     const { validateMethod } = await import('../src/index.js')
+    const conflict = validateMethod('_agnes/v1/session.list', 'params', {
+      q: { exactSessionId: 'private-canary' },
+      cursor: '',
+    })
+    expect.soft(conflict).toMatchObject({ ok: false, errors: [{ code: 'ENUM', path: '' }] })
+    if (!conflict.ok) {
+      const description = describeValidationErrors(conflict.errors)
+      expect.soft(description).not.toContain('/sidebar')
+      expect.soft(description).not.toContain('private-canary')
+    }
+    const cursor = validateMethod('_agnes/v1/session.list', 'params', { cursor: 'c'.repeat(4097) })
+    expect.soft(cursor).toMatchObject({ ok: false, errors: [{ code: 'RANGE', path: '/cursor' }] })
+    const count = Type.Integer({ minimum: 1 })
+    const shared = Type.Union([
+      Type.Intersect([Type.Object({ count }), Type.Not(Type.Object({ forbidden: Type.Unknown() }))]),
+      Type.Object({ label: Type.String(), count }),
+    ])
+    expect.soft(validateAgainst(shared, { count: 0 })).toMatchObject({
+      ok: false,
+      errors: [{ code: 'RANGE', path: '/count' }],
+    })
     const root = validateMethod('_agnes/v1/session.list', 'params', { limit: 0 })
     expect(root.ok).toBe(false)
     if (!root.ok)
