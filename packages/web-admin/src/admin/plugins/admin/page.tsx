@@ -333,6 +333,7 @@ export class PluginAdminPage {
       hasDetail: page.hasDetail.bind(page),
       loadCatalog: page.loadCatalog.bind(page),
       refreshCommunity: page.refreshCommunity.bind(page),
+      refreshCommunityIndex: page.refreshCommunityIndex.bind(page),
       inspect: page.inspect.bind(page),
       noticeText: page.noticeText.bind(page),
       openSourceDialog: page.openSourceDialog.bind(page),
@@ -693,7 +694,13 @@ export class PluginAdminPage {
     ;[this.#query, this.#queryRaw, this.#kind] = filters
       ? [filters.query, filters.raw, filters.kind]
       : ['', '', '']
-    this.#state = { ...this.#state, loading, selectedCatalog: undefined, preview: undefined }
+    this.#state = {
+      ...this.#state,
+      loading,
+      selectedCatalog: undefined,
+      preview: undefined,
+      communityRefresh: { kind: 'idle' },
+    }
     this.render()
     if (tab === 'discover' && this.#catalogReads.stale(this.#api, this.#query)) await this.loadCatalog()
   }
@@ -710,14 +717,22 @@ export class PluginAdminPage {
     )
   }
 
-  refreshCommunity(): Promise<void> {
-    if (!this.#api || !this.can('packages.read') || this.#tab !== 'discover') return Promise.resolve()
+  #readCommunity(manual: boolean): Promise<void> {
     const api = this.#api
-    return this.#catalogReads.community(
-      api,
-      () => api === this.#api && this.#tab === 'discover' && !this.#lifetime.signal.aborted,
-      this.#publishCatalog,
-    )
+    if (!api || !this.can('packages.read') || this.#tab !== 'discover') return Promise.resolve()
+    if (manual && !hasFeature(this.#state.context, ADMIN_FEATURES.communityRefresh)) return Promise.resolve()
+    const current = () => api === this.#api && this.#tab === 'discover' && !this.#lifetime.signal.aborted
+    return manual
+      ? this.#catalogReads.refreshCommunityNow(api, current, this.#publishCatalog)
+      : this.#catalogReads.community(api, current, this.#publishCatalog)
+  }
+
+  refreshCommunity(): Promise<void> {
+    return this.#readCommunity(false)
+  }
+
+  refreshCommunityIndex(): Promise<void> {
+    return this.#readCommunity(true)
   }
 
   async inspect(

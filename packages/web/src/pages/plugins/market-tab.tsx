@@ -1,11 +1,14 @@
 import { type PackageCatalogDescriptor, resolvePluginMetadata } from '@agnes/protocol'
+import { ADMIN_FEATURES, hasFeature } from '@agnes/web-admin/admin/plugins/types'
 import { discoverableAgent } from '@agnes/web-admin/agents'
 import {
   ADMIN_LIST_LOCALE_NAMESPACE,
   adminListLocaleCatalog,
+  Banner,
   Button,
   EmptyState,
   Icon,
+  IconButton,
   IconTile,
   MetaText,
   PLUGIN_PRESENTATION_NAMESPACE,
@@ -325,6 +328,12 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       observer.disconnect()
     }
   }, [count, cursor, hasMore, listKey, moreEntries, rampPending, target])
+  const canRefreshCommunity =
+    hasFeature(view.state.context, ADMIN_FEATURES.communityRefresh) &&
+    view.can('packages.read') &&
+    snapshot?.state !== 'disabled'
+  const communityRefresh = view.state.communityRefresh
+  const refreshingCommunity = communityRefresh?.kind === 'refreshing' || snapshot?.state === 'syncing'
   return (
     <>
       <span ref={marketSurface} hidden aria-hidden="true" />
@@ -334,12 +343,39 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
         searchId="market-plugin-search"
         onQuery={() => void view.loadCatalog()}
         leading={<PluginSourceFilter value={source} onChange={setSource} t={t} />}
+        trailing={
+          canRefreshCommunity ? (
+            <IconButton
+              name="refresh-cw"
+              label={t('refresh')}
+              data-testid="market-refresh"
+              disabled={refreshingCommunity}
+              onClick={() => void view.refreshCommunityIndex()}
+            />
+          ) : undefined
+        }
         unknownKind={
           canFilterUnknown
             ? { label: t('community.typeUnknown'), selected: unknown, setSelected: setFilterUnknown }
             : undefined
         }
       />
+      {communityRefresh?.kind === 'failed' && (
+        <Banner tone="error" data-testid="market-refresh-error">
+          {communityRefresh.error === 'request-failed'
+            ? t('community.loadFailed')
+            : t(`community.error.${communityRefresh.error}`)}{' '}
+          <Button
+            appearance="link"
+            size="small"
+            data-testid="market-refresh-retry"
+            disabled={refreshingCommunity}
+            onClick={() => void view.refreshCommunityIndex()}
+          >
+            {t('skill.market.retry')}
+          </Button>
+        </Banner>
+      )}
       {importSource !== null && (
         <SkillInstallDialog
           key={importSource}

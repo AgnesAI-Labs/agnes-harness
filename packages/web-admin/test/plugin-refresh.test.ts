@@ -753,3 +753,170 @@ it.each(['ready', 'revoked', 'read-only', 'offline', 'cancelled', 'disposed', 'r
     }
   },
 )
+
+it('deduplicates manual community refreshes, fences stale polls, preserves state on error, and resets on context swap', async () => {
+  const baseContext = {
+    profile: 'manual-refresh',
+    clientId: 'web',
+    permissions: ['packages.read'] as const,
+    features: [
+      'packages.community-discovery.v2',
+      'packages.community-discovery.v3',
+      ADMIN_FEATURES.communityRefresh,
+    ],
+    readOnly: false,
+  }
+  const snapshot = (
+    totalReported: number,
+    overrides: Partial<NonNullable<PackageCatalogPage['communityIndex']>> = {},
+  ): NonNullable<PackageCatalogPage['communityIndex']> => ({
+    state: 'ready',
+    error: null,
+    items: [
+      {
+        id: 'fixture/plugin',
+        fullName: 'fixture/plugin',
+        description: 'Fixture',
+        versions: [
+          {
+            version: '1.0.0',
+            source: { type: 'git', ref: `git:https://github.com/fixture/plugin.git#${'a'.repeat(40)}` },
+            compatibility: { kind: 'declared-compatible', range: '*' },
+          },
+        ],
+      },
+    ],
+    totalReported,
+    lastSuccessAt: '2026-12-23T00:00:00.000Z',
+    nextAttemptAt: null,
+    ...overrides,
+  })
+  const catalogItem = {
+    id: 'local/existing',
+    version: '1.0.0',
+    source: { type: 'file' as const, ref: 'file:./local' },
+    integrity: `sha256-${'b'.repeat(64)}`,
+    license: 'MIT',
+    compatibility: 'supported' as const,
+    sourceId: 'local-catalog',
+    retrievedAt: '2026-12-23T00:00:00.000Z',
+    contributions: [],
+  }
+  const overview = vi
+    .spyOn(PluginAdminApi, 'overview')
+    .mockResolvedValue({ context: baseContext, inventory: { packages: [] } })
+  vi.spyOn(PluginAdminApi.prototype, 'treeList').mockResolvedValue({ nodes: [] } as never)
+  vi.spyOn(PluginAdminApi.prototype, 'surfaceLinks').mockResolvedValue({ surfaces: [] })
+  vi.spyOn(PluginAdminApi.prototype, 'runtime').mockRejectedValue(new Error('optional'))
+  vi.spyOn(PluginAdminApi.prototype, 'composition').mockRejectedValue(new Error('optional'))
+  const catalog = vi.spyOn(PluginAdminApi.prototype, 'catalog').mockResolvedValue({
+    items: [catalogItem],
+    nextCursor: null,
+    community: snapshot(1),
+    communityVersion: 3,
+  })
+  const refreshCatalog = vi.spyOn(PluginAdminApi.prototype, 'refreshCatalog')
+  for (const id of ['plugin-detail', 'source-dialog', 'plugin-confirm']) {
+    const dialog = document.createElement('dialog')
+    dialog.id = id
+    document.body.append(dialog)
+  }
+  const page = new PluginAdminPage({
+    surface: { host: document.body.appendChild(document.createElement('div')), render: () => null },
+  })
+  const deferred = () => {
+    let resolve!: (value: AdminCatalogPage) => void
+    let reject!: (error: unknown) => void
+    const promise = new Promise<AdminCatalogPage>((ok, fail) => {
+      resolve = ok
+      reject = fail
+    })
+    return { promise, resolve, reject }
+  }
+  try {
+    await page.start()
+    // Ignored when not on discover tab.
+    await page.viewContext().refreshCommunityIndex()
+    expect(refreshCatalog).not.toHaveBeenCalled()
+
+    await page.selectTab('discover')
+    expect(page.viewContext().state.catalog).toEqual([catalogItem])
+    expect(page.viewContext().state.community?.totalReported).toBe(1)
+
+    // Start an older 60s background poll, then trigger manual refresh twice concurrently.
+    const stalePoll = deferred()
+    catalog.mockReturnValueOnce(stalePoll.promise)
+    const pollPromise = page.viewContext().refreshCommunity()
+
+    const manual = deferred()
+    refreshCatalog.mockReturnValueOnce(manual.promise)
+    const first = page.viewContext().refreshCommunityIndex()
+    const second = page.viewContext().refreshCommunityIndex()
+    expect(refreshCatalog).toHaveBeenCalledTimes(1)
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'refreshing' })
+    expect(page.viewContext().state.loading).toBe(false)
+    expect(page.viewContext().state.catalog).toEqual([catalogItem])
+    expect(page.viewContext().state.community?.totalReported).toBe(1)
+
+    // A background poll firing during an in-flight manual refresh joins it rather than issuing catalog/list.
+    const callsBeforeJoin = catalog.mock.calls.length
+    const joinedPoll = page.viewContext().refreshCommunity()
+    expect(catalog.mock.calls.length).toBe(callsBeforeJoin)
+
+    manual.resolve({
+      items: [],
+      nextCursor: null,
+      community: snapshot(2),
+      communityVersion: 3,
+    })
+    await Promise.all([first, second, joinedPoll])
+    expect(page.viewContext().state.community?.totalReported).toBe(2)
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    expect(page.viewContext().state.catalog).toEqual([catalogItem])
+
+    // Stale 60s poll resolving after manual refresh must not overwrite newer data.
+    stalePoll.resolve({
+      items: [],
+      nextCursor: null,
+      community: snapshot(1),
+      communityVersion: 3,
+    })
+    await pollPromise
+    expect(page.viewContext().state.community?.totalReported).toBe(2)
+
+    // Daemon-reported failed snapshot maps error code and preserves retained items.
+    refreshCatalog.mockResolvedValueOnce({
+      items: [],
+      nextCursor: null,
+      community: snapshot(2, { state: 'failed', error: 'rate-limit' }),
+      communityVersion: 3,
+    })
+    await page.viewContext().refreshCommunityIndex()
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'failed', error: 'rate-limit' })
+    expect(page.viewContext().state.community?.totalReported).toBe(2)
+
+    // Thrown request error preserves existing community and catalog.
+    refreshCatalog.mockRejectedValueOnce(new Error('network down'))
+    await page.viewContext().refreshCommunityIndex()
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'failed', error: 'request-failed' })
+    expect(page.viewContext().state.community?.totalReported).toBe(2)
+    expect(page.viewContext().state.catalog).toEqual([catalogItem])
+
+    // Context swap resets communityRefresh to idle and gates calls when capability is absent.
+    const withoutRefresh = { ...baseContext, features: ['packages.community-discovery.v3'] }
+    overview.mockResolvedValue({ context: withoutRefresh, inventory: { packages: [] } })
+    catalog.mockResolvedValue({
+      items: [],
+      nextCursor: null,
+      community: snapshot(3),
+      communityVersion: 3,
+    })
+    await page.refresh({ settled: true })
+    expect(page.viewContext().state.communityRefresh).toEqual({ kind: 'idle' })
+    const beforeDenied = refreshCatalog.mock.calls.length
+    await page.viewContext().refreshCommunityIndex()
+    expect(refreshCatalog.mock.calls.length).toBe(beforeDenied)
+  } finally {
+    page.dispose()
+  }
+})
