@@ -369,7 +369,11 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
 
   it('restores the Level 3 account detail page cleanly on cold deep-link reload', async () => {
     document.documentElement.lang = 'zh-CN'
-    history.replaceState(null, '', '/?settings=media/video-models/video-account&account=video-b')
+    history.replaceState(
+      { marker: 'video-detail' },
+      '',
+      '/?view=agent%2Ftest/session&settings=media/video-models/video-account&account=%20video-b%20',
+    )
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => Response.json({ revision: 1, slots: {}, canSave: true })),
@@ -450,7 +454,9 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     expect(baseUrlInput).toBeTruthy()
     expect(baseUrlInput.value).toBe('https://b.example/v1')
     expect(window.location.search).toContain('settings=media/video-models/video-account')
-    expect(window.location.search).toContain('account=video-b')
+    expect(window.location.search).toContain('view=agent%2Ftest/session')
+    expect(new URLSearchParams(window.location.search).get('account')).toBe('video-b')
+    expect(history.state).toEqual({ marker: 'video-detail' })
     const chip = () => host.querySelector<HTMLButtonElement>('.agnes-settings-chip button')
     await act(async () => chip()?.click())
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('agnes-video-2.5-flash')

@@ -6,7 +6,6 @@ import {
   EmptyState,
   ExpandTrack,
   Icon,
-  preserveRouteParams,
   SettingsGroup,
   SettingsSubpage,
   SIDE_MODEL_PAGE_IDS,
@@ -20,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { configurationField } from './dialog.js'
+import { readModelAccountParam, syncModelAccountParam } from './model-account-param.js'
 import { SideModelEditor } from './side-models/editor.js'
 import { SideModelList } from './side-models/list.js'
 import {
@@ -77,26 +77,6 @@ const closePage = (page: HTMLElement | undefined) =>
   page?.dispatchEvent(new CustomEvent(SUBPAGE_CLOSE_EVENT, { bubbles: true }))
 
 const VOICE_SUBPAGE_IDS = { edit: 'voice-account', add: 'add-voice-model' } as const
-
-function readSideAccountParam(): string | undefined {
-  if (typeof window === 'undefined') return undefined
-  const value = new URL(window.location.href).searchParams.get('account')?.trim()
-  return value || undefined
-}
-
-function syncSideAccountParam(accountId: string | undefined): void {
-  if (typeof window === 'undefined') return
-  try {
-    const url = new URL(window.location.href)
-    const current = url.searchParams.get('account') ?? undefined
-    if (current === accountId) return
-    if (accountId) url.searchParams.set('account', accountId)
-    else url.searchParams.delete('account')
-    history.replaceState(history.state, '', preserveRouteParams(url))
-  } catch {
-    // Ignore history restrictions in non-standard environments.
-  }
-}
 
 /**
  * The side-model list and its editor. Inside the settings dialog the editor is a pushed page of the
@@ -260,7 +240,7 @@ function SideModels({
     if (voicePaged) {
       setPaged(true)
       subpages.open(next.isNew ? VOICE_SUBPAGE_IDS.add : VOICE_SUBPAGE_IDS.edit)
-      if (!next.isNew) syncSideAccountParam(next.accountId)
+      if (!next.isNew) syncModelAccountParam(next.accountId)
       return
     }
     const decisionPaged = kind === 'decision' && subpages.stack.includes('decision-models')
@@ -269,7 +249,7 @@ function SideModels({
       const row = document.querySelector<HTMLButtonElement>(`[data-settings-drill="${id}"]`)
       setPaged(!!row)
       if (row && row.getAttribute('aria-expanded') !== 'true') row.click()
-      if (row && !next.isNew) syncSideAccountParam(next.accountId)
+      if (row && !next.isNew) syncModelAccountParam(next.accountId)
     }
   }
   const openEdit = (account: ConfigAccount) => {
@@ -299,7 +279,7 @@ function SideModels({
     if (top === VOICE_SUBPAGE_IDS.add) {
       if (wasVoiceEditRef.current) {
         wasVoiceEditRef.current = false
-        syncSideAccountParam(undefined)
+        syncModelAccountParam(undefined)
       }
       setPaged(true)
       if (!draftRef.current || !draftRef.current.isNew) {
@@ -313,11 +293,11 @@ function SideModels({
       setPaged(true)
       const currentDraft = draftRef.current
       if (currentDraft && !currentDraft.isNew) {
-        syncSideAccountParam(currentDraft.accountId)
+        syncModelAccountParam(currentDraft.accountId)
         return
       }
       if (configuration === undefined) return
-      const requestedId = readSideAccountParam()
+      const requestedId = readModelAccountParam()
       const matched = requestedId
         ? accountsRef.current.find((row) => row.accountId === requestedId)
         : accountsRef.current[0]
@@ -326,7 +306,7 @@ function SideModels({
         if (restored) {
           resetMessages()
           setDraft(restored)
-          syncSideAccountParam(matched.accountId)
+          syncModelAccountParam(matched.accountId)
         }
       }
       return
@@ -334,7 +314,7 @@ function SideModels({
     if (wasVoiceEditRef.current) {
       wasVoiceEditRef.current = false
       if (top !== 'account' && top !== 'side-model' && top !== 'image-account' && top !== 'video-account') {
-        syncSideAccountParam(undefined)
+        syncModelAccountParam(undefined)
       }
     }
     if (draftRef.current) {
@@ -354,17 +334,17 @@ function SideModels({
     pendingAttachModeRef.current = mode
     if (!draftRef.current) {
       if (mode === 'add') {
-        syncSideAccountParam(undefined)
+        syncModelAccountParam(undefined)
         resetMessages()
         setDraft(addDraft())
       } else if (configuration !== undefined) {
-        const requestedId = readSideAccountParam()
+        const requestedId = readModelAccountParam()
         const matched = requestedId ? accounts.find((row) => row.accountId === requestedId) : undefined
         const restored = matched ? savedDraft(matched) : undefined
         if (restored) {
           resetMessages()
           setDraft(restored)
-          syncSideAccountParam(restored.accountId)
+          syncModelAccountParam(restored.accountId)
         } else {
           queueMicrotask(() => closePage(node))
         }
@@ -376,19 +356,19 @@ function SideModels({
       setBusy(false)
       setPage((current) => (current === node ? undefined : current))
       setDraft(undefined)
-      syncSideAccountParam(undefined)
+      syncModelAccountParam(undefined)
     }
   }
   useEffect(() => {
     if (kind !== 'decision' || !page || pendingAttachModeRef.current !== 'edit') return
     if (draftRef.current || configuration === undefined) return
-    const requestedId = readSideAccountParam()
+    const requestedId = readModelAccountParam()
     const matched = requestedId ? accountsRef.current.find((row) => row.accountId === requestedId) : undefined
     const restored = matched ? savedDraft(matched) : undefined
     if (restored) {
       resetMessages()
       setDraft(restored)
-      syncSideAccountParam(restored.accountId)
+      syncModelAccountParam(restored.accountId)
     } else {
       queueMicrotask(() => closePage(page))
     }
