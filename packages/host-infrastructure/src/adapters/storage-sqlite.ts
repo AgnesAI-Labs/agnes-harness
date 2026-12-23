@@ -10,6 +10,7 @@ import {
   toSqlParams,
 } from './sqlite-event-codec.js'
 
+export { daemonOwnershipStamp } from './daemon-ownership-stamp.js'
 export { ownerFile } from './sqlite-event-codec.js'
 export { sqliteHistoryNode, sqliteHistoryRows } from './sqlite-history-rows.js'
 
@@ -41,6 +42,7 @@ import type { PersistenceSqliteSchemaObject } from '@agnes/extension-api'
 import { assertSessionTreeTableName } from '@agnes/host-common/session-tree-schema'
 import { jcs } from '@agnes/protocol'
 import { sqliteChildControl } from './child-control-sqlite.js'
+import { bindDaemonOwnershipTable, DAEMON_TABLE_OWNER } from './daemon-ownership-stamp.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
@@ -650,31 +652,36 @@ function openSqliteStorage(
       },
     },
     tables(owner: string): TableStore {
+      const observeDaemon = owner === DAEMON_TABLE_OWNER
       const file = join(tablesDir, `${ownerFile(owner)}.db`)
       mkdirSync(tablesDir, { recursive: true })
-      const db = owned.open(file, (odb) => {
-        // Jobs/schedules are shared by daemon and worker, just like the ledger.
-        // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
-        odb.exec('PRAGMA busy_timeout = 5000')
-        odb.exec('PRAGMA journal_mode = WAL')
-        syncCheckpointsToMedium(odb)
-        for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
-          name: string
-        }[]) {
-          assertSessionTreeTableName(row.name)
-        }
-        // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
-        confineToOwnFile(odb)
-      })
+      const db = owned.open(
+        file,
+        (odb) => {
+          // Jobs/schedules are shared by daemon and worker, just like the ledger.
+          // Bound lock acquisition before installing the authorizer that refuses PRAGMA.
+          odb.exec('PRAGMA busy_timeout = 5000')
+          odb.exec('PRAGMA journal_mode = WAL')
+          syncCheckpointsToMedium(odb)
+          for (const row of odb.prepare('SELECT name FROM sqlite_master WHERE type = ?').all('table') as {
+            name: string
+          }[]) {
+            assertSessionTreeTableName(row.name)
+          }
+          // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
+          confineToOwnFile(odb)
+        },
+        observeDaemon,
+      )
       const use = <T>(fn: (db: DatabaseSync) => T) => owned.use(file, db, fn)
       const otx = <T>(fn: () => T): T => {
         return use(() => guardedTransaction(db, fn, (error) => owned.retire(file, db, error)))
       }
-      return {
+      const store: TableStore = {
         table(name: string): TableHandle {
           assertSessionTreeTableName(name)
           if (!TABLE_NAME.test(name)) throw new Error(`table name must match ${TABLE_NAME}: ${name}`)
-          return {
+          const table: TableHandle = {
             name,
             schema: () =>
               use(
@@ -707,8 +714,12 @@ function openSqliteStorage(
             },
             transaction: otx,
           }
+          if (observeDaemon) bindDaemonOwnershipTable(store, table)
+          return table
         },
       }
+      if (observeDaemon) owned.bindDaemonStore(db, store)
+      return store
     },
   }
 }
