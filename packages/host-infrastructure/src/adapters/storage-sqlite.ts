@@ -42,7 +42,7 @@ import type { PersistenceSqliteSchemaObject } from '@agnes/extension-api'
 import { assertSessionTreeTableName } from '@agnes/host-common/session-tree-schema'
 import { jcs } from '@agnes/protocol'
 import { sqliteChildControl } from './child-control-sqlite.js'
-import { bindDaemonOwnershipTable, DAEMON_TABLE_OWNER } from './daemon-ownership-stamp.js'
+import { bindOwnerTable } from './daemon-ownership-stamp.js'
 import { DDL } from './ddl.js'
 import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
@@ -675,7 +675,6 @@ function openSqliteStorage(
       },
     },
     tables(owner: string): TableStore {
-      const observeDaemon = owner === DAEMON_TABLE_OWNER
       const file = join(tablesDir, `${ownerFile(owner)}.db`)
       mkdirSync(tablesDir, { recursive: true })
       const db = owned.open(
@@ -694,7 +693,7 @@ function openSqliteStorage(
           // After the journal pragma, not before: the authorizer refuses PRAGMA to everyone.
           confineToOwnFile(odb)
         },
-        observeDaemon,
+        owner,
       )
       const use = <T>(fn: (db: DatabaseSync) => T) => owned.use(file, db, fn)
       const otx = <T>(fn: () => T): T => {
@@ -737,11 +736,11 @@ function openSqliteStorage(
             },
             transaction: otx,
           }
-          if (observeDaemon) bindDaemonOwnershipTable(store, table)
+          bindOwnerTable(store, table)
           return table
         },
       }
-      if (observeDaemon) owned.bindDaemonStore(db, store)
+      owned.bindStore(db, store)
       return store
     },
   }

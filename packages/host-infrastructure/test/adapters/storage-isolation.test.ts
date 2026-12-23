@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
@@ -8,8 +17,8 @@ import { assertCaptureComplete } from '../../src/adapters/sqlite-guard.js'
 import { openConfiguredPersistence } from '../../src/adapters/storage-provider.js'
 import {
   createSqliteStorage,
-  daemonOwnershipStamp,
   ownerFile,
+  daemonOwnershipStamp as queryOwnershipStamp,
   type SqliteStorage,
 } from '../../src/adapters/storage-sqlite.js'
 
@@ -21,10 +30,14 @@ const REFUSED = /E_SQL_REFUSED|not authorized|authorization denied/
 const DAEMON = '@agnes/daemon'
 const OWNERSHIP = 'session_principal_ownership'
 
-function seedOwnership(root: string) {
+function daemonOwnershipStamp(store: object, table: object) {
+  return queryOwnershipStamp(store, table, DAEMON, OWNERSHIP)
+}
+
+function seedOwnership(root: string, owner = DAEMON) {
   const tables = join(root, 'tables')
   mkdirSync(tables, { recursive: true })
-  const file = join(tables, `${ownerFile(DAEMON)}.db`)
+  const file = join(tables, `${ownerFile(owner)}.db`)
   const db = new DatabaseSync(file)
   try {
     db.exec(`CREATE TABLE session_principal_ownership (active INTEGER); INSERT INTO session_principal_ownership VALUES (1);
@@ -195,6 +208,46 @@ describe('table store containment', () => {
   })
 
   describe.skipIf(process.platform !== 'darwin')('daemon ownership stamps', () => {
+    it('opens an observer only for the matched owner and table on their original connection', ({
+      onTestFinished,
+    }) => {
+      const otherOwner = '@fixture/another-owner'
+      const otherFile = realpathSync.native(seedOwnership(dir, otherOwner))
+      const file = realpathSync.native(seedOwnership(dir))
+      const location = DatabaseSync.prototype.location
+      const connections = new Map<DatabaseSync, string | null>()
+      const track = vi.spyOn(DatabaseSync.prototype, 'location').mockImplementation(function (
+        this: DatabaseSync,
+        ...args: Parameters<DatabaseSync['location']>
+      ) {
+        const path = location.call(this, ...args)
+        connections.set(this, path)
+        return path
+      })
+      onTestFinished(() => {
+        track.mockRestore()
+      })
+      const other = s.tables(otherOwner)
+      const sameName = other.table(OWNERSHIP)
+      const store = s.tables(DAEMON)
+      const table = store.table(OWNERSHIP)
+      expect(daemonOwnershipStamp(other, sameName)).toBeUndefined()
+      const wrongTable = store.table('unrelated')
+      expect(daemonOwnershipStamp(store, wrongTable)).toBeUndefined()
+      Object.defineProperty(wrongTable, 'name', { value: OWNERSHIP })
+      expect(daemonOwnershipStamp(store, wrongTable)).toBeUndefined()
+      expect(queryOwnershipStamp(store, table, DAEMON, 'unrelated')).toBeUndefined()
+      expect(queryOwnershipStamp(store, table, otherOwner, OWNERSHIP)).toBeUndefined()
+      expect(daemonOwnershipStamp(store, sameName)).toBeUndefined()
+      expect([...connections.values()].sort()).toEqual([file, otherFile].sort())
+
+      const initial = daemonOwnershipStamp(store, table)
+      expect(typeof initial).toBe('symbol')
+      expect(daemonOwnershipStamp(store, table)).toBe(initial)
+      expect(daemonOwnershipStamp(other, sameName)).toBeUndefined()
+      expect([...connections.values()].sort()).toEqual([file, file, otherFile].sort())
+    })
+
     it('binds every trusted store to the original connection and refuses a first sample after replacement', () => {
       const file = seedOwnership(dir)
       const original = s.tables(DAEMON)
@@ -281,10 +334,11 @@ describe('table store containment', () => {
       expect(table.get('SELECT active FROM session_principal_ownership')).toEqual({ active: 1 })
     })
 
-    it('does not observe a package file reached by a filename symlink', () => {
+    it('does not observe another owner file reached by a filename symlink', () => {
       const file = seedOwnership(dir)
-      renameSync(file, `${file}.target`)
-      symlinkSync(`${file}.target`, file)
+      const otherFile = seedOwnership(dir, '@fixture/another-owner')
+      rmSync(file)
+      symlinkSync(otherFile, file)
       const store = s.tables(DAEMON)
       const table = store.table(OWNERSHIP)
       expect(daemonOwnershipStamp(store, table)).toBeUndefined()

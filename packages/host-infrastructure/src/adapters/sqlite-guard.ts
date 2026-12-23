@@ -4,7 +4,7 @@ import { lstatSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
-import { captureDaemonOwnerFile, observeDaemonOwnership } from './daemon-ownership-stamp.js'
+import { captureOwnerOpening, observeOwnerConnection } from './daemon-ownership-stamp.js'
 import { sqliteArtifactHistoryMarker } from './sqlite-artifact-history-stamp.js'
 import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import type { SqliteStorage, TableStore } from './storage-sqlite.js'
@@ -191,17 +191,13 @@ export function ownerConnections() {
   const handles = new Map<string, DatabaseSync>()
   const canonicals = new Map<string, string>()
   const retiring = new Set<Promise<void>>()
-  let daemon:
-    | { db: DatabaseSync; observation: NonNullable<ReturnType<typeof observeDaemonOwnership>> }
-    | undefined
+  const observations = new Map<DatabaseSync, NonNullable<ReturnType<typeof observeOwnerConnection>>>()
   function retire(file: string, db: DatabaseSync, error: unknown) {
     if (handles.get(file) !== db) return
     handles.delete(file)
     canonicals.delete(file)
-    if (daemon?.db === db) {
-      daemon.observation.close()
-      daemon = undefined
-    }
+    observations.get(db)?.close()
+    observations.delete(db)
     const pending = retireConnection(db, file, error)
     if (pending) {
       retiring.add(pending)
@@ -213,29 +209,30 @@ export function ownerConnections() {
   }
   let closed = false
   return {
-    open(file: string, initialize: (db: DatabaseSync) => void, observeDaemon = false) {
+    open(file: string, initialize: (db: DatabaseSync) => void, owner?: string) {
       if (closed) throw new Error('SQLite storage is closed')
       assertCaptureComplete(file)
       const existing = handles.get(file)
       if (existing) return existing
-      const opening = observeDaemon ? captureDaemonOwnerFile(file) : undefined
+      // Reusing this handle also reuses its first-open proof. A later request cannot reconstruct it.
+      const opening = owner === undefined ? undefined : captureOwnerOpening(file, owner)
       const db = new DatabaseSync(file)
       const observation = opening
-        ? observeDaemonOwnership(file, db, opening, () => assertCaptureComplete(file))
+        ? observeOwnerConnection(file, db, opening, () => assertCaptureComplete(file))
         : undefined
       handles.set(file, db)
       canonicals.set(file, file === ':memory:' ? file : canonicalFile(file))
       try {
         initialize(db)
-        if (observation?.bindJournal()) daemon = { db, observation }
+        if (observation?.bindJournal()) observations.set(db, observation)
         return db
       } catch (error) {
         retire(file, db, error)
         throw error
       }
     },
-    bindDaemonStore(db: DatabaseSync, store: TableStore) {
-      if (daemon?.db === db) daemon.observation.bindStore(store)
+    bindStore(db: DatabaseSync, store: TableStore) {
+      observations.get(db)?.bindStore(store)
     },
     use<T>(file: string, db: DatabaseSync, run: (db: DatabaseSync) => T): T {
       if (handles.get(file) !== db) throw unknownOutcome()
@@ -250,8 +247,8 @@ export function ownerConnections() {
     retire,
     async close() {
       closed = true
-      daemon?.observation.close()
-      daemon = undefined
+      for (const observation of observations.values()) observation.close()
+      observations.clear()
       for (const db of handles.values()) db.close()
       handles.clear()
       canonicals.clear()

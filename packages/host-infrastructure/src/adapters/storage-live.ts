@@ -3,11 +3,7 @@ import { CoreError } from '@agnes/core'
 import { type PersistenceProvider, ProviderError } from '@agnes/extension-api'
 import { RELEASE_DEFAULTS } from '@agnes/package-manager'
 import { nativeRealpathSync } from '@agnes/system-node/realpath'
-import {
-  bindDaemonOwnershipTable,
-  DAEMON_TABLE_OWNER,
-  wrapDaemonOwnershipStore,
-} from './daemon-ownership-stamp.js'
+import { bindOwnerTable, wrapOwnerStore } from './daemon-ownership-stamp.js'
 import { sqliteHistoryReadStamps } from './storage-history-stamp.js'
 import type { HostPersistence } from './storage-provider.js'
 import type { TableHandle, TableStore } from './storage-sqlite.js'
@@ -155,17 +151,16 @@ export async function retainProcessStore(
             assertOpen()
             if (key === 'tables') {
               const tables = Reflect.apply(value, storage, args) as TableStore
-              const observeDaemon = builtinSqlite && args[0] === DAEMON_TABLE_OWNER
               const view: TableStore = {
                 table(name: string) {
                   assertOpen()
                   const source = tables.table(name)
                   const table = guardedTable(source)
-                  if (observeDaemon) bindDaemonOwnershipTable(view, table, source)
+                  if (builtinSqlite) bindOwnerTable(view, table, source)
                   return table
                 },
               }
-              if (observeDaemon) wrapDaemonOwnershipStore(view, tables, () => !closing)
+              if (builtinSqlite) wrapOwnerStore(view, tables, args[0], () => !closing)
               return view
             }
             return Reflect.apply(value, storage, args)

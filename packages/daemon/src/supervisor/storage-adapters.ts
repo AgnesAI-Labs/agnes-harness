@@ -6,6 +6,9 @@ import { createPlatform, type TableStore as HostTableStore, type ResolvedProfile
 import { daemonOwnershipStamp } from '@agnes/host/internal/daemon-ownership-stamp'
 import { renameWriteThrough } from '@agnes/system-node'
 
+const DAEMON_TABLE_OWNER = '@agnes/daemon'
+const OWNERSHIP_TABLE = 'session_principal_ownership'
+
 type DaemonTables = Pick<Tables, 'table'>
 const ownershipTableReaders = new WeakMap<
   TableHandle,
@@ -45,7 +48,7 @@ export function adaptHostTables(store: HostTableStore): DaemonTables {
         all: <T>(sql: string, params = []) => table.all<T>(sql, params),
         transaction: <T>(fn: () => T) => table.transaction(fn),
       }
-      if (name === 'session_principal_ownership') {
+      if (name === OWNERSHIP_TABLE) {
         const methods = Object.entries(adapted)
         ownershipTableReaders.set(adapted, {
           tables,
@@ -59,7 +62,7 @@ export function adaptHostTables(store: HostTableStore): DaemonTables {
               return
             }
             // Let the built-in factory verify the original store and table before observing SQLite.
-            return daemonOwnershipStamp(store, table)
+            return daemonOwnershipStamp(store, table, DAEMON_TABLE_OWNER, OWNERSHIP_TABLE)
           },
         })
       }

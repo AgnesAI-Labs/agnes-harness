@@ -5,13 +5,10 @@ import { createPlatform } from './platform.js'
 import { ownerFile } from './sqlite-event-codec.js'
 import type { TableHandle, TableStore } from './storage-sqlite.js'
 
-export const DAEMON_TABLE_OWNER = '@agnes/daemon'
-const DAEMON_FILENAME = `${ownerFile(DAEMON_TABLE_OWNER)}.db`
-const OWNERSHIP_TABLE = 'session_principal_ownership'
-
 type FileIdentity = { path: string; physical: string; revision: string }
 type OpeningIdentity = FileIdentity & { directory: string }
-type OriginalOpening = OpeningIdentity & { journal: string | undefined }
+type JournalFiles = { wal: string | null; shm: string | null }
+type OriginalOpening = OpeningIdentity & { owner: string; journal: JournalFiles }
 type Observation = { bindJournal(): boolean; bindStore(store: TableStore): void; close(): void }
 const openingWitnesses = new WeakSet<OriginalOpening>()
 
@@ -32,14 +29,27 @@ function fileIdentity(file: string): FileIdentity | undefined {
   }
 }
 
-function journalIdentity(path: string): string | undefined {
+function sidecarIdentity(path: string): string | null | undefined {
   try {
-    const wal = physicalIdentity(lstatSync(`${path}-wal`, { bigint: true }))
-    const shm = physicalIdentity(lstatSync(`${path}-shm`, { bigint: true }))
-    if (wal && shm) return `${wal}:${shm}`
-  } catch {
-    // A WAL observation requires the original initialized journal and shared memory files.
+    return physicalIdentity(lstatSync(path, { bigint: true }))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
   }
+}
+
+function journalFiles(path: string): JournalFiles | undefined {
+  const wal = sidecarIdentity(`${path}-wal`)
+  const shm = sidecarIdentity(`${path}-shm`)
+  if (wal !== undefined && shm !== undefined) return { wal, shm }
+}
+
+// Opening SQLite may create sidecars. Any sidecar already present must keep its identity.
+function preservesJournal(before: JournalFiles, after: JournalFiles | undefined): after is JournalFiles {
+  return (
+    !!after &&
+    (before.wal === null || before.wal === after.wal) &&
+    (before.shm === null || before.shm === after.shm)
+  )
 }
 
 function openingIdentity(file: string): OpeningIdentity | undefined {
@@ -54,16 +64,17 @@ function openingIdentity(file: string): OpeningIdentity | undefined {
   }
 }
 
-export function captureDaemonOwnerFile(file: string): OriginalOpening | undefined {
+export function captureOwnerOpening(file: string, owner: string): OriginalOpening | undefined {
   // Start with the platform where SQLite's canonical paths and file identity have been verified.
   try {
-    if (basename(file) !== DAEMON_FILENAME || createPlatform().os !== 'darwin') return
+    if (createPlatform().os !== 'darwin' || basename(file) !== `${ownerFile(owner)}.db`) return
     const opening = openingIdentity(file)
-    if (opening) {
-      const witness = Object.freeze({ ...opening, journal: journalIdentity(opening.path) })
-      openingWitnesses.add(witness)
-      return witness
-    }
+    if (!opening) return
+    const journal = journalFiles(opening.path)
+    if (!journal) return
+    const witness = Object.freeze({ ...opening, owner, journal: Object.freeze(journal) })
+    openingWitnesses.add(witness)
+    return witness
   } catch {
     // An unavailable platform probe leaves the normal table store usable.
   }
@@ -73,7 +84,7 @@ function sameFile(expected: FileIdentity, current: FileIdentity | undefined): bo
   return expected.path === current?.path && expected.physical === current.physical
 }
 
-export function observeDaemonOwnership(
+export function observeOwnerConnection(
   file: string,
   db: DatabaseSync,
   before: OriginalOpening,
@@ -82,9 +93,11 @@ export function observeDaemonOwnership(
   // This runs on the physical open path, before initialization or reuse can obscure its identity.
   if (!openingWitnesses.delete(before)) return
   const after = openingIdentity(file)
+  if (!after) return
+  const afterJournal = journalFiles(after.path)
+  if (!preservesJournal(before.journal, afterJournal)) return
   try {
     if (
-      !after ||
       !sameFile(before, after) ||
       before.directory !== after.directory ||
       before.revision !== after.revision ||
@@ -100,7 +113,7 @@ export function observeDaemonOwnership(
   let changes: StatementSync | undefined
   type Marker = { version: number; changes: bigint; revision: string }
   let previous: (Marker & { stamp: symbol }) | undefined
-  let journal: string | undefined
+  let journal: JournalFiles | undefined
   let retired = false
 
   function discardObserver(): undefined {
@@ -125,7 +138,8 @@ export function observeDaemonOwnership(
     if (db.isOpen !== true) return close()
     if (db.isTransaction !== false) return
     const initial = fileIdentity(file)
-    if (!initial || !sameFile(bound, initial) || journalIdentity(bound.path) !== journal) return close()
+    if (!initial || !sameFile(bound, initial) || !preservesJournal(journal, journalFiles(bound.path)))
+      return close()
     assertLive()
     let opening: OpeningIdentity | undefined
     if (!observer?.isOpen || !version) {
@@ -154,7 +168,7 @@ export function observeDaemonOwnership(
       !final ||
       !sameFile(bound, final) ||
       (opening && opened?.directory !== opening.directory) ||
-      journalIdentity(bound.path) !== journal
+      !preservesJournal(journal, journalFiles(bound.path))
     )
       return close()
     assertLive()
@@ -194,19 +208,20 @@ export function observeDaemonOwnership(
   return {
     bindJournal() {
       if (!sameFile(bound, fileIdentity(file))) return false
-      const initialized = journalIdentity(bound.path)
-      if (!initialized || (before.journal !== undefined && initialized !== before.journal)) return false
+      const initialized = journalFiles(bound.path)
+      if (!preservesJournal(afterJournal, initialized) || !initialized.wal || !initialized.shm) return false
       journal = initialized
       return true
     },
     bindStore(store) {
-      if (!retired && journal) stores.set(store, { method: store.table, read })
+      if (!retired && journal) stores.set(store, { owner: before.owner, method: store.table, read })
     },
     close,
   }
 }
 
 type StoreBinding = {
+  owner: string
   method: TableStore['table']
   read(): symbol | undefined
   source?: TableStore
@@ -214,6 +229,7 @@ type StoreBinding = {
 }
 type TableBinding = {
   store: TableStore
+  name: string
   members: [string, unknown][]
   source?: TableHandle
 }
@@ -242,10 +258,16 @@ function trustedTable(table: object, binding: TableBinding): boolean {
   return original !== undefined && trustedTable(binding.source, original)
 }
 
-export function wrapDaemonOwnershipStore(store: TableStore, source: TableStore, isOpen: () => boolean): void {
+export function wrapOwnerStore(
+  store: TableStore,
+  source: TableStore,
+  owner: unknown,
+  isOpen: () => boolean,
+): void {
   const binding = trustedStore(source)
-  if (binding)
+  if (binding && binding.owner === owner)
     stores.set(store, {
+      owner: binding.owner,
       method: store.table,
       read: binding.read,
       source,
@@ -253,19 +275,36 @@ export function wrapDaemonOwnershipStore(store: TableStore, source: TableStore, 
     })
 }
 
-export function bindDaemonOwnershipTable(store: TableStore, table: TableHandle, source?: TableHandle): void {
-  if (table.name !== OWNERSHIP_TABLE) return
+export function bindOwnerTable(store: TableStore, table: TableHandle, source?: TableHandle): void {
   const binding = trustedStore(store)
   if (!binding) return
   if (source) {
     const original = tables.get(source)
-    if (!original || original.store !== binding.source || !trustedTable(source, original)) return
+    if (
+      !original ||
+      original.store !== binding.source ||
+      original.name !== table.name ||
+      !trustedTable(source, original)
+    )
+      return
   } else if (binding.source) return
-  tables.set(table, { store, members: Object.entries(table), ...(source ? { source } : {}) })
+  tables.set(table, {
+    store,
+    name: table.name,
+    members: Object.entries(table),
+    ...(source ? { source } : {}),
+  })
 }
 
-/** An invalidation hint for a specific built-in ownership table, sampled outside transactions. */
-export function daemonOwnershipStamp(store: object, table: object): symbol | undefined {
+/** An opaque invalidation hint for a matched built-in table, sampled outside transactions. */
+export function daemonOwnershipStamp(
+  store: object,
+  table: object,
+  expectedOwner: string,
+  expectedTable: string,
+): symbol | undefined {
   const binding = tables.get(table)
-  if (binding?.store === store && trustedTable(table, binding)) return trustedStore(store)?.read()
+  if (!binding || binding.store !== store || binding.name !== expectedTable) return
+  const original = trustedStore(store)
+  if (original && original.owner === expectedOwner && trustedTable(table, binding)) return original.read()
 }

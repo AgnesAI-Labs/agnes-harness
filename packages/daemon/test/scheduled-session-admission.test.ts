@@ -284,9 +284,9 @@ async function withOwnershipAssembly(
   }
 }
 
-async function seedOwnership(storage: host.SqliteStorage, principal: string) {
+async function seedOwnership(storage: host.SqliteStorage, principal: string, owner = DAEMON_OWNER) {
   try {
-    const tables = adaptHostTables(storage.tables(DAEMON_OWNER))
+    const tables = adaptHostTables(storage.tables(owner))
     const ownership = new SessionPrincipalOwnershipIndex(tables.table(OWNERSHIP_TABLE))
     expect(ownership.bindNew('session-a', principal)).toBe(true)
     expect(ownership.activateNew('session-a', principal)).toBe(true)
@@ -316,6 +316,8 @@ it.skipIf(process.platform !== 'darwin')(
         ready: { sessionOwnership },
       } = await assemble(tables)
       expect(sessionOwnership.resolve('session-a')).toEqual({ active: true, principalId: 'owner-a' })
+      expect(sessionOwnership.bindNew('session-b', 'owner-a')).toBe(true)
+      expect(sessionOwnership.activateNew('session-b', 'owner-a')).toBe(true)
       tables.table(OWNERSHIP_TABLE).transaction(() => {
         expect(readOwnerStamp(sessionOwnership)).toBeUndefined()
       })
@@ -325,11 +327,32 @@ it.skipIf(process.platform !== 'darwin')(
       expect(prepare).toHaveBeenCalledWith('PRAGMA main.data_version')
       expect(readOwnerStamp(sessionOwnership)).toBe(initial)
 
-      expect(sessionOwnership.withdraw('session-a', 'owner-a')).toBe(true)
+      const peer = openStorage('primary')
+      const peerOwnership = new SessionPrincipalOwnershipIndex(
+        adaptHostTables(peer.tables(DAEMON_OWNER)).table(OWNERSHIP_TABLE),
+      )
+      expect(peerOwnership.withdraw('session-a', 'owner-a')).toBe(true)
       expect(sessionOwnership.resolve('session-a')).toBeUndefined()
       const withdrawn = readOwnerStamp(sessionOwnership)
       expect(typeof withdrawn).toBe('symbol')
       expect(withdrawn).not.toBe(initial)
+
+      expect(peerOwnership.activateNew('session-a', 'owner-a')).toBe(true)
+      const reactivated = readOwnerStamp(sessionOwnership)
+      expect(typeof reactivated).toBe('symbol')
+      expect(reactivated).not.toBe(withdrawn)
+      expect(sessionOwnership.resolve('session-a')).toEqual({ active: true, principalId: 'owner-a' })
+      expect(readOwnerStamp(sessionOwnership)).toBe(reactivated)
+      await peer.close()
+
+      expect(sessionOwnership.resolve('session-b')).toEqual({ active: true, principalId: 'owner-a' })
+      const beforeLocalWithdraw = readOwnerStamp(sessionOwnership)
+      expect(typeof beforeLocalWithdraw).toBe('symbol')
+      expect(sessionOwnership.withdraw('session-b', 'owner-a')).toBe(true)
+      expect(sessionOwnership.resolve('session-b')).toBeUndefined()
+      const locallyWithdrawn = readOwnerStamp(sessionOwnership)
+      expect(typeof locallyWithdrawn).toBe('symbol')
+      expect(locallyWithdrawn).not.toBe(beforeLocalWithdraw)
 
       await storage.close()
       expect(readOwnerStamp(sessionOwnership)).toBeUndefined()
@@ -341,8 +364,10 @@ it.skipIf(process.platform !== 'darwin')(
       } = await assemble(adaptHostTables(reopened.tables(DAEMON_OWNER)))
       const reopenedStamp = readOwnerStamp(newOwnership)
       expect(typeof reopenedStamp).toBe('symbol')
-      expect(reopenedStamp).not.toBe(withdrawn)
-      expect(newOwnership.resolve('session-a')).toBeUndefined()
+      expect(reopenedStamp).not.toBe(reactivated)
+      expect(reopenedStamp).not.toBe(locallyWithdrawn)
+      expect(newOwnership.resolve('session-a')).toEqual({ active: true, principalId: 'owner-a' })
+      expect(newOwnership.resolve('session-b')).toBeUndefined()
       expect(readOwnerStamp(sessionOwnership)).toBeUndefined()
       await dispose()
       expect(readOwnerStamp(newOwnership)).toBeUndefined()
@@ -352,9 +377,11 @@ it.skipIf(process.platform !== 'darwin')(
 
 it.skipIf(process.platform !== 'darwin')(
   'refuses forged or cross-database tables while ownership still resolves normally',
-  async () => {
+  async ({ onTestFinished }) => {
     await withOwnershipAssembly(async ({ openStorage, assemble }) => {
+      const unrelatedOwner = '@agnes/daemon/artifact-read-authority'
       await seedOwnership(openStorage('primary'), 'owner-a')
+      await seedOwnership(openStorage('primary'), 'owner-c', unrelatedOwner)
       await seedOwnership(openStorage('other'), 'owner-b')
       const primary = openStorage('primary')
       const other = openStorage('other')
@@ -403,11 +430,16 @@ it.skipIf(process.platform !== 'darwin')(
       expect(readOwnerStamp(swapped)).toBeUndefined()
       expect(swapped.resolve('session-a')).toEqual({ active: true, principalId: 'owner-b' })
 
-      const otherOwner = adaptHostTables(primary.tables('@agnes/daemon/artifact-read-authority'))
+      const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+      onTestFinished(() => {
+        prepare.mockRestore()
+      })
       const {
         ready: { sessionOwnership: unrelated },
-      } = await assemble(otherOwner)
+      } = await assemble(adaptHostTables(primary.tables(unrelatedOwner)))
+      expect(unrelated.resolve('session-a')).toEqual({ active: true, principalId: 'owner-c' })
       expect(readOwnerStamp(unrelated)).toBeUndefined()
+      expect(prepare).not.toHaveBeenCalledWith('PRAGMA main.data_version')
     })
   },
 )
