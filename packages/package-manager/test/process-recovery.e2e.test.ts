@@ -1,4 +1,6 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import {
   cpSync,
   existsSync,
@@ -13,6 +15,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { buildRuntimeTarget } from '@agnes/plugin-runtime/host'
 import { expect, it } from 'vitest'
 import {
   createPackageManager,
@@ -23,6 +26,7 @@ import {
   parseSource,
   writeLock,
 } from '../src/index.js'
+import { RuntimeGenerationSnapshotStore } from '../src/runtime-snapshots-generations.js'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const points = [
@@ -192,5 +196,71 @@ it('forgets settled byte validity in a new worker process', () => {
     expect(JSON.parse(restarted.stdout)).not.toBe(expected)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it('keeps the parent event loop responsive while two processes record the same pin', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agh-generation-process-'))
+  const store = new RuntimeGenerationSnapshotStore(home, { lockWaitMs: 1_000 })
+  const loop = { id: 'loop', version: '1.0.0' }
+  const pin = `${createHash('sha256').update('s').digest('hex')}.json`
+  const sessions = join(store.root, 'sessions')
+  const lock = join(sessions, `${pin}.lock`)
+  const childSource = `
+    import { once } from 'node:events'
+    import { acquireOwnerFileLock, releaseOwnerFileLock } from '@agnes/system-node/owner-lock'
+    import { RuntimeGenerationSnapshotStore } from '../src/runtime-snapshots-generations.ts'
+    const [home, lock] = process.argv.slice(1)
+    const token = 'child-holder'
+    if (!acquireOwnerFileLock(lock, { pid: process.pid, token })) throw new Error('expected a free pin')
+    const release = once(process, 'message')
+    process.send('locked')
+    await release
+    releaseOwnerFileLock(lock, token)
+    await new RuntimeGenerationSnapshotStore(home).recordLoop('s', ${JSON.stringify(loop)})
+    process.disconnect()
+  `
+  try {
+    const target = buildRuntimeTarget({
+      rows: [],
+      resources: { mcp: [], skills: {} },
+      resourceRevision: 'a'.repeat(64),
+      compositeRevision: 'b'.repeat(64),
+    })
+    store.pin('s', store.create(target, [], 'compat').id, [])
+    const child = spawn(
+      process.execPath,
+      ['--input-type=module', '--import', 'tsx', '--eval', childSource, home, lock],
+      {
+        cwd: dirname(fileURLToPath(import.meta.url)),
+        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        timeout: 10_000,
+      },
+    )
+    const closed = once(child, 'close')
+    try {
+      const [ready] = await Promise.race([once(child, 'message'), closed])
+      expect(ready).toBe('locked')
+      expect(JSON.parse(readFileSync(lock, 'utf8'))).toMatchObject({ pid: child.pid, token: 'child-holder' })
+      let beats = 0
+      const interval = setInterval(() => {
+        if (++beats === 3) child.send('release')
+      }, 5)
+      try {
+        const [parent, worker] = await Promise.allSettled([store.recordLoop('s', loop), closed])
+        expect(parent).toEqual({ status: 'fulfilled', value: undefined })
+        expect(worker).toEqual({ status: 'fulfilled', value: [0, null] })
+        expect(beats).toBeGreaterThanOrEqual(3)
+        expect(store.session('s')?.loop).toEqual(loop)
+        expect(readdirSync(sessions)).toEqual([pin])
+      } finally {
+        clearInterval(interval)
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill()
+      await closed.catch(() => {})
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
   }
 })

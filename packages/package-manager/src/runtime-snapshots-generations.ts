@@ -486,7 +486,13 @@ export class RuntimeGenerationSnapshotStore {
    * `E_GENERATION_PIN_BUSY`. Release removes the lock only while it still carries this holder's token.
    */
   #lockedPin<T>(sessionKey: string, body: () => T): T {
-    const release = this.#pinLock(sessionKey)
+    const attempts = this.#pinLockAttempts(sessionKey, false)
+    let attempt = attempts.next()
+    while (!attempt.done) {
+      pause(attempt.value)
+      attempt = attempts.next()
+    }
+    const release = attempt.value
     try {
       return body()
     } finally {
@@ -495,7 +501,15 @@ export class RuntimeGenerationSnapshotStore {
   }
 
   async #lockedPinAsync<T>(sessionKey: string, body: () => Promise<T>): Promise<T> {
-    const release = this.#pinLock(sessionKey)
+    const attempts = this.#pinLockAttempts(sessionKey, true)
+    let attempt = attempts.next()
+    // Start the body in the same turn if the first attempt acquired the lock.
+    while (!attempt.done) {
+      const waitMs = attempt.value
+      await new Promise<void>((resolve) => setTimeout(resolve, waitMs))
+      attempt = attempts.next()
+    }
+    const release = attempt.value
     try {
       return await body()
     } finally {
@@ -503,26 +517,37 @@ export class RuntimeGenerationSnapshotStore {
     }
   }
 
-  #pinLock(sessionKey: string): () => void {
+  *#pinLockAttempts(sessionKey: string, cooperative: boolean): Generator<number, () => void, void> {
+    const now = cooperative ? () => performance.now() : Date.now
     const lock = `${this.pinPath(sessionKey)}.lock`,
-      deadline = Date.now() + this.#lockWaitMs,
+      deadline = now() + this.#lockWaitMs,
       owner = { ...this.#holder(), token: randomUUID() }
     this.#ensure('sessions')
+    // Even a zero wait budget permits one immediate retry after reclaiming a dead owner's lock.
+    let immediateTakeoverRetry = true
     for (;;) {
-      if (acquireOwnerFileLock(lock, owner)) break
+      if (acquireOwnerFileLock(lock, owner)) return () => releaseOwnerFileLock(lock, owner.token)
       const held = readLockOwner(lock)
-      if (held && !pidExists(held.pid)) takeOverOwnerFileLock(lock, held.token)
-      else if (Date.now() > deadline)
-        throw new DurableStateError(
-          'E_GENERATION_PIN_BUSY',
-          held
-            ? `session pin is locked by process ${held.pid}; wait for it, or remove ${lock} once that process is gone`
-            : `session pin lock ${lock} has no readable owner; remove it if no AGH process is running`,
-          lock,
-        )
-      else pause(5)
+      if (held && !pidExists(held.pid) && (!cooperative || immediateTakeoverRetry || now() < deadline)) {
+        takeOverOwnerFileLock(lock, held.token)
+        if (!cooperative || immediateTakeoverRetry) {
+          immediateTakeoverRetry = false
+          continue
+        }
+      }
+      const remaining = deadline - now()
+      if (cooperative ? remaining > 0 : remaining >= 0) {
+        yield cooperative ? Math.min(5, remaining) : 5
+        if (!cooperative || now() < deadline) continue
+      }
+      throw new DurableStateError(
+        'E_GENERATION_PIN_BUSY',
+        held
+          ? `session pin is locked by process ${held.pid}; wait for it, or remove ${lock} once that process is gone`
+          : `session pin lock ${lock} has no readable owner; remove it if no AGH process is running`,
+        lock,
+      )
     }
-    return () => releaseOwnerFileLock(lock, owner.token)
   }
 
   #replacePin(pin: SessionGenerationPin): SessionGenerationPin {
