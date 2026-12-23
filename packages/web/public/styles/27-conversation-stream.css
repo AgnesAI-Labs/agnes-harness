@@ -166,6 +166,9 @@
   .turn-final .conversation-markdown > :last-child {
     margin-bottom: 0;
   }
+  .turn-final .conversation-markdown li + li {
+    margin-block-start: var(--s4);
+  }
   /* Steps of an opened group hang from one thin rail under the row that summarises them. */
   .turn-step[data-grouped="true"] {
     margin-inline-start: 0.4375rem;

@@ -65,7 +65,7 @@ test('forking a recovered conversation preserves earlier file deliveries', async
   const delivery = page.getByTestId('turn-deliverables').filter({ hasText: 'fork-evidence.bin' })
   await expect(delivery).toBeVisible()
   const downloaded = page.waitForEvent('download')
-  await delivery.locator('.agh-list-row-title').click()
+  await delivery.getByTestId('deliverable-download').click()
   const download = await downloaded
   expect(download.suggestedFilename()).toBe('fork-evidence.bin')
   const path = await download.path()
