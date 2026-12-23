@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type FileHandle, mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { type FileHandle, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import {
   type ResourceOperation,
@@ -10,6 +10,7 @@ import {
   validateResourceControlData,
 } from '@agnes/protocol'
 import { renameWriteThrough, renameWriteThroughSync } from '@agnes/system-node'
+import { loadJournal, serializeJournal } from './journal-io.js'
 import type { ResourceEffectAdmission } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 
@@ -235,14 +236,15 @@ export class SkillJournalStore {
     assertResourceProfile(this.scope, profile)
     return join(this.root, `${profile}.skills.json`)
   }
-  private async load(profile: string): Promise<SkillJournal> {
-    const path = this.path(profile)
-    try {
-      return decode(JSON.parse(await readFile(path, 'utf8')))
-    } catch (error) {
-      checkJournalReadError(error)
-      return initial()
-    }
+  private load(profile: string): Promise<SkillJournal> {
+    return loadJournal(
+      () => this.path(profile),
+      decode,
+      (error) => {
+        checkJournalReadError(error)
+        return initial()
+      },
+    )
   }
   private dropOperationIndex(profile: string): void {
     if (this.operationIndex?.profile === profile) this.operationIndex = undefined
@@ -388,15 +390,8 @@ export class SkillJournalStore {
       }
     })
   }
-  private async serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
-    const prior = this.tails.get(profile) ?? Promise.resolve()
-    const run = prior.catch(() => undefined).then(action)
-    this.tails.set(profile, run)
-    try {
-      return await run
-    } finally {
-      if (this.tails.get(profile) === run) this.tails.delete(profile)
-    }
+  private serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
+    return serializeJournal(this.tails, profile, action)
   }
   async read<T>(profile: string, fn: (current: SkillJournal) => T | Promise<T>): Promise<T> {
     // guards-allow-platform: do not hold an asynchronous read handle across a Windows replacement.

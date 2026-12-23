@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { type McpServerDefinitionInput, rpcError, validateResourceControlData } from '@agnes/protocol'
 import { renameWriteThrough, renameWriteThroughSync } from '@agnes/system-node'
+import { loadJournal, serializeJournal } from './journal-io.js'
 import type { McpOperation, McpRow } from './mcp.js'
 import type { ResourceEffectAdmission } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
@@ -107,15 +108,16 @@ export class McpJournalStore {
     assertResourceProfile(this.scope, profile)
     return join(this.root, `${profile}.mcp.json`)
   }
-  private async load(profile: string): Promise<McpJournal> {
-    const path = this.path(profile)
-    try {
-      return decode(JSON.parse(await readFile(path, 'utf8')))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return initial()
-      if ((error as { code?: unknown }).code === 'INTERNAL_ERROR') throw error
-      return bad()
-    }
+  private load(profile: string): Promise<McpJournal> {
+    return loadJournal(
+      () => this.path(profile),
+      decode,
+      (error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return initial()
+        if ((error as { code?: unknown }).code === 'INTERNAL_ERROR') throw error
+        return bad()
+      },
+    )
   }
   async txn<T>(
     profile: string,
@@ -160,15 +162,8 @@ export class McpJournalStore {
       return result.result
     })
   }
-  private async serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
-    const prior = this.tails.get(profile) ?? Promise.resolve()
-    const run = prior.catch(() => undefined).then(action)
-    this.tails.set(profile, run)
-    try {
-      return await run
-    } finally {
-      if (this.tails.get(profile) === run) this.tails.delete(profile)
-    }
+  private serialize<T>(profile: string, action: () => Promise<T>): Promise<T> {
+    return serializeJournal(this.tails, profile, action)
   }
   async read<T>(profile: string, fn: (value: McpJournal) => T | Promise<T>): Promise<T> {
     const journal = windows

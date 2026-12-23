@@ -306,7 +306,8 @@ describe('Skill operation lookup', () => {
     await writeFile(file, original)
     await utimes(file, timestamp, timestamp)
     const metadata = await stat(file)
-    const get = operationReader(new SkillJournalStore(directory, scope))
+    const journal = new SkillJournalStore(directory, scope)
+    const get = operationReader(journal)
     await expect(get(0)).resolves.toEqual(initial.operation)
 
     const updated = { ...initial, operation: { ...initial.operation, progress: 7 } }
@@ -336,10 +337,16 @@ describe('Skill operation lookup', () => {
     }
     await writeFile(file, edited.slice(0, -1))
     await expect(get(0)).rejects.toMatchObject({ data: { code: 'RESOURCE_JOURNAL_CORRUPT' } })
+    const readOperations = () => journal.read(profile, (current) => current.operations)
+    await expect(readOperations()).rejects.toMatchObject({
+      message: 'INTERNAL_ERROR',
+      data: { code: 'RESOURCE_JOURNAL_CORRUPT' },
+    })
     await writeFile(file, edited)
     await expect(get(0)).resolves.toEqual(updated.operation)
     await rm(file)
     await expect(get(0)).rejects.toMatchObject({ data: { code: 'RESOURCE_OPERATION_UNAVAILABLE' } })
+    await expect(readOperations()).resolves.toEqual([])
     await writeFile(file, original)
     await expect(get(0)).resolves.toEqual(initial.operation)
   })

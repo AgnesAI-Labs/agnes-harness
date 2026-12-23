@@ -98,6 +98,20 @@ afterEach(async () => {
 })
 
 describe('MCP durable resource control', () => {
+  it('refuses to overwrite a corrupt journal and can import after the file is removed', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-corrupt-journal-'))
+    const store = new McpResourceStore(directory, scope)
+    const path = join(directory, `${profile}.mcp.json`)
+    const corrupt = { message: 'INTERNAL_ERROR', data: { code: 'MCP_JOURNAL_CORRUPT' } }
+    await writeFile(path, '{')
+    await expect(store.workerManaged(profile)).rejects.toMatchObject(corrupt)
+    await expect(store.seedLegacyPreset(profile, [definition])).rejects.toMatchObject(corrupt)
+    expect(await readFile(path, 'utf8')).toBe('{')
+    await rm(path)
+    await store.seedLegacyPreset(profile, [definition])
+    await expect(store.workerManaged(profile)).resolves.toEqual([expect.objectContaining({ definition })])
+  })
+
   it('requires trust authority and persists an exact tool rejection while the server is offline', async () => {
     directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-review-'))
     const approved = {
