@@ -10,7 +10,7 @@ import type {
   UIProjectionUpdate,
   UITimeline,
 } from '@agnes/protocol'
-import { createClient, type LedgerEvent } from '@agnes/sdk'
+import { createClient, type LedgerEvent, type Session } from '@agnes/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   applyUITimelinePatch,
@@ -48,9 +48,12 @@ it('subscribes to actual core events and projects through daemon and SDK; stop r
     await projection.start()
     expect(timelines[0]).toMatchObject({ sessionId: session.id, generation: 1 })
     expect(windows[0]).toMatchObject({ reason: 'opening', startIndex: 0 })
-    expect(endpoint.conn.attached.get(session.id)?.cursor).toEqual({
-      fromSeq: timelines[0]?.upto,
-      generation: timelines[0]?.generation,
+    // start() publishes the opening and starts consuming events while the attach RPC runs asynchronously.
+    await vi.waitFor(() => {
+      expect(endpoint.conn.attached.get(session.id)?.cursor).toEqual({
+        fromSeq: timelines[0]?.upto,
+        generation: timelines[0]?.generation,
+      })
     })
     await session.prompt('actual question')
     await vi.waitFor(() => expect(JSON.stringify(timelines.at(-1)?.nodes)).toContain('projected answer'))
@@ -121,7 +124,12 @@ it('opens and pages a 10k SQLite session, then completes two incremental turns w
     expect(windows.at(-1)).toMatchObject({ reason: 'opening', hasEarlier: true })
     expect(windows.at(-1)?.totalNodes).toBeGreaterThan(10_000)
     expect(previews).toEqual([])
-    expect(endpoint.conn.attached.get(session.id)?.cursor.fromSeq).toBe(opening?.upto)
+    await vi.waitFor(() => {
+      expect(endpoint.conn.attached.get(session.id)?.cursor).toEqual({
+        fromSeq: opening?.upto,
+        generation: opening?.generation,
+      })
+    })
 
     const attachCursor = structuredClone(endpoint.conn.attached.get(session.id)?.cursor)
     const openingStart = windows.at(-1)?.startIndex
@@ -185,7 +193,7 @@ function controlled() {
   }
   const timeline: UITimeline = { sessionId: 's', generation: 1, upto: 0, opState: null, turns: [], nodes: [] }
   const projectUIOpening = vi.fn(
-    async (_opts?: { surface?: 'tui' | 'web' | 'channel' }): Promise<UIOpeningResult> => ({
+    async (..._args: Parameters<Session['projectUIOpening']>): Promise<UIOpeningResult> => ({
       timeline,
       history: { hasEarlier: false, startIndex: 0, totalNodes: 0 },
     }),
@@ -236,7 +244,7 @@ it('uses the default 50ms window and coalesces sequence cuts', async () => {
   vi.useFakeTimers()
   const c = controlled()
   await c.projection.start()
-  expect(c.projectUIOpening).toHaveBeenCalledWith({ surface: 'tui' })
+  expect(c.projectUIOpening).toHaveBeenCalledWith({ surface: 'tui' }, { signal: expect.any(AbortSignal) })
   await c.emit(1)
   await c.emit(2)
   await vi.advanceTimersByTimeAsync(49)
@@ -298,6 +306,28 @@ it('does not attach from zero when the opening snapshot fails', async () => {
   expect(c.projectUIOpening).toHaveBeenCalledTimes(2)
   expect(c.events).toHaveBeenCalledWith({ cursor: { fromSeq: 0, generation: 1 } })
   await c.projection.stop()
+})
+
+it('aborts an in-flight opening on stop and ignores its late snapshot', async () => {
+  const c = controlled()
+  let finish!: (value: UIOpeningResult) => void
+  c.projectUIOpening.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const started = c.projection.start()
+  const signal = c.projectUIOpening.mock.calls[0]?.[1]?.signal
+  expect(signal?.aborted).toBe(false)
+  await c.projection.stop()
+  expect(signal?.aborted).toBe(true)
+
+  finish({ timeline: c.timeline, history: { hasEarlier: false, startIndex: 0, totalNodes: 0 } })
+  await started
+  expect(c.sink.timeline).not.toHaveBeenCalled()
+  expect(c.events).not.toHaveBeenCalled()
+  expect(c.sink.error).not.toHaveBeenCalled()
 })
 
 it('suppresses replayed history during catch-up: no per-event reproject', async () => {
