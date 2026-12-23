@@ -36,7 +36,7 @@ import { bindSummaryRefSelections } from '@agnes/core-ledger'
 import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
-import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
+import type { ScanQuery } from '@agnes/core-ledger/log/storage'
 import type { RlafRange } from '@agnes/core-ledger/project/rlaf'
 import type { SurfaceCache, SurfaceNode } from '@agnes/core-ledger/project/surface'
 import { attachChildTraces, collectSubagentKeys } from '@agnes/core-ledger/project/trace'
@@ -87,11 +87,7 @@ import type {
   UISpan,
   UITurn,
 } from '@agnes/protocol'
-import {
-  UI_HISTORY_DEFAULT_LIMIT,
-  UI_OPENING_DEFAULT_MAX_NODES,
-  UI_PROJECTION_DEFAULT_MAX_BYTES,
-} from '@agnes/protocol'
+import { UI_OPENING_DEFAULT_MAX_NODES, UI_PROJECTION_DEFAULT_MAX_BYTES } from '@agnes/protocol'
 import { bestEffort, quietly } from '../best-effort.js'
 import { forgetIdleChild, idleChildReady } from '../child/idle-retirement.js'
 import {
@@ -181,6 +177,15 @@ import {
   probeWebChildren,
   webTurns,
 } from './history.js'
+import {
+  HistoryCutCache,
+  type HistoryPageOptions,
+  type HistoryReadAccess,
+  historicalPage,
+  historyPageBounds,
+  scanHistoryCut,
+  withHistoryFillChecks,
+} from './history-cut.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
 import {
@@ -691,6 +696,7 @@ export class SessionImpl {
   private readonly executePermitOwner = Object.freeze({})
   private readonly nestedToolScheduler = new NestedToolScheduler()
   private childTraceProjection: ReturnType<typeof createChildTraceProjection>
+  private readonly historyCuts = new HistoryCutCache()
   private projectionTail: Promise<void> = Promise.resolve()
   /**
    * The grants an approver gave for the whole session rather than for one call. It lives on the
@@ -850,7 +856,10 @@ export class SessionImpl {
     }
     this.d = deps
     if (deps.log.contextIdentity) this.onClosed(observeInputAdmission(this))
-    const detach = deps.onHistoryAuthorizationChanged?.(() => invalidateContext(this.envelopeCache))
+    const detach = deps.onHistoryAuthorizationChanged?.(() => {
+      invalidateContext(this.envelopeCache)
+      this.historyCuts.authorizationChanged()
+    })
     if (detach) this.onClosed(detach)
     const session = this
     this.decisions = new DecisionCommands({
@@ -2433,31 +2442,30 @@ export class SessionImpl {
   projectUIHistory(
     cut: Seq,
     beforeIndex: number,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & {
-      limit?: number
-      maxBytes?: number
-    } = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { limit?: number; maxBytes?: number },
+  ): Promise<CoreUIHistoryPage>
+  // Only the server-side Owner read path may pass an already-bound reader and cancellation signal.
+  projectUIHistory(
+    cut: Seq,
+    beforeIndex: number,
+    opts: HistoryPageOptions = {},
+    access?: HistoryReadAccess,
   ): Promise<CoreUIHistoryPage> {
+    if (access?.signal?.aborted) return Promise.reject(access.signal.reason)
     opts = this.withSlots(opts)
-    const limit = opts.limit ?? UI_HISTORY_DEFAULT_LIMIT
-    const maxBytes = opts.maxBytes ?? UI_PROJECTION_DEFAULT_MAX_BYTES
-    if (
-      !Number.isSafeInteger(cut) ||
-      cut < 0 ||
-      cut > this.lastSeq ||
-      !Number.isSafeInteger(beforeIndex) ||
-      beforeIndex < 0 ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      !Number.isSafeInteger(maxBytes) ||
-      maxBytes < 1
-    )
-      return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
+    const bounds = historyPageBounds(cut, beforeIndex, this.lastSeq, opts)
+    if (!bounds) return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
+    const { limit, maxBytes } = bounds
+    const reader = access?.reader
+    const check = access && this.historyCuts.readGuard(() => this.checkProjection(), access.signal)
     return this.exclusively(async () => {
+      check?.()
       await this.guardProjection()
+      check?.()
       const web = opts.surface === 'web'
       if (this.isProjectionHead(cut)) {
         const children = web ? await this.probeChildren(this.d.ui.turnList) : undefined
+        check?.()
         if (this.isProjectionHead(cut)) {
           const embed = children && webTurns(children)
           const page = await fillInlinePage(
@@ -2470,28 +2478,21 @@ export class SessionImpl {
           if (beforeIndex > page.totalNodes)
             throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
           const turns = turnsForNodes(page.turns, page.nodes, false)
+          check?.()
           return { ...page, turns: embed ? turns.map(embed.take) : turns }
         }
       }
 
-      const full = await this.projectHistoricalUI(cut, opts, !web)
-      if (beforeIndex > full.nodes.length)
-        throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
-      const embed = web ? webTurns(await this.probeChildren(full.turns)) : undefined
-      const page = boundedTimelinePage(
-        full.nodes,
-        beforeIndex,
-        limit,
-        maxBytes,
-        embed && turnCharge(full.turns, embed.bytes),
-      )
-      const turns = turnsForNodes(full.turns, page.nodes, false)
-      return {
-        sessionId: this.key,
-        cut,
-        ...page,
-        turns: embed ? turns.map(embed.take) : turns,
+      const page = async (events?: Event[], beforeFill?: () => void) => {
+        const readOpts = beforeFill ? withHistoryFillChecks(opts, beforeFill) : opts
+        const full = await this.projectHistoricalUI(cut, readOpts, !web, events)
+        check?.()
+        const probe = web ? () => this.probeChildren(full.turns) : undefined
+        return historicalPage(full, cut, beforeIndex, limit, maxBytes, probe)
       }
+      return reader !== undefined && check
+        ? this.historyCuts.read(this.d.log, cut, reader, check, page)
+        : page()
     })
   }
 
@@ -2517,6 +2518,10 @@ export class SessionImpl {
 
   private async guardProjection(): Promise<void> {
     await this.catchUpSummaryReceipts?.()
+    this.checkProjection()
+  }
+
+  private checkProjection(): void {
     // A history that failed verification is refused as such, so a client can say why.
     this.d.log.sealCheck()
     if (this.closingOrClosed || this.d.log.isClosed) throw new CoreError('E_CLOSED', 'session closed')
@@ -2560,27 +2565,9 @@ export class SessionImpl {
     cut: Seq,
     opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
     children = true,
+    events?: Event[],
   ): Promise<CoreUITimeline> {
-    const events: Event[] = []
-    let fromSeq = 1
-    while (fromSeq <= cut) {
-      const page = await this.d.log.scan({ fromSeq, toSeq: cut, limit: SCAN_PAGE_MAX })
-      if (page.length === 0)
-        throw new CoreError('E_STORAGE_FAULT', 'UI projection scan ended before its captured cut', {
-          fromSeq,
-          cut,
-        })
-      for (const event of page) {
-        if (event.seq !== fromSeq)
-          throw new CoreError('E_STORAGE_FAULT', 'UI projection scan returned a non-contiguous ledger', {
-            expectedSeq: fromSeq,
-            actualSeq: event.seq,
-            cut,
-          })
-        events.push(event)
-        fromSeq += 1
-      }
-    }
+    events ??= await scanHistoryCut(this.d.log, cut)
     // The register holds only the head's program counter, so it speaks for the cut only while no
     // commit has moved the head past it; any earlier cut shows the running operation coarsely.
     const op = cut === this.d.log.lastSeq ? currentOp(this.d.log, this.lane) : undefined
@@ -2648,6 +2635,7 @@ export class SessionImpl {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise
     this.closing = true
+    this.historyCuts.clear()
     invalidateContext(this.envelopeCache)
     this.revokeRunAuthority()
     revokeChildLifecycle(this, 'closed')

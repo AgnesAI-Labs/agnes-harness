@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Event, EventInput } from '@agnes/core-common/types'
+import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
+import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
 import { projectUI, type SlotFillRunner, UIProjectionCell } from '@agnes/core-ledger/project/ui'
 import type { ApprovalVerdict, UINode } from '@agnes/protocol'
-import { validateAgainst, validateSlotPayload } from '@agnes/protocol'
+import { rpcError, validateAgainst, validateSlotPayload } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { approvalFactsOf } from '../../core-ledger/src/project/approval-subject.js'
@@ -31,6 +34,10 @@ async function input(session: SessionImpl) {
 const run = (session: SessionImpl) => session.run({ until: 'turn-end', signal: new AbortController().signal })
 const kind = <K extends UINode['kind']>(nodes: UINode[], target: K) =>
   nodes.filter((node): node is Extract<UINode, { kind: K }> => node.kind === target)
+type ReadHistory = (
+  ...args: [...Parameters<SessionImpl['projectUIHistory']>, access: { reader: string; signal?: AbortSignal }]
+) => ReturnType<SessionImpl['projectUIHistory']>
+const readHistory = (session: SessionImpl): ReadHistory => session.projectUIHistory.bind(session)
 const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> = {}): EventInput => ({
   type,
   data,
@@ -39,6 +46,24 @@ const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> 
   trust: 'trusted',
   ...extra,
 })
+const message = (text: string) => row('user/message', { content: [{ type: 'text', text }] })
+
+function stampedStorage() {
+  const original = new MemoryStorage()
+  const stamp = vi.fn<NonNullable<StorageAdapter['historyReadStamp']>>().mockResolvedValue(Symbol())
+  return { storage: Object.assign(original, { historyReadStamp: stamp }), stamp }
+}
+
+async function oldCut(over: Parameters<typeof open>[0] = { provider: fakeProvider([]) }, count = 3) {
+  const { storage, stamp } = stampedStorage()
+  const { session } = await open({ ...over, storage })
+  await session.append(Array.from({ length: count }, (_, index) => message(`message ${index + 1}`)))
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const read = storage.scan.bind(storage)
+  const scan = vi.spyOn(storage, 'scan')
+  return { session, storage, stamp, read, scan, cut, access: { reader: randomUUID() } }
+}
 
 it('projects empty defaults without invented generation, state or budget', async () => {
   expect(await projectUI([], { sessionKey: 'empty' })).toEqual({
@@ -122,7 +147,8 @@ it('pages through adapter scan caps instead of silently truncating a long sessio
 })
 
 it('opens a bounded live tail without cloning through storage and pages a stable historical cut', async () => {
-  const { session, storage } = await open({ provider: fakeProvider([]) })
+  const { storage } = stampedStorage()
+  const { session } = await open({ provider: fakeProvider([]), storage })
   await session.append(
     Array.from({ length: 1000 }, (_, index) =>
       row('user/message', { content: [{ type: 'text', text: `bounded ${index + 1}` }] }),
@@ -142,11 +168,14 @@ it('opens a bounded live tail without cloning through storage and pages a stable
 
   const cut = opening.timeline.upto
   await session.append([row('user/message', { content: [{ type: 'text', text: 'after stable cut' }] })])
-  const firstHistory = await session.projectUIHistory(cut, opening.startIndex, {
+  const access = { reader: randomUUID() }
+  const history = readHistory(session)
+  const options = {
     surface: 'tui',
     limit: 37,
     maxBytes: 1024 * 1024,
-  })
+  } as const
+  const firstHistory = await history(cut, opening.startIndex, options, access)
   expect(firstHistory).toMatchObject({
     cut,
     hasEarlier: true,
@@ -155,15 +184,23 @@ it('opens a bounded live tail without cloning through storage and pages a stable
   })
   expect(firstHistory.nodes).toHaveLength(37)
   expect(JSON.stringify(firstHistory.nodes)).not.toContain('after stable cut')
+  const scannedRows = async () =>
+    (await Promise.all(scan.mock.results.map((result) => result.value))).reduce(
+      (total, events) => total + events.length,
+      0,
+    )
+  expect(await scannedRows()).toBe(cut)
+  const node = kind(firstHistory.nodes, 'user')[0]
+  if (!node) throw new Error('user message was not projected')
+  node.content[0] = { type: 'text', text: 'mutated return value' }
+  expect(JSON.stringify(await history(cut, opening.startIndex, options, access))).not.toContain(
+    'mutated return value',
+  )
 
   const seen = new Set(opening.timeline.nodes.map((node) => node.id))
   let before = opening.startIndex
   while (before > 0) {
-    const page = await session.projectUIHistory(cut, before, {
-      surface: 'tui',
-      limit: 137,
-      maxBytes: 1024 * 1024,
-    })
+    const page = await history(cut, before, { ...options, limit: 137 }, access)
     expect(page.totalNodes).toBe(1000)
     for (const node of page.nodes) {
       expect(seen.has(node.id)).toBe(false)
@@ -173,6 +210,282 @@ it('opens a bounded live tail without cloning through storage and pages a stable
     before = page.startIndex
   }
   expect(seen.size).toBe(1000)
+  expect(await scannedRows()).toBe(cut)
+})
+
+it('reuses history only for the explicitly bound reader and cut', async () => {
+  let authorizationChanged = () => {}
+  const { session, cut, stamp, scan, access } = await oldCut({
+    provider: fakeProvider([]),
+    onHistoryAuthorizationChanged: (notify) => {
+      authorizationChanged = notify
+      return () => {}
+    },
+  })
+  const history = readHistory(session)
+  await history(session.lastSeq, 1, {}, access)
+  const ordinaryOpts = { surface: 'tui' as const, ...access }
+  const publicPage = await session.projectUIHistory(cut, 2, ordinaryOpts)
+  expect(stamp).not.toHaveBeenCalled()
+  scan.mockClear()
+
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  const second = { reader: randomUUID() }
+  expect(await history(cut, 2, {}, second)).toEqual(publicPage)
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(publicPage)).not.toContain(access.reader)
+  await history(cut - 1, 2, {}, access)
+  expect(await history(cut, 2, {}, access)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(5)
+  await session.projectUIHistory(cut, 2)
+  expect(scan).toHaveBeenCalledTimes(6)
+  await history(cut, 2, {}, access)
+  expect(scan).toHaveBeenCalledTimes(6)
+
+  const queued = history(cut, 2, {}, access)
+  authorizationChanged()
+  const denial = rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' })
+  await expect(queued).rejects.toEqual(denial)
+  const freshAccess = { reader: randomUUID() }
+  expect(await history(cut, 2, {}, freshAccess)).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(7)
+
+  const fills = vi.fn<SlotFillRunner>(async () => {
+    authorizationChanged()
+    return []
+  })
+  await expect(history(cut, 2, { surface: 'web', fills }, freshAccess)).rejects.toEqual(denial)
+  expect(fills).toHaveBeenCalledTimes(1)
+  expect(scan).toHaveBeenCalledTimes(7)
+  expect(await history(cut, 2, {}, { reader: randomUUID() })).toEqual(publicPage)
+  expect(scan).toHaveBeenCalledTimes(8)
+})
+
+it.each(['rewrite', 'delete'] as const)('re-reads a same-tail middle row after a %s', async (change) => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const before = await history(cut, 3, {}, access)
+  const head = session.lastSeq
+  const target = cut - 1
+  scan.mockImplementation(async (key, query) => {
+    const rows = await read(key, query)
+    return change === 'delete'
+      ? rows.filter((event) => event.seq !== target)
+      : rows.map((event) => (event.seq === target ? { ...event, data: message('rewritten').data } : event))
+  })
+  stamp.mockResolvedValue(Symbol())
+  if (change === 'delete') {
+    await expect(history(cut, 3, {}, access)).rejects.toMatchObject({
+      code: 'E_STORAGE_FAULT',
+      detail: { expectedSeq: target, actualSeq: cut, cut },
+    })
+  } else {
+    const next = await history(cut, 3, {}, access)
+    expect(next).not.toEqual(before)
+    expect(JSON.stringify(next)).toContain('rewritten')
+  }
+  expect(session.lastSeq).toBe(head)
+  expect(scan).toHaveBeenCalledTimes(2)
+})
+
+it('leaves the cut cold after an unavailable marker or a marker change during scanning', async () => {
+  const { session, cut, stamp, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const base = await history(cut, 3, {}, access)
+  stamp.mockRejectedValueOnce(new Error('marker unavailable'))
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  stamp.mockResolvedValueOnce(Symbol()).mockResolvedValue(Symbol())
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(4)
+  stamp.mockResolvedValueOnce(undefined)
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(5)
+  expect(await history(cut, 3, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(6)
+})
+
+it('refreshes dynamic fills and rechecks the parent without replaying fills when the stamp moves', async () => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  const payload = { text: 'original fill', level: 'info' as const }
+  const scannedText = { type: 'text', text: 'message 2' }
+  scan.mockImplementationOnce(async (key, query) =>
+    (await read(key, query)).map((event) =>
+      event.seq === cut - 1 ? { ...event, data: { content: [scannedText] } } : event,
+    ),
+  )
+  const fills = vi.fn<SlotFillRunner>(async () => [{ slot: 'status.line', extId: 'test', payload }])
+  fills.mockImplementationOnce(async () => {
+    scannedText.text = 'mutated scan row'
+    return [{ slot: 'status.line', extId: 'test', payload }]
+  })
+  const opts = { surface: 'web', fills } as const
+  const base = await history(cut, 4, opts, access)
+  expect(kind(base.nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  payload.text = 'new fill'
+  expect(kind(base.nodes, 'slot')[0]?.fill.payload).toMatchObject({ text: 'original fill' })
+  const hit = await history(cut, 4, opts, access)
+  expect(kind(hit.nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  expect(kind(hit.nodes, 'user')).toEqual(kind(base.nodes, 'user'))
+  expect(JSON.stringify(hit.nodes)).not.toContain('mutated scan row')
+  expect(scan).toHaveBeenCalledTimes(1)
+
+  fills.mockImplementationOnce(async () => {
+    await session.append([message('concurrent append')])
+    stamp.mockResolvedValue(Symbol())
+    return [{ slot: 'status.line', extId: 'test', payload }]
+  })
+  expect(kind((await history(cut, 4, opts, access)).nodes, 'slot')[0]?.fill.payload).toEqual(payload)
+  expect(fills).toHaveBeenCalledTimes(3)
+  expect(scan).toHaveBeenCalledTimes(2)
+
+  fills.mockImplementationOnce(async () => {
+    scan.mockImplementation(async (key, query) =>
+      (await read(key, query)).map((event) =>
+        event.seq === cut - 1 ? { ...event, data: message('changed during fill').data } : event,
+      ),
+    )
+    stamp.mockResolvedValue(Symbol())
+    return []
+  })
+  await expect(history(cut, 3, opts, access)).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  expect(fills).toHaveBeenCalledTimes(4)
+  expect(scan).toHaveBeenCalledTimes(4)
+  expect(JSON.stringify(await history(cut, 3, {}, access))).toContain('changed during fill')
+})
+
+it('refuses to publish an already filled page if its one recheck crosses a second write', async () => {
+  const { session, cut, stamp, read, scan, access } = await oldCut()
+  const history = readHistory(session)
+  await history(cut, 3, {}, access)
+  const fills = vi.fn<SlotFillRunner>(async () => {
+    stamp.mockResolvedValue(Symbol())
+    scan.mockImplementationOnce(async (key, query) => {
+      const events = await read(key, query)
+      stamp.mockResolvedValue(Symbol())
+      return events
+    })
+    return []
+  })
+  await expect(history(cut, 3, { surface: 'web', fills }, access)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
+  expect(fills).toHaveBeenCalledTimes(1)
+  expect(scan).toHaveBeenCalledTimes(2)
+  expect(await history(cut, 3, {}, access)).toEqual(await session.projectUIHistory(cut, 3))
+  expect(scan).toHaveBeenCalledTimes(4)
+})
+
+it('skips an inherited prefix even when the provider offers a stamp', async () => {
+  const { session, storage, cut, stamp } = await oldCut()
+  await storage.createChild(session.key, cut, 'inherited')
+  const { session: child, log } = await open({ key: 'inherited', storage, provider: fakeProvider([]) })
+  await child.append([message('own')])
+  await log.fullVerified()
+  const history = readHistory(child)
+  expect(await history(cut, 3, {}, { reader: randomUUID() })).toEqual(await child.projectUIHistory(cut, 3))
+  expect(stamp).not.toHaveBeenCalled()
+})
+
+it('honors cancellation before admission, between scan pages and before publishing a hit', async () => {
+  const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
+  const history = readHistory(session)
+  const cancelled = new Error('history request cancelled')
+
+  const admission = new AbortController()
+  admission.abort(cancelled)
+  await expect(history(cut, 2, {}, { ...access, signal: admission.signal })).rejects.toBe(cancelled)
+  expect(stamp).not.toHaveBeenCalled()
+
+  const paging = new AbortController()
+  scan.mockImplementationOnce(async (key, query) => {
+    const rows = await read(key, query)
+    paging.abort(cancelled)
+    return rows
+  })
+  await expect(history(cut, 2, {}, { ...access, signal: paging.signal })).rejects.toBe(cancelled)
+  expect(scan).toHaveBeenCalledTimes(1)
+  const base = await history(cut, 2, {}, access)
+  expect(scan).toHaveBeenCalledTimes(3)
+
+  const publishing = new AbortController()
+  const fills: SlotFillRunner = async () => {
+    publishing.abort(cancelled)
+    return []
+  }
+  await expect(
+    history(cut, 2, { surface: 'tui', fills }, { ...access, signal: publishing.signal }),
+  ).rejects.toBe(cancelled)
+  expect(scan).toHaveBeenCalledTimes(3)
+  expect(await history(cut, 2, {}, access)).toEqual(base)
+  expect(scan).toHaveBeenCalledTimes(5)
+})
+
+it('releases idle history cuts across sessions and discards a cut during close and reopen', async () => {
+  const first = await oldCut()
+  const second = await oldCut()
+  const history = readHistory(first.session)
+  const otherHistory = readHistory(second.session)
+  const base = await first.session.projectUIHistory(first.cut, 3)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    await history(first.cut, 3, {}, first.access)
+    await otherHistory(second.cut, 3, {}, second.access)
+    expect(vi.getTimerCount()).toBe(2)
+
+    let reached = () => {}
+    const sampling = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    first.stamp.mockImplementationOnce(async () => {
+      reached()
+      await held
+      return undefined
+    })
+    const pending = history(first.cut, 3, {}, first.access)
+    await sampling
+    await first.session.close()
+    expect(vi.getTimerCount()).toBe(1)
+    release()
+    await expect(pending).rejects.toMatchObject({ code: 'E_CLOSED' })
+    vi.advanceTimersByTime(10_001)
+    expect(vi.getTimerCount()).toBe(0)
+    await otherHistory(second.cut, 3, {}, second.access)
+    expect(second.scan).toHaveBeenCalledTimes(2)
+    await second.session.close()
+  } finally {
+    vi.useRealTimers()
+  }
+  const reopened = await open({ storage: first.storage, provider: fakeProvider([]), writerRunId: 'new' })
+  await reopened.log.fullVerified()
+  first.scan.mockClear()
+  expect(await readHistory(reopened.session)(first.cut, 3, {}, first.access)).toEqual(base)
+  expect(first.scan).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { count: 1, data: { padding: 'x'.repeat(9 * 1024 * 1024) }, case: 'one oversized row' },
+  { count: 52, data: { padding: 'x'.repeat(160 * 1024) }, case: 'a prefix above the aggregate limit' },
+  { count: 1, data: { value: -0 }, case: 'a value changed by JSON encoding' },
+])('projects $case through the scan path', async ({ count, data }) => {
+  const { storage } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
+  await session.append(Array.from({ length: count }, () => row('x/test/padding', data, { ignorable: true })))
+  await session.append([message('within the old cut')])
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const scan = vi.spyOn(storage, 'scan')
+  const access = { reader: randomUUID() }
+  const history = readHistory(session)
+  const page = await history(cut, 1, {}, access)
+  expect(JSON.stringify(page)).toContain('within the old cut')
+  expect(await history(cut, 1, {}, access)).toEqual(page)
+  expect(scan).toHaveBeenCalledTimes(2)
 })
 
 it('honors the opening byte budget at node boundaries and reports global patch coordinates', async () => {
@@ -195,7 +508,8 @@ it('honors the opening byte budget at node boundaries and reports global patch c
 })
 
 it('keeps a ten-thousand-node opening snapshot at the frozen default tail size', async () => {
-  const { session, storage } = await open({ provider: fakeProvider([]) })
+  const { storage, stamp } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
   await session.append(
     Array.from({ length: 10_000 }, (_, index) =>
       row('user/message', { content: [{ type: 'text', text: `ten-k ${index + 1}` }] }),
@@ -208,6 +522,10 @@ it('keeps a ten-thousand-node opening snapshot at the frozen default tail size',
   expect(JSON.stringify(opening.timeline.nodes.at(-1))).toContain('ten-k 10000')
   expect(new TextEncoder().encode(JSON.stringify(opening.timeline)).byteLength).toBeLessThan(256 * 1024)
   expect(scan).not.toHaveBeenCalled()
+  await session.append([message('past the row limit')])
+  const history = await readHistory(session)(opening.timeline.upto, 1, {}, { reader: randomUUID() })
+  expect(history.totalNodes).toBe(10_000)
+  expect(stamp).not.toHaveBeenCalled()
 })
 
 it.each(['tui', 'web'] as const)('projects permission-only changes for %s subscribers', async (surface) => {
@@ -1161,14 +1479,21 @@ it('enforces the slot byte cap after schema validation with a valid payload cont
 })
 
 it('refuses projection after storage fault and reconstructs the committed prefix after reopening', async () => {
-  const { session, storage } = await open()
+  const { storage } = stampedStorage()
+  const { session } = await open({ storage, provider: fakeProvider([]) })
   await input(session)
+  const cut = session.lastSeq
+  await session.append([message('past the cut')])
+  const read = readHistory(session)
+  const access = { reader: randomUUID() }
+  await read(cut, 1, {}, access)
   const before = await session.projectUI()
   const failing = vi.spyOn(storage, 'commit').mockRejectedValueOnce(new Error('disk unavailable'))
   await expect(
     session.append([row('user/message', { content: [{ type: 'text', text: 'not committed' }] })]),
   ).rejects.toThrow()
   await expect(session.projectUI()).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  await expect(read(cut, 1, {}, access)).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
   failing.mockRestore()
   await session.close()
   const reopened = (await open({ storage, provider: fakeProvider([]) })).session

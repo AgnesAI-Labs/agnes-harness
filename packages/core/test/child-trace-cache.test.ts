@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { ChildExecutionState } from '@agnes/core-child-control/child/types'
 import type { Event, Seq } from '@agnes/core-common/types'
 import type { ScanQuery } from '@agnes/core-ledger/log/storage'
@@ -648,11 +649,21 @@ describe('SessionImpl.projectUI through the child trace cache', () => {
     const opening = await parent.projectUIOpening({ ...web, maxNodes: 20 })
     expect(subagentSpan(opening.timeline.turns, child.key)?.children).toHaveLength(1)
     const oldCut = opening.timeline.upto
-    const readOlder = () =>
-      parent.projectUIHistory(oldCut, opening.startIndex + opening.timeline.nodes.length, {
-        ...web,
-        limit: 200,
-      })
+    const readHistory = parent.projectUIHistory.bind(parent) as (
+      ...args: [...Parameters<typeof parent.projectUIHistory>, { reader: string }?]
+    ) => ReturnType<typeof parent.projectUIHistory>
+    const reader = randomUUID()
+    if (observer === 'older page') {
+      const stamp = Symbol()
+      parent.d.log.storage.historyReadStamp = async () => stamp
+    }
+    const readOlder = () => {
+      const before = opening.startIndex + opening.timeline.nodes.length
+      const opts = { ...web, limit: 200 }
+      return observer === 'older page'
+        ? readHistory(oldCut, before, opts, { reader })
+        : readHistory(oldCut, before, opts)
+    }
     await parent.d.log.append(
       Array.from({ length: 100 }, (_, i) =>
         row('user/message', { content: [{ type: 'text', text: `note ${i}` }] }),
@@ -709,6 +720,8 @@ describe('SessionImpl.projectUI through the child trace cache', () => {
     expect(subagentSpan(first, child.key)?.children).toEqual([])
     expect(subagentSpan((await readOlder()).turns, child.key)?.children).toEqual([])
     if (cause !== 'scan fault') expect(childScan.mock.calls.filter(([key]) => key === child.key)).toEqual([])
+    if (observer === 'older page')
+      expect(childScan.mock.calls.filter(([key]) => key === parent.key)).toEqual([])
 
     unavailable = false
     expect(subagentSpan(await read[observer](), child.key)?.children).toHaveLength(2)

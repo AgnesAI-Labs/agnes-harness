@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { defaultIds } from '@agnes/core-common/ids'
 import type { Event, Seq } from '@agnes/core-common/types'
 import { replacePageYieldForTest } from '@agnes/core-ledger/log/fork-seed'
@@ -768,6 +769,8 @@ describe('verified head checkpoint under attack', () => {
     await first.session.close()
     tamper(storage, 'k', 1)
     const { storage: slow, release } = held(storage)
+    const stamp = vi.fn(async () => Symbol())
+    slow.historyReadStamp = stamp
     const second = await openSession({
       storage: slow as MemoryStorage,
       provider: fakeProvider([]),
@@ -776,12 +779,20 @@ describe('verified head checkpoint under attack', () => {
     await second.session.verifyHistory({ rehashPrefix: true })
     // Shown while the verification runs: the opening is what the history looks like so far.
     await expect(second.session.projectUIOpening()).resolves.toBeDefined()
+    const history = second.session.projectUIHistory.bind(second.session) as (
+      ...args: [...Parameters<typeof second.session.projectUIHistory>, { reader: string }]
+    ) => ReturnType<typeof second.session.projectUIHistory>
+    const reader = randomUUID()
+    await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).resolves.toBeDefined()
+    expect(stamp).not.toHaveBeenCalled()
     release()
     await expect(second.log.fullVerified()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
     const integrity = { code: 'E_LEDGER_INTEGRITY' }
     await expect(second.session.projectUI()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIOpening()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIHistory(second.log.lastSeq, 1)).rejects.toMatchObject(integrity)
+    await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).rejects.toMatchObject(integrity)
+    expect(stamp).not.toHaveBeenCalled()
     await expect(second.session.projectUIPatch(0)).rejects.toMatchObject(integrity)
     await second.session.close()
   })
