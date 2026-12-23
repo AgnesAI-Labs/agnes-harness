@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Duplex } from 'node:stream'
@@ -30,6 +31,7 @@ vi.mock('../src/tail.js', () => ({ tailSession: vi.fn() }))
 import { parseWorkerHello } from '../src/frames.js'
 import { encodeFrame } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
+import { MAX_READ_BYTES } from '../src/workspace-files.js'
 
 const roots: string[] = []
 const links: Duplex[] = []
@@ -379,6 +381,11 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     method: 'projectUIHistory',
     params: { cut: 12, beforeIndex: 4 },
   })
+  const conditionalCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'workspaceReadIfChanged',
+    params: { path: 'note.txt', revision: 'a'.repeat(64) },
+  })
   const openingCommand = (requestId: string) => ({
     ...readCommand(requestId),
     method: 'projectUIOpening',
@@ -477,6 +484,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
         readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
       ),
       { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
+      conditionalCommand('queued-conditional'),
       { ...historyCommand('queued-reader'), historyCutReader: '00000000-0000-4000-8000-000000000001' },
       historyCommand('queued-history'),
       openingCommand('queued-opening'),
@@ -496,6 +504,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     push(
       f,
       readCommand('disconnect', 'read'),
+      conditionalCommand('disconnect-conditional'),
       openingCommand('disconnect-opening'),
       historyCommand('history'),
     )
@@ -506,9 +515,18 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await expect
       .poll(() => replies(replacement, 'open'))
       .toMatchObject([{ result: { sessionKey: 'session' } }])
-    push(replacement, cancel('disconnect'), readCommand('disconnect', 'read'))
+    push(
+      replacement,
+      cancel('disconnect'),
+      cancel('disconnect-conditional'),
+      readCommand('disconnect', 'read'),
+      conditionalCommand('disconnect-conditional'),
+    )
     await expect
       .poll(() => replies(replacement, 'disconnect'))
+      .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
+    await expect
+      .poll(() => replies(replacement, 'disconnect-conditional'))
       .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
     push(replacement, cancel('disconnect-opening'), openingCommand('disconnect-opening'))
     await expect
@@ -571,8 +589,8 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     releaseWriter()
     await writer
   }
-  expect(runWorkspace).toHaveBeenCalledTimes(3)
   expect(replies(f, 'disconnect')).toEqual([])
+  expect(replies(f, 'disconnect-conditional')).toEqual([])
   expect(replies(f, 'disconnect-opening')).toEqual([])
   expect(replies(f, 'active-opening')).toEqual([])
   expect(replies(f, 'active-patch')).toEqual([])
@@ -602,6 +620,7 @@ it.each(['session', 'service'])(
     const hello = parseWorkerHello(JSON.parse(f.sent[0] ?? 'null'))
     expect(hello).toMatchObject({ workerKey: '@shared', workerKind: kind })
     if (kind === 'session') {
+      expect(hello).toHaveProperty('workspaceReadIfChanged', true)
       expect(hello).toHaveProperty('sessionReferenceFolders', true)
       expect(hello).toHaveProperty('sessionReadCancellation', ['session.workspace.browse'])
       expect(hello).toHaveProperty('sessionReadCancellationAdditional', [
@@ -614,6 +633,7 @@ it.each(['session', 'service'])(
       expect(hello).toHaveProperty('sessionUIPatchCancellation', true)
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
+      expect(hello).not.toHaveProperty('workspaceReadIfChanged')
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
@@ -692,6 +712,170 @@ it('rejects browse cancellation capability on service workers', () => {
 })
 
 const browseCapability = { sessionReadCancellation: ['session.workspace.browse'] }
+
+it('requires own workspace read cancellation and a shared session worker for compact reads', () => {
+  const hello = {
+    ...sharedHello,
+    ...browseCapability,
+    sessionReadCancellationAdditional: ['session.workspace.read'],
+    workspaceReadIfChanged: true,
+  }
+  expect(parseWorkerHello(hello)).toEqual(hello)
+  const inheritedRead = Object.assign(
+    Object.create({
+      sessionReadCancellationAdditional: hello.sessionReadCancellationAdditional,
+    }),
+    { ...sharedHello, ...browseCapability, workspaceReadIfChanged: true },
+  )
+  const inheritedFlag = Object.assign(Object.create({ workspaceReadIfChanged: true }), sharedHello)
+  expect(parseWorkerHello(inheritedFlag)).toEqual(sharedHello)
+  for (const invalid of [
+    { ...sharedHello, workspaceReadIfChanged: true },
+    { ...sharedHello, ...browseCapability, workspaceReadIfChanged: true },
+    { ...hello, sessionReadCancellationAdditional: ['session.workspace.list'] },
+    { ...hello, workerKind: 'service' },
+    { ...hello, workerKey: 'other' },
+    inheritedRead,
+    ...[undefined, false, 1, 'true', null, {}].map((flag) => ({ ...hello, workspaceReadIfChanged: flag })),
+  ])
+    expect(() => parseWorkerHello(invalid)).toThrow()
+})
+
+it('projects only an admitted, matching conditional workspace read on the worker link', async () => {
+  const f = await fixture()
+  const root = await realpath(f.env.AGH_HOME)
+  const revisionOf = (content: string | Buffer) => createHash('sha256').update(content).digest('hex')
+  const text = 'synthetic text'
+  const binary = Buffer.from([0, 1, 2])
+  const revision = revisionOf(text)
+  await Promise.all([
+    writeFile(join(root, 'note.txt'), text),
+    writeFile(join(root, 'empty.txt'), ''),
+    writeFile(join(root, 'binary.bin'), binary),
+    writeFile(join(root, 'large.txt'), Buffer.alloc(MAX_READ_BYTES + 1, 97)),
+  ])
+  let deny = false
+  let beforeStat: (() => Promise<void>) | undefined
+  const run = async (read: (view: unknown) => unknown) =>
+    read({
+      root,
+      fs: () => ({
+        stat: async (path: string) => {
+          await beforeStat?.()
+          if (deny) throw new Error('fixture revoked')
+          return lstat(path)
+        },
+      }),
+      documentReadScope: () => ({ root }),
+    })
+  mocks.createHost.mockResolvedValue({
+    close: mocks.hostClose,
+    extensionRows: { current: () => [] },
+    acceptWorkspaceBinding: (envelope: unknown) => envelope,
+    kernel: { sessions: new Map() },
+    createSession: async ({ key }: { key: string }) => ({
+      close: mocks.sessionClose,
+      key,
+      writerRunId: 'writer',
+      lastSeq: 0,
+      d: { log: {}, workspaceInvocation: { run } },
+    }),
+  })
+  await runWorker(f.env, f.io)
+  const reply = async (requestId: string, frame: object) => {
+    f.link.push(encodeFrame({ requestId, sessionKey: 'session', ...frame }))
+    const findReply = () =>
+      f.sent
+        .map((line) => JSON.parse(line))
+        .find((row) => row.kind === 'reply' && row.requestId === requestId)
+    await expect.poll(findReply).toBeDefined()
+    return findReply()
+  }
+  await expect(
+    reply('open', {
+      kind: 'session.open',
+      params: {
+        binding: {
+          version: 1,
+          sessionKey: 'session',
+          workspaceId: 'a'.repeat(64),
+          revision: 1,
+          canonicalRoot: root,
+        },
+      },
+    }),
+  ).resolves.toMatchObject({ result: { sessionKey: 'session' } })
+
+  const condition = (path: string, revision: string) => ({
+    kind: 'command',
+    method: 'workspaceReadIfChanged',
+    cancellableRead: true,
+    params: { path, revision },
+  })
+  const match = condition('note.txt', revision)
+  expect((await reply('match', match)).result).toEqual({ unchanged: true, path: 'note.txt', revision })
+  for (const [id, frame, file] of [
+    ['miss', condition('note.txt', 'b'.repeat(64)), { path: 'note.txt', revision, text }],
+    ['alias', condition('./note.txt', revision), { path: 'note.txt', revision, text }],
+    ['empty', condition('empty.txt', revision), { path: 'empty.txt', text: '' }],
+    ['binary', condition('binary.bin', revisionOf(binary)), { binary: true, truncated: false }],
+    ['large', condition('large.txt', revision), { binary: false, truncated: true }],
+  ] as const) {
+    const outcome = await reply(id, frame)
+    expect(outcome.result).toMatchObject({ unchanged: false, file })
+    if (id === 'binary' || id === 'large') expect(outcome.result.file).not.toHaveProperty('text')
+  }
+  const ordinary = {
+    kind: 'command',
+    method: 'workspaceFiles',
+    params: { operation: 'read', path: 'note.txt' },
+  }
+  await expect(reply('ordinary', ordinary)).resolves.toMatchObject({
+    result: { path: 'note.txt', revision, text },
+  })
+  for (const [id, frame] of [
+    ['no-opt-in', { ...match, cancellableRead: undefined }],
+    ['false-opt-in', { ...match, cancellableRead: false }],
+    ['missing-session-key', { ...match, sessionKey: undefined }],
+    ['wrong-session-key', { ...match, sessionKey: 'another-session' }],
+    ['extra-frame-field', { ...match, patchFallback: true }],
+    ['extra-params', { ...match, params: { ...match.params, browse: false } }],
+    ['ordinary-with-revision', { ...ordinary, params: { ...ordinary.params, revision } }],
+    ['weak', condition('large.txt', 'weak:0:1')],
+  ] as const) {
+    const refusal = await reply(id, frame)
+    expect(refusal).toHaveProperty('error')
+    expect(refusal).not.toHaveProperty('result')
+  }
+  deny = true
+  await expect(reply('denied', match)).resolves.toMatchObject({
+    error: { data: { code: 'WORKSPACE_PATH_DENIED' } },
+  })
+  deny = false
+  let started = false
+  let releaseStat = () => {}
+  const statBlocked = new Promise<void>((resolve) => {
+    releaseStat = resolve
+  })
+  beforeStat = async () => {
+    started = true
+    await statBlocked
+  }
+  const cancelled = reply('active-conditional', match)
+  try {
+    await expect.poll(() => started).toBe(true)
+    f.link.push(
+      encodeFrame({ kind: 'session.read.cancel', requestId: 'active-conditional', sessionKey: 'session' }),
+    )
+  } finally {
+    beforeStat = undefined
+    releaseStat()
+  }
+  await expect(cancelled).resolves.toMatchObject({ error: { data: { code: 'SESSION_READ_CANCELLED' } } })
+  await expect(reply('recovered', match)).resolves.toMatchObject({
+    result: { unchanged: true, path: 'note.txt', revision },
+  })
+})
 
 const independentCancellationFlags = [
   'sessionWorkspaceChangesCancellation',

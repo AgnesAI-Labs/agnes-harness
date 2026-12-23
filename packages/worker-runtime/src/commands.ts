@@ -45,7 +45,7 @@ import { refreshSkills } from './skills-refresh.js'
 import { projectSessionOpening } from './ui-opening-read-access.js'
 import { projectSessionUI } from './ui-patch-read-access.js'
 import { sessionWorkspaceChanges } from './workspace-changes.js'
-import { sessionWorkspaceFiles } from './workspace-files.js'
+import { sessionWorkspaceFiles, sessionWorkspaceReadIfChanged } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
 
 /** Direct unit-level invocation shape. Wire frames are the stricter SessionCommandFrame union. */
@@ -386,9 +386,12 @@ export async function handleCommand(
       return sessionUndo(session, p as Parameters<typeof sessionUndo>[1])
     case 'workspaceFiles': {
       const { operation, browse, path } = p
+      if (Object.hasOwn(p, 'revision')) throw new Error('unexpected workspace read revision')
       if (operation !== 'list' && operation !== 'read') throw new Error('Invalid workspace operation')
       return sessionWorkspaceFiles(session, operation, String(path ?? ''), browse === true, o.readSignal)
     }
+    case 'workspaceReadIfChanged':
+      return sessionWorkspaceReadIfChanged(session, cmd, o.readSignal)
     case 'permissionContext':
       return session.permissionContext
     case 'ping':

@@ -6,11 +6,13 @@ import { bindHistoryRead, parseHistoryCutReader } from './history-read-access.js
 import { bindUIOpeningRead } from './ui-opening-read-access.js'
 import { bindUIPatchRead, isUIPatchRead } from './ui-patch-read-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
+import { bindWorkspaceReadCondition, parseWorkspaceReadCondition } from './workspace-read-condition.js'
 
 export const sessionReadCapabilities = {
   historyCutReader: true,
   sessionReadCancellation: ['session.workspace.browse'],
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
+  workspaceReadIfChanged: true,
   sessionWorkspaceChangesCancellation: true,
   sessionUIOpeningCancellation: true,
   sessionUIHistoryCancellation: true,
@@ -29,6 +31,8 @@ export class SessionReadCancellation {
   private stopping?: Promise<void>
 
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
+    const condition =
+      frame.method === 'workspaceReadIfChanged' ? parseWorkspaceReadCondition(frame) : undefined
     const history = frame.method === 'projectUIHistory'
     const reader = history ? parseHistoryCutReader(frame) : undefined
     const patch = isUIPatchRead(frame)
@@ -41,7 +45,7 @@ export class SessionReadCancellation {
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening && !patch) return
+    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening && !patch && !condition) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -59,6 +63,7 @@ export class SessionReadCancellation {
     if (historyRead) releaseAccess = bindHistoryRead(frame, signal, reader)
     else if (opening) releaseAccess = bindUIOpeningRead(frame, signal)
     else if (patch) releaseAccess = bindUIPatchRead(frame, signal)
+    else if (condition) releaseAccess = bindWorkspaceReadCondition(frame, signal, condition)
     return {
       signal,
       release: () => {

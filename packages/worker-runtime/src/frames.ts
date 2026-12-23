@@ -52,6 +52,7 @@ export type SessionMethod =
   | 'ui.refresh'
   | 'references'
   | 'workspaceFiles'
+  | 'workspaceReadIfChanged'
   | 'fileUpload'
   | 'workspaceChanges'
   | 'undoPreview'
@@ -148,6 +149,7 @@ export type WorkerHello = {
   historyCutReader?: true
   sessionReadCancellation?: readonly ['session.workspace.browse']
   sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
+  workspaceReadIfChanged?: true
   sessionWorkspaceChangesCancellation?: true
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
@@ -208,6 +210,14 @@ export function parseWorkerHello(value: unknown): WorkerHello {
       if (method !== 'session.workspace.list' && method !== 'session.workspace.read')
         throw new Error('invalid worker hello')
   }
+  if (
+    Object.hasOwn(hello, 'workspaceReadIfChanged') &&
+    (hello.workspaceReadIfChanged !== true ||
+      hello.workerKind !== 'session' ||
+      !Object.hasOwn(hello, 'sessionReadCancellationAdditional') ||
+      !hello.sessionReadCancellationAdditional?.includes('session.workspace.read'))
+  )
+    throw new Error('invalid worker hello')
   for (const flag of [
     'sessionWorkspaceChangesCancellation',
     'sessionUIOpeningCancellation',

@@ -1,14 +1,21 @@
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, read, readSync, statSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, read, readSync } from 'node:fs'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { HostSession } from '@agnes/host'
-import { type RpcError, rpcError, WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
+import {
+  type RpcError,
+  rpcError,
+  type SessionWorkspaceReadIfChangedResult,
+  WORKSPACE_SECRET_DIRS,
+} from '@agnes/protocol'
 import { listCanonicalDirectorySync, openCanonicalFileSync } from '@agnes/system-node'
 
+import type { SessionCommandFrame } from './frames.js'
 import { assertDocumentPath, type DocumentReadScope } from './workspace-document-access.js'
 
 import { type GitMark, type GitStatus, readGitStatus } from './workspace-git.js'
+import { requireWorkspaceReadCondition } from './workspace-read-condition.js'
 
 export { type GitMark, gitMark, parseGitPorcelain } from './workspace-git.js'
 
@@ -564,12 +571,14 @@ export async function authorizeWorkspaceReferenceCandidates(
   return { paths, truncated }
 }
 
-export async function readWorkspace(
+type WorkspaceReadBytes = { file: WorkspaceRead; body: Buffer }
+
+async function readWorkspaceBytes(
   cwd: string,
   requested: string,
   authority: WorkspaceAuthority,
   signal?: AbortSignal,
-): Promise<WorkspaceRead> {
+): Promise<WorkspaceReadBytes> {
   signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   if (rel === '') throw invalid()
@@ -616,12 +625,23 @@ export async function readWorkspace(
     const after = fstatSync(fd)
     if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs)
       throw denied()
-    const finalPath = await resolveInside(root, rel, authority, signal, true)
+    await resolveInside(root, rel, authority, signal, true)
+    // Recheck the requested path without following links introduced during final authorization.
+    let finalPath = root
+    for (const part of rel.split('/')) {
+      signal?.throwIfAborted()
+      const parent = await lstat(finalPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') throw missing()
+        throw denied()
+      })
+      if (!parent.isDirectory()) throw denied()
+      finalPath = join(finalPath, part)
+    }
     signal?.throwIfAborted()
-    // The path and the open file can change while the final authority check is awaiting.
-    const finalIdentity = statSync(finalPath, { throwIfNoEntry: false })
+    const finalIdentity = lstatSync(finalPath, { throwIfNoEntry: false })
     if (!finalIdentity) throw missing()
-    if (finalIdentity.dev !== info.dev || finalIdentity.ino !== info.ino) throw denied()
+    if (!finalIdentity.isFile() || finalIdentity.dev !== info.dev || finalIdentity.ino !== info.ino)
+      throw denied()
     const finalInfo = fstatSync(fd)
     if (
       info.size !== finalInfo.size ||
@@ -631,30 +651,47 @@ export async function readWorkspace(
       throw denied()
     const binary = bytes.subarray(0, Math.min(size, BINARY_SCAN_BYTES)).includes(0)
     const truncated = info.size > MAX_READ_BYTES || size > MAX_READ_BYTES
+    const body = bytes.subarray(0, size)
     return {
-      path: rel,
-      observedAt: new Date().toISOString(),
-      revision: truncated
-        ? `weak:${info.mtimeMs}:${info.size}`
-        : createHash('sha256').update(bytes.subarray(0, size)).digest('hex'),
-      size: Math.max(info.size, size),
-      binary,
-      truncated,
-      ...(!binary && !truncated ? { text: bytes.subarray(0, size).toString('utf8') } : {}),
+      file: {
+        path: rel,
+        observedAt: new Date().toISOString(),
+        revision: truncated
+          ? `weak:${info.mtimeMs}:${info.size}`
+          : createHash('sha256').update(body).digest('hex'),
+        size: Math.max(info.size, size),
+        binary,
+        truncated,
+      },
+      body,
     }
   } finally {
     closeSync(fd)
   }
 }
 
-/** Use the same revocable workspace capability as tools; the cwd alone grants no access. */
-export async function sessionWorkspaceFiles(
-  session: HostSession,
-  operation: 'list' | 'read',
-  path: string,
-  browse = false,
+function workspaceReadWithText({ file, body }: WorkspaceReadBytes): WorkspaceRead {
+  return file.binary || file.truncated ? file : { ...file, text: body.toString('utf8') }
+}
+
+export async function readWorkspace(
+  cwd: string,
+  requested: string,
+  authority: WorkspaceAuthority,
   signal?: AbortSignal,
-) {
+): Promise<WorkspaceRead> {
+  const read = await readWorkspaceBytes(cwd, requested, authority, signal)
+  signal?.throwIfAborted()
+  return workspaceReadWithText(read)
+}
+
+/** Use the same revocable workspace capability as tools; the cwd alone grants no access. */
+async function withWorkspaceFilesAccess<T>(
+  session: HostSession,
+  browse: boolean,
+  signal: AbortSignal | undefined,
+  read: (root: string, authority: WorkspaceAuthority) => Promise<T>,
+): Promise<T> {
   signal?.throwIfAborted()
   const port = session.d.workspaceInvocation
   if (!port) throw denied()
@@ -662,9 +699,7 @@ export async function sessionWorkspaceFiles(
     signal?.throwIfAborted()
     const authority = { stat: view.fs().stat, readScope: view.documentReadScope() }
     try {
-      return operation === 'list'
-        ? await listWorkspace(view.root, path, authority, !browse, browse, signal)
-        : await readWorkspace(view.root, path, authority, signal)
+      return await read(view.root, authority)
     } catch (error) {
       if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
       if (browse) signal?.throwIfAborted()
@@ -681,6 +716,45 @@ export async function sessionWorkspaceFiles(
   const result = await pending
   signal.throwIfAborted()
   return result
+}
+
+export async function sessionWorkspaceFiles(
+  session: HostSession,
+  operation: 'list' | 'read',
+  path: string,
+  browse = false,
+  signal?: AbortSignal,
+) {
+  return withWorkspaceFilesAccess<WorkspaceList | WorkspaceRead>(
+    session,
+    browse,
+    signal,
+    (root, authority) =>
+      operation === 'list'
+        ? listWorkspace(root, path, authority, !browse, browse, signal)
+        : readWorkspace(root, path, authority, signal),
+  )
+}
+
+export async function sessionWorkspaceReadIfChanged(
+  session: HostSession,
+  frame: Pick<SessionCommandFrame, 'params'>,
+  registeredSignal?: AbortSignal,
+): Promise<SessionWorkspaceReadIfChangedResult> {
+  const { path, revision, signal } = requireWorkspaceReadCondition(frame, session.key, registeredSignal)
+  return withWorkspaceFilesAccess<SessionWorkspaceReadIfChangedResult>(
+    session,
+    false,
+    signal,
+    async (root, authority) => {
+      const read = await readWorkspaceBytes(root, path, authority, signal)
+      signal.throwIfAborted()
+      const { file } = read
+      if (!file.binary && !file.truncated && file.path === path && file.revision === revision)
+        return { unchanged: true, path, revision }
+      return { unchanged: false, file: workspaceReadWithText(read) }
+    },
+  )
 }
 
 /** Reference exact read: ignore and current sandbox authority apply again at send, not only search. */

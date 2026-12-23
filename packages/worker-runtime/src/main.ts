@@ -74,13 +74,14 @@ import {
   removeWorkspaceSkill,
   type WorkerResourceSlot,
 } from './commands.js'
-import type {
-  SessionCommandFrame,
-  SessionOpenFrame,
-  SessionReplyFrame,
-  SupervisorToWorker,
-  WorkerHello,
-  WorkerReplyFrame,
+import {
+  parseWorkerHello,
+  type SessionCommandFrame,
+  type SessionOpenFrame,
+  type SessionReplyFrame,
+  type SupervisorToWorker,
+  type WorkerHello,
+  type WorkerReplyFrame,
 } from './frames.js'
 import { encodeFrame, JsonlDecoder } from './framing.js'
 import {
@@ -877,7 +878,7 @@ export async function runWorker(
       : {}),
   }
   try {
-    send(hello)
+    send(parseWorkerHello(hello))
   } catch (error) {
     // Destroying the link emits close; mark shutdown first so that callback cannot close twice or
     // convert the startup failure into a successful process exit.
