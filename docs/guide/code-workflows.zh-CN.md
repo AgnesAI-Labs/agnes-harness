@@ -4,7 +4,9 @@
 
 创建本地会话时选择 **ptc** preset，例如 `agh --preset ptc`。它向模型展示 `run_code`，
 并提供工具参数的 TypeScript 类型声明。preset 不决定权限：未另选时会话使用
-`workspace-write`，也可组合其他级别，例如 `agh --preset ptc --permission read-only`，
+`workspace-write`，也可选择其他级别。`workspace-write` 下每个 cell 都要批准，
+因此无人值守的 `agh -p` 会拒绝 cell；这种场景请用交互客户端或
+`--permission full-access`。`read-only` 会拒绝 `run_code`，因为 cell 不是只读调用。
 见[权限与预设](security.zh-CN.md#permissions-and-presets)。
 每个 cell 运行在所选 sandbox provider 管理的独立 Node 进程中，
 支持顶层 await 和 return；变量不会跨 cell 保留。

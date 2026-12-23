@@ -58,7 +58,7 @@
 | `agh --standalone` / `agh --ephemeral` | 嵌入/临时执行 |
 | `agh acp` / `agh --mode acp` | ACP 协议入口 |
 
-`--preset` 选择配方（`standard`、`minimal`、`ptc` 或其他允许的预设），`--permission` 选择会话能做什么；任何允许的组合均可，例如 `agh --preset ptc --permission read-only`，或只写 `agh --permission read-only`。旧的权限配方别名（`read-only`、`workspace-write`、`full-access`）已拒绝，请分别指定配方与权限。省略权限或选择 `default` 均跟随部署默认值。见[权限与预设](../guide/security.zh-CN.md#permissions-and-presets)。
+`--preset` 选择配方（`standard`、`minimal`、`ptc` 或其他允许的预设），`--permission` 选择会话能做什么；任何允许的组合均可，例如 `agh --preset standard --permission read-only`，或只写 `agh --permission read-only`。旧的权限配方别名（`read-only`、`workspace-write`、`full-access`）已拒绝，请分别指定配方与权限。省略权限或选择 `default` 均跟随部署默认值。见[权限与预设](../guide/security.zh-CN.md#permissions-and-presets)。
 
 用 `--mode text|json|stream-json` 选择打印格式，用 `agh -p --session ID "提示"` 在指定会话中运行一轮。即使已启用 `limits."approval.park"`，打印模式也会显式拒绝无人回答的 Core 审批。命令行不接受明文 API key 参数。退出码见 [CLI 指南](../guide/cli.zh-CN.md)。
 

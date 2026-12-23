@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import type { ToolDef } from '@agnes/extension-api'
 import { expect, it } from 'vitest'
+import { renderTypeScript } from '../src/extensions/code-mode/sdk/render-typescript.js'
 import { annotate, PY_RESERVED, pythonBinding, renderPython } from '../src/index.js'
 import { snapshot, tool } from './fixtures/sdk.js'
 
@@ -44,12 +45,18 @@ pythonIt('uses actual registry metadata, excludes self/deferred, and reports eve
   expect(parse(text).methods).toEqual(['read'])
   expect(text).toContain('async def read() -> Any: ...')
   expect(skipped).toEqual(['class:reserved-word', 'later:deferred', 'run_code:self'])
+  for (const sdk of [text, renderTypeScript(snapshot([tool('ls'), tool('read')]).defs)])
+    expect(sdk).toMatch(
+      /otherwise its text output as one string: (ls and )?read return text, so split or parse it\. read returns numbered rows/,
+    )
   expect(text.split('\n')[0]).toContain('every call goes back through the harness')
 })
 pythonIt('produces valid empty SDKs without advertising a nonexistent tool', () => {
   const text = renderPython(snapshot([]))
   expect(parse(text).methods).toEqual([])
   expect(text).not.toContain('tools.read')
+  expect(text).toContain('otherwise its text output as one string.')
+  expect(text).not.toMatch(/\b(ls|read|grep|find)\b/)
   expect(text).toContain('    pass')
 })
 pythonIt('renders required and optional keyword parameters without inventing nullability', () => {

@@ -293,7 +293,7 @@ it('never leaks UI-only details and turns tool failure into an error frame', asy
     result: { id: 'run-1', status: 'interrupted' },
   })
 })
-it('returns the text of a search tool whose structured result lists only paths', async () => {
+it('returns the text of a result whose structured part only notes paths, a source or a page', async () => {
   const { bridge, ctx } = setup()
   ctx.tools.invoke = async () => ({
     content: [{ type: 'text', text: 'src/a.ts:1:hit' }],
@@ -309,9 +309,31 @@ it('returns the text of a search tool whose structured result lists only paths',
   ).toMatchObject({
     result: 'src/a.ts:1:hit',
   })
+  const observation = { captureComplete: true, viewComplete: true, version: 'sha256:1' }
+  const page = { total_bytes: 9000, offset: 0, length: 4096, next_cursor: 4096, artifact_uri: 'artifact://a' }
+  for (const [name, structured] of [
+    ['read', { sourceObservation: observation }],
+    ['memory_recall', { sourceObservation: observation }],
+    ['memory_recall', { ...page, sourceObservation: observation, truncation: { totalBytes: 9000 } }],
+    ['read', { pagedSource: true }],
+    ['read', { pagedSource: true, ...page }],
+    ['web_fetch', { ...page, truncation: { totalBytes: 9000 } }],
+  ] as const) {
+    ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: '1\talpha' }], structured })
+    expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({
+      result: '1\talpha',
+    })
+  }
   ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: 'x' }], structured: { rows: 2 } })
   expect(await bridge(request('bridge.tools.invoke', { name: 'harness_propose', args: {} }))).toMatchObject({
     result: { rows: 2 },
+  })
+  ctx.tools.invoke = async () => ({
+    content: [{ type: 'text', text: 'x' }],
+    structured: { ...page, sourceObservation: observation, exitCode: 0 },
+  })
+  expect(await bridge(request('bridge.tools.invoke', { name: 'custom', args: {} }))).toMatchObject({
+    result: { exitCode: 0, sourceObservation: observation },
   })
 })
 it('falls back to public text when a tool has no structured result', async () => {
