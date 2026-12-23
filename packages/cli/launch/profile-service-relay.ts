@@ -8,7 +8,9 @@ import {
   validateMethod,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
+import { type CompanionSave, isCompanionSave } from '@agnes/web/companion-models'
 import { attestDesktopLaunch } from './companion-attestation.js'
+import { prepareCompanionSave } from './companion-credentials.js'
 
 const companionRow = 'ext:yuzigewmy.skypilot/main'
 
@@ -16,18 +18,35 @@ function companionCall(
   body: Record<string, unknown>,
 ): ProfileServiceCallParams | ProfileServiceOperationParams | undefined {
   const { service, operationId, read } = body
+  const save = service === 'skypilot.config.save' && !read
   if (
-    !Object.keys(body).every((key) =>
-      ['profile', 'integrity', 'service', 'operationId', 'read'].includes(key),
+    !Object.keys(body).every(
+      (key) =>
+        ['profile', 'integrity', 'service', 'operationId', 'read'].includes(key) || (save && key === 'input'),
     ) ||
     typeof body.integrity !== 'string' ||
+    typeof service !== 'string' ||
+    (save && !isCompanionSave(body.input)) ||
     (read !== undefined && read !== true)
   )
     return
   const extension = pluginRowSource(companionRow)
-  if (service === 'skypilot.companion.status' && operationId === undefined && !read)
+  if (
+    ['skypilot.companion.status', 'skypilot.config.get', 'skypilot.models.catalog'].includes(service) &&
+    operationId === undefined &&
+    !read
+  )
     return { extension, service, input: {} }
-  if ((service !== 'skypilot.launch' && service !== 'skypilot.stop') || typeof operationId !== 'string')
+  if (
+    ![
+      'skypilot.launch',
+      'skypilot.stop',
+      'skypilot.config.save',
+      'skypilot.test.live',
+      'skypilot.test.cua',
+    ].includes(service) ||
+    typeof operationId !== 'string'
+  )
     return
   const params = { extension, service, operationId }
   if (!validateMethod('_agnes/v1/extension.readOperation', 'params', params).ok) return
@@ -56,6 +75,7 @@ function composerSelection(body: Record<string, unknown>): ProfileServiceCallPar
 /** Same-origin profile relay. Reconciles the current roster without opening a session. */
 export function profileServiceRelay(input: {
   client: Client
+  dataDir: string
   attest?(digest: string): Promise<void>
   origin: string
   profile: string
@@ -121,6 +141,30 @@ export function profileServiceRelay(input: {
             input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
             return true
           }
+          if (params.service === 'skypilot.config.save' && 'input' in params) {
+            const save = prepareCompanionSave(
+              input,
+              body.integrity as string,
+              params.operationId as string,
+              body.input as CompanionSave,
+            )
+            if (!save) {
+              input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+              return true
+            }
+            // The managed service atomically claims only the credentials it commits.
+            // A refusal, replay or lost response must not leave an unclaimed key behind.
+            try {
+              const result = await input.client.call('_agnes/v1/extension.callScoped', {
+                ...params,
+                input: save.input,
+              })
+              input.reply(response, 200, result)
+            } finally {
+              save.discard()
+            }
+            return true
+          }
           if (params.service === 'skypilot.launch' && 'input' in params) {
             const proof = await input.client.call<{ output: { digest: string } }>(
               '_agnes/v1/extension.callScoped',
@@ -132,8 +176,13 @@ export function profileServiceRelay(input: {
         const method =
           'input' in params ? '_agnes/v1/extension.callScoped' : '_agnes/v1/extension.readOperation'
         input.reply(response, 200, await input.client.call(method, params))
-      } catch {
-        input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
+      } catch (error) {
+        const code = (error as { data?: { code?: string } })?.data?.code
+        if (companion && code === 'CAPABILITY_DENIED')
+          input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
+        else if (companion && (code === 'ID_CONFLICT' || code === 'INVALID_PARAMS'))
+          input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+        else input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
       }
       return true
     }

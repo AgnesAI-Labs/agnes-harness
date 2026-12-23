@@ -448,7 +448,7 @@ export class ProfileManagedResources {
       if (input.bundledApp) app = openBundledApp(input.bundledApp, appFence, input.integrity, r.incarnation)
       const owner = await managedProcessOwner(process.pid, this.processIdentity)
       lifetime.signal.throwIfAborted()
-      const companion = openCompanion(input, assertLive)
+      const companion = openCompanion(input, assertLive, lifetime.signal)
       input.store.transaction(() => {
         input.store.set(ownerKey, owner)
         input.store.set(`managed-incarnation:${r.id}`, r.incarnation)

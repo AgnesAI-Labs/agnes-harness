@@ -72,6 +72,21 @@
   .sidebar-companion[data-error="true"]::after {
     background: var(--agnes-status-warning-text);
   }
+  .companion-model-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    align-items: start;
+    gap: var(--s16);
+    padding: var(--s16);
+  }
+  .companion-model-fields .agh-field {
+    min-inline-size: 0;
+    max-inline-size: none;
+    overflow-wrap: anywhere;
+  }
+  .companion-model-fields .companion-wide {
+    grid-column: 1 / -1;
+  }
   @media (min-width: 901px) {
     body.sidebar-collapsed .sidebar-footer:has(.sidebar-companion) {
       flex-direction: column;

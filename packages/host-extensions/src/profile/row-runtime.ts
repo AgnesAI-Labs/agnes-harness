@@ -17,6 +17,7 @@ import type { ChannelAuthProviderEntry } from './channel-auth.js'
 import type { ChannelRuntimeFactory } from './channel-runtime.js'
 import type { ChannelTargets } from './channel-targets.js'
 import type { ProfileManagedResources } from './managed.js'
+import type { CompanionProvision } from './managed-helpers.js'
 import { registerManagedServices } from './managed-services.js'
 import { ownedStore } from './owned-store.js'
 import { markPreSendUnavailable } from './session-channel-hub.js'
@@ -44,7 +45,7 @@ export function installProfileRuntime(
     hostGrants?(origin: Readonly<RowOrigin>): HostCapabilityGrant
     /** Backend inputs for rows whose release grant includes `bundledApp`. */
     bundledApp?: BundledAppHost
-    companion?: { stateRoot: string; profile: string }
+    companion?: Omit<CompanionProvision, 'current'>
     namespace(owner: string, name: string): import('@agnes/extension-api').PersistenceMetadataNamespace
     describe(
       packageId: string,

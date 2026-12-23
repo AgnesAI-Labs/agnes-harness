@@ -125,3 +125,117 @@ it('checks live state after a terminal unknown read and only starts a new operat
   await expect(client.launch()).resolves.toEqual({ action: 'launched' })
   expect(sent[3]?.operationId).not.toBe(sent[0]?.operationId)
 })
+
+const live = {
+  wsUrl: 'wss://demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime',
+  model: 'qwen3.8-omni-flash-realtime',
+  voice: 'Tina',
+  vadMs: 600,
+}
+const manual = {
+  provider: 'openai',
+  baseUrl: 'https://example.org/v1',
+  model: 'vision',
+  reasoningEffort: 'medium',
+} as const
+const settings = {
+  mode: 'reuse',
+  revision: 4,
+  live,
+  manual,
+  reuse: { route: 'personal', model: 'test', thinking: '' },
+} as const
+
+it('reads only the declared model catalog and redacted configuration from query results', async () => {
+  const model = { route: 'personal', id: 'test', name: 'Vision', thinkingLevels: ['low'] }
+  const config = { ...settings, live: { ...live, hasKey: true }, manual: { ...manual, hasKey: false } }
+  const sent = receipts(
+    { output: { models: [model] } },
+    { output: config },
+    { output: { ...config, live: { ...config.live, keyRef: 'unexpected' } } },
+    { output: { models: [{ ...model, apiKey: 'unexpected' }] } },
+  )
+  const client = companionClient(target)
+  await expect(client.catalog()).resolves.toEqual([model])
+  await expect(client.config()).resolves.toEqual(config)
+  await expect(client.config()).rejects.toThrow('unavailable')
+  await expect(client.catalog()).rejects.toThrow('unavailable')
+  expect(sent[0]).toEqual({ ...target, service: 'skypilot.models.catalog' })
+})
+
+it('keeps credentials out of operation reads and accepts only completed typed actions', async () => {
+  const sent = receipts(
+    { state: 'running' },
+    { state: 'completed', output: { action: 'saved' } },
+    { state: 'completed', output: { action: 'failed' } },
+    { state: 'completed', output: { action: 'ok' } },
+  )
+  const client = companionClient(target)
+  const data = { ...settings, live: { ...live, apiKey: 'synthetic' } }
+  await expect(client.save(data)).rejects.toThrow('running')
+  await expect(client.save(data)).resolves.toEqual({ action: 'saved' })
+  expect(sent[0]).toEqual({
+    ...target,
+    service: 'skypilot.config.save',
+    operationId: expect.any(String),
+    input: data,
+  })
+  expect(sent[1]).toEqual({
+    ...target,
+    service: 'skypilot.config.save',
+    operationId: sent[0]?.operationId,
+    read: true,
+  })
+  await expect(client.test('live')).resolves.toEqual({ action: 'failed' })
+  await expect(client.test('cua')).resolves.toEqual({ action: 'ok' })
+  expect(sent.slice(-2).map((q) => q.service)).toEqual(['skypilot.test.live', 'skypilot.test.cua'])
+})
+
+it('rejects incompatible endpoints before submission and allows a corrected save without reading a stale operation', async () => {
+  const sent = receipts({ state: 'completed', output: { action: 'saved' } })
+  const client = companionClient(target)
+  await expect(
+    client.save({ ...settings, live: { ...live, wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime' } }),
+  ).resolves.toEqual({ action: 'invalid' })
+  expect(sent).toHaveLength(0)
+  await expect(client.save(settings)).resolves.toEqual({ action: 'saved' })
+})
+
+it('never applies an earlier completion or approval to an edited model draft', async () => {
+  const sent = receipts(
+    { state: 'running' },
+    { state: 'completed', output: { action: 'saved' } },
+    { state: 'approval-required', decision: { id: 'one', sessionId: null, profileId: 'work' } },
+    {
+      state: 'approval-required',
+      approvalStatus: 'allowed',
+      decision: { id: 'one', sessionId: null, profileId: 'work' },
+    },
+  )
+  const client = companionClient(target)
+  const changed = { ...settings, live: { ...live, voice: 'Serena' } }
+  await expect(client.save(settings)).rejects.toThrow('running')
+  await expect(client.save(changed)).resolves.toEqual({ action: 'conflict' })
+  await expect(client.save(changed)).rejects.toThrow('approval-required')
+  await expect(client.save(settings)).resolves.toEqual({ action: 'conflict' })
+  expect(sent.map((q) => q.read)).toEqual([undefined, true, undefined, true])
+})
+
+it('releases an unrecorded operation after denial and never replays on its own', async () => {
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockImplementationOnce(async (_url, init) => {
+      const { operationId } = JSON.parse(String(init?.body))
+      return Response.json({ operationId, state: 'completed', output: { action: 'saved' } })
+    })
+  const client = companionClient(target)
+  await expect(client.save(settings)).rejects.toThrow('unavailable')
+  await expect(client.save(settings)).rejects.toThrow('refused')
+  expect(request).toHaveBeenCalledTimes(2)
+  await expect(client.save(settings)).resolves.toEqual({ action: 'saved' })
+  const sent = request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))
+  expect(sent[1]).toMatchObject({ read: true, operationId: sent[0].operationId })
+  expect(sent[2].operationId).not.toEqual(sent[0].operationId)
+})

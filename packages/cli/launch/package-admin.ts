@@ -666,6 +666,7 @@ export function localPackageAdmin(
       if (
         await profileServiceRelay({
           client,
+          dataDir: backend.scope.dataDir,
           origin,
           profile: backend.scope.profile,
           initialize,

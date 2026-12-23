@@ -248,4 +248,6 @@ Extension API 5.32.0 将只读内联导航卡扩展为支持已声明的只读�
 
 只有已审核的 profile 托管服务会收到 `ProfileManagedInit.companion`。其 `stateDirectory` 仅当前系统用户可访问，同一包在同一 profile 中重启时沿用该目录。服务在接受新任务前调用 `init.assertCurrent()` 核验发行身份。处理数据流时用 `init.companion.assertActive()` 检查实例及其激活是否仍然有效，无需重新读取发行包。插件行失去授权后，宿主触发 `init.signal` 并在声明的超时内执行 `onShutdown`。
 
+宿主为 `init.companion.models` 筛选当前对话模型目录，发送请求前再次核对发行身份。每次调用都使用选定的 profile 路由和独立的请求标识，主模型和聊天记录保持不变。宿主更新模型提供方时会取消进行中的伴生调用并刷新目录。
+
 用户启动 SkyPilot 时，本地 CLI 从已验证的托管服务获取授权摘要，通过私有 IPC 请求桌面主进程在临时 Unix 套接字上提供该摘要。原生应用核对同一签名应用中的桌面主进程和内置 Node 父进程。随机凭证原文只经继承的进程管道交付。单独运行内置 Node 无法授权启动。用户无需手动配对。

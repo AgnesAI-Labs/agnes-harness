@@ -414,7 +414,16 @@ it('grants private profile state only to the approved managed service and stops 
     const host = createRowServiceHost(describe, {
       managed,
       streams: {} as ProfileStreams,
-      companion: { stateRoot, profile },
+      companion: {
+        stateRoot,
+        profile,
+        models: () => ({
+          catalog: () => [],
+          infer() {
+            throw new Error('no models')
+          },
+        }),
+      },
       hostGrants: pin(current, approved),
       describe,
       namespace() {

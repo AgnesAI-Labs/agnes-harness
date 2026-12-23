@@ -1,17 +1,23 @@
 import { createServer } from 'node:net'
 import { decisionSubjectDigest } from '@agnes/core'
-import type { OwnedStore, PreparedServiceEffect } from '@agnes/extension-api'
+import type { CompanionModels, OwnedStore, PreparedServiceEffect } from '@agnes/extension-api'
 import { type JsonValue, type ManagedServiceDescriptor, rpcError } from '@agnes/protocol'
 import { privateDirectory } from './bundled-app.js'
 import { managedMarkerBinding } from './managed-marker.js'
 import { pluginStateDirectory } from './plugin-state.js'
 
-export type CompanionProvision = { stateRoot: string; profile: string; current(): boolean }
+export type CompanionProvision = {
+  stateRoot: string
+  profile: string
+  models(lifetime: AbortSignal, assertLive: (verifyRelease: boolean) => void): CompanionModels
+  current(): boolean
+}
 
 /** Each new instance must verify both directories even when a previous instance created them. */
 export function openCompanion(
   { companion, packageId }: { companion?: CompanionProvision; packageId: string },
   assertLive: (verifyRelease: boolean) => void,
+  lifetime: AbortSignal,
 ) {
   if (!companion) return
   assertLive(true)
@@ -19,7 +25,11 @@ export function openCompanion(
   const stateDirectory = pluginStateDirectory(stateRoot, profile, packageId)
   privateDirectory(stateRoot)
   privateDirectory(stateDirectory)
-  return Object.freeze({ stateDirectory, assertActive: () => assertLive(false) })
+  return Object.freeze({
+    stateDirectory,
+    models: companion.models(lifetime, assertLive),
+    assertActive: () => assertLive(false),
+  })
 }
 
 export type ActiveManagedResource<T> = {

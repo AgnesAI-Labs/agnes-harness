@@ -281,3 +281,7 @@ Extension API 5.25.0 至 5.32.0 陆续新增：按修订号删除主人记忆主
 5.33.0 为桌面伴生插件引入宿主审核的发行身份。宿主仅向匹配已审核源码、提交、版本、安装内容和能力的受信启用行授予伴生权限。已有插件无需修改。
 
 只有已审核的 profile 托管服务会收到 `ProfileManagedInit.companion`。其 `stateDirectory` 仅当前系统用户可访问，同一包在同一 profile 中重启时沿用该目录。服务在接受新任务前调用 `init.assertCurrent()` 核验发行身份。处理数据流时用 `init.companion.assertActive()` 检查实例及其激活是否仍然有效，无需重新读取发行包。插件行失去授权后，宿主触发 `init.signal` 并在声明的超时内执行 `onShutdown`。
+
+`init.companion.models.catalog()` 只列出已配置可用且支持文本、图像和工具的对话模型。每项包含 `route`、`id`、`name` 和 `thinkingLevels`。调用 `models.infer(input, signal)` 时传入 `route`、`model`、`thinking`、`system` 以及符合协议的 `messages` 和 `tools`。将 `thinking` 设为空字符串可使用模型默认值。流中仅返回 `text_delta` 和 `toolcall_end`。宿主保管凭据和端点，不执行模型请求的工具。
+
+请等流正常结束后再根据结果执行操作。响应截断、取消请求、更新模型配置或撤销授权都会中断调用。失败时应丢弃已收到的文本和工具调用。

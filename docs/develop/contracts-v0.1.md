@@ -281,3 +281,7 @@ Extension API 5.25.0 through 5.32.0 add revision-checked owner memory topic dele
 5.33.0 introduces host-reviewed releases for desktop companions. Only trusted, enabled rows matching the reviewed source, commit, version, installed content and capabilities qualify. Existing plugins need no changes.
 
 Only the approved profile service receives `ProfileManagedInit.companion`. Its `stateDirectory` stays private to the OS user and stable for the package in that profile. The service calls `init.assertCurrent()` to verify the release before accepting work. During streaming, `init.companion.assertActive()` checks that the instance and its activation are still live without rereading the release. When the row loses authorization, the Host aborts `init.signal` and runs `onShutdown` within the declared timeout.
+
+`init.companion.models.catalog()` lists configured, available conversation models that support text, images and tools. Each entry has `route`, `id`, `name` and `thinkingLevels`. Pass `route`, `model`, `thinking`, `system`, protocol `messages` and `tools` to `models.infer(input, signal)`. An empty `thinking` uses the model default. The stream returns only `text_delta` and `toolcall_end`. The Host keeps credentials and endpoints private and never executes the requested tools.
+
+Wait for successful stream completion before acting on the result. Truncation, cancellation, a model profile update or a revoked grant interrupts the call. Discard any partial text and tool calls on failure.

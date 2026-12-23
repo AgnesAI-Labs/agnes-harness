@@ -1,13 +1,19 @@
 import { onWindowFocus } from '../app/global-events.js'
 import { localSidebarProjection } from '../backends/local-workbench-bus.js'
 import type { ProfileAttention } from '../regions/profile-attention-state.js'
-import { type CompanionStatus, companionClient, isCompanionLocal } from './companion-client.js'
+import {
+  type CompanionClient,
+  type CompanionStatus,
+  companionClient,
+  isCompanionLocal,
+} from './companion-client.js'
 import { type PluginUiCard, pluginUiDocument, pluginUiEntries } from './entries.js'
 
 export const COMPANION_MODELS = 'skypilot-models'
 type Command = 'status' | 'launch' | 'stop'
 export type CompanionView = {
   entry: PluginUiCard
+  client: CompanionClient
   status: CompanionStatus | undefined
   busy: boolean
   error?: string
@@ -58,7 +64,7 @@ export function bindCompanion(attention: ProfileAttention) {
       if (busy || !active()) return
       if (command === 'launch' && status && !status.configured) return configure()
       busy = true
-      view.set({ entry, status, busy, run })
+      view.set({ entry, client, status, busy, run })
       try {
         if (command === 'status' || !status) status = await client.status()
         else {
@@ -69,9 +75,9 @@ export function bindCompanion(attention: ProfileAttention) {
             configure()
           } else status = { ...status, running: action !== 'stopped' }
         }
-        if (active()) view.set({ entry, status, busy: false, run })
+        if (active()) view.set({ entry, client, status, busy: false, run })
       } catch (error) {
-        if (active()) view.set({ entry, status, busy: false, run, error: (error as Error).message })
+        if (active()) view.set({ entry, client, status, busy: false, run, error: (error as Error).message })
       } finally {
         busy = false
       }

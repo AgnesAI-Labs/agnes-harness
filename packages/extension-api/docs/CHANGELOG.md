@@ -71,6 +71,9 @@ an owner-only directory stable across restarts in that profile. Use `init.assert
 to verify the release before starting work. During a stream, `init.companion.assertActive()`
 checks the current instance and activation without rereading the release. Register cleanup
 with `init.onShutdown()` to release running resources after revocation.
+The same grant exposes `init.companion.models.catalog()` and `infer(input, signal)`
+for the profile's configured image and tool models. The Host keeps the credentials,
+isolates requests from sessions and cancels calls when the model profile changes.
 Existing plugins and bundled applications require no migration.
 
 ## 5.32.0

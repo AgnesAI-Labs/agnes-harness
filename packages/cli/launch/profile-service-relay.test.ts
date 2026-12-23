@@ -1,6 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pluginStateDirectory } from '@agnes/host-extensions/profile/plugin-state'
 import type { Client } from '@agnes/sdk'
 import { expect, it, vi } from 'vitest'
 import { attestDesktopLaunch } from './companion-attestation.js'
@@ -24,9 +28,10 @@ const status = { profile, integrity, service: 'skypilot.companion.status' }
 const launch = { profile, integrity, service: 'skypilot.launch', operationId: 'one' }
 
 const digest = 'a'.repeat(64)
-function fixture() {
+function fixture(dataDir = '') {
   const attest = vi.fn(async (_digest: string) => {})
   const origin = 'http://127.0.0.1:7000'
+  let committed: string | undefined
   const call = vi.fn(async (method: string, params: unknown) => {
     if (method === '_agnes/v1/clientModules.uiEntries') {
       expect(params).toEqual({ profile })
@@ -34,6 +39,22 @@ function fixture() {
     }
     if ((params as { service?: string }).service === 'skypilot.companion.attest')
       return { output: { digest } }
+    if ((params as { service?: string }).service === 'skypilot.config.save') {
+      const { input } = params as { input?: { live: { keyRef?: string }; manual: { keyRef?: string } } }
+      if (input) {
+        if (committed && committed !== JSON.stringify(input)) throw { data: { code: 'ID_CONFLICT' } }
+        if (!committed) {
+          const root = join(
+            pluginStateDirectory(join(dataDir, 'companions'), profile, entry.packageId),
+            'credentials',
+          )
+          for (const { keyRef } of [input.live, input.manual])
+            if (keyRef) renameSync(join(root, `${keyRef}.pending`), join(root, `${keyRef}.json`))
+          committed = JSON.stringify(input)
+        }
+      }
+      return { state: 'completed', operationId: 'one', output: { action: 'saved' } }
+    }
     return { state: 'running', operationId: 'one' }
   })
   const post = async (body: Record<string, unknown>, headers = {}, remoteAddress = '127.0.0.1') => {
@@ -42,6 +63,7 @@ function fixture() {
       profile,
       origin,
       attest,
+      dataDir,
       client: { call } as unknown as Client,
       initialize: async () => ({}),
       body: async () => body,
@@ -156,4 +178,160 @@ it('requires a matching desktop response and releases IPC listeners on disconnec
   await expect(closed).rejects.toThrow()
   expect(ipc.listenerCount('message')).toBe(0)
   expect(ipc.listenerCount('disconnect')).toBe(0)
+})
+
+const live = {
+  wsUrl: 'wss://demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime',
+  model: 'qwen3.8-omni-flash-realtime',
+  voice: 'Tina',
+  vadMs: 600,
+  apiKey: randomUUID(),
+}
+const manual = {
+  provider: 'openai',
+  baseUrl: 'https://example.org/v1',
+  model: 'vision',
+  reasoningEffort: 'medium',
+  apiKey: randomUUID(),
+}
+const settings = {
+  mode: 'reuse',
+  revision: 0,
+  live,
+  manual,
+  reuse: { route: 'work', model: 'vision', thinking: '' },
+}
+const save = { ...launch, service: 'skypilot.config.save', input: settings }
+
+it('stores typed keys in private per-profile files and dispatches only stable bound references', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const { post, call } = fixture(dataDir)
+    const state = pluginStateDirectory(join(dataDir, 'companions'), profile, entry.packageId)
+    const credentials = join(state, 'credentials')
+    expect(await post(save)).toBe(200)
+    const sent = call.mock.calls.at(-1)?.[1] as {
+      input: { live: { keyRef: string }; manual: { keyRef: string } }
+    }
+    const recorded = JSON.stringify(call.mock.calls)
+    for (const value of ['apiKey', live.apiKey, manual.apiKey]) expect(recorded).not.toContain(value)
+    const inputs = [sent.input.live, sent.input.manual]
+    for (const [index, purpose] of (['live', 'manual'] as const).entries()) {
+      const ref = inputs[index]?.keyRef
+      expect(ref).toMatch(/^[a-f0-9]{64}$/)
+      const path = join(credentials, `${ref}.json`)
+      expect(statSync(path).mode & 0o777).toBe(0o600)
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+        purpose,
+        target: purpose === 'live' ? live.wsUrl : `openai|${manual.baseUrl}`,
+        apiKey: settings[purpose].apiKey,
+      })
+    }
+    expect(await post(save)).toBe(200)
+    expect(call.mock.calls.at(-1)?.[1]).toEqual(sent)
+    expect(readdirSync(credentials)).toHaveLength(2)
+    expect(await post({ ...save, input: { ...settings, manual: { ...manual, apiKey: 'other' } } })).toBe(400)
+    expect(readFileSync(join(credentials, `${sent.input.manual.keyRef}.json`), 'utf8')).toContain(
+      manual.apiKey,
+    )
+    expect(await post({ ...launch, service: 'skypilot.config.save', read: true })).toBe(200)
+    expect(await post({ ...save, read: true })).toBe(400)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('rejects arbitrary fields, page-chosen references and credential-bearing endpoints before writing', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const { post, call } = fixture(dataDir)
+    for (const input of [
+      { ...settings, extra: 'unexpected' },
+      { ...settings, live: { ...live, model: 'QWEN3.8-omni-flash-realtime' } },
+      { ...settings, live: { ...live, model: 'not-qwen-realtime' } },
+      { ...settings, live: { ...live, keyRef: 'x' } },
+      { ...settings, manual: { ...manual, keyRef: 'x' } },
+      { ...settings, manual: { ...manual, baseUrl: 'https://@example.org/' } },
+      { ...settings, manual: { ...manual, model: '' } },
+      { ...settings, manual: { ...manual, baseUrl: 'https://key:pass@example.org/' } },
+      { ...settings, manual: { ...manual, baseUrl: 'https://example.org/?key=x' } },
+      { ...settings, manual: { ...manual, baseUrl: 'http://example.org' } },
+      { ...settings, live: { ...live, wsUrl: 'wss://fake.invalid/api-ws/v1/realtime' } },
+      { ...settings, live: { ...live, wsUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime' } },
+    ])
+      expect(await post({ ...save, input })).toBe(400)
+    expect(call).not.toHaveBeenCalled()
+    call.mockResolvedValueOnce({ entries: [] } as never)
+    expect(await post(save)).toBe(403)
+    expect(readdirSync(dataDir)).toEqual([])
+    for (const service of ['skypilot.models.catalog', 'skypilot.config.get'])
+      expect(await post({ ...status, service })).toBe(200)
+    for (const service of ['skypilot.test.cua', 'skypilot.test.live'])
+      expect(await post({ ...launch, service })).toBe(200)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('discards uncommitted replacements on a revision conflict, refusal or pending approval', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const { post, call } = fixture(dataDir)
+    const credentials = join(
+      pluginStateDirectory(join(dataDir, 'companions'), profile, entry.packageId),
+      'credentials',
+    )
+    for (const state of ['completed', 'approval-required', 'cancelled', 'refused']) {
+      call
+        .mockResolvedValueOnce({ entries: [entry] } as never)
+        .mockResolvedValueOnce({ state, operationId: 'one', output: { action: 'conflict' } } as never)
+      expect(await post(save)).toBe(200)
+      expect(readdirSync(credentials)).toEqual([])
+    }
+    expect(await post({ ...save, input: { ...settings, manual: { ...manual, apiKey: '' } } })).toBe(200)
+    expect(call.mock.calls.at(-1)?.[1]).toMatchObject({ input: { manual: { keyRef: '' } } })
+    expect(readdirSync(credentials)).toHaveLength(1)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+it('distinguishes a denied operation lookup from a temporarily unavailable journal', async () => {
+  const { post, call } = fixture()
+  const read = { ...launch, read: true }
+  for (const [code, expected] of [
+    ['CAPABILITY_DENIED', 403],
+    ['UNAVAILABLE', 503],
+  ] as const) {
+    call.mockResolvedValueOnce({ entries: [entry] } as never).mockRejectedValueOnce({ data: { code } })
+    expect(await post(read)).toBe(expected)
+  }
+})
+
+it('binds approvals to the original credential and cleans up after a lost RPC or stale replay', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-model-'))
+  try {
+    const { post, call } = fixture(dataDir)
+    const root = join(
+      pluginStateDirectory(join(dataDir, 'companions'), profile, entry.packageId),
+      'credentials',
+    )
+    call
+      .mockResolvedValueOnce({ entries: [entry] } as never)
+      .mockResolvedValueOnce({ state: 'approval-required', operationId: 'one' } as never)
+    expect(await post(save)).toBe(200)
+    const approved = call.mock.calls.at(-1)?.[1]
+    call.mockResolvedValueOnce({ entries: [entry] } as never).mockRejectedValueOnce(new Error('disconnected'))
+    expect(await post({ ...save, input: { ...settings, live: { ...live, apiKey: randomUUID() } } })).toBe(503)
+    expect(call.mock.calls.at(-1)?.[1]).not.toEqual(approved)
+    expect(readdirSync(root)).toEqual([])
+    call
+      .mockResolvedValueOnce({ entries: [entry] } as never)
+      .mockResolvedValueOnce({ state: 'completed', operationId: 'one', output: { action: 'saved' } } as never)
+    expect(await post(save)).toBe(200)
+    expect(call.mock.calls.at(-1)?.[1]).toEqual(approved)
+    expect(readdirSync(root)).toEqual([])
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
 })

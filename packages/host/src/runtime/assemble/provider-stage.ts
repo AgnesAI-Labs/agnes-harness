@@ -123,9 +123,7 @@ export async function assembleProvider(
     say('provider.dispose_failed', { message: error instanceof Error ? error.message : String(error) })
   })
   disposeProvider = () => models.dispose()
-  tree.rowHosts.setSideModels(() =>
-    models.provider.models().map(({ route, id, api }) => ({ route, model: id, api })),
-  )
+  tree.rowHosts.setSideModels(models, sessionModelCatalog)
   limitChildModels(
     models.provider,
     () => pluginTree.root.modelAdapters.catalog(),
@@ -198,9 +196,7 @@ export async function assembleProvider(
     providerFingerprint = built.provider.registry?.fingerprint() ?? null
     ctx.profile = next
     modelOwners = nextOwners
-    tree.rowHosts.setSideModels(() =>
-      models.provider.models().map(({ route, id, api }) => ({ route, model: id, api })),
-    )
+    tree.rowHosts.setSideModels(models, sessionModelCatalog)
   }
   const applyModelProfile = (next: ResolvedProfile): Promise<void> =>
     serializeModels(() => applyModelProfileNow(next))

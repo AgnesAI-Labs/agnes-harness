@@ -10,6 +10,7 @@ import {
 } from '@agnes/web-ui'
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { COMPANION_MODELS, type CompanionView } from './companion.js'
+import { CompanionForm, companionError } from './companion-form.js'
 import { pluginUiDocument } from './entries.js'
 import { pluginUiLocale } from './presentation.js'
 
@@ -20,12 +21,6 @@ function labels({ entry, status, error, busy }: CompanionView) {
   const name = entry.title[locale] ?? entry.title.en
   const zh = locale === 'zh-CN'
   const text = (en: string, cn: string) => (zh ? cn : en)
-  const errors: Record<string, string> = {
-    'approval-required': text('Complete approval and try again', '请完成审批后重试'),
-    running: text('Operation in progress', '操作进行中'),
-    refused: text('Request refused', '请求被拒绝'),
-    unknown: text('Result unconfirmed', '结果待确认'),
-  }
   const start = status?.running ? text('Focus', '显示') : text('Start', '启动')
   const stop = text(`Stop ${name}`, `停止 ${name}`)
   const retry = text(`Refresh ${name} status`, `刷新 ${name} 状态`)
@@ -33,7 +28,7 @@ function labels({ entry, status, error, busy }: CompanionView) {
   const state = busy
     ? text('Working…', '处理中…')
     : error
-      ? (errors[error] ?? text('Unavailable', '暂不可用'))
+      ? companionError(error)
       : !status?.supported
         ? text('Requires macOS', '仅支持 macOS')
         : !status.configured
@@ -103,6 +98,7 @@ export function CompanionModels() {
           )}
         </SettingsItem>
       </SettingsBlock>
+      {status?.supported && <CompanionForm control={control} />}
     </SettingsDrill>
   )
 }

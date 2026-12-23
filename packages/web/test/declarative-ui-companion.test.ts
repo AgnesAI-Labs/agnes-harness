@@ -5,14 +5,41 @@ import type { Window as HappyWindow } from 'happy-dom'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { localSidebarProjection } from '../src/backends/local-workbench-bus.js'
+import type { CompanionConfig, CompanionSave } from '../src/declarative-ui/companion-client.js'
 import { pluginUiEntries } from '../src/declarative-ui/entries.js'
 import { applySettingsSectionRoute } from '../src/settings-redirects.js'
 import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
 
+const config: CompanionConfig = {
+  revision: 8,
+  live: {
+    wsUrl: 'wss://demo.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime',
+    model: 'qwen3.8-omni-flash-realtime',
+    voice: 'Tina',
+    vadMs: 600,
+    hasKey: true,
+  },
+  mode: 'reuse',
+  reuse: { route: 'work', model: 'vision', thinking: 'low' },
+  manual: {
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'manual-vision',
+    reasoningEffort: 'low',
+    hasKey: true,
+  },
+}
 const client = {
   status: vi.fn(async () => ({ supported: true, configured: true, running: false })),
   launch: vi.fn(async () => ({ action: 'launched' })),
   stop: vi.fn(async () => ({ action: 'stopped' })),
+  config: vi.fn(async () => config),
+  catalog: vi.fn(async () => [
+    { route: 'work', id: 'vision', name: 'Vision', thinkingLevels: ['low'] },
+    { route: 'lab', id: 'vision', name: 'Vision', thinkingLevels: ['medium', 'high'] },
+  ]),
+  save: vi.fn(async (_input: CompanionSave) => ({ action: 'saved' })),
+  test: vi.fn(async (_model: string) => ({ action: 'ok' })),
 }
 
 const entry: PluginUiEntry = {
@@ -44,13 +71,43 @@ async function mount() {
   document.addEventListener('agnes:open-settings', route)
 }
 
+const field = (id: string) => detail()?.querySelector<HTMLInputElement | HTMLSelectElement>(`#skypilot-${id}`)
+const action = (id: string) => detail()?.querySelector<HTMLButtonElement>(`#skypilot-${id}`)
+
+function change(id: string, value: string) {
+  const node = field(id)
+  if (!node) throw new Error(`Missing field: ${id}`)
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node), 'value')?.set?.call(node, value)
+    node.dispatchEvent(new Event(node instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+  })
+}
+
+async function openModels() {
+  await mount()
+  await project(companion)
+  await vi.waitFor(() => expect(drill()).toBeTruthy())
+  flushSync(() => drill()?.click())
+  await vi.waitFor(() => expect(field('mode')).toBeTruthy())
+}
+
 beforeEach(() => {
   ;(window as unknown as HappyWindow).happyDOM.setURL('http://127.0.0.1:4177/')
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url !== '/api/skypilot/companion') return Response.json({ revision: 1, slots: {} })
-    const { service, operationId } = JSON.parse(String(init.body))
+    const { service, operationId, input } = JSON.parse(String(init.body))
     if (service === 'skypilot.companion.status') return Response.json({ output: await client.status() })
-    const output = service === 'skypilot.launch' ? await client.launch() : await client.stop()
+    if (service === 'skypilot.config.get') return Response.json({ output: await client.config() })
+    if (service === 'skypilot.models.catalog')
+      return Response.json({ output: { models: await client.catalog() } })
+    const output =
+      service === 'skypilot.launch'
+        ? await client.launch()
+        : service === 'skypilot.stop'
+          ? await client.stop()
+          : service === 'skypilot.config.save'
+            ? await client.save(input)
+            : await client.test(service.split('.').at(-1))
     return Response.json({ operationId, state: 'completed', output })
   })
 })
@@ -61,6 +118,7 @@ afterEach(async () => {
   pluginUiEntries.setScope(false, '')
   localSidebarProjection.publish(undefined)
   resetWebDom()
+  document.documentElement.lang = 'en'
   history.replaceState(null, '', '/')
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -83,14 +141,23 @@ it('moves only the host-bound card beside Settings and into Specialized models, 
   ])
   expect(document.querySelector('[data-testid="declarative-ui-sidebar-menu"]')).toBeNull()
   expect(client.launch).not.toHaveBeenCalled()
+  expect(client.config).not.toHaveBeenCalled()
+  expect(client.catalog).not.toHaveBeenCalled()
   flushSync(() => drill()?.click())
   expect(detail()?.textContent).toContain('Start SkyPilot')
   expect(location.search).toBe('?settings=model/skypilot-models')
+  await vi.waitFor(() => expect(field('live-key')).toBeTruthy())
+  change('live-key', 'fixture-draft')
   flushSync(() => pluginUiEntries.packageChanged(entry.packageId))
   expect(button()).toBeNull()
   expect(drill()).toBeNull()
   expect(detail()).toBeNull()
   expect(location.search).toBe('?settings=model')
+  await project(companion)
+  await vi.waitFor(() => expect(drill()).toBeTruthy())
+  flushSync(() => drill()?.click())
+  await vi.waitFor(() => expect(field('live-key')?.value).toBe(''))
+  expect(client.save).not.toHaveBeenCalled()
 })
 
 it('opens the same model detail for unconfigured launches and restores the model page with the breadcrumb', async () => {
@@ -105,6 +172,19 @@ it('opens the same model detail for unconfigured launches and restores the model
   flushSync(() => document.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')?.click())
   expect(location.search).toBe('?settings=model')
   expect(detail()).toBeNull()
+})
+
+it('shows the macOS requirement without loading credentials or model choices on an unsupported system', async () => {
+  client.status.mockResolvedValueOnce({ supported: false, configured: false, running: false })
+  await mount()
+  await project(companion)
+  await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Requires macOS'))
+  expect(button()?.disabled).toBe(true)
+  flushSync(() => drill()?.click())
+  expect(detail()?.textContent).toContain('Requires macOS')
+  expect(field('live-key')).toBeNull()
+  expect(client.config).not.toHaveBeenCalled()
+  expect(client.catalog).not.toHaveBeenCalled()
 })
 
 it('preserves a deep link until the projection loads, shares launch, focus and stop state and hides controls on cloud', async () => {
@@ -156,4 +236,216 @@ it('retires an unavailable deep link and ignores a delayed launch result after c
   await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot'))
   expect(location.search).toBe('?settings=model')
   expect(detail()).toBeNull()
+})
+
+it('retains both execution drafts, saves only new keys, then refreshes the status and redacted form', async () => {
+  client.status.mockResolvedValueOnce({ supported: true, configured: false, running: false })
+  await openModels()
+  expect(field('live-url')?.value).toBe(config.live.wsUrl)
+  expect(field('live-url')?.getAttribute('placeholder')).toContain('WorkspaceId.cn-beijing.maas.aliyuncs.com')
+  expect(field('live-key')?.value).toBe('')
+  expect(field('live-key')?.type).toBe('password')
+  expect(field('manual-key')).toBeNull()
+  expect(field('thinking')?.value).toBe('low')
+  change('reuse', JSON.stringify(['lab', 'vision']))
+  expect(field('thinking')?.value).toBe('')
+  change('thinking', 'high')
+  change('voice', 'Serena')
+  change('vad', '800')
+  change('mode', 'manual')
+  change('manual-model', 'new-vision')
+  change('reasoning', 'medium')
+  change('manual-key', 'fixture-key')
+  expect(detail()?.innerHTML).not.toContain('fixture-key')
+  change('mode', 'reuse')
+  expect(field('thinking')?.value).toBe('high')
+  change('mode', 'manual')
+  expect(field('manual-model')?.value).toBe('new-vision')
+  expect(field('manual-key')?.value).toBe('fixture-key')
+  expect(action('test-cua')?.disabled).toBe(true)
+  client.config.mockResolvedValueOnce({
+    ...config,
+    revision: 9,
+    mode: 'manual',
+    manual: { ...config.manual, model: 'new-vision', reasoningEffort: 'medium' },
+  })
+  action('save')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Settings saved'))
+  expect(client.save).toHaveBeenCalledWith({
+    revision: 8,
+    live: { wsUrl: config.live.wsUrl, model: config.live.model, voice: 'Serena', vadMs: 800 },
+    mode: 'manual',
+    reuse: { route: 'lab', model: 'vision', thinking: 'high' },
+    manual: {
+      provider: 'openai',
+      baseUrl: config.manual.baseUrl,
+      model: 'new-vision',
+      reasoningEffort: 'medium',
+      apiKey: 'fixture-key',
+    },
+  })
+  expect(field('manual-key')?.value).toBe('')
+  expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot')
+})
+
+it('never carries a typed or saved key to a new target and supports explicit removal', async () => {
+  await openModels()
+  change('live-key', 'old-live')
+  const wsUrl = 'wss://space.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime'
+  change('live-url', wsUrl)
+  expect(field('live-key')?.value).toBe('')
+  expect(action('save')?.disabled).toBe(true)
+  change('live-key', 'new-live')
+  change('mode', 'manual')
+  change('manual-model', '')
+  expect(action('save')?.disabled).toBe(true)
+  expect(field('manual-model')?.getAttribute('aria-invalid')).toBe('true')
+  change('manual-key', 'old-manual')
+  expect(action('save')?.disabled).toBe(true)
+  change('manual-model', config.manual.model)
+  change('provider', 'aliyun')
+  expect(field('manual-url')?.value).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1')
+  expect(field('manual-key')?.value).toBe('')
+  change('manual-key', 'new-manual')
+  change('manual-url', 'https://example.test/v1')
+  expect(field('manual-key')?.value).toBe('')
+  change('provider', 'gemini')
+  expect(field('manual-url')?.value).toBe('https://generativelanguage.googleapis.com')
+  expect(action('save')?.disabled).toBe(true)
+  flushSync(() => action('clear-manual')?.click())
+  action('save')?.click()
+  await vi.waitFor(() => expect(client.save).toHaveBeenCalled())
+  const input = client.save.mock.calls[0]?.[0]
+  expect(input?.live).toMatchObject({ wsUrl, apiKey: 'new-live' })
+  expect(input?.manual).toMatchObject({ provider: 'gemini', apiKey: '' })
+})
+
+it('keeps a failed draft until explicit reload, without silently overwriting a newer revision', async () => {
+  await openModels()
+  client.save.mockResolvedValueOnce({ action: 'invalid' }).mockResolvedValueOnce({ action: 'conflict' })
+  change('voice', 'Cherry')
+  action('save')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Check the model settings'))
+  expect(field('voice')?.value).toBe('Cherry')
+  change('voice', 'Serena')
+  action('save')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('changed elsewhere'))
+  expect(action('save')?.disabled).toBe(true)
+  expect(field('voice')?.value).toBe('Serena')
+  client.config.mockResolvedValueOnce({ ...config, revision: 12 })
+  action('reload')?.click()
+  await vi.waitFor(() => expect(field('voice')?.value).toBe('Tina'))
+  change('voice', 'New')
+  action('save')?.click()
+  await vi.waitFor(() =>
+    expect(client.save).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 12 })),
+  )
+})
+
+it('tests saved voice and execution models and shows safe feedback for each result', async () => {
+  await openModels()
+  action('test-live')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Voice connection succeeded'))
+  expect(client.test).toHaveBeenCalledWith('live')
+  client.test.mockResolvedValueOnce({ action: 'unconfigured' }).mockResolvedValueOnce({ action: 'failed' })
+  action('test-cua')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Configure the execution model'))
+  expect(client.test).toHaveBeenCalledWith('cua')
+  action('test-cua')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Execution connection failed'))
+  for (const [code, message] of [
+    ['approval-required', 'Complete approval and try again'],
+    ['running', 'Operation in progress'],
+    ['refused', 'Request refused'],
+    ['unknown', 'Result unconfirmed'],
+  ]) {
+    client.test.mockRejectedValueOnce(new Error(code))
+    action('test-live')?.click()
+    await vi.waitFor(() => expect(detail()?.textContent).toContain(message))
+  }
+  client.test.mockRejectedValueOnce(new Error('secret-from-transport'))
+  action('test-live')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('Unavailable'))
+  expect(detail()?.textContent).not.toContain('secret-from-transport')
+})
+
+it('keeps manual configuration available when the AGH model catalog is unavailable', async () => {
+  client.catalog.mockRejectedValueOnce(new Error('secret-from-account'))
+  await openModels()
+  expect(detail()?.textContent).not.toContain('secret-from-account')
+  expect(field('reuse')?.disabled).toBe(true)
+  expect(detail()?.textContent).toContain('Could not load AGH models')
+  change('mode', 'manual')
+  expect(field('manual-model')?.value).toBe('manual-vision')
+})
+
+it('allows partial setup, labels the empty workspace and rejects invalid realtime settings in Chinese', async () => {
+  client.config.mockResolvedValueOnce({
+    ...config,
+    live: { ...config.live, wsUrl: '', hasKey: false },
+    manual: { ...config.manual, hasKey: false },
+  })
+  await mount()
+  document.documentElement.lang = 'zh-CN'
+  await project(companion)
+  await vi.waitFor(() => expect(drill()).toBeTruthy())
+  flushSync(() => drill()?.click())
+  await vi.waitFor(() => expect(field('live-url')?.value).toBe(''))
+  expect(detail()?.textContent).toContain('百炼业务空间 WSS 地址')
+  expect(detail()?.textContent).toContain('测试连接')
+  expect(action('clear-live')).toBeNull()
+  change('live-model', 'other-model')
+  expect(action('save')?.disabled).toBe(true)
+  expect(field('live-model')?.getAttribute('aria-invalid')).toBe('true')
+  change('live-model', config.live.model)
+  change('live-url', 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime')
+  expect(action('save')?.disabled).toBe(true)
+  change('live-url', '')
+  change('vad', '100')
+  expect(action('save')?.disabled).toBe(true)
+  expect(field('vad')?.getAttribute('aria-invalid')).toBe('true')
+  change('vad', '450')
+  change('voice', ' ')
+  expect(action('save')?.disabled).toBe(true)
+  expect(field('voice')?.getAttribute('aria-invalid')).toBe('true')
+  change('voice', 'Tina')
+  change('reuse', JSON.stringify(['lab', 'vision']))
+  action('save')?.click()
+  await vi.waitFor(() => expect(detail()?.textContent).toContain('设置已保存'))
+  expect(client.save.mock.calls[0]?.[0].live).toEqual({
+    wsUrl: '',
+    model: config.live.model,
+    voice: 'Tina',
+    vadMs: 450,
+  })
+  expect(client.save.mock.calls[0]?.[0].manual).not.toHaveProperty('apiKey')
+})
+
+it('retries failed reads and drops a pending config response on a profile switch', async () => {
+  client.config.mockRejectedValueOnce(new Error('private-config-error'))
+  let resolveConfig!: (value: CompanionConfig) => void
+  client.config.mockReturnValueOnce(
+    new Promise((resolve) => {
+      resolveConfig = resolve
+    }),
+  )
+  await mount()
+  await project(companion)
+  await vi.waitFor(() => expect(drill()).toBeTruthy())
+  flushSync(() => drill()?.click())
+  const retry = await vi.waitFor(() => {
+    const node = detail()?.querySelector<HTMLButtonElement>('[data-testid="loadable-retry"]')
+    if (!node) throw new Error('No retry action')
+    return node
+  })
+  expect(detail()?.textContent).not.toContain('private-config-error')
+  flushSync(() => retry.click())
+  await vi.waitFor(() => expect(client.config).toHaveBeenCalledTimes(2))
+  flushSync(() => pluginUiEntries.setScope(true, 'other'))
+  await project(companion)
+  await vi.waitFor(() => expect(drill()).toBeTruthy())
+  flushSync(() => drill()?.click())
+  resolveConfig({ ...config, live: { ...config.live, voice: 'Private voice' } })
+  await vi.waitFor(() => expect(field('voice')?.value).toBe('Tina'))
+  expect(detail()?.innerHTML).not.toContain('Private voice')
 })
