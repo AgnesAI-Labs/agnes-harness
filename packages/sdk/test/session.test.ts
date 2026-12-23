@@ -1,34 +1,126 @@
-import { META_KEY, rpcError } from '@agnes/protocol'
-import { describe, expect, it, vi } from 'vitest'
+import { META_KEY, type ReferenceSearchResult, rpcError } from '@agnes/protocol'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
 import { promptWithPolicy } from '../src/prompt-policy.js'
-import { type SessionNotificationListener, toContentBlocks } from '../src/session.js'
+import { Session, type SessionNotificationListener, toContentBlocks } from '../src/session.js'
 import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
 
-it('sends one scoped reference cancellation and a browse-only workspace listing', async () => {
-  let completeSearch: ((value: unknown) => void) | undefined
-  const f = fakeEndpoint({
-    initialize: init,
-    'session/new': () => ({ sessionId: 'refs' }),
-    '_agnes/v1/session.references.search': () => ({ items: [], truncated: false }),
-    '_agnes/v1/session.references.searchCancelable': () =>
-      new Promise((resolve) => {
-        completeSearch = resolve
+it.each([{}, { includeFolders: true } as const])(
+  'sends one scoped reference cancellation and a browse-only workspace listing (%j)',
+  async (options) => {
+    type LegacySearch = (query: string, options?: { signal?: AbortSignal }) => Promise<ReferenceSearchResult>
+    expectTypeOf<Session['searchReferences']>().toExtend<LegacySearch>()
+    expectTypeOf<LegacySearch>().toExtend<Session['searchReferences']>()
+
+    let completeSearch: ((value: unknown) => void) | undefined
+    const ordinary = { items: [{ source: 'session', id: 's', label: 'A session' }], truncated: true }
+    const combined = { ...ordinary, folders: { paths: ['src/components'], truncated: false } }
+    const f = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
       }),
-    '_agnes/v1/session.references.cancel': () => ({}),
-    '_agnes/v1/session.workspace.browse': () => ({
-      path: '',
-      observedAt: new Date().toISOString(),
-      revision: 'test',
-      gitStatus: 'unavailable',
-      truncated: false,
-      entries: [],
+      'session/new': () => ({ sessionId: 'refs' }),
+      '_agnes/v1/session.references.search': (params) =>
+        (params as { includeFolders?: true }).includeFolders ? combined : ordinary,
+      '_agnes/v1/session.references.searchCancelable': () =>
+        new Promise((resolve) => {
+          completeSearch = resolve
+        }),
+      '_agnes/v1/session.references.cancel': () => ({}),
+      '_agnes/v1/session.workspace.browse': () => ({
+        path: '',
+        observedAt: new Date().toISOString(),
+        revision: 'test',
+        gitStatus: 'unavailable',
+        truncated: false,
+        entries: [],
+      }),
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = await client.session.new({ cwd: '/w' })
+      await session.workspaceBrowse('')
+      expect(f.calls.find((call) => call.method === '_agnes/v1/session.workspace.browse')?.params).toEqual({
+        sessionId: 'refs',
+      })
+      await expect(session.searchReferences('legacy')).resolves.toEqual(ordinary)
+      if ('includeFolders' in options) {
+        await expect(session.searchReferences('file "src/"', options)).resolves.toEqual(combined)
+      }
+      expect(
+        f.calls
+          .filter((call) => call.method === '_agnes/v1/session.references.search')
+          .map((call) => call.params),
+      ).toEqual([
+        { sessionId: 'refs', query: 'legacy' },
+        ...('includeFolders' in options ? [{ sessionId: 'refs', query: 'file "src/"', ...options }] : []),
+      ])
+      const controller = new AbortController()
+      const pending = session.searchReferences('src/', { ...options, signal: controller.signal })
+      const reason = new Error('new search')
+      const rejected = expect(pending).rejects.toBe(reason)
+      await vi.waitFor(() =>
+        expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.searchCancelable')).toBe(
+          true,
+        ),
+      )
+      controller.abort(reason)
+      await rejected
+      await vi.waitFor(() =>
+        expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.cancel')).toBe(true),
+      )
+      const searches = f.calls.filter(
+        (call) => call.method === '_agnes/v1/session.references.searchCancelable',
+      )
+      expect(searches).toEqual([
+        {
+          method: '_agnes/v1/session.references.searchCancelable',
+          params: { sessionId: 'refs', query: 'src/', requestId: expect.any(String), ...options },
+        },
+      ])
+      const requestId = (searches[0]?.params as { requestId: string } | undefined)?.requestId
+      expect(f.calls.filter((call) => call.method === '_agnes/v1/session.references.cancel')).toEqual([
+        {
+          method: '_agnes/v1/session.references.cancel',
+          params: { sessionId: 'refs', requestId },
+        },
+      ])
+    } finally {
+      completeSearch?.(combined)
+      await client.close()
+    }
+  },
+)
+
+it.each([
+  { name: 'missing folders', folders: undefined, kind: 'protocol-violation' },
+  { name: 'invalid shape', folders: { paths: ['src/components'] }, kind: 'protocol-violation' },
+  {
+    name: 'invalid path',
+    folders: { paths: ['src/../other'], truncated: false },
+    kind: 'protocol-violation',
+  },
+  { name: 'refusal', folders: undefined, kind: 'json-rpc' },
+])('rejects $name without downgrading a negotiated reference browse', async ({ folders, kind }) => {
+  const f = fakeEndpoint({
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
     }),
+    '_agnes/v1/session.references.search': () => {
+      if (kind === 'json-rpc') throw rpcError('CAPABILITY_DENIED')
+      return { items: [], truncated: false, ...(folders ? { folders } : {}) }
+    },
   })
   const client = createClient({
     transport: { kind: 'inproc', endpoint: f.endpoint },
@@ -36,36 +128,88 @@ it('sends one scoped reference cancellation and a browse-only workspace listing'
     authProviders: providers,
   })
   try {
-    const session = await client.session.new({ cwd: '/w' })
-    await session.workspaceBrowse('')
-    expect(f.calls.find((call) => call.method === '_agnes/v1/session.workspace.browse')?.params).toEqual({
-      sessionId: 'refs',
+    await expect(
+      new Session(client, 'refs').searchReferences('src/', { includeFolders: true }),
+    ).rejects.toMatchObject({ kind, ...(kind === 'json-rpc' ? { code: -32006 } : {}) })
+    expect(f.calls.slice(1)).toEqual([
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 'refs', query: 'src/', includeFolders: true },
+      },
+    ])
+  } finally {
+    await client.close()
+  }
+})
+
+it.each(['notes', 'session src/', 'file ../'])(
+  'rejects folder opt-in for %j before querying',
+  async (query) => {
+    const f = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+      }),
+      '_agnes/v1/session.references.search': () => ({ items: [], truncated: false }),
     })
-    await session.searchReferences('legacy')
-    expect(f.calls.find((call) => call.method === '_agnes/v1/session.references.search')?.params).toEqual({
-      sessionId: 'refs',
-      query: 'legacy',
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
     })
-    const controller = new AbortController()
-    const pending = session.searchReferences('src/', { signal: controller.signal })
-    const rejected = expect(pending).rejects.toThrow()
-    await vi.waitFor(() =>
-      expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.searchCancelable')).toBe(
-        true,
-      ),
-    )
-    controller.abort()
-    await rejected
-    await vi.waitFor(() =>
-      expect(f.calls.some((call) => call.method === '_agnes/v1/session.references.cancel')).toBe(true),
-    )
-    const search = f.calls.find((call) => call.method === '_agnes/v1/session.references.searchCancelable')
-      ?.params as {
-      requestId: string
+    try {
+      await expect(
+        new Session(client, 'refs').searchReferences(query, { includeFolders: true }),
+      ).rejects.toMatchObject({ kind: 'protocol-violation' })
+      expect(f.calls).toEqual([])
+    } finally {
+      await client.close()
     }
-    const cancel = f.calls.find((call) => call.method === '_agnes/v1/session.references.cancel')?.params
-    expect(cancel).toEqual({ sessionId: 'refs', requestId: search.requestId })
-    completeSearch?.({ items: [], truncated: false })
+  },
+)
+
+it('cancels an opt-in reference browse during handshake and preserves the next request', async () => {
+  let finish!: (value: unknown) => void
+  const combined = { items: [], truncated: false, folders: { paths: [], truncated: false } }
+  const f = fakeEndpoint({
+    initialize: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    '_agnes/v1/session.references.search': () => combined,
+  })
+  const client = createClient({
+    transport: { kind: 'inproc', endpoint: f.endpoint },
+    journal: memoryJournal(),
+    authProviders: providers,
+  })
+  try {
+    const session = new Session(client, 'refs')
+    const reason = new Error('selection changed during initialize')
+    await expect(
+      session.searchReferences('', { includeFolders: true, signal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason)
+    expect(f.calls).toEqual([])
+
+    const controller = new AbortController()
+    const pending = session.searchReferences('', { includeFolders: true, signal: controller.signal })
+    const outcome = pending.catch((error: unknown) => error)
+    await flush()
+    expect(f.calls.map((call) => call.method)).toEqual(['initialize'])
+    controller.abort(reason)
+    const aborted = await Promise.race([outcome, flush().then(() => 'still waiting for initialization')])
+    finish({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+    })
+    await expect(session.searchReferences('', { includeFolders: true })).resolves.toEqual(combined)
+    expect(aborted).toBe(reason)
+    expect(f.calls.slice(1)).toEqual([
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 'refs', query: '', includeFolders: true },
+      },
+    ])
   } finally {
     await client.close()
   }

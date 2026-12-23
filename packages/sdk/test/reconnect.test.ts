@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
+import { Session } from '../src/session.js'
 import { fakeEndpoint, flush } from './helpers/fake-endpoint.js'
 import { flakyEndpoint } from './helpers/flaky-endpoint.js'
 
@@ -108,6 +109,75 @@ describe('reconnect', () => {
     f.drop()
     await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
     expect(f.calls.some((call) => call.method === '_agnes/v1/session.list')).toBe(false)
+  })
+
+  it.each([undefined, 'true'])('checks folder browse across versions (older flag %j)', async (olderFlag) => {
+    let sessionReferenceFolders: unknown = true
+    const ordinary = { items: [], truncated: false }
+    const combined = { ...ordinary, folders: { paths: ['src/components'], truncated: true } }
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities:
+          sessionReferenceFolders === undefined ? {} : { _meta: { [META_KEY]: { sessionReferenceFolders } } },
+      }),
+      '_agnes/v1/session.references.search': (params) =>
+        (params as { includeFolders?: true }).includeFolders ? combined : ordinary,
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    await c.initialize()
+    const pending = s.searchReferences('src/', { includeFolders: true })
+    sessionReferenceFolders = olderFlag
+    f.drop()
+    await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([])
+    await expect(s.searchReferences('src/')).resolves.toEqual(ordinary)
+
+    sessionReferenceFolders = true
+    f.drop()
+    await expect(s.searchReferences('src/', { includeFolders: true })).resolves.toEqual(combined)
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([
+      { method: '_agnes/v1/session.references.search', params: { sessionId: 's', query: 'src/' } },
+      {
+        method: '_agnes/v1/session.references.search',
+        params: { sessionId: 's', query: 'src/', includeFolders: true },
+      },
+    ])
+  })
+
+  it('does not replay a dispatched folder browse when its connection drops', async () => {
+    let started!: () => void
+    const dispatched = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities: { _meta: { [META_KEY]: { sessionReferenceFolders: true } } },
+      }),
+      '_agnes/v1/session.references.searchCancelable': () => {
+        started()
+        return new Promise(() => {})
+      },
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    const controller = new AbortController()
+    const pending = s.searchReferences('src/', { includeFolders: true, signal: controller.signal })
+    const rejected = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+    await dispatched
+    const reconnected = new Promise((resolve) => c.on('reconnected', resolve))
+    f.drop()
+    await rejected
+    controller.abort()
+    await reconnected
+    expect(f.calls.filter((call) => call.method !== 'initialize')).toEqual([
+      {
+        method: '_agnes/v1/session.references.searchCancelable',
+        params: { sessionId: 's', query: 'src/', includeFolders: true, requestId: expect.any(String) },
+      },
+    ])
   })
 
   it('never replays scoped operations and permanently retires a receipt on a transport drop', async () => {

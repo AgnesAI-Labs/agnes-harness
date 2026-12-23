@@ -1,4 +1,4 @@
-import type { ReferenceSearchResult, ReferenceSelection } from '@agnes/protocol'
+import type { ReferenceSelection, SessionReferenceSearchResult } from '@agnes/protocol'
 import { sameFilter } from './attach-filter.js'
 import { PermissionGate, type PermissionHandler, type PermissionRequest } from './permission.js'
 import {
@@ -8,7 +8,11 @@ import {
   terminalError,
   toContentBlocks,
 } from './prompt-budget.js'
-import { listSessionWorkspace, searchSessionReferences } from './reference-search.js'
+import {
+  listSessionWorkspace,
+  type ReferenceSearchOptions,
+  searchSessionReferences,
+} from './reference-search.js'
 import * as scoped from './scoped-prompt.js'
 
 export type { PermissionOption, PermissionOutcome, PermissionRequest } from './permission.js'
@@ -599,8 +603,11 @@ export class Session {
     return listSessionWorkspace(this.client, this.id, path, true, options.signal)
   }
 
-  searchReferences(query: string, options: { signal?: AbortSignal } = {}): Promise<ReferenceSearchResult> {
-    return searchSessionReferences(this.client, this.id, query, options.signal)
+  searchReferences(
+    query: string,
+    options: ReferenceSearchOptions = {},
+  ): Promise<SessionReferenceSearchResult> {
+    return searchSessionReferences(this.client, this.id, query, options)
   }
 
   workspaceRead(path: string): Promise<SessionWorkspaceReadResult> {
