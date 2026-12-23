@@ -13,6 +13,7 @@ import {
   TicketIndex,
 } from '../src/storage/lister.js'
 import { SessionPrincipalOwnershipIndex } from '../src/storage/session-ownership.js'
+import { SessionPreferencesStore } from '../src/storage/session-preferences.js'
 import { ensure, type TableHandle } from '../src/storage/table.js'
 import { recordingTable, sqliteTables } from './sqlite-tables.js'
 
@@ -370,17 +371,37 @@ describe('SessionWorkspaceIndex', () => {
         all: <T>(sql: string, params = []) => owner.all<T>(sql, params),
         transaction: <T>(fn: () => T) => owner.transaction(fn),
       })
-      const first = new SessionWorkspaceIndex(
-        asTable(storage.tables('@agnes/daemon').table('session_workspaces')),
-      )
+      const daemon = storage.tables('@agnes/daemon')
+      const first = new SessionWorkspaceIndex(asTable(daemon.table('session_workspaces')))
+      const owners = new SessionPrincipalOwnershipIndex(asTable(daemon.table('session_principal_ownership')))
+      const preferences = new SessionPreferencesStore(asTable(daemon.table('session_preferences')))
       first.put('session-durable', '/workspace/durable')
+      owners.bindNew('session-durable', 'owner')
+      owners.activateNew('session-durable', 'owner')
+      preferences.archive('session-durable', true)
       await storage.close()
 
       storage = open()
-      const reopened = new SessionWorkspaceIndex(
-        asTable(storage.tables('@agnes/daemon').table('session_workspaces')),
+      const reopenedDaemon = storage.tables('@agnes/daemon')
+      const reopened = new SessionWorkspaceIndex(asTable(reopenedDaemon.table('session_workspaces')))
+      const reopenedOwners = new SessionPrincipalOwnershipIndex(
+        asTable(reopenedDaemon.table('session_principal_ownership')),
       )
       expect(reopened.get('session-durable')).toBe('/workspace/durable')
+      expect(
+        reopened.activityPage({
+          principalId: 'owner',
+          archivedOnly: true,
+          scope: undefined,
+          q: undefined,
+          cwd: undefined,
+          after: undefined,
+          limit: 2,
+          live: [],
+        }),
+      ).toEqual([{ key: 'session-durable', at: '' }])
+      const largeSubset = ['session-durable', ...Array.from({ length: 502 }, (_, i) => `missing-${i}`)]
+      expect(reopenedOwners.activeArchivedSessionIds('owner', largeSubset)).toEqual(['session-durable'])
     } finally {
       await storage.close()
       rmSync(root, { recursive: true, force: true })
@@ -428,6 +449,8 @@ describe('SessionWorkspaceIndex', () => {
       { key: 'live', at: '' },
     ])
     expect(() => sql.activityPage({ ...query, principalId: 'owner' })).toThrow()
+    new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+    expect(() => sql.activityPage({ ...query, principalId: 'owner', archivedOnly: true })).toThrow()
     const ordered = [
       { key: 'time-high', at: 't\ue000' },
       { key: 'time-pair', at: 't\u{10000}suffix' },
@@ -580,6 +603,83 @@ describe('SessionWorkspaceIndex', () => {
     table.exec('UPDATE session_workspaces SET cwd = ? WHERE session_key = ?', ['bad\0', foreign])
     expect(index.activityPage(exact)).toBeUndefined()
     await tables.close()
+  })
+
+  it('pages archived activity and rechecks a page after ownership and preferences change', async () => {
+    const tables = sqliteTables()
+    const table = tables.table('session_workspaces')
+    const index = new SessionWorkspaceIndex(table)
+    const owners = new SessionPrincipalOwnershipIndex(tables.table('session_principal_ownership'))
+    const preferences = new SessionPreferencesStore(tables.table('session_preferences'))
+    const principalId = 'owner'
+    const at = '2026-09-12T00:00:00.000Z'
+    const emoji = 'key%_\u{1f600}'
+    const bmp = 'key%_\ue000'
+    const live = ['live', 'live', 'live-foreign', 'live-pending', 'live-unarchived', 'key-unarchived']
+    for (const key of ['foreign', 'pending', 'key-unarchived', 'key-restored', emoji, bmp, ...live]) {
+      const principal = key.includes('foreign') ? 'other' : principalId
+      owners.bindNew(key, principal)
+      if (!key.includes('pending')) owners.activateNew(key, principal)
+      if (!key.startsWith('live')) {
+        index.put(key, '/repo')
+        index.observe(key, ledgerEvent(1, 'session/start', at))
+      }
+      if (!key.endsWith('unarchived')) preferences.archive(key, key !== 'key-restored')
+    }
+    table.exec('UPDATE session_preferences SET archived = 2 WHERE session_key = ?', ['key-restored'])
+    const base = { scope: undefined, q: undefined, cwd: undefined, after: undefined, limit: 2, live }
+    const query = { ...base, principalId, archivedOnly: true as const, live: [...live, emoji, bmp] }
+    const first = { key: emoji, at }
+    const second = { key: bmp, at }
+    const unbound = { key: 'live', at: '' }
+    try {
+      expect(index.activityPage(query)).toEqual([first, second])
+      expect(index.activityPage({ ...query, after: second })).toEqual([unbound])
+      expect(index.activityPage({ ...query, after: second })).toEqual([unbound])
+      expect(index.activityPage({ ...query, after: unbound })).toEqual([])
+      expect(index.activityPage({ ...query, principalId: 'unknown' })).toEqual([])
+      expect(index.activityPage({ ...query, cwd: '/repo', q: '%_', after: first })).toEqual([second])
+      expect(index.activityPage({ ...query, cwd: '/other' })).toEqual([])
+      expect(index.activityPage({ ...query, scope: new Set(['pending', 'foreign', bmp, 'live']) })).toEqual([
+        second,
+        unbound,
+      ])
+      expect(() => index.activityPage({ ...base, archivedOnly: true })).toThrow()
+
+      const archived = new Set([emoji, bmp, 'live'])
+      expect(new Set(owners.activeArchivedSessionIds(principalId))).toEqual(archived)
+      const candidates = [emoji, bmp, 'pending', 'foreign', 'live', 'live', 'key-unarchived', 'key-restored']
+      expect(new Set(owners.activeArchivedSessionIds(principalId, candidates))).toEqual(archived)
+      owners.withdraw(emoji, principalId)
+      preferences.archive(bmp, false)
+      expect(owners.activeArchivedSessionIds(principalId, candidates)).toEqual(['live'])
+      // The previous cursor continues strictly after its location even if its row was restored.
+      expect(index.activityPage({ ...query, after: second })).toEqual([unbound])
+      expect(index.activityPage(query)).toEqual([unbound])
+      owners.activateNew(emoji, principalId)
+      preferences.archive(bmp, true)
+      expect(index.activityPage(query)).toEqual([first, second])
+      expect(index.activityPage({ ...query, after: { key: 'bad\0cursor', at } })).toBeUndefined()
+
+      table.exec(
+        `WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 502)
+        INSERT INTO session_principal_ownership (session_id, principal_id, reservation_kind, reservation_state)
+        SELECT 'dense-' || i, ?, 'new', 'active' FROM ids`,
+        [principalId],
+      )
+      expect(index.activityPage(query)).toEqual([first, second])
+      expect(index.activityPage({ ...query, after: first })).toEqual([second, unbound])
+      expect(index.activityPage({ ...query, after: second })).toEqual([unbound])
+      table.exec(
+        `WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 502)
+        INSERT INTO session_workspaces (session_key, cwd) SELECT char(65536) || i, '/repo' FROM ids`,
+      )
+      expect(index.activityPage(query)).toBeUndefined()
+      expect(index.activityPage({ ...query, scope: new Set(candidates) })).toEqual([first, second])
+      expect(new Set(owners.activeArchivedSessionIds(principalId))).toEqual(archived)
+    } finally {
+      await tables.close()
+    }
   })
 
   it('opens a fresh table with every listing column and no ALTER or column probe', async () => {

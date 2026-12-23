@@ -1,9 +1,12 @@
+import { archivedPreference, requireArchivePrincipal } from './session-archive.js'
 import { ensure, type TableHandle } from './table.js'
 
 export type ActivityRow = { key: string; at: string }
 export type ActivityQuery = {
   /** Shared database only. Candidates still require ownership validation. */
   principalId?: string
+  /** Requires a principal and the built-in workspace, ownership and preferences tables in one database. */
+  archivedOnly?: true
   scope: ReadonlySet<string> | undefined
   q: string | undefined
   cwd: string | undefined
@@ -47,12 +50,35 @@ function bmpBoundary(value: string): string | undefined {
   return start < 0 ? undefined : `${value.slice(0, start)}\ue000`
 }
 
-export function activeLiveKey(t: TableHandle, principalId: string, key: string): boolean {
-  return !!t.get(`SELECT 1 ${activeOwner} AND session_id = ?`, [principalId, key])
+export function activeLiveKey(
+  t: TableHandle,
+  principalId: string,
+  key: string,
+  archivedOnly?: true,
+): boolean {
+  const archived = archivedOnly ? ` AND ${archivedPreference('session_principal_ownership.session_id')}` : ''
+  return !!t.get(`SELECT 1 ${activeOwner} AND session_id = ?${archived}`, [principalId, key])
+}
+
+function activityExceptions(
+  t: TableHandle,
+  bounded: boolean,
+  filter = '',
+  params: string[] = [],
+): boolean | undefined {
+  const probe = `SELECT 1 FROM session_workspaces ${exceptions}${filter}`
+  if (!t.get(`${probe} LIMIT 1`, params)) return false
+  if (
+    (!bounded && t.get(`${probe} LIMIT 1 OFFSET ?`, [...params, directLimit])) ||
+    t.get(`${probe} AND (${unsafeStorage}) LIMIT 1`, params)
+  )
+    return undefined
+  return true
 }
 
 export function durableActivityPage(t: TableHandle, query: ActivityQuery): ActivityRow[] | undefined {
-  const { principalId, scope, q, cwd, limit, live } = query
+  const { principalId, archivedOnly, scope, q, cwd, limit, live, after: cursor } = query
+  if (archivedOnly) requireArchivePrincipal(principalId)
   if (scope?.size === 0) return []
   const keys = scope && scope.size <= directLimit ? [...scope] : undefined
   if (
@@ -62,14 +88,8 @@ export function durableActivityPage(t: TableHandle, query: ActivityQuery): Activ
   )
     return undefined
 
-  const probe = `SELECT 1 FROM session_workspaces ${exceptions}`
-  const hasExceptions = t.get(`${probe} LIMIT 1`)
-  if (
-    hasExceptions &&
-    ((!keys && t.get(`${probe} LIMIT 1 OFFSET ?`, [directLimit])) ||
-      t.get(`${probe} AND (${unsafeStorage}) LIMIT 1`))
-  )
-    return undefined
+  let hasExceptions = archivedOnly ? false : activityExceptions(t, keys !== undefined)
+  if (hasExceptions === undefined) return undefined
 
   const eligible = (row: ActivityRow) =>
     (!scope || scope.has(row.key)) && (!query.after || compareActivity(row, query.after) > 0)
@@ -88,13 +108,35 @@ export function durableActivityPage(t: TableHandle, query: ActivityQuery): Activ
       : ` AND EXISTS (SELECT 1 ${activeOwner} AND session_id = session_workspaces.session_key)`
     params.push(principalId)
   }
+  const where = keys ? `session_key IN (${keys.map(() => '?').join(',')})` : '1'
+  const values = keys ? [...keys, ...params] : params
+  if (archivedOnly) {
+    filters += ` AND ${archivedPreference('session_workspaces.session_key')}`
+    // Bounded reads can probe exceptions by key, even with many unrelated exceptional rows.
+    hasExceptions =
+      keys || sparse
+        ? activityExceptions(t, true, ` AND ${where}${filters}`, values)
+        : activityExceptions(t, false)
+    if (hasExceptions === undefined) return undefined
+  }
   if (keys || sparse) {
-    const where = keys ? `session_key IN (${keys.map(() => '?').join(',')})` : '1'
+    // SQL can take the lookahead directly when all remaining filters have SQL ordering semantics.
+    if (
+      archivedOnly &&
+      !hasExceptions &&
+      (keys || !scope) &&
+      (!cursor || (bmpBoundary(cursor.key) === undefined && bmpBoundary(cursor.at) === undefined))
+    ) {
+      const seek = cursor ? ` AND (${activity} < ? OR (${activity} = ? AND session_key > ?))` : ''
+      const anchor = cursor ? [cursor.at, cursor.at, cursor.key] : []
+      return t.all<ActivityRow>(`${select} WHERE ${where}${filters}${seek} ORDER BY ${order} LIMIT ?`, [
+        ...values,
+        ...anchor,
+        limit,
+      ])
+    }
     const sort = hasExceptions ? '' : ` ORDER BY ${order}`
-    const rows = t.all<ActivityRow>(
-      `${select} WHERE ${where}${filters}${sort}`,
-      keys ? [...keys, ...params] : params,
-    )
+    const rows = t.all<ActivityRow>(`${select} WHERE ${where}${filters}${sort}`, values)
     if (hasExceptions) rows.sort(compareActivity)
     const page: ActivityRow[] = []
     for (const row of rows) {

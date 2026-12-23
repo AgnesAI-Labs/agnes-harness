@@ -248,7 +248,7 @@ export interface SessionWorkspacePort {
   get(sessionKey: string): string | undefined
   /** All durable session keys, in stable order, including sessions with no live worker. */
   keys(): string[]
-  /** Undefined requests the original code-unit ordering over the full directory. */
+  /** Undefined requests code-unit ordering in the caller's authorized candidate set. */
   activityPage?(query: ActivityQuery): ActivityRow[] | undefined
   aggregate?(): Map<string, { count: number; lastUsedAt: string | null }>
   /** Fold observed ledger rows into the bounded listing projection. */
@@ -431,7 +431,7 @@ export class SessionWorkspaceIndex implements SessionWorkspacePort {
 
   activityPage(query: ActivityQuery): ActivityRow[] | undefined {
     const { principalId, scope, q, cwd, after, limit, live } = query
-    if ('principalId' in query && !principalId) return []
+    if (!query.archivedOnly && 'principalId' in query && !principalId) return []
     const rows = durableActivityPage(this.t, query)
     if (!rows || cwd !== undefined || (rows.length === limit && rows.at(-1)?.at)) return rows
 
@@ -441,7 +441,7 @@ export class SessionWorkspaceIndex implements SessionWorkspacePort {
       if (after?.at === '' && key <= after.key) continue
       const last = rows.at(-1)
       if (rows.length === limit && last && key >= last.key) continue
-      if (principalId !== undefined && !activeLiveKey(this.t, principalId, key)) continue
+      if (principalId !== undefined && !activeLiveKey(this.t, principalId, key, query.archivedOnly)) continue
       if (this.get(key) !== undefined) continue
       const next = rows.findIndex((row) => row.at === '' && key < row.key)
       rows.splice(next < 0 ? rows.length : next, 0, { key, at: '' })

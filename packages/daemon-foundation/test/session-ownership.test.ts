@@ -6,6 +6,7 @@ import {
   MemorySessionPrincipalOwnership,
   SessionPrincipalOwnershipIndex,
 } from '../src/storage/session-ownership.js'
+import { SessionPreferencesStore } from '../src/storage/session-preferences.js'
 import { sqliteTables } from './sqlite-tables.js'
 
 const roots: string[] = []
@@ -307,10 +308,15 @@ it('fails closed even when a corrupt active ownership row is outside the SQLite 
   const tables = sqliteTables()
   const table = tables.table('session_principal_ownership')
   const ownership = new SessionPrincipalOwnershipIndex(table)
+  const preferences = new SessionPreferencesStore(tables.table('session_preferences'))
   for (const id of ['session-a', '会话', 'é']) {
     expect(ownership.bindNew(id, 'owner-a')).toBe(true)
     expect(ownership.activateNew(id, 'owner-a')).toBe(true)
   }
+  preferences.archive('session-a', true)
+  expect(ownership.activeArchivedSessionIds('owner-a', [])).toEqual([])
+  expect(ownership.activeArchivedSessionIds('owner-a', ['session-a', '会话'])).toEqual(['session-a'])
+  expect(() => ownership.activeArchivedSessionIds('', ['session-a'])).toThrow()
   const unavailable = 'session principal ownership unavailable'
   for (const [id, kind, parent, boundary] of [
     ['bad', 'new', 'forged-parent', null],
@@ -345,6 +351,8 @@ it('fails closed even when a corrupt active ownership row is outside the SQLite 
     expect(() => ownership.activeSessionIds('owner-a')).toThrow(unavailable)
     expect(() => ownership.activePageIds('owner-a', ['session-a', '会话'])).toThrow(unavailable)
     expect(() => ownership.activePageIds('owner-a', [])).toThrow(unavailable)
+    expect(() => ownership.activeArchivedSessionIds('owner-a', ['session-a'])).toThrow(unavailable)
+    expect(() => ownership.activeArchivedSessionIds('owner-a')).toThrow(unavailable)
     expect(ownership.activePageIds('owner-b', ['session-a', '会话'])).toEqual([])
     table.exec('DELETE FROM session_principal_ownership WHERE session_id IS ?', [id])
   }
