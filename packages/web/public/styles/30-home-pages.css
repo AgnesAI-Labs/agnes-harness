@@ -619,7 +619,7 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: start;
-    gap: var(--s24) var(--s12);
+    gap: var(--s24) var(--s16);
     min-width: 0;
     padding: var(--s16);
     border: 0;
@@ -650,16 +650,24 @@
     line-height: 1.5;
   }
   .automation-row > .agh-list-row-actions {
-    gap: var(--s12);
+    gap: var(--s16);
   }
   .automation-task-footer {
     grid-column: 2 / -1;
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: start;
     justify-content: space-between;
-    gap: var(--s8) var(--s16);
+    gap: var(--s16);
     min-width: 0;
+  }
+  .automation-task-status {
+    display: flex;
+    align-items: center;
+    min-height: 26px;
+  }
+  .automation-task-status .automation-status {
+    line-height: 1.125rem;
   }
   .automation-task-footer > :is(.schedule-records, .agh-disclosure) {
     flex: 1 0 100%;
@@ -670,13 +678,34 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--s8) var(--s16);
+    gap: var(--s16);
     margin-inline-start: auto;
+  }
+  :is(.automation-run-action, .automation-history-action).agh-btn {
+    box-sizing: border-box;
+    height: 26px;
+    min-height: 26px;
+    min-width: 40px;
+    gap: var(--s8);
+    padding: var(--s4) var(--s12);
+    border: 0;
+    border-radius: var(--radius-sm);
+    font-size: var(--font-size-xs);
+    line-height: 1.125rem;
+  }
+  .automation-run-action.agh-btn:lang(zh) {
+    width: 72px;
+  }
+  .automation-run-action.agh-btn:disabled {
+    color: var(--agnes-button-disabled-content, var(--agnes-text-tertiary));
+    background: var(--agnes-button-disabled-bg, var(--agnes-bg-subtle));
   }
   .automation-history-action.agh-btn {
     color: var(--agnes-action-soft-text);
     background: var(--agnes-action-soft-bg);
-    border-color: transparent;
+  }
+  .automation-history-action.agh-btn:not(:focus-visible) {
+    box-shadow: none;
   }
   .automation-history-action.agh-btn:hover {
     background: var(--agnes-action-soft-hover);

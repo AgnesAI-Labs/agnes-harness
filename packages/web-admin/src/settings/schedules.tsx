@@ -623,6 +623,7 @@ export function SchedulesPage({
                       <Button
                         size="small"
                         appearance="primary"
+                        className="automation-run-action"
                         data-testid="schedules-run-now"
                         disabled={
                           row.status !== 'active' || pendingRow === row.id || last?.outcome === 'running'
