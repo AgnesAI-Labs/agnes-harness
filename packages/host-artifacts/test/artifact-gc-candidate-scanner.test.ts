@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdtemp, readdir, rm, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -72,24 +72,29 @@ describe('Computer Use artifact GC candidate scanner', () => {
     const dataDir = resolve(await mkdtemp(join(tmpdir(), 'agnes-cu-gc-broad-')))
     roots.push(dataDir)
     const sha256 = 'a'.repeat(64)
-    const metadataDirectory = join(dataDir, 'artifacts', 'computer-use-meta', 'aa')
-    await import('node:fs/promises').then(({ mkdir }) => mkdir(metadataDirectory, { recursive: true }))
-    await writeFile(
-      join(metadataDirectory, `${sha256}.json`),
-      `${JSON.stringify({ schemaVersion: 1, sha256, size: 1, createdAtMs: 0 }, null, 2)}\n`,
-    )
+    const metadataRoot = join(dataDir, 'artifacts', 'computer-use-meta')
+    const metadataDirectory = join(metadataRoot, 'aa')
+    await mkdir(metadataDirectory, { recursive: true, mode: 0o700 })
+    const markerPath = join(metadataDirectory, `${sha256}.json`)
+    const markerContents = `${JSON.stringify({ schemaVersion: 1, sha256, size: 1, createdAtMs: 0 }, null, 2)}\n`
+    await writeFile(markerPath, markerContents, { mode: 0o600 })
     if (process.platform === 'win32') {
       // A plain directory under the user's temporary folder inherits an owner-only DACL on Windows,
       // so it is private there; grant Everyone read to make the tree genuinely broad.
       const systemRoot = process.env.SystemRoot
       if (!systemRoot) throw new Error('SystemRoot missing')
-      execFileSync(
-        join(systemRoot, 'System32', 'icacls.exe'),
-        [join(dataDir, 'artifacts', 'computer-use-meta'), '/grant', '*S-1-1-0:R'],
-        { windowsHide: true },
+      execFileSync(join(systemRoot, 'System32', 'icacls.exe'), [metadataRoot, '/grant', '*S-1-1-0:R'], {
+        windowsHide: true,
+      })
+      await expect(scanComputerUseArtifactCandidates(dataDir)).rejects.toThrow(/private|denied|access/i)
+    } else {
+      await chmod(metadataRoot, 0o755)
+      await expect(scanComputerUseArtifactCandidates(dataDir)).rejects.toThrow(
+        /metadata directory is not private/,
       )
+      expect((await stat(metadataRoot)).mode & 0o777).toBe(0o755)
     }
-    await expect(scanComputerUseArtifactCandidates(dataDir)).rejects.toThrow(/private|denied|access/i)
+    expect(await readFile(markerPath, 'utf8')).toBe(markerContents)
   })
 
   it('dates tombstone-plus-bytes by the later of the tombstone and the file time', async () => {
