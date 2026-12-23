@@ -638,32 +638,118 @@ const drain = async (
 }
 const slow = { firstToken: 5000, total: 30_000 }
 
-it('bounds nested transport retries and stops before a replacement when cancelled', async () => {
-  for (const cancelled of [false, true]) {
+it.each([
+  ['construction', 0, false],
+  ['construction', 1, false],
+  ['iterator acquisition', 0, false],
+  ['iterator acquisition', 1, false],
+  ['iterator acquisition', 1, true],
+] as const)('ends failed %s with maxRetries=%i and cancelled=%s', async (stage, maxRetries, cancelled) => {
+  const caller = new AbortController()
+  const diagnostic = 'private synthetic stream failure'
+  const fail = () => {
+    if (cancelled) caller.abort()
+    throw new Error(diagnostic, { cause: { code: 'ECONNRESET' } })
+  }
+  const close = vi.fn()
+  const sleep = vi.fn(async () => {})
+  const reportRetry = vi.fn()
+  let attemptSignal: AbortSignal | undefined
+  const streamImpl = vi.fn<StreamImpl>((_model, _context, options) => {
+    attemptSignal = options?.signal
+    if (stage === 'construction') return fail()
+    return { [Symbol.asyncIterator]: fail, return: close }
+  })
+  const observed: Array<{ attemptId: string; status: string; closed: boolean }> = []
+  const events = await drain(adapter({ streamImpl, maxRetries, sleep }), {
+    signal: caller.signal,
+    timeoutMs: slow,
+    reportRetry,
+    reportAttempt: async ({ attemptId, status }) => {
+      observed.push({ attemptId, status, closed: attemptSignal?.aborted ?? false })
+    },
+  })
+  expect(events).toEqual([
+    cancelled
+      ? { type: 'error', reason: 'aborted', code: 'ABORTED', message: 'aborted', retryable: false }
+      : {
+          type: 'error',
+          reason: 'error',
+          code: 'TRANSPORT',
+          message: 'network phase=stream code=ECONNRESET',
+          retryable: false,
+        },
+  ])
+  expect(observed).toEqual([
+    { attemptId: expect.any(String), status: 'not-sent', closed: false },
+    { attemptId: observed[0]?.attemptId, status: cancelled ? 'cancelled' : 'not-sent', closed: true },
+  ])
+  expect(streamImpl).toHaveBeenCalledTimes(1)
+  expect(close).not.toHaveBeenCalled()
+  expect(sleep).not.toHaveBeenCalled()
+  expect(reportRetry).not.toHaveBeenCalled()
+})
+
+it('keeps a synchronous payload refusal classified as FORMAT during stream construction', async () => {
+  const a = adapter({
+    maxRetries: 1,
+    manualRoutes: [
+      { ...route, models: [fakeModel({ id: 'm', route: 'gw', inputLimits: { maxRequestBytes: 16 } })] },
+    ],
+    streamImpl(model, _context, options) {
+      void options?.onPayload?.({ messages: [], synthetic: 'private fixture payload' }, model)
+      throw new Error('expected a local payload refusal')
+    },
+  })
+  a.bindCredential('gw', 'k')
+  expect(await drain(a, { timeoutMs: slow })).toEqual([
+    {
+      type: 'error',
+      reason: 'error',
+      code: 'FORMAT',
+      message: 'The model request exceeds 16 bytes. Reduce images or start a new conversation.',
+      retryable: false,
+    },
+  ])
+})
+
+it.each([
+  { maxRetries: 0, cancelled: false, expected: 1, retryable: true },
+  { maxRetries: 1, cancelled: false, expected: 2, retryable: false },
+  { maxRetries: 1, cancelled: true, expected: 1, retryable: false },
+])(
+  'keeps next() transport retry and cleanup with maxRetries=$maxRetries and cancelled=$cancelled',
+  async ({ maxRetries, cancelled, expected, retryable }) => {
     const ac = new AbortController()
     let attempts = 0
-    const broken = async function* () {
-      attempts++
-      yield* []
-      throw new Error('private transport body', {
-        cause: Object.assign(new Error('private'), { code: 'ECONNRESET' }),
-      })
-    } as StreamImpl
+    const closed: Array<boolean | undefined> = []
     const out = await drain(
       adapter({
-        streamImpl: broken,
-        maxRetries: 1,
+        streamImpl: (_model, _context, options) => ({
+          [Symbol.asyncIterator]: () => ({
+            next: async () => {
+              attempts++
+              throw new Error('private transport body', { cause: { code: 'ECONNRESET' } })
+            },
+            return: async () => {
+              closed.push(options?.signal?.aborted)
+              return { done: true, value: undefined }
+            },
+          }),
+        }),
+        maxRetries,
         sleep: async () => {
           if (cancelled) ac.abort()
         },
       }),
       { signal: ac.signal, timeoutMs: slow },
     )
-    expect(attempts).toBe(cancelled ? 1 : 2)
-    expect(out.at(-1)).toMatchObject({ type: 'error', code: cancelled ? 'ABORTED' : 'TRANSPORT' })
+    expect(attempts).toBe(expected)
+    expect(closed).toEqual(Array(expected).fill(true))
+    expect(out).toMatchObject([{ type: 'error', code: cancelled ? 'ABORTED' : 'TRANSPORT', retryable }])
     expect(JSON.stringify(out)).not.toContain('private')
-  }
-})
+  },
+)
 
 describe('timeouts and cancellation', () => {
   // The total deadline is set far out of reach, so only the first-token one can end this. With both

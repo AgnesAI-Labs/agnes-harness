@@ -36,7 +36,6 @@ import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
-import { networkFailure } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -190,6 +189,7 @@ export class PiAdapter extends WireAdapter {
     providerId?: string
     manualRoutes: ManualRoute[]
     streamLifetimeMs?: number
+    /** A synchronous construction or iterator acquisition failure yields one terminal error with `retryable: false`. */
     streamImpl?: PiStream
     resolveCredential?: (route: string, signal: AbortSignal) => Promise<string | ModelAuth>
     /**
@@ -555,9 +555,8 @@ export class PiAdapter extends WireAdapter {
           if (payloadError)
             return { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
         }
-        let delivered = false
-        const it = network.run(() =>
-          this.streamImpl(requestModel, context, {
+        const streamOptions = network.run(
+          (): ProviderStreamOptions => ({
             ...this.streamOptions(route, req, { ...opts, signal: attemptWatch.signal }),
             ...output,
             ...producer.options,
@@ -577,9 +576,16 @@ export class PiAdapter extends WireAdapter {
             timeoutMs: networkTimeouts?.requestMs ?? 300_000,
             connectTimeoutMs: networkTimeouts?.connectMs ?? 10_000,
             streamIdleTimeoutMs: idleMs,
-          })[Symbol.asyncIterator](),
+          }),
         )
+        let delivered = false
+        let iterator: AsyncIterator<AssistantMessageEvent> | undefined
+        let initializationError: Extract<WireEvent, { type: 'error' }> | undefined
         try {
+          const it = network.run(() =>
+            this.streamImpl(requestModel, context, streamOptions)[Symbol.asyncIterator](),
+          )
+          iterator = it
           for (;;) {
             // Racing rather than `for await`, because a hung stream never produces the next value
             // and a loop waiting on it could not notice its own deadline passing.
@@ -749,28 +755,31 @@ export class PiAdapter extends WireAdapter {
           }
         } catch (error) {
           const localError = localStreamError()
-          if (localError) {
-            yield localError
-            return
-          }
-          if (wire.status === 400 && !opts.signal.aborted) {
-            observed.status = 'failed'
-            yield { type: 'error', reason: 'error', ...invalidBadRequest, ...withResponse(wire) }
-            return
-          }
-          const failure = failures.get(wire) ?? networkFailure(error, 'stream')
-          const event = attemptWatch.signal.aborted
-            ? deadlineError(
-                opts.signal.aborted,
-                attemptWatch.idleExpired ? 'stream idle timeout' : readTimeout(),
-                true,
-              )
-            : streamException(error, failure, wire.status, contentSeen)
-          if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) event.retryable = false
-          if (event.retryable && canRetryFailure()) {
+          if (!localError && wire.status === 400 && !opts.signal.aborted) observed.status = 'failed'
+          const event =
+            localError ??
+            streamException(
+              error,
+              failures.get(wire),
+              wire.status,
+              contentSeen,
+              attemptWatch.signal.aborted
+                ? {
+                    aborted: opts.signal.aborted,
+                    message: attemptWatch.idleExpired ? 'stream idle timeout' : readTimeout(),
+                  }
+                : undefined,
+            )
+          const response = localError ? {} : withResponse(wire)
+          if (event.retryable && (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)))
+            event.retryable = false
+          if (!iterator) {
+            // Finalize the attempt before the consumer can stop at its terminal event.
+            initializationError = { ...event, retryable: false, ...response }
+          } else if (event.retryable && canRetryFailure()) {
             if (attemptWatch.idleExpired || provisional.length) emptyFailures++
             if (emptyFailures >= 2) {
-              yield { ...event, retryable: false, ...withResponse(wire) }
+              yield { ...event, retryable: false, ...response }
               return
             }
             retryAfter = nextRetryDelay(attempt + 1)
@@ -779,7 +788,7 @@ export class PiAdapter extends WireAdapter {
             yield {
               ...event,
               ...(event.retryable && spentBeforeContent() ? { retryable: false } : {}),
-              ...withResponse(wire),
+              ...response,
             }
             return
           }
@@ -787,13 +796,17 @@ export class PiAdapter extends WireAdapter {
           // Abandoning an iterator without closing it leaves the previous attempt's request running
           // beside the retry. The result is not awaited: a hung generator's `return` settles only
           // when the thing it is hung on does, which is the case this exists for.
-          attemptWatch.close(it)
+          attemptWatch.close(iterator)
           if (inner.signal.aborted) observed.status = opts.signal.aborted ? 'cancelled' : 'failed'
           else if (observed.status === 'sent') observed.status = 'failed'
           observed.response = { ...wire, ...prefix?.report(physicalIds.get(observed)) }
           if (retryError) watchdog.pauseFirst()
           if (!delivered) observer?.flush()
           if (opts.reportAttempt) await reportAttempt()
+        }
+        if (initializationError) {
+          yield initializationError
+          return
         }
         if (inner.signal.aborted) {
           // Whose cancellation it was decides what the caller is told, and the two are not the same
