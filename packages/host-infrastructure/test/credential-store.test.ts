@@ -406,7 +406,8 @@ it.skipIf(process.platform === 'win32')(
       expect(rows).toContainEqual(expect.objectContaining({ target: join(home, 'locks'), check: 'missing' }))
       mkdirSync(join(home, 'locks'), { mode: 0o700 })
       const lock = join(home, 'locks', 'credential.lock')
-      writeFileSync(lock, 'private-lock-canary', { mode: 0o644 })
+      writeFileSync(lock, 'private-lock-canary', { mode: 0o600 })
+      chmodSync(lock, 0o644)
       chmodSync(file, 0o644)
       rows = await inspectCredentialMetadata(home)
       expect(rows).toContainEqual({

@@ -195,7 +195,9 @@ describe('secrets', () => {
   it.runIf(typeof process.getuid === 'function')(
     'composite rethrows a file-mode refusal instead of falling through to the environment',
     () => {
-      writeFileSync(join(dir, 'agnes', 'loose'), 'from-file\n', { mode: 0o644 })
+      const file = join(dir, 'agnes', 'loose')
+      writeFileSync(file, 'from-file\n', { mode: 0o600 })
+      chmodSync(file, 0o644)
       process.env.AGNES_SECRET_AGNES_LOOSE = 'from-env'
       try {
         const c = composeSecrets(createSecretsFile({ dir }), createSecretsEnv())
