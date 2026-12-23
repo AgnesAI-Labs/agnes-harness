@@ -1,4 +1,8 @@
-export { marketplaceSkillDocument, remoteCatalogBase } from '@agnes/package-manager'
+export {
+  APPROVED_COMPANION_RELEASES,
+  marketplaceSkillDocument,
+  remoteCatalogBase,
+} from '@agnes/package-manager'
 export {
   type AdminSurfaceAction,
   type AdminSurfaceLink,

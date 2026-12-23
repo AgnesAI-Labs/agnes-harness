@@ -52,6 +52,32 @@
   .declarative-ui-sidebar-fallback .agh-menu-anchor {
     width: 100%;
   }
+  .sidebar-companion {
+    flex: none;
+    position: relative;
+  }
+  .sidebar-companion::after {
+    content: "";
+    position: absolute;
+    inset: var(--s4) var(--s4) auto auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--agnes-icon-secondary);
+    pointer-events: none;
+  }
+  .sidebar-companion[data-running="true"]::after {
+    background: var(--agnes-status-success-text);
+  }
+  .sidebar-companion[data-error="true"]::after {
+    background: var(--agnes-status-warning-text);
+  }
+  @media (min-width: 901px) {
+    body.sidebar-collapsed .sidebar-footer:has(.sidebar-companion) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
   .agh-menu-popup
     .agh-menu:not(:has(.agh-menu-item:not(.declarative-ui-menu-item))):has(.declarative-ui-menu-item),
   .agh-menu-popup .agh-menu-group:has(.declarative-ui-menu-item) > ul {

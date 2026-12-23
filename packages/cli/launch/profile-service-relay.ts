@@ -1,11 +1,37 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { pluginRowSource } from '@agnes/host-extensions/ext-host/row-extension-host'
 import {
   httpRpcError,
+  type PluginUiEntriesResult,
   type ProfileServiceCallParams,
   type ProfileServiceOperationParams,
   validateMethod,
 } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk'
+
+const companionRow = 'ext:yuzigewmy.skypilot/main'
+
+function companionCall(
+  body: Record<string, unknown>,
+): ProfileServiceCallParams | ProfileServiceOperationParams | undefined {
+  const { service, operationId, read } = body
+  if (
+    !Object.keys(body).every((key) =>
+      ['profile', 'integrity', 'service', 'operationId', 'read'].includes(key),
+    ) ||
+    typeof body.integrity !== 'string' ||
+    (read !== undefined && read !== true)
+  )
+    return
+  const extension = pluginRowSource(companionRow)
+  if (service === 'skypilot.companion.status' && operationId === undefined && !read)
+    return { extension, service, input: {} }
+  if ((service !== 'skypilot.launch' && service !== 'skypilot.stop') || typeof operationId !== 'string')
+    return
+  const params = { extension, service, operationId }
+  if (!validateMethod('_agnes/v1/extension.readOperation', 'params', params).ok) return
+  return read ? { ...params, includeApprovalStatus: true } : { ...params, input: {} }
+}
 
 /** The composer is first-party, not a client-module row. It cannot supply an owner or read scope. */
 function composerSelection(body: Record<string, unknown>): ProfileServiceCallParams | undefined {
@@ -38,27 +64,65 @@ export function profileServiceRelay(input: {
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const url = new URL(request.url ?? '/', input.origin)
     const composer = url.pathname === '/api/fusion/selection'
-    if (!composer && url.pathname !== '/api/client-modules/profile') return false
+    const companion = url.pathname === '/api/skypilot/companion'
+    if (!composer && !companion && url.pathname !== '/api/client-modules/profile') return false
     if (
       request.method !== 'POST' ||
       url.search ||
       request.headers.host !== new URL(input.origin).host ||
-      request.headers.origin !== input.origin
+      request.headers.origin !== input.origin ||
+      // Published workbenches rewrite Origin and Host but strip private x-agnes-* headers.
+      (companion &&
+        (url.origin !== input.origin ||
+          url.hostname !== '127.0.0.1' ||
+          request.socket.remoteAddress !== '127.0.0.1' ||
+          request.headers['x-agnes-companion-local'] !== '1' ||
+          Object.keys(request.headers).some((name) =>
+            /^(forwarded$|x-forwarded-|x-real-ip$|via$)/.test(name),
+          )))
     ) {
       request.resume()
       input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
       return true
     }
     const body = await input.body(request)
-    if (composer) {
-      const params = body && composerSelection(body)
-      if (!params) {
+    if (composer || companion) {
+      const params = body && (companion ? companionCall(body) : composerSelection(body))
+      if (!body || !params) {
         input.reply(response, 400, { error: httpRpcError(400, 'INVALID_REQUEST') })
+        return true
+      }
+      if (companion && body.profile !== input.profile) {
+        input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
         return true
       }
       try {
         await input.initialize()
-        input.reply(response, 200, await input.client.call('_agnes/v1/extension.callScoped', params))
+        if (companion) {
+          const { entries } = await input.client.call<PluginUiEntriesResult>(
+            '_agnes/v1/clientModules.uiEntries',
+            {
+              profile: input.profile,
+            },
+          )
+          if (
+            !entries.some(
+              (entry) =>
+                entry.companion === 'skypilot' &&
+                entry.packageId === '@yuzigewmy/skypilot' &&
+                entry.rowId === companionRow &&
+                entry.integrity === body.integrity &&
+                entry.id === 'desktop-companion' &&
+                entry.placement === 'sidebar',
+            )
+          ) {
+            input.reply(response, 403, { error: httpRpcError(403, 'CAPABILITY_DENIED') })
+            return true
+          }
+        }
+        const method =
+          'input' in params ? '_agnes/v1/extension.callScoped' : '_agnes/v1/extension.readOperation'
+        input.reply(response, 200, await input.client.call(method, params))
       } catch {
         input.reply(response, 503, { error: httpRpcError(503, 'UNAVAILABLE') })
       }

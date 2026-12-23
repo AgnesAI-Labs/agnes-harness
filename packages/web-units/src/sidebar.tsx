@@ -143,6 +143,7 @@ export interface SidebarSlots {
   panellist?: ReactNode
   footerAction?: ReactNode
   settings?: ReactNode
+  companion?: ReactNode
   workspaces?: ReactNode
 }
 
@@ -421,6 +422,7 @@ const SidebarBuiltin = forwardRef<
           </Button>
         </Tooltip>
         {slots?.settings}
+        {slots?.companion}
       </div>
     </div>
   )
