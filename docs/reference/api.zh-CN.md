@@ -176,6 +176,14 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 要取消 `session.references.searchCancelable` 请求，向 `_agnes/v1/session.references.cancel` 发送 `{ sessionId, requestId }`。守护进程核验取消请求的会话归属，并在同一连接和会话中匹配搜索。每次搜索使用新的 `requestId`。显式取消先于搜索结果时，搜索立即返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`，无需等待 Worker 结束。普通搜索与设置 `includeFolders: true` 的搜索均适用。取消调用本身返回 `{}`，没有匹配的进行中搜索时也一样。迟到的取消保留先前的结果、拒绝或故障。
 
+## 按版本读取工作区文件
+
+`_agnes/v1/session.workspace.readIfChanged` 只接受 `{ sessionId, path, revision }`。会话 ID 和文件路径沿用 `_agnes/v1/session.workspace.read` 的限制。版本必须是恰好 64 个小写十六进制字符编码的 SHA-256 摘要。
+
+成功响应有两种形式。文件匹配该强版本时，返回 `{ unchanged: true, path, revision }`，其中版本使用同一摘要格式。否则返回 `{ unchanged: false, file }`，其中 `file` 沿用现有的 `SessionWorkspaceReadResult` 结构和版本规则。两种形式均要求各自的全部字段，且拒绝额外字段。
+
+条件读取与普通读取要求相同的会话归属和工作区访问权限，并且必须在当前连接上通过 `initialize` 单独协商。本版本预留该契约，`initialize` 和 `apis.list` 均不通告该能力。守护进程校验请求并核验会话归属后，返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE`。普通文件读取请调用 `_agnes/v1/session.workspace.read`。
+
 ## 取消会话读取
 
 `initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes`、`session.projectUIOpening`、`session.projectUIHistory` 和 `session.projectUIPatch` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。

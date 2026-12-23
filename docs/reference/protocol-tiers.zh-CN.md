@@ -109,6 +109,8 @@
 
 ### 会话内容、工作区与界面
 
+`_agnes/v1/session.workspace.readIfChanged` 预留给通过 `initialize` 单独协商条件文件读取的客户端。
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -120,6 +122,7 @@
 - `_agnes/v1/session.workspace.list`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
 - `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`

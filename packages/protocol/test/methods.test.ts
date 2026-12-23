@@ -404,6 +404,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.references.searchCancelable',
         '_agnes/v1/session.references.cancel',
         '_agnes/v1/session.workspace.read',
+        '_agnes/v1/session.workspace.readIfChanged',
         '_agnes/v1/session.workspace.changes',
         '_agnes/v1/session.undo.preview',
         '_agnes/v1/session.undo',
@@ -461,6 +462,11 @@ describe('methods (I1 set)', () => {
       administration: { execution: 'read', permission: 'packages.read', identity: 'none' },
     })
     expect(METHOD_TIERS['_agnes/v1/packages.docs.get']).toBe('admin')
+    expect(METHOD_TIERS['_agnes/v1/session.workspace.readIfChanged']).toBe('client')
+    expect(METHODS['_agnes/v1/session.workspace.readIfChanged']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
     expect(METHODS['_agnes/v1/session.integrity']).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/session.loading']).toMatchObject({ kind: 'notification', direction: 's2c' })
     expect(METHODS['_agnes/v1/session.loadingCancel']).toMatchObject({
@@ -473,6 +479,30 @@ describe('methods (I1 set)', () => {
 
   it('keeps unknown method names outside the closed method table', () => {
     expect(Object.hasOwn(METHODS, '_agnes/v1/not-a-method')).toBe(false)
+  })
+
+  it('keeps the conditional result variants exclusive and preserves the ordinary file contract', () => {
+    const read = '_agnes/v1/session.workspace.read'
+    const conditional = '_agnes/v1/session.workspace.readIfChanged'
+    const params = { sessionId: 's', path: 'report.md' }
+    const file = {
+      revision: 'weak-revision',
+      observedAt: '2026-09-18T00:00:00.000Z',
+      path: params.path,
+      size: 12,
+      binary: true,
+      truncated: false,
+    }
+    const changed = { unchanged: false, file }
+    const unchanged = { unchanged: true, path: params.path, revision: 'a'.repeat(64) }
+    expect(validateMethod(read, 'params', params).ok).toBe(true)
+    expect(validateMethod(read, 'params', { ...params, revision: unchanged.revision }).ok).toBe(false)
+    expect(validateMethod(read, 'result', file).ok).toBe(true)
+    expect(validateMethod(read, 'result', changed).ok).toBe(false)
+    expect(validateMethod(conditional, 'result', changed).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', unchanged).ok).toBe(true)
+    for (const result of [{ ...unchanged, file }, { ...changed, revision: unchanged.revision }, file])
+      expect(validateMethod(conditional, 'result', result).ok).toBe(false)
   })
 
   it('bounds on-demand tool detail reads and validates base64 chunks', () => {

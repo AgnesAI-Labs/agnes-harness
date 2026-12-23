@@ -919,6 +919,45 @@ it.each(['list', 'read'] as const)(
   },
 )
 
+it('refuses conditional workspace reads even when ordinary read cancellation was negotiated', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  const binding = Symbol()
+  f.worker.binding = binding
+  f.worker.methods = workspaceFileMethods
+  f.owned.set('one', 'owner')
+  const remote = f.remote('one', binding)
+  const method = '_agnes/v1/session.workspace.readIfChanged'
+  const params = { sessionId: 'one', path: 'report.md', revision: 'a'.repeat(64) }
+  const request = (id: number, method: string, params: object) =>
+    ep.handle({ jsonrpc: '2.0', id, method, params })
+  try {
+    await expect.soft(request(100, method, params)).resolves.toMatchObject({
+      error: { message: 'INVALID_REQUEST', data: { code: 'NOT_INITIALIZED' } },
+    })
+    expect(await f.initialize(ep)).toHaveProperty(capability, workspaceFileMethods)
+    await expect.soft(request(101, method, params)).resolves.toMatchObject({
+      error: {
+        message: 'SEMANTIC_REJECTED',
+        data: { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' },
+      },
+    })
+    await expect.soft(request(102, method, { ...params, revision: 'synthetic' })).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+    await expect(request(103, '_agnes/v1/session.workspace.readUnknown', params)).resolves.toMatchObject({
+      error: { message: 'METHOD_NOT_FOUND', data: { method: '_agnes/v1/session.workspace.readUnknown' } },
+    })
+    expect.soft(remote.workspaceFiles).not.toHaveBeenCalled()
+    await expect(f.read(ep, 'one', params.path, undefined, 'read')).resolves.toHaveProperty(
+      'result',
+      file(params.path),
+    )
+  } finally {
+    await f.close()
+  }
+})
+
 it('requires the connection, current worker and session to support changes cancellation', async () => {
   const f = workspaceReadRpc()
   const old = f.connect()

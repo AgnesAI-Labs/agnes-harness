@@ -1851,6 +1851,39 @@
         "text": { "type": "string", "maxLength": 1048576 }
       }
     },
+    "SessionWorkspaceReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "path", "revision"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "SessionWorkspaceReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "path", "revision"],
+          "properties": {
+            "unchanged": { "const": true },
+            "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+            "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unchanged", "file"],
+          "properties": {
+            "unchanged": { "const": false },
+            "file": { "$ref": "#/$defs/SessionWorkspaceReadResult" }
+          }
+        }
+      ]
+    },
     "SessionWorkspaceChangesParams": {
       "type": "object",
       "additionalProperties": false,

@@ -6,6 +6,7 @@ import {
   type SessionReferenceSearchCancelableParams,
   type SessionReferenceSearchParams,
   type SessionWorkspaceChangesParams,
+  type SessionWorkspaceReadIfChangedParams,
 } from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
@@ -139,5 +140,10 @@ export function registerWorkspaceFiles(
         : sessionWorkspaceFiles(session, operation, path, browse)
     })
   }
+  ep.register('_agnes/v1/session.workspace.readIfChanged', async (params, call) => {
+    const { sessionId } = params as SessionWorkspaceReadIfChangedParams
+    requireOwner('session.workspace.readIfChanged', sessionId, call)
+    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+  })
   return beginProjection
 }

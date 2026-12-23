@@ -170,6 +170,7 @@ export type MethodName =
   | '_agnes/v1/session.references.searchCancelable'
   | '_agnes/v1/session.references.cancel'
   | '_agnes/v1/session.workspace.read'
+  | '_agnes/v1/session.workspace.readIfChanged'
   | '_agnes/v1/session.workspace.changes'
   | '_agnes/v1/session.undo.preview'
   | '_agnes/v1/session.undo'
@@ -451,6 +452,10 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.workspace.read': clientRequest(
     A.SessionWorkspaceReadParams,
     A.SessionWorkspaceReadResult,
+  ),
+  '_agnes/v1/session.workspace.readIfChanged': clientRequest(
+    A.SessionWorkspaceReadIfChangedParams,
+    A.SessionWorkspaceReadIfChangedResult,
   ),
   '_agnes/v1/session.workspace.changes': clientRequest(
     A.SessionWorkspaceChangesParams,

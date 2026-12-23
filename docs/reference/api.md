@@ -190,6 +190,14 @@ For a combined request, the daemon checks ownership for both search and workspac
 
 To cancel a `session.references.searchCancelable` request, send `_agnes/v1/session.references.cancel` with `{ sessionId, requestId }`. The daemon checks session ownership for the cancel request and matches the search on the same connection and session. Use a fresh `requestId` for each search. If an explicit cancel wins, the search returns `SEMANTIC_REJECTED` with `data.code` `SESSION_READ_CANCELLED` without waiting for the worker to finish. This applies to ordinary results and to searches with `includeFolders: true`. The cancel call itself returns `{}`, including when no matching search is active. A late cancel leaves the earlier result, refusal, or failure in effect.
 
+## Conditional workspace file reads
+
+`_agnes/v1/session.workspace.readIfChanged` takes exactly `{ sessionId, path, revision }`. The session ID and file path use the same limits as `_agnes/v1/session.workspace.read`. The revision must be a SHA-256 digest encoded as exactly 64 lowercase hexadecimal characters.
+
+A successful response has one of two forms. If the file matches the strong revision, the result is `{ unchanged: true, path, revision }`, with the same digest format. Otherwise, the result is `{ unchanged: false, file }`, where `file` has the existing `SessionWorkspaceReadResult` shape, including its revision rules. Each form requires all its fields and rejects extra fields.
+
+Conditional reads require the same session ownership and workspace access as ordinary reads and must be negotiated separately through `initialize` on the current connection. This release reserves the contract and does not advertise it through `initialize` or `apis.list`. After validating the request and checking ownership, the daemon returns `SEMANTIC_REJECTED` with `data.code` set to `SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE`. Use `_agnes/v1/session.workspace.read` for ordinary file reads.
+
 ## Session read cancellation
 
 `initialize` can advertise `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`. The array contains the cancellation methods offered by the admitted shared session worker for that connection, drawn from `session.workspace.browse`, `session.workspace.list`, `session.workspace.read`, `session.workspace.changes`, `session.projectUIOpening`, `session.projectUIHistory`, and `session.projectUIPatch`. The daemon lists `_agnes/v1/session.read.cancel` in `apis.list` while the admitted worker generation still supports a method from that array.

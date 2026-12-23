@@ -268,6 +268,8 @@ export type {
   SessionWorkspaceEntry,
   SessionWorkspaceListParams,
   SessionWorkspaceListResult,
+  SessionWorkspaceReadIfChangedParams,
+  SessionWorkspaceReadIfChangedResult,
   SessionWorkspaceReadParams,
   SessionWorkspaceReadResult,
   ShareAuditEntry,

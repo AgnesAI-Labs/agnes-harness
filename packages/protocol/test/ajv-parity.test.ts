@@ -735,6 +735,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionWorkspaceListResult: AgnesGen.SessionWorkspaceListResult,
   SessionWorkspaceReadParams: AgnesGen.SessionWorkspaceReadParams,
   SessionWorkspaceReadResult: AgnesGen.SessionWorkspaceReadResult,
+  SessionWorkspaceReadIfChangedParams: AgnesGen.SessionWorkspaceReadIfChangedParams,
+  SessionWorkspaceReadIfChangedResult: AgnesGen.SessionWorkspaceReadIfChangedResult,
   ApprovalGrantListParams: AgnesGen.ApprovalGrantListParams,
   ApprovalGrantRecord: AgnesGen.ApprovalGrantRecord,
   ApprovalGrantRevokeParams: AgnesGen.ApprovalGrantRevokeParams,
@@ -4275,6 +4277,39 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { path: 'a.ts', size: 1, binary: false, truncated: false, outside: true },
     ].map((invalid) => ({ revision: 'synthetic-revision', observedAt: '2026-10-08T00:00:00Z', ...invalid })),
     note: 'text is omitted for binary or oversized files and is capped at 1 MiB',
+  },
+  SessionWorkspaceReadIfChangedParams: {
+    valid: { sessionId: rep(512), path: rep(4096), revision: rep64 },
+    invalid: [
+      { sessionId: 's', path: 'a.ts' },
+      { sessionId: 's', revision: rep64 },
+      { path: 'a.ts', revision: rep64 },
+      ...['', rep(513)].map((sessionId) => ({ sessionId, path: 'a.ts', revision: rep64 })),
+      ...['', rep(4097)].map((path) => ({ sessionId: 's', path, revision: rep64 })),
+      ...['weak', rep(63), rep(65), 'A'.repeat(64), 'g'.repeat(64), `${rep64}\n`, null].map((revision) => ({
+        sessionId: 's',
+        path: 'a.ts',
+        revision,
+      })),
+      { sessionId: 's', path: 'a.ts', revision: rep64, extra: true },
+    ],
+    note: 'conditional reads require a lowercase SHA-256 revision and the ordinary session and path limits',
+  },
+  SessionWorkspaceReadIfChangedResult: {
+    valid: { unchanged: true, path: 'a.ts', revision: rep64 },
+    invalid: [
+      { path: 'a.ts', revision: rep64 },
+      { unchanged: true, path: 'a.ts' },
+      { unchanged: true, revision: rep64 },
+      { unchanged: false },
+      { unchanged: false, file: { path: 'a.ts' } },
+      ...['weak', 'A'.repeat(64), `${rep64}\n`].map((revision) => ({
+        unchanged: true,
+        path: 'a.ts',
+        revision,
+      })),
+    ],
+    note: 'unchanged requires a strong revision and path; changed requires an ordinary file result',
   },
   ApprovalGrantListParams: {
     valid: { sessionId: 's', toolId: 'computer_use', scope: 'cua:click:background', policyVersion: 'v1' },
@@ -11068,6 +11103,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionWorkspaceReadParams',
     result: 'SessionWorkspaceReadResult',
   },
+  '_agnes/v1/session.workspace.readIfChanged': {
+    fileId: AGNES_ID,
+    params: 'SessionWorkspaceReadIfChangedParams',
+    result: 'SessionWorkspaceReadIfChangedResult',
+  },
   '_agnes/v1/sessionSelection.loops': {
     fileId: AGNES_ID,
     params: 'ConfigEmptyParams',
@@ -12547,6 +12587,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.workspace.list': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
   '_agnes/v1/session.workspace.read': AGNES_SAMPLES.SessionWorkspaceReadParams as Sample,
+  '_agnes/v1/session.workspace.readIfChanged': AGNES_SAMPLES.SessionWorkspaceReadIfChangedParams as Sample,
   '_agnes/v1/sessionSelection.loops': AGNES_SAMPLES.ConfigEmptyParams as Sample,
   '_agnes/v1/sessionSelection.modelAdapters': AGNES_SAMPLES.ConfigEmptyParams as Sample,
   '_agnes/v1/sessionSelection.defaults.get': AGNES_SAMPLES.ConfigEmptyParams as Sample,
@@ -13470,6 +13511,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.read.cancel': AGNES_SAMPLES.Empty as Sample,
   '_agnes/v1/session.references.cancel': AGNES_SAMPLES.Empty as Sample,
   '_agnes/v1/session.workspace.read': AGNES_SAMPLES.SessionWorkspaceReadResult as Sample,
+  '_agnes/v1/session.workspace.readIfChanged': AGNES_SAMPLES.SessionWorkspaceReadIfChangedResult as Sample,
 
   '_agnes/v1/session.rename': AGNES_SAMPLES.SessionPreferences as Sample,
   '_agnes/v1/session.archive': AGNES_SAMPLES.SessionPreferences as Sample,

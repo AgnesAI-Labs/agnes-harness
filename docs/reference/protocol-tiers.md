@@ -116,6 +116,8 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 ### Session content, workspace and surfaces
 
+`_agnes/v1/session.workspace.readIfChanged` is reserved for clients that negotiate conditional file reads separately at `initialize`.
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -127,6 +129,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 - `_agnes/v1/session.workspace.list`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
+- `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
 - `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
