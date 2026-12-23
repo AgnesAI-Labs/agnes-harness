@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ModelAdapterAttemptObservation } from '@agnes/extension-api'
-import type { InferenceEvent, ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
+import type { ModelRecord, RequestBody, ResponseMeta, RouteDecl } from '@agnes/protocol'
 import { createDeploymentFetch, ensureDeploymentProxy } from '@agnes/system-node/deployment-network'
 import type {
   Api,
@@ -22,14 +22,21 @@ import {
   type RetryAttemptLedger,
   retryAttemptFresh,
 } from '../../retry.js'
+import {
+  contentProgress,
+  deadlineError,
+  retryCommitFailed,
+  streamException,
+  withTransportFailure,
+} from './attempt-events.js'
 import { attemptTransport } from './attempt-fetch.js'
 import { accumulateUsage } from './attempt-usage.js'
 import { keepCacheBreakpointOnHistory, physicalPrefixCapture } from './cache-breakpoint.js'
-import { classifyPiException, invalidBadRequest, statedRetryAfterMs } from './errors.js'
+import { invalidBadRequest, statedRetryAfterMs } from './errors.js'
 import { providerPayloadImageError, serializedPayloadBytes } from './input-limits.js'
 import { piLocalBounds } from './local-bounds.js'
 import { piLocalCount, renderedContext } from './local-count.js'
-import { networkEvent, networkFailure } from './network.js'
+import { networkFailure } from './network.js'
 import { guardedApis, sendRefused } from './physical-send.js'
 import { preflight } from './preflight.js'
 import { privateOutputError, producerEvents } from './private-output.js'
@@ -353,8 +360,12 @@ export class PiAdapter extends WireAdapter {
     const watchdog = new StreamWatchdog(opts.signal, firstContentMs, this.streamLifetimeMs, firstTokenMs)
     const inner = watchdog.controller
     const deadline = watchdog.deadline
+    const retryBudgetExceeded = (delay: number) =>
+      delay > DEFAULT_MAX_DELAY_MS || delay >= deadline - performance.now()
     let emptyFailures = 0
     let firstSeen = false
+    const readTimeout = () =>
+      firstSeen || firstTokenMs === undefined ? 'total timeout' : 'first token timeout'
     // One listener for the whole run. Racing a freshly built promise per event would register a
     // listener per event, which on a long answer is a leak that grows with the answer.
     const stopped = abortPromise(inner.signal)
@@ -400,17 +411,13 @@ export class PiAdapter extends WireAdapter {
         // A restored server wait consumes the first-content budget, but is not provider response time.
         watchdog.pauseFirst()
         const remaining = (pending?.resumeAt ?? 0) - Date.now()
-        const budgetExceeded = remaining > DEFAULT_MAX_DELAY_MS || remaining >= deadline - performance.now()
+        const budgetExceeded = retryBudgetExceeded(remaining)
         if (!budgetExceeded && !inner.signal.aborted)
           await Promise.race([this.sleep(remaining, inner.signal), stopped])
         if (budgetExceeded || inner.signal.aborted) {
           const aborted = opts.signal.aborted
           yield {
-            type: 'error',
-            reason: aborted ? 'aborted' : 'error',
-            code: aborted ? 'ABORTED' : 'TIMEOUT',
-            message: aborted ? 'aborted' : 'persisted retry wait exceeds retry budget',
-            retryable: false,
+            ...deadlineError(aborted, 'persisted retry wait exceeds retry budget', false),
             ...(!aborted ? { retryAfterMs: Math.max(0, (pending?.resumeAt ?? 0) - Date.now()) } : {}),
           }
           return
@@ -422,14 +429,7 @@ export class PiAdapter extends WireAdapter {
       let authRecoveryAttempted = false
       for (;;) {
         if (inner.signal.aborted) {
-          const aborted = opts.signal.aborted
-          yield {
-            type: 'error',
-            reason: aborted ? 'aborted' : 'error',
-            code: aborted ? 'ABORTED' : 'TIMEOUT',
-            message: aborted ? 'aborted' : 'network deadline',
-            retryable: !aborted && !preservePending && attempt === 0,
-          }
+          yield deadlineError(opts.signal.aborted, 'network deadline', !preservePending && attempt === 0)
           return
         }
         // Per attempt, not shared: two streams in flight in one process must not draw tool-call
@@ -528,7 +528,9 @@ export class PiAdapter extends WireAdapter {
         let provisionalChars = 0
         const spentBeforeContent = () =>
           !emitted && opts.retry !== false && this.maxRetries > 0 && attempt > 0
-        const mayRetry = opts.retry !== false && attempt < this.maxRetries
+        const hasRetryBudget = () => opts.retry !== false && attempt < this.maxRetries
+        const mayRetry = hasRetryBudget()
+        const canRetryFailure = () => !emitted && hasRetryBudget() && !inner.signal.aborted
         const observer = terminal?.streamObserver(
           opts.observeTerminal ?? {},
           attemptWatch.signal,
@@ -547,6 +549,12 @@ export class PiAdapter extends WireAdapter {
               }
             : observer,
         )
+        const localStreamError = (): Extract<WireEvent, { type: 'error' }> | undefined => {
+          if (producer.exceeded()) return privateOutputError
+          if (refused()) return sendRefused
+          if (payloadError)
+            return { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
+        }
         let delivered = false
         const it = network.run(() =>
           this.streamImpl(requestModel, context, {
@@ -576,22 +584,9 @@ export class PiAdapter extends WireAdapter {
             // Racing rather than `for await`, because a hung stream never produces the next value
             // and a loop waiting on it could not notice its own deadline passing.
             const next = await attemptWatch.next(() => network.run(() => it.next()))
-            if (producer.exceeded()) {
-              yield privateOutputError
-              return
-            }
-            if (refused()) {
-              yield sendRefused
-              return
-            }
-            if (payloadError) {
-              yield {
-                type: 'error',
-                reason: 'error',
-                code: 'FORMAT',
-                message: payloadError,
-                retryable: false,
-              }
+            const localError = localStreamError()
+            if (localError) {
+              yield localError
               return
             }
             if (next.done) {
@@ -624,13 +619,10 @@ export class PiAdapter extends WireAdapter {
               if (tokens) observed.providerActualTokens = tokens
             }
             if (
-              event.type === 'thinking_end' &&
-              provisional.some((w) => w.type === 'thinking_delta' && w.delta.trim())
+              event.type === 'toolcall_start' ||
+              (event.type === 'thinking_end' &&
+                provisional.some((w) => w.type === 'thinking_delta' && w.delta.trim()))
             ) {
-              emitted = true
-              yield* provisional.splice(0)
-            }
-            if (event.type === 'toolcall_start') {
               emitted = true
               yield* provisional.splice(0)
             }
@@ -643,14 +635,7 @@ export class PiAdapter extends WireAdapter {
               contentSeen,
               toolSignatures,
             )) {
-              const failure = failures.get(wire)
-              let w =
-                translated.type === 'error' &&
-                translated.reason !== 'aborted' &&
-                failure &&
-                (!permanentClientError(wire.status) || wire.status === 400)
-                  ? { ...translated, ...(wire.status === 400 ? invalidBadRequest : networkEvent(failure)) }
-                  : translated
+              let w = withTransportFailure(translated, failures.get(wire), wire.status)
               if (
                 w.type === 'usage' &&
                 missingUsage.has(wire) &&
@@ -685,15 +670,12 @@ export class PiAdapter extends WireAdapter {
                 }
               }
               if (w.type === 'error' && cooldownFailure !== undefined)
-                w = {
-                  ...w,
-                  retryable: false,
-                  message: `${w.message} (retry ledger commit failed: ${cooldownFailure})`,
-                }
-              if (('delta' in w && w.delta.length > 0) || w.type === 'toolcall_end') contentSeen = true
+                w = retryCommitFailed(w, cooldownFailure)
+              const progress = contentProgress(w)
+              if (progress !== 'none') contentSeen = true
               if (w.type === 'done') observed.status = 'completed'
               if (w.type === 'error') observed.status = w.reason === 'aborted' ? 'cancelled' : 'failed'
-              if (('delta' in w && w.delta.trim().length > 0) || w.type === 'toolcall_end') {
+              if (progress === 'visible') {
                 firstSeen = true
                 watchdog.content()
                 attemptWatch.progress()
@@ -703,7 +685,7 @@ export class PiAdapter extends WireAdapter {
                 opts.retry !== false &&
                 (this.maxRetries > 0 || this.recoverRejectedAuth !== undefined) &&
                 !emitted &&
-                (w.type === 'thinking_delta' || (w.type === 'text_delta' && !w.delta.trim()))
+                (w.type === 'thinking_delta' || (w.type === 'text_delta' && progress !== 'visible'))
               ) {
                 provisional.push(w)
                 provisionalChars += w.delta.length
@@ -741,14 +723,7 @@ export class PiAdapter extends WireAdapter {
                 }
                 if (retryAfter !== undefined) break
               }
-              if (
-                w.type === 'error' &&
-                !emitted &&
-                w.retryable &&
-                opts.retry !== false &&
-                attempt < this.maxRetries &&
-                !inner.signal.aborted
-              ) {
+              if (w.type === 'error' && w.retryable && canRetryFailure()) {
                 retryAfter = w.retryAfterMs ?? nextRetryDelay(attempt + 1)
                 retryError = w
                 if (next.value.type === 'error') retryDiagnostic = next.value.error.errorMessage
@@ -773,16 +748,9 @@ export class PiAdapter extends WireAdapter {
             if (retryAfter !== undefined) break
           }
         } catch (error) {
-          if (producer.exceeded()) {
-            yield privateOutputError
-            return
-          }
-          if (refused()) {
-            yield sendRefused
-            return
-          }
-          if (payloadError) {
-            yield { type: 'error', reason: 'error', code: 'FORMAT', message: payloadError, retryable: false }
+          const localError = localStreamError()
+          if (localError) {
+            yield localError
             return
           }
           if (wire.status === 400 && !opts.signal.aborted) {
@@ -791,31 +759,15 @@ export class PiAdapter extends WireAdapter {
             return
           }
           const failure = failures.get(wire) ?? networkFailure(error, 'stream')
-          const event: Extract<InferenceEvent, { type: 'error' }> = attemptWatch.signal.aborted
-            ? {
-                type: 'error',
-                reason: opts.signal.aborted ? 'aborted' : 'error',
-                code: opts.signal.aborted ? 'ABORTED' : 'TIMEOUT',
-                message: opts.signal.aborted
-                  ? 'aborted'
-                  : attemptWatch.idleExpired
-                    ? 'stream idle timeout'
-                    : firstSeen || firstTokenMs === undefined
-                      ? 'total timeout'
-                      : 'first token timeout',
-                retryable: !opts.signal.aborted,
-              }
-            : failure && !permanentClientError(wire.status)
-              ? networkEvent(failure)
-              : { type: 'error', reason: 'error', ...classifyPiException(error, wire.status, contentSeen) }
+          const event = attemptWatch.signal.aborted
+            ? deadlineError(
+                opts.signal.aborted,
+                attemptWatch.idleExpired ? 'stream idle timeout' : readTimeout(),
+                true,
+              )
+            : streamException(error, failure, wire.status, contentSeen)
           if (retryPolicies.get(wire)?.refused || permanentClientError(wire.status)) event.retryable = false
-          if (
-            !emitted &&
-            event.retryable &&
-            opts.retry !== false &&
-            attempt < this.maxRetries &&
-            !inner.signal.aborted
-          ) {
+          if (event.retryable && canRetryFailure()) {
             if (attemptWatch.idleExpired || provisional.length) emptyFailures++
             if (emptyFailures >= 2) {
               yield { ...event, retryable: false, ...withResponse(wire) }
@@ -847,18 +799,12 @@ export class PiAdapter extends WireAdapter {
           // Whose cancellation it was decides what the caller is told, and the two are not the same
           // outcome: an abort is the caller's own decision and is never retried, a deadline is the
           // route's failure and may be.
-          const aborted = opts.signal.aborted
           yield {
-            type: 'error',
-            reason: aborted ? 'aborted' : 'error',
-            code: aborted ? 'ABORTED' : 'TIMEOUT',
-            message: aborted
-              ? 'aborted'
-              : firstSeen || firstTokenMs === undefined
-                ? 'total timeout'
-                : 'first token timeout',
-            retryable:
-              !aborted && !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0),
+            ...deadlineError(
+              opts.signal.aborted,
+              readTimeout(),
+              !retryPolicies.get(wire)?.refused && !preservePending && (emitted || attempt === 0),
+            ),
             ...withResponse(wire),
           }
           return
@@ -891,7 +837,7 @@ export class PiAdapter extends WireAdapter {
         const retryAt = retryPolicies.get(wire)?.retryAt
         if (retryError && retryAt !== undefined)
           retryAfter = Math.max(0, Math.ceil(retryAt - performance.now()))
-        if (retryError && (retryAfter > DEFAULT_MAX_DELAY_MS || retryAfter >= deadline - performance.now())) {
+        if (retryError && retryBudgetExceeded(retryAfter)) {
           yield { ...retryError, retryable: false }
           return
         }
@@ -903,11 +849,7 @@ export class PiAdapter extends WireAdapter {
             if (retryAt === undefined) this.ledger.commit(ledgerKey, attempt, Date.now() + retryAfter)
           } catch (error) {
             const diagnostic = error instanceof Error ? error.message : 'commit failed'
-            yield {
-              ...retryError,
-              message: `${retryError.message} (retry ledger commit failed: ${diagnostic})`,
-              retryable: false,
-            }
+            yield retryCommitFailed(retryError, diagnostic)
             return
           }
           observeRetry(opts, attempt, this.maxRetries, retryAfter, retryError, wire, retryDiagnostic)

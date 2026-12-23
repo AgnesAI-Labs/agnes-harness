@@ -1049,6 +1049,26 @@ describe('PiAdapter', () => {
     expect(wire.seen).toHaveLength(2)
   })
 
+  it('counts billed incomplete attempts without forwarding their provisional thinking', async () => {
+    const billed: AssistantMessageEvent = {
+      type: 'error',
+      reason: 'error',
+      error: assistant({ stopReason: 'error', errorMessage: 'unexpected EOF', usage: assistant().usage }),
+    }
+    const wire = fakeStream([
+      [{ type: 'thinking_delta', contentIndex: 0, delta: 'draft', partial }, billed],
+      [billed],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({ manualRoutes: [route], streamImpl: wire.impl, sleep: async () => {} })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events).toMatchObject([
+      { type: 'usage', tokens: { input: 6, output: 4, cacheRead: 2, cacheWrite: 0 } },
+      { type: 'error', code: 'TRANSPORT', retryable: false },
+    ])
+    expect(wire.seen).toHaveLength(2)
+  })
+
   it.each(['503 upstream', '429 Too Many Requests', 'unexpected EOF'])(
     'backs off until the retry budget for %s is spent',
     async (failure) => {
@@ -1409,6 +1429,27 @@ describe('PiAdapter', () => {
     const events = await collect(a.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ type: 'error', code: 'TRANSPORT', retryable: true })
+  })
+
+  it.each(['EOF', 'exception'])('reports %s without resending after a text delta', async (end) => {
+    const wire = fakeStream([
+      [{ type: 'text_delta', contentIndex: 0, delta: 'prefix', partial }],
+      [{ type: 'done', reason: 'stop', message: assistant() }],
+    ])
+    const adapter = bound({
+      manualRoutes: [route],
+      async *streamImpl(...args) {
+        yield* wire.impl(...args)
+        if (end === 'exception') throw new Error('unexpected EOF')
+      },
+      sleep: async () => {},
+    })
+    const events = await collect(adapter.stream('gw', fakeRequest({ route: 'gw', model: 'flash' }), opts()))
+    expect(events).toMatchObject([
+      { type: 'text_delta', delta: 'prefix' },
+      { type: 'error', code: 'TRANSPORT', retryable: true },
+    ])
+    expect(wire.seen).toHaveLength(1)
   })
 
   // Provider error text quotes request material and sometimes credentials, so what reaches an event
