@@ -21,12 +21,18 @@ type WorkspaceRow = Omit<
   revision: number
 }
 
+type WorkspaceRoot = Pick<WorkspaceRow, 'path' | 'workspaceId' | 'revision'>
+type RegisteredWorkspaceRoot = WorkspaceRoot & { listed: boolean }
+
 export interface WorkspaceStore {
   put(directory: WorkspaceDirectory, registeredAt: string): WorkspaceRow
   touch(path: string, usedAt: string): void
   remove(workspaceId: string, archive: () => void): void
   rows(includeRemoved?: boolean): WorkspaceRow[]
 }
+
+// Keep the path lookup private to the built-in index and preserve the rows() contract for custom stores.
+const workspaceIndexTables = new WeakMap<WorkspaceStore, TableHandle>()
 
 export class WorkspaceIndex implements WorkspaceStore {
   constructor(private readonly table: TableHandle) {
@@ -42,6 +48,7 @@ export class WorkspaceIndex implements WorkspaceStore {
         listed INTEGER NOT NULL DEFAULT 1
       )`,
     )
+    workspaceIndexTables.set(this, table)
   }
 
   put(directory: WorkspaceDirectory, registeredAt: string): WorkspaceRow {
@@ -97,6 +104,67 @@ function fromSqlRow(row: SqlWorkspaceRow): WorkspaceRow {
     revision: row.revision,
     lastUsedAt: row.last_used_at,
   }
+}
+
+function readRestoreRoots(
+  store: WorkspaceStore,
+  root: string,
+  extras: readonly string[],
+): Map<string, RegisteredWorkspaceRoot> {
+  const paths = new Set([root, ...extras])
+  const roots = new Map<string, RegisteredWorkspaceRoot>()
+  const table = store.rows === WorkspaceIndex.prototype.rows ? workspaceIndexTables.get(store) : undefined
+  if (table) {
+    const rows = table.all<Pick<SqlWorkspaceRow, 'path' | 'workspace_id' | 'revision'> & { listed: number }>(
+      `SELECT path, workspace_id, revision, listed FROM workspace_registry WHERE path IN (${[...paths].map(() => '?').join(', ')})`,
+      [...paths],
+    )
+    for (const row of rows)
+      roots.set(row.path, {
+        path: row.path,
+        workspaceId: row.workspace_id,
+        revision: row.revision,
+        listed: row.listed === 1,
+      })
+  } else {
+    for (const { path, workspaceId, revision } of store.rows())
+      if (paths.has(path)) roots.set(path, { path, workspaceId, revision, listed: true })
+    if (!roots.has(root)) {
+      const archived = store.rows(true).find((row) => row.path === root)
+      if (archived)
+        roots.set(root, {
+          path: archived.path,
+          workspaceId: archived.workspaceId,
+          revision: archived.revision,
+          listed: false,
+        })
+    }
+  }
+  return roots
+}
+
+function sameRegisteredRoot(
+  current: RegisteredWorkspaceRoot | undefined,
+  initial: RegisteredWorkspaceRoot,
+): boolean {
+  return (
+    current?.path === initial.path &&
+    current.workspaceId === initial.workspaceId &&
+    current.revision === initial.revision &&
+    current.listed === initial.listed
+  )
+}
+
+function sameBinding(left: WorkspaceBindingRecord, right: WorkspaceBindingRecord): boolean {
+  const extras = left.extraRoots ?? []
+  const otherExtras = right.extraRoots ?? []
+  return (
+    left.workspaceId === right.workspaceId &&
+    left.revision === right.revision &&
+    left.canonicalRoot === right.canonicalRoot &&
+    extras.length === otherExtras.length &&
+    extras.every((path, index) => path === otherExtras[index])
+  )
 }
 
 export class MemoryWorkspaceStore implements WorkspaceStore {
@@ -323,7 +391,7 @@ export class WorkspaceCatalog {
     }
   }
 
-  /** Observes successful session bindings. A listener cannot veto or alter the binding. */
+  /** Observes session bindings. Throwing from a listener does not veto a binding. */
   onBound(listener: (workspaceId: string, root: string) => void): () => void {
     this.boundListeners.add(listener)
     return () => {
@@ -449,25 +517,28 @@ export class WorkspaceCatalog {
     requestedPath?: string,
     requestedExtra?: readonly string[],
   ): Promise<WorkspaceBindingEnvelope> {
-    const binding = this.bindings.get(sessionKey)
-    if (!binding)
+    const persisted = this.bindings.get(sessionKey)
+    if (!persisted)
       throw rpcError('SEMANTIC_REJECTED', {
         code: 'WORKSPACE_NOT_FOUND',
         sessionId: sessionKey,
         reason: 'session has no authoritative workspace binding',
       })
-    const row = this.store.rows(true).find((candidate) => candidate.workspaceId === binding.workspaceId)
+    const binding: WorkspaceBindingRecord = {
+      ...persisted,
+      ...(persisted.extraRoots ? { extraRoots: Object.freeze([...persisted.extraRoots]) } : {}),
+    }
+    const extras = binding.extraRoots ?? []
+    const roots = readRestoreRoots(this.store, binding.canonicalRoot, extras)
+    const row = roots.get(binding.canonicalRoot)
     if (
       !row ||
+      row.workspaceId !== binding.workspaceId ||
       row.revision !== binding.revision ||
       row.path !== binding.canonicalRoot ||
       workspaceIdFor(row.path) !== row.workspaceId
     )
-      throw rpcError('SEMANTIC_REJECTED', {
-        code: 'WORKSPACE_STALE',
-        sessionId: sessionKey,
-        reason: 'workspace registry revision no longer matches the session binding',
-      })
+      throw this.staleRestore(sessionKey, 'workspace registry revision no longer matches the session binding')
     await this.assertFresh(row)
     if (requestedPath) {
       const requested = await this.resolve(requestedPath)
@@ -475,9 +546,8 @@ export class WorkspaceCatalog {
         throw new SessionWorkspaceConflictError(sessionKey, binding.canonicalRoot, requested.path)
     }
     if (requestedExtra?.length) {
-      const bound = binding.extraRoots ?? []
       const asked = await this.admitExtraRoots(binding.canonicalRoot, requestedExtra, false)
-      if (asked.length !== bound.length || asked.some((root, index) => root !== bound[index]))
+      if (asked.length !== extras.length || asked.some((root, index) => root !== extras[index]))
         throw rpcError('SEMANTIC_REJECTED', {
           code: 'ID_CONFLICT',
           sessionId: sessionKey,
@@ -490,20 +560,47 @@ export class WorkspaceCatalog {
     )
       throw this.notRegistered()
     // A registry that no longer lists a bound extra directory must not keep granting it.
-    for (const extra of binding.extraRoots ?? []) {
-      const registered = this.store.rows().find((candidate) => candidate.path === extra)
-      if (!registered)
-        throw rpcError('SEMANTIC_REJECTED', {
-          code: 'WORKSPACE_STALE',
-          sessionId: sessionKey,
-          reason: 'an extra directory of this session is no longer a registered workspace',
-        })
+    const extraRows: RegisteredWorkspaceRoot[] = []
+    for (const extra of extras) {
+      const registered = roots.get(extra)
+      if (!registered?.listed)
+        throw this.staleRestore(
+          sessionKey,
+          'an extra directory of this session is no longer a registered workspace',
+        )
       await this.assertFresh(registered)
+      extraRows.push(registered)
     }
-    // Never re-notify watch listeners for an already-removed (archived-only) workspace.
-    if (this.store.rows().some((candidate) => candidate.workspaceId === binding.workspaceId))
-      this.notifyBound(binding)
-    return this.issueBinding(binding)
+    const assertCurrent = () => {
+      const currentBinding = this.bindings.get(sessionKey)
+      if (
+        binding.sessionKey !== sessionKey ||
+        currentBinding?.sessionKey !== sessionKey ||
+        !sameBinding(binding, currentBinding)
+      )
+        throw this.staleRestore(sessionKey, 'the authoritative workspace binding changed during restore')
+      const current = readRestoreRoots(this.store, binding.canonicalRoot, extras)
+      if (!sameRegisteredRoot(current.get(row.path), row))
+        throw this.staleRestore(
+          sessionKey,
+          'workspace registry revision no longer matches the session binding',
+        )
+      for (const extra of extraRows)
+        if (!sameRegisteredRoot(current.get(extra.path), extra))
+          throw this.staleRestore(
+            sessionKey,
+            'an extra directory of this session changed registration during restore',
+          )
+    }
+    return this.issueBinding(binding, () => {
+      assertCurrent()
+      // An already-archived main root can still restore, without notifying watchers.
+      if (row.listed && this.boundListeners.size) {
+        this.notifyBound(binding)
+        // Listeners run synchronously and can remove a workspace before issuance.
+        assertCurrent()
+      }
+    })
   }
 
   async historyPaths(signal?: AbortSignal): Promise<string[]> {
@@ -646,7 +743,10 @@ export class WorkspaceCatalog {
     }
   }
 
-  private async issueBinding(binding: WorkspaceBindingRecord): Promise<WorkspaceBindingEnvelope> {
+  private async issueBinding(
+    binding: WorkspaceBindingRecord,
+    beforeIssue?: () => void,
+  ): Promise<WorkspaceBindingEnvelope> {
     const grant = await this.managedChatAuthority?.authorizeExisting(binding.sessionKey)
     if (
       binding.canonicalRoot === this.managedChats.legacy &&
@@ -654,10 +754,11 @@ export class WorkspaceCatalog {
       !this.managedChatAuthority?.hasSource(binding.sessionKey, binding.canonicalRoot)
     )
       throw this.notRegistered()
+    beforeIssue?.()
     return issueBinding({ ...binding, ...(grant ? { legacyChatReadGrant: grant } : {}) })
   }
 
-  private async assertFresh(row: WorkspaceRow): Promise<void> {
+  private async assertFresh(row: WorkspaceRoot): Promise<void> {
     const resolved = await this.resolve(row.path).catch(() => undefined)
     if (!resolved || resolved.path !== row.path || workspaceIdFor(row.path) !== row.workspaceId)
       throw rpcError('SEMANTIC_REJECTED', {
@@ -667,17 +768,16 @@ export class WorkspaceCatalog {
   }
 
   private assertSameBinding(requested: WorkspaceBindingRecord, persisted: WorkspaceBindingRecord): void {
-    if (
-      requested.workspaceId !== persisted.workspaceId ||
-      requested.revision !== persisted.revision ||
-      requested.canonicalRoot !== persisted.canonicalRoot ||
-      JSON.stringify(requested.extraRoots ?? []) !== JSON.stringify(persisted.extraRoots ?? [])
-    )
+    if (!sameBinding(requested, persisted))
       throw new SessionWorkspaceConflictError(
         requested.sessionKey,
         persisted.canonicalRoot,
         requested.canonicalRoot,
       )
+  }
+
+  private staleRestore(sessionKey: string, reason: string): ReturnType<typeof rpcError> {
+    return rpcError('SEMANTIC_REJECTED', { code: 'WORKSPACE_STALE', sessionId: sessionKey, reason })
   }
 
   private extraRootsUnavailable(): ReturnType<typeof rpcError> {
