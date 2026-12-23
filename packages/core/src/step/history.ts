@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events'
 import { hasChildControl } from '@agnes/core-child-control/child/store'
 import type { Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
@@ -30,18 +31,66 @@ export async function verifiedToolMeta<T extends { attestsHistory?: boolean }>(
   return meta
 }
 
+/** A queued opening can stop waiting while the session retains ownership of the projection queue. */
+export async function queueProjectionOpening<T>(
+  signal: AbortSignal,
+  check: () => void,
+  enqueue: (run: () => Promise<T>) => Promise<T>,
+  run: () => Promise<T>,
+): Promise<T> {
+  check()
+  return new Promise<T>((resolve, reject) => {
+    const listener = addAbortListener(signal, () => {
+      try {
+        check()
+      } catch (error) {
+        reject(error)
+      }
+    })
+    enqueue(() => {
+      listener[Symbol.dispose]()
+      check()
+      return run()
+    }).then(resolve, reject)
+  })
+}
+
 /** Child trace visibility is shared by every projection of this session. */
 export function createChildTraceProjection(key: string, storage: StorageAdapter) {
   if (!hasChildControl(storage)) return undefined
+  // A projection owns its child probes until they settle. Scope storage checks to each active key
+  // so the same fold and visibility bookkeeping remain shared with later projections.
+  const checks = new Map<string, () => void>()
+  const read = <T>(childKey: string, run: () => Promise<T>): Promise<T> => {
+    const check = checks.get(childKey)
+    check?.()
+    const result = run()
+    return check
+      ? result.then((value) => {
+          check()
+          return value
+        })
+      : result
+  }
   const cache = new ChildTraceCache(key, {
-    lookup: (childKey) => storage.lookupByKey(childKey),
-    scan: (childKey, q) => storage.scan(childKey, q),
+    lookup: (childKey) => read(childKey, () => storage.lookupByKey(childKey)),
+    scan: (childKey, q) => read(childKey, () => storage.scan(childKey, q)),
   })
   // Keep only change metadata here, even when the fold cache drops an unreadable child.
   const observed = new Map<string, { visible: boolean; changedAt: Seq }>()
   return {
-    async resolve(childKey: string, parentHead: Seq) {
-      const trace = await cache.resolve(childKey, parentHead)
+    async resolve(childKey: string, parentHead: Seq, check?: () => void) {
+      check?.()
+      if (check) checks.set(childKey, check)
+      let trace: ChildTrace | undefined
+      try {
+        trace = await cache.resolve(childKey, parentHead)
+      } finally {
+        if (check) checks.delete(childKey)
+      }
+      // The fold treats failed storage reads as unreadable children. An interrupted read gives no
+      // evidence that the previously observed child disappeared.
+      check?.()
       const before = observed.get(childKey)
       if (!trace && !before) return undefined
       const visible = trace !== undefined
@@ -71,7 +120,9 @@ export async function probeWebChildren(
   turns: readonly UITurn[],
   parentHead: Seq,
   cache: ReturnType<typeof createChildTraceProjection>,
+  check?: () => void,
 ): Promise<ProbedChildren> {
+  check?.()
   const owners = subagentOwners(turns)
   const traces = new Map<string, ChildTrace | undefined>()
   // Seed before any await so insertion order is the owner order, even when reads finish out of order.
@@ -79,10 +130,18 @@ export async function probeWebChildren(
   if (cache) {
     const pending = owners.keys()
     const probe = async () => {
-      for (const key of pending) traces.set(key, await cache.resolve(key, parentHead))
+      for (const key of pending) traces.set(key, await cache.resolve(key, parentHead, check))
     }
-    await Promise.all(Array.from({ length: Math.min(owners.size, WEB_CHILD_PROBE_CONCURRENCY) }, probe))
+    const probes = Array.from({ length: Math.min(owners.size, WEB_CHILD_PROBE_CONCURRENCY) }, probe)
+    if (check) {
+      // A rejection must not release the session projection lock while siblings still own reads.
+      const finished = await Promise.allSettled(probes)
+      check()
+      const failure = finished.find((result) => result.status === 'rejected')
+      if (failure) throw failure.reason
+    } else await Promise.all(probes)
   }
+  check?.()
   return { owners, traces }
 }
 

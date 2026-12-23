@@ -310,6 +310,81 @@ async function bigChild(k: Kernel, parent: SessionImpl, turns: number, calls: nu
 }
 
 describe('web child trace probe cost', () => {
+  it('stops paging and dispatch after opening cancellation while active child reads drain', async () => {
+    const { storage, k, parent } = await setupWide(scripted(['unused']))
+    const long = await bigChild(k, parent, 3, 180)
+    const held = await bigChild(k, parent, 1, 0, 'held child')
+    const keys = [long.key, held.key]
+    for (let index = 0; index < 8; index += 1)
+      keys.push((await bigChild(k, parent, 1, 0, `child ${index}`)).key)
+    await parent.append(spawnTurn(1, keys))
+    const before = parent.lastSeq
+    await parent.append([note('next parent row')])
+    const control = new AbortController()
+    const reason = new Error('opening superseded')
+    let release = () => {}
+    let releasePage = () => {}
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const blockedPage = new Promise<void>((resolve) => {
+      releasePage = resolve
+    })
+    const read = storage.scan.bind(storage)
+    const pages = new Map<string, number>()
+    let heldReading = false
+    const scan = vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+      const rows = await read(key, query)
+      pages.set(key, (pages.get(key) ?? 0) + rows.length)
+      if (key === held.key) {
+        heldReading = true
+        await blocked
+        heldReading = false
+      } else await blockedPage
+      return rows
+    })
+    const web = { surface: 'web', maxNodes: 30 } as const
+    const opening = parent.projectUIOpening.bind(parent) as (
+      opts: typeof web,
+      signal: AbortSignal,
+    ) => ReturnType<SessionImpl['projectUIOpening']>
+    const cancelled = opening(web, control.signal).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    const patch = () => parent.projectUIPatch(before, undefined, web)
+    let recovered: ReturnType<typeof patch> | undefined
+    let settled = false
+    void cancelled.then(() => {
+      settled = true
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(heldReading).toBe(true)
+        expect(pages.get(long.key)).toBe(SCAN_PAGE_MAX)
+      })
+      // Cancel when the first page completes, with another child still in flight.
+      control.abort(reason)
+      const readsAtAbort = scan.mock.calls.length
+      recovered = patch()
+      releasePage()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(settled).toBe(false)
+      expect(scan.mock.calls).toHaveLength(readsAtAbort)
+      expect(pages.get(long.key)).toBe(SCAN_PAGE_MAX)
+      expect(pages.size).toBeLessThan(keys.length)
+    } finally {
+      releasePage()
+      release()
+      await Promise.allSettled([cancelled, recovered])
+    }
+    expect(await cancelled).toBe(reason)
+    if (!recovered) throw new Error('expected a queued patch')
+    const resent = upserted(await recovered)
+    for (const key of keys) expect(subagentSpan(resent, key)?.children.length).toBeGreaterThan(0)
+    expect(pages.get(long.key)).toBeGreaterThan(SCAN_PAGE_MAX)
+  })
+
   it.each([0, 20, 200])(
     'checks all %i children even when the opening shows only ordinary nodes',
     async (size) => {

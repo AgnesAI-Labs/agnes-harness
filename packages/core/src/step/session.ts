@@ -175,6 +175,7 @@ import {
   embedWebTimeline,
   exportVerifiedRlaf,
   probeWebChildren,
+  queueProjectionOpening,
   webTurns,
 } from './history.js'
 import {
@@ -2385,24 +2386,30 @@ export class SessionImpl {
   }
 
   projectUIOpening(
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & {
-      maxNodes?: number
-      maxBytes?: number
-    } = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { maxNodes?: number; maxBytes?: number },
+  ): Promise<CoreUIOpeningResult>
+  // The worker supplies the signal only for a privately admitted opening command.
+  projectUIOpening(
+    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { maxNodes?: number; maxBytes?: number } = {},
+    signal?: AbortSignal,
   ): Promise<CoreUIOpeningResult> {
-    opts = this.withSlots(opts)
+    if (!signal) opts = this.withSlots(opts)
     const maxNodes = opts.maxNodes ?? UI_OPENING_DEFAULT_MAX_NODES
     const maxBytes = opts.maxBytes ?? UI_PROJECTION_DEFAULT_MAX_BYTES
     if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI opening bounds'))
-    return this.exclusively(async () => {
+    const check = signal && this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    const run = async (): Promise<CoreUIOpeningResult> => {
       await this.guardProjection()
+      check?.()
+      if (check) opts = withHistoryFillChecks(this.withSlots(opts), check)
       const web = opts.surface === 'web'
       const head = this.lastSeq
       if (this.isProjectionHead(head)) {
         const usage = this.headProjectionUsage()
         if (!web) return this.d.ui.opening({ ...opts, maxNodes, maxBytes, usage })
-        const children = await this.probeChildren(this.d.ui.turnList)
+        const children = await this.probeChildren(this.d.ui.turnList, check)
+        check?.()
         if (this.isProjectionHead(head)) {
           const embed = webTurns(children)
           const opening = await this.d.ui.opening({
@@ -2412,6 +2419,7 @@ export class SessionImpl {
             usage,
             turnBytes: embed.bytes,
           })
+          check?.()
           if (this.isProjectionHead(head))
             return {
               ...opening,
@@ -2420,8 +2428,9 @@ export class SessionImpl {
         }
       }
 
-      const full = await this.projectHistoricalUI(this.lastSeq, opts, !web)
-      const embed = web ? webTurns(await this.probeChildren(full.turns)) : undefined
+      const full = await this.projectHistoricalUI(this.lastSeq, opts, !web, undefined, check)
+      const embed = web ? webTurns(await this.probeChildren(full.turns, check)) : undefined
+      check?.()
       const page = boundedTimelinePage(
         full.nodes,
         full.nodes.length,
@@ -2436,7 +2445,15 @@ export class SessionImpl {
         startIndex: page.startIndex,
         totalNodes: page.totalNodes,
       }
-    }).then((opening) => ({ ...opening, timeline: { ...opening.timeline, yolo: this.yolo } }))
+    }
+    const opening =
+      signal && check
+        ? queueProjectionOpening(signal, check, (next) => this.exclusively(next), run)
+        : this.exclusively(run)
+    return opening.then((result) => {
+      check?.()
+      return { ...result, timeline: { ...result.timeline, yolo: this.yolo } }
+    })
   }
 
   projectUIHistory(
@@ -2512,8 +2529,8 @@ export class SessionImpl {
     return this.d.ui.complete && this.d.ui.upto === cut && this.lastSeq === cut
   }
 
-  private probeChildren(turns: readonly UITurn[]) {
-    return probeWebChildren(turns, this.lastSeq, this.childTraces())
+  private probeChildren(turns: readonly UITurn[], check?: () => void) {
+    return probeWebChildren(turns, this.lastSeq, this.childTraces(), check)
   }
 
   private async guardProjection(): Promise<void> {
@@ -2566,8 +2583,10 @@ export class SessionImpl {
     opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
     children = true,
     events?: Event[],
+    check?: () => void,
   ): Promise<CoreUITimeline> {
-    events ??= await scanHistoryCut(this.d.log, cut)
+    check?.()
+    events ??= await scanHistoryCut(this.d.log, cut, check)
     // The register holds only the head's program counter, so it speaks for the cut only while no
     // commit has moved the head past it; any earlier cut shows the running operation coarsely.
     const op = cut === this.d.log.lastSeq ? currentOp(this.d.log, this.lane) : undefined
@@ -2600,10 +2619,11 @@ export class SessionImpl {
       usage,
       ...(op === undefined ? {} : { op }),
     })
-    return children ? this.withChildTraces(timeline) : timeline
+    check?.()
+    return children ? this.withChildTraces(timeline, check) : timeline
   }
 
-  private async withChildTraces(timeline: CoreUITimeline): Promise<CoreUITimeline> {
+  private async withChildTraces(timeline: CoreUITimeline, check?: () => void): Promise<CoreUITimeline> {
     if (collectSubagentKeys(timeline.turns).length === 0) return timeline
     const totals = timeline.turns[0]?.usage.totals ?? {
       input: 0,
@@ -2615,10 +2635,11 @@ export class SessionImpl {
     const cache = this.childTraces()
     const head = this.lastSeq
     const load = async (childKey: string) => {
-      const found = await cache?.resolve(childKey, head)
+      const found = await cache?.resolve(childKey, head, check)
       return found ? structuredClone(found.spans as UISpan[]) : undefined
     }
     await attachChildTraces(timeline.turns, load, totals)
+    check?.()
     return timeline
   }
 

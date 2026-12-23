@@ -785,9 +785,31 @@ describe('verified head checkpoint under attack', () => {
     const reader = randomUUID()
     await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).resolves.toBeDefined()
     expect(stamp).not.toHaveBeenCalled()
-    release()
-    await expect(second.log.fullVerified()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+    const opening = second.session.projectUIOpening.bind(second.session) as (
+      opts: Parameters<typeof second.session.projectUIOpening>[0],
+      signal: AbortSignal,
+    ) => ReturnType<typeof second.session.projectUIOpening>
     const integrity = { code: 'E_LEDGER_INTEGRITY' }
+    const control = new AbortController()
+    try {
+      await expect(
+        opening(
+          {
+            surface: 'web',
+            liveFills: async () => {
+              release()
+              await second.log.fullVerified().catch(() => undefined)
+              control.abort(new Error('superseded while sealing'))
+              return []
+            },
+          },
+          control.signal,
+        ),
+      ).rejects.toMatchObject(integrity)
+    } finally {
+      release()
+    }
+    await expect(second.log.fullVerified()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUI()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIOpening()).rejects.toMatchObject(integrity)
     await expect(second.session.projectUIHistory(second.log.lastSeq, 1)).rejects.toMatchObject(integrity)

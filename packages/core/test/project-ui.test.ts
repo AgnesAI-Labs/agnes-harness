@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import type { Event, EventInput } from '@agnes/core-common/types'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { StorageAdapter } from '@agnes/core-ledger/log/storage'
-import { projectUI, type SlotFillRunner, UIProjectionCell } from '@agnes/core-ledger/project/ui'
+import {
+  markIncomplete,
+  projectUI,
+  type SlotFillRunner,
+  UIProjectionCell,
+} from '@agnes/core-ledger/project/ui'
 import type { ApprovalVerdict, UINode } from '@agnes/protocol'
 import { rpcError, validateAgainst, validateSlotPayload } from '@agnes/protocol'
 import { UITimeline } from '@agnes/protocol/gen/agnes-v1'
@@ -38,6 +44,11 @@ type ReadHistory = (
   ...args: [...Parameters<SessionImpl['projectUIHistory']>, access: { reader: string; signal?: AbortSignal }]
 ) => ReturnType<SessionImpl['projectUIHistory']>
 const readHistory = (session: SessionImpl): ReadHistory => session.projectUIHistory.bind(session)
+type ReadOpening = (
+  opts: Parameters<SessionImpl['projectUIOpening']>[0],
+  signal: AbortSignal,
+) => ReturnType<SessionImpl['projectUIOpening']>
+const readOpening = (session: SessionImpl): ReadOpening => session.projectUIOpening.bind(session)
 const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> = {}): EventInput => ({
   type,
   data,
@@ -211,6 +222,136 @@ it('opens a bounded live tail without cloning through storage and pages a stable
   }
   expect(seen.size).toBe(1000)
   expect(await scannedRows()).toBe(cut)
+})
+
+it('stops historical opening after the in-flight page and recovers at the same cut', async () => {
+  const { session, storage, ui } = await open({ provider: fakeProvider([]) })
+  await session.append(Array.from({ length: 1001 }, (_, index) => message(`message ${index + 1}`)))
+  markIncomplete(ui)
+  const opts = { surface: 'tui', maxNodes: 17 } as const
+  const control = new AbortController()
+  const reason = new Error('opening superseded')
+  const read = storage.scan.bind(storage)
+  let physicalRows = 0
+  vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+    const page = await read(key, query)
+    physicalRows += page.length
+    control.abort(reason)
+    return page
+  })
+
+  await expect(readOpening(session)(opts, AbortSignal.abort(reason))).rejects.toBe(reason)
+  expect(physicalRows).toBe(0)
+  const stopped = await readOpening(session)(opts, control.signal).catch((error: unknown) => error)
+  expect(physicalRows).toBe(500)
+  expect(stopped).toBe(reason)
+  physicalRows = 0
+  const resumed = await readOpening(session)(opts, new AbortController().signal)
+  expect(resumed).toMatchObject({ hasEarlier: true, startIndex: 984, totalNodes: 1001 })
+  expect(resumed).toEqual(await session.projectUIOpening(opts))
+  expect(physicalRows).toBe(session.lastSeq * 2)
+})
+
+it.each(['abort', 'revoke', 'error'] as const)(
+  'keeps a blocked opening serialized through guard %s and recovers without filling it',
+  async (cause) => {
+    let revoke = () => {}
+    const { session } = await open({
+      provider: fakeProvider([]),
+      onHistoryAuthorizationChanged: (notify) => {
+        revoke = notify
+        return () => {}
+      },
+    })
+    await session.append([message('baseline')])
+    const baseline = await session.projectUIOpening({ maxNodes: 1 })
+    const control = new AbortController()
+    const reason = new Error('guard interrupted')
+    let enter = () => {}
+    let release = () => {}
+    const started = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    session.catchUpSummaryReceipts = async () => {
+      delete session.catchUpSummaryReceipts
+      enter()
+      await blocked
+      if (cause === 'error') throw reason
+    }
+    const fills = vi.fn<SlotFillRunner>(async () => [])
+    const opts = { surface: 'web', fills } as const
+    const first = readOpening(session)(opts, control.signal).catch((error: unknown) => error)
+    await started
+    const queued = new AbortController()
+    let queuedError: unknown
+    const ignored = readOpening(session)(opts, queued.signal).catch((error: unknown) => {
+      queuedError = error
+    })
+    let patchReturned = false
+    let patch: ReturnType<SessionImpl['projectUIPatch']> | undefined
+    try {
+      queued.abort(reason)
+      if (cause === 'abort') control.abort(reason)
+      if (cause === 'revoke') revoke()
+      await session.append([message('after baseline')])
+      patch = session.projectUIPatch(baseline.timeline.upto).then((result) => {
+        patchReturned = true
+        return result
+      })
+      // The queued caller can stop while the first opening still owns the projection lock.
+      await vi.waitFor(() => expect(queuedError).toBe(reason), { timeout: 500 })
+      expect(patchReturned).toBe(false)
+    } finally {
+      release()
+      await Promise.allSettled([first, ignored, patch])
+    }
+    if (cause === 'revoke')
+      await expect(first).resolves.toEqual(
+        rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' }),
+      )
+    else await expect(first).resolves.toBe(reason)
+    expect(getEventListeners(queued.signal, 'abort')).toEqual([])
+    expect(getEventListeners(control.signal, 'abort')).toEqual([])
+    expect(fills).not.toHaveBeenCalled()
+    expect(await patch).toMatchObject({
+      kind: 'patch',
+      patch: { from: baseline.timeline.upto, upto: session.lastSeq },
+    })
+    await expect(readOpening(session)({ maxNodes: 1 }, new AbortController().signal)).resolves.toMatchObject({
+      timeline: { upto: session.lastSeq },
+      totalNodes: 2,
+    })
+  },
+)
+
+it('stops dispatching dynamic and live fills when the first callback aborts the opening', async () => {
+  const { session } = await open()
+  await input(session)
+  await run(session)
+  await input(session)
+  await run(session)
+  const control = new AbortController()
+  const reason = new Error('fill superseded')
+  const triggers: string[] = []
+  const fills: SlotFillRunner = async (_surface, trigger) => {
+    triggers.push(trigger.kind)
+    control.abort(reason)
+    return []
+  }
+  const liveFills: SlotFillRunner = async (_surface, trigger) => {
+    triggers.push(`live ${trigger.kind}`)
+    return []
+  }
+  const opts = { surface: 'web', fills, liveFills } as const
+  const stopped = await readOpening(session)(opts, control.signal).catch((error: unknown) => error)
+  expect(triggers).toEqual(['turn_end'])
+  expect(stopped).toBe(reason)
+  triggers.length = 0
+  await expect(session.projectUIOpening(opts)).resolves.toMatchObject({ timeline: { upto: session.lastSeq } })
+  expect(triggers).toEqual(['turn_end', 'turn_end', 'tick', 'live tick'])
 })
 
 it('reuses history only for the explicitly bound reader and cut', async () => {
