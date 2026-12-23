@@ -96,6 +96,18 @@ const click = (node: Element | null) => {
   if (!node) throw new Error('Missing control')
   flushSync(() => fireEvent.click(node))
 }
+const attachmentKey = 'agnes.workbench.terminals.s'
+function trackAttachmentWrites() {
+  // happy-dom binds Storage methods lazily to the instance.
+  void localStorage.setItem
+  const storage = vi.spyOn(localStorage, 'setItem')
+  return () => storage.mock.calls.filter(([key]) => key === attachmentKey).map(([, value]) => value)
+}
+async function refreshTerminal(times = 1) {
+  for (let i = 0; i < times; i++) {
+    await act(async () => window.dispatchEvent(new Event('focus')))
+  }
+}
 
 it.each([
   ['linux', 'bash'],
@@ -256,6 +268,16 @@ it('opens no terminal until asked, lists Agent jobs read-only, retains completed
     click(resize)
     expect(jobsControl).toHaveBeenLastCalledWith({ operation: 'resize', jobId: id, columns: 80, rows: 24 })
   }
+
+  const selected = host.querySelector('[data-testid=terminal-tab][aria-pressed=true]')?.id
+  listed.unshift(job({ id: 'newer' }), job({ id: 'older' }))
+  await refreshTerminal()
+  expect([...host.querySelectorAll('[data-testid=terminal-tab]')].map((tab) => tab.id)).toEqual([
+    ...tabs.map((tab) => tab.id),
+    'terminal-tab-newer',
+    'terminal-tab-older',
+  ])
+  expect(host.querySelector('[data-testid=terminal-tab][aria-pressed=true]')?.id).toBe(selected)
 })
 
 it('names a built-in child agent as a subagent and keeps a provider name that means something', async () => {
@@ -303,7 +325,10 @@ it('reads a child agent job as the messages it reported, not as a fixed-width sc
 
 it('closes a finished child report with the state it ended in', async () => {
   const child = job({ id: 'child:agent:7f21', kind: 'child', command: 'in-process', stdout: 'done' })
-  const { host } = mount([child])
+  const writes = trackAttachmentWrites()
+  const listed = [child]
+  const { host, session, render } = mount(listed)
+  const reads = vi.spyOn(session, 'jobsRead')
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(1))
   child.status = 'failed'
   child.code = -1
@@ -312,12 +337,61 @@ it('closes a finished child report with the state it ended in', async () => {
   window.dispatchEvent(new Event('focus'))
   await vi.waitFor(() => expect(host.querySelector('.workbench-child-report-foot')?.textContent).toBe('失败'))
   expect(host.querySelector('.workbench-child-report-foot')?.getAttribute('data-tone')).toBe('danger')
+
+  const before = writes().length
+  reads.mockClear()
+  await refreshTerminal(60)
+  expect(reads).toHaveBeenCalledTimes(60)
+  expect.soft(writes().slice(before)).toHaveLength(0)
+
+  listed.pop()
+  reads.mockResolvedValueOnce({ jobs: [], completions: [], job: { ...child, stdout: 'final output' } })
+  await refreshTerminal()
+  expect(host.querySelector('.workbench-child-report')?.textContent).toContain('final output')
+  reads.mockRejectedValueOnce(new Error('JOB_NOT_FOUND'))
+  await refreshTerminal()
+  expect(host.querySelector('.workbench-child-report')?.textContent).toContain('final output')
+  expect(host.querySelector('[data-testid=terminal-tab]')?.getAttribute('aria-pressed')).toBe('true')
+
+  click(host.querySelector('[data-testid=terminal-tab-close]'))
+  reads.mockClear()
+  await refreshTerminal()
+  expect(reads).toHaveBeenCalled()
+  expect(localStorage.getItem(attachmentKey)).toBe('[]')
+
+  reads.mockRejectedValueOnce(new Error('JOB_NOT_FOUND'))
+  await act(async () => render({ childId: 'agent:7f21' }))
+  expect(host.querySelector('[data-testid=terminal-child-unavailable]')).not.toBeNull()
+  expect(host.querySelector('.workbench-child-report')).toBeNull()
+  expect(host.querySelector('[data-testid=terminal-tab]')).toBeNull()
+
+  const diagnosticId = '00000000-0000-4000-8000-000000000002'
+  reads.mockRejectedValueOnce({ data: { code: 'CAPABILITY_DENIED', diagnosticId } })
+  await refreshTerminal()
+  expect(host.textContent).toContain(diagnosticId)
+  expect(host.querySelector('.workbench-child-report')).toBeNull()
+
+  const { stdout, stderr, ...metadata } = child
+  reads.mockResolvedValueOnce({ jobs: [metadata], completions: [] })
+  await refreshTerminal()
+  expect(host.querySelector('[data-testid=terminal-tab]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(host.querySelector('.workbench-child-report')).not.toBeNull()
+  expect(host.textContent).not.toContain('final output')
+  expect(host.textContent).not.toContain(diagnosticId)
 })
 
 it('opens no terminal on mount or remount, and starts one from the minimal new button', async () => {
+  const writes = trackAttachmentWrites()
   const { host, jobsControl, session } = mount([])
+  const reads = vi.spyOn(session, 'jobsRead')
   await vi.waitFor(() => expect(host.querySelector('[data-testid=terminal-empty]')).not.toBeNull())
   expect(jobsControl.mock.calls.filter(([input]) => input.operation === 'open')).toHaveLength(0)
+  await vi.waitFor(() => expect(localStorage.getItem(attachmentKey)).toBe('[]'))
+  const before = writes().length
+  reads.mockClear()
+  await refreshTerminal(60)
+  expect(reads).toHaveBeenCalledTimes(60)
+  expect(writes().slice(before)).toHaveLength(0)
   click(within(host).getByRole('button', { name: '+ 新建终端' }))
   await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=terminal-tab]')).toHaveLength(1))
   click(host.querySelector('[data-testid=terminal-tab-close]'))
@@ -397,10 +471,15 @@ it('offers human controls and details, renames with Enter, Escape, blur and IME,
   )
   let tab = host.querySelector('[data-testid=terminal-tab]') as HTMLElement
   let actions = await menu(tab, true)
-  click(actions.getByRole('menuitem', { name: /中断/ }))
+  const { stdout, stderr, ...metadata } = human
+  const reads = vi.spyOn(session, 'jobsRead').mockResolvedValueOnce({ jobs: [metadata], completions: [] })
+  jobsControl.mockResolvedValueOnce({ output: { ...human, stdout: 'output from the control receipt' } })
+  await act(async () => click(actions.getByRole('menuitem', { name: /中断/ })))
   await vi.waitFor(() =>
     expect(jobsControl).toHaveBeenCalledWith({ operation: 'signal', jobId: 'mine', signal: 'SIGINT' }),
   )
+  expect(reads).toHaveBeenCalledWith('mine')
+  expect(host.textContent).toContain('output from the control receipt')
   actions = await menu(tab)
   click(actions.getByText('详情'))
   await vi.waitFor(() =>
@@ -592,6 +671,7 @@ it('keeps a terminal refusal and its diagnostic ID when the job list refreshes',
 })
 
 it('pauses terminal reads while hidden and catches up output once on return', async () => {
+  const writes = trackAttachmentWrites()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   let hidden = false
   const visibility = vi
@@ -603,6 +683,13 @@ it('pauses terminal reads while hidden and catches up output once on return', as
   const show = (visible: boolean) => act(async () => render(undefined, undefined, visible))
   try {
     await act(async () => vi.advanceTimersByTimeAsync(0))
+    const stored = writes().length
+    const initialReads = reads.mock.calls.length
+    for (let i = 0; i < 60; i++) {
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+    }
+    expect(reads.mock.calls.length - initialReads).toBe(60)
+    expect(writes().slice(stored)).toHaveLength(0)
     const before = reads.mock.calls.length
     hidden = true
     document.dispatchEvent(new Event('visibilitychange'))

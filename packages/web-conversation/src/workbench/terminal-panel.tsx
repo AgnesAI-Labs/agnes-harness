@@ -16,6 +16,12 @@ import {
   terminalShellScope,
   terminalShells,
 } from './terminal-preferences.js'
+import {
+  attachedTerminalHistory,
+  mergeTerminalRead,
+  recordTerminalReceipt,
+  type TerminalState,
+} from './terminal-state.js'
 import { TerminalTabs } from './terminal-tabs.js'
 import { TerminalView } from './terminal-view.js'
 import { visiblePoll } from './visible-poll.js'
@@ -58,16 +64,32 @@ function attachments(id: string): string[] | undefined {
     return undefined
   }
 }
+
+function terminalReadRefused(cause: unknown) {
+  const code = (cause as { data?: { code?: string } } | null | undefined)?.data?.code
+  return (
+    code === 'CAPABILITY_DENIED' ||
+    code === 'AUTH_INVALID' ||
+    code === 'CLAIM_DENIED' ||
+    code === 'SESSION_NOT_FOUND'
+  )
+}
+
 /** A panel owns only subscriptions and attached tabs. The session owns every process. */
 export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   const { session, terminalBackend, panelVisible = true } = panelContext(context),
     { t } = context
   const sessionId = session?.id
-  const [snapshot, setSnapshot] = useState<SessionJobsReadResult>({ jobs: [], completions: [] })
+  const [snapshot, setSnapshot] = useState<TerminalState>(() => ({
+    jobs: new Map(),
+    job: undefined,
+    ids: [],
+    restored: false,
+  }))
   const snapshotRef = useRef(snapshot)
   snapshotRef.current = snapshot
-  const [ids, setIds] = useState<string[]>([]),
-    [active, setActive] = useState('')
+  const { ids } = snapshot
+  const [active, setActive] = useState('')
   const [actionError, setActionError] = useState(''),
     [readError, setReadError] = useState(''),
     [busy, setBusy] = useState(false),
@@ -128,9 +150,8 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     const stored = sessionId ? attachments(sessionId) : []
     setBusy(false)
     setInputBlocked(false)
-    setIds(stored ?? [])
     setActive(stored?.[0] ?? '')
-    setSnapshot({ jobs: [], completions: [] })
+    setSnapshot({ jobs: new Map(), job: undefined, ids: stored ?? [], restored: false })
     setActionError('')
     setReadError('')
     setNames(sessionId ? terminalNames(sessionId) : {})
@@ -143,7 +164,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     const wanted = `${CHILD_JOB_PREFIX}${childId}`
     requestedJob.current = wanted
     setMissingChild('')
-    setIds((values) => (values.includes(wanted) ? values : [...values, wanted]))
+    setSnapshot((state) => (state.ids.includes(wanted) ? state : { ...state, ids: [...state.ids, wanted] }))
     setActive(wanted)
   }, [context.selection])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a completed control receipt restarts polling immediately.
@@ -153,6 +174,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     const poll = async () => {
       try {
         let value: SessionJobsReadResult
+        let detailMissing = false
         const targetId = active || requestedJob.current
         const wantDetail = Boolean(targetId && (restored.current || targetId.startsWith(CHILD_JOB_PREFIX)))
         try {
@@ -163,110 +185,57 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
           if (!wantDetail) throw cause
           value = await session.jobsRead()
           if (!alive) return
-          if (value.jobs.some((job) => job.id === targetId)) throw cause
-          const cached = snapshotRef.current.jobs.find(
-            (row) => row.id === targetId && row.owner === 'agent' && row.status !== 'running',
-          )
-          if (cached) value = { ...value, job: cached }
-          else if (targetId.startsWith(CHILD_JOB_PREFIX)) {
-            setActive(targetId)
-            setMissingChild(targetId)
-          } else setActive('') // Only a human terminal without cached output is detached on eviction.
+          if (terminalReadRefused(cause) || value.jobs.some((job) => job.id === targetId)) throw cause
+          detailMissing = true
         }
         if (!alive) return
-        setSnapshot((previous) => ({
-          ...value,
-          jobs: [
-            ...value.jobs.map((row) => ({
-              ...previous.jobs.find((known) => known.id === row.id),
-              ...(previous.job?.id === row.id ? previous.job : {}),
-              ...row,
-              ...(value.job?.id === row.id ? value.job : {}),
-            })),
-            ...previous.jobs.filter(
-              (row) =>
-                row.owner === 'agent' &&
-                row.status !== 'running' &&
-                !value.jobs.some((next) => next.id === row.id),
-            ),
-          ],
-        }))
-        terminalCount.set(session.id, value.jobs.filter(isVisibleTerminalJob).length)
-        setReadError('')
-        const exitedOneShotShell = new Set(
-          value.jobs
-            .filter((row) => row.owner === 'agent' && row.kind === 'shell' && row.status !== 'running')
-            .map((row) => row.id),
-        )
-        const hasJob = (id: string) => value.jobs.some((row) => row.id === id) || value.job?.id === id
+        const rows = new Map(value.jobs.map((row) => [row.id, row]))
+        const removedIds = removed.current
+        const hasJob = (id: string) =>
+          rows.has(id) ||
+          value.job?.id === id ||
+          Boolean(attachedTerminalHistory(snapshotRef.current, id, removedIds))
         const wanted = requestedJob.current
+        let initial: string[] | undefined
         if (!restored.current) {
           restored.current = true
-          const stored = attachments(session.id)
-          const initial = value.jobs
+          const stored = new Set(attachments(session.id))
+          const closed = wasClosed(session.id)
+          initial = [...rows.values()]
             .filter(
               (job) =>
-                !removed.current.has(job.id) &&
+                !removedIds.has(job.id) &&
                 (job.owner === 'agent'
                   ? isVisibleTerminalJob(job) || job.id === wanted
-                  : job.status === 'running' || !wasClosed(session.id) || stored?.includes(job.id)),
+                  : job.status === 'running' || !closed || stored.has(job.id)),
             )
             .map((job) => job.id)
-          setIds(initial)
-          if (wanted) {
-            if (hasJob(wanted)) {
-              requestedJob.current = ''
-              setMissingChild('')
-              removed.current.delete(wanted)
-              setIds((known) => (known.includes(wanted) ? known : [...known, wanted]))
-              setActive(wanted)
-            } else {
-              setActive(wanted)
-              setMissingChild(wanted)
-            }
-          } else {
-            setActive(
-              initial.find((id) => value.jobs.some((job) => job.id === id && job.owner === 'human')) ??
-                initial[0] ??
-                '',
-            )
-          }
-          // No terminal is started for the person until they ask for one: opening the dock to watch
-          // the agent's jobs must not leave a shell running that nobody uses.
-        } else {
-          setIds((known) => [
-            ...known.filter((id) => !exitedOneShotShell.has(id) || id === active),
-            ...value.jobs
-              .filter(
-                (row) =>
-                  !known.includes(row.id) &&
-                  !removed.current.has(row.id) &&
-                  (row.owner !== 'agent' || isVisibleTerminalJob(row) || row.id === wanted),
-              )
-              .map((row) => row.id),
-          ])
-          if (wanted) {
-            if (hasJob(wanted)) {
-              requestedJob.current = ''
-              setMissingChild('')
-              removed.current.delete(wanted)
-              setIds((known) => (known.includes(wanted) ? known : [...known, wanted]))
-              setActive(wanted)
-            } else {
-              setActive(wanted)
-              setMissingChild(wanted)
-            }
-          } else if (active.startsWith(CHILD_JOB_PREFIX)) {
-            if (hasJob(active)) {
-              setMissingChild('')
-            } else {
-              const cached = snapshotRef.current.jobs.find(
-                (row) => row.id === active && row.owner === 'agent' && row.status !== 'running',
-              )
-              if (!cached) setMissingChild(active)
-            }
-          }
+          if (!wanted) setActive(initial.find((id) => rows.get(id)?.owner === 'human') ?? initial[0] ?? '')
         }
+        const follow = wanted && hasJob(wanted) ? wanted : ''
+        if (wanted) {
+          if (follow) {
+            requestedJob.current = ''
+            removedIds.delete(follow)
+          }
+          setActive(wanted)
+          setMissingChild(follow ? '' : wanted)
+        } else if (targetId.startsWith(CHILD_JOB_PREFIX)) {
+          setMissingChild(hasJob(targetId) ? '' : targetId)
+        } else if (detailMissing && !hasJob(targetId)) {
+          setActive('')
+        }
+        setSnapshot((previous) =>
+          mergeTerminalRead(previous, rows, value.job, {
+            initial,
+            active,
+            wanted,
+            follow,
+            removed: removedIds,
+          }),
+        )
+        terminalCount.set(session.id, value.jobs.filter(isVisibleTerminalJob).length)
+        setReadError('')
       } catch (cause) {
         if (alive)
           setReadError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
@@ -280,13 +249,15 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     }
   }, [session, panelVisible, active, refresh, t])
   useEffect(() => {
-    if (sessionId && restored.current)
+    if (sessionId && restored.current && snapshot.restored)
       try {
-        localStorage.setItem(storageKey(sessionId), JSON.stringify(ids))
+        const key = storageKey(sessionId)
+        const value = JSON.stringify(ids)
+        if (localStorage.getItem(key) !== value) localStorage.setItem(key, value)
       } catch {
         /* tabs remain attached in memory */
       }
-  }, [sessionId, ids])
+  }, [sessionId, ids, snapshot.restored])
   const selectTab = (id: string) => {
     requestedJob.current = ''
     setMissingChild('')
@@ -294,13 +265,13 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
   }
   const attach = (id: string) => {
     requestedJob.current = ''
+    removed.current.delete(id)
     setMissingChild('')
-    setIds((values) => (values.includes(id) ? values : [...values, id]))
+    setSnapshot((state) => (state.ids.includes(id) ? state : { ...state, ids: [...state.ids, id] }))
     setActive(id)
   }
   const detach = (id: string) => {
-    if (sessionId && snapshot.jobs.some((row) => row.id === id && row.owner === 'human'))
-      markClosed(sessionId)
+    if (sessionId && snapshot.jobs.get(id)?.owner === 'human') markClosed(sessionId)
     removed.current.add(id)
     if (sessionId)
       try {
@@ -308,11 +279,9 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       } catch {
         /* memory only */
       }
-    setIds((values) => values.filter((value) => value !== id))
+    setSnapshot((state) => ({ ...state, ids: state.ids.filter((value) => value !== id) }))
     setActive((value) =>
-      value === id
-        ? (ids.find((next) => next !== id && snapshot.jobs.some((job) => job.id === next)) ?? '')
-        : value,
+      value === id ? (ids.find((next) => next !== id && snapshot.jobs.has(next)) ?? '') : value,
     )
   }
   const control = async (input: Input, closeId?: string) => {
@@ -327,13 +296,7 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
       if ('id' in result.output) {
         const receipt = result.output
         // Render backend-confirmed lifecycle facts immediately; no extra poll is needed to show kill.
-        setSnapshot((value) => ({
-          ...value,
-          jobs: value.jobs.some((row) => row.id === receipt.id)
-            ? value.jobs.map((row) => (row.id === receipt.id ? receipt : row))
-            : [...value.jobs, receipt],
-          job: { ...(value.job?.id === receipt.id ? value.job : {}), ...receipt },
-        }))
+        setSnapshot((value) => recordTerminalReceipt(value, receipt))
         if (input.operation === 'open') attach(receipt.id)
       }
       if (closeId) detach(closeId)
@@ -375,10 +338,16 @@ export function TerminalPanel({ context }: { context: UiExtensionContext }) {
     })()
   }
   const tabs = ids
-    .flatMap((id) => snapshot.jobs.filter((job) => job.id === id))
+    .flatMap((id) => {
+      const row = snapshot.jobs.get(id)
+      return row && !removed.current.has(id) ? [row] : []
+    })
     .sort((a, b) => Number(a.owner === 'agent') - Number(b.owner === 'agent'))
-  const job: SessionJob | undefined =
-    snapshot.job?.id === active ? snapshot.job : snapshot.jobs.find((row) => row.id === active)
+  const job = removed.current.has(active)
+    ? undefined
+    : snapshot.job?.id === active
+      ? snapshot.job
+      : snapshot.jobs.get(active)
   const human = job?.owner === 'human',
     running = job?.status === 'running'
   // biome-ignore lint/correctness/useExhaustiveDependencies: notices belong to the active session attachment.
