@@ -3510,8 +3510,29 @@ describe('web session selection', () => {
     ).toEqual(['第二条提示词', ...followUps])
     expect(titleList).toHaveBeenCalledTimes(reads)
     const composer = document.getElementById('prompt') as HTMLTextAreaElement
-    composer.value = '尚未发送的草稿'
-    composer.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(send.disabled).toBe(true)
+    composer.focus()
+    flushSync(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        composer,
+        '尚未发送的草稿',
+      )
+      composer.setSelectionRange(2, 4)
+      composer.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(send.disabled).toBe(false)
+    expect(document.activeElement).toBe(composer)
+    expect([composer.selectionStart, composer.selectionEnd]).toEqual([2, 4])
+    const composingEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    composer.dispatchEvent(composingEnter)
+    expect(composingEnter.defaultPrevented).toBe(false)
+    expect(running.followUp).toHaveBeenCalledTimes(followUps.length)
     const removeItemId = pendingInputs[1]?.itemId
     // Delete is the line's icon action: named for the message it removes, its tooltip says 删除.
     const remove = document
