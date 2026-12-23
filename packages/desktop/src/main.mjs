@@ -3,10 +3,12 @@ import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
+import { createStartupFeedback } from './startup-feedback.mjs'
 
 const APP_NAME = 'Agnes Harness'
 const APP_ID = 'com.agnesai.harness.desktop'
 const TITLEBAR_HEIGHT = 36
+const STARTUP_FEEDBACK_DELAY_MS = 1_400
 const CAPTION_CHANNEL = 'agh:desktop:caption'
 const CAPTION_MENU_NAMES = new Set(['file', 'edit', 'view', 'help'])
 const MHS_MAIL_RECIPIENTS = new Set(['support@agnes-ai.com', 'support@agnes-ai.cn'])
@@ -21,6 +23,11 @@ if (windows) app.setAppUserModelId(APP_ID)
 let workbench
 let windowConfig
 let mainWindow
+let mainWindowReady = false
+let initialStartup = true
+let startupFeedbackTimer
+let startupFeedbackWindow
+let startupCancelled = false
 let shuttingDown = false
 let canQuit = false
 let quitHandlerInstalled = false
@@ -209,9 +216,34 @@ function installWindowPolicy(window, origin, cloudFrameOrigin) {
   })
 }
 
+function startupInterrupted() {
+  return shuttingDown || startupCancelled
+}
+
+function showStartupFeedback() {
+  if (startupInterrupted() || startupFailed) return
+  const window = createStartupFeedback(app.getLocale())
+  if (!window || window.isDestroyed()) return
+  startupFeedbackWindow = window
+  window.once('close', () => {
+    startupCancelled = true
+  })
+  window.once('closed', () => {
+    startupFeedbackWindow = undefined
+    if (startupCancelled && !shuttingDown) app.quit()
+  })
+}
+
+function dismissStartupFeedback() {
+  clearTimeout(startupFeedbackTimer)
+  // destroy() bypasses the native close event used to cancel startup.
+  if (startupFeedbackWindow && !startupFeedbackWindow.isDestroyed()) startupFeedbackWindow.destroy()
+}
+
 function fail(error) {
-  if (shuttingDown) return
+  if (startupInterrupted() || startupFailed) return
   startupFailed = true
+  dismissStartupFeedback()
   const title = app.getLocale().startsWith('zh')
     ? 'Agnes Harness 无法运行'
     : 'Agnes Harness could not continue'
@@ -221,8 +253,9 @@ function fail(error) {
 }
 
 function focusWorkbench() {
-  if (shuttingDown || !windowConfig) return
+  if (startupInterrupted() || startupFailed || !windowConfig) return
   if (mainWindow) {
+    if (!mainWindowReady) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     if (mainWindow.isVisible()) mainWindow.focus()
     return
@@ -259,6 +292,7 @@ function focusWorkbench() {
   const captionReady = installCaption(window, origin)
   window.once('closed', () => {
     mainWindow = undefined
+    mainWindowReady = false
   })
   window.webContents.on('render-process-gone', () =>
     fail(new Error('The workbench window stopped responding')),
@@ -269,11 +303,15 @@ function focusWorkbench() {
   })
   void Promise.all([window.loadURL(url), captionReady])
     .then(async () => {
-      if (window.isDestroyed() || shuttingDown) return
+      if (window.isDestroyed() || startupInterrupted()) return
       if (responseSucceeded && workbenchUrl(parsedUrl(window.webContents.getURL()), origin)) {
         await rememberPort(portFile, port)
       }
-      if (!window.isDestroyed() && !shuttingDown) window.show()
+      if (window.isDestroyed() || startupInterrupted()) return
+      mainWindowReady = true
+      window.show()
+      initialStartup = false
+      dismissStartupFeedback()
     })
     .catch((error) => {
       if (!window.isDestroyed()) fail(error)
@@ -339,6 +377,7 @@ function installMenu() {
 }
 
 async function launch() {
+  if (startupInterrupted()) return
   const paths = workbenchPaths({
     appPath: app.getAppPath(),
     resourcesPath: process.resourcesPath,
@@ -347,13 +386,14 @@ async function launch() {
   })
   const port = workbenchPort(process.env, paths.portFile)
   installMenu()
+  startupFeedbackTimer = setTimeout(showStartupFeedback, STARTUP_FEEDBACK_DELAY_MS)
   await prepareWorkbench(paths, port)
-  if (shuttingDown) return
+  if (startupInterrupted()) return
 
   if (macOS) app.dock?.setIcon(paths.icon)
   workbench = startWorkbench(paths, port, app.getLocale().startsWith('zh') ? 'zh-CN' : 'en')
   const { url, cloudFrameOrigin } = await workbench.ready
-  if (shuttingDown) return
+  if (startupInterrupted()) return
 
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
@@ -388,13 +428,14 @@ function startApplication() {
   app.on('second-instance', focusWorkbench)
   app.on('activate', focusWorkbench)
   app.on('window-all-closed', () => {
-    if (!macOS) app.quit()
+    if (!macOS && !initialStartup && !shuttingDown) app.quit()
   })
   app.on('before-quit', (event) => {
     if (canQuit) return
     event.preventDefault()
     if (shuttingDown) return
     shuttingDown = true
+    dismissStartupFeedback()
     const finishQuit = () => {
       canQuit = true
       if (startupFailed) app.exit(1)
