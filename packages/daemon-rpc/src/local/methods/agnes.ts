@@ -1,4 +1,3 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { AttachedFeed, type Limits } from '@agnes/daemon-foundation/local/attached'
 import { type CallContext, connActor, type LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
@@ -40,13 +39,10 @@ import {
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
-  type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
   type SessionProjectUIParams,
   type SessionProjectUIPatchParams,
   type ThinkingLevel,
-  UI_HISTORY_DEFAULT_LIMIT,
-  UI_HISTORY_MAX_LIMIT,
   UI_OPENING_DEFAULT_MAX_NODES,
   UI_OPENING_MAX_NODES,
   UI_PROJECTION_DEFAULT_MAX_BYTES,
@@ -58,8 +54,8 @@ import {
   type UIProjectionUpdate,
   type UITimeline,
   type UITimelinePatch,
-  type UITurn,
   validateAgainst,
+  validateMethod,
 } from '@agnes/protocol'
 import {
   SessionControlParams,
@@ -84,6 +80,7 @@ import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
 import { registerSessionBtw } from './session-btw.js'
 import { registerSessionGrants } from './session-grants.js'
+import { boundedProjectionInteger, encodeUIHistoryCursor, registerSessionHistory } from './session-history.js'
 import { registerSessionList } from './session-list.js'
 import { dispatchToolFilter, registerSessionSwitches } from './session-switches.js'
 import { registerSessionUndo, undoOf, undoResultFromFact } from './session-undo.js'
@@ -95,6 +92,8 @@ export type CredentialKind = 'local' | 'jwt' | 'portal-identity' | 'sso' | 'chan
 export type AgnesContext = LocalContext & {
   configuration?: boolean
   sessionServices?: SessionJobServices
+  /** Private invalidation hint for the current built-in ownership store. */
+  readOwnerStamp?: () => symbol | undefined
   profileHashForSession?: (key: string) => Promise<string | null>
   policyDigestForSession?: (key: string) => Promise<string | null>
   limits: Limits
@@ -240,77 +239,6 @@ function rememberProjection(
     if (oldest === undefined) break
     baselines.delete(oldest)
   }
-}
-
-const UI_HISTORY_CURSOR_SECRET = randomBytes(32)
-type UIHistoryCursorPayload = {
-  sessionId: string
-  generation: number
-  surface: 'tui' | 'web' | 'channel' | null
-  cut: number
-  beforeIndex: number
-  totalNodes: number
-}
-
-function encodeUIHistoryCursor(payload: UIHistoryCursorPayload): string {
-  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  const signature = createHmac('sha256', UI_HISTORY_CURSOR_SECRET).update(`v1.${body}`).digest('base64url')
-  return `v1.${body}.${signature}`
-}
-
-function decodeUIHistoryCursor(cursor: string): UIHistoryCursorPayload | null {
-  if (cursor.length < 1 || cursor.length > 2048) return null
-  const match = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(cursor)
-  if (!match?.[1] || !match[2]) return null
-  const expected = createHmac('sha256', UI_HISTORY_CURSOR_SECRET).update(`v1.${match[1]}`).digest()
-  let given: Buffer
-  try {
-    given = Buffer.from(match[2], 'base64url')
-    if (given.toString('base64url') !== match[2]) return null
-  } catch {
-    return null
-  }
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null
-  let value: unknown
-  try {
-    const decoded = Buffer.from(match[1], 'base64url')
-    if (decoded.toString('base64url') !== match[1]) return null
-    value = JSON.parse(decoded.toString('utf8'))
-  } catch {
-    return null
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const raw = value as Record<string, unknown>
-  if (
-    Object.keys(raw).sort().join(',') !== 'beforeIndex,cut,generation,sessionId,surface,totalNodes' ||
-    typeof raw.sessionId !== 'string' ||
-    raw.sessionId.length < 1 ||
-    raw.sessionId.length > 512 ||
-    !Number.isSafeInteger(raw.generation) ||
-    (raw.generation as number) < 1 ||
-    !Number.isSafeInteger(raw.cut) ||
-    (raw.cut as number) < 0 ||
-    !Number.isSafeInteger(raw.beforeIndex) ||
-    (raw.beforeIndex as number) < 0 ||
-    !Number.isSafeInteger(raw.totalNodes) ||
-    (raw.totalNodes as number) < (raw.beforeIndex as number) ||
-    ![null, 'tui', 'web', 'channel'].includes(raw.surface as null | string)
-  )
-    return null
-  return raw as UIHistoryCursorPayload
-}
-
-const boundedProjectionInteger = (
-  value: number | undefined,
-  fallback: number,
-  minimum: number,
-  maximum: number,
-  name: string,
-): number => {
-  const resolved = value ?? fallback
-  if (!Number.isSafeInteger(resolved) || resolved < minimum)
-    throw rpcError('INVALID_PARAMS', { reason: `invalid ${name}` })
-  return Math.min(resolved, maximum)
 }
 
 const projectionResyncRequired = () => rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })
@@ -684,6 +612,7 @@ export function registerAgnes(
   attached: Map<string, AttachedFeed>,
 ): void {
   const requireOwner = requireSessionOwner(cx)
+  const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner)
   registerIntelligentUi(ep, cx, requireOwner)
   registerWorkspaceFiles(ep, cx, requireOwner)
   registerFileUpload(ep, cx, requireOwner)
@@ -1012,89 +941,6 @@ export function registerAgnes(
       startIndex += 1
     }
   })
-  ep.register('_agnes/v1/session.projectUIHistory', async (params, c) => {
-    const p = params as SessionProjectUIHistoryParams
-    requireOwner('session.projectUIHistory', p.sessionId, c)
-    const decoded = decodeUIHistoryCursor(p.cursor)
-    if (!decoded || decoded.sessionId !== p.sessionId)
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid UI history cursor' })
-    const entry = cx.registry.require(p.sessionId)
-    if (decoded.generation !== entry.generation)
-      throw rpcError('GENERATION_STALE', { generation: entry.generation })
-    if (decoded.cut > entry.session.lastSeq)
-      throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-    const limit = boundedProjectionInteger(
-      p.limit,
-      UI_HISTORY_DEFAULT_LIMIT,
-      1,
-      UI_HISTORY_MAX_LIMIT,
-      'history node limit',
-    )
-    const maxBytes = boundedProjectionInteger(
-      p.maxBytes,
-      UI_PROJECTION_DEFAULT_MAX_BYTES,
-      UI_PROJECTION_MIN_MAX_BYTES,
-      UI_PROJECTION_MAX_BYTES,
-      'projection byte limit',
-    )
-    let core: {
-      sessionId: string
-      cut: number
-      nodes: UINode[]
-      turns: UITurn[]
-      hasEarlier: boolean
-      startIndex: number
-      totalNodes: number
-    }
-    try {
-      core = (await entry.session.projectUIHistory(decoded.cut, decoded.beforeIndex, {
-        ...(decoded.surface ? { surface: decoded.surface } : {}),
-        limit,
-        maxBytes: Math.max(1, maxBytes - 4096),
-      })) as typeof core
-    } catch (error) {
-      if ((error as { code?: unknown })?.code === 'E_ENVELOPE')
-        throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-      throw error
-    }
-    if (
-      core.sessionId !== p.sessionId ||
-      core.cut !== decoded.cut ||
-      core.totalNodes !== decoded.totalNodes ||
-      core.startIndex + core.nodes.length !== decoded.beforeIndex
-    )
-      throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
-
-    let nodes = core.nodes
-    let startIndex = core.startIndex
-    for (;;) {
-      const nodeIds = new Set(nodes.map((node) => node.id))
-      const turns = core.turns.filter((turn) => turn.nodeIds.some((id) => nodeIds.has(id)))
-      const hasEarlier = startIndex > 0
-      const result = {
-        sessionId: p.sessionId,
-        generation: entry.generation,
-        cut: decoded.cut,
-        nodes,
-        turns,
-        hasEarlier,
-        ...(hasEarlier
-          ? {
-              cursor: encodeUIHistoryCursor({
-                ...decoded,
-                beforeIndex: startIndex,
-              }),
-            }
-          : {}),
-        startIndex,
-        totalNodes: core.totalNodes,
-      }
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) return result
-      if (nodes.length <= 1) throw rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_NODE_TOO_LARGE' })
-      nodes = nodes.slice(1)
-      startIndex += 1
-    }
-  })
   ep.register('_agnes/v1/session.tools', async (params, c) => {
     const { sessionId } = params as { sessionId: string }
     requireOwner('session.tools', sessionId, c)
@@ -1266,6 +1112,7 @@ export function registerAgnes(
       limits: cx.limits,
       clock: cx.clock,
       onDrop: () => {
+        historyReaders.invalidate(feed)
         if (attached.get(p.sessionId) !== feed) return
         c.conn.attached.delete(p.sessionId)
         attached.delete(p.sessionId)
@@ -1273,27 +1120,34 @@ export function registerAgnes(
       fetchPreview: () => cx.registry.previewSnapshot(p.sessionId),
     })
     feed.beginReplay()
-    attached.get(p.sessionId)?.detach()
+    const previous = attached.get(p.sessionId)
+    historyReaders.invalidate(previous)
+    previous?.detach()
     attached.set(p.sessionId, feed)
-    // Capture only after the live callback can see a holding feed. Rows appended before publication
-    // are included in this replay cut; rows appended afterward are held and drained in order.
-    const lastSeq = entry.session.lastSeq
     try {
+      // Capture only after the live callback can see a holding feed. Rows appended before publication
+      // are included in this replay cut; rows appended afterward are held and drained in order.
+      const lastSeq = entry.session.lastSeq
       await feed.replay(entry.session, fromSeq, lastSeq)
+      notifyApprovalConnectionAttached(c.conn)
+      const resolvedProfileHash = cx.profileHashForSession
+        ? await cx.profileHashForSession(p.sessionId)
+        : (cx.host.profile.hash ?? null)
+      const result = { generation: gen, lastSeq, resolvedProfileHash }
+      // A reply rejected by the endpoint's result schema must not complete a private attachment.
+      const method = '_agnes/v1/session.attach'
+      const validation = validateMethod(method, 'result', result)
+      if (!validation.ok)
+        throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method, errors: validation.errors })
+      historyReaders.completeAttach(c, p.sessionId, entry, gen, feed, prefs)
+      return result
     } catch (error) {
+      feed.detach()
       if (attached.get(p.sessionId) === feed) {
         attached.delete(p.sessionId)
         c.conn.attached.delete(p.sessionId)
       }
       throw error
-    }
-    notifyApprovalConnectionAttached(c.conn)
-    return {
-      generation: gen,
-      lastSeq,
-      resolvedProfileHash: cx.profileHashForSession
-        ? await cx.profileHashForSession(p.sessionId)
-        : (cx.host.profile.hash ?? null),
     }
   })
 
@@ -1301,7 +1155,9 @@ export function registerAgnes(
     const { sessionId } = params as { sessionId: string }
     requireOwner('session.detach', sessionId, c)
     c.conn.attached.delete(sessionId)
-    attached.get(sessionId)?.detach()
+    const feed = attached.get(sessionId)
+    historyReaders.invalidate(feed)
+    feed?.detach()
     attached.delete(sessionId)
     const baselines = uiProjectionBaselines.get(c.conn)
     if (baselines)

@@ -422,6 +422,18 @@ describe('session extras: budget, projectUI (real, per the 2026-09-10 revision n
     })) as { result: { kind: string; patch: { totalNodes?: number } } }
     expect(patch.result).toMatchObject({ kind: 'patch', patch: { totalNodes: 301 } })
 
+    await expect(
+      ep.handle({
+        jsonrpc: '2.0',
+        id: 41,
+        method: '_agnes/v1/session.attach',
+        params: {
+          sessionId: created.result.sessionId,
+          cursor: { fromSeq: opened.lastSeq, generation: openingResponse.result.timeline.generation },
+        },
+      }),
+    ).resolves.toHaveProperty('result.lastSeq', opened.lastSeq)
+    const historyCall = vi.spyOn(opened, 'projectUIHistory')
     const seen = new Set(openingResponse.result.timeline.nodes.map((node) => node.id))
     let cursor: string | undefined = firstCursor
     let expectedEnd = openingResponse.result.history.startIndex
@@ -442,6 +454,7 @@ describe('session extras: budget, projectUI (real, per the 2026-09-10 revision n
           totalNodes: number
         }
       }
+      expect(historyCall.mock.lastCall).toHaveLength(3)
       expect(Buffer.byteLength(JSON.stringify(response.result), 'utf8')).toBeLessThanOrEqual(maxBytes)
       expect(response.result).toMatchObject({ cut: stableCut, totalNodes: 300 })
       expect(response.result.startIndex + response.result.nodes.length).toBe(expectedEnd)

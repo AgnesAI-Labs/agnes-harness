@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs'
+import { DEFAULT_LIMITS } from '@agnes/daemon-foundation/local/attached'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JobsPort, SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import { MemoryTickets } from '@agnes/daemon-foundation/storage/lister'
@@ -8,10 +9,13 @@ import {
 } from '@agnes/daemon-foundation/storage/session-ownership'
 import { withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
 import { sessionKey as canonicalSessionKey } from '@agnes/host'
-import { type EventEnvelope, META_KEY } from '@agnes/protocol'
+import { type EventEnvelope, META_KEY, rpcError, type UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
+import { registerAcp } from '../src/local/methods/acp.js'
+import { type AgnesContext, registerAgnes } from '../src/local/methods/agnes.js'
 import { registerSessionList } from '../src/local/methods/session-list.js'
+import type { SessionEntry } from '../src/local/sessions.js'
 import { openTestHost } from './host.js'
 
 const initialize = {
@@ -30,6 +34,417 @@ const meta = (sessionId: string): SessionMetaRow => ({
   lastSeq: 1,
   generation: 1,
   preset: 'standard',
+})
+
+type HistoryAccess = { reader: string; signal: AbortSignal; binding: symbol }
+
+function deferredStep() {
+  let release = () => {}
+  const done = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { done, release }
+}
+
+function historyOwnerRpc() {
+  const sessionId = 'attached-history'
+  const principal = 'local'
+  const clock = () => 0
+  const ownership = new MemorySessionPrincipalOwnership()
+  ownership.bindNew(sessionId, principal)
+  ownership.activateNew(sessionId, principal)
+  const connectors: LocalEndpoint[] = []
+  const state = {
+    stamp: Symbol() as symbol | undefined,
+    binding: Symbol() as symbol | undefined,
+  }
+  const node = (index: number): UITimeline['nodes'][number] => ({
+    id: `node-${index}`,
+    kind: 'user',
+    seq: index + 1,
+    content: [{ type: 'text', text: `history ${index}` }],
+  })
+  const lastSeq = 12
+  const timeline: UITimeline = {
+    sessionId,
+    generation: 1,
+    upto: lastSeq,
+    opState: null,
+    nodes: [node(11)],
+    turns: [],
+  }
+  const page = (cut: number, beforeIndex: number) => ({
+    sessionId,
+    cut,
+    nodes: [node(beforeIndex - 1)],
+    turns: [],
+    hasEarlier: beforeIndex > 1,
+    startIndex: beforeIndex - 1,
+    totalNodes: 12,
+  })
+  const projectUIHistory = vi.fn(
+    async (cut: number, beforeIndex: number, _options: object, _access?: HistoryAccess) =>
+      page(cut, beforeIndex),
+  )
+  const scan = vi.fn(async (): Promise<EventEnvelope[]> => [])
+  const session = {
+    lastSeq,
+    scan,
+    projectUIOpening: async () => ({ timeline, hasEarlier: true, startIndex: 11, totalNodes: 12 }),
+    projectUIHistory,
+    get historyCutReaderBinding() {
+      return state.binding
+    },
+  } as unknown as SessionEntry['session']
+  const entry = { key: sessionId, session, generation: 1, ac: new AbortController() }
+  // The supervisor hands back distinct views of the same registry entry.
+  const view = (): SessionEntry =>
+    ({ ...entry, sameEntry: (other: SessionEntry) => other.ac === entry.ac }) as SessionEntry
+  let requestId = 1
+  const call = (ep: LocalEndpoint, method: string, params: object) =>
+    ep.handle({ jsonrpc: '2.0', id: ++requestId, method: `_agnes/v1/session.${method}`, params })
+  const connect = () => {
+    const ep = new LocalEndpoint({ clock, principalId: principal })
+    connectors.push(ep)
+    const profileHashForSession = vi.fn(async (): Promise<string | null> => null)
+    const readOwnerStamp = vi.fn(() => state.stamp)
+    const cx = {
+      auth: { config: { transport: 'unix' }, nonces: { consume: () => true }, clock },
+      clock,
+      authKind: 'local',
+      credentialKind: 'local',
+      host: {
+        profile: { name: 'local-dev', presets: { default: 'standard', allowed: ['standard'] }, provider: {} },
+      },
+      registry: {
+        get: view,
+        require: view,
+        previewSnapshot: async () => [],
+      },
+      sessionOwnership: ownership,
+      workspaces: { admitsExtraRoots: false, sessionPath: () => undefined },
+      limits: DEFAULT_LIMITS,
+      agnesVersion: '0.0.0',
+      profileHashForSession,
+      readOwnerStamp,
+    } as unknown as AgnesContext
+    const feeds = new Map()
+    const attached = new Map()
+    registerAcp(ep, cx, feeds, attached)
+    registerAgnes(ep, cx, feeds, attached)
+    return {
+      ep,
+      profileHashForSession,
+      readOwnerStamp,
+      overload() {
+        vi.spyOn(ep, 'pending').mockReturnValueOnce({
+          events: DEFAULT_LIMITS.subscribeBufferEvents,
+          bytes: 0,
+        })
+        attached.get(sessionId)?.onEvent({
+          v: 1,
+          type: 'user/message',
+          seq: lastSeq + 1,
+          id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+          actor: { id: principal, org: 'local', role: 'owner', deptPath: [], attrs: {} },
+          origin: 'principal',
+          trust: 'untrusted',
+          lane: 'main',
+          ts: '2026-11-20T00:00:00Z',
+          data: { content: [{ type: 'text', text: 'overloaded feed' }] },
+        })
+      },
+    }
+  }
+  const open = async (ep: LocalEndpoint) => {
+    const reply = (await call(ep, 'projectUIOpening', { sessionId, maxNodes: 1 })) as {
+      result: { history: { cursor: string } }
+    }
+    expect(reply).toHaveProperty('result.history.cursor', expect.any(String))
+    return reply.result.history.cursor
+  }
+  const changeOwner = (active: boolean) => {
+    expect(
+      active ? ownership.activateNew(sessionId, principal) : ownership.withdraw(sessionId, principal),
+    ).toBe(true)
+    state.stamp = Symbol()
+  }
+  return {
+    sessionId,
+    page,
+    state,
+    scan,
+    projectUIHistory,
+    lastAccess: () => projectUIHistory.mock.lastCall?.[3],
+    entry,
+    connect,
+    open,
+    changeOwner,
+    close: async () => Promise.all(connectors.map((ep) => ep.close())),
+    attach: (ep: LocalEndpoint, replay = false) =>
+      call(ep, 'attach', {
+        sessionId,
+        cursor: { fromSeq: replay ? 0 : lastSeq, generation: entry.generation },
+      }),
+    detach: (ep: LocalEndpoint) => call(ep, 'detach', { sessionId }),
+    history: (ep: LocalEndpoint, cursor: string, extra = {}) =>
+      call(ep, 'projectUIHistory', { sessionId, cursor, limit: 1, ...extra }),
+  }
+}
+
+describe('private reader for authenticated attached history', () => {
+  const denied = { error: { message: 'CAPABILITY_DENIED' } }
+
+  it('gives ten pages one reader and rotates it after a completed ownership cycle', async () => {
+    const h = historyOwnerRpc()
+    const { ep, readOwnerStamp } = h.connect()
+    try {
+      await ep.handle(initialize)
+      const firstCursor = await h.open(ep)
+      await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      await expect(h.attach(ep)).resolves.toHaveProperty('result.generation', 1)
+      let cursor = firstCursor
+      const readers = new Set<string | undefined>()
+      for (let i = 0; i < 10; i++) {
+        const result = (await h.history(ep, cursor)) as { result: { cursor: string; startIndex: number } }
+        expect(result.result.startIndex).toBe(10 - i)
+        readers.add(h.lastAccess()?.reader)
+        cursor = result.result.cursor
+      }
+      const [reader] = [...readers]
+      expect(reader).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+      expect(readers.size).toBe(1)
+      expect(h.lastAccess()?.binding).toBe(h.state.binding)
+
+      h.changeOwner(false)
+      h.changeOwner(true)
+      const resumed = await h.history(ep, cursor)
+      expect(resumed).toHaveProperty('result.startIndex', 0)
+      expect(h.lastAccess()?.reader).toEqual(expect.any(String))
+      expect(h.lastAccess()?.reader).not.toBe(reader)
+      expect(JSON.stringify(resumed)).not.toContain(h.lastAccess()?.reader)
+
+      readOwnerStamp.mockImplementationOnce(() => {
+        throw new Error('stamp unavailable')
+      })
+      await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      readOwnerStamp.mockReturnValueOnce(Symbol('unstable sample'))
+      await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      h.state.binding = undefined
+      await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      await expect(h.history(ep, firstCursor, { historyCutReader: reader })).resolves.toMatchObject({
+        error: { code: -32602 },
+      })
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('requires an independently authenticated local attach on the new connection', async () => {
+    const h = historyOwnerRpc()
+    const { ep } = h.connect()
+    const { ep: reconnect } = h.connect()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      await h.attach(ep)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      const reader = h.lastAccess()?.reader
+      expect(reader).toEqual(expect.any(String))
+      await ep.close()
+      await expect(h.history(reconnect, cursor)).resolves.toMatchObject({
+        error: { data: { code: 'NOT_INITIALIZED' } },
+      })
+      await reconnect.handle(initialize)
+      await expect(h.history(reconnect, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      const listener = reconnect.conn.localListener
+      delete reconnect.conn.localListener
+      await expect(h.attach(reconnect)).resolves.toHaveProperty('result.generation', 1)
+      await expect(h.history(reconnect, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      if (listener) reconnect.conn.localListener = listener
+      await h.attach(reconnect)
+      await expect(h.history(reconnect, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.lastAccess()?.reader).toEqual(expect.any(String))
+      expect(h.lastAccess()?.reader).not.toBe(reader)
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('admits only the current completed attachment, including replay and profile lookup', async () => {
+    const h = historyOwnerRpc()
+    const { ep, profileHashForSession } = h.connect()
+    const replay = deferredStep()
+    const staleProfile = deferredStep()
+    const winningProfile = deferredStep()
+    const failedProfile = deferredStep()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      h.scan.mockImplementationOnce(async () => {
+        await replay.done
+        throw rpcError('INTERNAL_ERROR')
+      })
+      const failedReplay = h.attach(ep, true)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      replay.release()
+      await expect(failedReplay).resolves.toHaveProperty('error')
+      profileHashForSession.mockImplementationOnce(async () => {
+        throw rpcError('INTERNAL_ERROR')
+      })
+      await expect(h.attach(ep)).resolves.toHaveProperty('error')
+      profileHashForSession.mockResolvedValueOnce(undefined as unknown as null)
+      await expect(h.attach(ep)).resolves.toMatchObject({ error: { data: { code: 'RESULT_INVALID' } } })
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+
+      profileHashForSession
+        .mockImplementationOnce(async () => {
+          await staleProfile.done
+          return 'slower'
+        })
+        .mockImplementationOnce(async () => {
+          await winningProfile.done
+          return 'winner'
+        })
+      const stale = h.attach(ep)
+      const winning = h.attach(ep)
+      staleProfile.release()
+      await stale
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      winningProfile.release()
+      await expect(winning).resolves.toHaveProperty('result.resolvedProfileHash', 'winner')
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.lastAccess()?.reader).toEqual(expect.any(String))
+
+      profileHashForSession.mockImplementationOnce(async () => {
+        await failedProfile.done
+        throw rpcError('INTERNAL_ERROR')
+      })
+      const staleFailure = h.attach(ep)
+      await expect(h.attach(ep)).resolves.toHaveProperty('result.generation', 1)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      const reader = h.lastAccess()?.reader
+      expect(reader).toEqual(expect.any(String))
+      failedProfile.release()
+      await expect(staleFailure).resolves.toHaveProperty('error')
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.lastAccess()?.reader).toBe(reader)
+    } finally {
+      replay.release()
+      staleProfile.release()
+      winningProfile.release()
+      failedProfile.release()
+      await h.close()
+    }
+  })
+
+  it('rechecks the Owner after the read and immediately before sending', async () => {
+    const h = historyOwnerRpc()
+    const { ep } = h.connect()
+    const workerReturned = deferredStep()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      await h.attach(ep)
+      const ready = await h.history(ep, cursor)
+      expect(ready).toHaveProperty('result.nodes')
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await workerReturned.done
+        return h.page(cut, beforeIndex)
+      })
+      const pending = h.history(ep, cursor)
+      const interrupted = h.lastAccess()
+      await expect(
+        ep.handle({
+          jsonrpc: '2.0',
+          id: 'history-cancel',
+          method: '_agnes/v1/session.read.cancel',
+          params: { sessionId: h.sessionId, requestId: 'history-cancel' },
+        }),
+      ).resolves.toMatchObject({ error: { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } } })
+      expect(interrupted?.signal.aborted).toBe(false)
+      h.changeOwner(false)
+      workerReturned.release()
+      await expect(pending).resolves.toMatchObject(denied)
+      expect(interrupted?.signal.aborted).toBe(true)
+      if (!ready) throw new Error('missing history response')
+      expect(ep.beforeSend(ready)).toMatchObject(denied)
+      await expect(h.history(ep, cursor)).resolves.toMatchObject(denied)
+      h.changeOwner(true)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(ep.beforeSend(ready)).toMatchObject(denied)
+
+      const nextWorkerPage = deferredStep()
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await nextWorkerPage.done
+        return h.page(cut, beforeIndex)
+      })
+      const previousReader = h.lastAccess()?.reader
+      const callsBeforeWrite = h.projectUIHistory.mock.calls.length
+      const beforeWrite = h.history(ep, cursor)
+      h.state.stamp = Symbol() // A write elsewhere in the database.
+      nextWorkerPage.release()
+      await expect(beforeWrite).resolves.toHaveProperty('result.nodes')
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      expect(h.projectUIHistory.mock.calls.length).toBe(callsBeforeWrite + 2)
+      expect(h.lastAccess()?.reader).toEqual(expect.any(String))
+      expect(h.lastAccess()?.reader).not.toBe(previousReader)
+    } finally {
+      workerReturned.release()
+      await h.close()
+    }
+  })
+
+  it.each(['reattach', 'detach', 'overload', 'retire', 'disconnect'] as const)(
+    'cancels private work and suppresses queued pages on %s',
+    async (invalidate) => {
+      const h = historyOwnerRpc()
+      const { ep, overload } = h.connect()
+      const workerReturned = deferredStep()
+      try {
+        await ep.handle(initialize)
+        const cursor = await h.open(ep)
+        await h.attach(ep)
+        const queued = await h.history(ep, cursor)
+        expect(queued).toHaveProperty('result.nodes')
+        h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+          await workerReturned.done
+          return h.page(cut, beforeIndex)
+        })
+        const pending = h.history(ep, cursor)
+        const active = h.lastAccess()
+        expect(active?.signal.aborted).toBe(false)
+        if (invalidate === 'reattach') await h.attach(ep)
+        if (invalidate === 'detach') await h.detach(ep)
+        if (invalidate === 'overload') overload()
+        if (invalidate === 'retire') {
+          h.entry.ac.abort()
+          h.entry.ac = new AbortController()
+          h.entry.generation++
+        }
+        if (invalidate === 'disconnect') await ep.close()
+        expect(active?.signal.aborted).toBe(true)
+        workerReturned.release()
+        await expect(pending).resolves.toMatchObject(
+          invalidate === 'retire' ? { error: { message: 'GENERATION_STALE' } } : denied,
+        )
+        if (!queued) throw new Error('missing history response')
+        expect(ep.beforeSend(queued)).toMatchObject(denied)
+      } finally {
+        workerReturned.release()
+        await h.close()
+      }
+    },
+  )
 })
 
 describe('authenticated session ownership RPC guard', () => {

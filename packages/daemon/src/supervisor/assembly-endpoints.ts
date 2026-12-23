@@ -56,7 +56,7 @@ import type { AssemblyLifetime } from './assembly-lifetime.js'
 import type { AssemblyBase } from './assembly-options.js'
 import type { RuntimeState } from './assembly-runtime.js'
 import type { SessionsState } from './assembly-session-services.js'
-import type { Conn, StoresState } from './assembly-stores.js'
+import { type Conn, readOwnerStamp, type StoresState } from './assembly-stores.js'
 import type { WorkersState } from './assembly-workers.js'
 import { channelAuthEndpoints } from './channel-auth-endpoints.js'
 import { daemonDoctor } from './doctor.js'
@@ -220,6 +220,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
     // local credential. Any custom principals seam stays closed before a worker exists.
     resolveNewSessionActor,
     sessionOwnership,
+    readOwnerStamp: () => readOwnerStamp(sessionOwnership),
     ...(sidebarSessions ? { sidebarSessions } : {}),
     sessionActivity,
     hasSessionFact: (sessionId: string) =>
