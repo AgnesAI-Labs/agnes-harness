@@ -55,7 +55,7 @@ const replyTo = (fromWorker: unknown[], requestId: string) =>
   frameFrom<ReplyFrame>(fromWorker, (frame) => frame.kind === 'reply' && frame.requestId === requestId)
 
 describe('shared worker: one session’s frame error stays with that session', () => {
-  it('isolates browse cancellation from peer reads, concurrent turns and pending approvals', async () => {
+  it('isolates list cancellation from peer reads, concurrent turns and pending approvals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wiso-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const profile = join(root, 'profile.json')
@@ -228,20 +228,22 @@ describe('shared worker: one session’s frame error stays with that session', (
       expect((reply.result as { entries: unknown[] }).entries).toHaveLength(size)
     }
 
-    link.push(browse('slow', 'a', 'a-slow'))
+    link.push(files('slow', 'a', { operation: 'list', browse: false, path: 'a-slow' }))
     await slowStatStarted.promise
     link.push(
       Buffer.concat([
         cancel('slow', 'b'),
         browse('same', 'a', 'a-fast'),
-        browse('other', 'b', 'b-fast'),
+        files('other', 'b', { operation: 'list', browse: false, path: 'b-fast' }),
+        files('same-read', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }),
         cancel('other', 'a'),
         cancel('run:a', 'a'),
       ]),
     )
     await expectFullListing('same', 'a-fast')
     await expectFullListing('other', 'b-fast')
-    expect(scanned.get('a-fast')).toBe(size)
+    expect(await replyTo(fromWorker, 'same-read')).toMatchObject({ result: { text: 'synthetic' } })
+    expect(scanned.get('a-fast')).toBe(size + 3)
     expect(scanned.get('b-fast')).toBe(size)
     expect(fromWorker).not.toContainEqual(expect.objectContaining({ kind: 'reply', requestId: 'slow' }))
 
@@ -261,6 +263,15 @@ describe('shared worker: one session’s frame error stays with that session', (
     )
     expect(await replyTo(fromWorker, 'after-cancel')).toMatchObject({ result: { ok: true } })
     expect(scanned.get('a-slow')).toBe(statsBeforeCancel)
+    // Even an aborted command owns the ID until it unwinds. A different method cannot take it.
+    link.push(files('slow', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }))
+    expect(await replyTo(fromWorker, 'slow')).toMatchObject({
+      error: { message: 'Worker operation failed.' },
+    })
+    fromWorker.splice(
+      fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'slow'),
+      1,
+    )
     releaseSlowStats.resolve()
     const cancelled = await replyTo(fromWorker, 'slow')
     expect(cancelled).toMatchObject({ error: { data: { code: 'SESSION_READ_CANCELLED' } } })
@@ -299,7 +310,7 @@ describe('shared worker: one session’s frame error stays with that session', (
     link.push(
       Buffer.concat([
         cancel('slow', 'a'),
-        browse('slow', 'a', 'a-slow'),
+        files('slow', 'a', { operation: 'list', browse: false, path: 'a-slow' }),
         cancel('denied', 'a'),
         browse('denied', 'a', 'a-fast'),
       ]),
@@ -312,21 +323,18 @@ describe('shared worker: one session’s frame error stays with that session', (
     const releaseResult = deferred()
     heldResult = { ready: resultReady.resolve, wait: releaseResult.promise }
     try {
-      link.push(browse('result-ready', 'a', 'a-fast'))
+      link.push(files('result-ready', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }))
       await resultReady.promise
+      heldResult = undefined
       link.push(
         Buffer.concat([
           cancel('result-ready', 'a'),
-          encodeFrame({
-            kind: 'command',
-            requestId: 'after-result-cancel',
-            sessionKey: 'a',
-            method: 'ping',
-            params: {},
-          }),
+          files('read-b', 'a', { operation: 'read', browse: false, path: 'a-fast/file-1' }),
+          files('read-a-return', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }),
         ]),
       )
-      await replyTo(fromWorker, 'after-result-cancel')
+      expect(await replyTo(fromWorker, 'read-b')).toMatchObject({ result: { path: 'a-fast/file-1' } })
+      expect(await replyTo(fromWorker, 'read-a-return')).toMatchObject({ result: { path: 'a-fast/file-0' } })
     } finally {
       releaseResult.resolve()
       heldResult = undefined
@@ -352,7 +360,7 @@ describe('shared worker: one session’s frame error stays with that session', (
     const afterClose = deferred()
     heldResult = { ready: beforeClose.resolve, wait: afterClose.promise }
     try {
-      link.push(browse('close-read', 'a', 'a-fast'))
+      link.push(files('close-read', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }))
       await beforeClose.promise
       link.push(encodeFrame({ kind: 'session.close', requestId: 'close-a', sessionKey: 'a', reason: 'test' }))
       expect(await replyTo(fromWorker, 'close-a')).toMatchObject({ result: {} })

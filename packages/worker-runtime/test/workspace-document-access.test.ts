@@ -1,11 +1,15 @@
+import { fstatSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { rpcError } from '@agnes/protocol'
+import * as system from '@agnes/system-node'
 import { expect, it, vi } from 'vitest'
 import {
   authorizeWorkspaceReferenceCandidates,
   listWorkspace,
   readWorkspace,
+  sessionWorkspaceFiles,
 } from '../src/workspace-files.js'
 import * as workspaceGit from '../src/workspace-git.js'
 
@@ -190,9 +194,89 @@ it('bounds overlapping entry checks and preserves natural order and revision', a
   }
 })
 
+it('refuses a cancellable list if its directory authority changes during entry checks', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-list-revoke-')))
+  const status = vi.spyOn(workspaceGit, 'readGitStatus').mockResolvedValue({
+    status: 'available',
+    marks: new Map(),
+  })
+  const denial = rpcError('CAPABILITY_DENIED')
+  let revoked = false
+  try {
+    await writeFile(join(root, 'note.txt'), 'synthetic')
+    const authority = {
+      async stat(path: string) {
+        if (path === root && revoked) throw denial
+        if (path === join(root, 'note.txt')) revoked = true
+      },
+    }
+    const signal = new AbortController().signal
+    await expect(listWorkspace(root, '', authority, true, false, signal)).rejects.toBe(denial)
+  } finally {
+    status.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['none', 'rpc', 'adapter'])(
+  'closes the file on cancellation during recheck (revoked=%s)',
+  async (revoked) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-cancel-')))
+    const open = vi.spyOn(system, 'openCanonicalFileSync')
+    const cancellation = new AbortController()
+    const reason = new Error('read cancelled')
+    const denial = rpcError('CAPABILITY_DENIED')
+    let reachedRecheck!: () => void
+    let releaseRecheck!: () => void
+    const rechecking = new Promise<void>((resolve) => {
+      reachedRecheck = resolve
+    })
+    const blocked = new Promise<void>((resolve) => {
+      releaseRecheck = resolve
+    })
+    try {
+      await writeFile(join(root, 'note.txt'), 'synthetic')
+      const view = {
+        root,
+        documentReadScope: () => ({ root }),
+        fs: () => ({
+          async stat() {
+            if (!open.mock.results.length) return
+            reachedRecheck()
+            await blocked
+            if (revoked === 'rpc') throw denial
+            if (revoked === 'adapter') throw new Error('synthetic workspace authority revoked')
+          },
+        }),
+      }
+      const session = {
+        d: { workspaceInvocation: { run: (invoke: (value: typeof view) => unknown) => invoke(view) } },
+      } as never
+      const pending = sessionWorkspaceFiles(session, 'read', 'note.txt', false, cancellation.signal)
+      void pending.catch(() => undefined)
+      try {
+        await rechecking
+        cancellation.abort(reason)
+      } finally {
+        releaseRecheck()
+      }
+      const fd = open.mock.results[0]?.value as number
+      if (revoked === 'adapter') {
+        await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_PATH_DENIED' } })
+      } else {
+        await expect(pending).rejects.toBe(revoked === 'rpc' ? denial : reason)
+      }
+      expect(() => fstatSync(fd)).toThrow(/EBADF/)
+    } finally {
+      open.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
 it('rechecks scope and fs permission on every session document call and cached reference read', async () => {
   const { createWorkspaceInvocationPort } = await import('@agnes/core')
-  const { sessionWorkspaceFiles, readWorkspaceReference } = await import('../src/workspace-files.js')
+  const { readWorkspaceReference } = await import('../src/workspace-files.js')
   const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-session-')))
   vi.stubEnv('AGH_HOME', home)
   const root = join(home, 'chats')

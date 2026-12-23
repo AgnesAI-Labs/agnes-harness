@@ -351,13 +351,13 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     target.sent
       .map((line) => JSON.parse(line))
       .filter((frame) => frame.kind === 'reply' && frame.requestId === id)
-  const browse = (requestId: string) => ({
+  const readCommand = (requestId: string, operation = 'list', browse = false) => ({
     kind: 'command',
     requestId,
     sessionKey: 'session',
     method: 'workspaceFiles',
     cancellableRead: true,
-    params: { operation: 'list', browse: true, path: '' },
+    params: { operation, browse, path: '' },
   })
   const cancel = (requestId: string) => ({ kind: 'session.read.cancel', requestId, sessionKey: 'session' })
   const cancelledReply = { sessionKey: 'session', error: { data: { code: 'SESSION_READ_CANCELLED' } } }
@@ -387,14 +387,16 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   })
   const writer = gate.withClosed(() => blocked)
   try {
-    const queued = Array.from({ length: 16 }, (_, index) => `queued-${index}`)
-    push(f, ...queued.flatMap((id) => [browse(id), cancel(id), cancel(id)]))
+    const queued = Array.from({ length: 18 }, (_, index) =>
+      readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
+    )
+    push(f, ...queued.flatMap((request) => [request, cancel(request.requestId), cancel(request.requestId)]))
     await expect
-      .poll(() => queued.map((id) => replies(f, id)))
+      .poll(() => queued.map(({ requestId }) => replies(f, requestId)))
       .toMatchObject(queued.map(() => [cancelledReply]))
     expect(runWorkspace).not.toHaveBeenCalled()
     expect(gate.isOpen).toBe(false)
-    push(f, browse('disconnect'))
+    push(f, readCommand('disconnect', 'read'))
 
     const replacement = await fixture()
     await runWorker({ ...replacement.env, AGNES_WORKER_GENERATION: '2' }, replacement.io)
@@ -402,7 +404,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await expect
       .poll(() => replies(replacement, 'open'))
       .toMatchObject([{ result: { sessionKey: 'session' } }])
-    push(replacement, cancel('disconnect'), browse('disconnect'))
+    push(replacement, cancel('disconnect'), readCommand('disconnect', 'read'))
     await expect
       .poll(() => replies(replacement, 'disconnect'))
       .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
@@ -413,7 +415,12 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       const cancelled = `cancelled-${fatal}`
       const transaction = replacementGate.withClosed(
         async () => {
-          push(replacement, ...pending.map(browse), browse(cancelled), cancel(cancelled))
+          push(
+            replacement,
+            ...pending.map((id) => readCommand(id)),
+            readCommand(cancelled, 'read'),
+            cancel(cancelled),
+          )
           await expect.poll(() => replies(replacement, cancelled)).toMatchObject([cancelledReply])
           expect(replacementGate.isOpen).toBe(false)
           for (const id of pending) expect(replies(replacement, id)).toEqual([])
@@ -464,9 +471,14 @@ it.each(['session', 'service'])(
     if (kind === 'session') {
       expect(hello).toHaveProperty('sessionReferenceFolders', true)
       expect(hello).toHaveProperty('sessionReadCancellation', ['session.workspace.browse'])
+      expect(hello).toHaveProperty('sessionReadCancellationAdditional', [
+        'session.workspace.list',
+        'session.workspace.read',
+      ])
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
+      expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
     }
   },
 )
@@ -519,6 +531,47 @@ it('rejects browse cancellation capability on service workers', () => {
     }),
   ).toThrow('invalid worker hello')
 })
+
+const browseCapability = { sessionReadCancellation: ['session.workspace.browse'] }
+
+it.each([
+  { additional: ['session.workspace.list'] },
+  { additional: ['session.workspace.read'] },
+  { additional: ['session.workspace.list', 'session.workspace.read'] },
+])('accepts independent workspace read cancellation capabilities $additional', ({ additional }) => {
+  const hello = { ...sharedHello, ...browseCapability, sessionReadCancellationAdditional: additional }
+  expect(parseWorkerHello(hello)).toEqual(hello)
+})
+
+it.each([
+  { additional: undefined },
+  { additional: 'session.workspace.list' },
+  { additional: [] },
+  { additional: Array(1) },
+  { additional: ['session.workspace.browse'] },
+  { additional: ['session.workspace.changes'] },
+  { additional: ['session.workspace.list', 'session.workspace.list'] },
+])('rejects additional cancellation capabilities outside the allowlist $additional', ({ additional }) => {
+  expect(() =>
+    parseWorkerHello({ ...sharedHello, ...browseCapability, sessionReadCancellationAdditional: additional }),
+  ).toThrow('invalid worker hello')
+})
+
+it.each([
+  { base: sharedHello },
+  { base: { ...sharedHello, workerKind: 'service' } },
+  { base: { ...sharedHello, ...browseCapability, workerKey: 'another-worker' } },
+])(
+  'rejects additional capabilities outside an eligible shared worker hello $base.workerKind $base.workerKey',
+  ({ base }) => {
+    expect(() =>
+      parseWorkerHello({
+        ...base,
+        sessionReadCancellationAdditional: ['session.workspace.list'],
+      }),
+    ).toThrow()
+  },
+)
 
 it('rejects a Host-bearing service worker before connecting to the supervisor', async () => {
   const f = await fixture('service')

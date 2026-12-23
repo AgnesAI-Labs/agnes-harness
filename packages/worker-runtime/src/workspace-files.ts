@@ -98,6 +98,7 @@ async function resolveInside(
   rel: string,
   authority: WorkspaceAuthority,
   signal?: AbortSignal,
+  preservePathFailure = false,
 ): Promise<string> {
   const abs = rel === '' ? root : join(root, ...rel.split('/'))
   try {
@@ -118,8 +119,8 @@ async function resolveInside(
     signal?.throwIfAborted()
     return real
   } catch (error) {
-    if (isRpc(error)) throw error
-    signal?.throwIfAborted()
+    if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
+    if (!preservePathFailure) signal?.throwIfAborted()
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw missing()
     throw denied()
   }
@@ -236,22 +237,25 @@ async function readInsideText(
   name: string,
   authority: WorkspaceAuthority,
   strict = false,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const abs = rel === '' ? join(root, name) : join(root, rel, name)
   try {
     const link = await lstat(abs)
+    signal?.throwIfAborted()
     if (!link.isFile() && !link.isSymbolicLink()) return undefined
     if (link.isSymbolicLink()) {
       if (strict) throw denied()
       return undefined
     }
-    const result = await readWorkspace(root, rel === '' ? name : `${rel}/${name}`, authority)
+    const result = await readWorkspace(root, rel === '' ? name : `${rel}/${name}`, authority, signal)
     if (result.binary || result.truncated || result.size > MAX_IGNORE_BYTES) {
       if (strict) throw denied()
       return undefined
     }
     return result.text
   } catch (error) {
+    if (signal?.aborted && error === signal.reason) throw error
     if (
       strict &&
       (error as NodeJS.ErrnoException).code !== 'ENOENT' &&
@@ -278,7 +282,7 @@ async function ignoreFiles(
   for (const base of chain) {
     for (const name of ['.gitignore', '.aghignore']) {
       signal?.throwIfAborted()
-      const text = await readInsideText(root, base, name, authority, strict)
+      const text = await readInsideText(root, base, name, authority, strict, strict ? undefined : signal)
       signal?.throwIfAborted()
       if (text !== undefined) files.push(compileIgnore(base, text))
     }
@@ -286,12 +290,17 @@ async function ignoreFiles(
   return files
 }
 
-async function gitStatus(root: string, authority: WorkspaceAuthority): Promise<GitStatus> {
+async function gitStatus(
+  root: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<GitStatus> {
   try {
     // This fixed Host metadata operation authorizes the root, not document reads of .git.
-    await resolveInside(root, '', authority)
-    return await readGitStatus(root)
+    await resolveInside(root, '', authority, signal)
+    return await readGitStatus(root, signal)
   } catch {
+    signal?.throwIfAborted()
     return { marks: new Map(), status: 'unavailable' }
   }
 }
@@ -301,10 +310,12 @@ function applyDirectoryBadges(
   directories: ReadonlyMap<string, WorkspaceEntry>,
   marks: ReadonlyMap<string, GitMark>,
   files: readonly IgnoreFile[],
+  signal?: AbortSignal,
 ): void {
   if (!directories.size) return
   const prefix = rel === '' ? '' : `${rel}/`
   for (const [path, mark] of marks) {
+    signal?.throwIfAborted()
     if (!path.startsWith(prefix)) continue
     const slash = path.indexOf('/', prefix.length)
     const directory = directories.get(slash === -1 ? path : path.slice(0, slash))
@@ -378,13 +389,13 @@ export async function listWorkspace(
   signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   const root = await canonicalRoot(cwd)
-  const dirAbs = await resolveInside(root, rel, authority, signal)
+  const dirAbs = await resolveInside(root, rel, authority, signal, includeGit)
   signal?.throwIfAborted()
   const info = await stat(dirAbs)
   if (!info.isDirectory()) throw invalid()
   const files = await ignoreFiles(root, rel, authority, strictIgnore, signal)
   const gitState: GitStatus = includeGit
-    ? await gitStatus(root, authority)
+    ? await gitStatus(root, authority, signal)
     : { marks: new Map(), status: 'unavailable' }
   const marks = gitState.marks
   signal?.throwIfAborted()
@@ -412,8 +423,10 @@ export async function listWorkspace(
     }
     entries.push(entry)
   }
-  applyDirectoryBadges(rel, directories, marks, files)
+  applyDirectoryBadges(rel, directories, marks, files, signal)
   entries.sort(compareEntries)
+  // Recheck the workbench directory after assembling its entries and Git badges.
+  if (signal && includeGit) await resolveInside(root, rel, authority, signal, true)
   signal?.throwIfAborted()
   return {
     path: rel,
@@ -549,12 +562,15 @@ export async function readWorkspace(
   cwd: string,
   requested: string,
   authority: WorkspaceAuthority,
+  signal?: AbortSignal,
 ): Promise<WorkspaceRead> {
+  signal?.throwIfAborted()
   const rel = normalizeWorkspacePath(requested)
   if (rel === '') throw invalid()
   const root = await canonicalRoot(cwd)
-  const abs = await resolveInside(root, rel, authority)
+  const abs = await resolveInside(root, rel, authority, signal, true)
   const expected = await stat(abs)
+  signal?.throwIfAborted()
   let fd: number
   try {
     fd = openCanonicalFileSync(abs)
@@ -565,14 +581,16 @@ export async function readWorkspace(
     const info = fstatSync(fd)
     if (expected.dev !== info.dev || expected.ino !== info.ino) throw denied()
     if (!info.isFile()) throw invalid()
-    const checked = await resolveInside(root, rel, authority)
+    const checked = await resolveInside(root, rel, authority, signal, true)
     const identity = await stat(checked)
     if (identity.dev !== info.dev || identity.ino !== info.ino) throw denied()
+    signal?.throwIfAborted()
     const bytes = Buffer.alloc(
       Math.min(info.size > MAX_READ_BYTES ? BINARY_SCAN_BYTES : MAX_READ_BYTES + 1, info.size + 1),
     )
     let size = 0
     while (size < bytes.length) {
+      signal?.throwIfAborted()
       const next = readSync(fd, bytes, size, bytes.length - size, size)
       if (next === 0) break
       size += next
@@ -580,7 +598,8 @@ export async function readWorkspace(
     const after = fstatSync(fd)
     if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs)
       throw denied()
-    await resolveInside(root, rel, authority)
+    await resolveInside(root, rel, authority, signal, true)
+    signal?.throwIfAborted()
     const binary = bytes.subarray(0, Math.min(size, BINARY_SCAN_BYTES)).includes(0)
     const truncated = info.size > MAX_READ_BYTES || size > MAX_READ_BYTES
     return {
@@ -605,9 +624,8 @@ export async function sessionWorkspaceFiles(
   operation: 'list' | 'read',
   path: string,
   browse = false,
-  browseSignal?: AbortSignal,
+  signal?: AbortSignal,
 ) {
-  const signal = operation === 'list' && browse ? browseSignal : undefined
   signal?.throwIfAborted()
   const port = session.d.workspaceInvocation
   if (!port) throw denied()
@@ -617,10 +635,10 @@ export async function sessionWorkspaceFiles(
     try {
       return operation === 'list'
         ? await listWorkspace(view.root, path, authority, !browse, browse, signal)
-        : await readWorkspace(view.root, path, authority)
+        : await readWorkspace(view.root, path, authority, signal)
     } catch (error) {
-      if (isRpc(error)) throw error
-      signal?.throwIfAborted()
+      if (isRpc(error) || (signal?.aborted && error === signal.reason)) throw error
+      if (browse) signal?.throwIfAborted()
       throw denied()
     }
   }

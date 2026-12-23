@@ -2,28 +2,30 @@ import type { LocalGate } from '@agnes/plugin-runtime/host'
 import { rpcError } from '@agnes/protocol'
 import { admitWorkerCommand } from './commands.js'
 import type { SessionCommandFrame } from './frames.js'
+import { waitForWorkspaceGit } from './workspace-git.js'
 
-export const sessionReadCancellation = ['session.workspace.browse'] as const
+export const sessionReadCapabilities = {
+  sessionReadCancellation: ['session.workspace.browse'],
+  sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
+} as const
 
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
 
 type ReadRegistration = { signal: AbortSignal; release(): void }
 
-/** One registry per session worker link. Only live, explicitly opted-in browse commands have entries. */
+/** One registry per session worker link. Only live, explicitly opted-in workspace reads have entries. */
 export class SessionReadCancellation {
   private readonly active = new Map<string, { sessionKey: string; controller: AbortController }>()
   private readonly gateWaiters = new Set<(error?: unknown) => void>()
   private waitingForGate = false
-  private stopping = false
+  private stopping?: Promise<void>
 
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
-    if (
-      frame.cancellableRead !== true ||
-      frame.method !== 'workspaceFiles' ||
-      frame.params?.operation !== 'list' ||
-      frame.params.browse !== true
-    )
-      return
+    if (frame.cancellableRead !== true || frame.method !== 'workspaceFiles') return
+    const { operation, browse } = frame.params ?? {}
+    const supported =
+      operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
+    if (!supported) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -46,8 +48,7 @@ export class SessionReadCancellation {
 
   cancel(requestId: string, sessionKey: string): void {
     const entry = this.active.get(requestId)
-    if (!entry || entry.sessionKey !== sessionKey) return
-    this.active.delete(requestId)
+    if (!entry || entry.sessionKey !== sessionKey || entry.controller.signal.aborted) return
     entry.controller.abort(cancelled())
   }
 
@@ -56,9 +57,17 @@ export class SessionReadCancellation {
       if (entry.sessionKey === sessionKey) this.cancel(requestId, sessionKey)
   }
 
-  stop(): void {
-    this.stopping = true
-    for (const [requestId, entry] of this.active) this.cancel(requestId, entry.sessionKey)
+  stop(): Promise<void> {
+    if (this.stopping) return this.stopping
+    const closing: Promise<void>[] = []
+    for (const [requestId, entry] of this.active) {
+      this.cancel(requestId, entry.sessionKey)
+      const git = waitForWorkspaceGit(entry.controller.signal)
+      if (git) closing.push(git)
+    }
+    this.active.clear()
+    this.stopping = Promise.all(closing).then(() => undefined)
+    return this.stopping
   }
 
   async admit<T>(gate: LocalGate, signal: AbortSignal, execute: () => T | Promise<T>): Promise<T> {

@@ -16,6 +16,13 @@ const MAX_GIT_POINTER_BYTES = 1024
 // Git for Windows recognizes /dev/null; Node's \\.\nul spelling is not a Git config path.
 const devNull = '/dev/null'
 
+// Worker shutdown only waits for Git children owned by its own registered read signals.
+const gitReads = new WeakMap<AbortSignal, Promise<void>>()
+
+export function waitForWorkspaceGit(signal: AbortSignal): Promise<void> | undefined {
+  return gitReads.get(signal)
+}
+
 export function gitMark(status: string): GitMark | undefined {
   if (status === '??') return 'untracked'
   const first = [...status].find((char) => char !== ' ')
@@ -77,10 +84,12 @@ function pointerTarget(path: string): string {
   }
 }
 
-async function repositoryRoot(root: string): Promise<string | undefined> {
+async function repositoryRoot(root: string, signal?: AbortSignal): Promise<string | undefined> {
   for (;;) {
+    signal?.throwIfAborted()
     try {
       await lstat(join(root, '.git'))
+      signal?.throwIfAborted()
       return root
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -92,12 +101,14 @@ async function repositoryRoot(root: string): Promise<string | undefined> {
 }
 
 /** The final directory must itself be real, including when reached through a gitfile. */
-async function gitDirectory(root: string): Promise<string> {
+async function gitDirectory(root: string, signal?: AbortSignal): Promise<string> {
   const path = join(root, '.git')
   const info = await lstat(path)
+  signal?.throwIfAborted()
   if (info.isSymbolicLink()) throw new Error('Linked git metadata')
   const target = info.isFile() ? resolve(root, pointerTarget(path)) : path
   const directory = await lstat(target)
+  signal?.throwIfAborted()
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Invalid git directory')
   return realpath(target)
 }
@@ -109,14 +120,16 @@ function gitRead(
   args: string[],
   deadline: number,
   maxBytes: number,
+  signal?: AbortSignal,
   emptyOK = false,
 ): Promise<Buffer | undefined> {
+  signal?.throwIfAborted()
   const remaining = deadline - performance.now()
   if (remaining <= 0) return Promise.resolve(undefined)
   // A bare `git` on Windows would first run any git.exe in the workspace being inspected.
   const git = commandPath('git', root)
   if (!git) return Promise.resolve(undefined)
-  return new Promise((resolve) => {
+  const result = new Promise<Buffer | undefined>((resolve, reject) => {
     const child = spawn(
       git,
       [
@@ -169,32 +182,44 @@ function gitRead(
     )
     const chunks: Buffer[] = []
     let size = 0
-    let settled = false
-    const finish = (bytes?: Buffer) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve(bytes)
+    let discarded = false
+    const terminate = () => {
+      if (discarded) return
+      discarded = true
+      child.kill('SIGKILL')
+      child.stdout?.destroy()
     }
-    const timer = setTimeout(() => {
-      child.kill()
-      finish()
-    }, remaining)
+    const timer = setTimeout(terminate, remaining)
+    signal?.addEventListener('abort', terminate, { once: true })
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (settled) return
+      if (discarded) return
       size += chunk.length
-      if (size > maxBytes) {
-        child.kill()
-        finish()
-        return
-      }
-      chunks.push(chunk)
+      if (size > maxBytes) terminate()
+      else chunks.push(chunk)
     })
-    child.on('error', () => finish())
-    child.on('close', (code) =>
-      finish(code === 0 || (emptyOK && code === 1 && size === 0) ? Buffer.concat(chunks) : undefined),
-    )
+    child.on('error', () => {
+      discarded = true
+    })
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', terminate)
+      if (signal?.aborted) reject(signal.reason)
+      else
+        resolve(
+          !discarded && (code === 0 || (emptyOK && code === 1 && size === 0))
+            ? Buffer.concat(chunks)
+            : undefined,
+        )
+    })
   })
+  if (signal) {
+    const forget = () => {
+      if (gitReads.get(signal) === closed) gitReads.delete(signal)
+    }
+    const closed = result.then(forget, forget)
+    gitReads.set(signal, closed)
+  }
+  return result
 }
 
 /** Only names are read: status can run clean/process filters while refreshing changed index entries. */
@@ -202,6 +227,7 @@ async function statusOverrides(
   root: string,
   gitdir: string,
   deadline: number,
+  signal?: AbortSignal,
 ): Promise<{ args: string[]; bytes: number } | undefined> {
   const names = await gitRead(
     root,
@@ -215,11 +241,14 @@ async function statusOverrides(
     ],
     deadline,
     MAX_GIT_BYTES,
+    signal,
     true,
   )
+  signal?.throwIfAborted()
   if (!names) return undefined
   const args: string[] = []
   for (const name of new TextDecoder('utf-8', { fatal: true }).decode(names).split('\0').filter(Boolean)) {
+    signal?.throwIfAborted()
     // A subsection containing '=' cannot be overridden safely with Git's -c key=value grammar.
     if (
       !/^(filter|diff|protocol)\.[^=\r\n\0]+\.(clean|smudge|process|required|command|textconv|allow)$/i.test(
@@ -238,20 +267,20 @@ async function statusOverrides(
 }
 
 /** Workbench-only metadata operation. Repository files remain outside document-read authority. */
-export async function readGitStatus(workspace: string): Promise<GitStatus> {
+export async function readGitStatus(workspace: string, signal?: AbortSignal): Promise<GitStatus> {
   const unavailable = (): GitStatus => ({ marks: new Map(), status: 'unavailable' })
   try {
-    const root = await repositoryRoot(workspace)
+    const root = await repositoryRoot(workspace, signal)
     if (!root) return { marks: new Map(), status: 'not-repository' }
     const parts = relative(root, workspace).split(sep)
     if (parts.some((part) => part.toLowerCase() === '.git')) return unavailable()
     const prefix = root === workspace ? '' : `${parts.join('/')}/`
-    const gitdir = await gitDirectory(root)
+    const gitdir = await gitDirectory(root, signal)
     const deadline = performance.now() + GIT_TIMEOUT_MS
-    const drivers = await statusOverrides(root, gitdir, deadline)
+    const drivers = await statusOverrides(root, gitdir, deadline, signal)
     if (!drivers) return unavailable()
     // Resolve again so a changed pointer or directory is never silently accepted between commands.
-    if ((await gitDirectory(root)) !== gitdir) return unavailable()
+    if ((await gitDirectory(root, signal)) !== gitdir) return unavailable()
     const bytes = await gitRead(
       root,
       gitdir,
@@ -267,15 +296,25 @@ export async function readGitStatus(workspace: string): Promise<GitStatus> {
       ],
       deadline,
       MAX_GIT_BYTES - drivers.bytes,
+      signal,
     )
-    if (!bytes || (await repositoryRoot(workspace)) !== root || (await gitDirectory(root)) !== gitdir)
+    if (
+      !bytes ||
+      (await repositoryRoot(workspace, signal)) !== root ||
+      (await gitDirectory(root, signal)) !== gitdir
+    )
       return unavailable()
+    signal?.throwIfAborted()
     const marks = parseGitPorcelain(bytes)
     if (!prefix) return { marks, status: 'available' }
     const scoped = new Map<string, GitMark>()
-    for (const [path, mark] of marks) if (path.startsWith(prefix)) scoped.set(path.slice(prefix.length), mark)
+    for (const [path, mark] of marks) {
+      signal?.throwIfAborted()
+      if (path.startsWith(prefix)) scoped.set(path.slice(prefix.length), mark)
+    }
     return { marks: scoped, status: 'available' }
   } catch {
+    signal?.throwIfAborted()
     return unavailable()
   }
 }

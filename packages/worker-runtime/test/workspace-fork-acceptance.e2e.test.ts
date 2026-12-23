@@ -1,3 +1,4 @@
+import * as children from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -8,10 +9,14 @@ import { ScriptedProvider } from '@agnes/ai/testkit'
 import type { Host, WorkspaceBinding } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import type { InferenceEvent } from '@agnes/protocol'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { SessionCommandFrame, SessionOpenFrame } from '../src/frames.js'
 import { HostedSessions } from '../src/hosted-sessions.js'
+import { SessionReadCancellation } from '../src/session-read-cancellation.js'
 import { SharedSessionChannel } from '../src/shared-session-channel.js'
+import { listWorkspace } from '../src/workspace-files.js'
+
+vi.mock('node:child_process', { spy: true })
 
 const dirs: string[] = []
 
@@ -275,3 +280,79 @@ it('the real remote worker fork keeps the parent owner directory and child bindi
     await built.host.close()
   }
 }, 90_000)
+
+it.each([
+  { phase: 'config', shutdown: false },
+  { phase: 'status', shutdown: true },
+])(
+  'reaps the affected Git $phase child and keeps the peer’s badges (shutdown=$shutdown)',
+  async ({ phase, shutdown }) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-worker-git-cancel-')))
+    dirs.push(root)
+    await mkdir(join(root, '.git'))
+    await writeFile(join(root, 'visible.txt'), 'synthetic')
+    const { spawn: originalSpawn } = await vi.importActual<typeof children>('node:child_process')
+    const held: ReturnType<typeof originalSpawn>[] = []
+    const closed = new Set<ReturnType<typeof originalSpawn>>()
+    let firstStarted!: () => void
+    let peerStarted!: () => void
+    const firstRead = new Promise<void>((resolve) => {
+      firstStarted = resolve
+    })
+    const peerRead = new Promise<void>((resolve) => {
+      peerStarted = resolve
+    })
+    const git = vi.mocked(children.spawn).mockImplementation((_bin, args) => {
+      const output = args?.includes('status') ? 'process.stdout.write("?? visible.txt\\0")' : ''
+      if (!args?.includes(phase)) return originalSpawn(process.execPath, ['-e', output])
+      const child = originalSpawn(process.execPath, [
+        '-e',
+        `process.stdin.on("end", () => { ${output} }); process.stdin.resume()`,
+      ])
+      child.once('close', () => closed.add(child))
+      held.push(child)
+      if (held.length === 1) firstStarted()
+      else peerStarted()
+      return child
+    })
+    const cancellation = new SessionReadCancellation()
+    const read = cancellation.register({
+      kind: 'command',
+      requestId: 'git-list',
+      sessionKey: 'session',
+      method: 'workspaceFiles',
+      cancellableRead: true,
+      params: { operation: 'list', browse: false, path: '' },
+    })
+    const authority = { stat: async () => undefined }
+    const cancelled = listWorkspace(root, '', authority, true, false, read?.signal)
+    const outcomes = Promise.allSettled([cancelled])
+    const peer = Promise.race([firstRead, outcomes]).then(() =>
+      listWorkspace(root, '', authority, true, false, new AbortController().signal),
+    )
+    try {
+      await Promise.race([peerRead, Promise.allSettled([cancelled, peer])])
+      const [first, other] = held
+      expect(first?.pid).toBeDefined()
+      expect(other?.pid).toBeDefined()
+      other?.stdin?.end()
+      if (shutdown) await cancellation.stop()
+      else cancellation.cancel('git-list', 'session')
+      if (shutdown) expect(closed).toContain(first)
+      await expect(cancelled).rejects.toMatchObject({ data: { code: 'SESSION_READ_CANCELLED' } })
+      expect(closed).toContain(first)
+      expect(first?.signalCode).toBe('SIGKILL')
+      expect(first?.stdout?.destroyed).toBe(true)
+      await expect(peer).resolves.toMatchObject({
+        gitStatus: 'available',
+        entries: expect.arrayContaining([{ name: 'visible.txt', kind: 'file', git: 'untracked' }]),
+      })
+      expect(other?.exitCode).toBe(0)
+    } finally {
+      for (const child of held) child.stdin?.end()
+      await Promise.allSettled([cancelled, peer])
+      read?.release()
+      git.mockRestore()
+    }
+  },
+)

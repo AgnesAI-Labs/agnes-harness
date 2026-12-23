@@ -104,7 +104,7 @@ import {
   runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
-import { sessionReadCancellation } from './session-read-cancellation.js'
+import { sessionReadCapabilities } from './session-read-cancellation.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
 import { createMcpStatusFrameBuffer } from './status-frame-buffer.js'
 
@@ -298,9 +298,7 @@ export async function runWorker(
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
-    hostedSessions?.readCancellation.stop()
-
-    await idleResourcePreparation
+    await Promise.all([idleResourcePreparation, hostedSessions?.readCancellation.stop()])
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
     sharedChannel.closeAll()
 
@@ -861,7 +859,7 @@ export async function runWorker(
   const hello: WorkerHello = {
     kind: 'hello',
     ...(workerKind === 'session'
-      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const, sessionReadCancellation }
+      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const, ...sessionReadCapabilities }
       : {}),
     token,
     workerKey,
