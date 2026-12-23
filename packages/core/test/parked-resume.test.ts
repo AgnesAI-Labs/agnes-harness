@@ -2,6 +2,7 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolCall } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
+import { openAnsweredParkedCall } from '../src/execution/turn/parked.js'
 import { toolDecisionSource } from '../src/execution/turn/tool-decision.js'
 import { resolvedToolPolicyHash } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
@@ -155,20 +156,31 @@ describe('single-tool parked continuation', () => {
           inspectToolDecisionAnswer(h.session.decisions, beforeAnswer.ref, receipt, approver, source),
         ).toThrow('DECISION_REVISION_CHANGED')
         expect(await h.log.scan({ limit: 1000 })).toEqual(beforeProbe)
-        expect(await continueParked(h.session)).toBe('opened')
+        await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'still queued' }] })
+        const queued = (await h.session.projectUI()).pendingInputs
+        await openAnsweredParkedCall(h.session, {
+          ref,
+          receipt,
+          actor: approver,
+          signal: new AbortController().signal,
+        })
+        expect((await h.session.projectUI()).pendingInputs).toEqual(queued)
+        expect(h.executions()).toBe(0)
         await checkRestore(legacyReview)
         expect((await run(h)).reason).toBe('completed')
         await checkRestore(false)
         const rows = await h.log.scan({ limit: 1000 })
         const resumed = rows.find(
           (r) => r.type === 'turn/start' && (r.data as { trigger: string }).trigger === 'approval-resume',
-        )!
-        const call = rows.find((r) => r.type === 'tool/call')!
+        )
+        const call = rows.find((r) => r.type === 'tool/call')
+        if (!resumed || !call) throw new Error('missing continuation lineage')
         expect(resumed.sourceEventSeqs).toContain(call.seq)
-        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)!
+        const step = rows.find((r) => r.type === 'step/start' && r.seq > resumed.seq)
+        if (!step) throw new Error('missing continuation step')
         expect(step.sourceEventSeqs).toEqual([resumed.seq])
-        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)!
-        expect(intent.sourceEventSeqs).toEqual([step.seq])
+        const intent = rows.find((r) => r.type === 'effect/intent' && r.seq > step.seq)
+        expect(intent?.sourceEventSeqs).toEqual([step.seq])
       } finally {
         await h.session.close()
       }
@@ -211,6 +223,15 @@ describe('single-tool parked continuation', () => {
       const queue = (await h.session.projectUI()).pendingInputs
       expect(queue?.map((item) => item.preview)).toEqual(['queued'])
       const before = await h.log.scan({ limit: 1000 })
+      await expect(
+        openAnsweredParkedCall(h.session, {
+          ref,
+          receipt,
+          actor: approver,
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toThrow('DECISION_PARKED_SELECTION_CHANGED')
+      expect(await h.log.scan({ limit: 1000 })).toEqual(before)
       h.advance(h.session.preset.approval.pendingTtlMs)
       expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source)).toThrow(
         'DECISION_NOT_CONSUMABLE',

@@ -1,15 +1,33 @@
+import { PREFIX_OPTION } from '@agnes/core-common/command-table/prefix'
+import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { newOpState, type OpStateObj, type ToolCallState } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
 import { userWordsNote } from '@agnes/core-effects/effects/approval-answer'
 import { isNestedCall } from '@agnes/core-ledger'
-import { scanAll } from '@agnes/core-ledger/log/scan-pages'
+import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionSnapshot } from '@agnes/extension-api'
-import type { ExecutionDomain, ResolvedToolCallPolicy } from '@agnes/protocol'
+import {
+  type Actor,
+  type DecisionCommandReceipt,
+  inspectJsonData,
+  type ToolCall,
+  type TurnStart,
+} from '@agnes/protocol'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
   hasTrustedToolCallProvenance,
+  toolPolicyBindingProblem,
 } from '../../registry/tool-policy.js'
+import type { RegisteredTool } from '../../registry/tools.js'
+import { approvalBindingHash, approvalScopesForCall } from '../../step/approval-grants.js'
+import { coreToolPermission } from '../../step/decision-authority.js'
+import {
+  type AnsweredDecisionRef,
+  failDecision,
+  type ToolDecisionAnswer,
+} from '../../step/decision-evidence.js'
+import { inspectToolDecisionAnswer } from '../../step/decisions.js'
 import { domainDecisionEvents, domainDecisionSource } from '../../step/domain-decision.js'
 import type { SessionImpl } from '../../step/session.js'
 import { nestedOutcomeNote, nestedParentName } from './nested-note.js'
@@ -119,7 +137,6 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
       value.consumption
     )
       continue
-    const requestId = value.handle.id
     const toolUseId = value.request.operationId
     const call = s.state.toolCalls.get(toolUseId)
     if (!call || call.lane !== s.lane) throw new CoreError('E_RELATION', 'DECISION_CALL_MISSING')
@@ -143,176 +160,444 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
       ((s.latest('inbox') as { items?: unknown[] } | undefined)?.items?.length ?? 0) > 0
     )
       return false
-    const turnStart = (
-      await s.d.log.scan({
-        fromSeq: 1,
-        toSeq: call.seq,
-        lane: s.lane,
-        type: 'turn/start',
-        order: 'desc',
-        limit: 1,
-      })
-    )[0]
-    if (!turnStart || (turnStart.data as { turn: number }).turn !== call.turn)
-      throw new CoreError('E_RELATION', 'parked turn missing')
-    const step = (
-      await s.d.log.scan({
-        fromSeq: turnStart.seq,
-        toSeq: call.seq,
-        lane: s.lane,
-        type: 'step/start',
-        order: 'desc',
-        limit: 1,
-      })
-    )[0]
-    if (!step || (step.data as { step: number }).step !== call.step)
-      throw new CoreError('E_RELATION', 'parked step missing')
-    const batch = await scanAll((q) => s.d.log.scan(q), {
-      fromSeq: step.seq,
-      toSeq: s.lastSeq,
-      lane: s.lane,
-      type: 'tool/call',
-    })
-    const row = batch.find(
-      (candidate) =>
-        candidate.seq === call.seq &&
-        (candidate.data as { toolUseId?: unknown } | null)?.toolUseId === toolUseId,
-    )
-    if (!row) throw new CoreError('E_RELATION', 'parked call mismatch')
-    if (!hasTrustedToolCallProvenance(row)) return 'blocked'
-    const original = row.data as {
-      name: string
-      ordinal: number
-      depth?: number
-      parentEffectId?: string
-      resolvedPolicy?: ResolvedToolCallPolicy
-      executionDomain?: ExecutionDomain
-      definitionFingerprint?: string
-      policyHash?: string
-    }
-    // Older open calls do not have enough durable policy to resume safely. Reclassifying them with
-    // today's extension code would silently change the approval/replay decision the original turn
-    // made, so leave the continuation blocked for operator recovery.
-    if (!hasCompleteToolPolicyEnvelope(original) || !hasAuthenticToolPolicyHash(original)) return 'blocked'
-    const persistedPolicy = {
-      resolvedPolicy: original.resolvedPolicy,
-      executionDomain: original.executionDomain,
-      definitionFingerprint: original.definitionFingerprint,
-      policyHash: original.policyHash,
-    }
-    const assistant = (
-      await s.d.log.scan({
-        // Low-level drivers may schedule the model and tools in separate execution steps.
-        fromSeq: turnStart.seq,
-        toSeq: call.seq,
-        lane: s.lane,
-        type: 'assistant/message',
-        order: 'desc',
-        limit: 1,
-      })
-    )[0]
-    // Deferred and independent Loops may call tools before the first model reply.
-    // The original turn start bounds the batch scan when no model reply exists.
-    const assistantSeq = assistant?.seq ?? turnStart.seq
-    const allowed =
-      !snapshot.invalidation &&
-      (!snapshot.result ||
-        (snapshot.result.reason === 'answered' && snapshot.result.response.option.startsWith('allow')))
-    const continuedCall: ToolCallState = allowed
-      ? {
-          ordinal: original.ordinal,
-          toolUseId: toolUseId,
-          name: original.name,
-          argsSeq: call.seq,
-          status: 'planned',
-          replay: persistedPolicy.resolvedPolicy.replay,
-          ...(original.depth !== undefined ? { depth: original.depth } : {}),
-          ...(original.parentEffectId !== undefined ? { parentEffectId: original.parentEffectId } : {}),
-          ...persistedPolicy,
-        }
-      : {
-          ordinal: original.ordinal,
-          toolUseId: toolUseId,
-          name: original.name,
-          argsSeq: call.seq,
-          status: 'completed',
-          replay: persistedPolicy.resolvedPolicy.replay,
-          ...(original.depth !== undefined ? { depth: original.depth } : {}),
-          ...(original.parentEffectId !== undefined ? { parentEffectId: original.parentEffectId } : {}),
-          ...persistedPolicy,
-        }
-    const turn = s.lastTurnNumber() + 1
-    const events = [
-      s.ev(
-        'turn/start',
-        {
-          turn,
-          trigger: 'approval-resume',
-          continues: { turn: call.turn, step: call.step, toolUseId: toolUseId, requestId },
-        },
-        { sourceEventSeqs: [turnStart.seq, call.seq] },
-      ),
-      s.ev('step/start', { turn, step: 1 }),
-    ]
-    if (!allowed)
-      events.push(
-        ...(await refusedRows(
-          s,
-          original,
-          toolUseId,
-          call.seq,
-          snapshot.result?.reason === 'answered',
-          snapshot.result?.reason === 'answered' ? snapshot.result.response.value : undefined,
-        )),
-      )
-    // A refusal is final: the answered decision ends with it, after the continuation that read it.
-    if (snapshot.result?.reason === 'answered' && !allowed)
-      events.push(
-        ...domainDecisionEvents(
-          s,
-          snapshot,
-          toolDecisionSource(s, {
-            name: original.name,
-            toolUseId,
-            definitionFingerprint: original.definitionFingerprint,
-          }),
-        ),
-      )
-    await s.transition(
-      events,
-      (cur, seq) => {
-        if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
-        const op = newOpState(
-          {
-            turn,
-            lane: s.lane,
-            acceptedAt: new Date(s.d.clock()).toISOString(),
-            triggerSeq: seq,
-            presetName: s.preset.name,
-            profileHash: s.d.resolvedProfileHash,
-            depthLimit: s.preset.depthLimit,
-          },
-          seq,
-        )
-        return {
-          ...op,
-          step: 1,
-          latestAssistantSeq: assistant?.seq ?? null,
-          phase: {
-            kind: 'tools',
-            batch: {
-              assistantSeq,
-              calls: [continuedCall],
-            },
-          },
-        }
-      },
-      { batchParents: [[1, 0]] },
-    )
+    const parked = await readParkedCall(s, call, toolUseId, s.lastSeq)
+    if (!parked) return 'blocked'
+    await openContinuation(s, await prepareContinuation(s, parked, snapshot))
     await s.rehydrateTurn(s.op() as OpStateObj)
     return 'opened'
   }
   return false
+}
+
+type ParkedCallIndex = NonNullable<ReturnType<SessionImpl['state']['toolCalls']['get']>>
+
+async function readParkedCall(s: SessionImpl, call: ParkedCallIndex, toolUseId: string, through: Seq) {
+  const turnStart = (
+    await s.d.log.scan({
+      fromSeq: 1,
+      toSeq: call.seq,
+      lane: s.lane,
+      type: 'turn/start',
+      order: 'desc',
+      limit: 1,
+    })
+  )[0]
+  if (!turnStart || (turnStart.data as { turn: number }).turn !== call.turn)
+    throw new CoreError('E_RELATION', 'parked turn missing')
+  const step = (
+    await s.d.log.scan({
+      fromSeq: turnStart.seq,
+      toSeq: call.seq,
+      lane: s.lane,
+      type: 'step/start',
+      order: 'desc',
+      limit: 1,
+    })
+  )[0]
+  if (!step || (step.data as { step: number }).step !== call.step)
+    throw new CoreError('E_RELATION', 'parked step missing')
+  const [row] = await s.d.log.scan({
+    fromSeq: call.seq,
+    toSeq: Math.min(call.seq, through),
+    lane: s.lane,
+    type: 'tool/call',
+  })
+  if (!row || row.seq !== call.seq || (row.data as ToolCall).toolUseId !== toolUseId)
+    throw new CoreError('E_RELATION', 'parked call mismatch')
+  if (!hasTrustedToolCallProvenance(row)) return undefined
+  const original = row.data as ToolCall
+  // Older open calls do not have enough durable policy to resume safely. Reclassifying them with
+  // today's extension code would silently change the approval/replay decision the original turn
+  // made, so leave the continuation blocked for operator recovery.
+  if (!hasCompleteToolPolicyEnvelope(original) || !hasAuthenticToolPolicyHash(original)) return undefined
+  const persistedPolicy = {
+    resolvedPolicy: original.resolvedPolicy,
+    executionDomain: original.executionDomain,
+    definitionFingerprint: original.definitionFingerprint,
+    policyHash: original.policyHash,
+  }
+  const assistant = (
+    await s.d.log.scan({
+      // Low-level drivers may schedule the model and tools in separate execution steps.
+      fromSeq: turnStart.seq,
+      toSeq: call.seq,
+      lane: s.lane,
+      type: 'assistant/message',
+      order: 'desc',
+      limit: 1,
+    })
+  )[0]
+  return { call, original, turnStart, step, assistant, persistedPolicy }
+}
+
+type ParkedCall = NonNullable<Awaited<ReturnType<typeof readParkedCall>>>
+
+type ParkedAnswerClaim = {
+  ref: AnsweredDecisionRef
+  receipt: DecisionCommandReceipt
+  actor: Actor
+  signal: AbortSignal
+}
+
+function checkParkedSelection(s: SessionImpl, head: Seq, ref: AnsweredDecisionRef) {
+  if (s.isRunning || s.op() || s.state.openTurn.has(s.lane))
+    throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+  if (s.lastSeq !== head || !s.d.ui.complete || s.d.ui.upto !== head) failDecision('PARKED_EVIDENCE_CHANGED')
+  // A patch at the live head uses the UI's own metadata without invoking fills or child readers.
+  const selected = s.d.ui.journalPatch(head)?.opState?.parked?.decisionRef
+  if (selected?.id !== ref.id || selected.sessionId !== ref.sessionId || selected.revision !== ref.revision)
+    failDecision('PARKED_SELECTION_CHANGED')
+}
+
+/** Core-internal admission. The SessionImpl and actor come from the trusted caller. */
+export async function openAnsweredParkedCall(
+  s: SessionImpl,
+  { ref, receipt, actor, signal }: ParkedAnswerClaim,
+): Promise<Seq> {
+  signal.throwIfAborted()
+  const claim = structuredClone({ ref, receipt, actor })
+  const abortRevision = s.contextAbortRevision
+  const runSignal = s.ac.signal
+  const checkActivity = () => {
+    signal.throwIfAborted()
+    runSignal.throwIfAborted()
+    if (s.closingOrClosed) throw new CoreError('E_CLOSED', 'session closed')
+    if (s.contextAbortRevision !== abortRevision) failDecision('STOPPED')
+  }
+  checkActivity()
+  await s.d.log.fullVerified()
+  checkActivity()
+  const head = s.lastSeq
+  checkParkedSelection(s, head, claim.ref)
+  const selected = s.state.registers.decisionStates.get(claim.ref.id)?.value
+  if (!selected) failDecision('NOT_FOUND')
+  if (
+    !coreToolPermission(selected.request.category === 'permission', selected.request, selected.request.spec)
+  )
+    failDecision('NOT_TOOL_PERMISSION')
+  const toolUseId = selected.request.operationId
+  const call = s.state.toolCalls.get(toolUseId)
+  if (!call || call.lane !== s.lane) failDecision('CALL_MISSING')
+  if (await s.controls.paused())
+    throw new CoreError('E_LANE_BUSY', 'Session is paused', { reason: 'CONTROL_PAUSED' })
+  const parked = await readParkedCall(s, call, toolUseId, head)
+  if (!parked) failDecision('PARKED_POLICY_UNPROVEN')
+  const registration = s.currentTools().resolve(parked.original.name)
+  const source = toolDecisionSource(s, { ...parked.original, ...parked.persistedPolicy }, true)
+  const readAnswer = () => {
+    checkActivity()
+    checkParkedSelection(s, head, claim.ref)
+    if (s.ac.signal !== runSignal) failDecision('PARKED_EVIDENCE_CHANGED')
+    const answer = inspectToolDecisionAnswer(s.decisions, claim.ref, claim.receipt, claim.actor, source)
+    if (s.currentTools().resolve(parked.original.name) !== registration) failDecision('SOURCE_CHANGED')
+    return answer
+  }
+  const answer = readAnswer()
+  checkToolSubject(s, parked, answer, registration)
+  await proveOriginalPark(s, parked, answer, head, signal)
+  const prepared = await prepareContinuation(s, parked, answer)
+  // The async ledger evidence (including pause state) was read against head. At the writer gate
+  // and again at storage handoff, its cut must still be current and the live authority valid.
+  const [start] = await openContinuation(s, prepared, readAnswer)
+  return start as Seq
+}
+
+type ToolDecisionSubject = {
+  call?: ToolCall & { argsSeq?: Seq }
+  source?: { owner?: string; sourcePackage?: string; packageVersion?: string }
+  turn?: number
+  step?: number
+  scope?: string
+  bindingHash?: string
+  policyVersion?: string
+  approval?: { subjectRevision?: string }
+} | null
+
+function checkToolSubject(
+  s: SessionImpl,
+  parked: ParkedCall,
+  answer: ToolDecisionAnswer,
+  def: RegisteredTool | undefined,
+) {
+  const { call, original, persistedPolicy } = parked
+  const subject = answer.request.spec.subject as ToolDecisionSubject
+  const scope = subject?.scope
+  const binding = subject?.call
+  const args = inspectJsonData(original.args, 96000).ok
+    ? original.args
+    : { contentRef: { sessionId: s.key, seq: call.seq, hash: sha256Hex(canonicalJson(original.args)) } }
+  if (
+    !binding ||
+    binding.argsSeq !== call.seq ||
+    binding.name !== original.name ||
+    binding.ordinal !== original.ordinal ||
+    canonicalJson(binding.args) !== canonicalJson(args) ||
+    subject.turn !== call.turn ||
+    subject.step !== call.step ||
+    toolPolicyBindingProblem(binding, persistedPolicy) ||
+    subject.policyVersion !== persistedPolicy.resolvedPolicy.policyVersion ||
+    !scope ||
+    !approvalScopesForCall(original.name, persistedPolicy.resolvedPolicy.approvalScopes).includes(scope) ||
+    subject.bindingHash !==
+      approvalBindingHash({
+        sessionKey: s.key,
+        stepId: `${call.turn}/${call.step}`,
+        toolUseId: original.toolUseId,
+        args: original.args,
+        policyHash: persistedPolicy.policyHash,
+        scope,
+        ...(subject.approval?.subjectRevision ? { subjectRevision: subject.approval.subjectRevision } : {}),
+      })
+  )
+    failDecision('SUBJECT_CHANGED')
+  if (
+    !['allowed-once', 'allowed-session', 'allowed-permanent', PREFIX_OPTION, 'rejected'].includes(
+      answer.result.response.option,
+    )
+  )
+    failDecision('UNOFFERED_ANSWER')
+  const source = subject.source
+  if (
+    !def ||
+    def.executionDomain !== persistedPolicy.executionDomain ||
+    source?.owner !== def.source.source ||
+    source.sourcePackage !== (def.packageIdentity ?? def.source.source) ||
+    source.packageVersion !== (def.packageVersion ?? 'unversioned')
+  )
+    failDecision('SOURCE_CHANGED')
+  if (
+    [...s.state.registers.decisionStates.values()].some(
+      ({ value }) =>
+        value.handle.id !== answer.handle.id &&
+        value.request.lane === s.lane &&
+        value.request.owner === TOOL_DECISION_OWNER &&
+        value.request.sourcePackage === '@agnes/core' &&
+        value.request.operationId === original.toolUseId &&
+        (value.request.spec.subject as { scope?: string } | null)?.scope === scope,
+    )
+  )
+    failDecision('PARKED_CALL_AMBIGUOUS')
+}
+
+async function proveOriginalPark(
+  s: SessionImpl,
+  { call, original, step, turnStart }: ParkedCall,
+  answer: DecisionSnapshot,
+  head: Seq,
+  signal: AbortSignal,
+) {
+  const lane = s.lane
+  const [end] = await s.d.log.scan({ type: 'turn/end', lane, fromSeq: call.seq + 1, toSeq: head, limit: 1 })
+  const [stepEnd] = await s.d.log.scan({
+    type: 'step/end',
+    lane,
+    fromSeq: call.seq + 1,
+    toSeq: head,
+    limit: 1,
+  })
+  const trusted = (row: { origin?: string; trust?: string } | undefined) =>
+    row?.origin === 'system' && row.trust === 'trusted'
+  if (
+    !trusted(turnStart) ||
+    !trusted(step) ||
+    !step.sourceEventSeqs?.includes(turnStart.seq) ||
+    !end ||
+    !trusted(end) ||
+    !end.sourceEventSeqs?.includes(turnStart.seq) ||
+    (end.data as { reason?: string }).reason !== 'parked' ||
+    !stepEnd ||
+    !trusted(stepEnd) ||
+    stepEnd.seq >= end.seq
+  )
+    failDecision('PARK_UNPROVEN')
+  const at = { turn: call.turn, step: call.step }
+  if (canonicalJson(stepEnd.data) !== canonicalJson(at)) failDecision('PARK_UNPROVEN')
+
+  let requested: Seq | undefined
+  let delivery: Seq | undefined
+  const { id } = answer.handle
+  const toolUseId = original.toolUseId
+  for await (const rows of scanPages((q) => s.d.log.scan(q), {
+    lane,
+    toSeq: head,
+    type: [
+      'tool/call',
+      'tool/result',
+      'effect/intent',
+      'turn/start',
+      'decision/state',
+      'x/core/decision-delivery',
+    ],
+  })) {
+    signal.throwIfAborted()
+    for (const row of rows) {
+      const data = row.data as {
+        toolUseId?: string
+        tool?: { toolUseId?: string }
+        handle?: DecisionSnapshot['handle']
+        continues?: TurnStart['continues']
+      } | null
+      if (!data) continue
+      if (row.type === 'tool/call' && data.toolUseId === toolUseId && row.seq !== call.seq)
+        failDecision('PARKED_CALL_AMBIGUOUS')
+      if (row.type === 'tool/result' && data.toolUseId === toolUseId) failDecision('PARKED_CALL_FINISHED')
+      if (row.type === 'effect/intent' && data.tool?.toolUseId === toolUseId)
+        failDecision('PARKED_CALL_DISPATCHED')
+      if (
+        row.type === 'turn/start' &&
+        (data.continues?.toolUseId === toolUseId || data.continues?.requestId === id)
+      )
+        failDecision('PARKED_CALL_ALREADY_OPENED')
+      if (
+        data.handle?.id !== id ||
+        data.handle.sessionId !== answer.handle.sessionId ||
+        row.seq <= call.seq ||
+        row.seq >= stepEnd.seq ||
+        !trusted(row)
+      )
+        continue
+      if (row.type === 'decision/state') {
+        const value = row.data as DecisionSnapshot
+        if (
+          value.revision === 1 &&
+          !value.result &&
+          canonicalJson(value.request) === canonicalJson(answer.request)
+        )
+          requested = row.seq
+      }
+      if (row.type === 'x/core/decision-delivery') {
+        if (delivery !== undefined) failDecision('PARKED_CALL_AMBIGUOUS')
+        delivery = row.seq
+      }
+    }
+  }
+  if (requested === undefined || delivery === undefined || requested >= delivery)
+    failDecision('PARK_UNPROVEN')
+}
+
+async function prepareContinuation(s: SessionImpl, parked: ParkedCall, snapshot: DecisionSnapshot) {
+  const { call, original, turnStart, assistant, persistedPolicy } = parked
+  const toolUseId = snapshot.request.operationId
+  // Deferred and independent Loops can call tools before their first model reply.
+  const assistantSeq = assistant?.seq ?? turnStart.seq
+  const allowed =
+    !snapshot.invalidation &&
+    (!snapshot.result ||
+      (snapshot.result.reason === 'answered' && snapshot.result.response.option.startsWith('allow')))
+  const callState = {
+    ordinal: original.ordinal,
+    toolUseId,
+    name: original.name,
+    argsSeq: call.seq,
+    replay: persistedPolicy.resolvedPolicy.replay,
+    ...(original.depth !== undefined ? { depth: original.depth } : {}),
+    ...(original.parentEffectId !== undefined ? { parentEffectId: original.parentEffectId } : {}),
+    ...persistedPolicy,
+  }
+  const continuedCall: ToolCallState = allowed
+    ? { ...callState, status: 'planned' }
+    : { ...callState, status: 'completed' }
+  const refusal = allowed
+    ? []
+    : await refusedRows(
+        s,
+        original,
+        toolUseId,
+        call.seq,
+        snapshot.result?.reason === 'answered',
+        snapshot.result?.reason === 'answered' ? snapshot.result.response.value : undefined,
+      )
+  return {
+    call,
+    turnStart,
+    assistant,
+    assistantSeq,
+    continuedCall,
+    snapshot,
+    refusal,
+    allowed,
+    persistedPolicy,
+  }
+}
+
+type Continuation = Awaited<ReturnType<typeof prepareContinuation>>
+
+function openContinuation(s: SessionImpl, prepared: Continuation, check?: () => void): Promise<Seq[]> {
+  const {
+    call,
+    turnStart,
+    assistant,
+    assistantSeq,
+    continuedCall,
+    snapshot,
+    refusal,
+    allowed,
+    persistedPolicy,
+  } = prepared
+  const { toolUseId, name } = continuedCall
+  const requestId = snapshot.handle.id
+  let turn: number
+  return s.transition(
+    () => {
+      check?.()
+      turn = s.lastTurnNumber() + 1
+      const events = [
+        s.ev(
+          'turn/start',
+          {
+            turn,
+            trigger: 'approval-resume',
+            continues: { turn: call.turn, step: call.step, toolUseId, requestId },
+          },
+          { sourceEventSeqs: [turnStart.seq, call.seq] },
+        ),
+        s.ev('step/start', { turn, step: 1 }),
+        ...refusal,
+      ]
+      // An allowance is consumed at the tool's effect intent. A refusal settles here.
+      if (snapshot.result?.reason === 'answered' && !allowed)
+        events.push(
+          ...domainDecisionEvents(
+            s,
+            snapshot,
+            toolDecisionSource(s, {
+              name,
+              toolUseId,
+              definitionFingerprint: persistedPolicy.definitionFingerprint,
+            }),
+          ),
+        )
+      return events
+    },
+    (cur, seq) => {
+      if (cur) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+      const op = newOpState(
+        {
+          turn,
+          lane: s.lane,
+          acceptedAt: new Date(s.d.clock()).toISOString(),
+          triggerSeq: seq,
+          presetName: s.preset.name,
+          profileHash: s.d.resolvedProfileHash,
+          depthLimit: s.preset.depthLimit,
+        },
+        seq,
+      )
+      return {
+        ...op,
+        step: 1,
+        latestAssistantSeq: assistant?.seq ?? null,
+        phase: {
+          kind: 'tools',
+          batch: {
+            assistantSeq,
+            calls: [continuedCall],
+          },
+        },
+      }
+    },
+    { batchParents: [[1, 0]], ...(check ? { commitCheck: check } : {}) },
+  )
 }
 
 /**
