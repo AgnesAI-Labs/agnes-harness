@@ -1248,8 +1248,23 @@ describe('history index synchronization', () => {
       // An unchanged second page can read the committed snapshot without taking the index write lock.
       using writer = new DatabaseSync(HistoryIndex.v2Path(dir))
       writer.exec('BEGIN IMMEDIATE')
-      const next = reader.search({ ...list, limit: 1, cursor: first.next })
+      const request = { ...list, limit: 1, cursor: first.next }
+      const next = reader.search(request)
       expect([...first.items, ...next.items].map((item) => item.sessionId).sort()).toEqual(['one', 'two'])
+      const query = vi.spyOn(HistoryIndex.prototype, 'query')
+      let cancelled = false
+      try {
+        reader.search(request, undefined, (phase) => {
+          if (phase === 'completed') {
+            expect(query).toHaveReturnedWith(next)
+            cancelled = true
+          } else if (cancelled) throw new HistoryIndexError('DENIED')
+        })
+        expect(cancelled).toBe(true)
+      } finally {
+        query.mockRestore()
+      }
+      expect(reader.search(request)).toEqual(next)
     }
     const stamp = sourceStamp(dir)
     renameSync(replacement, path)

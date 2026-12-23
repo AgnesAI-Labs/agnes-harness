@@ -129,7 +129,11 @@ export function createHistoryDirectoryReader(dataDir: string) {
   }
 
   return {
-    search(request: DirectoryQuery, authority?: LocalAuthority, check?: () => void): HistoryPage {
+    search(
+      request: DirectoryQuery,
+      authority?: LocalAuthority,
+      check?: (phase?: 'completed') => void,
+    ): HistoryPage {
       if (closed) throw new HistoryIndexError('INDEX')
       try {
         check?.()
@@ -154,10 +158,10 @@ export function createHistoryDirectoryReader(dataDir: string) {
         index.sync(dataDir, check)
         check?.()
         const page = readLocalDirectory(index, request, authority, check)
-        check?.()
+        check?.('completed')
         if (identity === undefined) retire()
         else if (directoryIdentity(dataDir, path) !== identity) throw new HistoryIndexError('DENIED')
-        check?.()
+        check?.('completed')
         return page
       } catch (error) {
         retire()

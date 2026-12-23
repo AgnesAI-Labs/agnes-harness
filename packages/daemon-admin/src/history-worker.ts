@@ -24,9 +24,15 @@ port.on('message', (request: HistoryRead | null) => {
   try {
     if ('view' in request || !Array.isArray(paths)) throw new HistoryIndexError('DENIED')
     const flag = new Int32Array(cancel)
-    const page = reader.search(input, { workspaces: paths }, () => {
+    const check = () => {
       if (Atomics.load(flag, 0)) throw new HistoryIndexError('DENIED')
+    }
+    check()
+    const page = reader.search(input, { workspaces: paths }, (phase) => {
+      // After a successful read, finish identity checks and discard cancelled pages without retiring the handle.
+      if (phase !== 'completed') check()
     })
+    check()
     port.postMessage({ id, page } satisfies HistoryReply)
   } catch (error) {
     const code = error instanceof HistoryIndexError ? error.code : 'INDEX'
