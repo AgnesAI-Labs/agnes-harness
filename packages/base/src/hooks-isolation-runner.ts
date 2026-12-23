@@ -26,6 +26,8 @@ type Bootstrap = {
 }
 
 let handlers = new Map<string, HookHandler<HookEvent>>()
+// On one Host connection, invocation IDs bind authority and capability IDs route overlapping replies.
+// Cancellation leaves capability waiters in place so a late Host reply can settle the original await.
 const invocations = new Map<string, AbortController>()
 const capabilityPending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>()
 const invocationScope = new AsyncLocalStorage<string>()
