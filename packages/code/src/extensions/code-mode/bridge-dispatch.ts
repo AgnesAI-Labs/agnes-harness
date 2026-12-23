@@ -79,12 +79,17 @@ export function bridgeDispatch(
         record(name, result.isError ? 'error' : 'ok')
         // details is UI-only; structured is the public machine-readable half when present.
         const structured = result.structured
-        // Path references are a side note for the loop; a script wants the tool's text.
-        const pathReferences =
-          typeof structured === 'object' &&
-          structured !== null &&
-          (structured as { schema?: unknown }).schema === TOOL_PATH_REFERENCES
-        if (structured !== undefined && !pathReferences) return structured
+        // Path references and a bare source observation (read, memory_recall) are side notes for
+        // the loop; a script wants the tool's text.
+        const fields =
+          typeof structured === 'object' && structured !== null && !Array.isArray(structured)
+            ? (structured as Record<string, unknown>)
+            : undefined
+        const sideNote =
+          fields !== undefined &&
+          (fields.schema === TOOL_PATH_REFERENCES ||
+            (Object.keys(fields).length === 1 && Object.hasOwn(fields, 'sourceObservation')))
+        if (structured !== undefined && !sideNote) return structured
         return result.content
           .filter((b) => b.type === 'text')
           .map((b) => b.text)

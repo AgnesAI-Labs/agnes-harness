@@ -314,6 +314,26 @@ it('returns the text of a search tool whose structured result lists only paths',
     result: { rows: 2 },
   })
 })
+it('returns the text of read and memory_recall, whose structured result is only a source observation', async () => {
+  const { bridge, ctx } = setup()
+  for (const [name, text] of [
+    ['read', '1\talpha\n2\tbeta'],
+    ['memory_recall', 'Agent memory. Revision: 3.'],
+  ] as const) {
+    ctx.tools.invoke = async () => ({
+      content: [{ type: 'text', text }],
+      structured: { sourceObservation: { captureComplete: true, viewComplete: true, version: 'sha256:1' } },
+    })
+    expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({ result: text })
+  }
+  ctx.tools.invoke = async () => ({
+    content: [{ type: 'text', text: 'x' }],
+    structured: { sourceObservation: { captureComplete: true, viewComplete: true }, rows: 2 },
+  })
+  expect(await bridge(request('bridge.tools.invoke', { name: 'custom', args: {} }))).toMatchObject({
+    result: { sourceObservation: { captureComplete: true, viewComplete: true }, rows: 2 },
+  })
+})
 it('falls back to public text when a tool has no structured result', async () => {
   const { bridge, ctx } = setup()
   ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: 'plain result' }] })
