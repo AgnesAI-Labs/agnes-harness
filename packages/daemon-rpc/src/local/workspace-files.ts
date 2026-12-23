@@ -9,11 +9,13 @@ import {
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
-  type BrowseSessionSource,
-  browseReadRequestId,
-  registerWorkspaceBrowseCancellation,
+  registerWorkspaceReadCancellation,
   type WorkspaceFileSession,
-} from './workspace-browse-cancellation.js'
+  type WorkspaceSessionSource,
+  workspaceReadMethods,
+  workspaceReadModes,
+  workspaceReadRequestId,
+} from './workspace-read-cancellation.js'
 
 export {
   compileIgnore,
@@ -23,7 +25,7 @@ export {
   parseGitPorcelain,
 } from '@agnes/worker-runtime'
 
-type SessionSource = BrowseSessionSource & {
+type SessionSource = WorkspaceSessionSource & {
   referenceFoldersBinding?: () => symbol | undefined
 }
 export function registerWorkspaceFiles(
@@ -98,7 +100,7 @@ export function registerWorkspaceFiles(
     request?.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     return {}
   })
-  const cancellableBrowse = registerWorkspaceBrowseCancellation(ep, cx, requireOwner)
+  const cancellableRead = registerWorkspaceReadCancellation(ep, cx, requireOwner)
   ep.register('_agnes/v1/session.workspace.changes', async (params, call) => {
     const p = params as {
       sessionId: string
@@ -112,18 +114,18 @@ export function registerWorkspaceFiles(
     const remote = session as unknown as { workspaceChanges?: (request: typeof input) => Promise<unknown> }
     return remote.workspaceChanges ? remote.workspaceChanges(input) : sessionWorkspaceChanges(session, input)
   })
-  for (const operation of ['list', 'browse', 'read'] as const) {
-    ep.register(`_agnes/v1/session.workspace.${operation}`, async (params, call) => {
+  for (const method of workspaceReadMethods) {
+    const { operation, browse } = workspaceReadModes[method]
+    ep.register(`_agnes/v1/${method}`, async (params, call) => {
       const p = params as { sessionId: string; path?: string }
-      requireOwner(`session.workspace.${operation}`, p.sessionId, call)
-      const requestId = operation === 'browse' ? browseReadRequestId(p.sessionId, call) : undefined
+      requireOwner(method, p.sessionId, call)
+      const requestId = workspaceReadRequestId(p.sessionId, call)
       const session = cx.registry.require(p.sessionId).session as WorkspaceFileSession
       if (requestId !== undefined)
-        return cancellableBrowse(session, p.sessionId, p.path ?? '', requestId, call)
-      const filesOperation = operation === 'browse' ? 'list' : operation
+        return cancellableRead(method, session, p.sessionId, p.path ?? '', requestId, call)
       return session.workspaceFiles
-        ? session.workspaceFiles(filesOperation, p.path ?? '', operation === 'browse')
-        : sessionWorkspaceFiles(session, filesOperation, p.path ?? '', operation === 'browse')
+        ? session.workspaceFiles(operation, p.path ?? '', browse)
+        : sessionWorkspaceFiles(session, operation, p.path ?? '', browse)
     })
   }
 }

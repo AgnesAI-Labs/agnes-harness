@@ -183,7 +183,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   const ledgerRead = o.profile.persistence === undefined ? o.sessionFactRead : undefined
   const cx: AgnesContext = {
     referenceFoldersBinding: () => state.pool.businessWorker()?.link.referenceFoldersBinding,
-    sessionReadCancellationBinding: () => state.pool.businessWorker()?.link.sessionReadCancellationBinding,
+    sessionReadCancellationWorker: () => state.pool.businessWorker()?.link,
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
       activationBarrier,

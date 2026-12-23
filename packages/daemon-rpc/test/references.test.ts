@@ -7,8 +7,15 @@ import { registerAcp } from '../src/local/methods/acp.js'
 import { type AgnesContext, registerAgnes } from '../src/local/methods/agnes.js'
 import { negotiateReferenceFolders, resolvePromptReferences } from '../src/local/references.js'
 import { registerWorkspaceFiles } from '../src/local/workspace-files.js'
+import { negotiateWorkspaceReadCancellation } from '../src/local/workspace-read-cancellation.js'
 
 const browseMethod = '_agnes/v1/session.workspace.browse'
+const workspaceMethods = [
+  'session.workspace.browse',
+  'session.workspace.list',
+  'session.workspace.read',
+] as const
+type WorkspaceOperation = 'browse' | 'list' | 'read'
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const unavailableRead = {
   error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
@@ -26,35 +33,46 @@ const listing = (path: string) => ({
   truncated: false,
   entries: [],
 })
+const file = (path: string) => ({
+  path,
+  observedAt: '2026-09-18T00:00:00.000Z',
+  revision: 'synthetic',
+  size: 4,
+  binary: false,
+  truncated: false,
+  text: 'note',
+})
 
-function workspaceBrowseRpc() {
+function workspaceReadRpc() {
   const connectors: LocalEndpoint[] = []
   const work = new Map<
     string,
     { signal: AbortSignal; complete: () => void; reject: (error: unknown) => void }
   >()
-  const worker = { binding: undefined as symbol | undefined }
+  const worker: { binding?: symbol; methods?: readonly string[] } = {}
   const owned = new Map<string, string>()
   const sessions = new Map<string, { session: HostSession }>()
-  const remote = (sessionId: string, binding: symbol | undefined) => {
+  const remote = (sessionId: string, binding: symbol | undefined, methods = worker.methods) => {
     const result = {
       sessionReadCancellationBinding: binding,
+      sessionReadCancellationMethods: methods,
       workspaceFiles: vi.fn(
         (
-          _operation: string,
+          operation: string,
           path: string,
           _browse: boolean,
           cancel?: { signal: AbortSignal; binding: symbol },
         ) => {
-          if (!cancel) return Promise.resolve(listing(path))
-          if (cancel.binding !== binding) throw new Error('Browse used a different worker binding')
+          const result = operation === 'read' ? file(path) : listing(path)
+          if (!cancel) return Promise.resolve(result)
+          if (cancel.binding !== binding) throw new Error('Read used a different worker binding')
           const key = JSON.stringify([sessionId, path])
           const signal = cancel.signal
           let abort: () => void
           return new Promise((resolve, reject) => {
             abort = () => reject(signal.reason)
             signal.addEventListener('abort', abort, { once: true })
-            work.set(key, { signal, complete: () => resolve(listing(path)), reject })
+            work.set(key, { signal, complete: () => resolve(result), reject })
           }).finally(() => {
             signal.removeEventListener('abort', abort)
             work.delete(key)
@@ -68,7 +86,7 @@ function workspaceBrowseRpc() {
   let nextId = 0
   const rpc = (ep: LocalEndpoint, method: string, params: object = {}, metadata?: JsonRpcRequest['_meta']) =>
     ep.handle({ jsonrpc: '2.0', id: ++nextId, method, params, ...(metadata ? { _meta: metadata } : {}) })
-  const connect = (principalId = 'owner') => {
+  const connect = (principalId = 'owner', legacy = false) => {
     const clock = () => 0
     const ep = new LocalEndpoint({ clock, principalId })
     connectors.push(ep)
@@ -94,7 +112,14 @@ function workspaceBrowseRpc() {
           return principalId === undefined ? undefined : { principalId }
         },
       },
-      sessionReadCancellationBinding: () => worker.binding,
+      ...(legacy
+        ? { sessionReadCancellationBinding: () => worker.binding }
+        : {
+            sessionReadCancellationWorker: () => ({
+              sessionReadCancellationBinding: worker.binding,
+              sessionReadCancellationMethods: worker.methods,
+            }),
+          }),
       agnesVersion: '0.0.0',
     } as unknown as AgnesContext
     const feeds = new Map()
@@ -112,14 +137,25 @@ function workspaceBrowseRpc() {
       rpc(ep, 'initialize', { protocolVersion: 1, _meta: { [META_KEY]: { clientId: 'same-label' } } }),
     browse: (ep: LocalEndpoint, sessionId: string, path: string, metadata?: JsonRpcRequest['_meta']) =>
       rpc(ep, browseMethod, { sessionId, path }, metadata),
-    read: (ep: LocalEndpoint, sessionId: string, path: string, requestId: string) =>
-      rpc(ep, browseMethod, { sessionId, path }, { [META_KEY]: { readRequestId: requestId } }),
+    read: (
+      ep: LocalEndpoint,
+      sessionId: string,
+      path: string,
+      requestId?: string,
+      operation: WorkspaceOperation = 'browse',
+    ) =>
+      rpc(
+        ep,
+        `_agnes/v1/session.workspace.${operation}`,
+        { sessionId, path },
+        requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
     list: (ep: LocalEndpoint) => rpc(ep, '_agnes/v1/apis.list'),
     cancel: (ep: LocalEndpoint, sessionId: string, requestId: string) =>
       rpc(ep, cancelReadMethod, { sessionId, requestId }),
     pending: (sessionId: string, path: string) => {
       const request = work.get(JSON.stringify([sessionId, path]))
-      if (!request) throw new Error(`No in-flight browse for ${sessionId} ${path}`)
+      if (!request) throw new Error(`No in-flight workspace read for ${sessionId} ${path}`)
       return request
     },
     work,
@@ -128,15 +164,17 @@ function workspaceBrowseRpc() {
 }
 
 it('negotiates browse cancellation on the admitted worker at initialize and preserves ordinary browse', async () => {
-  const f = workspaceBrowseRpc()
+  const f = workspaceReadRpc()
   const old = f.connect()
   try {
     f.owned.set('one', 'owner')
+    f.worker.methods = workspaceMethods
     expect(await f.initialize(old)).not.toHaveProperty(capability)
+    delete f.worker.methods
     const binding = Symbol()
     f.worker.binding = binding
     const remote = f.remote('one', binding)
-    const current = f.connect()
+    const current = f.connect('owner', true)
     expect.soft(await f.initialize(current)).toHaveProperty(capability, ['session.workspace.browse'])
     const family = (reply: unknown) =>
       (reply as { result: { families: Array<{ name: string; methods: string[] }> } }).result.families.find(
@@ -145,6 +183,10 @@ it('negotiates browse cancellation on the admitted worker at initialize and pres
     expect.soft(family(await f.list(current))).toContain(cancelReadMethod)
     expect.soft(family(await f.list(old))).not.toContain(cancelReadMethod)
     await expect.soft(f.read(old, 'one', 'old', 'id')).resolves.toMatchObject(unavailableRead)
+    for (const operation of ['list', 'read'] as const)
+      await expect
+        .soft(f.read(current, 'one', operation, 'legacy-id', operation))
+        .resolves.toMatchObject(unavailableRead)
     await expect(f.cancel(old, 'one', 'id')).resolves.toMatchObject(unavailableRead)
     await expect(f.initialize(old)).resolves.toMatchObject({
       error: { message: 'INVALID_REQUEST', data: { code: 'ALREADY_INITIALIZED' } },
@@ -166,7 +208,7 @@ it('negotiates browse cancellation on the admitted worker at initialize and pres
     await expect(f.cancel(current, 'one', 'id')).resolves.toMatchObject(unavailableRead)
     expect.soft(family(await f.list(current))).not.toContain(cancelReadMethod)
     expect.soft(nextRemote.workspaceFiles).not.toHaveBeenCalled()
-    const next = f.connect()
+    const next = f.connect('owner', true)
     expect.soft(await f.initialize(next)).toHaveProperty(capability, ['session.workspace.browse'])
     const pending = f.read(next, 'one', 'worker-switch', 'id')
     const pendingWork = f.pending('one', 'worker-switch')
@@ -182,37 +224,87 @@ it('negotiates browse cancellation on the admitted worker at initialize and pres
   }
 })
 
-it('cancels only the matching browse while A to B to A, other sessions and connections overlap', async () => {
-  const f = workspaceBrowseRpc()
+it.each(['list', 'read'] as const)(
+  'pins the %s offer to the connection and checks the session method',
+  async (operation) => {
+    const f = workspaceReadRpc()
+    const partial = f.connect()
+    const full = f.connect()
+    const other = operation === 'list' ? 'read' : 'list'
+    try {
+      const binding = Symbol()
+      const supported = ['session.workspace.browse', `session.workspace.${operation}`]
+      f.worker.binding = binding
+      f.worker.methods = [...supported, 'session.workspace.changes']
+      f.owned.set('one', 'owner')
+      expect(await f.initialize(partial)).toHaveProperty(capability, supported)
+
+      f.worker.methods = workspaceMethods
+      const remote = f.remote('one', binding, workspaceMethods)
+      expect(await f.initialize(full)).toHaveProperty(capability, workspaceMethods)
+      await expect(f.read(partial, 'one', 'not-negotiated', 'id', other)).resolves.toMatchObject(
+        unavailableRead,
+      )
+      const original = operation === 'read' ? file('ordinary') : listing('ordinary')
+      await expect(f.read(partial, 'one', 'ordinary', undefined, operation)).resolves.toHaveProperty(
+        'result',
+        original,
+      )
+      expect(remote.workspaceFiles.mock.calls).toEqual([[operation, 'ordinary', false]])
+
+      const chosen = f.read(partial, 'one', 'negotiated', 'id', operation)
+      f.pending('one', 'negotiated').complete()
+      await expect(chosen).resolves.toHaveProperty(
+        'result',
+        operation === 'read' ? file('negotiated') : listing('negotiated'),
+      )
+      const limited = f.remote('one', binding, ['session.workspace.browse'])
+      await expect(f.read(full, 'one', 'session-unsupported', 'id', operation)).resolves.toMatchObject(
+        unavailableRead,
+      )
+      expect(limited.workspaceFiles).not.toHaveBeenCalled()
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+it('cancels only the matching workspace read while A to B to A, other sessions and connections overlap', async () => {
+  const f = workspaceReadRpc()
   const first = f.connect()
   const second = f.connect()
   const stranger = f.connect('stranger')
   try {
     const binding = Symbol()
     f.worker.binding = binding
+    f.worker.methods = workspaceMethods
     for (const id of ['one', 'two', 'one\0r']) {
       f.owned.set(id, 'owner')
       f.remote(id, binding)
     }
     for (const ep of [first, second, stranger])
-      expect.soft(await f.initialize(ep)).toHaveProperty(capability, ['session.workspace.browse'])
-    const a1 = f.read(first, 'one', 'a', 'r\0id')
-    const a2 = f.read(second, 'one', 'other-connection', 'r\0id')
-    const other = f.read(first, 'two', 'other-session', 'r\0id')
+      expect(await f.initialize(ep)).toHaveProperty(capability, workspaceMethods)
+    const a1 = f.read(first, 'one', 'a', 'r\0id', 'read')
+    const a2 = f.read(second, 'one', 'other-connection', 'r\0id', 'list')
+    const other = f.read(first, 'two', 'other-session', 'r\0id', 'list')
     const separator = f.read(first, 'one\0r', 'separator', 'id')
     await expect.soft(f.cancel(stranger, 'one', 'r\0id')).resolves.toMatchObject(deniedRead)
-    await expect.soft(f.read(stranger, 'one', 'denied', 'id')).resolves.toMatchObject(deniedRead)
-    await expect.soft(f.read(first, 'one', 'duplicate', 'r\0id')).resolves.toMatchObject({
-      error: { message: 'INVALID_PARAMS' },
-    })
+    for (const operation of ['browse', 'list', 'read'] as const) {
+      await expect.soft(f.read(stranger, 'one', 'denied', 'id', operation)).resolves.toMatchObject({
+        error: { message: 'CAPABILITY_DENIED', data: { method: `session.workspace.${operation}` } },
+      })
+      await expect.soft(f.read(first, 'one', 'duplicate', 'r\0id', operation)).resolves.toMatchObject({
+        error: { message: 'INVALID_PARAMS' },
+      })
+    }
     await expect.soft(f.cancel(second, 'one', 'absent')).resolves.toHaveProperty('result', {})
-    const b = f.read(first, 'one', 'b', 'b')
+    const b = f.read(first, 'one', 'b', 'b', 'list')
     const original = f.pending('one', 'a')
     const cancellations = [f.cancel(first, 'one', 'r\0id'), f.cancel(first, 'one', 'r\0id')]
     for (const result of cancellations) await expect.soft(result).resolves.toHaveProperty('result', {})
     expect(original.signal.aborted).toBe(true)
     await expect(a1).resolves.toMatchObject(cancelledRead)
-    const a3 = f.read(first, 'one', 'a', 'a3')
+    const a3 = f.read(first, 'one', 'a', 'a3', 'read')
     await expect(f.cancel(first, 'one', 'b')).resolves.toHaveProperty('result', {})
     await expect(b).resolves.toMatchObject(cancelledRead)
     await expect(f.cancel(first, 'one', 'r\0id')).resolves.toHaveProperty('result', {})
@@ -226,76 +318,92 @@ it('cancels only the matching browse while A to B to A, other sessions and conne
       expect(pending.signal.aborted).toBe(false)
       pending.complete()
     }
-    for (const reply of [a2, other, separator, a3]) await expect(reply).resolves.toHaveProperty('result')
+    await expect(a2).resolves.toHaveProperty('result', listing('other-connection'))
+    await expect(other).resolves.toHaveProperty('result', listing('other-session'))
+    await expect(separator).resolves.toHaveProperty('result', listing('separator'))
+    await expect(a3).resolves.toHaveProperty('result', file('a'))
     expect(f.work.size).toBe(0)
   } finally {
     await f.close()
   }
 })
 
-it('drops late browse results after cancellation, owner revocation, session replacement and disconnect', async () => {
-  const f = workspaceBrowseRpc()
-  const first = f.connect()
-  try {
-    const binding = Symbol()
-    f.worker.binding = binding
-    f.remote('one', binding)
-    f.owned.set('one', 'owner')
-    await f.initialize(first)
-    const revoked = f.read(first, 'one', 'revoked', 'id')
-    const revokedWork = f.pending('one', 'revoked')
-    f.owned.set('one', 'new-owner')
-    await expect(f.cancel(first, 'one', 'id')).resolves.toMatchObject(deniedRead)
-    expect(revokedWork.signal.aborted).toBe(false)
-    revokedWork.complete()
-    await expect(revoked).resolves.toMatchObject(deniedRead)
+it.each(['browse', 'list', 'read'] as const)(
+  'drops late %s results after cancellation, owner revocation, session replacement and disconnect',
+  async (operation) => {
+    const f = workspaceReadRpc()
+    const first = f.connect()
+    const read = (ep: LocalEndpoint, path: string) => f.read(ep, 'one', path, 'id', operation)
+    try {
+      const binding = Symbol()
+      f.worker.binding = binding
+      f.worker.methods = workspaceMethods
+      f.remote('one', binding)
+      f.owned.set('one', 'owner')
+      await f.initialize(first)
+      const revoked = read(first, 'revoked')
+      const revokedWork = f.pending('one', 'revoked')
+      f.owned.set('one', 'new-owner')
+      await expect(f.cancel(first, 'one', 'id')).resolves.toMatchObject(deniedRead)
+      expect(revokedWork.signal.aborted).toBe(false)
+      revokedWork.complete()
+      await expect(revoked).resolves.toMatchObject({
+        error: { message: 'CAPABILITY_DENIED', data: { method: `session.workspace.${operation}` } },
+      })
 
-    f.owned.set('one', 'owner')
-    const replaced = f.read(first, 'one', 'replaced', 'id')
-    const replacedWork = f.pending('one', 'replaced')
-    f.remote('one', binding)
-    await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
-    expect(replacedWork.signal.aborted).toBe(false)
-    replacedWork.complete()
-    await expect(replaced).resolves.toMatchObject(deniedRead)
+      f.owned.set('one', 'owner')
+      const replaced = read(first, 'replaced')
+      const replacedWork = f.pending('one', 'replaced')
+      f.remote('one', binding)
+      await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
+      expect(replacedWork.signal.aborted).toBe(false)
+      replacedWork.complete()
+      await expect(replaced).resolves.toMatchObject(deniedRead)
 
-    const rejected = f.read(first, 'one', 'worker-refusal', 'id')
-    f.pending('one', 'worker-refusal').reject(rpcError('SEMANTIC_REJECTED', { code: 'WORKER_REFUSED' }))
-    await expect(rejected).resolves.toMatchObject({ error: { data: { code: 'WORKER_REFUSED' } } })
-    const racing = f.read(first, 'one', 'racing', 'id')
-    f.pending('one', 'racing').complete()
-    await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
-    await expect(racing).resolves.toMatchObject(cancelledRead)
+      const rejected = read(first, 'worker-refusal')
+      f.pending('one', 'worker-refusal').reject(rpcError('SEMANTIC_REJECTED', { code: 'WORKER_REFUSED' }))
+      await expect(rejected).resolves.toMatchObject({ error: { data: { code: 'WORKER_REFUSED' } } })
+      const racing = read(first, 'racing')
+      f.pending('one', 'racing').complete()
+      await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
+      await expect(racing).resolves.toMatchObject(cancelledRead)
 
-    const sent = f.read(first, 'one', 'in-flight-result', 'id')
-    f.pending('one', 'in-flight-result').complete()
-    const reply = await sent
-    if (!reply) throw new Error('Expected browse reply')
-    expect(reply).toHaveProperty('result')
-    f.owned.set('one', 'new-owner')
-    expect(first.beforeSend(reply)).toMatchObject(deniedRead)
-    f.owned.set('one', 'owner')
-    f.worker.binding = Symbol()
-    expect(first.beforeSend(reply)).toMatchObject(deniedRead)
-    f.worker.binding = binding
+      const sent = read(first, 'in-flight-result')
+      f.pending('one', 'in-flight-result').complete()
+      const reply = await sent
+      if (!reply) throw new Error('Expected workspace read reply')
+      expect(reply).toHaveProperty('result')
+      f.owned.set('one', 'new-owner')
+      expect(first.beforeSend(reply)).toMatchObject(deniedRead)
+      f.owned.set('one', 'owner')
+      f.worker.binding = Symbol()
+      expect(first.beforeSend(reply)).toMatchObject(deniedRead)
+      f.worker.binding = binding
 
-    const disconnected = f.read(first, 'one', 'disconnected', 'id')
-    const disconnectedWork = f.pending('one', 'disconnected')
-    const reconnected = f.connect()
-    await f.initialize(reconnected)
-    const fresh = f.read(reconnected, 'one', 'reconnected', 'id')
-    await first.close()
-    expect(disconnectedWork.signal.aborted).toBe(true)
-    await expect(disconnected).resolves.toHaveProperty('error')
-    const freshWork = f.pending('one', 'reconnected')
-    expect(freshWork.signal.aborted).toBe(false)
-    freshWork.complete()
-    await expect(fresh).resolves.toHaveProperty('result', listing('reconnected'))
-    expect(f.work.size).toBe(0)
-  } finally {
-    await f.close()
-  }
-})
+      const disconnected = read(first, 'disconnected')
+      const disconnectedWork = f.pending('one', 'disconnected')
+      f.worker.binding = Symbol()
+      f.remote('one', f.worker.binding)
+      const reconnected = f.connect()
+      await f.initialize(reconnected)
+      const fresh = read(reconnected, 'reconnected')
+      await expect(f.cancel(first, 'one', 'id')).resolves.toMatchObject(unavailableRead)
+      await first.close()
+      expect(disconnectedWork.signal.aborted).toBe(true)
+      await expect(disconnected).resolves.toHaveProperty('error')
+      const freshWork = f.pending('one', 'reconnected')
+      expect(freshWork.signal.aborted).toBe(false)
+      freshWork.complete()
+      await expect(fresh).resolves.toHaveProperty(
+        'result',
+        operation === 'read' ? file('reconnected') : listing('reconnected'),
+      )
+      expect(f.work.size).toBe(0)
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 it('accepts only locators, refuses forged receipts and does not enqueue resolved data after cancellation', async () => {
   const receipt: ContentBlock = {
@@ -482,19 +590,25 @@ it.each([
 
 it('cancels only the matching session reference request', async () => {
   const binding = Symbol()
+  const workspaceCapability = {
+    sessionReadCancellationBinding: binding,
+    sessionReadCancellationMethods: ['session.workspace.browse', 'session.workspace.list'] as const,
+  }
+  const workspaceCancellation = { sessionReadCancellationWorker: () => workspaceCapability }
   const signals = new Map<string, AbortSignal>()
   const replies = new Map<string, (value: unknown) => void>()
   const listings: Array<{ operation: string; path: string; browse: boolean }> = []
   const session = (id: string) =>
     ({
+      ...workspaceCapability,
       referenceFoldersBinding: binding,
       references: (_operation: string, input: unknown, signal: AbortSignal) => {
         const key = typeof input === 'string' ? input : id
         signals.set(key, signal)
         return new Promise((resolve) => replies.set(key, resolve))
       },
-      workspaceFiles: (operation: string, path: string, browse: boolean) => {
-        listings.push({ operation, path, browse })
+      workspaceFiles: (operation: string, path: string, browse: boolean, cancellation?: unknown) => {
+        if (!cancellation) listings.push({ operation, path, browse })
         return Promise.resolve({
           path,
           observedAt: new Date().toISOString(),
@@ -519,6 +633,7 @@ it('cancels only the matching session reference request', async () => {
     registerWorkspaceFiles(
       ep,
       {
+        ...workspaceCancellation,
         referenceFoldersBinding: () => binding,
         registry: {
           get: (id) => {
@@ -567,14 +682,25 @@ it('cancels only the matching session reference request', async () => {
   await expect(cancelRead(6, { ...cancelParams, runId: 'same' })).resolves.toMatchObject({
     error: { message: 'INVALID_PARAMS' },
   })
+  negotiateWorkspaceReadCancellation(ep.conn, workspaceCancellation)
+  const workspace = (id: number) =>
+    ep.handle({
+      ...request(id, '_agnes/v1/session.workspace.list', { sessionId: 'one', path: 'src' }),
+      _meta: { [META_KEY]: { readRequestId: cancelParams.requestId } },
+    })
+  const cancelledWorkspace = workspace(12)
+  await expect(cancelRead(13, cancelParams)).resolves.toHaveProperty('result', {})
+  await expect(cancelledWorkspace).resolves.toMatchObject(cancelledRead)
   expect(signals.get('one')?.aborted).toBe(false)
   expect(listings).toEqual([])
   denyCancel = true
   await expect(ep.handle(request(7, cancelMethod, cancelParams))).resolves.toMatchObject(deniedRead)
   expect(signals.get('one')?.aborted).toBe(false)
   denyCancel = false
+  const completedWorkspace = workspace(14)
   await expect(ep.handle(request(8, cancelMethod, cancelParams))).resolves.toHaveProperty('result', {})
   expect(signals.get('one')?.aborted).toBe(true)
+  await expect(completedWorkspace).resolves.toMatchObject({ result: { path: 'src', entries: [] } })
   replies.get('one')?.({
     items: [],
     truncated: false,

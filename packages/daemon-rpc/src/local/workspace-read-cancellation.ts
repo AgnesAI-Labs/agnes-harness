@@ -1,0 +1,177 @@
+import type { CallContext, ConnectionState, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import type { HostSession } from '@agnes/host'
+import { META_KEY, rpcError, type SessionReadCancelParams, toRpcError, validateMethod } from '@agnes/protocol'
+
+export const sessionReadCancelMethod = '_agnes/v1/session.read.cancel'
+const browseMethod = 'session.workspace.browse'
+export const workspaceReadModes = {
+  [browseMethod]: { operation: 'list', browse: true },
+  'session.workspace.list': { operation: 'list', browse: false },
+  'session.workspace.read': { operation: 'read', browse: false },
+} as const
+type WorkspaceReadMethod = keyof typeof workspaceReadModes
+export const workspaceReadMethods = Object.keys(workspaceReadModes) as readonly WorkspaceReadMethod[]
+
+type WorkspaceReadCapability = {
+  readonly sessionReadCancellationBinding?: symbol | undefined
+  readonly sessionReadCancellationMethods?: readonly WorkspaceReadMethod[] | undefined
+}
+
+export type WorkspaceReadCancellationSource = {
+  /** The currently admitted business worker that supplies the binding and its method offer. */
+  sessionReadCancellationWorker?: () => WorkspaceReadCapability | undefined
+  /** Compatibility for symbol-only sources that support browse. */
+  sessionReadCancellationBinding?: () => symbol | undefined
+}
+
+const negotiated = new WeakMap<
+  ConnectionState,
+  { binding: symbol; methods: readonly WorkspaceReadMethod[] }
+>()
+const unavailable = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+
+function currentWorker(cx: WorkspaceReadCancellationSource): WorkspaceReadCapability | undefined {
+  return cx.sessionReadCancellationWorker
+    ? cx.sessionReadCancellationWorker()
+    : { sessionReadCancellationBinding: cx.sessionReadCancellationBinding?.() }
+}
+
+/** The authenticated initialize handshake pins capability to the admitted worker for this connection. */
+export function negotiateWorkspaceReadCancellation(
+  conn: ConnectionState,
+  cx: WorkspaceReadCancellationSource,
+) {
+  const worker = currentWorker(cx)
+  const binding = worker?.sessionReadCancellationBinding
+  if (!worker || binding === undefined) return {}
+  // A legacy symbol-only source covers browse. Expansion requires explicit method support.
+  const offered: readonly WorkspaceReadMethod[] = worker.sessionReadCancellationMethods ?? [browseMethod]
+  const methods = workspaceReadMethods.filter((method) => offered.includes(method))
+  if (methods.length === 0) return {}
+  negotiated.set(conn, { binding, methods })
+  return { sessionReadCancellation: [...methods] }
+}
+
+export function negotiatedReadBinding(
+  conn: ConnectionState,
+  cx: WorkspaceReadCancellationSource,
+  method?: WorkspaceReadMethod,
+) {
+  const grant = negotiated.get(conn)
+  if (!grant || (method !== undefined && !grant.methods.includes(method))) return undefined
+  return grant.binding === currentWorker(cx)?.sessionReadCancellationBinding ? grant.binding : undefined
+}
+
+export function workspaceReadRequestId(sessionId: string, call: CallContext): string | undefined {
+  const pocket = call.metadata?.[META_KEY]
+  if (!pocket || typeof pocket !== 'object' || !Object.hasOwn(pocket, 'readRequestId')) return undefined
+  const { readRequestId: requestId } = pocket as { readRequestId: unknown }
+  const validation = validateMethod(sessionReadCancelMethod, 'params', { sessionId, requestId })
+  if (!validation.ok) throw toRpcError(validation.errors)
+  return requestId as string
+}
+
+export type WorkspaceFileSession = HostSession &
+  WorkspaceReadCapability & {
+    workspaceFiles?: (
+      operation: 'list' | 'read',
+      path: string,
+      browse?: boolean,
+      cancellation?: { signal: AbortSignal; binding: symbol },
+    ) => Promise<unknown>
+  }
+
+function supportsRead(session: WorkspaceFileSession, binding: symbol, method: WorkspaceReadMethod): boolean {
+  return (
+    session.sessionReadCancellationBinding === binding &&
+    (session.sessionReadCancellationMethods?.includes(method) ?? method === browseMethod)
+  )
+}
+
+type ActiveRead = {
+  session: WorkspaceFileSession
+  binding: symbol
+  method: WorkspaceReadMethod
+  controller: AbortController
+}
+type OwnerCheck = (method: string, sessionId: string, call: CallContext) => void
+export type WorkspaceSessionSource = WorkspaceReadCancellationSource & {
+  registry: {
+    get(sessionId: string): { session: HostSession } | undefined
+    require(sessionId: string): { session: HostSession }
+  }
+}
+
+export function registerWorkspaceReadCancellation(
+  ep: LocalEndpoint,
+  cx: WorkspaceSessionSource,
+  requireOwner: OwnerCheck,
+) {
+  const active = new WeakMap<ConnectionState, Map<string, Map<string, ActiveRead>>>()
+  const requireBinding = (conn: ConnectionState, method?: WorkspaceReadMethod): symbol => {
+    const binding = negotiatedReadBinding(conn, cx, method)
+    if (binding === undefined) throw unavailable()
+    return binding
+  }
+
+  ep.register(sessionReadCancelMethod, async (params, call) => {
+    const { sessionId, requestId } = params as SessionReadCancelParams
+    requireOwner('session.read.cancel', sessionId, call)
+    const binding = requireBinding(call.conn)
+    const request = active.get(call.conn)?.get(sessionId)?.get(requestId)
+    if (
+      request?.binding === binding &&
+      cx.registry.get(sessionId)?.session === request.session &&
+      supportsRead(request.session, binding, request.method)
+    ) {
+      requireOwner(request.method, sessionId, call)
+      request.controller.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
+    }
+    return {}
+  })
+
+  return async (
+    method: WorkspaceReadMethod,
+    session: WorkspaceFileSession,
+    sessionId: string,
+    path: string,
+    requestId: string,
+    call: CallContext,
+  ) => {
+    const binding = requireBinding(call.conn, method)
+    if (!supportsRead(session, binding, method) || typeof session.workspaceFiles !== 'function')
+      throw unavailable()
+    call.signal.throwIfAborted()
+
+    const sessions = active.get(call.conn) ?? new Map<string, Map<string, ActiveRead>>()
+    const requests = sessions.get(sessionId) ?? new Map<string, ActiveRead>()
+    if (requests.has(requestId))
+      throw rpcError('INVALID_PARAMS', { reason: 'Duplicate active session read request ID.' })
+
+    const controller = new AbortController()
+    const signal = AbortSignal.any([call.signal, controller.signal])
+    const verify = () => {
+      signal.throwIfAborted()
+      requireOwner(method, sessionId, call)
+      if (cx.registry.require(sessionId).session !== session)
+        throw rpcError('CAPABILITY_DENIED', { method, sessionId })
+      if (requireBinding(call.conn, method) !== binding || !supportsRead(session, binding, method))
+        throw unavailable()
+    }
+
+    active.set(call.conn, sessions)
+    sessions.set(sessionId, requests)
+    requests.set(requestId, { session, binding, method, controller })
+    try {
+      const { operation, browse } = workspaceReadModes[method]
+      const result = await session.workspaceFiles(operation, path, browse, { signal, binding })
+      verify()
+      call.beforeRespond?.(verify)
+      return result
+    } finally {
+      requests.delete(requestId)
+      if (requests.size === 0) sessions.delete(sessionId)
+      if (sessions.size === 0) active.delete(call.conn)
+    }
+  }
+}

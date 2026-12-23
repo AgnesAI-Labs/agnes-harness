@@ -77,11 +77,8 @@ import { approvalActor, notifyApprovalConnectionAttached, type SourceApprovalVer
 import { resolvePromptReferences } from '../references.js'
 import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
 import { submitCommand } from '../submit-command.js'
-import {
-  currentBrowseCancellationBinding,
-  sessionReadCancelMethod,
-} from '../workspace-browse-cancellation.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
+import { negotiatedReadBinding, sessionReadCancelMethod } from '../workspace-read-cancellation.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
 import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
@@ -635,7 +632,7 @@ export function mapCore(e: unknown): never {
 /** Exported so both branches of every predicate are reachable from a table-driven test. */
 export function apisFamilies(
   cx: AgnesContext,
-  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & { browseCancellation?: boolean } = cx,
+  identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & { workspaceReadCancellation?: boolean } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
   const merged = new Map<string, Family>()
@@ -647,7 +644,7 @@ export function apisFamilies(
     if (m) m.methods.push(...f.methods)
     else merged.set(f.name, { name: f.name, methods: [...f.methods], guidance: f.guidance })
   }
-  if (identity.browseCancellation) merged.get('session')?.methods.push(sessionReadCancelMethod)
+  if (identity.workspaceReadCancellation) merged.get('session')?.methods.push(sessionReadCancelMethod)
   return [...merged.values()]
 }
 
@@ -1919,8 +1916,7 @@ export function registerAgnes(
       families: apisFamilies(cx, {
         authKind: c.conn.authKind ?? 'jwt',
         credentialKind: c.conn.credentialKind ?? 'jwt',
-        browseCancellation:
-          currentBrowseCancellationBinding(c.conn, cx.sessionReadCancellationBinding?.()) !== undefined,
+        workspaceReadCancellation: negotiatedReadBinding(c.conn, cx) !== undefined,
       }),
     }
   })
