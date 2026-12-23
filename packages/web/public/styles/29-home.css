@@ -290,6 +290,12 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s24);
   }
+  .refinement-settings .agnes-settings-item-copy {
+    gap: var(--s4);
+  }
+  .refinement-settings .agnes-settings-item-description {
+    font-size: var(--font-size-xs);
+  }
   .refinement-settings .agnes-settings-note {
     margin-block: 0;
     padding: var(--s8) var(--s16);

@@ -165,12 +165,37 @@
   .agent-feed {
     display: block;
     columns: 16.875rem;
-    column-gap: var(--s12);
+    column-gap: var(--s16);
     margin-block-start: var(--s16);
   }
   .agent-feed > .agent-card {
     break-inside: avoid;
-    margin: 0 0 var(--s12);
+    margin: 0 0 var(--s16);
+    border: 0;
+    border-radius: var(--radius-2xl);
+    box-shadow: none;
+  }
+  .agent-feed > .agent-card:hover {
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  .agent-feed .agent-tile {
+    width: 2.25rem;
+    height: 2.25rem;
+    border: 0;
+    border-radius: var(--radius-tile);
+    color: var(--agnes-icon-secondary);
+  }
+  .agent-card-general .agent-card-heading {
+    gap: var(--s4);
+  }
+  .agent-card-general .agh-disclosure-summary {
+    font-weight: var(--font-weight-regular);
+  }
+  .agent-card-general .agent-running-mode-select {
+    --ant-font-size: var(--font-size-sm);
+    --ant-control-height: var(--control-height-form);
+    font-weight: var(--font-weight-regular);
   }
   /* When only one agent is shown, render a calm full-width horizontal row instead of a narrow corner stub. */
   .agent-feed[data-single="true"] {
@@ -181,10 +206,10 @@
   .agent-feed[data-single="true"] > .agent-card {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: var(--s24);
+    column-gap: var(--s12);
     row-gap: var(--s8);
     align-items: center;
-    padding: var(--s20);
+    padding: var(--s16);
   }
   .agent-feed[data-single="true"] > .agent-card > :not(footer) {
     grid-column: 1;
@@ -197,11 +222,15 @@
     align-self: center;
     justify-content: flex-end;
   }
+  .agent-feed[data-single="true"] > .agent-card-general > footer {
+    grid-row: 1;
+  }
   @media (max-width: 640px) {
     .agent-feed[data-single="true"] > .agent-card {
       grid-template-columns: minmax(0, 1fr);
     }
-    .agent-feed[data-single="true"] > .agent-card > footer {
+    .agent-feed[data-single="true"] > .agent-card > footer,
+    .agent-feed[data-single="true"] > .agent-card-general > footer {
       grid-column: 1;
       grid-row: auto;
       padding-top: var(--s8);

@@ -124,13 +124,15 @@
     gap: var(--s28);
     overflow-x: clip;
   }
-  /* Keep the plugin search affordance at the trailing edge without overlapping its text. */
+  /* Keep catalog search icons at the trailing edge without overlapping the query. */
+  .agents-search .agh-search-bar-field > svg,
   .plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > svg {
     inset-inline-start: auto;
     inset-inline-end: var(--s12);
     width: var(--s16);
     height: var(--s16);
   }
+  .agents-search .agh-search-bar-field > input,
   .plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > input {
     padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16));
     border-radius: var(--radius-pill);

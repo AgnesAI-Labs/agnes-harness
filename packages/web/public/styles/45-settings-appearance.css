@@ -113,11 +113,13 @@
   }
 
   /* Use the same text hierarchy as the models pane throughout the dialog. */
+  .refinement-settings .agnes-settings-block-label > h3,
   #config .settings-shell .agnes-settings-block-label > h3 {
     color: var(--agnes-text-tertiary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
   }
+  .refinement-settings .agnes-settings-item-label,
   #config .settings-shell .agnes-settings-item-label {
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);

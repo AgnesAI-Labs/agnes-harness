@@ -54,7 +54,7 @@ Within an assistant reply, leave 20px from the identity row to the body and 20px
 
 Marketplace gallery cards use **16px padding on all four sides** and **16px horizontal/vertical grid gaps** (`--s16`). This applies to both native and community gallery cards through the shared card class. Keep the 28px separation between independent page sections distinct from card-grid spacing.
 
-Plugin-page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars; shared search-field semantics and responsive wrapping stay intact.
+Plugin and Agent page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars and the Agents page search; shared search-field semantics and responsive wrapping stay intact.
 
 In marketplace card footers, capability and version labels use 12px text. A localized colon follows the capability label when present. Capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
 
@@ -179,7 +179,9 @@ Use `--font-sans` for interface copy. macOS uses San Francisco for English and P
 | 10px | Regular (400) | Account plan indicator and smallest badges |
 
 Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
-Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography.
+Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography. The Agents page uses 16px card padding and spacing, 24px card corners, and semantic theme colors. The General Assistant groups its title and description with a 4px gap. Its running-mode selector uses the shared 32px desktop form height and 13px regular text.
+
+The RSI page uses 24px between settings groups. Group headings and setting labels use 13px regular text. Row descriptions use 12px text with a 4px gap below the label.
 
 ## Documented native exceptions and acceptance
 

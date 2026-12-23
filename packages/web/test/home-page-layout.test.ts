@@ -74,13 +74,15 @@ describe('home page layout', () => {
     expect(ruleBody('.sidebar-section-heading')).toContain('gap: var(--s4)')
   })
 
-  it('keeps the plugin search icon 12px inside the trailing edge', () => {
-    expect(
-      ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > svg'),
-    ).toContain('inset-inline-end: var(--s12)')
-    expect(
-      ruleBody('.plugins-page-panel [data-testid="plugin-toolbar"] .agh-search-bar-field > input'),
-    ).toContain('padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16))')
+  it('shares pill search geometry across plugins and agents', () => {
+    for (const toolbar of ['.plugins-page-panel [data-testid="plugin-toolbar"]', '.agents-search']) {
+      expect(ruleBody(`${toolbar} .agh-search-bar-field > svg`)).toContain(
+        'inset-inline-end: var(--s12)',
+      )
+      const input = ruleBody(`${toolbar} .agh-search-bar-field > input`)
+      expect(input).toContain('padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16))')
+      expect(input).toContain('border-radius: var(--radius-pill)')
+    }
   })
 
   it('uses 4px gaps around marketplace version metadata', () => {
@@ -134,6 +136,9 @@ describe('home page layout', () => {
 
   it('shares typography across content page headings and across agent and marketplace cards', () => {
     expect(ruleBody('.home-page-heading h1')).toContain('font-size: var(--font-size-xl)')
+    const runningMode = ruleBody('.agent-card-general .agent-running-mode-select')
+    expect(runningMode).toContain('--ant-font-size: var(--font-size-sm)')
+    expect(runningMode).toContain('--ant-control-height: var(--control-height-form)')
     const title = rules().find(
       ({ selectors }) =>
         selectors.includes('.agent-card-heading > h3') &&
