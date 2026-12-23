@@ -1,11 +1,14 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { MAX_FRAME_BYTES } from '@agnes/protocol'
+import { MAX_FRAME_BYTES, META_KEY, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import { WebSocketServer } from 'ws'
 import { ProtocolViolation, TransportClosed } from '../src/errors.js'
+import { createClient } from '../src/index.node.js'
+import { memoryJournal } from '../src/journal.js'
 import { RpcConnection } from '../src/rpc.js'
-import type { CloseInfo, Transport } from '../src/transport/types.js'
+import { Session } from '../src/session.js'
+import type { CloseInfo, JsonRpcRequest, Transport } from '../src/transport/types.js'
 import { wsTransport as browserTransport } from '../src/transport/ws.js'
 import { wsTransport } from '../src/transport/ws.node.js'
 
@@ -27,6 +30,149 @@ async function server() {
   if (!address || typeof address === 'string') throw new Error('missing test socket')
   return { wss, url: `ws://127.0.0.1:${address.port}` }
 }
+
+const browseMethod = '_agnes/v1/session.workspace.browse'
+const cancelReadMethod = '_agnes/v1/session.read.cancel'
+const browseResult = {
+  path: '',
+  observedAt: '2026-01-01T00:00:00.000Z',
+  revision: 'test',
+  gitStatus: 'unavailable',
+  truncated: false,
+  entries: [],
+}
+
+it.each([
+  { advertised: undefined, signal: true },
+  { advertised: 'session.workspace.browse', signal: true },
+  { advertised: ['session.workspace.list'], signal: true },
+  { advertised: [null, 'session.workspace.browse'], signal: true },
+  { advertised: ['session.workspace.browse'], signal: false },
+])('keeps the ordinary workspace browse frame for $advertised with signal $signal', async (options) => {
+  const s = await server()
+  const frames: string[] = []
+  s.wss.on('connection', (socket) =>
+    socket.on('message', (raw) => {
+      const frame = raw.toString()
+      const request = JSON.parse(frame) as JsonRpcRequest
+      frames.push(frame)
+      const result =
+        request.method === 'initialize'
+          ? {
+              protocolVersion: 1,
+              agentCapabilities: { _meta: { [META_KEY]: { sessionReadCancellation: options.advertised } } },
+            }
+          : browseResult
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }))
+    }),
+  )
+  const client = createClient({ transport: { kind: 'ws', url: s.url }, journal: memoryJournal() })
+  cleanup.push(() => client.close())
+  const session = new Session(client, 's')
+  const controller = new AbortController()
+  await expect(
+    session.workspaceBrowse('', options.signal ? { signal: controller.signal } : {}),
+  ).resolves.toEqual(browseResult)
+  controller.abort()
+  await session.workspaceBrowse()
+  expect(frames.slice(1)).toEqual(
+    [2, 3].map((id) =>
+      JSON.stringify({ jsonrpc: '2.0', id, method: browseMethod, params: { sessionId: 's' } }),
+    ),
+  )
+})
+
+it('sends a scoped cancellation for only the abandoned browse in a concurrent A → B → A', async () => {
+  const s = await server()
+  const reads: JsonRpcRequest[] = []
+  const cancellations: JsonRpcRequest[] = []
+  const refused = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+  let firstSent!: () => void
+  let cancelSent!: () => void
+  const firstReceived = new Promise<void>((resolve) => {
+    firstSent = resolve
+  })
+  const cancelReceived = new Promise<void>((resolve) => {
+    cancelSent = resolve
+  })
+  s.wss.on('connection', (socket) =>
+    socket.on('message', (raw) => {
+      const request = JSON.parse(raw.toString()) as JsonRpcRequest
+      const reply = (id: JsonRpcRequest['id'], body: object) =>
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...body }))
+      if (request.method === 'initialize') {
+        reply(request.id, {
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {
+              _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.browse'] } },
+            },
+          },
+        })
+      } else if (request.method === cancelReadMethod) {
+        cancellations.push(request)
+        reply(request.id, { error: refused })
+        cancelSent()
+      } else {
+        reads.push(request)
+        if (reads.length === 1) firstSent()
+        if (reads.length === 3) {
+          for (const read of reads) reply(read.id, { result: browseResult })
+        }
+        if (reads.length === 4) reply(request.id, { error: refused })
+        if (reads.length === 5) reply(request.id, { result: browseResult })
+      }
+    }),
+  )
+  const client = createClient({ transport: { kind: 'ws', url: s.url }, journal: memoryJournal() })
+  cleanup.push(() => client.close())
+  const session = new Session(client, 's')
+  const first = new AbortController()
+  const middle = new AbortController()
+  const last = new AbortController()
+  const rejected = new AbortController()
+  const abandoned = session.workspaceBrowse('A', { signal: first.signal })
+  const reason = { selection: 'B' }
+  const aborted = expect(abandoned).rejects.toBe(reason)
+  await firstReceived
+  const b = session.workspaceBrowse('B', { signal: middle.signal })
+  first.abort(reason)
+  const a = session.workspaceBrowse('A', { signal: last.signal })
+  await aborted
+  first.abort()
+  await expect(Promise.all([b, a])).resolves.toEqual([browseResult, browseResult])
+  const readId = (read: JsonRpcRequest | undefined) =>
+    (read?._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
+  expect(reads).toEqual(
+    ['A', 'B', 'A'].map((path) => ({
+      jsonrpc: '2.0',
+      id: expect.any(Number),
+      method: browseMethod,
+      params: { sessionId: 's', path },
+      _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+    })),
+  )
+  expect(new Set(reads.map(readId)).size).toBe(3)
+  await cancelReceived
+  middle.abort()
+  last.abort()
+  await expect(session.workspaceBrowse('refused', { signal: rejected.signal })).rejects.toMatchObject({
+    code: refused.code,
+    data: refused.data,
+  })
+  rejected.abort()
+  await expect(session.workspaceBrowse()).resolves.toEqual(browseResult)
+  expect(cancellations).toEqual([
+    {
+      jsonrpc: '2.0',
+      id: expect.any(Number),
+      method: cancelReadMethod,
+      params: { sessionId: 's', requestId: readId(reads[0]) },
+    },
+  ])
+  expect(reads).toHaveLength(5)
+})
+
 it('round-trips text JSON and rejects pending RPC on actual peer termination', async () => {
   const s = await server()
   s.wss.on('connection', (socket) =>

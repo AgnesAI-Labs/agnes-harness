@@ -8,6 +8,7 @@ import type { Client } from './client.js'
 import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed, Unsupported } from './errors.js'
 import { untilAborted } from './initialize-wait.js'
+import { callCancellableSessionRead } from './session-read-cancellation.js'
 
 export type ReferenceSearchOptions = { signal?: AbortSignal; includeFolders?: true }
 
@@ -19,12 +20,12 @@ export function listSessionWorkspace(
   browse: boolean,
   signal?: AbortSignal,
 ): Promise<SessionWorkspaceListResult> {
+  const params = { sessionId, ...(path ? { path } : {}) }
+  if (browse && signal)
+    return callCancellableSessionRead(client, '_agnes/v1/session.workspace.browse', params, signal)
   return client.call<SessionWorkspaceListResult>(
     browse ? '_agnes/v1/session.workspace.browse' : '_agnes/v1/session.workspace.list',
-    {
-      sessionId,
-      ...(path ? { path } : {}),
-    },
+    params,
     signal ? { signal } : {},
   )
 }

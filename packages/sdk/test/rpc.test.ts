@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { JsonRpcError, RequestTimeout, TransportClosed } from '../src/errors.js'
 import { RpcConnection } from '../src/rpc.js'
+import { abortSessionRead, type SessionReadRpcOptions } from '../src/session-read-cancellation.js'
 import type {
   JsonRpcId,
   JsonRpcMessage,
@@ -109,15 +110,16 @@ describe('RpcConnection', () => {
   })
 
   it('times out requests and honours null timeout', async () => {
-    const ft = fakeTransport(() => {})
+    const ft = recording()
     const c = new RpcConnection(ft.factory, { requestTimeoutMs: 20 })
     await c.connect()
     // Attach the catch before advancing the clock. A promise rejected inside a fake-timer tick
     // with no rejection handler yet is reported as an unhandled rejection, which fails the run
     // even though the assertion below would pass.
-    const timed = c.request('x', {}).catch((e: unknown) => e)
+    const timed = c.request('x', {}, { signal: new AbortController().signal }).catch((e: unknown) => e)
     await vi.advanceTimersByTimeAsync(20)
     expect(await timed).toBeInstanceOf(RequestTimeout)
+    expect(ft.sent).toEqual([{ jsonrpc: '2.0', id: expect.any(Number), method: 'x', params: {} }])
 
     // timeoutMs: null means no deadline at all. A dropped connection is what ends such a request,
     // not a timer.
@@ -147,6 +149,74 @@ describe('RpcConnection', () => {
     await expect(p).rejects.toThrow()
     const dead = AbortSignal.abort()
     await expect(c.request('x', {}, { signal: dead })).rejects.toThrow()
+  })
+
+  it.each([
+    { end: 'abort', write: 'succeeds' },
+    { end: 'abort', write: 'fails' },
+    { end: 'timeout', write: 'succeeds' },
+    { end: 'timeout', write: 'fails' },
+    { end: 'timeout', write: 'succeeds after reconnect' },
+  ])('cleans up a buffered read on $end when the write $write', async ({ end, write }) => {
+    const browse = '_agnes/v1/session.workspace.browse'
+    const cancel = '_agnes/v1/session.read.cancel'
+    let finishWrite!: () => void
+    const writing = new Promise<void>((resolve, reject) => {
+      finishWrite = () => (write === 'fails' ? reject(new Error('write failed')) : resolve())
+    })
+    const received: JsonRpcRequest[] = []
+    let disconnect!: () => void
+    const connection = new RpcConnection(
+      async (handlers) => {
+        disconnect = () => handlers.onClose({ reason: 'eof' })
+        return {
+          kind: 'unix',
+          async send(message) {
+            const request = message as JsonRpcRequest
+            if (request.method === browse) await writing
+            received.push(request)
+          },
+          async close() {
+            handlers.onClose({ reason: 'closed' })
+          },
+        }
+      },
+      { requestTimeoutMs: 1000 },
+    )
+    try {
+      await connection.connect()
+      const controller = new AbortController()
+      const reason = new Error('switched selection')
+      const options: SessionReadRpcOptions = {
+        timeoutMs: 20,
+        signal: controller.signal,
+        [abortSessionRead]: { params: { sessionId: 's', requestId: 'r' }, isValid: () => true },
+      }
+      const result = connection.request(browse, { sessionId: 's' }, options).catch((error: unknown) => error)
+      if (end === 'abort') {
+        controller.abort(reason)
+        expect(await result).toBe(reason)
+      } else {
+        await vi.advanceTimersByTimeAsync(20)
+        expect(await result).toBeInstanceOf(RequestTimeout)
+        expect(await result).toMatchObject({ method: browse, timeoutMs: 20 })
+        controller.abort(reason)
+      }
+      expect(received).toEqual([])
+      if (write === 'succeeds after reconnect') {
+        disconnect()
+        await connection.connect()
+      }
+      finishWrite()
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(received.map(({ method, params }) => ({ method, params }))).toEqual([
+        ...(write === 'fails' ? [] : [{ method: browse, params: { sessionId: 's' } }]),
+        ...(write === 'succeeds' ? [{ method: cancel, params: { sessionId: 's', requestId: 'r' } }] : []),
+      ])
+    } finally {
+      await connection.close()
+    }
   })
 
   it('answers server requests through the registered handler and rejects unknown ones', async () => {

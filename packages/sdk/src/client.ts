@@ -62,7 +62,7 @@ import type {
 } from './client-types.js'
 import { JsonRpcError, ProtocolViolation, RequestTimeout, TransportClosed, Unsupported } from './errors.js'
 import { type Disposer, Emitter } from './events.js'
-import { transportOptions, untilAborted } from './initialize-wait.js'
+import { untilAborted } from './initialize-wait.js'
 import { type JournalStore, memoryJournal } from './journal.js'
 import { MAX_TIMER_DELAY_MS, validateLoadTimeouts } from './load-history.js'
 import { type PermissionRequest, unansweredPermission } from './permission.js'
@@ -74,6 +74,7 @@ import { requireAdditionalDirectories, requireForkAdditionalDirectories } from '
 import { loadSessionHistory } from './session-history-request.js'
 import { listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
+import { captureInitializeInfo, readRpcOptions, readSignalFor } from './session-read-cancellation.js'
 import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
@@ -774,6 +775,8 @@ export class Client {
           throw error
         },
       )
+      // A cancellable read can stop waiting before it observes the shared handshake.
+      void this.initPromise.catch(() => undefined)
     }
     return this.initPromise
   }
@@ -813,15 +816,7 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
-      const features = r._meta?.agnes?.features
-      return {
-        agnesVersion: r._meta?.agnes?.agnesVersion ?? 'unknown',
-        ...(Array.isArray(features) && features.every((value) => typeof value === 'string')
-          ? { features }
-          : {}),
-        ...(typeof r._meta?.agnes?.platform === 'string' ? { platform: r._meta.agnes.platform } : {}),
-        capabilities: r.agentCapabilities ?? {},
-      }
+      return captureInitializeInfo(r)
     } finally {
       clearTimeout(timer)
       if (this.initAbort === abort) this.initAbort = undefined
@@ -842,19 +837,21 @@ export class Client {
     // initialize() -> connect() -> a brand new transport, and the client the caller (or
     // the daemon) shut down is quietly alive again on a connection nobody is watching.
     if (this.isClosed) throw new TransportClosed({ reason: 'closed' })
+    const readSignal = readSignalFor(o)
+    let info: InitializeInfo | undefined
     if (!o.skipInit) {
-      let generation = this.initialize()
-      let info = await generation
-      while (generation !== this.initPromise) {
+      let generation: Promise<InitializeInfo>
+      do {
+        readSignal?.throwIfAborted()
         generation = this.initialize()
-        info = await generation
-      }
+        info = await (readSignal ? untilAborted(() => generation, readSignal) : generation)
+      } while (generation !== this.initPromise)
       o.checkCapabilities?.(info)
     }
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }
-    const result = await this.conn.request<T>(method, params, transportOptions(o))
+    const result = await this.conn.request<T>(method, params, readRpcOptions(this, info, o))
     this.checkResult(method, result)
     return result
   }

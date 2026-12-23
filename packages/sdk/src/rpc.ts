@@ -1,8 +1,9 @@
 // The JSON-RPC connection: request correlation, answers to server-to-client requests,
-// timeouts and close. This layer understands envelopes, not methods - method names and the
-// schema checks on params and result belong to client.ts.
+// timeouts and close. Client handles method validation. RPC binds an abandoned
+// session read's cancellation to the transport that carried the read.
 import { JSONRPC_ERRORS, type RpcError, rpcError } from '@agnes/protocol'
 import { JsonRpcError, RequestTimeout, TransportClosed } from './errors.js'
+import { abortSessionRead, type SessionReadRpcOptions } from './session-read-cancellation.js'
 import {
   type CloseInfo,
   classify,
@@ -22,7 +23,7 @@ export type Disposer = () => void
 type Pending = {
   method: string
   resolve: (value: unknown) => void
-  reject: (error: Error) => void
+  reject: (error: unknown) => void
 }
 
 export type RpcConnectionOptions = {
@@ -136,7 +137,9 @@ export class RpcConnection {
   async request<T>(method: string, params: unknown, opts: RequestOptions = {}): Promise<T> {
     if (this.closed || !this.transport || !this.open) throw new TransportClosed({ reason: 'closed' })
     const transport = this.transport
+    const generation = this.generation
     const signal = opts.signal
+    const abortRead = signal && (opts as SessionReadRpcOptions)[abortSessionRead]
     if (signal?.aborted) throw signal.reason
     const id = this.nextId++
     const msg: JsonRpcRequest = {
@@ -148,7 +151,36 @@ export class RpcConnection {
     }
     return new Promise<T>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
-      const onAbort = () => this.takePending(id)?.reject(signal?.reason as Error)
+      let write: Promise<void> | undefined
+      let abandonedDuringSend = false
+      let sendFailed = false
+      const cancelSentRequest = () => {
+        if (!abortRead || !write) return
+        const cancel = () => {
+          if (
+            sendFailed ||
+            this.closed ||
+            !this.open ||
+            transport !== this.transport ||
+            generation !== this.generation ||
+            !abortRead.isValid()
+          )
+            return
+          void this.request('_agnes/v1/session.read.cancel', abortRead.params).catch(() => undefined)
+        }
+        // In-process send enters the endpoint synchronously and waits for the read result.
+        // Stream and socket sends report write completion independently of that result.
+        if (transport.kind === 'inproc') queueMicrotask(cancel)
+        else void write.then(cancel, () => undefined)
+      }
+      const abandon = (error: unknown) => {
+        const pending = this.takePending(id)
+        if (!pending) return
+        pending.reject(error)
+        abandonedDuringSend = !write
+        cancelSentRequest()
+      }
+      const onAbort = () => abandon(signal?.reason)
       const cleanup = () => {
         if (timer !== undefined) clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)
@@ -166,13 +198,19 @@ export class RpcConnection {
       })
       const timeoutMs = opts.timeoutMs === undefined ? this.opts.requestTimeoutMs : opts.timeoutMs
       if (timeoutMs !== null)
-        timer = setTimeout(() => {
-          this.takePending(id)?.reject(new RequestTimeout(method, timeoutMs))
-        }, timeoutMs)
+        timer = setTimeout(() => abandon(new RequestTimeout(method, timeoutMs)), timeoutMs)
       signal?.addEventListener('abort', onAbort, { once: true })
-      transport.send(msg).catch((error: Error) => {
+      const onSendFailure = (error: unknown) => {
+        sendFailed = true
         this.takePending(id)?.reject(error)
-      })
+      }
+      try {
+        write = transport.send(msg)
+        void write.catch(onSendFailure)
+        if (abandonedDuringSend) cancelSentRequest()
+      } catch (error) {
+        onSendFailure(error)
+      }
     })
   }
 
