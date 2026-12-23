@@ -66,7 +66,8 @@ export function durableActivityPage(t: TableHandle, query: ActivityQuery): Activ
   const hasExceptions = t.get(`${probe} LIMIT 1`)
   if (
     hasExceptions &&
-    (t.get(`${probe} LIMIT 1 OFFSET ?`, [directLimit]) || t.get(`${probe} AND (${unsafeStorage}) LIMIT 1`))
+    ((!keys && t.get(`${probe} LIMIT 1 OFFSET ?`, [directLimit])) ||
+      t.get(`${probe} AND (${unsafeStorage}) LIMIT 1`))
   )
     return undefined
 

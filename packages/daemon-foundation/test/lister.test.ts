@@ -567,6 +567,18 @@ describe('SessionWorkspaceIndex', () => {
        INSERT INTO session_workspaces(session_key, cwd) SELECT char(65536) || i, '/repo' FROM ids`,
     )
     expect(index.activityPage(query)).toBeUndefined()
+    expect(index.activityPage({ ...unicode, scope: largeScope })).toBeUndefined()
+    const exact = { ...unicode, scope: new Set([privateUse]) }
+    expect(index.activityPage(exact)).toEqual([privateRow])
+    const scoped = { ...unicode, scope: new Set([foreign, pending, elsewhere, privateUse, paired]) }
+    expect(index.activityPage(scoped)).toEqual([pairRow])
+    expect(index.activityPage({ ...scoped, after: pairRow })).toEqual([privateRow])
+    expect(index.activityPage({ ...scoped, after: privateRow })).toEqual([])
+    for (const invalid of ['\0', '\ud800', '\udfff']) {
+      expect(index.activityPage({ ...exact, scope: new Set([privateUse, invalid]) })).toBeUndefined()
+    }
+    table.exec('UPDATE session_workspaces SET cwd = ? WHERE session_key = ?', ['bad\0', foreign])
+    expect(index.activityPage(exact)).toBeUndefined()
     await tables.close()
   })
 
