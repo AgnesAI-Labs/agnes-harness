@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { approvalFactsOf } from '../../core-ledger/src/project/approval-subject.js'
 import { answeredDecision, pendingDecision } from '../../core-ledger/testkit/decision.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { queueProjectionRead } from '../src/step/history.js'
 import type { SessionImpl } from '../src/step/session.js'
 import { fakeProvider, sentFor, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
@@ -315,9 +316,15 @@ it.each([
       if (projection === 'patch') return readPatch(session)(cut, undefined, opts, signal)
       return readPatchFallback(session)(undefined, opts, signal)
     }
-    const first = read(control.signal).catch((error: unknown) => error)
+    let activeSettled = false
+    const first = read(control.signal)
+      .catch((error: unknown) => error)
+      .finally(() => {
+        activeSettled = true
+      })
     await started
     const queued = new AbortController()
+    queued.signal.addEventListener('abort', (event) => event.stopImmediatePropagation(), { once: true })
     let queuedError: unknown
     const ignored = read(queued.signal).catch((error: unknown) => {
       queuedError = error
@@ -336,6 +343,7 @@ it.each([
       // The queued caller can stop while the active read still owns the projection lock.
       await vi.waitFor(() => expect(queuedError).toBe(reason), { timeout: 500 })
       expect(getEventListeners(queued.signal, 'abort')).toEqual([])
+      expect(activeSettled).toBe(false)
       expect(patchReturned).toBe(false)
     } finally {
       release()
@@ -364,6 +372,24 @@ it.each([
       })
   },
 )
+
+it.each(['throws', 'rejects'] as const)('stops observing cancellation when enqueue %s', async (failure) => {
+  const control = new AbortController()
+  const reason = new Error('history projection could not be queued')
+  let checkedAfterAbort = false
+  const check = () => {
+    checkedAfterAbort = control.signal.aborted
+    control.signal.throwIfAborted()
+  }
+  const enqueue = () => {
+    if (failure === 'throws') throw reason
+    return Promise.reject(reason)
+  }
+
+  await expect(queueProjectionRead(control.signal, check, enqueue, async () => {})).rejects.toBe(reason)
+  control.abort()
+  expect(checkedAfterAbort).toBe(false)
+})
 
 it.each(['opening', 'history', 'patch replacement', 'patch fallback'] as const)(
   'stops dispatching dynamic and live fills on %s abort',

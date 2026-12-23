@@ -1,4 +1,3 @@
-import { addAbortListener } from 'node:events'
 import { hasChildControl } from '@agnes/core-child-control/child/store'
 import type { Seq } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
@@ -39,20 +38,24 @@ export async function queueProjectionRead<T>(
   run: () => Promise<T>,
 ): Promise<T> {
   check()
+  // A listener on the caller's signal can stop its event without stopping this signal.
+  const queuedSignal = AbortSignal.any([signal])
+  let onAbort: () => void
   return new Promise<T>((resolve, reject) => {
-    const listener = addAbortListener(signal, () => {
+    onAbort = () => {
       try {
         check()
       } catch (error) {
         reject(error)
       }
-    })
+    }
+    queuedSignal.addEventListener('abort', onAbort, { once: true })
     enqueue(() => {
-      listener[Symbol.dispose]()
+      queuedSignal.removeEventListener('abort', onAbort)
       check()
       return run()
     }).then(resolve, reject)
-  })
+  }).finally(() => queuedSignal.removeEventListener('abort', onAbort))
 }
 
 /** Child trace visibility is shared by every projection of this session. */
