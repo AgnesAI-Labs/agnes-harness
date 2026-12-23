@@ -1,6 +1,6 @@
 import type { NavigationHistory } from '@agnes/web-client'
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
-import { supportsPaging } from './session-inventory.js'
+import { currentMode, supportsPaging } from './session-inventory.js'
 
 export function useInventoryPaging(
   history: NavigationHistory,
@@ -23,7 +23,8 @@ export function useInventoryPaging(
   useLayoutEffect(() => {
     if (!owner || !searching) return
     return () => {
-      if (history.getSnapshot().status === 'loading') history.cancelPageRead?.()
+      const current = history.getSnapshot()
+      if (currentMode(current) === 'archived' && current.status === 'loading') history.cancelPageRead?.()
     }
   }, [history, owner, searching])
 

@@ -1,6 +1,6 @@
-import type { PageSessionMeta } from '@agnes/protocol'
+import { META_KEY, type PageSessionMeta } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createSessionInventory, supportsPaging } from '../src/session-inventory.js'
+import { bindSessionInventory, createSessionInventory, supportsPaging } from '../src/session-inventory.js'
 
 type Row = PageSessionMeta['items'][number]
 const row = (sessionId: string, archived: boolean): Row => ({ sessionId, archived, title: sessionId }) as Row
@@ -15,7 +15,258 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+type InventoryClient = Parameters<typeof bindSessionInventory>[0]
+type Handshake = Awaited<ReturnType<InventoryClient['initialize']>>
+
+function archiveHandshake(flag?: unknown): Handshake {
+  return {
+    agnesVersion: 'test',
+    capabilities: flag === undefined ? {} : { _meta: { [META_KEY]: { sessionArchivedList: flag } } },
+  }
+}
+
+function inventoryClient(list: InventoryClient['session']['list']) {
+  let state: InventoryClient['connectionState'] = 'idle'
+  let handshake = Promise.resolve(archiveHandshake())
+  const listeners = new Set<(value: unknown) => void>()
+  const client: InventoryClient = {
+    get connectionState() {
+      return state
+    },
+    initialize: () => handshake,
+    session: { list },
+    on: (_event, listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+  return {
+    client,
+    change(next: InventoryClient['connectionState'], info = handshake) {
+      state = next
+      handshake = info
+      for (const listener of listeners) listener(next)
+    },
+  }
+}
+
 afterEach(() => vi.unstubAllGlobals())
+
+it('keeps an archive continuation independent of ordinary pages and discards a switched read', async () => {
+  const inventory = createSessionInventory('archived', { paged: true })
+  const stale = deferred<PageSessionMeta>()
+  const listArchived = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [], next: 'archive-empty' })
+    .mockResolvedValueOnce({ items: [row('archive-😀', true)], next: 'same' })
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce({ items: [row('archive-😀', true), row('last', true)], next: 'same' })
+  const list = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [row('ordinary', false)], next: 'same' })
+    .mockResolvedValueOnce({ items: [row('archive-😀', true)] })
+  inventory.bind({ list, listArchived, restore: vi.fn(), changed: vi.fn() })
+  await inventory.ensurePage?.()
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [row('archive-😀', true)], hasMore: true })
+  expect(list).not.toHaveBeenCalled()
+  const more = inventory.loadMore?.()
+  inventory.setMode('all')
+  await inventory.ensurePage?.()
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [row('ordinary', false)], hasMore: true })
+  stale.resolve({ items: [row('stale', true)] })
+  await more
+  await inventory.loadMore?.()
+  expect(inventory.getSnapshot()).toMatchObject({
+    loaded: true,
+    rows: [row('ordinary', false), row('archive-😀', true)],
+  })
+  inventory.setMode('archived')
+  expect(inventory.getSnapshot()).toMatchObject({
+    rows: [row('archive-😀', true)],
+    loaded: false,
+    hasMore: true,
+  })
+  await inventory.loadMore?.()
+  expect(inventory.getSnapshot()).toMatchObject({
+    rows: [row('archive-😀', true), row('last', true)],
+    loaded: true,
+    hasMore: false,
+  })
+  expect(listArchived.mock.calls.map(([params]) => params.cursor)).toEqual([
+    undefined,
+    'archive-empty',
+    'same',
+    'same',
+  ])
+  expect(list.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'same'])
+})
+
+it('surfaces an archive refusal and retries only the requested page when asked', async () => {
+  const inventory = createSessionInventory('archived', { paged: true })
+  const list = vi.fn().mockResolvedValue({ items: [] })
+  const listArchived = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('CAPABILITY_DENIED'))
+    .mockResolvedValueOnce({ items: [] })
+  inventory.bind({ list, listArchived, restore: vi.fn(), changed: vi.fn() })
+  await inventory.ensurePage?.()
+  expect(inventory.getSnapshot()).toMatchObject({ status: 'error', error: 'CAPABILITY_DENIED' })
+  await inventory.ensureLoaded()
+  await inventory.loadMore?.()
+  expect(listArchived).toHaveBeenCalledTimes(1)
+  expect(list).not.toHaveBeenCalled()
+  await inventory.retryPage?.()
+  expect(inventory.getSnapshot()).toMatchObject({ status: 'idle', loaded: true, rows: [] })
+  expect(listArchived.mock.calls).toEqual([[{ limit: 500 }], [{ limit: 500 }]])
+})
+
+it('binds each negotiated connection and ignores stale handshake, page and restore results', async () => {
+  const inventory = createSessionInventory('archived', { paged: true })
+  const oldHandshake = deferred<Handshake>()
+  const stalePage = deferred<PageSessionMeta>()
+  const staleRestore = deferred<void>()
+  const list = vi.fn<InventoryClient['session']['list']>()
+  const changed = vi.fn()
+  const error = vi.fn()
+  const restoreSession = vi.fn().mockReturnValueOnce(staleRestore.promise)
+  const transport = inventoryClient(list)
+  const stop = bindSessionInventory(transport.client, { restore: restoreSession, changed, error }, inventory)
+  transport.change('connected', oldHandshake.promise)
+  transport.change('reconnecting')
+  oldHandshake.resolve(archiveHandshake(true))
+  await oldHandshake.promise
+  expect(list).not.toHaveBeenCalled()
+
+  list
+    .mockResolvedValueOnce({ items: [row('old', true)], next: 'archive' })
+    .mockReturnValueOnce(stalePage.promise)
+  transport.change('connected', Promise.resolve(archiveHandshake(true)))
+  await Promise.resolve()
+  await inventory.ensurePage?.()
+  const oldRead = inventory.loadMore?.()
+  const restore = inventory.restore('old')
+  expect(list.mock.calls).toEqual([
+    [{ limit: 500, q: { archivedOnly: true } }],
+    [{ limit: 500, cursor: 'archive', q: { archivedOnly: true } }],
+  ])
+  transport.change('reconnecting')
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [], hasMore: false, loaded: false, restoring: [] })
+  list
+    .mockResolvedValueOnce({ items: [row('ordinary', false)], next: 'ordinary' })
+    .mockResolvedValueOnce({ items: [row('current', true)] })
+  transport.change('connected', Promise.resolve(archiveHandshake('true')))
+  await Promise.resolve()
+  await inventory.ensurePage?.()
+  stalePage.resolve({ items: [row('stale', true)] })
+  staleRestore.resolve()
+  await Promise.all([oldRead, restore])
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [row('current', true)], loaded: true, restoring: [] })
+  expect(list.mock.calls.slice(2)).toEqual([[{ limit: 500 }], [{ limit: 500, cursor: 'ordinary' }]])
+  expect(changed).not.toHaveBeenCalled()
+  expect(error).not.toHaveBeenCalled()
+
+  // An outstanding undo action can still report its own refusal while the list is offline.
+  transport.change('reconnecting')
+  const failure = new Error('transport unavailable')
+  restoreSession.mockRejectedValueOnce(failure)
+  await inventory.restore('current')
+  expect(error).toHaveBeenCalledWith(failure)
+  expect(list).toHaveBeenCalledTimes(4)
+  stop()
+})
+
+it('drops the archive continuation on restore and reads the current archive without resurrecting a row', async () => {
+  const inventory = createSessionInventory('archived', { paged: true })
+  const stale = deferred<PageSessionMeta>()
+  const listArchived = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [row('restored', true)], next: 'former' })
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce({ items: [row('visible', true)] })
+  inventory.bind({ list: vi.fn(), listArchived, restore: vi.fn(), changed: vi.fn() })
+  await inventory.ensurePage?.()
+  const pending = inventory.loadMore?.()
+  await inventory.restore('restored')
+  stale.resolve({ items: [row('restored', true), row('lost-access', true)] })
+  await pending
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [], loaded: false, hasMore: false })
+  await inventory.ensureLoaded()
+  expect(inventory.getSnapshot()).toMatchObject({ rows: [row('visible', true)], loaded: true })
+  expect(listArchived.mock.calls).toEqual([
+    [{ limit: 500 }],
+    [{ limit: 500, cursor: 'former' }],
+    [{ limit: 500 }],
+  ])
+})
+
+it.each([500, 5_000, 50_000])(
+  'finds all archives through either binding with %i synthetic rows',
+  async (count) => {
+    for (const scenario of ['empty', 'last', 'dense'] as const) {
+      const rows = Array.from({ length: count }, (_, index) => ({
+        ...row(
+          `会话-${index}-😀`,
+          scenario === 'dense' ? index % 10 !== 0 : scenario === 'last' && index === count - 1,
+        ),
+        lastMessageAt: '2026-01-01T00:00:00.000Z',
+      }))
+      const archived = rows.filter((item) => item.archived)
+      for (const supportsArchive of [false, true]) {
+        let pages = 0
+        let received = 0
+        const inventory = createSessionInventory('archived', { paged: true })
+        const transport = inventoryClient(async (params) => {
+          const request = params ?? {}
+          const archiveOnly = 'q' in request && request.q?.archivedOnly === true
+          expect(archiveOnly).toBe(supportsArchive)
+          const candidates = archiveOnly ? archived : rows
+          const start = Number(request.cursor ?? 0)
+          const end = start + (request.limit ?? 500)
+          const items = candidates.slice(start, end)
+          received += items.length
+          pages++
+          return end < candidates.length ? { items, next: String(end) } : { items }
+        })
+        const stop = bindSessionInventory(transport.client, { restore: vi.fn(), changed: vi.fn() }, inventory)
+        const started = performance.now()
+        transport.change('connected', Promise.resolve(archiveHandshake(supportsArchive || undefined)))
+        await Promise.resolve()
+        await inventory.ensurePage?.()
+        const first = {
+          pages,
+          received,
+          visible: inventory.getSnapshot().rows.length,
+          ms: performance.now() - started,
+        }
+        await inventory.ensureLoaded()
+        const all = {
+          pages,
+          received,
+          visible: inventory.getSnapshot().rows.length,
+          ms: performance.now() - started,
+        }
+        expect(inventory.getSnapshot().rows.map((item) => item.sessionId)).toEqual(
+          archived.map((item) => item.sessionId),
+        )
+        expect(inventory.getSnapshot().loaded).toBe(true)
+        const retained = supportsArchive ? all.visible : rows.length
+        if (!supportsArchive) {
+          inventory.setMode('all')
+          expect(inventory.getSnapshot().loaded).toBe(true)
+          expect(inventory.getSnapshot().rows).toHaveLength(count)
+        }
+        expect(first.pages).toBe(supportsArchive || scenario === 'dense' ? 1 : count / 500)
+        expect(pages).toBe(supportsArchive ? Math.max(1, Math.ceil(archived.length / 500)) : count / 500)
+        expect(received).toBe(retained)
+        console.info(
+          'Synthetic archive pagination',
+          JSON.stringify({ count, scenario, supportsArchive, first, all, retained }),
+        )
+        stop()
+      }
+    }
+  },
+)
 
 it('keeps the default view on the paged projection and reads the full list only on request', async () => {
   const inventory = createSessionInventory()

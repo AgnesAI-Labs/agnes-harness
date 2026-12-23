@@ -1,9 +1,12 @@
-import type { PageSessionMeta } from '@agnes/protocol'
+import { META_KEY, type PageSessionMeta } from '@agnes/protocol'
+import type { Client } from '@agnes/sdk/browser'
 import type { NavigationHistory } from '@agnes/web-client'
 
 type Row = PageSessionMeta['items'][number]
 type PageMethods = Pick<NavigationHistory, 'ensurePage' | 'loadMore'>
 type Continuation = { cursor: string; cursors: Set<string>; ids: Set<string> }
+type InventoryPage = (params: { limit: number; cursor?: string }) => Promise<PageSessionMeta>
+type InventoryCache = { rows: Row[]; continuation?: Continuation; loaded: boolean; error?: string }
 
 /** Which sessions the sidebar lists: everything live, everything, or only the archived ones. */
 export type SessionListMode = 'active' | 'all' | 'archived'
@@ -14,7 +17,7 @@ export type SessionInventoryView = Readonly<{
   filter: 'unarchived' | 'archived'
   /** The rows the current mode shows, in server order and unfiltered by any search. */
   rows: readonly Row[]
-  /** Whether the whole session list has been read at least once. The default path never reads it. */
+  /** Whether the current list has reached its last page. The grouped active path has its own projection. */
   loaded: boolean
   hasMore?: boolean
   status: 'idle' | 'loading' | 'error'
@@ -24,13 +27,17 @@ export type SessionInventoryView = Readonly<{
 }>
 
 export type SessionInventoryApi = Readonly<{
-  list(params: { limit: number; cursor?: string }): Promise<{ items: Row[]; next?: string }>
+  list: InventoryPage
+  listArchived?: InventoryPage
   restore(sessionId: string): Promise<unknown>
   /** Re-read the sidebar's own paged projection after a session changes group. */
   changed(): Promise<unknown>
   /** Surface a failed restore even while the inventory is hidden. */
   error?(failure: unknown): void
 }>
+
+type InventoryActions = Omit<SessionInventoryApi, 'list' | 'listArchived'>
+type InventorySource = InventoryActions & Partial<Pick<SessionInventoryApi, 'list' | 'listArchived'>>
 
 const MODE_KEY = 'agnes.sidebar.filter.v1'
 const MODES: readonly SessionListMode[] = ['active', 'all', 'archived']
@@ -81,16 +88,15 @@ const shows = (mode: SessionListMode, row: Row): boolean =>
 /** Grouped active uses the host projection. Other views read the full inventory unless paging is enabled. */
 export function createSessionInventory(initialMode?: SessionListMode, { paged = false } = {}) {
   let mode: SessionListMode = initialMode ?? readMode('active')
-  let rows: Row[] = []
+  let ordinary: InventoryCache = { rows: [], loaded: false }
+  let archive: InventoryCache = { rows: [], loaded: false }
+  let cache = ordinary
   let visible: Row[] = []
-  let continuation: Continuation | undefined
-  let loaded = false
   let pending: { full: boolean; waiters: (() => void)[] } | undefined
-  let error: string | undefined
   let restoring: string[] = []
   let epoch = 0
   let sourceEpoch = 0
-  let api: SessionInventoryApi | undefined
+  let api: InventorySource | undefined
   const listeners = new Set<() => void>()
   let view: SessionInventoryView = build()
 
@@ -99,10 +105,10 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
       mode,
       filter: mode === 'archived' ? ('archived' as const) : ('unarchived' as const),
       rows: visible,
-      loaded,
-      ...(paged ? { hasMore: !!continuation } : {}),
-      status: pending ? 'loading' : error !== undefined ? 'error' : 'idle',
-      ...(error !== undefined ? { error } : {}),
+      loaded: cache.loaded,
+      ...(paged ? { hasMore: !!cache.continuation } : {}),
+      status: pending ? 'loading' : cache.error !== undefined ? 'error' : 'idle',
+      ...(cache.error !== undefined ? { error: cache.error } : {}),
       restoring,
     })
   }
@@ -130,34 +136,35 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
     cancelRead()
     // Restores survive mode changes and read invalidations, but not a reset or source change.
     sourceEpoch += 1
-    rows = []
+    ordinary = { rows: [], loaded: false }
+    archive = { rows: [], loaded: false }
+    cache = ordinary
     visible = []
-    continuation = undefined
-    loaded = false
-    error = undefined
     restoring = []
   }
 
   async function read(kind: 'page' | 'full' | 'reload'): Promise<void> {
-    if (!api) return
+    const source = api
+    if (!source?.list) return
+    const target = cache
     const current = pending
     if (kind === 'reload') {
       finishRead()
-      continuation = undefined
+      delete target.continuation
     } else if (current) {
       // Promote the same read rather than scheduling a continuation against a possibly different source.
       current.full ||= kind === 'full'
       return new Promise<void>((resolve) => current.waiters.push(resolve))
     }
-    const source = api
+    const list = (target === archive && source.listArchived) || source.list
     const version = ++epoch
     const request = { full: kind !== 'page', waiters: [] }
     pending = request
-    error = undefined
+    delete target.error
     publish()
     if (version !== epoch) return
 
-    const prefix = continuation
+    const prefix = target.continuation
     const next: Row[] = []
     const ids = new Set<string>()
     const cursors = new Set<string>()
@@ -165,11 +172,12 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
     let scannedMode = mode
     try {
       for (;;) {
-        const page = await source.list({ limit: 500, ...(cursor ? { cursor } : {}) })
+        const page = await list.call(source, { limit: 500, ...(cursor ? { cursor } : {}) })
         if (version !== epoch) return
         let matched = !request.full && scannedMode !== mode && next.some((row) => shows(mode, row))
         scannedMode = mode
         for (const row of page.items) {
+          if (target === archive && !row.archived) continue
           if (paged) {
             if (prefix?.ids.has(row.sessionId) || ids.has(row.sessionId)) continue
             ids.add(row.sessionId)
@@ -187,19 +195,20 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
       }
     } catch (failure) {
       if (version !== epoch) return
-      error = failure instanceof Error ? failure.message : String(failure)
+      target.error = failure instanceof Error ? failure.message : String(failure)
     }
 
-    if (error === undefined || (paged && kind !== 'reload' && cursors.size > 0)) {
-      rows = prefix ? rows.concat(next) : next
-      visible = prefix && mode !== 'all' ? visible.concat(select(next)) : select(rows)
-      loaded = !cursor
+    if (target.error === undefined || (paged && kind !== 'reload' && cursors.size > 0)) {
+      target.rows = prefix ? target.rows.concat(next) : next
+      visible = prefix && mode !== 'all' ? visible.concat(select(next)) : select(target.rows)
+      target.loaded = !cursor
       if (cursor && prefix) {
         prefix.cursor = cursor
         for (const id of ids) prefix.ids.add(id)
         for (const value of cursors) prefix.cursors.add(value)
       } else {
-        continuation = cursor ? { cursor, ids, cursors } : undefined
+        if (cursor) target.continuation = { cursor, ids, cursors }
+        else delete target.continuation
       }
     }
     finishRead()
@@ -207,33 +216,40 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
   }
 
   function needsPage(): boolean {
-    return !loaded && error === undefined && (!continuation || visible.length === 0)
+    return !cache.loaded && cache.error === undefined && (!cache.continuation || visible.length === 0)
   }
 
   function shouldAutoRead(): boolean {
-    return mode !== 'active' && !pending && (paged ? needsPage() : !loaded)
+    return mode !== 'active' && !pending && (paged ? needsPage() : !cache.loaded)
+  }
+
+  function cacheForMode(): InventoryCache {
+    return mode === 'archived' && api?.listArchived ? archive : ordinary
   }
 
   function setMode(next: SessionListMode): void {
     if (next === mode) return
+    const leavingArchiveRead = paged && mode === 'archived' && pending?.full
     mode = next
     saveMode(next)
-    if (mode === 'active') cancelRead()
-    // A read error belongs to the list that was showing; the next one starts clean.
-    error = undefined
-    visible = select(rows)
+    const target = cacheForMode()
+    if (mode === 'active' || target !== cache || leavingArchiveRead) cancelRead()
+    if (target === cache) delete target.error
+    cache = target
+    visible = select(cache.rows)
     const version = epoch
     publish()
     if (version === epoch && shouldAutoRead()) void read(paged ? 'page' : 'full')
   }
 
   return {
-    bind(next: SessionInventoryApi): void {
+    bind(next: InventorySource | undefined): void {
       const replacing = api !== undefined && api !== next
       if (replacing) clearInventory()
       api = next
+      cache = cacheForMode()
       // A remembered non-default mode needs its list before the first render shows anything.
-      if (shouldAutoRead()) void read(paged ? 'page' : 'full')
+      if (next?.list && shouldAutoRead()) void read(paged ? 'page' : 'full')
       else if (replacing) publish()
     },
     getSnapshot: (): SessionInventoryView => view,
@@ -249,10 +265,10 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
             if (pending || needsPage()) await read('page')
           },
           async loadMore(): Promise<void> {
-            if (pending || (continuation && error === undefined)) await read('page')
+            if (pending || (cache.continuation && cache.error === undefined)) await read('page')
           },
           async retryPage(): Promise<void> {
-            if (error !== undefined) await read(loaded ? 'reload' : 'page')
+            if (cache.error !== undefined) await read(cache.loaded ? 'reload' : 'page')
           },
           cancelPageRead(): void {
             const reading = !!pending
@@ -262,7 +278,7 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
         }
       : {}),
     async ensureLoaded(): Promise<void> {
-      if (loaded || (!paged && pending) || error !== undefined) return
+      if (cache.loaded || (!paged && pending) || cache.error !== undefined) return
       await read('full')
     },
     reload: () => read('reload'),
@@ -273,18 +289,31 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
     },
     /** Mark the cached list stale; whoever is showing it reads again. */
     invalidate(): void {
-      if (!loaded && !pending && !continuation && !(paged && error !== undefined)) return
+      const hasPage = ({ loaded, continuation, error }: InventoryCache) =>
+        loaded || continuation || (paged && error !== undefined)
+      if (!pending && !hasPage(ordinary) && !hasPage(archive)) return
       cancelRead()
-      loaded = false
-      continuation = undefined
-      if (paged) error = undefined
+      for (const target of [ordinary, archive]) {
+        target.loaded = false
+        delete target.continuation
+        if (paged) delete target.error
+      }
       publish()
     },
     /** Replace one row after a rename or another single-row change. */
     patch(row: Row): void {
-      if (!rows.some((entry) => entry.sessionId === row.sessionId)) return
-      rows = rows.map((entry) => (entry.sessionId === row.sessionId ? row : entry))
-      visible = select(rows)
+      let changed = false
+      for (const target of [ordinary, archive]) {
+        const index = target.rows.findIndex((entry) => entry.sessionId === row.sessionId)
+        if (index === -1) continue
+        const rows = target.rows.slice()
+        if (target === archive && !row.archived) rows.splice(index, 1)
+        else rows[index] = row
+        target.rows = rows
+        changed = true
+      }
+      if (!changed) return
+      visible = select(cache.rows)
       publish()
     },
     async restore(sessionId: string): Promise<void> {
@@ -299,9 +328,15 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
         if (version !== sourceEpoch) return
         // A read begun before the restore may still carry the row as archived.
         cancelRead()
-        rows = rows.map((row) => (row.sessionId === sessionId ? { ...row, archived: false } : row))
-        visible = select(rows)
-        error = undefined
+        ordinary.rows = ordinary.rows.map((row) =>
+          row.sessionId === sessionId ? { ...row, archived: false } : row,
+        )
+        archive.rows = archive.rows.filter((row) => row.sessionId !== sessionId)
+        archive.loaded = false
+        delete archive.continuation
+        delete archive.error
+        delete ordinary.error
+        visible = select(cache.rows)
         publish()
         if (version === sourceEpoch) await source.changed()
       } catch (failure) {
@@ -330,3 +365,42 @@ export function createSessionInventory(initialMode?: SessionListMode, { paged = 
 
 /** One per page: the heading, the view menu and the list all read the same filter and rows. */
 export const sessionInventory = createSessionInventory(undefined, { paged: true })
+
+/** Give each negotiated transport its own inventory, including the first handshake. */
+export function bindSessionInventory(
+  client: Pick<Client, 'on' | 'connectionState' | 'initialize'> & {
+    session: Pick<Client['session'], 'list'>
+  },
+  actions: InventoryActions,
+  inventory: Pick<typeof sessionInventory, 'bind'> = sessionInventory,
+): () => void {
+  let generation = 0
+  async function bindConnection(): Promise<void> {
+    const version = ++generation
+    if (client.connectionState !== 'connected') {
+      inventory.bind(actions)
+      return
+    }
+    try {
+      const { capabilities } = await client.initialize()
+      if (version !== generation) return
+      const meta = capabilities._meta as { [META_KEY]?: { sessionArchivedList?: unknown } } | undefined
+      inventory.bind({
+        ...actions,
+        list: (params) => client.session.list(params),
+        ...(meta?.[META_KEY]?.sessionArchivedList === true
+          ? { listArchived: (params) => client.session.list({ ...params, q: { archivedOnly: true } }) }
+          : {}),
+      })
+    } catch (failure) {
+      if (version === generation) actions.error?.(failure)
+    }
+  }
+  const stop = client.on('connectionStateChanged', () => void bindConnection())
+  void bindConnection()
+  return () => {
+    stop()
+    generation++
+    inventory.bind(undefined)
+  }
+}

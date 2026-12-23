@@ -72,7 +72,7 @@ import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
 import { loadRequestedSession, loadSessionHistory } from './session-history-request.js'
-import { listSessions } from './session-list.js'
+import { captureSessionListCapabilities, listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
 import * as reads from './session-read-cancellation.js'
 import { resendPending, submitForkCommand } from './submit.js'
@@ -765,6 +765,7 @@ export class Client {
       if (this.state === 'idle') this.setConnectionState('connecting')
       this.initPromise = this.doInitialize().then(
         (info) => {
+          captureSessionListCapabilities(info)
           beginWorkspaceReadConnection(this, info)
           if (this.state === 'connecting') this.setConnectionState('connected')
           return info

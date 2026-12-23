@@ -116,7 +116,7 @@ import { coalesceBurst, createRefreshCoordinator } from './refresh-coordinator.j
 import { SESSION_SEARCH_EVENT } from './regions/session-tools.js'
 import { sessionViewCommands } from './regions/session-views.js'
 import { createSessionActions } from './session-actions.js'
-import { sessionInventory } from './session-inventory.js'
+import { bindSessionInventory, sessionInventory } from './session-inventory.js'
 import { lookupSession } from './session-lookup.js'
 import {
   allowedPermissionLevels,
@@ -1417,8 +1417,7 @@ const sessionActions = createSessionActions({
   },
   translate: t,
 })
-sessionInventory.bind({
-  list: (params) => client.session.list(params),
+const stopSessionInventory = bindSessionInventory(client, {
   restore: async (id) => {
     await client.session.archive(id, false)
     channelBindingsStore.forgetSession(id)
@@ -1648,16 +1647,16 @@ function transcriptMeta(): {
 function searchApproval(limit?: number): void {
   turnController.searchApproval(limit)
 }
-async function list(change?: ClientModuleSessionChange, metadata = false): Promise<void> {
+async function list(change?: ClientModuleSessionChange, metadata: boolean | 'reconnect' = false) {
   const epoch = ++listGeneration
   if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
-  // A metadata refresh can reveal new sessions started by automation or while disconnected.
-  if (change?.created || metadata) sessionInventory.invalidate()
+  // Metadata can reveal sessions started elsewhere. The connection binding reloads inventory on reconnect.
+  if (change?.created || metadata === true) sessionInventory.invalidate()
   if (change?.created) {
     const groupId =
       change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
-  } else await sidebarPages.refresh(metadata)
+  } else await sidebarPages.refresh(!!metadata)
   if (epoch !== listGeneration) return
   const rows = new Map(sidebarPages.rows().map((row) => [row.sessionId, row]))
   const selected = sessionBinding.session
@@ -2145,7 +2144,7 @@ const stopConnectionEvents = bindConnectionEvents(appSessionContext, {
     // Notices sent while the connection was down are lost; the daemon's current state replaces them.
     void readSessionActivity()
     await modelRefresh.request()
-    await list(undefined, true)
+    await list(undefined, 'reconnect')
   },
   recover(message) {
     if (!sessionRecovery) return false
@@ -2270,6 +2269,7 @@ onPageHide(() => {
   readOnlyController.clear()
   sidebarPages.reset()
   intentionalClose = true
+  stopSessionInventory()
   stopConnectionEvents()
   stopTerminalNavigation()
   stopSurfaceSettings()

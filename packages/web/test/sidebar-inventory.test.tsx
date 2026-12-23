@@ -634,6 +634,34 @@ describe('session navigation', () => {
     },
   )
 
+  it('leaves an archive search while keeping the ordinary first page in flight', async () => {
+    const archivePage = deferredPage()
+    const ordinaryPage = deferredPage()
+    const listArchived = vi
+      .fn<SessionInventoryApi['list']>()
+      .mockResolvedValueOnce({ items: [row('old', { archived: true })], next: 'archive' })
+      .mockReturnValueOnce(archivePage.promise)
+    const list = vi.fn<SessionInventoryApi['list']>().mockReturnValue(ordinaryPage.promise)
+    sessionInventory.bind({ list, listArchived, restore: vi.fn(), changed: vi.fn() })
+    sessionInventory.setMode('archived')
+    const host = mount(<SessionNavigation options={options([], [])} t={zhT} />)
+    const search = await vi.waitFor(() => {
+      expect(host.querySelector('[data-session="old"]')).not.toBeNull()
+      const input = host.querySelector<HTMLInputElement>('[data-testid="archived-search"]')
+      if (!input) throw new Error('the archived search did not render')
+      return input
+    })
+    type(search, 'late')
+    await vi.waitFor(() => expect(listArchived).toHaveBeenLastCalledWith({ limit: 500, cursor: 'archive' }))
+    sessionInventory.setMode('all')
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="archived-search"]')).toBeNull())
+    archivePage.resolve({ items: [row('late', { archived: true })] })
+    ordinaryPage.resolve({ items: [row('ordinary')] })
+    await vi.waitFor(() => expect(host.querySelector('[data-session="ordinary"]')).not.toBeNull())
+    expect(host.querySelector('[data-session="late"]')).toBeNull()
+    expect(list.mock.calls).toEqual([[{ limit: 500 }]])
+  })
+
   it('searches both sidebar slots and reads the remaining archive once before declaring no matches', async () => {
     const pending = deferredPage()
     const chat = (id: string) => row(id, { archived: true, cwd: '/chats' })
