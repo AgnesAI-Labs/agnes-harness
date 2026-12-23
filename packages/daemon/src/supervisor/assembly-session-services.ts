@@ -243,6 +243,7 @@ async function openReclaimer(
 ) {
   const { clock, reclaimStore, sessionOwnership, workspaceCatalog, supervisorRegistry, notices } = state
   let reclaimIntake = true
+  let periodicPending = false
   const reclaimAbort = new AbortController()
   let reclaiming = Promise.resolve<ReclaimRecord[]>([])
   const reclaim = async (): Promise<ReclaimRecord[]> => {
@@ -281,18 +282,24 @@ async function openReclaimer(
     },
     dispose: () => undefined,
   })
-  const reclaimNow = (): Promise<ReclaimRecord[]> => {
-    const admitted = (): Promise<ReclaimRecord[]> => (reclaimIntake ? reclaim() : Promise.resolve([]))
-    const requested = reclaiming.then(admitted, admitted)
+  const enqueueReclaim = (periodic: boolean): Promise<ReclaimRecord[]> => {
+    if (!reclaimIntake || (periodic && periodicPending)) return Promise.resolve([])
+    if (periodic) periodicPending = true
+    const requested = reclaiming.then(() => {
+      // Free the pending slot when the pass starts so ticks during it can queue one follow-up.
+      if (periodic) periodicPending = false
+      return reclaimIntake ? reclaim() : []
+    })
     // Keep the serialization tail fulfilled after a failed manual/periodic pass while returning
     // the original rejection to its caller. A later doctor/manual pass must still be able to run.
     reclaiming = requested.catch(() => [])
     return requested
   }
+  const reclaimNow = () => enqueueReclaim(false)
   if (reclaimStore) await reclaimNow()
   const reclaimTimer = reclaimStore
     ? setInterval(() => {
-        void reclaimNow().catch(() => undefined)
+        void enqueueReclaim(true).catch(() => undefined)
       }, 30_000)
     : undefined
   reclaimTimer?.unref()
