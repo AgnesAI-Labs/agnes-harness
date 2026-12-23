@@ -11,7 +11,7 @@ import type {
 import type { Client } from './client.js'
 import type { Disposer } from './events.js'
 import type { LedgerEvent, Session, UIOpeningOptions } from './session.js'
-import { waitForUIOpeningDrain } from './session-reads.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain } from './session-reads.js'
 
 export const REPROJECT_DEBOUNCE_MS = 50
 export const OPENING_RETRY_MS = 500
@@ -275,6 +275,13 @@ export type UIProjectionSyncOptions = {
 }
 
 type OpenResult = { ok: true } | { ok: false; error?: unknown }
+type HistoryWindow = {
+  generation: number
+  cut: number
+  totalNodes: number
+  beforeIndex: number
+  cursor?: UIHistoryCursor
+}
 
 /** Owns one gap-free subscription. Timeline semantics still come exclusively from Core RPCs. */
 export class UIProjectionSync {
@@ -283,8 +290,8 @@ export class UIProjectionSync {
   private iterator?: AsyncIterator<LedgerEvent>
   private timer: ReturnType<typeof setTimeout> | undefined
   private openingRetry: ReturnType<typeof setTimeout> | undefined
-  private openingController: AbortController | undefined
-  private openingDrain: Promise<void> | undefined
+  private projectionController: AbortController | undefined
+  private projectionDrain: Promise<void> | undefined
   private pendingUpto: number | undefined
   private forced = false
   private urgent = false
@@ -297,17 +304,8 @@ export class UIProjectionSync {
   private baselineValid = false
   private current: UITimeline | undefined
   private window: WindowCoordinates | undefined
-  private history:
-    | {
-        generation: number
-        cut: number
-        totalNodes: number
-        beforeIndex: number
-        cursor?: UIHistoryCursor
-      }
-    | undefined
-  private historyLoading: Promise<boolean> | undefined
-  private historyEpoch = 0
+  private history: HistoryWindow | undefined
+  private historyLoading: { history: HistoryWindow; promise: Promise<boolean> } | undefined
   private readonly deferred = new Map<string, UINode | null>()
   private gated = false
   private connectionEpoch = 0
@@ -392,7 +390,7 @@ export class UIProjectionSync {
     this.clearTimers()
     this.invalidateBaseline()
     this.forced = true
-    this.openingController?.abort()
+    this.projectionController?.abort()
   }
 
   private ungate(): void {
@@ -416,8 +414,8 @@ export class UIProjectionSync {
     const run = idle ? job() : previous.then(job)
     const finish = async () => {
       // The caller can stop waiting while the RPC still holds the projection slot.
-      const drain = this.openingDrain
-      this.openingDrain = undefined
+      const drain = this.projectionDrain
+      this.projectionDrain = undefined
       if (drain) await drain
       this.jobs -= 1
       release()
@@ -558,7 +556,6 @@ export class UIProjectionSync {
       history.hasEarlier !== history.startIndex > 0
     )
       throw new Error('UI_PROJECTION_OPENING_COORDINATES')
-    this.historyEpoch += 1
     this.baselineValid = true
     this.deferred.clear()
     this.window = { startIndex: history.startIndex, totalNodes: history.totalNodes }
@@ -577,7 +574,7 @@ export class UIProjectionSync {
     if (this.baselineValid) return { ok: true }
     const controller = new AbortController()
     const { signal } = controller
-    this.openingController = controller
+    this.projectionController = controller
     this.lastProjectAt = Date.now()
     this.forced = false
     const bounds = this.options.opening ?? {}
@@ -590,7 +587,7 @@ export class UIProjectionSync {
         },
         { signal },
       )
-      this.openingDrain = waitForUIOpeningDrain(opening)
+      this.projectionDrain = waitForUIOpeningDrain(opening)
       const result = await opening
       if (signal.aborted) return { ok: false }
       this.installOpening(result)
@@ -598,14 +595,13 @@ export class UIProjectionSync {
     } catch (error) {
       return signal.aborted ? { ok: false } : { ok: false, error }
     } finally {
-      this.openingController = undefined
+      this.projectionController = undefined
     }
   }
 
   private invalidateBaseline(): void {
     if (!this.baselineValid) return
     this.baselineValid = false
-    this.historyEpoch += 1
     this.history = undefined
     this.deferred.clear()
   }
@@ -680,28 +676,39 @@ export class UIProjectionSync {
 
   /** Loads one fixed-cut page. It never reads or mutates the live event attach cursor. */
   loadEarlier(): Promise<boolean> {
-    if (this.historyLoading) return this.historyLoading
-    if (this.stopped || !this.baselineValid || !this.current || !this.window || !this.history?.cursor)
+    const { history, connectionEpoch } = this
+    if (this.stopped || !this.baselineValid || !this.current || !this.window || !history?.cursor)
       return Promise.resolve(false)
-    const loading = this.exclusive(() => this.loadHistory()).finally(() => {
-      if (this.historyLoading === loading) this.historyLoading = undefined
+    if (this.historyLoading?.history === history) return this.historyLoading.promise
+    const loading = this.exclusive(() => this.loadHistory(history, connectionEpoch)).finally(() => {
+      if (this.historyLoading?.promise === loading) this.historyLoading = undefined
     })
-    this.historyLoading = loading
+    this.historyLoading = { history, promise: loading }
     return loading
   }
 
-  private async loadHistory(): Promise<boolean> {
-    const history = this.history
-    if (this.stopped || !this.baselineValid || !this.current || !this.window || !history?.cursor) return false
-    const epoch = this.historyEpoch
-    const expectedBefore = history.beforeIndex
+  private async loadHistory(history: HistoryWindow, epoch: number): Promise<boolean> {
+    // History windows are replaced on every opening and page. A patch can reopen ahead of this job.
+    if (this.stopped || epoch !== this.connectionEpoch || history !== this.history || !history.cursor)
+      return false
+    const controller = new AbortController()
+    const { signal } = controller
+    this.projectionController = controller
     try {
-      const page = await this.session.projectUIHistory(history.cursor, {
-        limit: this.options.historyLimit ?? 100,
-        ...(this.options.opening?.maxBytes === undefined ? {} : { maxBytes: this.options.opening.maxBytes }),
-      })
-      if (this.stopped || epoch !== this.historyEpoch) return false
-      this.validateHistoryPage(page, history, expectedBefore)
+      const pending = this.session.projectUIHistory(
+        history.cursor,
+        {
+          limit: this.options.historyLimit ?? 100,
+          ...(this.options.opening?.maxBytes === undefined
+            ? {}
+            : { maxBytes: this.options.opening.maxBytes }),
+        },
+        { signal },
+      )
+      this.projectionDrain = waitForUIHistoryDrain(pending)
+      const page = await pending
+      if (signal.aborted) return false
+      this.validateHistoryPage(page, history)
       const current = this.current
       if (!current) return false
       const currentIds = new Set(current.nodes.map((node) => node.id))
@@ -728,14 +735,13 @@ export class UIProjectionSync {
         throw new Error('UI_HISTORY_DUPLICATE_TURN')
       const turns = new Map(page.turns.map((turn) => [turn.id, turn]))
       for (const turn of current.turns) turns.set(turn.id, turn)
-      const nextHistory: NonNullable<UIProjectionSync['history']> = {
+      this.history = {
         generation: history.generation,
         cut: history.cut,
         totalNodes: history.totalNodes,
         beforeIndex: page.startIndex,
         ...(page.hasEarlier ? { cursor: page.cursor } : {}),
       }
-      this.history = nextHistory
       const liveWindow = this.window
       if (!liveWindow) return false
       this.window = {
@@ -749,16 +755,14 @@ export class UIProjectionSync {
       )
       return true
     } catch {
-      if (!this.stopped && epoch === this.historyEpoch) await this.reopen()
+      if (!signal.aborted) await this.reopen(epoch)
       return false
+    } finally {
+      this.projectionController = undefined
     }
   }
 
-  private validateHistoryPage(
-    page: UIHistoryPage,
-    history: NonNullable<UIProjectionSync['history']>,
-    expectedBefore: number,
-  ): void {
+  private validateHistoryPage(page: UIHistoryPage, history: HistoryWindow): void {
     if (
       !this.current ||
       page.sessionId !== this.current.sessionId ||
@@ -766,8 +770,8 @@ export class UIProjectionSync {
       page.generation !== this.current.generation ||
       page.cut !== history.cut ||
       page.totalNodes !== history.totalNodes ||
-      page.startIndex + page.nodes.length !== expectedBefore ||
-      page.startIndex >= expectedBefore ||
+      page.startIndex + page.nodes.length !== history.beforeIndex ||
+      page.startIndex >= history.beforeIndex ||
       page.hasEarlier !== page.startIndex > 0
     )
       throw new Error('UI_HISTORY_CURSOR_MISMATCH')
@@ -782,8 +786,8 @@ export class UIProjectionSync {
       return
     }
     const epoch = this.connectionEpoch
-    // Keep invalidation in the queue so earlier patch and history jobs still run in order.
-    this.openingController?.abort()
+    // Invalidate in queue order. A superseded read still holds its slot until the RPC settles.
+    this.projectionController?.abort()
     const opened = await this.exclusive(() => this.reopen(epoch))
     if (opened && epoch === this.connectionEpoch) this.subscribe()
   }
@@ -791,9 +795,8 @@ export class UIProjectionSync {
   async stop(): Promise<void> {
     if (this.stopped) return
     this.stopped = true
-    this.openingController?.abort()
+    this.projectionController?.abort()
     this.clearTimers()
-    this.historyEpoch += 1
     for (const dispose of this.disposers.splice(0)) dispose()
     for (const resolve of this.connectionWaiters.splice(0)) resolve()
     await this.iterator?.return?.()
