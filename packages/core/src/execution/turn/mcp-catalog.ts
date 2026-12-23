@@ -2,6 +2,7 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import type { OpStateObj } from '@agnes/core-common/step/op-state'
 import type { EventInput } from '@agnes/core-common/types'
 import { scanAll } from '@agnes/core-ledger/log/scan-pages'
+import type { ToolContext } from '@agnes/extension-api'
 import { mcpServerExtensionId, mcpStablePrefix } from '@agnes/extension-api/mcp-naming'
 import { sessionIdentity } from '../../loop/scope.js'
 import type { RegisteredTool, RegistrySnapshot } from '../../registry/tools.js'
@@ -192,23 +193,34 @@ export function canDescribeMcp(s: SessionImpl, serverId: string, name?: string):
 }
 
 /**
- * Subscribe, then recheck. The callback runs when this server is not authorized, including immediately,
- * and stays quiet while it remains eligible. Later registry and filter changes both reach the same check.
+ * Subscribe to registry and settings changes before checking the selected discovery scope.
+ * An absent name selects server authority. Otherwise use the same exact-name check as describe.
  */
-function watchMcpCatalogAuthority(s: SessionImpl, serverId: string, onWithdrawn: () => void): () => void {
+function watchMcpCatalogAuthority(
+  s: SessionImpl,
+  serverId: string,
+  onWithdrawn: () => void,
+  name?: string,
+): () => void {
   let stopped = false
   const check = () => {
-    if (stopped || mcpCatalogAuthorized(s, serverId)) return
-    onWithdrawn()
+    if (stopped) return
+    try {
+      if (!canDescribeMcp(s, serverId, name)) onWithdrawn()
+    } catch (error) {
+      stop()
+      throw error
+    }
   }
   const offTools = s.currentTools().onChange(check)
   const offSettings = s.onSettingsChanged(check)
-  check()
-  return () => {
+  function stop() {
     stopped = true
     offTools()
     offSettings()
   }
+  check()
+  return stop
 }
 
 /** Ports handed only to the attested built-in discovery tool. */
@@ -219,7 +231,7 @@ export function searchCatalogAdmission(
 ): {
   admitMcpCatalog?: (serverId: string, signal: AbortSignal) => Promise<void>
   authorizeMcpCatalog?: (serverId: string, name?: string) => boolean
-  watchMcpCatalog?: (serverId: string, onWithdrawn: () => void) => () => void
+  watchMcpCatalog?: ToolContext['tools']['watchMcpCatalog']
 } {
   if (
     (name !== 'tool_search' && name !== 'tool_describe') ||
@@ -231,7 +243,8 @@ export function searchCatalogAdmission(
   return {
     admitMcpCatalog: (serverId, signal) => admitTurnMcpCatalog(s, serverId, signal),
     authorizeMcpCatalog: (serverId, name) => canDescribeMcp(s, serverId, name),
-    watchMcpCatalog: (serverId, onWithdrawn) => watchMcpCatalogAuthority(s, serverId, onWithdrawn),
+    watchMcpCatalog: (serverId, onWithdrawn, toolName) =>
+      watchMcpCatalogAuthority(s, serverId, onWithdrawn, toolName),
   }
 }
 

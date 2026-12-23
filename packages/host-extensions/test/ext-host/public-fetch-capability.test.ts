@@ -69,6 +69,30 @@ describe('independent public retrieval grant', () => {
   })
 })
 
+it('preserves named and two-argument MCP catalog subscriptions when projecting tools', () => {
+  const name = 'mcp__lookup__ping'
+  const withdrawn = vi.fn()
+  const dispose = vi.fn()
+  const watch = vi.fn((_serverId: string, notify: () => void, watchedName?: string) => {
+    if (watchedName === name) notify()
+    return dispose
+  })
+  const { tools } = capabilityToolContext(manifest(), {
+    ...raw(),
+    tools: { invoke: vi.fn(), list: () => [], watchMcpCatalog: watch },
+  })
+  const subscribe = tools.watchMcpCatalog
+  if (!subscribe) throw new Error('missing projected catalog watch')
+  const stopNamed = subscribe('lookup', withdrawn, name)
+  expect(withdrawn).toHaveBeenCalledOnce()
+  const stopServer = subscribe('lookup', withdrawn)
+  expect(watch).toHaveBeenLastCalledWith('lookup', withdrawn)
+  expect(withdrawn).toHaveBeenCalledOnce()
+  stopNamed()
+  stopServer()
+  expect(dispose).toHaveBeenCalledTimes(2)
+})
+
 it('keeps peer history tied to the original invocation and its Host grant', async () => {
   const scope = new AbortController()
   let current = true

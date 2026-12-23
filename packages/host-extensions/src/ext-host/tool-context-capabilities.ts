@@ -152,10 +152,7 @@ export function capabilityToolContext(
           }
         : {}),
       ...(context.tools?.watchMcpCatalog
-        ? {
-            watchMcpCatalog: (serverId: string, onWithdrawn: () => void) =>
-              context.tools.watchMcpCatalog!(serverId, onWithdrawn),
-          }
+        ? { watchMcpCatalog: context.tools.watchMcpCatalog.bind(context.tools) }
         : {}),
       invoke(name, args, opts) {
         if (caps['tools.invoke'] !== true) refuse(id, 'tools.invoke')
