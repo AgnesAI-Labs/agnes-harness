@@ -489,6 +489,7 @@ export type WorkerToSupervisor =
   | RequestFrame
 export type SupervisorToWorker =
   | { kind: 'session.read.cancel'; requestId: string; sessionKey: string }
+  | SessionReadCancelItemFrame
   | { kind: 'session.open.cancel'; requestId: string; sessionKey: string }
   | RuntimeStaleFrame
   | WorkerCommandFrame

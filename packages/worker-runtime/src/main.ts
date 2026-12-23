@@ -104,7 +104,11 @@ import {
   runtimeTargetFailurePhase,
 } from './runtime-target-slot.js'
 import { createWorkerServiceAuthority } from './service-authority.js'
-import { sessionReadCapabilities } from './session-read-cancellation.js'
+import {
+  consumeSessionReadControl,
+  registerSessionRead,
+  sessionReadCapabilities,
+} from './session-read-cancellation.js'
 import { SharedSessionChannel, sessionPermissions } from './shared-session-channel.js'
 import { createMcpStatusFrameBuffer } from './status-frame-buffer.js'
 
@@ -585,8 +589,9 @@ export async function runWorker(
   let forwardedGeneration = resourceSlot.generation
 
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
+    if (consumeSessionReadControl(frame, hostedSessions?.readCancellation)) return
     if ('type' in frame) {
-      if (resourcesClosed) return
+      if (resourcesClosed || 'kind' in frame) return
       if (!runtimeTargetSlot) throw new Error('runtime.stale is unavailable in this worker')
       if (host) invalidateProfileStreamAuthority(host)
       const outcome = await runtimeTargetSlot.offer(frame)
@@ -642,16 +647,12 @@ export async function runWorker(
       hostedSessions?.cancelOpen(frame.requestId, frame.sessionKey)
       return
     }
-    if (frame.kind === 'session.read.cancel') {
-      hostedSessions?.readCancellation.cancel(frame.requestId, frame.sessionKey)
-      return
-    }
     const sessions = hostedSessions
     const readCancellation = sessions?.readCancellation
     let releaseClose = frame.kind === 'session.close' ? sessions?.reserveClose(frame.sessionKey) : undefined
-    let read: ReturnType<NonNullable<typeof readCancellation>['register']>
+    let read: ReturnType<typeof registerSessionRead>
     try {
-      if (frame.kind === 'command' && 'sessionKey' in frame) read = readCancellation?.register(frame)
+      read = registerSessionRead(frame, readCancellation)
       if ((read && shuttingDown) || dispatchStreamInvalidation(host, frame, send)) return
       const scopedKey =
         frame.kind === 'command' &&
@@ -786,7 +787,8 @@ export async function runWorker(
         forwardMcpStatus(forwardedGeneration)
       }
       read?.signal.throwIfAborted()
-      send(commandReply(frame, { result }))
+      if (read?.finish) checkAdmission()
+      send(commandReply(frame, { result: read?.finish ? read.finish() : result }))
     } catch (e) {
       if (read && shuttingDown) return
       const err = e as { code?: unknown; message?: string }

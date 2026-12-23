@@ -46,6 +46,7 @@ import { projectSessionOpening } from './ui-opening-read-access.js'
 import { projectSessionUI } from './ui-patch-read-access.js'
 import { sessionWorkspaceChangeSummary, sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles, sessionWorkspaceReadIfChanged } from './workspace-files.js'
+import { dispatchWorkspaceListBatch } from './workspace-list-batch.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
 
 /** Direct unit-level invocation shape. Wire frames are the stricter SessionCommandFrame union. */
@@ -396,6 +397,8 @@ export async function handleCommand(
     }
     case 'workspaceReadIfChanged':
       return sessionWorkspaceReadIfChanged(session, cmd, o.readSignal)
+    case 'workspaceListBatch':
+      return dispatchWorkspaceListBatch(session, cmd, o.readSignal)
     case 'permissionContext':
       return session.permissionContext
     case 'ping':

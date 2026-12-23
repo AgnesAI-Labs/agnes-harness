@@ -628,9 +628,13 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   expect(mocks.sessionClose).toHaveBeenCalledOnce()
 })
 
-it.each(['session', 'service'])(
-  'retires MCP exactly once on repeated close frames for a %s worker',
-  async (kind) => {
+it.each([
+  ['session', '@shared'],
+  ['service', '@shared'],
+  ['service', 'resource-control'],
+])(
+  'retires MCP exactly once on repeated close frames for a %s worker with key %s',
+  async (kind, workerKey) => {
     const f = await fixture(kind)
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
     mocks.createHost.mockResolvedValue({
@@ -641,15 +645,23 @@ it.each(['session', 'service'])(
         writerRunId: 'writer',
       }),
     })
-    await runWorker({ ...f.env, ...(kind === 'service' ? { AGNES_RESOURCE_CONTROL: '1' } : {}) }, f.io)
+    await runWorker(
+      {
+        ...f.env,
+        AGNES_WORKER_KEY: workerKey,
+        ...(kind === 'service' ? { AGNES_RESOURCE_CONTROL: '1' } : {}),
+      },
+      f.io,
+    )
     f.link.push(Buffer.from('{"kind":"close","reason":"test"}\n{"kind":"close","reason":"repeat"}\n'))
     await expect.poll(() => exit.mock.calls.length).toBe(1)
     expect(mocks.managerClose).toHaveBeenCalledExactlyOnceWith()
     expect(f.link.destroyed).toBe(true)
     expect(mocks.sessionClose).not.toHaveBeenCalled()
     const hello = parseWorkerHello(JSON.parse(f.sent[0] ?? 'null'))
-    expect(hello).toMatchObject({ workerKey: '@shared', workerKind: kind })
+    expect(hello).toMatchObject({ workerKey, workerKind: kind })
     if (kind === 'session') {
+      expect(hello).toHaveProperty('workspaceListBatch', true)
       expect(hello).toHaveProperty('workspaceReadIfChanged', true)
       expect(hello).toHaveProperty('workspaceChangeSummary', true)
       expect(hello).toHaveProperty('sessionReferenceFolders', true)
@@ -664,6 +676,7 @@ it.each(['session', 'service'])(
       expect(hello).toHaveProperty('sessionUIPatchCancellation', true)
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
+      expect(hello).not.toHaveProperty('workspaceListBatch')
       expect(hello).not.toHaveProperty('workspaceReadIfChanged')
       expect(hello).not.toHaveProperty('workspaceChangeSummary')
       expect(hello).not.toHaveProperty('sessionReferenceFolders')

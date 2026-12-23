@@ -7,10 +7,13 @@ import {
   type SessionWorkspaceListBatchResult,
   validateMethod,
 } from '@agnes/protocol'
+import type { SessionCommandFrame } from './frames.js'
+import { WorkspaceBatchDirectorySlots } from './workspace-batch-directory-slots.js'
 import {
   collectWorkspaceList,
   ignoredBy,
   ignoreFiles,
+  normalizeWorkspacePath,
   readWorkspaceListGit,
   resolveInside,
   type WorkspaceAuthority,
@@ -27,12 +30,7 @@ type ItemError = Extract<ItemResult, { error: string }>['error']
 type DirectoryRead = Awaited<ReturnType<typeof readWorkspaceBatchDirectory>>
 type BatchItem = Readonly<SessionWorkspaceListBatchParams['items'][number] & { signal: AbortSignal }>
 
-function requireBatch(
-  sessionKey: string,
-  params: unknown,
-  overallSignal: AbortSignal,
-  itemSignals: readonly AbortSignal[],
-) {
+export function parseWorkspaceListBatch(sessionKey: string, params: unknown) {
   const invalid = () => rpcError('INVALID_PARAMS')
   if (!validateMethod(method, 'params', params).ok) throw invalid()
   const { sessionId, items } = params as SessionWorkspaceListBatchParams
@@ -40,22 +38,39 @@ function requireBatch(
     sessionId !== sessionKey ||
     Reflect.ownKeys(params as object).length !== 2 ||
     items.some((item) => Reflect.ownKeys(item).length !== 2) ||
+    new Set(items.map(({ path }) => path)).size !== items.length ||
+    new Set(items.map(({ requestId }) => requestId)).size !== items.length
+  )
+    throw invalid()
+  for (const { path } of items) {
+    try {
+      if (normalizeWorkspacePath(path) === path) continue
+    } catch {
+      // Reject noncanonical spellings before acquiring any authority.
+    }
+    throw invalid()
+  }
+  return Object.freeze(items.map(({ path, requestId }) => Object.freeze({ path, requestId })))
+}
+
+function bindItemSignals(
+  items: ReturnType<typeof parseWorkspaceListBatch>,
+  overallSignal: AbortSignal,
+  itemSignals: readonly AbortSignal[],
+) {
+  const invalid = () => rpcError('INVALID_PARAMS')
+  if (
     !Array.isArray(itemSignals) ||
     itemSignals.length !== items.length ||
     !(overallSignal instanceof AbortSignal)
   )
     throw invalid()
-
   const snapshot = items.map(({ path, requestId }, index): BatchItem => {
     const signal = itemSignals[index]
     if (!(signal instanceof AbortSignal)) throw invalid()
     return Object.freeze({ path, requestId, signal })
   })
-  if (
-    new Set(snapshot.map(({ path }) => path)).size !== items.length ||
-    new Set(snapshot.map(({ requestId }) => requestId)).size !== items.length ||
-    new Set([overallSignal, ...snapshot.map(({ signal }) => signal)]).size !== items.length + 1
-  )
+  if (new Set([overallSignal, ...snapshot.map(({ signal }) => signal)]).size !== items.length + 1)
     throw invalid()
   return Object.freeze(snapshot)
 }
@@ -63,22 +78,37 @@ function requireBatch(
 function checkSessionBinding(session: HostSession, sessionKey: string) {
   const { d, workspaceRoot, yolo, pluginGenerationId } = session
   const { workspaceInvocation, workspacePublication, workspaceIdentity } = d
+  const permission = session.permissionContext
   if (
     !workspaceInvocation ||
-    (workspaceIdentity &&
-      (workspaceIdentity.sessionKey !== sessionKey || workspaceIdentity.canonicalRoot !== workspaceRoot))
+    !workspaceIdentity ||
+    !workspaceRoot ||
+    !workspaceIdentity.workspaceId ||
+    !Number.isSafeInteger(workspaceIdentity.authorityRevision) ||
+    workspaceIdentity.sessionKey !== sessionKey ||
+    workspaceIdentity.canonicalRoot !== workspaceRoot
   )
     throw denied()
+  const { workspaceId, authorityRevision } = workspaceIdentity
   return () => {
+    const current = session.permissionContext
     if (
       session.key !== sessionKey ||
       session.d !== d ||
       session.workspaceRoot !== workspaceRoot ||
       session.yolo !== yolo ||
       session.pluginGenerationId !== pluginGenerationId ||
+      session.closingOrClosed ||
+      current.sessionId !== permission.sessionId ||
+      current.epoch !== permission.epoch ||
+      current.policy !== permission.policy ||
       d.workspaceInvocation !== workspaceInvocation ||
       d.workspacePublication !== workspacePublication ||
-      d.workspaceIdentity !== workspaceIdentity
+      d.workspaceIdentity !== workspaceIdentity ||
+      workspaceIdentity.sessionKey !== sessionKey ||
+      workspaceIdentity.canonicalRoot !== workspaceRoot ||
+      workspaceIdentity.workspaceId !== workspaceId ||
+      workspaceIdentity.authorityRevision !== authorityRevision
     )
       throw denied()
   }
@@ -184,6 +214,7 @@ async function readDirectories(
   items: readonly BatchItem[],
   authority: WorkspaceAuthority,
   overall: AbortSignal,
+  slots: WorkspaceBatchDirectorySlots,
 ): Promise<ItemResult[]> {
   const git = sharedGit(
     root,
@@ -195,11 +226,17 @@ async function readDirectories(
     // Wait for the other directories before starting the last authorization pass. Attach rejection
     // handlers immediately so a fast refusal can never escape while another directory is blocked.
     const settled = await Promise.allSettled(
-      items.map(({ path, signal }) =>
-        readWorkspaceBatchDirectory(root, path, authority, git.read, AbortSignal.any([overall, signal])),
-      ),
+      items.map(({ path, signal }) => {
+        const readSignal = AbortSignal.any([overall, signal])
+        // One slot remains occupied until the directory and any Git child it awaits have settled.
+        return slots.run(readSignal, () =>
+          readWorkspaceBatchDirectory(root, path, authority, git.read, readSignal),
+        )
+      }),
     )
-    return await Promise.all(items.map(({ signal }, index) => finishDirectory(settled[index], index, signal)))
+    return await Promise.all(
+      items.map(({ signal }, index) => finishDirectory(settled[index], index, overall, signal, slots)),
+    )
   } finally {
     git.release()
   }
@@ -208,16 +245,19 @@ async function readDirectories(
 async function finishDirectory(
   read: PromiseSettledResult<DirectoryRead> | undefined,
   index: number,
+  overall: AbortSignal,
   signal: AbortSignal,
+  slots: WorkspaceBatchDirectorySlots,
 ): Promise<ItemResult> {
   try {
     signal.throwIfAborted()
     if (!read) throw denied()
     if (read.status === 'rejected') throw read.reason
     // A completed directory can sit behind another directory's I/O.
-    await read.value.recheck()
+    const { result, recheck } = read.value
+    await slots.run(AbortSignal.any([overall, signal]), recheck)
     signal.throwIfAborted()
-    return { index, result: read.value.result }
+    return { index, result }
   } catch (error) {
     return { index, error: itemError(error, signal) }
   }
@@ -249,15 +289,13 @@ function batchReply(
   return reply
 }
 
-/** Worker-private entry point. Only the cancellation registry supplies these independent signals. */
-export async function sessionWorkspaceListBatch(
+async function prepareWorkspaceListBatch(
   session: HostSession,
-  params: unknown,
+  items: readonly BatchItem[],
   overallSignal: AbortSignal,
-  itemSignals: readonly AbortSignal[],
-): Promise<SessionWorkspaceListBatchResult> {
+  slots: WorkspaceBatchDirectorySlots,
+) {
   const sessionKey = session.key
-  const items = requireBatch(sessionKey, params, overallSignal, itemSignals)
   const assertBinding = checkSessionBinding(session, sessionKey)
   const allCancelled = () => items.every(({ signal }) => signal.aborted)
   const cancelledItems = (): ItemResult[] => items.map((_, index) => ({ index, error: cancelled }))
@@ -277,10 +315,12 @@ export async function sessionWorkspaceListBatch(
           if (allCancelled()) return cancelledItems()
           const initialScope = authority.readScope
           if (root !== session.workspaceRoot || initialScope?.root !== root) throw denied()
-          const identity = await authorizeDirectory(root, '', authority, overallSignal)
+          const authorizeRoot = () =>
+            slots.run(overallSignal, () => authorizeDirectory(root, '', authority, overallSignal))
+          const identity = await authorizeRoot()
           rootIdentity = identity
-          const completed = await readDirectories(root, items, authority, overallSignal)
-          if ((await authorizeDirectory(root, '', authority, overallSignal)) !== identity) throw denied()
+          const completed = await readDirectories(root, items, authority, overallSignal, slots)
+          if ((await authorizeRoot()) !== identity) throw denied()
           const current = scope()
           if (
             current.root !== root ||
@@ -293,20 +333,81 @@ export async function sessionWorkspaceListBatch(
         },
       )
     }
-    assertBinding()
-    overallSignal.throwIfAborted()
-    if (rootIdentity !== undefined) {
-      const root = session.workspaceRoot
-      if (
-        realpathSync(root) !== root ||
-        directoryIdentity(lstatSync(root, { bigint: true })) !== rootIdentity
-      )
-        throw denied()
-    }
   } catch {
-    if (overallSignal.aborted) throw rpcError('SEMANTIC_REJECTED', { code: cancelled })
+    if (overallSignal.aborted) throw cancelledBatch()
     throw denied()
   }
-  // Lease cleanup can outlive the invocation callback and its last directory check.
-  return batchReply(items, outcomes)
+  return () => {
+    if (overallSignal.aborted) throw cancelledBatch()
+    // The invocation lease and Host handoff can outlive the last directory check.
+    try {
+      assertBinding()
+      if (rootIdentity !== undefined) {
+        const root = session.workspaceRoot
+        if (
+          realpathSync(root) !== root ||
+          directoryIdentity(lstatSync(root, { bigint: true })) !== rootIdentity
+        )
+          throw denied()
+      }
+    } catch {
+      throw denied()
+    }
+    return batchReply(items, outcomes)
+  }
+}
+
+const cancelledBatch = () => rpcError('SEMANTIC_REJECTED', { code: cancelled })
+
+/** Private directory reader also exercised directly by the filesystem tests. */
+export async function sessionWorkspaceListBatch(
+  session: HostSession,
+  params: unknown,
+  overallSignal: AbortSignal,
+  itemSignals: readonly AbortSignal[],
+): Promise<SessionWorkspaceListBatchResult> {
+  const items = bindItemSignals(parseWorkspaceListBatch(session.key, params), overallSignal, itemSignals)
+  return (
+    await prepareWorkspaceListBatch(session, items, overallSignal, new WorkspaceBatchDirectorySlots())
+  )()
+}
+
+type BatchAccess = {
+  items: readonly BatchItem[]
+  signal: AbortSignal
+  slots: WorkspaceBatchDirectorySlots
+  finish?: () => SessionWorkspaceListBatchResult
+}
+const batches = new WeakMap<object, BatchAccess>()
+
+/** Only the Worker read registry may attach a batch to an admitted command frame. */
+export function bindWorkspaceListBatch(
+  frame: SessionCommandFrame,
+  parsed: ReturnType<typeof parseWorkspaceListBatch>,
+  signal: AbortSignal,
+  itemSignals: readonly AbortSignal[],
+  slots: WorkspaceBatchDirectorySlots,
+) {
+  const access: BatchAccess = { items: bindItemSignals(parsed, signal, itemSignals), signal, slots }
+  batches.set(frame, access)
+  return {
+    finish() {
+      if (!access.finish) throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID' })
+      return access.finish()
+    },
+    release() {
+      batches.delete(frame)
+    },
+  }
+}
+
+export async function dispatchWorkspaceListBatch(
+  session: HostSession,
+  frame: { sessionKey?: string },
+  signal?: AbortSignal,
+): Promise<void> {
+  const access = batches.get(frame)
+  if (!access || signal !== access.signal || frame.sessionKey !== session.key)
+    throw rpcError('INVALID_PARAMS')
+  access.finish = await prepareWorkspaceListBatch(session, access.items, access.signal, access.slots)
 }

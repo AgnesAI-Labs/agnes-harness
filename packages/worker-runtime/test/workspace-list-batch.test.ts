@@ -54,7 +54,16 @@ function sessionFor(
     key: 'session',
     workspaceRoot: root,
     yolo: false,
-    d: { workspaceInvocation: createWorkspaceInvocationPort(acquire) },
+    permissionContext: { sessionId: 'authority', policy: 'default', epoch: 0 },
+    d: {
+      workspaceInvocation: createWorkspaceInvocationPort(acquire),
+      workspaceIdentity: {
+        sessionKey: 'session',
+        canonicalRoot: root,
+        workspaceId: 'workspace',
+        authorityRevision: 1,
+      },
+    },
   }
   return { session: session as unknown as HostSession, acquire, state: session }
 }
@@ -192,6 +201,18 @@ it('rejects an already cancelled batch without entering workspace authority', as
   read.overall.abort(new Error('private cancellation detail'))
   await expect(read.run()).rejects.toEqual(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
   expect(acquire).not.toHaveBeenCalled()
+})
+
+it('requires the Host root identity before entering workspace authority', async () => {
+  const { session, acquire, state } = sessionFor()
+  const identity = state.d.workspaceIdentity
+  Object.assign(state.d, { workspaceIdentity: undefined })
+  await expect(batch(session, ['']).run()).rejects.toEqual(
+    rpcError('SEMANTIC_REJECTED', { code: 'WORKSPACE_PATH_DENIED' }),
+  )
+  expect(acquire).not.toHaveBeenCalled()
+  state.d.workspaceIdentity = identity
+  await expect(batch(session, ['']).run()).resolves.toMatchObject({ items: [{ result: { path: '' } }] })
 })
 
 it('stops reading ignore rules between chunks when its directory is cancelled', async () => {
