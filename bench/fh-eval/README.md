@@ -132,6 +132,25 @@ the bench branch only and is not part of a release.
   unchanged. The switch adds no text the model sees; it changes which calls get the existing lookup
   reply.
 
+## Where the added prompt text comes from
+
+`fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system prompt. Both are sent
+on every task with the same wording: nothing reads the request to decide whether to send them, and
+neither names a task or an answer. Each was written after reading failed attempts at one of the
+leaderboard's own 25 tasks and was first tried on that task. A submission that uses either preset
+must say so.
+
+- `spec-fidelity-2`: written after attempts at one of those tasks that added a normalization the
+  task does not mention. Another leaderboard entry has a rule against this in its optional prompt;
+  the idea came from there and the wording is ours. The first wording (`spec-fidelity`) passed 2 of
+  8 attempts at that task, this one 7 of 8.
+- `delivery-check-2`: written after attempts at another of those tasks that dropped the leading
+  colon of commands the task writes out. Attempts by another entry that compared the file with the
+  request before finishing showed the way. It passed 6 of 8 attempts at that task; earlier presets
+  without it had passed 64 of 102, so this result alone does not show an effect.
+
+Neither text has been measured on tasks outside the leaderboard's set.
+
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
 preset read that arm's settings.
