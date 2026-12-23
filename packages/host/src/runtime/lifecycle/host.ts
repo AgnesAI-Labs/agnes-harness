@@ -69,6 +69,7 @@ import { createTitleQueue } from '../sessions/session-title.js'
 import { readStoredSessionView } from '../sessions/session-view.js'
 import { type AutoTitleEligibility, titleEligibilityAuthority } from '../sessions/title-eligibility.js'
 import { adminSecurityStatus } from './admin-security-status.js'
+import { createAnsweredParkedBindings, publishAnsweredParkedSessions } from './answered-parked-sessions.js'
 import {
   type HostConvergenceReport,
   type HostManagement,
@@ -273,6 +274,10 @@ export interface Host extends HostManagement {
 const ROLE_DELEGATION_ROW = 'x/core/role-delegation'
 
 export async function createHost(profile: ResolvedProfile, opts: HostOptions): Promise<Host> {
+  return publishAnsweredParkedSessions(await assembleHost(profile, opts))
+}
+
+async function assembleHost(profile: ResolvedProfile, opts: HostOptions): Promise<Host> {
   opts = { ...opts, autoTitleEligible: titleEligibilityAuthority(opts.autoTitleEligible).check }
   if (
     profile.composition ||
@@ -328,6 +333,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
     },
   })
   const computerUse = a.computerUse
+  const answeredParked = createAnsweredParkedBindings(a.activationBarrier, a.observability)
   const sessions = new Set<HostSession>()
   const workspaceBindings = new WorkspaceBindingAuthority()
   const cliWorkspaceAuthority = a.adapters.transport
@@ -734,7 +740,10 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           o.skipBackgroundWriters,
           scheduleTitle,
         )
+        let sessionClosing = false
         ;(s as HostSession & { close: () => Promise<void> }).close = async () => {
+          sessionClosing = true
+          answeredParked.revoke(s)
           try {
             try {
               if (o.resumePermission) await endPermissionResume(s, o.resumePermission)
@@ -770,6 +779,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
             detail: { reason: 'closed-during-open' },
           })
         }
+        if (!sessionClosing) answeredParked.bind(s)
         admittedPermission = true
         return s
       } finally {
@@ -851,6 +861,7 @@ async function createHostInstance(profile: ResolvedProfile, opts: HostOptions): 
           await workspaceRuntimes.finishCloseAll()
         },
       })
+      answeredParked.close()
       return closePromise
     },
   }
