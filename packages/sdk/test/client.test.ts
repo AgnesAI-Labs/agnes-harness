@@ -67,27 +67,67 @@ afterEach(() => {
 })
 
 describe('createClient', () => {
-  it('keeps display-label opt-in explicit on session.list without changing ordinary requests', async () => {
-    const f = fakeEndpoint({
-      initialize: fakeEndpoint({}).initialize,
-      '_agnes/v1/session.list': () => ({ items: [] }),
-    })
-    const c = createClient({
-      transport: { kind: 'inproc', endpoint: f.endpoint },
-      journal: memoryJournal(),
-      authProviders: providers,
-    })
-    try {
-      await c.session.list()
-      await c.session.list({ includePromptTitles: true })
-      await c.session.list({ includePromptTitles: false })
-      expect(
-        f.calls.filter((call) => call.method === '_agnes/v1/session.list').map((call) => call.params),
-      ).toEqual([{}, { includePromptTitles: true }, { includePromptTitles: false }])
-    } finally {
-      await c.close()
-    }
-  })
+  it.each([true, false, 'true', undefined])(
+    'gates only exact session.list requests with sessionExactLookup = %j',
+    async (sessionExactLookup) => {
+      const f = fakeEndpoint({
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities:
+            sessionExactLookup === undefined ? {} : { _meta: { [META_KEY]: { sessionExactLookup } } },
+        }),
+        '_agnes/v1/session.list': () => ({ items: [] }),
+      })
+      const c = createClient({
+        transport: { kind: 'inproc', endpoint: f.endpoint },
+        journal: memoryJournal(),
+        authProviders: providers,
+      })
+      try {
+        const exact = { q: { exactSessionId: 's' }, limit: 1, includePromptTitles: true }
+        if (sessionExactLookup === true) {
+          await expect(c.session.list(exact)).resolves.toEqual({ items: [] })
+          await expect(c.session.list({ ...exact, cursor: '' })).rejects.toMatchObject({
+            kind: 'protocol-violation',
+          })
+        } else {
+          await expect(c.session.list(exact)).rejects.toMatchObject({ kind: 'unsupported' })
+          const params = { q: {} }
+          const pending = c.session.list(params)
+          params.q = exact.q
+          await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
+        }
+        for (const invalid of [
+          null,
+          1,
+          [],
+          { limit: 0 },
+          { sidebar: { groupId: 'unassigned' }, q: exact.q },
+        ]) {
+          await expect(c.session.list(invalid as Parameters<typeof c.session.list>[0])).rejects.toMatchObject(
+            { kind: 'protocol-violation' },
+          )
+        }
+        await c.session.list()
+        await c.session.list({ q: { text: 'hello' } })
+        await c.session.list({ sidebar: { groupId: 'unassigned' } })
+        await c.session.list({ includePromptTitles: true })
+        await c.session.list({ includePromptTitles: false })
+        expect(
+          f.calls.filter((call) => call.method === '_agnes/v1/session.list').map((call) => call.params),
+        ).toEqual([
+          ...(sessionExactLookup === true ? [exact] : []),
+          {},
+          { q: { text: 'hello' } },
+          { sidebar: { groupId: 'unassigned' } },
+          { includePromptTitles: true },
+          { includePromptTitles: false },
+        ])
+      } finally {
+        await c.close()
+      }
+    },
+  )
   it('returns to idle after a failed first handshake and can initialize again', async () => {
     let attempts = 0
     const f = fakeEndpoint({

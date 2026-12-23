@@ -72,6 +72,7 @@ import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
 import { loadSessionHistory } from './session-history-request.js'
+import { listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
 import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
@@ -562,8 +563,7 @@ export class Client {
       await s.attach(o)
       return s
     },
-    list: (o: SessionListParams = {}): Promise<PageSessionMeta> =>
-      this.call<PageSessionMeta>('_agnes/v1/session.list', o),
+    list: (o: SessionListParams = {}): Promise<PageSessionMeta> => listSessions(this, o),
     groups: (): Promise<import('@agnes/protocol').SessionGroupsResult> =>
       this.call('_agnes/v1/session.groups', {}),
     /** Running and waiting sessions this client owns; `session_activity` notices report changes. */

@@ -154,7 +154,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 当 `session.list` 返回 `next` 时，将其原样作为 `cursor` 传入即可获取下一页。无论是否指定 `sidebar`，这两个字段的长度上限都是 4096 个字符。
 
-只有当 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionExactLookup === true` 时，才可用 `q.exactSessionId` 查询已知的会话 ID。守护进程按 UTF-16 码元校验 ID 字符串的长度，允许 1 到 512 个码元。请省略 `sidebar`、`cursor`、`q.cwd`、`q.prefix` 和 `q.text`，即使值为空也不能传入。仍可指定 `limit`（1 到 500）和 `includePromptTitles`。服务器最多返回一条与该 ID 匹配且当前登录账号可见的会话，不返回 `next` 游标。查到会话不代表有权执行该会话。
+只有当 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionExactLookup === true` 时，才可用 `q.exactSessionId` 查询已知的会话 ID。若当前连接未协商此能力，SDK 的 `client.session.list()` 会在本地拒绝精确查询并抛出 `Unsupported`。守护进程按 UTF-16 码元校验 ID 字符串的长度，允许 1 到 512 个码元。请省略 `sidebar`、`cursor`、`q.cwd`、`q.prefix` 和 `q.text`，即使值为空也不能传入。仍可指定 `limit`（1 到 500）和 `includePromptTitles`。服务器最多返回一条与该 ID 匹配且当前登录账号可见的会话，不返回 `next` 游标。查到会话不代表有权执行该会话。
 
 未指定 `sidebar` 时，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，服务器即使对空页也会拒绝请求。
 

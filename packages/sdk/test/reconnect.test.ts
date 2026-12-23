@@ -92,6 +92,24 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('rejects an exact lookup if the connection loses support before session.list is sent', async () => {
+    let supported = true
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities: supported ? { _meta: { [META_KEY]: { sessionExactLookup: true } } } : {},
+      }),
+      '_agnes/v1/session.list': () => ({ items: [] }),
+    })
+    const c = client(f)
+    await c.initialize()
+    const pending = c.session.list({ q: { exactSessionId: 's' } })
+    supported = false
+    f.drop()
+    await expect(pending).rejects.toMatchObject({ kind: 'unsupported' })
+    expect(f.calls.some((call) => call.method === '_agnes/v1/session.list')).toBe(false)
+  })
+
   it('never replays scoped operations and permanently retires a receipt on a transport drop', async () => {
     const f = flakyEndpoint({
       initialize: stockInit,
