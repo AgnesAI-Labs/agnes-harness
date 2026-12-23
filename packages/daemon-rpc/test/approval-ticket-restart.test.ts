@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,18 +16,21 @@ import { testWorkspaceCatalog } from './host.js'
 const REQUESTER: Actor = { id: 'requester', org: 'local', role: 'owner', deptPath: [], attrs: {} }
 const APPROVER: Actor = { id: 'approver', org: 'local', role: 'admin', deptPath: [], attrs: {} }
 
-const toolCall = (): InferenceEvent[] => [
+const toolCall = (command = 'echo restart-safe'): InferenceEvent[] => [
   {
     type: 'toolcall_end',
     via: 'native',
-    call: { toolUseId: '', name: 'shell', args: { command: 'echo restart-safe' }, ordinal: 0 },
+    call: { toolUseId: '', name: 'shell', args: { command }, ordinal: 0 },
   },
   { type: 'done', reason: 'toolUse' },
 ]
 
 describe('durable approval restart', () => {
-  it('reopens the original decision through SDK after the endpoint closes, without a ticket index', async () => {
+  const modes = ['allowed', 'activation failure', 'run receipt loss', 'rejected'] as const
+  it.each(modes)('reopens the original SDK decision without a ticket index (%s)', async (mode) => {
     const root = mkdtempSync(join(tmpdir(), 'agnes-decision-restart-'))
+    const marker = join(root, 'restart-effect.txt')
+    const shellCommand = 'echo restart-safe >> restart-effect.txt'
     const { host } = await createTestHost({
       dataDir: root,
       packageDirs: { '@agnes/base': fileURLToPath(new URL('../../base', import.meta.url)) },
@@ -39,14 +42,20 @@ describe('durable approval restart', () => {
         },
       },
       script: [
-        toolCall(),
+        toolCall(shellCommand),
         [
           { type: 'text_delta', delta: 'done' },
+          { type: 'done', reason: 'stop' },
+        ],
+        [
+          { type: 'text_delta', delta: 'ordinary follow-up completed' },
           { type: 'done', reason: 'stop' },
         ],
       ],
     })
     const workspaces = await testWorkspaceCatalog(root)
+    const opened = vi.spyOn(host, 'createSession')
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})
     let client = createClient({
       transport: { kind: 'inproc', endpoint: createLocalEndpoint(host, { workspaces }) },
       journal: memoryJournal(),
@@ -56,10 +65,11 @@ describe('durable approval restart', () => {
       const session = await client.session.new({ cwd: root })
       expect(await session.prompt('run')).toMatchObject({ reason: 'parked' })
       const [original] = (await client.approval.list(session.id)).decisions
-      expect(original?.result).toBeNull()
-      expect(original?.handle.sessionId).toBe(session.id)
-      expect(original?.request.spec.subject).toMatchObject({
-        call: { name: 'shell', args: { command: 'echo restart-safe' } },
+      if (!original) throw new Error('missing parked approval')
+      expect(original.result).toBeNull()
+      expect(original.handle.sessionId).toBe(session.id)
+      expect(original.request.spec.subject).toMatchObject({
+        call: { name: 'shell', args: { command: shellCommand } },
       })
       await client.close()
       client = createClient({
@@ -68,17 +78,63 @@ describe('durable approval restart', () => {
       })
       await client.initialize()
       expect((await client.approval.list(session.id)).decisions).toEqual([original])
-      const command = {
-        id: original!.handle.id,
-        sessionId: session.id,
-        revision: original!.revision,
-        commandId: 'review',
-        response: { option: 'allowed-once', value: null },
+      const reopenedHost = opened.mock.results.at(-1)
+      if (reopenedHost?.type !== 'return') throw new Error('missing reopened Host session')
+      const backend = await reopenedHost.value
+      if (mode === 'run receipt loss') {
+        const run = backend.run.bind(backend)
+        vi.spyOn(backend, 'run').mockImplementationOnce(async (options) => {
+          await run(options)
+          throw new Error('synthetic lost run receipt with private details')
+        })
       }
-      const receipt = await client.approval.decide(command)
-      await expect(client.approval.decide(command)).resolves.toEqual(receipt)
+      const option = mode === 'rejected' ? 'rejected' : 'allowed-once'
+      const command = {
+        id: original.handle.id,
+        sessionId: session.id,
+        revision: original.revision,
+        commandId: 'review',
+        response: { option, value: null },
+      }
+      const submitDecision = async () => {
+        const [receipt, duplicate] = await Promise.all([
+          client.approval.decide(command),
+          client.approval.decide(command),
+        ])
+        expect(duplicate).toEqual(receipt)
+        return receipt
+      }
+      const failure = (stage: string) => ['Queued follow-up could not continue.', { stage, attempt: 1 }]
+      const receipt =
+        mode === 'activation failure'
+          ? await host.activationBarrier.quiesce('synthetic activation', async () => {
+              const saved = await submitDecision()
+              for (const failures of [1, 2]) {
+                await vi.waitFor(() => expect(diagnostic).toHaveBeenCalledTimes(failures))
+                expect(await backend.decisions.get(original.handle)).toMatchObject({
+                  result: { reason: 'answered', response: { option } },
+                  consumption: null,
+                })
+                expect(existsSync(marker)).toBe(false)
+                if (failures === 1) await expect(client.approval.decide(command)).resolves.toEqual(saved)
+              }
+              return saved
+            })
+          : await submitDecision()
+      if (mode === 'activation failure') {
+        expect(existsSync(marker)).toBe(false)
+        await expect(client.approval.decide(command)).resolves.toEqual(receipt)
+      }
+      if (mode === 'run receipt loss') {
+        await vi.waitFor(() => expect(diagnostic).toHaveBeenCalledTimes(1))
+        expect(readFileSync(marker, 'utf8').trim()).toBe('restart-safe')
+        await expect(client.approval.decide(command)).resolves.toEqual(receipt)
+      }
       await expect(
-        client.approval.decide({ ...command, response: { option: 'rejected', value: null } }),
+        client.approval.decide({
+          ...command,
+          response: { option: option === 'rejected' ? 'allowed-once' : 'rejected', value: null },
+        }),
       ).rejects.toMatchObject({ data: { code: 'APPROVAL_REJECTED' } })
       const reopened = await client.session.load(session.id, { cwd: root })
       expect((await reopened.projectUI(undefined, { surface: 'tui' })).nodes).toEqual(
@@ -86,19 +142,48 @@ describe('durable approval restart', () => {
           expect.objectContaining({
             kind: 'approval',
             state: 'decided',
-            decisionRef: { ...original!.handle, revision: expect.any(Number) },
-            decision: expect.objectContaining({ verdict: 'allowed-once', byLabel: APPROVER.id }),
+            decisionRef: { ...original.handle, revision: expect.any(Number) },
+            decision: expect.objectContaining({ verdict: option, byLabel: APPROVER.id }),
           }),
         ]),
       )
-      const backend = host.kernel.get(session.id)!
-      await vi.waitFor(async () =>
-        expect((await backend.decisions.get(original!.handle)).consumption?.effectId).toEqual(
+      await vi.waitFor(async () => {
+        const [end] = await backend.scan({ type: 'turn/end', order: 'desc', limit: 1 })
+        expect(end?.data).toMatchObject({ reason: 'completed' })
+      })
+      if (option === 'allowed-once') {
+        expect((await backend.decisions.get(original.handle)).consumption?.effectId).toEqual(
           expect.any(String),
-        ),
+        )
+        expect(await backend.scan({ type: 'tool/call', toSeq: backend.lastSeq })).toHaveLength(1)
+      } else {
+        expect(await backend.scan({ type: 'tool/result', toSeq: backend.lastSeq })).toMatchObject([
+          { data: { code: 'APPROVAL_REJECTED' } },
+        ])
+      }
+      const queued = await reopened.followUp('continue normally')
+      await vi.waitFor(async () => {
+        const [end] = await backend.scan({ type: 'turn/end', fromSeq: queued + 1, limit: 1 })
+        const messages = await backend.scan({ type: 'user/message', fromSeq: queued + 1, limit: 10 })
+        expect(messages).toContainEqual(
+          expect.objectContaining({
+            data: expect.objectContaining({ content: [{ type: 'text', text: 'continue normally' }] }),
+          }),
+        )
+        expect(end?.data).toMatchObject({ reason: 'completed' })
+      })
+      if (option === 'rejected') expect(existsSync(marker)).toBe(false)
+      else expect(readFileSync(marker, 'utf8').trim()).toBe('restart-safe')
+      expect(diagnostic.mock.calls).toEqual(
+        mode === 'activation failure'
+          ? [failure('activation'), failure('activation')]
+          : mode === 'run receipt loss'
+            ? [failure('run-outcome-unknown')]
+            : [],
       )
-      expect(await backend.scan({ type: 'tool/call', toSeq: backend.lastSeq })).toHaveLength(1)
     } finally {
+      diagnostic.mockRestore()
+      opened.mockRestore()
       await client.close()
       await host.close()
       rmSync(root, { recursive: true, force: true })
