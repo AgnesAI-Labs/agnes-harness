@@ -1,5 +1,6 @@
-import { fstatSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
+import { appendFile, lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { rpcError } from '@agnes/protocol'
@@ -8,10 +9,24 @@ import { expect, it, vi } from 'vitest'
 import {
   authorizeWorkspaceReferenceCandidates,
   listWorkspace,
+  MAX_READ_BYTES,
   readWorkspace,
   sessionWorkspaceFiles,
 } from '../src/workspace-files.js'
 import * as workspaceGit from '../src/workspace-git.js'
+
+vi.mock('node:fs', async (original) => ({ ...(await original<typeof fs>()) }))
+
+type ReadChunk = (
+  fd: number,
+  buffer: Buffer,
+  offset: number,
+  length: number,
+  position: number,
+  callback: (error: NodeJS.ErrnoException | null, count: number, buffer: Buffer) => void,
+) => void
+const readChunk: ReadChunk = fs.read
+const spyOnReadChunk = () => vi.spyOn(fs as { read: ReadChunk }, 'read')
 
 it('admits only the bound legacy root for document reads and hides the managed marker', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-scope-')))
@@ -266,9 +281,120 @@ it.each(['none', 'rpc', 'adapter'])(
       } else {
         await expect(pending).rejects.toBe(revoked === 'rpc' ? denial : reason)
       }
-      expect(() => fstatSync(fd)).toThrow(/EBADF/)
+      expect(() => fs.fstatSync(fd)).toThrow(/EBADF/)
     } finally {
       open.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
+it('cancels a body read between chunks and keeps the descriptor open until I/O settles', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-body-cancel-')))
+  const content = 't'.repeat(MAX_READ_BYTES)
+  const authority = { stat: async () => undefined }
+  const cancellation = new AbortController()
+  const reason = new Error('body read cancelled')
+  let bytesRead = 0
+  let descriptor = -1
+  let settled = false
+  let settledBeforeCallback = false
+  let openBeforeCallback = false
+  let inFlight = Promise.resolve()
+  const read = spyOnReadChunk().mockImplementation((fd, buffer, offset, length, position, callback) => {
+    inFlight = new Promise<void>((resolve) => {
+      readChunk(fd, buffer, offset, length, position, (error, count, result) => {
+        bytesRead += count
+        if (position !== 0) {
+          callback(error, count, result)
+          resolve()
+          return
+        }
+        setImmediate(() => {
+          cancellation.abort(reason)
+          setImmediate(() => {
+            descriptor = fd
+            settledBeforeCallback = settled
+            try {
+              openBeforeCallback = fs.fstatSync(fd).isFile()
+            } catch {
+              openBeforeCallback = false
+            }
+            callback(error, count, result)
+            resolve()
+          })
+        })
+      })
+    })
+  })
+  try {
+    await writeFile(join(root, 'note.txt'), content)
+    const pending = readWorkspace(root, 'note.txt', authority, cancellation.signal).finally(() => {
+      settled = true
+    })
+    await expect(pending.then(() => 'completed')).rejects.toBe(reason)
+    await inFlight
+    expect(settledBeforeCallback).toBe(false)
+    expect(openBeforeCallback).toBe(true)
+    expect(bytesRead).toBeGreaterThan(0)
+    expect(bytesRead).toBeLessThanOrEqual(128 * 1024)
+    expect(() => fs.fstatSync(descriptor)).toThrow(/EBADF/)
+    read.mockReset()
+    expect((await readWorkspace(root, 'note.txt', authority)).text === content).toBe(true)
+  } finally {
+    await inFlight
+    read.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it.each(['short read', 'file change', 'I/O failure'] as const)(
+  'preserves the body read contract and closes its descriptor after %s',
+  async (fault) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-body-')))
+    const path = join(root, 'note.txt')
+    const content = 'synthetic λ document'
+    const authority = { stat: async () => undefined }
+    const ioFailure = Object.assign(new Error('synthetic read failure'), { code: 'EIO' })
+    let descriptor = -1
+    const read = spyOnReadChunk().mockImplementationOnce((fd, buffer, offset, length, position, callback) => {
+      descriptor = fd
+      if (fault === 'I/O failure') {
+        setImmediate(callback, ioFailure, 0, buffer)
+        return
+      }
+      readChunk(fd, buffer, offset, Math.min(length, 11), position, (error, count, result) => {
+        if (error || fault === 'short read') {
+          callback(error, count, result)
+          return
+        }
+        void appendFile(path, '!').then(
+          () => callback(null, count, result),
+          (cause) => callback(cause, 0, result),
+        )
+      })
+    })
+    try {
+      await writeFile(path, content)
+      const pending = readWorkspace(root, 'note.txt', authority)
+      if (fault === 'short read') {
+        await expect(pending).resolves.toMatchObject({
+          text: content,
+          size: Buffer.byteLength(content),
+          revision: createHash('sha256').update(content).digest('hex'),
+        })
+      } else if (fault === 'file change') {
+        await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_PATH_DENIED' } })
+      } else {
+        await expect(pending).rejects.toBe(ioFailure)
+      }
+      expect(descriptor).toBeGreaterThanOrEqual(0)
+      expect(() => fs.fstatSync(descriptor)).toThrow(/EBADF/)
+      expect((await readWorkspace(root, 'note.txt', authority)).text).toBe(
+        fault === 'file change' ? `${content}!` : content,
+      )
+    } finally {
+      read.mockRestore()
       await rm(root, { recursive: true, force: true })
     }
   },

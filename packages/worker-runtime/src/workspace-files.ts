@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, readSync } from 'node:fs'
+import { closeSync, fstatSync, read, readSync } from 'node:fs'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { HostSession } from '@agnes/host'
@@ -15,6 +15,7 @@ export { type GitMark, gitMark, parseGitPorcelain } from './workspace-git.js'
 /** Workbench reads stop at 1 MiB. Larger files report their size and omit text. */
 export const MAX_READ_BYTES = 1024 * 1024
 export const BINARY_SCAN_BYTES = 8192
+const WORKSPACE_READ_CHUNK_BYTES = 128 * 1024
 export const MAX_LIST_ENTRIES = 500
 const MAX_SCAN_ENTRIES = 5000
 const CLASSIFY_CONCURRENCY = 4
@@ -596,7 +597,19 @@ export async function readWorkspace(
     let size = 0
     while (size < bytes.length) {
       signal?.throwIfAborted()
-      const next = readSync(fd, bytes, size, bytes.length - size, size)
+      const length = Math.min(WORKSPACE_READ_CHUNK_BYTES, bytes.length - size)
+      let next: number
+      try {
+        // Wait for the read callback before cancellation can reach closeSync below.
+        next = await new Promise<number>((resolve, reject) => {
+          read(fd, bytes, size, length, size, (error, count) => {
+            if (error) reject(error)
+            else resolve(count)
+          })
+        })
+      } finally {
+        signal?.throwIfAborted()
+      }
       if (next === 0) break
       size += next
     }
