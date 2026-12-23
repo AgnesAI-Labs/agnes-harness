@@ -24,7 +24,13 @@ import {
   REMOTE_FRONTEND_WS,
   remoteFrontendSessionPath,
 } from '@agnes/protocol'
-import type { InitializeInfo, LedgerEvent } from '@agnes/sdk/browser'
+import {
+  type ClientEvent,
+  type ConnectionState,
+  Emitter,
+  type InitializeInfo,
+  type LedgerEvent,
+} from '@agnes/sdk/browser'
 import type { ClientContext, DshSlotProps } from '@agnes/web-client'
 import { act, createElement, type ReactNode, useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -591,7 +597,7 @@ describe.each(['win32', 'darwin'])('sidebar startup failure recovery (%s)', (pla
     )
     if (state === 'failed-page') list.mockRejectedValueOnce(new Error('first sidebar page unavailable'))
     const client = {
-      initialize: vi.fn(async () => ({ platform })),
+      initialize: vi.fn(async (): Promise<InitializeInfo> => ({ ...(await initialized()), platform })),
       on: vi.fn(),
       close: vi.fn(async () => undefined),
       request: vi.fn(async (method: string, _params: unknown) =>
@@ -2180,18 +2186,21 @@ describe('web session selection', () => {
             : { diagnosticId: '00000000-0000-4000-8000-000000000001' },
       })
       const create = vi.fn()
-      sdk.createClient.mockReturnValue({
+      const events = new Emitter<ClientEvent>()
+      const client = {
         apis: vi.fn(async () => ({ profile: { models: [{ route: 'local', id: 'model-a' }] } })),
         close: vi.fn(async () => undefined),
+        connectionState: 'connected' as ConnectionState,
         initialize: vi.fn(initialized),
-        on: vi.fn(),
+        on: events.on.bind(events),
         config: {
           get: vi.fn(async () => ({ configured: true })),
           providers: vi.fn(async () => ({ providers: [] })),
         },
         workspace: { list: vi.fn(async () => ({ items: [] })) },
         session: { list: vi.fn(async () => ({ items: [{ sessionId: 'old', title: 'Old' }] })), new: create },
-      })
+      }
+      sdk.createClient.mockReturnValue(client)
       binding.loadWebSession
         .mockRejectedValueOnce(error)
         .mockResolvedValue({ session: old, offPermission: vi.fn() })
@@ -2202,7 +2211,6 @@ describe('web session selection', () => {
         kind === 'missing-profile' ? '旧配置文件已缺失' : '00000000-0000-4000-8000-000000000001',
       )
 
-      const client = sdk.createClient.mock.results.at(-1)?.value
       const recoveryButtons = [...notice.querySelectorAll<HTMLButtonElement>('button')]
       const [retry, newTask] = recoveryButtons
       expect(retry).toBeDefined()
@@ -2211,8 +2219,13 @@ describe('web session selection', () => {
       if (kind === 'missing-profile') {
         const pendingLoad = deferred<{ session: SessionDouble; offPermission: ReturnType<typeof vi.fn> }>()
         binding.loadWebSession.mockImplementationOnce(() => pendingLoad.promise)
-        const event = (name: string) => client.on.mock.calls.find(([key]: [string]) => key === name)?.[1]()
-        event('reconnecting')
+        const emitReconnect = (event: 'reconnecting' | 'reconnected') => {
+          // The SDK publishes the new state before broadcasting the lifecycle event.
+          client.connectionState = event === 'reconnected' ? 'connected' : 'reconnecting'
+          events.emit('connectionStateChanged', client.connectionState)
+          events.emit(event, event === 'reconnected' ? { attempts: 1 } : { reason: 'eof' })
+        }
+        emitReconnect('reconnecting')
         expect((document.getElementById('new') as HTMLButtonElement).disabled).toBe(true)
         for (const control of recoveryButtons) {
           expect(control.disabled).toBe(true)
@@ -2222,7 +2235,7 @@ describe('web session selection', () => {
         expect(binding.loadWebSession).toHaveBeenCalledTimes(1)
         expect(new URL(location.href).searchParams.get('session')).toBe('old')
         expect(notice.textContent).toContain('旧配置文件已缺失')
-        event('reconnected')
+        emitReconnect('reconnected')
         await vi.waitFor(() => expect(retry.disabled).toBe(false))
         expect(newTask.disabled).toBe(false)
         retry.click()
