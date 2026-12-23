@@ -60,7 +60,7 @@ import { TurnProjection, turnsForNodes } from './turns.js'
 import { fillInlineNodes, fillInlinePage } from './ui-inline-slots.js'
 import { fillLiveSlots } from './ui-live-slots.js'
 import { noticeNode } from './ui-notices.js'
-import { boundedTimelinePage, turnCharge } from './ui-page.js'
+import { boundedTimelinePage, turnCharge, turnMembers } from './ui-page.js'
 
 export { boundedTimelinePage, turnCharge } from './ui-page.js'
 
@@ -413,22 +413,18 @@ export class UIProjectionCell {
     const slots = await fillLiveSlots(opts, Math.min(UI_SLOT_MAX_BYTES, Math.floor(opts.maxBytes / 4)))
     const slotBytes = slots ? encoder.encode(JSON.stringify(slots)).byteLength : 0
     const pageBytes = Math.max(1, opts.maxBytes - slotBytes)
+    const members = this.turnsProjection[turnMembers]
+    const candidate = members.page(this.nodes, this.nodes.length, opts.maxNodes, pageBytes, opts.turnBytes)
     const page = await fillInlinePage(
-      boundedTimelinePage(
-        this.nodes,
-        this.nodes.length,
-        opts.maxNodes,
-        pageBytes,
-        opts.turnBytes && turnCharge(this.turnsProjection.turns, opts.turnBytes),
-      ),
+      candidate,
       opts,
       opts.maxNodes,
       pageBytes,
-      opts.turnBytes && turnCharge(this.turnsProjection.turns, opts.turnBytes),
+      opts.surface && opts.inlineFills ? members.charge(candidate.nodes, opts.turnBytes) : undefined,
     )
     return {
       timeline: {
-        ...this.timeline(page.nodes, opts.usage, turnsForNodes(this.turnsProjection.turns, page.nodes)),
+        ...this.timeline(page.nodes, opts.usage, members.select(page.nodes)),
         ...(slots ? { slots } : {}),
       },
       hasEarlier: page.hasEarlier,
@@ -445,18 +441,13 @@ export class UIProjectionCell {
     maxBytes: number,
     turnBytes?: (turn: UITurn) => number,
   ): CoreUIHistoryPage {
-    const page = boundedTimelinePage(
-      this.nodes,
-      beforeIndex,
-      maxNodes,
-      maxBytes,
-      turnBytes && turnCharge(this.turnsProjection.turns, turnBytes),
-    )
+    const members = this.turnsProjection[turnMembers]
+    const page = members.page(this.nodes, beforeIndex, maxNodes, maxBytes, turnBytes)
     return {
       sessionId: this.sessionKey,
       cut,
       ...page,
-      turns: turnsForNodes(this.turnsProjection.turns, page.nodes, false),
+      turns: members.select(page.nodes, false),
     }
   }
 

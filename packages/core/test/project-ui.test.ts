@@ -1028,6 +1028,23 @@ it('groups approval continuation into one lane-isolated turn with measured cost 
   ]
 
   const timeline = await projectUI(events, { sessionKey: 'approval-chain', lane: 'main' })
+  const cell = new UIProjectionCell('approval-chain')
+  const pageOptions = { maxNodes: 100, maxBytes: 1024 * 1024 }
+  for (const [start, end] of [
+    [0, 1],
+    [1, 5],
+    [5, 7],
+    [7, 8],
+    [8, events.length],
+  ] as const) {
+    cell.apply(events.slice(start, end))
+    const replayed = await projectUI(events.slice(0, end), { sessionKey: 'approval-chain' })
+    expect((await cell.opening(pageOptions)).timeline).toEqual(replayed)
+    expect(cell.history(cell.upto, replayed.nodes.length, 0, pageOptions.maxBytes).turns).toEqual([])
+    expect(cell.history(cell.upto, replayed.nodes.length, 100, pageOptions.maxBytes).turns).toEqual(
+      replayed.turns.filter((turn) => turn.nodeIds.length > 0),
+    )
+  }
   expect(kind(timeline.nodes, 'approval')[0]?.options).toEqual(['allow_once', 'allow_always', 'reject_once'])
   // The node keeps the position it first appeared at; `decidedSeq` is where it ended, after the turn
   // had already parked, and a node that has not ended carries none.
@@ -1498,7 +1515,7 @@ it('preserves a turn error before inference in live patches and through a reopen
   const provider = fakeProvider([])
   const { session, storage } = await open({ provider })
   await input(session)
-  const baseline = await session.projectUI()
+  const baseline = (await session.projectUIOpening()).timeline
   const error = { code: 'BUDGET_EXCEEDED', message: 'Increase the context budget or reset it to automatic.' }
   await session.endTurn('budget', { error })
   const timeline = await session.projectUI()
@@ -1510,7 +1527,11 @@ it('preserves a turn error before inference in live patches and through a reopen
   expect(validateAgainst(UITimeline, { ...timeline, generation: 1 }).ok).toBe(true)
   await session.close()
   const reopened = (await open({ provider, storage })).session
-  expect((await reopened.projectUI()).turns).toEqual(timeline.turns)
+  const opening = await reopened.projectUIOpening()
+  expect(opening.timeline.turns).toEqual(timeline.turns)
+  expect((await reopened.projectUIHistory(opening.timeline.upto, opening.totalNodes)).turns).toEqual(
+    timeline.turns,
+  )
 })
 
 it('preserves a failed tool result through a reopen without declaring completion', async () => {
