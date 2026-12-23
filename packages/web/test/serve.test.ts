@@ -409,6 +409,7 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     // 侧栏品牌位与过程行头像用的位图：它必须被放行并以 image/png 提供，
     // 否则 /brand-mark.png 会静默 404，mask 拿不到图，logo 与头像就是空的。
     await writeFile(join(root, 'brand-mark.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(join(root, 'schedules-empty.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(join(root, 'favicon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
     await writeFile(join(root, 'welcome-brand-mark.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(join(root, 'secret.png'), 'not an allowlisted asset\n')
@@ -447,6 +448,9 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     const mark = await fetch(`${server.url}/brand-mark.png`)
     expect(mark.status).toBe(200)
     expect(mark.headers.get('content-type')).toBe('image/png; charset=utf-8')
+    const schedulesEmpty = await fetch(`${server.url}/schedules-empty.svg`)
+    expect(schedulesEmpty.status).toBe(200)
+    expect(schedulesEmpty.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')
     const welcomeMark = await fetch(`${server.url}/welcome-brand-mark.svg`)
     expect(welcomeMark.status).toBe(200)
     expect(welcomeMark.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')

@@ -189,6 +189,7 @@ export async function buildWeb(
       'resources.html',
       'brand-mark.png',
       'welcome-brand-mark.svg',
+      'schedules-empty.svg',
       'favicon.png',
       'settings-close.svg',
       'settings-chevron.svg',

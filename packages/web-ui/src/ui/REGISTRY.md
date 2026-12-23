@@ -6,6 +6,7 @@
 | `Dialog` | A | `Modal` | 保留 antd `ModalProps`，追加 `agnes-ui-dialog` 基础类；默认在调用处挂载，保持原生 dialog 的 top layer |
 | `Field` | A | 原生 label | 语义 label、hint、error；允许透传 label 属性 |
 | `Select` | A | `Select` | 保留 antd 泛型 `SelectProps`，追加 `agnes-ui-select` 基础类 |
+| `TextSelect` | A | `Select` | 纯文字单选，统一菜单尺寸、主题色和键盘交互 |
 | `Switch` | A | `Switch` | 保留 antd `SwitchProps`，追加 `agnes-ui-switch` 基础类 |
 | `Tabs` | A | `Tabs` | 保留 antd `TabsProps`，追加 `agnes-ui-tabs` 基础类 |
 

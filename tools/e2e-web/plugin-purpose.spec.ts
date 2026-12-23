@@ -124,10 +124,7 @@ for (const locale of ['en', 'zh-CN'] as const) {
     const client = await runtime.connect()
     const pkg = await install(client, 'tools/e2e-web/fixtures/plugin-config')
     await preferences(page, locale)
-    await page.goto(runtime.url)
-    await chooseWorkspace(page, runtime, locale)
-    await settings(page, locale)
-    await section(page, 'plugins')
+    await page.goto(new URL('/?page=plugins&tab=plugins', runtime.url).href)
     const row = page.locator(`.plugin-row[data-plugin-id="${pkg.id}"]`)
     await expect(row.getByTestId('plugin-summary')).toHaveText(
       locale === 'en' ? 'Coordinates sample work queues for a team.' : '协调团队的样例任务队列。',
@@ -143,7 +140,6 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await expect(page.getByTestId('plugin-add-more')).toBeVisible()
     await expect(page.getByTestId('plugin-creator')).toBeVisible()
     await page.keyboard.press('Escape')
-    await page.getByTestId('plugin-filter').click()
     const capability = page.getByRole('combobox', {
       name: locale === 'en' ? 'Capability' : '能力',
       exact: true,
@@ -154,7 +150,6 @@ for (const locale of ['en', 'zh-CN'] as const) {
     await capability.click()
     await page.getByRole('option', { name: locale === 'en' ? 'Service' : '服务', exact: true }).click()
     await expect(row).toHaveCount(1)
-    await page.getByTestId('plugin-filter').click()
     const search = page.locator('#plugin-search')
     await search.fill(locale === 'en' ? 'sample work queues' : '样例任务队列')
     await expect(row).toHaveCount(1)

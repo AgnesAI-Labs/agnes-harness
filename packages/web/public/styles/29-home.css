@@ -133,8 +133,23 @@
   main[data-home-page] > .topbar-row {
     border-bottom-color: transparent;
   }
-  body:has(#empty-state:not([hidden])) main[data-home-page] > .topbar-row {
+  :where(body:has(#empty-state:not([hidden]))) main[data-home-page] > .topbar-row {
     position: static;
+  }
+  main[data-home-page]:has(> .home-page-host :is(.home-page, .dt-page)) {
+    position: relative;
+
+    /* Page navigation floats in the shared top inset rather than adding a row above it. */
+    & > .topbar-row {
+      position: absolute;
+      inset: 0 0 auto;
+      z-index: 6;
+      background: transparent;
+      pointer-events: none;
+    }
+    & > .topbar-row #sidebar-toggle {
+      pointer-events: auto;
+    }
   }
   /* With the sidebar open the bar would hold nothing; the page starts at the top instead. */
   @media (min-width: 901px) {
@@ -160,7 +175,7 @@
     min-width: 0;
     max-width: var(--chat-content-width);
     margin: 0 auto;
-    padding: 2.25rem var(--s24) var(--s48);
+    padding: var(--home-page-top-inset, var(--home-page-top)) var(--s24) var(--s48);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s28);
@@ -196,10 +211,10 @@
   .home-page-heading h1 {
     margin: 0;
     color: var(--agnes-text-primary);
-    font-size: 1.5rem;
+    font-size: var(--font-size-xl);
     font-weight: var(--font-weight-semibold);
-    letter-spacing: -0.025em;
-    line-height: 1.9rem;
+    letter-spacing: 0;
+    line-height: 1.5rem;
   }
   .home-page-heading p {
     margin: 0.375rem 0 0;
@@ -376,7 +391,8 @@
   }
   @media (max-width: 720px) {
     .home-page {
-      padding: var(--s16) var(--s16) var(--s32);
+      padding-inline: var(--s16);
+      padding-bottom: var(--s32);
     }
     .home-page-header {
       align-items: flex-start;

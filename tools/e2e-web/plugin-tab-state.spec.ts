@@ -14,7 +14,31 @@ test('both plugin catalogs keep the toolbar visible and use the light reference 
   await expect(panel.getByTestId('plugin-filter')).toHaveCSS('color', 'rgb(66, 70, 86)')
   const sourceFilter = panel.locator('.plugin-source-filter')
   await expect(sourceFilter.getByRole('combobox')).toHaveCSS('color', 'rgb(66, 70, 86)')
-  await expect(sourceFilter.locator('svg')).toHaveCSS('color', 'rgb(177, 177, 177)')
+  await expect(sourceFilter.locator('.agh-popup-chevrons')).toHaveCSS('color', 'rgb(177, 177, 177)')
+  const toolbar = panel.getByTestId('plugin-toolbar')
+  const searchBox = await toolbar.getByRole('searchbox').boundingBox()
+  const filterBox = await sourceFilter.boundingBox()
+  if (!searchBox || !filterBox) throw new Error('Plugin toolbar controls are missing')
+  expect(Math.abs(searchBox.y - filterBox.y)).toBeLessThan(1)
+  for (const filter of [sourceFilter, panel.getByTestId('plugin-filter')]) {
+    await filter.click()
+    const combo = filter.getByRole('combobox')
+    await expect(combo).toHaveAttribute('aria-expanded', 'true')
+    const listId = await combo.getAttribute('aria-controls')
+    const list = page.locator(`[id="${listId}"]`)
+    const popup = page.locator('.agnes-ui-text-select.ant-select-dropdown').filter({ has: list })
+    const selected = list.getByRole('option', { selected: true })
+    await expect(popup).toHaveCSS('padding', '8px')
+    await expect(popup).toHaveCSS('min-width', '170px')
+    await expect(popup).toHaveCSS('max-width', '320px')
+    await expect(popup).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(selected).toHaveCSS('height', '36px')
+    await expect(selected).toHaveCSS('font-size', '13px')
+    await expect(selected).toHaveCSS('color', 'rgb(25, 28, 29)')
+    await expect(selected).toHaveCSS('background-color', 'rgb(241, 241, 242)')
+    await combo.press('Escape')
+    await expect(combo).toHaveAttribute('aria-expanded', 'false')
+  }
   await expect(panel.getByRole('button', { name: '网页浏览', exact: true })).toHaveCSS(
     'color',
     'rgb(25, 28, 29)',

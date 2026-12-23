@@ -138,7 +138,7 @@
       flex: 0 0 auto;
       flex-wrap: nowrap;
     }
-    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) [data-testid="plugin-toolbar"] .plugin-source-filter > select {
+    .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) [data-testid="plugin-toolbar"] .plugin-source-filter {
       min-width: 6rem;
     }
     .plugins-page-panel:is([data-plugin-tab="plugins"], [data-plugin-tab="market"]) > :not([data-testid="plugin-toolbar"]) {
@@ -174,7 +174,8 @@
   .plugin-catalog-toolbar .agh-search-bar-filters > .plugin-source-filter {
     order: 1;
   }
-  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] :is([data-testid="plugin-filter"], .plugin-source-filter > select) {
+  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .plugin-toolbar-select {
+    width: auto;
     height: 36px;
     min-height: 36px;
     min-width: 40px;
@@ -191,21 +192,23 @@
     font-weight: 400;
     white-space: nowrap;
   }
-  .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .plugin-source-filter > select {
-    appearance: none;
-    padding-inline-end: calc(2 * var(--s16) + var(--s8));
-  }
   .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"]
-    :is([data-testid="plugin-filter"], .plugin-source-filter > select):not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"], [data-filtered="true"]) {
+    .plugin-toolbar-select:not(.ant-select-disabled):is(:hover, :has(input:focus-visible), .ant-select-open, [data-filtered="true"]) {
     border-color: var(--agnes-brand-primary);
     color: var(--agnes-brand-primary);
     outline: none;
     box-shadow: none;
   }
-  .plugin-catalog-toolbar [data-testid="plugin-filter"] > .icon {
+  .plugin-catalog-toolbar .plugin-toolbar-select .agh-popup-chevrons {
     width: var(--s16);
     height: var(--s16);
     color: var(--agnes-icon-muted);
+  }
+  .plugin-catalog-toolbar .plugin-toolbar-select[data-filtered="true"] .agh-popup-chevrons {
+    color: var(--agnes-brand-primary);
+  }
+  .plugin-catalog-toolbar .plugin-toolbar-select .agh-count {
+    margin-inline-start: var(--s4);
   }
   .plugins-page-panel .plugin-catalog-toolbar[data-testid="plugin-toolbar"] .agh-search-bar-field {
     order: 1;
@@ -246,22 +249,4 @@
     border-color: var(--agnes-brand-primary);
     box-shadow: none;
   }
-
-  .plugin-catalog-toolbar [data-testid="plugin-filter"][data-filtered="true"] > .icon,
-  .plugin-catalog-toolbar .plugin-source-filter > select[data-filtered="true"] + .icon {
-    color: var(--agnes-brand-primary);
-  }
-
-  .plugin-catalog-toolbar .plugin-source-filter {
-    position: relative;
-  }
-  .plugin-catalog-toolbar .plugin-source-filter > .icon {
-    position: absolute;
-    inset-inline-end: var(--s16);
-    width: var(--s16);
-    height: var(--s16);
-    color: var(--agnes-icon-muted);
-    pointer-events: none;
-  }
-
 }

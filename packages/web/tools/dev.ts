@@ -16,6 +16,7 @@ const copiedInputs = [
   ...webStyleInputs(join(root, 'public', 'style.css')),
   join(root, 'public', 'brand-mark.png'),
   join(root, 'public', 'welcome-brand-mark.svg'),
+  join(root, 'public', 'schedules-empty.svg'),
   join(root, 'public', 'favicon.png'),
   join(root, 'public', 'settings-close.svg'),
   join(root, 'public', 'settings-chevron.svg'),

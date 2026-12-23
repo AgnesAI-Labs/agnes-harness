@@ -11,7 +11,7 @@ import type { Page, Response, TestInfo } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { isolatedRuntime, type Runtime } from './runtime.js'
 import { install } from './sdk.js'
-import { homePage, openWorkspace, pluginTab } from './ui.js'
+import { homePage, openWorkspace, pluginTab, selectValue } from './ui.js'
 
 const profile = 'local-dev'
 const additiveFeature = 'packages.additive-ui.v1'
@@ -157,7 +157,7 @@ async function assertLegacyOverview(
 async function inspectFromSource(page: Page, file: string) {
   await page.getByTestId('plugin-install-source').click()
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   await source
     .getByRole('textbox', { name: 'Source reference', exact: true })
     .fill(`file:${file.split(sep).join('/')}`)

@@ -475,7 +475,7 @@ test('UI folder install reviews capabilities, enables a tool and disables it for
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
   await info.attach('source-dialog.txt', { body: await source.ariaSnapshot(), contentType: 'text/plain' })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   await source
     .getByRole('textbox', { name: 'Source reference', exact: true })
     .fill(`file:${resolve('examples/packages/hot-tool-plugin')}`)
@@ -755,7 +755,7 @@ test('Checking a source with no plugin manifest explains that it is not a plugin
   await section(page, 'plugins')
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(`file:${folder}`)
   await source.getByRole('button', { name: 'Check source', exact: true }).click()
   await expect(source).toBeHidden()

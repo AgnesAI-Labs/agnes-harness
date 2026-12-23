@@ -56,7 +56,7 @@ Marketplace gallery cards use **16px padding on all four sides** and **16px hori
 
 Plugin-page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars; shared search-field semantics and responsive wrapping stay intact.
 
-In marketplace card footers, capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version summary has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
+In marketplace card footers, capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
 
 Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-dialog-inset` (20px by default), used by shared Dialog content/close controls and by the native settings shell through `--settings-gutter`. Settings navigation uses 16px horizontal item padding with 2px gaps; shared settings rows and values use 8px icon/text/chevron gaps. Other consumers of these shared components inherit the spacing. Preserve each dialog’s supported size and responsive presentation; the layered settings frame remains 640 × 560px.
 
@@ -84,7 +84,7 @@ The expanded global navigation defaults to 288px. Drag the sidebar divider on ma
 
 The built-in welcome lockup centers a 26px mark beside the 28px wordmark with a 12px gap. It plays one sweep on load and replays on pointer entry. The composer outline loops until three seconds after the draft first contains text, then returns to a solid border. Clearing the draft restarts the loop. Both effects respect reduced-motion preferences.
 
-The conversation top navigation is 56px high. The plugin marketplace uses a centred 776px content column with 60px top padding; its heading, tabs/filter row and card grid share the same left and right boundaries. Scope this sizing to the plugins page, preserving other administrative page widths and the mobile navigation mode.
+The conversation top navigation is 56px high. Titled sidebar pages put the top of their page header 60px below the content surface. The local macOS shell counts its reserved caption area toward those 60px. The plugin marketplace uses a centred 776px content column; its heading, tabs/filter row and card grid share the same left and right boundaries. Full-bleed pages such as MHS use their own viewport geometry.
 
 Layered settings, complex configuration and composed interactions use a 640 × 560px dialog frame. The settings hub (`#config`) centres this frame in the viewport, caps it to the viewport minus 48px in each dimension, and scrolls its content internally. Narrow navigation keeps its existing adaptive layout; it must not override the frame with full-screen dimensions. Simple confirmations retain their existing Dialog sizes.
 
@@ -108,7 +108,8 @@ Marketplace community details are a scoped exception to in-place detail navigati
 | --- | --- | --- |
 | Text, search, URL, password, numeric input | `SettingsInput` | `type`, ID, ref, autocomplete, limits, validation and change handler |
 | Multiline text, Markdown and command drafts | `SettingsTextArea` | Selection, IME, keyboard shortcuts, ref and draft ownership; `presentation="plain"` retains specialized terminal surfaces. The composer draft uses `Sender` from `@agnes/web-ui/x` |
-| Select with existing native form/controller semantics | `SettingsSelect` / `SettingsOptionSelect` | Native value, options, form submission and events |
+| Plain-text single choice | `TextSelect` or `SettingsPickerSelect` with the DOM bridge | Shared text menu, keyboard selection and an accessible label. The bridge preserves native form values and events. |
+| Native form/controller backing field | `SettingsSelect` / `SettingsOptionSelect` | Value, option, submission and event contract for a controller that owns the visible trigger. |
 | Searchable or rich picker | `Select`; `createSelectPicker` for its supported DOM bridge | Accessible name, keyboard selection, caller-owned state and popup lifecycle |
 | Boolean setting | `Switch` or `StateSwitch` | Controlled checked/disabled state; `StateSwitch` retains row propagation semantics |
 | Labeled compact checkbox | `SettingsCheckbox` | Checked state, name/value, accessible label and form semantics |
@@ -178,6 +179,7 @@ Use `--font-sans` for interface copy. macOS uses San Francisco for English and P
 | 10px | Regular (400) | Account plan indicator and smallest badges |
 
 Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
+Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography.
 
 ## Documented native exceptions and acceptance
 
@@ -257,9 +259,9 @@ In the default light theme, sidebar conversation and folder names use `#424656`,
 
 Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. At full desktop width, tabs, filters and search stay at the top of the shared page scrollport over an opaque row on both plugin catalogs. Narrow layouts wrap the existing filters without changing search, switch or menu behavior.
 
-Plugin marketplace cards use the same 776px content cap, with three columns at full width and fewer columns as space shrinks. Card insets and both grid gaps are 16px; icon/title gaps are 12px, card section gaps 16px, and capability/version and version/chevron gaps 4px. Existing catalog data, filters, version disclosures, installation and error actions retain their owners.
+Plugin marketplace cards use the same 776px content cap, with three columns at full width and fewer columns as space shrinks. Card insets and both grid gaps are 16px; icon/title gaps are 12px, card section gaps 16px, and capability/version and version/chevron gaps 4px. Existing catalog data, filters, version selection, installation and error actions retain their owners.
 
-Marketplace cards keep origin beneath the title and version metadata in the footer, including a static version for single-version entries. Multi-version selection retains its existing disclosure. Installed status is a neutral text block; install/review actions keep their handlers and permission state.
+Marketplace cards keep origin beneath the title and version metadata in the footer, including a static version for single-version entries. Plugin source and capability filters and version pickers use the shared `TextSelect`. Its anchored menu uses 8px outer and row padding, 36px rows, 2px row gaps, and 13px text at 150% line height. It sizes to the labels between 170px and 320px, within the viewport, and uses theme tokens for the menu surface, selected row and text. On cards with multiple versions, the menu opens over the gallery without resizing the cards. Installed status is a neutral text block; install/review actions keep their handlers and permission state.
 
 The supplied light color reference owns the default/Agnes palette: brand #3248AF with a 5% tint; page #FAFAFA, sidebar #F0F0F0, input frame #EFF0F3, white input/cards, selected #E0E0E3, segment track #E7E7E7, soft fill #F1F1F2, tags/list lines #E2E3E9, user bubble #E6E8F2, settings rail #F4F4F4. Text roles are #191C1D, sidebar #424656, secondary #6B7280, auxiliary #888A94 and disabled #B2BCD0; icons #676D83/#B1B1B1; dividers #E9EAF0 and input border #CED1E0. Dark and alternate palettes retain their own mappings. The supplied auxiliary colors do not satisfy all existing 4.5:1 contrast checks; keep the checks and report the conflict rather than silently lowering their thresholds.
 

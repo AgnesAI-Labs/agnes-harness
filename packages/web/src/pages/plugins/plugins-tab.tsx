@@ -4,7 +4,11 @@ import {
   resolvePluginMetadata,
 } from '@agnes/protocol'
 import { pluginNotice } from '@agnes/web-admin/admin/plugins/admin'
-import { KindFilter, pluginFailureMessage } from '@agnes/web-admin/admin/plugins/control-panel'
+import {
+  PLUGIN_KINDS,
+  type PluginKind,
+  pluginFailureMessage,
+} from '@agnes/web-admin/admin/plugins/control-panel'
 import { PluginOperationFeedback } from '@agnes/web-admin/admin/plugins/operation-feedback'
 import {
   Badge,
@@ -16,11 +20,10 @@ import {
   ListRow,
   type MenuItem,
   PluginList,
-  Popover,
   pluginOrigin,
   SearchBar,
-  SettingsSelect,
   SettingsState,
+  TextSelect,
   terminal,
   usePushStack,
 } from '@agnes/web-ui'
@@ -170,6 +173,12 @@ export function PluginToolbar({
   searchId?: string
   unknownKind?: { label: string; selected: boolean; setSelected(selected: boolean): void } | undefined
 }) {
+  const filtered = !!view.kind || unknownKind?.selected === true
+  const kindOptions = [
+    { value: 'all' as const, label: view.t('kind.all') },
+    ...PLUGIN_KINDS.map((kind) => ({ value: kind, label: view.t(`kind.${kind}`) })),
+    ...(unknownKind ? [{ value: 'unknown' as const, label: unknownKind.label }] : []),
+  ]
   return (
     <SearchBar
       className="plugin-catalog-toolbar"
@@ -186,40 +195,25 @@ export function PluginToolbar({
       filters={
         <>
           {leading}
-          <Popover
-            trigger="click"
-            placement="bottomRight"
-            content={
-              <KindFilter
-                value={view.kind}
-                t={view.t}
-                unknown={
-                  unknownKind && {
-                    label: unknownKind.label,
-                    selected: unknownKind.selected,
-                    select: () => {
-                      view.kind = ''
-                      unknownKind.setSelected(true)
-                    },
-                  }
-                }
-                onChange={(value) => {
-                  unknownKind?.setSelected(false)
-                  view.kind = value
-                  view.render()
-                }}
-              />
-            }
-          >
-            <Button data-testid="plugin-filter" data-filtered={!!view.kind || unknownKind?.selected === true}>
-              {unknownKind?.selected ? unknownKind.label : view.t(view.kind ? `kind.${view.kind}` : 'kind.all')}
-              <Icon name="chevron-down" />
-              <Count
-                value={Number(!!view.kind || unknownKind?.selected === true)}
-                label={t('filter.active')}
-              />
-            </Button>
-          </Popover>
+          <TextSelect<PluginKind | 'all' | 'unknown'>
+            className="plugin-toolbar-select"
+            data-testid="plugin-filter"
+            data-filtered={filtered}
+            aria-label={view.t('kind.filter')}
+            value={unknownKind?.selected ? 'unknown' : view.kind || 'all'}
+            options={kindOptions}
+            labelRender={({ label }) => (
+              <>
+                {label}
+                <Count value={Number(filtered)} label={t('filter.active')} />
+              </>
+            )}
+            onChange={(kind) => {
+              unknownKind?.setSelected(kind === 'unknown')
+              view.kind = kind === 'all' || kind === 'unknown' ? '' : kind
+              view.render()
+            }}
+          />
         </>
       }
     />
@@ -378,8 +372,6 @@ export function PluginsTab({
 
 export const PLUGIN_SOURCES = ['official', 'community', 'local'] as const
 export type PluginSource = (typeof PLUGIN_SOURCES)[number]
-export const pluginSourceValue = (value: string): PluginSource | '' =>
-  PLUGIN_SOURCES.find((source) => source === value) ?? ''
 
 export function pluginSource(item: Row): PluginSource {
   const origin = pluginOrigin(item)
@@ -407,25 +399,17 @@ export function PluginSourceFilter({
   onChange(value: PluginSource | ''): void
   t: Text
 }) {
-  const id = useId()
   return (
-    <label className="plugin-source-filter" htmlFor={id}>
-      <span className="visually-hidden">{t('source.label')}</span>
-      <SettingsSelect
-        id={id}
-        aria-label={t('source.label')}
-        data-filtered={value !== ''}
-        value={value}
-        onChange={(event) => onChange(pluginSourceValue(event.target.value))}
-      >
-        <option value="">{t('source.all')}</option>
-        {PLUGIN_SOURCES.map((id) => (
-          <option key={id} value={id}>
-            {t(`source.${id}`)}
-          </option>
-        ))}
-      </SettingsSelect>
-      <Icon name="chevron-down" />
-    </label>
+    <TextSelect<PluginSource | ''>
+      className="plugin-toolbar-select plugin-source-filter"
+      aria-label={t('source.label')}
+      data-filtered={value !== ''}
+      value={value}
+      options={[
+        { value: '', label: t('source.all') },
+        ...PLUGIN_SOURCES.map((source) => ({ value: source, label: t(`source.${source}`) })),
+      ]}
+      onChange={onChange}
+    />
   )
 }

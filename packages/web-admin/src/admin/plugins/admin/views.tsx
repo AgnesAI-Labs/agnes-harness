@@ -18,7 +18,6 @@ import {
   SearchBar,
   SettingsDetails,
   SettingsPageHeader,
-  SettingsSelect,
   SettingsTechnicalDetails,
   SourceDialogContent,
   StateSwitch,

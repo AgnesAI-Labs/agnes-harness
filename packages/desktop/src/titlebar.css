@@ -36,14 +36,17 @@
     top: var(--agh-desktop-caption-inset);
   }
 
-  html[data-agh-desktop-chrome="mac"]
-    body[data-agnes-region="app"]:has(> #agh-desktop-chrome:not([hidden])) {
+  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:has(> #agh-desktop-chrome:not([hidden])) {
     &:not([data-agh-active-backend="cloud"]):has(> #app-root > #main-content) {
       /* Extend the sheet only; keep its controls below the reserved inset. */
       & > #app-root > #main-content {
         height: calc(100dvh - var(--agh-workbench-block-margin, 0px));
         margin-top: calc(-1 * var(--agh-desktop-caption-inset));
         border-top: var(--agh-desktop-caption-inset) solid transparent;
+      }
+
+      & > #app-root > #main-content[data-home-page] {
+        --home-page-top-inset: max(0px, calc(var(--home-page-top) - var(--agh-desktop-caption-inset)));
       }
 
       & > #agh-desktop-chrome {
