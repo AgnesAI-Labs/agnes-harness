@@ -65,9 +65,11 @@ import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js
 import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
 import {
+  negotiatedChangeSummaryBinding,
   negotiatedConditionalReadBinding,
   negotiatedReadBinding,
   sessionReadCancelMethod,
+  workspaceChangeSummaryMethod,
   workspaceReadIfChangedMethod,
 } from '../workspace-read-cancellation.js'
 import { type Feed, type LocalContext, legacyLedgerRpcError } from './acp.js'
@@ -508,6 +510,7 @@ export function apisFamilies(
   identity: Pick<AgnesContext, 'authKind' | 'credentialKind'> & {
     workspaceReadCancellation?: boolean
     workspaceReadIfChanged?: boolean
+    workspaceChangeSummary?: boolean
   } = cx,
 ): Family[] {
   const scoped = { ...cx, ...identity }
@@ -523,6 +526,8 @@ export function apisFamilies(
   if (identity.workspaceReadCancellation) merged.get('session')?.methods.push(sessionReadCancelMethod)
   if (identity.workspaceReadIfChanged)
     merged.get('session')?.methods.push(`_agnes/v1/${workspaceReadIfChangedMethod}`)
+  if (identity.workspaceChangeSummary)
+    merged.get('session')?.methods.push(`_agnes/v1/${workspaceChangeSummaryMethod}`)
   return [...merged.values()]
 }
 
@@ -1582,6 +1587,7 @@ export function registerAgnes(
         credentialKind: c.conn.credentialKind ?? 'jwt',
         workspaceReadCancellation: negotiatedReadBinding(c.conn, cx) !== undefined,
         workspaceReadIfChanged: negotiatedConditionalReadBinding(c.conn, cx) !== undefined,
+        workspaceChangeSummary: negotiatedChangeSummaryBinding(c.conn, cx) !== undefined,
       }),
     }
   })

@@ -47,6 +47,7 @@ import { createSessionWithAdmission, type InternalSessionOrigin } from '../sessi
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
 import {
+  negotiateWorkspaceChangeSummary,
   negotiateWorkspaceReadCancellation,
   negotiateWorkspaceReadIfChanged,
   type WorkspaceReadCancellationSource,
@@ -635,6 +636,7 @@ export function registerAcp(
             ...(referenceFolders ? { sessionReferenceFolders: true } : {}),
             ...negotiateWorkspaceReadCancellation(c.conn, cx),
             ...negotiateWorkspaceReadIfChanged(c.conn, cx),
+            ...negotiateWorkspaceChangeSummary(c.conn, cx),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,

@@ -12,14 +12,18 @@ import {
   type SessionWorkspaceReadResult,
   validateMethod,
 } from '@agnes/protocol'
+import { projectWorkspaceChangeSummary } from '@agnes/protocol/workspace-change-summary'
 import { normalizeWorkspacePath, sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
+  negotiatedChangeSummaryBinding,
   negotiatedConditionalReadBinding,
   registerWorkspaceReadCancellation,
   type WorkspaceReadCancellation,
   type WorkspaceReadSession,
   type WorkspaceSessionSource,
+  workspaceChangeSummaryMethod,
+  workspaceChangeSummaryUnavailable,
   workspaceChangesMethod,
   workspaceFileReadMethods,
   workspaceReadIfChangedMethod,
@@ -54,7 +58,8 @@ function workspaceFileDispatch(
 
 const ordinaryReadRpc = `_agnes/v1/${workspaceReadMethod}`
 const conditionalReadRpc = `_agnes/v1/${workspaceReadIfChangedMethod}`
-const workspaceChangeSummaryMethod = 'session.workspace.changeSummary'
+const workspaceChangesRpc = `_agnes/v1/${workspaceChangesMethod}`
+const workspaceChangeSummaryRpc = `_agnes/v1/${workspaceChangeSummaryMethod}`
 const requiredReadFields = ['path', 'revision', 'observedAt', 'size', 'binary', 'truncated']
 
 function requireWorkspaceReadBody(file: SessionWorkspaceReadResult | undefined, method: string) {
@@ -181,7 +186,7 @@ export function registerWorkspaceFiles(
     return {}
   })
   const { read: cancellableRead, beginProjection } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
-  ep.register(`_agnes/v1/${workspaceChangesMethod}`, async (params, call) => {
+  ep.register(workspaceChangesRpc, async (params, call) => {
     const { sessionId, ...input } = params as SessionWorkspaceChangesParams
     requireOwner(workspaceChangesMethod, sessionId, call)
     const requestId = workspaceReadRequestId(sessionId, call)
@@ -197,10 +202,32 @@ export function registerWorkspaceFiles(
       ? session.workspaceChanges(input)
       : sessionWorkspaceChanges(session, input)
   })
-  ep.register(`_agnes/v1/${workspaceChangeSummaryMethod}`, (params, call) => {
-    const { sessionId } = params as SessionWorkspaceChangeSummaryParams
+  ep.register(workspaceChangeSummaryRpc, async (params, call) => {
+    const { sessionId, mode } = params as SessionWorkspaceChangeSummaryParams
     requireOwner(workspaceChangeSummaryMethod, sessionId, call)
-    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
+    const requestId = workspaceReadRequestId(sessionId, call)
+    if (!negotiatedChangeSummaryBinding(call.conn, cx)) throw workspaceChangeSummaryUnavailable()
+    const session: WorkspaceReadSession = cx.registry.require(sessionId).session
+    const dispatch =
+      typeof session.workspaceChanges === 'function'
+        ? session.workspaceChanges.bind(session, { scope: 'session' })
+        : undefined
+    const result = await cancellableRead(
+      workspaceChangeSummaryMethod,
+      session,
+      sessionId,
+      requestId,
+      call,
+      dispatch,
+    )
+    const summary = projectWorkspaceChangeSummary(result, mode)
+    if (!summary.ok)
+      throw rpcError('INTERNAL_ERROR', {
+        code: 'RESULT_INVALID',
+        method: workspaceChangeSummaryRpc,
+        ...(summary.errors === undefined ? {} : { errors: summary.errors }),
+      })
+    return summary.result
   })
   for (const method of workspaceFileReadMethods) {
     const { operation, browse } = workspaceReadModes[method]

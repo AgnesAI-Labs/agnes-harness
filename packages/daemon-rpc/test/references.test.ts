@@ -15,6 +15,11 @@ const browseMethod = '_agnes/v1/session.workspace.browse'
 const conditionalMethod = '_agnes/v1/session.workspace.readIfChanged'
 const requestedRevision = 'a'.repeat(64)
 const changesMethod = 'session.workspace.changes'
+const summaryMethod = '_agnes/v1/session.workspace.changeSummary'
+const summaryCapability = ['result', 'agentCapabilities', '_meta', META_KEY, 'workspaceChangeSummary']
+const unavailableSummary = {
+  error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' } },
+}
 const openingMethod = 'session.projectUIOpening'
 const openingRpc = `_agnes/v1/${openingMethod}`
 const patchMethod = 'session.projectUIPatch'
@@ -26,7 +31,7 @@ const workspaceFileMethods = [
   'session.workspace.read',
 ] as const
 const workspaceMethods = [...workspaceFileMethods, changesMethod]
-type WorkspaceOperation = 'browse' | 'list' | 'read' | 'changes' | 'readIfChanged'
+type WorkspaceOperation = 'browse' | 'list' | 'read' | 'changes' | 'readIfChanged' | 'changeSummary'
 type ChangesInput = Omit<SessionWorkspaceChangesParams, 'sessionId'>
 type Cancellation = { signal: AbortSignal; binding: symbol }
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
@@ -74,6 +79,28 @@ const changes = (scope: ChangesInput['scope'] = 'session') => ({
   unrecorded: false,
   files: [],
 })
+const changedFile = (path: string) => ({
+  path,
+  kind: 'modified',
+  basis: 'session',
+  diffStatus: 'binary',
+  freshness: 'unavailable',
+  afterRevision: requestedRevision,
+  currentRevision: 'unavailable',
+  effects: [
+    {
+      callSeq: 0,
+      receiptSeq: 1,
+      resultSeq: 2,
+      toolUseId: 'write-fixture',
+      tool: 'write',
+      turn: 1,
+      observedAt: '2026-09-18T00:00:00.000Z',
+      decisionId: 'fixture',
+      enforcement: 'full',
+    },
+  ],
+})
 
 function workspaceReadRpc() {
   const connectors: LocalEndpoint[] = []
@@ -81,7 +108,7 @@ function workspaceReadRpc() {
     string,
     { signal: AbortSignal; complete: () => void; reject: (error: unknown) => void }
   >()
-  const worker: { binding?: symbol; methods?: readonly string[]; compact?: symbol } = {}
+  const worker: { binding?: symbol; methods?: readonly string[]; compact?: symbol; changes?: boolean } = {}
   const workerCapability = {
     get sessionReadCancellationBinding() {
       return worker.binding
@@ -90,10 +117,14 @@ function workspaceReadRpc() {
       return worker.methods
     },
     workspaceReadIfChangedBinding: () => worker.compact,
+    get commandCancellableWorkspaceRead() {
+      return worker.changes ? () => undefined : undefined
+    },
   }
   let currentWorker = workerCapability
   const fileResults = new Map<string, object>()
   const compactResults = new Map<string, object>()
+  const changesResults = new Map<string, object>()
   const owned = new Map<string, string>()
   const sessions = new Map<string, Pick<SessionEntry, 'session' | 'generation' | 'ac'>>()
   const remote = (
@@ -152,7 +183,7 @@ function workspaceReadRpc() {
         respond(path, compactResults.get(path), access, compactAccess),
       ),
       workspaceChanges: vi.fn((input: ChangesInput, cancel?: Cancellation) =>
-        respond(input.path ?? '', changes(input.scope), cancel),
+        respond(input.path ?? '', changesResults.get(sessionId) ?? changes(input.scope), cancel),
       ),
     }
     sessions.set(sessionId, {
@@ -213,6 +244,7 @@ function workspaceReadRpc() {
     worker,
     fileResults,
     compactResults,
+    changesResults,
     replaceWorker: (inherited = false) => {
       currentWorker = inherited
         ? (Object.create(workerCapability) as typeof currentWorker)
@@ -236,6 +268,19 @@ function workspaceReadRpc() {
       input: ChangesInput,
       metadata?: JsonRpcRequest['_meta'],
     ) => rpc(ep, `_agnes/v1/${changesMethod}`, { sessionId, ...input }, metadata),
+    summaryRequest: (input: object, requestId?: string) =>
+      request(
+        summaryMethod,
+        input,
+        requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
+    summary: (ep: LocalEndpoint, mode: 'count' | 'marks', requestId?: string) =>
+      rpc(
+        ep,
+        summaryMethod,
+        { sessionId: 'one', mode },
+        requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
     read: (
       ep: LocalEndpoint,
       sessionId: string,
@@ -246,7 +291,9 @@ function workspaceReadRpc() {
       rpc(
         ep,
         `_agnes/v1/session.workspace.${operation}`,
-        { sessionId, path, ...(operation === 'readIfChanged' ? { revision: requestedRevision } : {}) },
+        operation === 'changeSummary'
+          ? { sessionId, mode: 'count' }
+          : { sessionId, path, ...(operation === 'readIfChanged' ? { revision: requestedRevision } : {}) },
         requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
       ),
     opening: (sessionId: string, requestId?: string, surface = 'web') =>
@@ -959,15 +1006,14 @@ it.each(['list', 'read'] as const)(
   },
 )
 
-it('refuses workspace summaries before dispatch and keeps ordinary changes available', async () => {
+it('negotiates workspace summaries only on a bound changes worker and keeps ordinary changes available', async () => {
   const f = workspaceReadRpc()
   const old = f.connect()
+  const unbound = f.connect()
+  const limited = f.connect()
   const current = f.connect()
-  const method = '_agnes/v1/session.workspace.changeSummary'
-  const summaryCapability = ['result', 'agentCapabilities', '_meta', META_KEY, 'workspaceChangeSummary']
   const params = { sessionId: 'one', mode: 'marks' }
-  const request = (ep: LocalEndpoint, input: object = params) =>
-    ep.handle({ jsonrpc: '2.0', id: 100, method, params: input })
+  const request = (ep: LocalEndpoint, input: object = params) => ep.handle(f.summaryRequest(input))
   f.owned.set('one', 'owner')
   try {
     await expect(request(old)).resolves.toMatchObject({
@@ -976,27 +1022,239 @@ it('refuses workspace summaries before dispatch and keeps ordinary changes avail
     expect(await f.initialize(old)).not.toHaveProperty(summaryCapability)
     f.worker.binding = Symbol()
     f.worker.methods = workspaceMethods
-    const remote = f.remote('one', f.worker.binding)
-    const initialized = await f.initialize(current, {
+    const initialized = await f.initialize(unbound, {
       _meta: { [META_KEY]: { workspaceChangeSummary: true } },
     })
     expect(initialized).toHaveProperty(capability, workspaceMethods)
     expect(initialized).toHaveProperty(conditionalCapability, true)
     expect(initialized).not.toHaveProperty(summaryCapability)
-    for (const ep of [old, current]) {
-      expect(sessionMethods(await f.list(ep))).not.toContain(method)
-      await expect(request(ep)).resolves.toMatchObject({
-        error: {
-          message: 'SEMANTIC_REJECTED',
-          data: { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' },
-        },
-      })
+    f.worker.changes = true
+    f.worker.methods = workspaceFileMethods
+    expect(await f.initialize(limited)).not.toHaveProperty(summaryCapability)
+    f.worker.methods = workspaceMethods
+    const remote = f.remote('one', f.worker.binding)
+    for (const ep of [old, unbound, limited]) {
+      expect(sessionMethods(await f.list(ep))).not.toContain(summaryMethod)
+      await expect(request(ep)).resolves.toMatchObject(unavailableSummary)
     }
-    await expect(request(current, { ...params, path: 'report.md' })).resolves.toMatchObject({
-      error: { message: 'INVALID_PARAMS' },
-    })
+    expect(await f.initialize(current)).toHaveProperty(summaryCapability, true)
+    expect(sessionMethods(await f.list(current))).toContain(summaryMethod)
+    for (const extra of [{ path: 'report.md' }, { scope: 'turn' }, { expectedRevision: requestedRevision }])
+      await expect(request(current, { ...params, ...extra })).resolves.toMatchObject({
+        error: { message: 'INVALID_PARAMS' },
+      })
     expect(remote.workspaceChanges).not.toHaveBeenCalled()
     await expect(f.changes(old, 'one', {})).resolves.toHaveProperty('result', changes())
+  } finally {
+    await f.close()
+  }
+})
+
+it('projects validated session changes into ordered marks or a count, preserving coverage and zeroes', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  const old = f.connect()
+  f.owned.set('one', 'owner')
+  try {
+    await f.initialize(old)
+    f.worker.binding = Symbol()
+    f.worker.methods = workspaceMethods
+    f.worker.changes = true
+    const remote = f.remote('one', f.worker.binding)
+    await f.initialize(ep)
+    const files = Array.from({ length: 50 }, (_, index) => ({
+      ...changedFile(`dir/${49 - index}.txt`),
+      ...(index === 0 ? { added: 0, removed: 2, diffStatus: 'available' } : {}),
+    }))
+    f.changesResults.set('one', { ...changes(), files, truncated: true, unrecorded: true, turn: 1 })
+    const flags = { truncated: true, unrecorded: true }
+    const count = f.summary(ep, 'count')
+    f.pending('one', '').complete()
+    await expect(count).resolves.toHaveProperty('result', { mode: 'count', count: 50, ...flags })
+    const marks = f.summary(ep, 'marks', 'marks')
+    f.pending('one', '').complete()
+    await expect(marks).resolves.toHaveProperty('result', {
+      mode: 'marks',
+      count: 50,
+      ...flags,
+      files: files.map(({ path, kind }, index) => ({
+        path,
+        kind,
+        ...(index === 0 ? { added: 0, removed: 2 } : {}),
+      })),
+    })
+    const legacy = await f.changes(old, 'one', {})
+    expect(legacy).toHaveProperty('result', f.changesResults.get('one'))
+    expect(remote.workspaceChanges.mock.calls.map(([input]) => input)).toEqual([
+      { scope: 'session' },
+      { scope: 'session' },
+      {},
+    ])
+
+    f.changesResults.set('one', { ...changes(), fromSeq: 1, toSeq: 0, unrecorded: true })
+    for (const mode of ['count', 'marks'] as const) {
+      const empty = f.summary(ep, mode)
+      f.pending('one', '').complete()
+      await expect(empty).resolves.toHaveProperty('result', {
+        mode,
+        count: 0,
+        truncated: false,
+        unrecorded: true,
+        ...(mode === 'marks' ? { files: [] } : {}),
+      })
+    }
+  } finally {
+    await f.close()
+  }
+})
+
+it('projects Worker results at the UTF-8 budget before the revision is filled in', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  const legacy = f.connect()
+  f.owned.set('one', 'owner')
+  try {
+    await f.initialize(legacy)
+    f.worker.binding = Symbol()
+    f.worker.methods = workspaceMethods
+    f.worker.changes = true
+    f.remote('one', f.worker.binding)
+    await f.initialize(ep)
+    const budget = 750 * 1024 - 128
+    const firstFile = changedFile('dir/0-界"😀')
+    const files = [firstFile, ...Array.from({ length: 39 }, (_, i) => changedFile(`dir/${i + 1}-界"😀`))]
+    const result = { ...changes(), files, fromSeq: 1, truncated: true }
+    const bytesBeforeRevision = () => Buffer.byteLength(JSON.stringify({ ...result, revision: '' }))
+    // This control character uses six JSON bytes. The non-ASCII prefix uses more UTF-8 bytes
+    // than UTF-16 code units, and the quote contributes a JSON escape.
+    const perFile = Math.floor((budget - bytesBeforeRevision()) / (6 * files.length))
+    for (const file of files) file.path += '\u0001'.repeat(perFile)
+    firstFile.path += 'x'.repeat(budget - bytesBeforeRevision())
+    expect(bytesBeforeRevision()).toBe(budget)
+    expect(Buffer.byteLength(JSON.stringify(result))).toBe(budget + 64)
+
+    f.changesResults.set('one', result)
+    const count = f.summary(ep, 'count')
+    f.pending('one', '').complete()
+    await expect(count).resolves.toHaveProperty('result', {
+      mode: 'count',
+      count: files.length,
+      truncated: true,
+      unrecorded: false,
+    })
+    await expect(f.changes(legacy, 'one', {})).resolves.toHaveProperty('result', result)
+
+    firstFile.path += 'x'
+    expect(bytesBeforeRevision()).toBe(budget + 1)
+    const oversized = f.summary(ep, 'count')
+    f.pending('one', '').complete()
+    await expect(oversized).resolves.toMatchObject({ error: { data: { code: 'RESULT_INVALID' } } })
+    await expect(f.changes(legacy, 'one', {})).resolves.toHaveProperty('result', result)
+  } finally {
+    await f.close()
+  }
+})
+
+it('refuses invalid details and worker errors without resending a summary as an ordinary read', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  f.owned.set('one', 'owner')
+  f.worker.binding = Symbol()
+  f.worker.methods = workspaceMethods
+  f.worker.changes = true
+  try {
+    const remote = f.remote('one', f.worker.binding)
+    await f.initialize(ep)
+    const detail = changedFile('report.md')
+    for (const bad of [
+      { revision: 'bad' },
+      { files: [{ ...detail, afterRevision: 'bad' }] },
+      { files: Array.from({ length: 51 }, (_, i) => changedFile(`file-${i}`)) },
+      { scope: 'turn' },
+      { path: 'report.md' },
+      { files: [detail], selected: { ...detail, beforeRevision: requestedRevision } },
+      { files: [{ ...detail, basis: 'turn' }] },
+      { files: [detail], fromSeq: 4 },
+      { files: [{ ...detail, path: '../report.md' }] },
+      { files: [{ ...detail, effects: [{ ...detail.effects[0], resultSeq: 1 }] }] },
+      {
+        files: Array.from({ length: 50 }, (_, i) => ({
+          ...changedFile(`file-${i}`),
+          effects: Array.from({ length: 100 }, () => ({
+            ...detail.effects[0],
+            decisionId: 'ø'.repeat(128),
+            toolUseId: 'w'.repeat(128),
+          })),
+        })),
+      },
+    ]) {
+      f.changesResults.set('one', { ...changes(), ...bad })
+      const request = f.summary(ep, 'count')
+      f.pending('one', '').complete()
+      await expect(request).resolves.toMatchObject({ error: { data: { code: 'RESULT_INVALID' } } })
+    }
+    const denied = f.summary(ep, 'count')
+    f.pending('one', '').reject(rpcError('CAPABILITY_DENIED'))
+    await expect(denied).resolves.toMatchObject(deniedRead)
+
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+    const expired = f.summary(ep, 'count')
+    timeout.mockRestore()
+    const work = f.pending('one', '')
+    deadline.abort(new DOMException('Workspace change summary timed out', 'TimeoutError'))
+    expect(work.signal.aborted).toBe(true)
+    await expect(expired).resolves.toMatchObject({ error: { message: 'INTERNAL_ERROR' } })
+    expect(remote.workspaceChanges).toHaveBeenCalledTimes(13)
+  } finally {
+    await f.close()
+  }
+})
+
+it('expires summaries on session lifetime, generation and worker replacement', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  f.owned.set('one', 'owner')
+  f.worker.binding = Symbol()
+  f.worker.methods = workspaceMethods
+  f.worker.changes = true
+  try {
+    const remote = f.remote('one', f.worker.binding)
+    await f.initialize(ep)
+    const prepared = ep.handleForSend(f.summaryRequest({ sessionId: 'one', mode: 'count' }))
+    f.pending('one', '').complete()
+    const reply = await prepared
+    assert(reply)
+    expect(reply).toHaveProperty('result')
+    const entry = f.sessions.get('one')
+    assert(entry)
+    entry.generation++
+    expect(ep.beforeSend(reply)).toMatchObject(deniedRead)
+
+    const pending = f.summary(ep, 'count')
+    const work = f.pending('one', '')
+    entry.ac.abort()
+    expect(work.signal.aborted).toBe(true)
+    await expect(pending).resolves.toHaveProperty('error')
+
+    f.remote('one', f.worker.binding)
+    const stale = f.summary(ep, 'marks', 'stale')
+    const staleWork = f.pending('one', '')
+    const binding = f.worker.binding
+    f.worker.binding = Symbol()
+    expect(sessionMethods(await f.list(ep))).not.toContain(summaryMethod)
+    f.worker.binding = binding
+    staleWork.complete()
+    await expect(stale).resolves.toMatchObject(unavailableSummary)
+    await expect(f.summary(ep, 'marks')).resolves.toMatchObject(unavailableSummary)
+    expect(remote.workspaceChanges).toHaveBeenCalledTimes(2)
+    const reconnect = f.connect()
+    expect(await f.initialize(reconnect)).toHaveProperty(summaryCapability, true)
+    const replaced = f.summary(reconnect, 'marks')
+    const replacedWork = f.pending('one', '')
+    f.replaceWorker()
+    replacedWork.complete()
+    await expect(replaced).resolves.toMatchObject(unavailableSummary)
   } finally {
     await f.close()
   }
@@ -1354,6 +1612,7 @@ it('cancels only the matching workspace read while A to B to A, other sessions a
     const binding = Symbol()
     f.worker.binding = binding
     f.worker.methods = workspaceMethods
+    f.worker.changes = true
     for (const id of ['one', 'two', 'one\0r']) {
       f.owned.set(id, 'owner')
       f.remote(id, binding)
@@ -1366,7 +1625,14 @@ it('cancels only the matching workspace read while A to B to A, other sessions a
     const other = f.read(first, 'two', 'other-session', 'r\0id', 'changes')
     const separator = f.read(first, 'one\0r', 'separator', 'id')
     await expect.soft(f.cancel(stranger, 'one', 'r\0id')).resolves.toMatchObject(deniedRead)
-    for (const operation of ['browse', 'list', 'read', 'changes', 'readIfChanged'] as const) {
+    for (const operation of [
+      'browse',
+      'list',
+      'read',
+      'changes',
+      'readIfChanged',
+      'changeSummary',
+    ] as const) {
       await expect.soft(f.read(stranger, 'one', 'denied', 'id', operation)).resolves.toMatchObject({
         error: { message: 'CAPABILITY_DENIED', data: { method: `session.workspace.${operation}` } },
       })
@@ -1410,21 +1676,24 @@ it.each([
   ['read', file('reconnected')],
   ['changes', changes()],
   ['readIfChanged', { unchanged: false, file: file('reconnected') }],
+  ['changeSummary', { mode: 'count', count: 0, unrecorded: false, truncated: false }],
 ] satisfies [WorkspaceOperation, unknown][])(
   'drops late %s results after cancellation, owner revocation, session replacement and disconnect',
   async (operation, reconnectedResult) => {
     const f = workspaceReadRpc()
     const first = f.connect()
     const read = (ep: LocalEndpoint, path: string) => f.read(ep, 'one', path, 'id', operation)
+    const pending = (path: string) => f.pending('one', operation === 'changeSummary' ? '' : path)
     try {
       const binding = Symbol()
       f.worker.binding = binding
       f.worker.methods = workspaceMethods
+      f.worker.changes = true
       f.remote('one', binding)
       f.owned.set('one', 'owner')
       await f.initialize(first)
       const revoked = read(first, 'revoked')
-      const revokedWork = f.pending('one', 'revoked')
+      const revokedWork = pending('revoked')
       f.owned.set('one', 'new-owner')
       await expect(f.cancel(first, 'one', 'id')).resolves.toMatchObject(deniedRead)
       expect(revokedWork.signal.aborted).toBe(false)
@@ -1435,7 +1704,7 @@ it.each([
 
       f.owned.set('one', 'owner')
       const replaced = read(first, 'replaced')
-      const replacedWork = f.pending('one', 'replaced')
+      const replacedWork = pending('replaced')
       f.remote('one', binding)
       await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
       expect(replacedWork.signal.aborted).toBe(false)
@@ -1443,15 +1712,15 @@ it.each([
       await expect(replaced).resolves.toMatchObject(deniedRead)
 
       const rejected = read(first, 'worker-refusal')
-      f.pending('one', 'worker-refusal').reject(rpcError('SEMANTIC_REJECTED', { code: 'WORKER_REFUSED' }))
+      pending('worker-refusal').reject(rpcError('SEMANTIC_REJECTED', { code: 'WORKER_REFUSED' }))
       await expect(rejected).resolves.toMatchObject({ error: { data: { code: 'WORKER_REFUSED' } } })
       const racing = read(first, 'racing')
-      f.pending('one', 'racing').complete()
+      pending('racing').complete()
       await expect(f.cancel(first, 'one', 'id')).resolves.toHaveProperty('result', {})
       await expect(racing).resolves.toMatchObject(cancelledRead)
 
       const sent = read(first, 'in-flight-result')
-      f.pending('one', 'in-flight-result').complete()
+      pending('in-flight-result').complete()
       const reply = await sent
       if (!reply) throw new Error('Expected workspace read reply')
       expect(reply).toHaveProperty('result')
@@ -1460,22 +1729,23 @@ it.each([
       f.owned.set('one', 'owner')
       f.worker.binding = Symbol()
       expect(first.beforeSend(reply)).toMatchObject(deniedRead)
-      const stillCurrent = operation === 'readIfChanged' ? f.connect() : first
+      const stillCurrent =
+        operation === 'readIfChanged' || operation === 'changeSummary' ? f.connect() : first
       f.worker.binding = binding
       if (stillCurrent !== first) await f.initialize(stillCurrent)
 
       const disconnected = read(stillCurrent, 'disconnected')
-      const disconnectedWork = f.pending('one', 'disconnected')
+      const disconnectedWork = pending('disconnected')
       f.worker.binding = Symbol()
       f.remote('one', f.worker.binding)
       const reconnected = f.connect()
       await f.initialize(reconnected)
       const fresh = read(reconnected, 'reconnected')
+      const freshWork = pending('reconnected')
       await expect(f.cancel(stillCurrent, 'one', 'id')).resolves.toMatchObject(unavailableRead)
       await stillCurrent.close()
       expect(disconnectedWork.signal.aborted).toBe(true)
       await expect(disconnected).resolves.toHaveProperty('error')
-      const freshWork = f.pending('one', 'reconnected')
       expect(freshWork.signal.aborted).toBe(false)
       freshWork.complete()
       await expect(fresh).resolves.toHaveProperty('result', reconnectedResult)

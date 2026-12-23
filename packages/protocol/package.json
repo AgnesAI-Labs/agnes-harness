@@ -12,6 +12,7 @@
     "./navigation-card": "./src/navigation-card.ts",
     "./memory-expiry": "./src/memory-expiry.ts",
     "./plugin-dependency": "./src/plugin-dependency.ts",
+    "./workspace-change-summary": "./src/workspace-change-summary.ts",
     "./layout": "./src/constants/layout.ts",
     "./gen/*": "./gen/ts/*.ts"
   },
