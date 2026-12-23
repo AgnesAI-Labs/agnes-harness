@@ -154,6 +154,7 @@ export interface AppServerMethods {
   "_agnes/v1/session.treeUsage": { params: Static<typeof import("./agnes-v1.js").SessionIdParams>; result: Static<typeof import("./agnes-v1.js").TreeUsageResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.factChain": { params: Static<typeof import("./agnes-v1.js").FactChainParams>; result: Static<typeof import("./agnes-v1.js").FactChainResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/managedInput.list": { params: Static<typeof import("./agnes-v1.js").ManagedInputListParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputListResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/managedInput.count": { params: Static<typeof import("./agnes-v1.js").ManagedInputCountParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputCountResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/managedInput.get": { params: Static<typeof import("./agnes-v1.js").ManagedInputGetParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputGetResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/managedInput.decide": { params: Static<typeof import("./agnes-v1.js").ManagedInputDecideParams>; result: Static<typeof import("./agnes-v1.js").ManagedInputDecideResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/trace.request": { params: Static<typeof import("./agnes-v1.js").ModelRequestParams>; result: Static<typeof import("./agnes-v1.js").ModelRequestResult>; direction: "c2s"; kind: "request" }

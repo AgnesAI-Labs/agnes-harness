@@ -4,6 +4,8 @@ import {
   attachmentLink,
   canAccessResourceControl,
   fromAcpPrompt,
+  type ManagedInputCountParams,
+  type ManagedInputCountResult,
   METHOD_TIERS,
   METHODS,
   type SessionWorkspaceChangeSummaryParams,
@@ -48,6 +50,29 @@ function errorsOf(r: ReturnType<typeof validateMethod>): ValidationError[] {
 }
 
 describe('methods (I1 set)', () => {
+  it('uses a closed owner input count request and a bounded integer response', () => {
+    const method = '_agnes/v1/managedInput.count'
+    const params = {} satisfies ManagedInputCountParams
+    expect(METHODS[method]).toMatchObject({ kind: 'request', direction: 'c2s' })
+    expect(METHOD_TIERS[method]).toBe('admin')
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    for (const invalid of [{ sessionId: 'owned' }, { owner: 'plugin' }, [], null])
+      expect(validateMethod(method, 'params', invalid).ok).toBe(false)
+    for (const count of [0, 256, 512]) {
+      const result = { count } satisfies ManagedInputCountResult
+      expect(validateMethod(method, 'result', result).ok).toBe(true)
+    }
+    for (const invalid of [
+      {},
+      { count: 2, inputs: [] },
+      { count: -1 },
+      { count: 513 },
+      { count: 1.5 },
+      { count: '1' },
+    ])
+      expect(validateMethod(method, 'result', invalid).ok).toBe(false)
+  })
+
   it('accepts a standalone memory deletion and preserves legacy memory management', () => {
     const method = '_agnes/v1/admin.memory'
     const deleteFile = { path: 'prefs.md', baseHash: '0'.repeat(64) }
@@ -213,6 +238,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.treeUsage',
         '_agnes/v1/session.factChain',
         '_agnes/v1/managedInput.list',
+        '_agnes/v1/managedInput.count',
         '_agnes/v1/managedInput.get',
         '_agnes/v1/managedInput.decide',
         '_agnes/v1/trace.request',

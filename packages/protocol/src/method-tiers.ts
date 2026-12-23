@@ -165,6 +165,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.treeUsage': 'client',
   '_agnes/v1/session.factChain': 'admin',
   '_agnes/v1/managedInput.list': 'admin',
+  '_agnes/v1/managedInput.count': 'admin',
   '_agnes/v1/managedInput.get': 'admin',
   '_agnes/v1/managedInput.decide': 'admin',
   '_agnes/v1/trace.request': 'admin',

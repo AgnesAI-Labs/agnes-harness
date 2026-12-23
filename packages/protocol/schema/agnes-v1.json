@@ -10777,6 +10777,19 @@
         }
       }
     },
+    "ManagedInputCountParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "ManagedInputCountResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0, "maximum": 512 }
+      }
+    },
     "ManagedInputDecideParams": {
       "type": "object",
       "additionalProperties": false,

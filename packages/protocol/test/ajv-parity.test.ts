@@ -510,6 +510,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   FactChainResult: AgnesGen.FactChainResult,
   ManagedInputListParams: AgnesGen.ManagedInputListParams,
   ManagedInputListResult: AgnesGen.ManagedInputListResult,
+  ManagedInputCountParams: AgnesGen.ManagedInputCountParams,
+  ManagedInputCountResult: AgnesGen.ManagedInputCountResult,
   ManagedInputGetParams: AgnesGen.ManagedInputGetParams,
   ManagedInputGetResult: AgnesGen.ManagedInputGetResult,
   ManagedInputDecideParams: AgnesGen.ManagedInputDecideParams,
@@ -2342,6 +2344,17 @@ const providerRow = {
   baseUrl: 'https://api.example/v1',
 }
 const selection = { providerId: 'openai', model: 'm', modelSelection: ['m'] }
+const MANAGED_INPUT_COUNT_PARAMS: Sample = {
+  valid: {},
+  invalid: [{ sessionId: 'owned' }, { owner: 'plugin' }, [], null],
+  note: 'the owner page supplies no input filters',
+}
+const MANAGED_INPUT_COUNT_RESULT: Sample = {
+  valid: { count: 512 },
+  invalid: [{}, { count: -1 }, { count: 513 }, { count: 1.5 }, { count: '1' }, { count: 0, inputs: [] }],
+  note: 'one integer for the bounded lists of inputs and parked receipts',
+}
+
 const AGNES_SAMPLES: Record<string, Sample> = {
   SessionOpenParams: {
     valid: { sessionId: 's', cwd: '/synthetic', requestId: 'open-1' },
@@ -2657,6 +2670,8 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     note: 'bounded immutable read watermark',
   },
 
+  ManagedInputCountParams: MANAGED_INPUT_COUNT_PARAMS,
+  ManagedInputCountResult: MANAGED_INPUT_COUNT_RESULT,
   ManagedInputListParams: {
     valid: {},
     invalid: [{ sessionId: 'owned' }, { owner: 'plugin' }],
@@ -10977,6 +10992,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'ManagedInputListParams',
     result: 'ManagedInputListResult',
   },
+  '_agnes/v1/managedInput.count': {
+    fileId: 'https://agnes.ai/schema/agnes-v1.json',
+    params: 'ManagedInputCountParams',
+    result: 'ManagedInputCountResult',
+  },
   '_agnes/v1/managedInput.get': {
     fileId: 'https://agnes.ai/schema/agnes-v1.json',
     params: 'ManagedInputGetParams',
@@ -12268,6 +12288,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
     invalid: [{ owner: 'plugin' }],
     note: 'no caller-chosen owner: the owner page and the session owner gate decide',
   },
+  '_agnes/v1/managedInput.count': MANAGED_INPUT_COUNT_PARAMS,
   '_agnes/v1/managedInput.get': {
     valid: { sessionId: 'owned', key: 'k1' },
     invalid: [{ sessionId: 'owned' }, { sessionId: 'owned', key: 'k1', owner: 'plugin' }],
@@ -13414,6 +13435,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.treeUsage': AGNES_SAMPLES.TreeUsageResult!,
   '_agnes/v1/session.factChain': AGNES_SAMPLES.FactChainResult!,
   '_agnes/v1/managedInput.list': AGNES_SAMPLES.ManagedInputListResult!,
+  '_agnes/v1/managedInput.count': MANAGED_INPUT_COUNT_RESULT,
   '_agnes/v1/managedInput.get': AGNES_SAMPLES.ManagedInputGetResult!,
   '_agnes/v1/managedInput.decide': AGNES_SAMPLES.ManagedInputDecideResult!,
   '_agnes/v1/doctor.run': AppSamples.DoctorResult!,

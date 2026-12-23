@@ -106,6 +106,12 @@ Web 创建 SDK 连接时设置 `sessionRestoreHistory: 'none'`，使保留了工
 
 写操作通常通过 clientId/commandId、expected revision/integrity 返回持久化 operation receipt，再查询最终状态。不要收到 receipt 就记录效果成功；不要未知结果后换 commandId 重做外部效果。
 
+## 所有者 Web 输入计数
+
+`_agnes/v1/managedInput.count` 是所有者本地 Web 页面专用的私有管理请求。daemon 仅在已验证所有者身份且注册了计数处理器的本地 Web 连接上，通过 `initialize` 声明 `agentCapabilities._meta['ai.agnes.harness'].managedInputCount === true`。调用方使用当前连接的能力，由页面的私有调用入口发起请求。如果该连接初始化时没有声明能力，兼容路径每次读取计数时只调用一次普通的 `_agnes/v1/managedInput.list`。计数请求被拒绝、超时或结果不合法时，读取失败。明细页使用 `managedInput.list`。
+
+请求接受 `{}`，响应固定为 `{ count }`，值为 0 到 512 的整数。daemon 先取前 256 条待处理输入，再逐项检查会话归属。停放回执按原顺序保留前 256 条，也包括列表中 `sessionId` 映射为 `null` 的回执。两种读取使用相同的授权、列表构造和完整列表校验。计数为该列表的 `inputs.length + parkedReceipts.length`。daemon 到 Web 的计数响应只传总数。daemon 通过现有请求从 Worker 读取停放回执。
+
 ## Skills 写接口
 
 Node SDK 与服务端提供以下管理接口；调用者必须持有对应控制面权限。

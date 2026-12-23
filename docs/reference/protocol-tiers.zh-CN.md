@@ -208,8 +208,11 @@
 - `_agnes/v1/admin.managedWorkspaces.revoke`
 - `_agnes/v1/sessions.migrate`
 - `_agnes/v1/managedInput.list`
+- `_agnes/v1/managedInput.count`
 - `_agnes/v1/managedInput.get`
 - `_agnes/v1/managedInput.decide`
+
+`managedInput.*` 方法仅供通过认证的所有者本地 Web 页面使用。计数请求需要当前连接声明该能力。参见[所有者 Web 输入计数](api.zh-CN.md#所有者-web-输入计数)。
 
 ### 插件树、配置与候选
 

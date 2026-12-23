@@ -637,6 +637,12 @@ export function registerAcp(
             ...negotiateWorkspaceReadCancellation(c.conn, cx),
             ...negotiateWorkspaceReadIfChanged(c.conn, cx),
             ...negotiateWorkspaceChangeSummary(c.conn, cx),
+            ...(c.conn.authKind === 'local' &&
+            c.conn.credentialKind === 'local' &&
+            c.conn.localListener === 'web' &&
+            ep.hasManagedInputCount()
+              ? { managedInputCount: true }
+              : {}),
             // ACP clients may ask a read-only side question while a turn runs; the answer is not part
             // of the conversation and the turn is never cancelled by it.
             sessionBtw: true,

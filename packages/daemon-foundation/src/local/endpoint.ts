@@ -280,6 +280,7 @@ const isRpcError = (e: unknown): e is RpcError =>
   typeof (e as RpcError).message === 'string' &&
   'data' in e
 
+const managedInputCountMethod = '_agnes/v1/managedInput.count'
 const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
 
 function isPatchResyncError(error: unknown): boolean {
@@ -438,6 +439,10 @@ export class LocalEndpoint implements RpcEndpoint {
     // and leave the earlier feature answering nothing, so a collision is refused instead.
     if (this.handlers.has(method)) throw new Error(`duplicate handler for ${method}`)
     this.handlers.set(method, h)
+  }
+
+  hasManagedInputCount(): boolean {
+    return this.handlers.has(managedInputCountMethod)
   }
 
   push(n: JsonRpcNotification): void {
@@ -599,7 +604,12 @@ export class LocalEndpoint implements RpcEndpoint {
           ? rpcError('CAPABILITY_DENIED')
           : rpcError('INVALID_REQUEST', { code: 'NOT_INITIALIZED' }),
       )
-    const v = validateMethod(call.method as MethodName, 'params', call.params ?? {})
+    // Forward explicit null on count requests so the schema can reject it.
+    const params =
+      call.params === null && id !== undefined && call.method === managedInputCountMethod
+        ? null
+        : (call.params ?? {})
+    const v = validateMethod(call.method as MethodName, 'params', params)
     if (!v.ok)
       return no(
         call.method.startsWith('_agnes/v1/session.share.')

@@ -1,8 +1,9 @@
 /**
- * Owner input review: what `managedInput.list` and `managedInput.get` read and `managedInput.decide`
- * takes. Only the owner's Web page may call them; the shapes are owned by protocol schemas.
+ * Owner input review contracts for the owner's Web page.
  */
 export type {
+  ManagedInputCountParams,
+  ManagedInputCountResult,
   ManagedInputDecideParams,
   ManagedInputDecideResult,
   ManagedInputGetParams,

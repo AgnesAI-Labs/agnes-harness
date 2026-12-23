@@ -1,3 +1,5 @@
+import { META_KEY } from '@agnes/protocol'
+import { TransportClosed } from '@agnes/sdk'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type Harness, openHarness, pause, setUp, until } from './fixtures/owner-input-plugin/index.js'
 
@@ -6,6 +8,8 @@ import { type Harness, openHarness, pause, setUp, until } from './fixtures/owner
 // and must show in its session at most once, and never when it must not run.
 
 type Parked = { receiptId: string; service: string; kind: string; text: string; attempts: number }
+const countMethod = '_agnes/v1/managedInput.count'
+const countCapability = ['capabilities', '_meta', META_KEY, 'managedInputCount']
 
 describe.skipIf(process.platform === 'win32')('owner input receipts on a real daemon', () => {
   let h: Harness
@@ -47,6 +51,9 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
     withLog(async () => {
       const task = 're-pair'
       const text = 'OWNER_TEXT_BEFORE_REPAIR'
+      expect(await h.owner().initialize()).toHaveProperty(countCapability, true)
+      expect(await h.sdk().initialize()).not.toHaveProperty(countCapability)
+      expect(await h.owner().request(countMethod, {})).toEqual({ count: 0 })
       const sessionId = await h.start(task)
       await h.settled(sessionId, 1)
       // The companion acknowledged the message but admitted nothing before the owner paired again.
@@ -92,9 +99,13 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       h.inject(crashText)
       const first = await until(() => h.calls().find((call) => call.text === crashText), 'first delivery')
       expect(first.receiptId).toMatch(/^[a-f0-9]{64}$/)
+      const oldConnection = h.owner()
       await h.kill()
       h.control('hang')
       await h.boot()
+      await expect(oldConnection.initialize()).rejects.toBeInstanceOf(TransportClosed)
+      expect(await h.owner().initialize()).toHaveProperty(countCapability, true)
+      expect(await h.sdk().initialize()).not.toHaveProperty(countCapability)
       const redelivered = await until(
         () => h.handled().find((event) => event.text === crashText),
         'redelivery after the restart',
@@ -132,9 +143,10 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       )
       expect(listed).toMatchObject({ text: failText, kind: 'message', service: 'companion', attempts: 5 })
       // The owner finds it with no input key: the list across sessions names it and a session to act through.
-      const ownerList = (await h.owner().request('_agnes/v1/managedInput.list', {} as never)) as {
-        parkedReceipts: { sessionId: string | null; receiptId: string; text: string }[]
-      }
+      const ownerList = await h.owner().request('_agnes/v1/managedInput.list', {})
+      expect(await h.owner().request(countMethod, {})).toEqual({
+        count: ownerList.inputs.length + ownerList.parkedReceipts.length,
+      })
       const panelReceipt = ownerList.parkedReceipts.find((receipt) => receipt.receiptId === parkedId)
       expect(panelReceipt?.text).toBe(failText)
       if (!panelReceipt?.sessionId) throw new Error('no review session for the parked receipt')
@@ -142,6 +154,9 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       const reviewSession = panelReceipt.sessionId
       expect(await parked(reviewSession)).toContainEqual(expect.objectContaining({ receiptId: parkedId }))
       await expect(h.sdk().request('_agnes/v1/managedInput.list', {} as never)).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
+      await expect(h.sdk().request(countMethod, {})).rejects.toMatchObject({
         data: { code: 'CAPABILITY_DENIED' },
       })
       expect(failures()).toHaveLength(15)
@@ -161,6 +176,9 @@ describe.skipIf(process.platform === 'win32')('owner input receipts on a real da
       const handled = await until(() => h.handled().find((row) => row.text === failText), 'panel redelivery')
       expect(handled.receiptId).toBe(parkedId)
       expect(await parked(sessionId)).toEqual([])
+      expect(await h.owner().request(countMethod, {})).toEqual({
+        count: ownerList.inputs.length + ownerList.parkedReceipts.length - 1,
+      })
       await h.admit(sessionId, 'k2', task, { kind: 'ownerMessage', receiptId: parkedId })
       await h.reaches(sessionId, 'k2', 'consumed')
       await h.settled(sessionId, 3)

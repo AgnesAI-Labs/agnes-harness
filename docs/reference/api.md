@@ -118,6 +118,12 @@ Writes commonly use clientId/commandId and expected revision/integrity to return
 
 <a id="skills-写接口"></a>
 
+## Owner Web input count
+
+`_agnes/v1/managedInput.count` is a private admin request for the owner’s local Web page. The daemon advertises `agentCapabilities._meta['ai.agnes.harness'].managedInputCount === true` in `initialize` only on an authenticated owner Web connection with the count handler registered. A caller uses the capability from its current connection through the page’s private caller. When that connection’s initialization omits the capability, the compatibility path uses one ordinary `_agnes/v1/managedInput.list` request per count read. A refused, timed-out, or invalid count response is a failed read. The detail page uses `managedInput.list`.
+
+The request accepts `{}` and the response is exactly `{ count }`, with an integer from 0 through 512. The daemon takes the first 256 attention entries before checking session ownership on each entry. It keeps the first 256 parked receipts in their original order, including receipts whose `sessionId` maps to `null` in the list. Both reads use the same authorization, list construction and complete list validation. The count is `inputs.length + parkedReceipts.length` from that bounded list. The count response carries only the total over the daemon-to-Web connection. The daemon reads parked receipts from the Worker through the existing request.
+
 ## Skill write interfaces
 
 The Node SDK and server expose these management methods, subject to control-plane permissions:
