@@ -62,7 +62,10 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
   it('unifies auxiliary, decision, voice, image and video models inside SettingsModelPane under 专项模型 without adding a separate media tab', async () => {
     document.documentElement.lang = 'zh-CN'
     const requests = new Set<string>()
-    const pendingSlots = Promise.withResolvers<void>()
+    let resolvePendingSlots: () => void = () => {}
+    const pendingSlots = new Promise<void>((resolve) => {
+      resolvePendingSlots = resolve
+    })
     const pendingSignals: AbortSignal[] = []
     const fast = { route: 'account-chat', model: 'synthetic-fast' }
     const verifier = { route: 'account-chat', model: 'synthetic-verifier' }
@@ -84,7 +87,7 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
       if (path !== '/admin/api/model-slots') throw new Error(`Unexpected request: ${path}`)
       if (holdSlots) {
         if (init?.signal) pendingSignals.push(init.signal)
-        await pendingSlots.promise
+        await pendingSlots
       }
       return Response.json({ revision: 1, slots, canSave: false })
     })
@@ -169,7 +172,7 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     requests.clear()
     slots = { fast }
     await act(async () => {
-      pendingSlots.resolve()
+      resolvePendingSlots()
       window.dispatchEvent(new Event('agnes:model-slots-changed'))
     })
     expect([...requests]).toEqual([])
