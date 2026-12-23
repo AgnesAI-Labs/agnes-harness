@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, read, readSync } from 'node:fs'
+import { closeSync, fstatSync, read, readSync, statSync } from 'node:fs'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { HostSession } from '@agnes/host'
@@ -616,8 +616,19 @@ export async function readWorkspace(
     const after = fstatSync(fd)
     if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs)
       throw denied()
-    await resolveInside(root, rel, authority, signal, true)
+    const finalPath = await resolveInside(root, rel, authority, signal, true)
     signal?.throwIfAborted()
+    // The path and the open file can change while the final authority check is awaiting.
+    const finalIdentity = statSync(finalPath, { throwIfNoEntry: false })
+    if (!finalIdentity) throw missing()
+    if (finalIdentity.dev !== info.dev || finalIdentity.ino !== info.ino) throw denied()
+    const finalInfo = fstatSync(fd)
+    if (
+      info.size !== finalInfo.size ||
+      info.mtimeMs !== finalInfo.mtimeMs ||
+      info.ctimeMs !== finalInfo.ctimeMs
+    )
+      throw denied()
     const binary = bytes.subarray(0, Math.min(size, BINARY_SCAN_BYTES)).includes(0)
     const truncated = info.size > MAX_READ_BYTES || size > MAX_READ_BYTES
     return {

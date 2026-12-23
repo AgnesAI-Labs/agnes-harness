@@ -1,6 +1,17 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
-import { appendFile, lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { rpcError } from '@agnes/protocol'
@@ -393,6 +404,53 @@ it.each(['short read', 'file change', 'I/O failure'] as const)(
       expect((await readWorkspace(root, 'note.txt', authority)).text).toBe(
         fault === 'file change' ? `${content}!` : content,
       )
+    } finally {
+      read.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)
+
+it.each(['unchanged', 'atomic replacement', 'same-length rewrite', 'cancellation'] as const)(
+  'verifies the file before returning after the final authority stat (%s)',
+  async (change) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'agh-doc-final-check-')))
+    const path = join(root, 'note.txt')
+    const original = 'before'
+    const updated = 'edited'
+    const read = spyOnReadChunk()
+    const cancellation = new AbortController()
+    const reason = new Error('final authority check cancelled')
+    const changesBody = change === 'atomic replacement' || change === 'same-length rewrite'
+    let checkedAfterBody = false
+    try {
+      await writeFile(path, original)
+      await utimes(path, 0, 0)
+      const replacement = join(root, 'replacement.txt')
+      if (change === 'atomic replacement') await writeFile(replacement, updated)
+      const authority = {
+        async stat(authorizedPath: string) {
+          const info = await lstat(authorizedPath)
+          if (!checkedAfterBody && read.mock.calls.length > 0) {
+            checkedAfterBody = true
+            if (change === 'atomic replacement') await rename(replacement, path)
+            if (change === 'same-length rewrite') await writeFile(path, updated)
+            if (change === 'cancellation') cancellation.abort(reason)
+          }
+          return info
+        },
+      }
+      const pending = readWorkspace(root, 'note.txt', authority, cancellation.signal)
+      if (changesBody) {
+        await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_PATH_DENIED' } })
+      } else if (change === 'cancellation') {
+        await expect(pending).rejects.toBe(reason)
+      } else {
+        await expect(pending).resolves.toMatchObject({ text: original })
+      }
+      const fd = read.mock.calls[0]?.[0] ?? -1
+      expect(() => fs.fstatSync(fd)).toThrow(/EBADF/)
+      expect((await readWorkspace(root, 'note.txt', authority)).text).toBe(changesBody ? updated : original)
     } finally {
       read.mockRestore()
       await rm(root, { recursive: true, force: true })
