@@ -52,7 +52,7 @@ async function renderUI(work: () => void | Promise<void>): Promise<void> {
   }
 }
 
-async function bootApp(entry: 'app' | 'cloud-bootstrap' = 'app'): Promise<void> {
+async function bootApp(entry: 'app' | 'bootstrap' = 'app'): Promise<void> {
   // Reload hints are independent of each case's admin/upload HTTP fixtures.
   const fetcher = globalThis.fetch
   vi.stubGlobal(
@@ -65,7 +65,7 @@ async function bootApp(entry: 'app' | 'cloud-bootstrap' = 'app'): Promise<void> 
     }),
   )
   await renderUI(async () => {
-    if (entry === 'cloud-bootstrap') await import('../src/bootstrap.js')
+    if (entry === 'bootstrap') await import('../src/bootstrap.js')
     else await import('../src/app.js')
     if (!releaseRuntime || !mountRelease) throw new Error('Client modules did not start')
     await mountRelease()
@@ -1723,8 +1723,19 @@ describe('web session selection', () => {
     20_000,
   )
 
-  it('starts a draft in the workspace chosen from its sidebar action', async () => {
+  it.each([
+    ['desktop', 'opens the draft composer at startup with existing sessions'],
+    ['web', 'starts a draft in the workspace chosen from its sidebar action'],
+  ])('%s %s', async (surface) => {
     installPublicFixture()
+    if (surface === 'desktop') {
+      history.replaceState(null, '', '/?desktop=1#test-launcher-token')
+      const meta = document.querySelector<HTMLMetaElement>('#agnes-config')
+      if (!meta) throw new Error('missing workbench configuration')
+      const origin = new URL(location.origin)
+      origin.port = origin.port === '4178' ? '4179' : '4178'
+      meta.dataset.cloudOrigin = origin.origin
+    }
     const alpha = {
       workspaceId: 'a'.repeat(64),
       path: '/workspace/alpha',
@@ -1789,7 +1800,21 @@ describe('web session selection', () => {
       offPermission: vi.fn(),
     }))
 
-    await bootApp()
+    await bootApp(surface === 'desktop' ? 'bootstrap' : 'app')
+    if (surface === 'desktop') {
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-session="old"]')).not.toBeNull()
+        const address = new URL(location.href).searchParams
+        expect(address.get('new')).toBe('1')
+        expect(address.has('desktop')).toBe(false)
+        expect(address.has('session')).toBe(false)
+        expect(document.querySelector('.composer-workspace-picker')?.hasAttribute('hidden')).toBe(false)
+        expect(document.getElementById('session-usage')?.hidden).toBe(true)
+      })
+      expect(binding.loadWebSession).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      return
+    }
     const betaMenuButton = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>(
         'button[aria-label="项目操作「Beta」"], button[aria-label="Project actions for “Beta”"]',
@@ -2330,8 +2355,6 @@ describe('web session selection', () => {
     expect(send.disabled).toBe(true)
     await vi.waitFor(() => expect(send.dataset.mode).toBe('idle'))
     expect(send.getAttribute('aria-label')).toBe('发送')
-    // The send button's tooltip carries the shortcut hint while the composer is idle.
-    expect(send.title).toBe('Enter 发送，Shift+Enter 换行')
     expect(document.getElementById('composer-hint')?.dataset.kind).toBe('shortcut')
     expect(model.tagName).toBe('BUTTON')
     expect(model.querySelector('[data-model-label]')?.textContent).toBe('选择模型')
@@ -2356,8 +2379,14 @@ describe('web session selection', () => {
       }),
     )
     expect(model.querySelector('[data-model-label]')?.textContent).toBe('model-a')
-    expect(model.title).toBe('当前会话模型：model-a')
     expect(model.getAttribute('aria-label')).toBe('当前会话模型：model-a')
+    model.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await vi.waitFor(() =>
+      expect(document.getElementById(model.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+        '当前会话模型：model-a',
+      ),
+    )
+    model.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
 
     old.detach.mockRejectedValueOnce(new Error('detach cleanup failed'))
     newButton.click()
@@ -2811,7 +2840,7 @@ describe('web session selection', () => {
       }
       sdk.createClient.mockReturnValue(client)
       try {
-        await bootApp('cloud-bootstrap')
+        await bootApp('bootstrap')
         await vi.waitFor(() =>
           expect(serviceInputs).toContainEqual({
             rowId: 'web:cloud-fixture',
@@ -3094,7 +3123,7 @@ describe('web session selection', () => {
     )
     // Choosing another workspace in the picker moves the address with it.
     const chip = document.getElementById('composer-workspace') as HTMLButtonElement
-    expect(chip.textContent).toContain(`/workspace/${expected}`)
+    expect(chip.textContent).toBe(expected)
     await vi.waitFor(() => expect(chip.disabled).toBe(false))
     chip.click()
     await vi.waitFor(() => expect(document.querySelector('.workspace-picker-panel')).not.toBeNull())
@@ -3104,7 +3133,7 @@ describe('web session selection', () => {
       [...document.querySelectorAll('.workspace-picker-panel .workspace-option-name')].map(
         (name) => name.textContent,
       ),
-    ).toEqual(['gone', 'first', 'linked'])
+    ).toEqual(['first', 'linked', 'gone'])
     ;[...document.querySelectorAll<HTMLButtonElement>('.workspace-picker-panel .workspace-option')]
       .find((button) => button.textContent?.includes(other))
       ?.click()
@@ -3113,10 +3142,12 @@ describe('web session selection', () => {
     expect(new URL(location.href).searchParams.get('workspaceId')).toBe(
       other === 'linked' ? linked : 'a'.repeat(64),
     )
-    // × leaves the workspace: the draft becomes a chat in the managed chats workspace.
-    document.querySelector<HTMLButtonElement>('.composer-workspace-clear')?.click()
+    // Leaving the project switches the draft to the managed chats workspace.
+    chip.click()
+    await vi.waitFor(() => expect(document.querySelector('.workspace-picker-leave')).not.toBeNull())
+    document.querySelector<HTMLButtonElement>('.workspace-picker-leave')?.click()
     await vi.waitFor(() => expect(chip.dataset.chats).toBe('true'))
-    expect(document.querySelector('.composer-workspace-clear')).toBeNull()
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
     expect(new URL(location.href).searchParams.get('workspaceId')).toBe('d'.repeat(64))
   })
 
@@ -3386,7 +3417,6 @@ describe('web session selection', () => {
     await vi.waitFor(() => expect(fresh.prompt).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(composer.disabled).toBe(false))
     expect(document.querySelector('[data-workspace-label]')?.textContent).toBe('agnes')
-    expect(document.getElementById('composer-workspace')?.title).toBe(workspace.path)
 
     const locale = document.querySelector<HTMLSelectElement>('#locale-select')
     if (!locale) throw new Error('locale control missing')
@@ -3455,7 +3485,6 @@ describe('web session selection', () => {
 
     await vi.waitFor(() => expect(send.dataset.mode).toBe('busy'))
     expect(send.getAttribute('aria-label')).toBe('排队消息')
-    expect(send.title).toBe('排队消息（Enter）')
     expect(hint.dataset.kind).toBe('state')
     // When queued messages arrive is said by the queue tray, not by a line under the input.
     expect(hint.textContent).toBe('')
@@ -4876,18 +4905,22 @@ describe('incremental opening', () => {
     expect((document.getElementById('prompt') as HTMLTextAreaElement).disabled).toBe(false)
   })
 
-  it('restores the settings page and subpage named by the startup address', async () => {
+  it.each([
+    { surface: 'web session link', address: 'session=old' },
+    { surface: 'desktop session link', address: 'desktop=1&session=old' },
+    { surface: 'desktop settings link', address: 'desktop=1' },
+  ])('restores the settings page and subpage for a $surface', async ({ address }) => {
     await bootWith(
       async () => idleTimeline('old'),
       true,
-      () => {
-        history.replaceState(null, '', '/?session=old&settings=model/add-account')
-      },
+      () => history.replaceState(null, '', `/?${address}&settings=model/add-account`),
     )
     await vi.waitFor(() => expect((document.getElementById('config') as HTMLDialogElement).open).toBe(true))
     await vi.waitFor(() => expect(document.querySelector('[data-testid="account-page-add"]')).not.toBeNull())
-    expect(new URL(location.href).searchParams.get('settings')).toBe('model/add-account')
-    expect(new URL(location.href).searchParams.get('session')).toBe('old')
+    const params = new URL(location.href).searchParams
+    expect(params.get('settings')).toBe('model/add-account')
+    expect(params.get('session')).toBe('old')
+    expect(params.has('new')).toBe(false)
   })
 
   it('points to a pending approval before the loaded window without offering a verdict', async () => {
@@ -5136,9 +5169,9 @@ it.each([false, true])(
   },
 )
 
-it('renders Computer Use in the application and retires its late operation reply on pagehide', async () => {
+it('restores the Computer Use home route on desktop and retires its late operation reply on pagehide', async () => {
   installPublicFixture()
-  history.replaceState(null, '', '/?page=plugins&tab=plugins.computer-use#test-launcher-token')
+  history.replaceState(null, '', '/?desktop=1&page=plugins&tab=plugins.computer-use#test-launcher-token')
   let finish!: (value: unknown) => void
   const pending = new Promise<unknown>((resolvePromise) => {
     finish = resolvePromise
@@ -5180,6 +5213,11 @@ it('renders Computer Use in the application and retires its late operation reply
       ).not.toBeNull(),
     { timeout: 10_000 },
   )
+  const address = new URL(location.href).searchParams
+  expect(address.get('page')).toBe('plugins')
+  expect(address.get('tab')).toBe('plugins')
+  expect(address.get('view')).toBe('computer-use')
+  expect(address.has('new')).toBe(false)
   document.querySelector<HTMLButtonElement>('[data-testid=computer-use-more-toggle]')?.click()
   await vi.waitFor(() =>
     expect(document.querySelector<HTMLButtonElement>('[data-testid=computer-use-update]')?.disabled).toBe(

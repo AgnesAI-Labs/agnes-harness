@@ -180,11 +180,11 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="auxiliary-models"
           data-testid="specialized-drill-auxiliary"
-          icon="sliders-horizontal"
+          icon="agnes-settings-auxiliary"
           label={zh ? '辅助模型' : 'Auxiliary models'}
           hint={auxiliaryHint}
           value={
-            <SettingsTag tone={auxiliaryExplicit ? 'ok' : 'muted'}>
+            <SettingsTag tone={auxiliaryExplicit ? 'ok' : 'brand'}>
               {auxiliaryExplicit ? (zh ? '已配置' : 'Configured') : zh ? '自动' : 'Auto'}
             </SettingsTag>
           }
@@ -195,7 +195,7 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="decision-models"
           data-testid="specialized-drill-decision"
-          icon="code"
+          icon="agnes-settings-decision"
           label={zh ? '决策模型' : 'Decision models'}
           hint={decisionHint}
           value={
@@ -219,7 +219,7 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="voice-models"
           data-testid="specialized-drill-voice"
-          icon="mic"
+          icon="agnes-settings-voice"
           label={zh ? '语音模型' : 'Voice models'}
           hint={voiceHint}
           value={

@@ -317,7 +317,6 @@ export function ThreadPage({ id, target }: { id: string; target?: string | undef
           <div>
             <Button
               variant="outline"
-              size="sm"
               icon={<Icon name="chevron-down" size={14} />}
               disabled={earlier.busy}
               onClick={() => {

@@ -10,6 +10,22 @@ export type NestedCallStatus = 'ok' | 'error' | 'pending'
 const failedStatus = (error: unknown): NestedCallStatus =>
   toBridgeError(error).code === 1006 ? 'pending' : 'error'
 
+/**
+ * Structured keys a tool adds for the loop rather than as its answer: the source observation that
+ * binds retained evidence (read, memory_recall), an artifact page marker and cursor, and the output
+ * guard's page and truncation fields. The text itself says where any remaining output is.
+ */
+const SIDE_NOTE_KEYS = new Set([
+  'sourceObservation',
+  'pagedSource',
+  'total_bytes',
+  'offset',
+  'length',
+  'next_cursor',
+  'artifact_uri',
+  'truncation',
+])
+
 function invalid(): never {
   throw Object.assign(new Error('invalid bridge parameters'), { bridgeCode: -32602 })
 }
@@ -79,12 +95,18 @@ export function bridgeDispatch(
         record(name, result.isError ? 'error' : 'ok')
         // details is UI-only; structured is the public machine-readable half when present.
         const structured = result.structured
-        // Path references are a side note for the loop; a script wants the tool's text.
-        const pathReferences =
-          typeof structured === 'object' &&
-          structured !== null &&
-          (structured as { schema?: unknown }).schema === TOOL_PATH_REFERENCES
-        if (structured !== undefined && !pathReferences) return structured
+        // Path references, a source observation, an artifact page cursor and the output guard's
+        // truncation note are side notes for the loop; a script wants the tool's text.
+        const fields =
+          typeof structured === 'object' && structured !== null && !Array.isArray(structured)
+            ? (structured as Record<string, unknown>)
+            : undefined
+        const keys = fields ? Object.keys(fields) : []
+        const sideNote =
+          fields !== undefined &&
+          (fields.schema === TOOL_PATH_REFERENCES ||
+            (keys.length > 0 && keys.every((key) => SIDE_NOTE_KEYS.has(key))))
+        if (structured !== undefined && !sideNote) return structured
         return result.content
           .filter((b) => b.type === 'text')
           .map((b) => b.text)

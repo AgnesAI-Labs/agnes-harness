@@ -22,6 +22,15 @@ function ruleBody(css: string, selector: string): string {
   return match?.[1] ?? ''
 }
 
+it('caps the layered settings dialog at 640 by 560 while keeping its content scrollable', () => {
+  const css = readWebStyleSource(resolve(publicDirectory, 'style.css'))
+  const dialog = ruleBody(css, '#config')
+  expect(dialog).toContain('width: min(640px, calc(100vw - 48px))')
+  expect(dialog).toContain('height: min(560px, calc(100dvh - 48px))')
+  expect(css).toMatch(/#config-form \{[^}]*overflow: hidden/)
+  expect(ruleBody(css, '#settings-content-slots')).toContain('min-height: 0')
+})
+
 it('the admin panes keep one scroll model: document fixed, list scrolls, detail scrolls only in the middle', async () => {
   const css = readWebStyleSource(resolve(publicDirectory, 'style.css'))
 

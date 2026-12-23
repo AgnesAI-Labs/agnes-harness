@@ -13,13 +13,13 @@ import type { Translate } from './locales/index.js'
 import {
   SettingsInput,
   SettingsSaveBar,
-  SettingsSelect,
   SettingsState,
   SettingsTextArea,
   SettingsToolbar,
 } from './settings-layout.js'
 import { Button } from './ui/button.js'
 import { Field } from './ui/field.js'
+import { SettingsPickerSelect } from './ui/picker-select.js'
 import { StateSwitch } from './ui/state-lights.js'
 import { useUiText } from './ui-locale.js'
 
@@ -67,7 +67,7 @@ export function SchemaControl({
   const choices = configChoices(schema)
   if (choices)
     return (
-      <SettingsSelect
+      <SettingsPickerSelect
         {...props}
         value={String(value ?? '')}
         onChange={(event) => onChange(choices.find((item) => String(item) === event.target.value))}
@@ -77,7 +77,7 @@ export function SchemaControl({
             {ui?.optionKeys?.[String(item)] ? t(ui.optionKeys[String(item)]!) : String(item)}
           </option>
         ))}
-      </SettingsSelect>
+      </SettingsPickerSelect>
     )
   if (schema.type === 'boolean')
     return (

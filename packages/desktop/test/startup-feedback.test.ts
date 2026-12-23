@@ -47,7 +47,7 @@ class TestWindow extends EventEmitter {
   }
 
   finishWorkbenchLoad(status = 200) {
-    this.contents.emit('did-navigate', {}, url, status)
+    this.contents.emit('did-navigate', {}, this.address, status)
     this.contents.emit('dom-ready')
     this.load.resolve()
   }
@@ -88,9 +88,13 @@ const quit = vi.fn(() => {
 })
 const exit = vi.fn()
 const getLocale = vi.fn(() => 'en-US')
+let packaged = false
 
 vi.mock('electron', () => ({
   app: {
+    get isPackaged() {
+      return packaged
+    },
     on: (type: string, listener: EventListener) => app.addEventListener(type, listener),
     quit,
     exit,
@@ -106,6 +110,7 @@ vi.mock('electron', () => ({
   dialog,
   ipcMain: { on: vi.fn() },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
   shell: {},
   systemPreferences: {},
 }))
@@ -134,6 +139,7 @@ beforeEach(() => {
   vi.spyOn(process, 'once').mockImplementation(() => process)
   windows.length = 0
   getLocale.mockReturnValue('en-US')
+  packaged = false
   ready = Promise.withResolvers<{ url: string }>()
   stop = vi.fn(async () => {})
   prepareWorkbench.mockResolvedValue(undefined)
@@ -168,12 +174,13 @@ async function finishFeedbackLoad(feedback: TestWindow) {
 
 it('shows no feedback when the workbench finishes startup before the delay', async () => {
   await start()
-  ready.resolve({ url })
+  ready.resolve({ url: `${url}?fixture=1#synthetic-launcher-token` })
   await vi.advanceTimersByTimeAsync(0)
   const [main] = windows
   main.finishWorkbenchLoad()
   await vi.advanceTimersByTimeAsync(delay)
   expect(windows).toEqual([main])
+  expect(main.address).toBe(`${url}?fixture=1&desktop=1#synthetic-launcher-token`)
   expect(main.visible).toBe(true)
   expect(rememberPort).toHaveBeenCalledWith(portFile, 4183)
   expect(quit).not.toHaveBeenCalled()
@@ -202,7 +209,7 @@ it('shows localized feedback without activation and hands off after port persist
   ready.resolve({ url })
   await vi.advanceTimersByTimeAsync(0)
   const main = windows[1]
-  expect(main.address).toBe(url)
+  expect(main.address).toBe(`${url}?desktop=1`)
   main.minimized = true
   app.dispatchEvent(new Event('activate'))
   app.dispatchEvent(new Event('second-instance'))
@@ -296,12 +303,18 @@ it('dismisses visible feedback when quitting and ignores a late result', async (
   expect(dialog.showErrorBox).not.toHaveBeenCalled()
 })
 
-it.each(['runtime', 'workbench page'])('dismisses feedback and reports a %s failure', async (stage) => {
+it.each([
+  { stage: 'runtime', packaged: false },
+  { stage: 'runtime', packaged: true },
+  { stage: 'workbench page', packaged: false },
+])('dismisses feedback and reports a $stage failure (packaged=$packaged)', async (fixture) => {
+  packaged = fixture.packaged
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
   await start()
   const feedback = await openFeedback()
   await finishFeedbackLoad(feedback)
-  const failure = new Error(`Synthetic ${stage} failure`)
-  if (stage === 'runtime') {
+  const failure = new Error(`Synthetic ${fixture.stage} failure`)
+  if (fixture.stage === 'runtime') {
     ready.reject(failure)
   } else {
     ready.resolve({ url })
@@ -312,6 +325,8 @@ it.each(['runtime', 'workbench page'])('dismisses feedback and reports a %s fail
   expect(feedback.destroyed).toBe(true)
   expect(windows.every((window) => !window.visible)).toBe(true)
   expect(dialog.showErrorBox).toHaveBeenCalledWith('Agnes Harness could not continue', failure.message)
+  if (packaged) expect(stderr).not.toHaveBeenCalledWith(`${failure.message}\n`)
+  else expect(stderr).toHaveBeenCalledWith(`${failure.message}\n`)
   expect(rememberPort).not.toHaveBeenCalled()
   expect(stop).toHaveBeenCalledOnce()
   expect(exit).toHaveBeenCalledWith(1)
@@ -388,7 +403,7 @@ it.runIf(process.platform === 'darwin')(
     await vi.advanceTimersByTimeAsync(delay)
     expect(windows).toHaveLength(2)
     const second = windows[1]
-    expect(second.address).toBe(url)
+    expect(second.address).toBe(`${url}?desktop=1`)
     expect(second.visible).toBe(false)
     second.finishWorkbenchLoad()
     await vi.advanceTimersByTimeAsync(0)

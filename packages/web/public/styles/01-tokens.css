@@ -198,7 +198,7 @@
     /* The highlighted row of a menu or picker: an accent fill with its own content colour. */
     --agnes-menu-active-bg: var(--agnes-color-indigo-500);
     --agnes-menu-active-text: var(--agnes-color-gray-0);
-    --agnes-switch-track: color-mix(in srgb, var(--agnes-text-primary) 16%, transparent);
+    --agnes-switch-track: var(--agnes-icon-muted);
     --agnes-switch-knob: var(--agnes-color-gray-0);
     --agnes-segment-track: var(--agnes-color-ink-a06);
     /* A raised control: secondary and popup buttons, the picked segment. */
@@ -217,7 +217,7 @@
     /* Trace 时序图和类型标记的语义色；组件层只消费这些角色，不保留具体色值。 */
     --agnes-trace-track: rgb(127 127 127 / 8%);
     --agnes-trace-row-current: rgb(127 127 127 / 10%);
-    --agnes-trace-row-hover: rgb(127 127 127 / 7%);
+    --agnes-trace-row-hover: var(--agnes-bg-hover);
     /* 搜索命中的标记：浅色下用琥珀底配深琥珀字，非当前命中再给整行一层弱底。 */
     --agnes-trace-mark-bg: var(--agnes-status-warning-bg);
     --agnes-trace-mark-text: var(--agnes-status-warning-text);
@@ -365,8 +365,8 @@
     /* 深色的高亮行是亮靛蓝，其上的内容是近黑。 */
     --agnes-menu-active-bg: var(--agnes-color-indigo-300);
     --agnes-menu-active-text: var(--agnes-color-indigo-950);
-    --agnes-switch-track: color-mix(in srgb, var(--agnes-text-primary) 16%, transparent);
-    --agnes-switch-knob: var(--agnes-color-gray-125);
+    --agnes-switch-track: var(--agnes-icon-muted);
+    --agnes-switch-knob: var(--agnes-color-gray-0);
     --agnes-segment-track: var(--agnes-color-white-a06);
     --agnes-bg-control: var(--agnes-color-gray-650);
     --shadow-control: 0 0 0 var(--hairline) rgb(255 255 255 / 12%), 0 0.5px 1.5px rgb(0 0 0 / 40%);
@@ -381,7 +381,7 @@
     /* 保留 Trace 类型的稳定识别色；透明背景自然与深色表面合成。 */
     --agnes-trace-track: rgb(127 127 127 / 8%);
     --agnes-trace-row-current: rgb(127 127 127 / 10%);
-    --agnes-trace-row-hover: rgb(127 127 127 / 7%);
+    --agnes-trace-row-hover: var(--agnes-bg-hover);
     /* 深色下行底本来就是深色，命中标记改用亮琥珀字加低透明琥珀底才看得见。 */
     --agnes-trace-mark-bg: color-mix(in srgb, var(--agnes-status-warning-text) 24%, transparent);
     --agnes-trace-mark-text: var(--agnes-status-warning-text);
@@ -431,11 +431,10 @@
    不做别名（同名别名会构成 var 自引用）。
    ═══════════════════════════════════════════════════════════════════════ */
   :root {
-    /* System stack: SF on Apple platforms, Segoe UI on Windows, Inter where installed; CJK falls to
-     PingFang SC and its platform peers. No web font is downloaded. */
+    /* Platform UI fonts, with native CJK fallbacks. */
     --font-sans:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, "PingFang SC", "Hiragino Sans GB",
-      "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+      -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB",
+      "Noto Sans CJK SC", system-ui, sans-serif;
     --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --font-size-xs: 0.75rem;
     --font-size-sm: 0.8125rem;
@@ -459,8 +458,8 @@
     --line-sm: 1.25rem;
     --line-md: 1.5rem;
     --line-lg: 1.75rem;
-    /* One radius scale for the whole product: 8px chips inside rows, 10px controls and rows,
-     14px grouped cards and popovers, 20px dialogs. */
+    /* Shared roles use 8px for navigation and menu rows, 12px for cards and controls,
+     and 24px for dialogs and the composer. Keep intermediate sizes for specialized surfaces. */
     --radius-xs: 4px;
     --radius-sm: 8px;
     --radius-md: 10px;
@@ -468,20 +467,17 @@
     --radius-xl: 20px;
     --radius-2xl: 24px;
     --radius-main-page: var(--radius-modal);
-    --radius-modal: var(--radius-xl);
+    --radius-modal: var(--radius-2xl);
     --radius-full: 9999px;
-    /* Roles: chips, buttons, inputs, popup buttons, menu rows and navigation items 8px; segmented
-     tracks and icon tiles 10px; grouped cards, menus and popovers 14px; dialogs and drawers 20px;
-     pills only for badges and switches. Nested radii never exceed their parent. */
     --radius-chip: var(--radius-sm);
-    --radius-control: var(--radius-sm);
-    --radius-segmented: var(--radius-md);
-    --radius-tile: var(--radius-md);
+    --radius-control: 12px;
+    --radius-segmented: 12px;
+    --radius-tile: 12px;
     /* Continuous corners where the engine draws them: the listed shared surfaces switch to a
      squircle and widen their radius by this factor so the corner reads the same size. */
     --corner-shape: round;
     --corner-scale: 1;
-    --radius-card: var(--radius-lg);
+    --radius-card: 12px;
     --radius-surface: var(--radius-lg);
     /* Menus and popovers: a soft floating surface, with rows that round inside it. */
     --radius-popover: var(--radius-lg);
@@ -498,24 +494,27 @@
     --s16: 16px;
     --s20: 20px;
     --s24: 24px;
+    --s28: 28px;
     --s32: 32px;
     --s48: 48px;
     --brand-flow-offset: 0rem;
     --brand-flow-start: -12rem;
     --brand-flow-end: 10rem;
     --agh-workbench-block-margin: 0px;
-    --chat-content-width: 57.5rem;
-    --composer-card-max-width: calc(var(--chat-content-width) + 2rem);
-    --admin-content-width: 70rem;
+    --composer-bottom-space: var(--s12);
+    --sidebar-icon-size: 1.25rem;
+    --sidebar-row-height: 1.75rem;
+    --chat-content-width: 776px;
+    --home-page-top: 60px;
+    --composer-card-max-width: var(--chat-content-width);
+    --admin-content-width: var(--chat-content-width);
     /* Settings pages share one content column and one gutter. */
-    --settings-column: 47.5rem;
-    --settings-gutter: var(--s32);
+    --settings-column: var(--chat-content-width);
+    --settings-gutter: var(--agh-dialog-inset);
     --settings-frame: calc(var(--settings-column) + 2 * var(--settings-gutter));
     /* The settings header line: title (breadcrumb), page actions, then the dialog's close button. */
     --settings-header-height: 3.375rem;
     --settings-header-end: calc(var(--s16) + var(--control-height-sm) + var(--s12));
-    /* Desktop-tool density: 28px buttons, popup buttons and icon buttons, 24px compact buttons,
-     32px text fields; touch widths raise fields to the touch target. */
     --control-height: 1.75rem;
     --control-height-sm: 28px;
     --control-height-xs: 1.5rem;
@@ -556,8 +555,6 @@
     --motion-feedback-hold: 1.6s;
     --motion-feedback-exit: 240ms;
     --motion-breathe: 2.4s;
-    --agh-scroll-tab-width: 9rem;
-    --agh-scroll-tab-width-zh: 6.5rem;
     --ease-fluid-out: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-fluid-spring: cubic-bezier(0.32, 0.72, 0, 1);
     --ease-fluid-in: cubic-bezier(0.4, 0, 1, 1);
@@ -569,6 +566,13 @@
     --transition-fast: var(--motion-fast) var(--motion-ease);
     --transition: var(--motion-base) var(--motion-ease);
     --transition-model: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+  /* Docked macOS navigation keeps desktop control sizes when tablet tokens change on the root. */
+  :where(html[data-agh-desktop-chrome="mac"]) .sidebar {
+    --control-height: 1.75rem;
+    --control-height-sm: 28px;
+    --control-height-xs: 1.5rem;
+    --menu-item-height: 1.625rem;
   }
   @media (max-width: 767px) {
     :root {

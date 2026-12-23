@@ -3,7 +3,7 @@ import type { NodeClient } from '@agnes/sdk'
 import type { Page, Request } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { complete } from './sdk.js'
-import { homePage, installPluginFromSource } from './ui.js'
+import { homePage, installPluginFromSource, selectValue } from './ui.js'
 
 /** Installs an agent through the reviewed local-source flow and waits for its worker generation. */
 export async function installAgentSource(page: Page, client: NodeClient, directory: string, ref: string) {
@@ -13,7 +13,7 @@ export async function installAgentSource(page: Page, client: NodeClient, directo
   await homePage(page, 'plugins')
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   const refValue = `file:${resolve(directory).split(sep).join('/')}`
   await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(refValue)
   const check = source.getByRole('button', { name: 'Check source', exact: true })

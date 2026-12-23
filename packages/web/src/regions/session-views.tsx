@@ -1,5 +1,5 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { Icon, IconButton, Segmented, useDocumentLanguage } from '@agnes/web-ui'
+import { IconButton, Segmented, useDocumentLanguage } from '@agnes/web-ui'
 import { type Ref, useLayoutEffect, useRef, useState } from 'react'
 
 /** The controller supplies the existing report flow; the button remains its real focus anchor. */
@@ -49,7 +49,6 @@ export function SessionViews({
           controls: view === 'chat' ? 'conversation-shell' : 'trace-panel',
           label: (
             <>
-              <Icon name={view === 'chat' ? 'message-square' : 'route'} size={16} />
               {tr(view === 'chat' ? 'index-shell.tabChat' : 'index-shell.tabTrace')}
               {view === 'trace' && <span className="session-view-live" aria-hidden="true" />}
             </>
@@ -66,7 +65,8 @@ export function SessionReport() {
     <IconButton
       id="report-problem"
       className="topbar-report"
-      name="bug"
+      name="report-problem"
+      iconSize={20}
       onClick={(event) => sessionViewCommands.reportProblem?.(event.currentTarget)}
       label={tr('index-shell.reportProblem')}
     />

@@ -105,7 +105,7 @@ it('keeps the account dialog close control anchored and the action footer visibl
   expect(close).toContain('position: absolute')
   expect(close).toContain('right: 0.75rem')
   // The main settings close button must paint above the sticky pane header (z-index: 2).
-  const settingsClose = styleRule(css, '#config:has(.settings-shell) #config-close')
+  const settingsClose = styleRule(css, '.settings-shell #config-close')
   expect(settingsClose).toContain('z-index: 3')
   // The group title is the header line: it always leaves room for the dialog's close control.
   expect(styleRule(css, '.agnes-settings-group-title')).toContain(
@@ -165,13 +165,16 @@ it('operates the React settings pane and account dialog without losing native fo
   )
   dialog.removeEventListener('agnes:settings-terminal', openTerminal)
   expect(dialog.querySelectorAll('[data-testid="settings-navigation"]')).toHaveLength(1)
-  // The dialog lists everyday pages, including application adoption; everything else moved out and is no longer listed.
-  const everyday = dialog.querySelectorAll('#settings-everyday button[data-settings-group]')
-  expect([...everyday].map((item) => item.getAttribute('data-settings-section'))).toEqual([
-    'general',
-    'model',
-    'security',
-    'application',
+  // The dialog has separate rail entries for accounts and runtime configuration.
+  const everyday = dialog.querySelectorAll<HTMLButtonElement>(
+    '#settings-everyday button[data-settings-group]',
+  )
+  expect([...everyday].map(({ dataset }) => [dataset.settingsSection, dataset.settingsGroup])).toEqual([
+    ['general', 'general'],
+    ['model', 'accounts'],
+    ['models', 'run-configuration'],
+    ['security', 'security'],
+    ['application', 'application'],
   ])
   expect(dialog.querySelector('#settings-advanced')).not.toBeNull()
   expect(dialog.querySelector('#settings-search')).toBeNull()
@@ -185,7 +188,11 @@ it('operates the React settings pane and account dialog without losing native fo
         ?.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: id, bubbles: true })),
     )
     expect(dialog.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('model')
-    expect(dialog.querySelectorAll('#settings-section-tabs [role="tab"]')).toHaveLength(2)
+    expect(dialog.querySelector('#settings-section-tabs')?.hasAttribute('hidden')).toBe(true)
+    expect(dialog.querySelectorAll('#settings-section-tabs [role="tab"]')).toHaveLength(0)
+    expect(
+      dialog.querySelector('#settings-everyday [aria-current="page"]')?.getAttribute('data-settings-section'),
+    ).toBe('model')
   }
   expect(moved).toEqual([
     { kind: 'page', page: 'plugins', tab: 'mcp' },
@@ -203,16 +210,22 @@ it('operates the React settings pane and account dialog without losing native fo
       item.getAttribute('data-settings-section'),
     ),
   ).toEqual(['diagnostics'])
-  flushSync(() =>
-    dialog
-      .querySelector<HTMLButtonElement>('#settings-section-tabs [data-settings-section="models"]')
-      ?.click(),
-  )
-  expect(onPage.mock.calls[0]?.[0].detail).toBe('models')
   const paneSlot = dialog.querySelector<HTMLElement>('#settings-pane-slot-model')
   if (!paneSlot) throw new Error('model pane slot missing')
   const paneRoot = createRoot(paneSlot)
   flushSync(() => paneRoot.render(createElement(SettingsPaneBuiltin, { pane: 'model' })))
+  const runtime = dialog.querySelector<HTMLButtonElement>(
+    '#settings-everyday [data-settings-group="run-configuration"]',
+  )
+  if (!runtime) throw new Error('runtime configuration navigation missing')
+  runtime.focus()
+  flushSync(() => runtime.click())
+  expect(onPage.mock.calls[0]?.[0].detail).toBe('models')
+  expect(runtime.getAttribute('aria-current')).toBe('page')
+  expect(document.activeElement).toBe(runtime)
+  expect(dialog.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('models')
+  expect(dialog.querySelector('#settings-sections-pane')?.hasAttribute('hidden')).toBe(false)
+  expect(dialog.querySelector('#model-settings-pane')?.hasAttribute('hidden')).toBe(true)
 
   const snapshot: ConfigSnapshot = {
     profile: 'local-dev',
@@ -275,11 +288,18 @@ it('operates the React settings pane and account dialog without losing native fo
     })
     expect(controller.isOpen()).toBe(false)
     await act(async () => {
-      history.replaceState(null, '', '/?settings=models')
+      history.replaceState(null, '', '/?settings=model')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     blocked = false
     await controller.open()
+    const accounts = dialog.querySelector<HTMLButtonElement>(
+      '#settings-everyday [data-settings-group="accounts"]',
+    )
+    if (!accounts) throw new Error('model accounts navigation missing')
+    flushSync(() => accounts.click())
+    expect(accounts.getAttribute('aria-current')).toBe('page')
+    expect(dialog.querySelector('#model-settings-pane')?.hasAttribute('hidden')).toBe(false)
     expect(dialog.querySelectorAll('.config-account')).toHaveLength(1)
     expect(dialog.querySelector('#config-accounts .config-account-select')).toBeTruthy()
     dialog.querySelector<HTMLButtonElement>('#config-accounts .config-account-select')?.click()
@@ -1032,7 +1052,7 @@ it('opens the application adoption page in its stable group independently of the
       expect(settingsRoute(old)).toEqual({ id: 'models', anchor: `settings-subsection-${anchor}` })
     for (const id of ['bundles', 'agent-fde', 'additional-combinations'])
       expect(settingsRoute(id)).toEqual({ id: 'diagnostics', anchor: 'settings-subsection-bundles' })
-    expect(settingsSections.get('models')?.group).toBe('accounts')
+    expect(settingsSections.get('models')?.group).toBe('run-configuration')
     expect(settingsSections.get('diagnostics')?.group).toBe('advanced')
   } finally {
     await act(async () => root.unmount())

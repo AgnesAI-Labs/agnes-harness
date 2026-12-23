@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { advanced, chooseWorkspace, closeSettings, installPluginFromSource } from './ui.js'
+import { advanced, chooseWorkspace, closeSettings, installPluginFromSource, selectValue } from './ui.js'
 
 // Explicit mutation opt-in: only point this flow at a disposable real daemon home.
 for (const [locale, example, loop] of [
@@ -17,7 +17,7 @@ for (const [locale, example, loop] of [
     // showcase applications only.
     await page.goto('/?page=plugins')
     await installPluginFromSource(page)
-    await page.locator('#source-type').selectOption('file')
+    await selectValue(page, 'source-type', 'file')
     await page.locator('#source-ref').fill(`file:${resolve('examples/loops', example).split(sep).join('/')}`)
     const folder = process.env.AGH_UI_REPORT && join(process.env.AGH_UI_REPORT, 'flow', locale)
     if (folder) await mkdir(folder, { recursive: true })

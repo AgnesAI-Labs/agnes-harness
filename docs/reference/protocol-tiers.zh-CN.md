@@ -238,6 +238,7 @@
 ### 包管理
 
 - `_agnes/v1/packages.catalog.list`
+- `_agnes/v1/packages.catalog.refresh`
 - `_agnes/v1/packages.catalog.get`
 - `_agnes/v1/packages.provenance`
 - `_agnes/v1/packages.docs.get`

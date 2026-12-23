@@ -734,7 +734,7 @@ export function MediaModelsPanel({
       <SettingsDrill
         id={SUBPAGE_IDS.image.list}
         data-testid="media-drill-image"
-        icon="sparkles"
+        icon={embedded ? 'agnes-settings-image' : 'sparkles'}
         label={zh ? '图像模型' : 'Image models'}
         hint={summaryHint('image', imageOptions, imageDedicated)}
         value={
@@ -748,7 +748,7 @@ export function MediaModelsPanel({
       <SettingsDrill
         id={SUBPAGE_IDS.video.list}
         data-testid="media-drill-video"
-        icon="play"
+        icon={embedded ? 'agnes-settings-video' : 'play'}
         label={zh ? '视频模型' : 'Video models'}
         hint={summaryHint('video', videoOptions, videoDedicated)}
         value={

@@ -1,6 +1,6 @@
 import type { WorkspaceEntry } from '@agnes/protocol'
 import type { Translate } from '@agnes/web-conversation/presentation'
-import { Button, IconButton, renderRegion, shortenHome } from '@agnes/web-ui'
+import { Button, Icon, IconButton, renderRegion, shortenHome } from '@agnes/web-ui'
 import type { SidebarNavigationOptions } from '@agnes/web-units/shell'
 import { useState, useSyncExternalStore } from 'react'
 import { navigationHistory } from './navigation-history.js'
@@ -24,11 +24,13 @@ export function WorkspaceOptions({
   t,
   select,
   remove,
+  compact = false,
 }: {
   workspaces: readonly WorkspaceEntry[]
   current?: string | undefined
   t: Translate
   select(workspace: WorkspaceEntry): void
+  compact?: boolean
   remove?(workspace: WorkspaceEntry): void
 }) {
   // Removing archives the folder's sessions, so a folder that has any asks once, in place.
@@ -58,19 +60,22 @@ export function WorkspaceOptions({
               onClick={() => select(workspace)}
             >
               <span className="workspace-option-icon">
-                <FolderIcon />
+                {compact ? <Icon name="agnes-workspace-folder" /> : <FolderIcon />}
               </span>
               <span className="workspace-option-copy">
                 <span className="workspace-option-name">{workspaceLabel(workspace)}</span>
-                {workspace.available ? (
+                {compact && workspace.available ? null : workspace.available ? (
                   <span className="workspace-option-path">{shortenHome(workspace.path)}</span>
                 ) : (
                   <span className="workspace-option-reason">{t('index-shell.workspaceGone')}</span>
                 )}
               </span>
-              {selected ? (
+              {selected && compact ? (
+                <Icon name="agnes-workspace-check" className="workspace-option-check" />
+              ) : selected ? (
                 <span className="workspace-option-current">{t('index-shell.currentWorkspace')}</span>
               ) : (
+                !compact &&
                 workspace.available &&
                 Number.isFinite(used) && (
                   <span className="workspace-option-time">

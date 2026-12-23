@@ -148,7 +148,9 @@ mise exec -- node tools/toolchain/run.mjs --filter @agnes/cli build:local --dist
 mise exec -- node tools/toolchain/run.mjs --filter @agnes/desktop start
 ```
 
-The desktop app opens the existing Web workbench in its own window. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
+For desktop UI development, rebuild the desktop distribution after changing Web or web-ui sources. `@agnes/desktop start` launches the existing `packages/cli/dist/local` output; it does not rebuild it. Building only `@agnes/web` updates `packages/web/dist/web`, which the desktop launcher does not read. After rebuilding UI assets, reload the open workbench window (⌘R on macOS, Ctrl+R on Windows/Linux) to load the new resources.
+
+The desktop app opens the existing Web workbench in its own window. After first-time setup, a fresh launch opens the new-conversation composer with its workspace picker. The development launcher uses the ignored `.agnes-scratch/desktop-user-data/` directory in this checkout. Packaged apps use the platform's `Agnes Harness` application data directory. Set `AGH_DESKTOP_USER_DATA` to an absolute private directory to use another location. For either launch method, use a filesystem that supports atomic rename within that directory.
 
 If the local workbench takes longer to start, Desktop can show a small startup window and dismisses it as soon as the workbench opens. Closing the startup window cancels this launch. Startup errors appear in a separate dialog.
 

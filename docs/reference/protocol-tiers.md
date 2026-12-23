@@ -245,6 +245,7 @@ The `managedInput.*` methods are private to the authenticated local Web owner pa
 ### Package administration
 
 - `_agnes/v1/packages.catalog.list`
+- `_agnes/v1/packages.catalog.refresh`
 - `_agnes/v1/packages.catalog.get`
 - `_agnes/v1/packages.provenance`
 - `_agnes/v1/packages.docs.get`

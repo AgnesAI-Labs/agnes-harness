@@ -115,6 +115,7 @@ export function SessionMenu({
       ) : (
         <Menu
           tone="neutral"
+          popupClassName="sidebar-action-menu-popup"
           label={t('session.menu.triggerAria', { name: title })}
           trigger={button}
           items={itemsFor({ chats, pinned, archived }).map(([item, key, icon]) => ({

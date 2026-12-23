@@ -1,9 +1,9 @@
-import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 /** @vitest-environment happy-dom */
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import { mountRenderedIndex, readStaticPage, resetWebDom } from './web-dom-fixture.js'
 
 type RegionHook = { region: string; tag: string }
@@ -37,7 +37,7 @@ const EXPECTED: Record<string, Record<string, readonly [string, number]>> = {
     'composer-input': ['textarea', 1],
     // Every icon glyph, so a skin can restyle or replace them without reaching for `.icon`.
     // Counts the composed shell's glyphs, including the workspace chooser, the report-problem action,
-    // the top bar's Conversation/Trace glyphs (replacing its overflow menu), the empty session list's
+    // the composer's attachment glyph, the empty session list's
     // illustration and search action, the session heading's search and view-menu buttons (the archive
     // entry moved into that menu, so it adds no glyph of its own), the trace toolbar's fold-all
     // chevron and ⋯ menu, and the
@@ -52,7 +52,9 @@ const EXPECTED: Record<string, Record<string, readonly [string, number]>> = {
     // chevron): the icon and chevron of the auxiliary, decision and voice rows. The
     // image and video rows need the loaded configuration, so the unloaded shell has none.
     // The default account notice includes an info icon even before the account dialog opens.
-    icon: ['svg', 49],
+    // Conversation and Trace are now text-only tabs. The workspace leave icon is rendered when
+    // an eligible draft opens its workspace picker, outside this initial shell.
+    icon: ['svg', 47],
     // 插件详情、资源详情和账户详情/新增都使用独立模态框。
     dialog: ['dialog', 9],
     'settings-pane': ['section', 3],
@@ -117,6 +119,19 @@ describe('skin region hooks', () => {
     const root = page === 'index.html' ? document : readStaticPage(page as 'admin.html' | 'resources.html')
     assertRegionContract(page, root)
     expect(root.querySelectorAll('svg.icon:not([data-agnes-region="icon"])')).toHaveLength(0)
+  })
+
+  it('keeps the attachment glyph skinnable and the topbar view tabs text-only', () => {
+    const attachment = document.querySelector('button#composer-attach svg[data-agnes-region="icon"]')
+    expect(attachment).not.toBeNull()
+    expect(attachment?.getAttribute('width')).toBe('16')
+    expect(attachment?.getAttribute('height')).toBe('16')
+    expect(attachment?.getAttribute('aria-hidden')).toBe('true')
+    for (const id of ['view-chat', 'view-trace']) {
+      const tab = document.querySelector(`[data-agnes-region="topbar"] button#${id}[role="tab"]`)
+      expect(tab?.textContent).toMatch(/\S/)
+      expect(tab?.querySelector('svg')).toBeNull()
+    }
   })
 
   it('keeps the app ground hook on every page', () => {

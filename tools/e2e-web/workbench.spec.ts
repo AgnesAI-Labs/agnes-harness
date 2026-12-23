@@ -101,8 +101,8 @@ test('workspace dock previews and mentions a file that the agent reads', async (
   })
   await expect(files.locator('[data-path="report.md"] .workbench-git-mark')).toHaveText('Added')
   await expect(page.getByTestId('workbench-bottom-toggle')).toHaveCount(0)
-  // The current top bar is 44px including its divider.
-  expect(await page.locator('.topbar-row').evaluate((node) => node.getBoundingClientRect().height)).toBe(44)
+  // The session top bar is 3.5rem (56px).
+  expect(await page.locator('.topbar-row').evaluate((node) => node.getBoundingClientRect().height)).toBe(56)
   expect(
     await page.getByTestId('workbench-right-toggle').evaluate((node) => !!node.closest('.topbar-row')),
   ).toBe(true)

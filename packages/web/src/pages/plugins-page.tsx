@@ -288,9 +288,10 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const action = (
     <Menu
       label={actionLabel}
+      tone="neutral"
       trigger={
         <Button
-          appearance="primary"
+          appearance="secondary"
           id="install-source"
           className="plugins-page-primary"
           icon={<Icon name="plus" />}

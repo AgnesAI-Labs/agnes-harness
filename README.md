@@ -23,6 +23,12 @@ For deployments with cloud connection support, see the [cloud workbench integrat
 
 Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0](LICENSE)
 
+**Desktop downloads**
+
+[Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-windows-x64-setup.exe) · [macOS Apple silicon (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-arm64.dmg) · [macOS Intel (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest/download/Agnes-Harness-macos-x64.dmg)
+
+[Release notes and checksums](https://github.com/AgnesAI-Labs/agnes-harness/releases/latest)
+
 </div>
 
 > **Upgrading from the previous version?** This is a new release with no data migration. Read the [upgrade guide](docs/guide/upgrade-from-previous.md) first: back up and clean up the old environment, then start fresh.
@@ -68,7 +74,7 @@ AGH is an open-source agent harness built for Forward Deployed Engineering (FDE)
 
 What it is not, so you can choose the right trial:
 
-- **Not a hosted service.** AGH is a developer preview that you build from source and run in your own environment.
+- **Not a hosted service.** AGH is a developer preview that runs in your own environment, with desktop installers and a source build option.
 - **Not a sandbox for arbitrary plugin code.** Ordinary backend plugins run as trusted in-process code; approvals and the command sandbox apply to the supported execution paths. See [security and trust](docs/guide/security.md).
 - **Not a certified device driver.** MHS is AGH's own device protocol, independent of MCP. Device controllers keep real-time control and physical safety.
 - **Not finished.** APIs, configuration and plugin interfaces are evolving and may change.
@@ -265,7 +271,7 @@ External effects are never promised exactly once, and ordinary plugin JavaScript
 ## FAQ
 
 **Can I use AGH in production?**
-Not yet. AGH is a developer preview without a public package release, installer or upgrade commitment. Validate deployment, audit and isolation requirements in your own environment.
+Not yet. AGH is a developer preview with macOS and Windows desktop installers, without a production or upgrade commitment. Validate deployment, audit and isolation requirements in your own environment.
 
 **Will my old sessions and settings carry over?**
 No. This release starts from a fresh home; see [New product and old environments](#new-product-and-old-environments).

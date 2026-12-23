@@ -2,7 +2,7 @@ import type { NodeClient } from '@agnes/sdk'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { expect } from './fixtures.js'
 import { settled } from './quality.js'
-import { homePage, installPluginFromSource, pluginTab } from './ui.js'
+import { homePage, installPluginFromSource, pluginTab, selectValue } from './ui.js'
 
 export const posttrainId = '@agh/posttrain-plugin'
 export const posttrainClientId = 'posttrain-workbench'
@@ -23,7 +23,7 @@ export async function reviewLocalArchive(page: Page, ref: string, mode: 'install
   }
   const title = mode === 'install' ? 'Check a plugin source' : `Update ${posttrainId} from a new source`
   const source = page.getByRole('dialog', { name: title, exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   await source.getByRole('textbox', { name: 'Source reference', exact: true }).fill(ref)
   await source.getByRole('button', { name: 'Check source', exact: true }).click()
   const review = page.getByTestId('install-review')

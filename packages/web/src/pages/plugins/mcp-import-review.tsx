@@ -7,7 +7,7 @@ import {
   SettingsCheckbox,
   SettingsDetails,
   SettingsInput,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsState,
 } from '@agnes/web-ui'
 
@@ -106,7 +106,7 @@ export function McpImportReview({
         <>
           <label className="mcp-import-credential" htmlFor="mcp-import-sandbox">
             {t('mcp.import.sandbox')}
-            <SettingsSelect
+            <SettingsPickerSelect
               id="mcp-import-sandbox"
               disabled={busy}
               value={sandboxProfile}
@@ -121,7 +121,7 @@ export function McpImportReview({
                   {t(`mcp.import.sandbox.${value}`)}
                 </option>
               ))}
-            </SettingsSelect>
+            </SettingsPickerSelect>
           </label>
           {sandboxProfile === 'off-with-warning' && (
             <SettingsState tone="error">{t('mcp.import.sandboxWarning')}</SettingsState>

@@ -12,11 +12,18 @@
      @layer skin overrides always take precedence without !important.
      ═══════════════════════════════════════════════════════════════════════ */
   :root {
+    /* Shared dialog chrome: native settings and React dialogs use the same edge inset. */
+    --agh-dialog-inset: var(--s20, 20px);
+    --settings-gutter: var(--agh-dialog-inset);
     /* Optical macOS Sequoia scales & silky micro-transitions */
     --switch-width: 2.125rem;
     --switch-height: 1.25rem;
     --switch-knob: 1rem;
-    --radius-card: 12px;
+    --agnes-switch-track: var(--agnes-icon-muted);
+    --agnes-switch-knob: #ffffff;
+    --agnes-switch-checked-bg: #15803d;
+    --agnes-switch-checked-knob: var(--agnes-switch-knob);
+    --agnes-text-select-min-width: min(10.625rem, calc(100dvw - var(--s16)));
     --measure-prose: 70ch;
     --motion-fast: 140ms;
     --ease-fluid-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -24,78 +31,77 @@
 
     /* Graphite Light (Default) — neutral surfaces, restrained charcoal emphasis (all >= 4.5:1 AA) */
     /* Keep the Agnes identity blue independently of the selected control palette. */
-    --agnes-brand-mark: var(--agnes-palette-agnes-accent);
+    --agnes-brand-mark: #3248af;
+    --agnes-brand-mark-content: #ffffff;
     --agnes-brand-flow-blue: #2e5ed0;
     --agnes-brand-flow-azure: #2279e5;
     --agnes-brand-flow-sky: #42acff;
     --agnes-brand-flow-glint: #c1ecff;
-    --agnes-brand-primary: #373e43;
-    --agnes-brand-focus-ring: #373e43;
-    --agnes-brand-emphasis-soft: #edeeee;
+    --agnes-brand-primary: #3248af;
+    --agnes-brand-focus-ring: #3248af;
+    --agnes-brand-emphasis-soft: rgb(50 72 175 / 5%);
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 20%, transparent);
 
     /* Typography */
-    --agnes-text-primary: #191c1f;
-    --agnes-text-secondary: #47484b;
-    --agnes-text-tertiary: #62656a;
-    --agnes-text-disabled: var(--agnes-text-tertiary);
+    --agnes-text-primary: #191c1d;
+    --agnes-text-secondary: #596170;
+    --agnes-text-tertiary: #5e636e;
+    --agnes-text-disabled: #b2bcd0;
     --agnes-text-inverse: #ffffff;
-    --agnes-text-emphasis: #191c1f;
-    --agnes-icon-secondary: var(--agnes-text-secondary);
+    --agnes-text-emphasis: #3248af;
+    --agnes-icon-secondary: #676d83;
 
     /* Surface hierarchy: light rail and white canvas */
     --agnes-bg-page: #fafafa;
-    --agnes-bg-canvas: #ffffff;
-    --agnes-bg-app-content: var(--agnes-bg-page);
-    --agnes-bg-app-sidebar: #fafafa;
+    --agnes-bg-canvas: #fafafa;
+    --agnes-bg-app-content: #fafafa;
+    --agnes-bg-app-sidebar: #f0f0f0;
     --agnes-bg-surface: #ffffff;
     --agnes-bg-surface-elevated: #ffffff;
     --agnes-bg-surface-tinted: #f1f3f5;
     --agnes-bg-group: #ffffff;
     --agnes-bg-popover: #ffffff;
-    --agnes-bg-control: var(--agnes-action-soft-bg);
+    --agnes-bg-control: var(--agnes-brand-emphasis-soft);
     --agnes-bg-control-hover: var(--agnes-action-soft-hover);
-    --agnes-bg-subtle: #f5f5f5;
+    --agnes-bg-subtle: #f1f1f2;
     --agnes-bg-card: #f5f5f5;
     --agnes-bg-code: #f5f5f5;
     --agnes-bg-fill: #f1f1f2;
-    --agnes-bg-user-bubble: #f1f1f2;
-    --agnes-bg-hover: rgb(25 28 31 / 4.5%);
-    --agnes-bg-selected: #edeeee;
-    --agnes-bg-fill-hover: rgb(25 28 31 / 7.5%);
+    --agnes-bg-user-bubble: #e6e8f2;
+    --agnes-bg-hover: rgb(103 109 131 / 12%);
+    --agnes-bg-selected: #e0e0e3;
+    --agnes-bg-fill-hover: #e7e7e7;
     --agnes-bg-scrim: rgb(25 26 25 / 34%);
-    --agnes-segment-track: rgb(25 28 31 / 5.5%);
+    --agnes-segment-track: #e7e7e7;
 
     /* Hairlines, inputs & switches */
-    --agnes-line-subtle: rgb(25 28 31 / 7%);
-    --agnes-line-primary: #dedfe1;
-    --agnes-line-emphasis: rgb(25 28 31 / 18%);
-    --agnes-line-hairline: rgb(25 28 31 / 9%);
-    --agnes-input-surface: #f8f8f8;
+    --agnes-line-subtle: #e9eaf0;
+    --agnes-line-primary: #e2e3e9;
+    --agnes-line-emphasis: #ced1e0;
+    --agnes-line-hairline: #e9eaf0;
+    --agnes-input-surface: #ffffff;
     --agnes-input-surface-focus: #ffffff;
-    --agnes-input-content-strong: #191c1f;
-    --agnes-input-placeholder: var(--agnes-text-tertiary);
-    --agnes-input-border: rgb(25 28 31 / 14%);
-    --agnes-input-border-emphasis: rgb(25 28 31 / 22%);
-    --agnes-input-border-focus: #373e43;
-    --agnes-control-border: rgb(25 28 31 / 11%);
+    --agnes-input-content-strong: #191c1d;
+    --agnes-input-placeholder: #6b7280;
+    --agnes-input-border: #ced1e0;
+    --agnes-input-border-emphasis: #ced1e0;
+    --agnes-input-border-focus: #3248af;
+    --agnes-control-border: #e2e3e9;
     --agnes-control-border-hover: rgb(25 28 31 / 18%);
     --agnes-danger-border: rgb(136 61 54 / 22%);
     --agnes-danger-border-hover: rgb(136 61 54 / 34%);
-    --agnes-switch-track: #858b98;
-    --agnes-switch-knob: #ffffff;
-    --agnes-switch-checked-bg: var(--agnes-action-indicator);
-    --agnes-action-soft-bg: #eff1f7;
-    --agnes-action-soft-hover: #e4e8f2;
-    --agnes-action-soft-text: #394463;
-    --agnes-action-indicator: #566583;
-    --agnes-switch-checked-knob: #ffffff;
+    --agnes-action-soft-bg: rgb(50 72 175 / 5%);
+    --agnes-action-soft-hover: #e6e8f2;
+    --agnes-action-soft-text: #3248af;
+    --agnes-action-indicator: #3248af;
 
     /* Buttons & menus */
-    --agnes-button-primary-bg: var(--agnes-action-soft-bg);
-    --agnes-button-primary-bg-hover: var(--agnes-action-soft-hover);
-    --agnes-button-primary-content: var(--agnes-action-soft-text);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #293c94;
+    --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-outline-content: var(--agnes-action-soft-text);
+    --agnes-button-disabled-content: #626774;
+    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
     --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #ffffff;
 
@@ -109,6 +115,8 @@
     --agnes-status-danger-text: #883d36;
     --agnes-status-danger-bg: #f8ebe9;
     --agnes-status-danger-solid: #a84d44;
+    --agnes-workspace-menu-danger-text: #d91d27;
+    --agnes-workspace-menu-danger-icon: #ff3339;
     --agnes-status-info-text: #455360;
     --agnes-status-info-bg: #ebf0f4;
     --agnes-status-info-solid: #556777;
@@ -126,9 +134,9 @@
     /* Restrained elevation & neutral focus halos */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 95%);
     --agnes-empty-glow: none;
-    --shadow-sheet: 0 1px 2px rgb(0 0 0 / 3%), 0 6px 20px rgb(0 0 0 / 3.5%);
     --shadow-card: 0 0.5px 1px rgb(0 0 0 / 3%), 0 1px 3px rgb(0 0 0 / 2.5%);
     --shadow-card-hover: 0 1px 3px rgb(0 0 0 / 5%), 0 6px 16px rgb(0 0 0 / 4.5%);
+    --shadow-text-menu: 0 4px 20px rgb(0 0 0 / 10%);
     --shadow-raised: 0 0 0 0.5px rgb(0 0 0 / 7%), 0 1px 2px rgb(0 0 0 / 6%);
     --shadow-hairline: 0 0.5px 1px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 4%);
     --shadow-control:
@@ -155,11 +163,28 @@
       #000 calc(100% - 2.5rem),
       transparent
     );
+    --agnes-text-sidebar: #424656;
+    --agnes-icon-muted: #b1b1b1;
+    --agnes-bg-composer-frame: #eff0f3;
+    --agnes-bg-dialog-rail: #f4f4f4;
+    --agnes-bg-tag: #e2e3e9;
+    --agnes-text-auxiliary: var(--agnes-text-tertiary);
+    --agnes-new-conversation-canvas: #f7f7f7;
+    --agnes-new-conversation-input-line: #bdeaff;
+    --agnes-composer-picker-border: color-mix(
+      in srgb,
+      var(--agnes-text-primary) 13%,
+      var(--agnes-bg-popover)
+    );
+    --agnes-composer-tooltip-surface: #1f2329;
+    --agnes-composer-tooltip-text: #ffffff;
+    --shadow-composer-picker: 0 6px 14px -4px rgb(0 0 0 / 10%);
   }
 
   .dark {
     /* Graphite Dark (Default) — obsidian stone surfaces, quiet cool-silver emphasis */
     --agnes-brand-mark: #aab7ff;
+    --agnes-brand-mark-content: var(--agnes-text-inverse);
     --agnes-brand-flow-blue: #82aaff;
     --agnes-brand-flow-azure: #71baff;
     --agnes-brand-flow-sky: #9addff;
@@ -172,7 +197,7 @@
     /* Typography */
     --agnes-text-primary: #f2f3ee;
     --agnes-text-secondary: #b8bdb5;
-    --agnes-text-tertiary: #9da39a;
+    --agnes-text-tertiary: #a1a79e;
     --agnes-text-disabled: var(--agnes-text-tertiary);
     --agnes-text-inverse: #202524;
     --agnes-text-emphasis: #dce3e6;
@@ -183,19 +208,20 @@
     --agnes-bg-canvas: #191a19;
     --agnes-bg-app-content: var(--agnes-bg-page);
     --agnes-bg-app-sidebar: #171817;
+    --agnes-bg-dialog-rail: var(--agnes-bg-app-sidebar);
     --agnes-bg-surface: #232523;
     --agnes-bg-surface-elevated: #292c29;
     --agnes-bg-surface-tinted: #282c2c;
     --agnes-bg-group: #232523;
     --agnes-bg-popover: #272927;
-    --agnes-bg-control: var(--agnes-action-soft-bg);
+    --agnes-bg-control: var(--agnes-brand-emphasis-soft);
     --agnes-bg-control-hover: var(--agnes-action-soft-hover);
     --agnes-bg-subtle: #1e201e;
     --agnes-bg-card: #202220;
     --agnes-bg-code: #151615;
     --agnes-bg-fill: #272927;
     --agnes-bg-user-bubble: #2a2d2a;
-    --agnes-bg-hover: rgb(255 255 255 / 5.5%);
+    --agnes-bg-hover: rgb(255 255 255 / 8%);
     --agnes-bg-selected: #333632;
     --agnes-bg-fill-hover: rgb(255 255 255 / 9%);
     --agnes-bg-scrim: rgb(8 9 8 / 68%);
@@ -213,24 +239,23 @@
     --agnes-input-border: rgb(255 255 255 / 13%);
     --agnes-input-border-emphasis: rgb(255 255 255 / 22%);
     --agnes-input-border-focus: #c4cdd1;
+    --agnes-new-conversation-input-line: var(--agnes-input-border);
     --agnes-control-border: rgb(255 255 255 / 11%);
     --agnes-control-border-hover: rgb(255 255 255 / 19%);
     --agnes-danger-border: rgb(231 181 173 / 24%);
     --agnes-danger-border-hover: rgb(231 181 173 / 36%);
-    --agnes-switch-track: #6c706b;
-    --agnes-switch-knob: #f2f3ee;
-    --agnes-switch-checked-bg: var(--agnes-action-indicator);
     --agnes-action-soft-bg: #2b3040;
     --agnes-action-soft-hover: #353d52;
     --agnes-action-soft-text: #d2daf0;
     --agnes-action-indicator: #aebdd9;
-    --agnes-switch-checked-knob: #202524;
 
     /* Buttons & menus */
-    --agnes-button-primary-bg: var(--agnes-action-soft-bg);
-    --agnes-button-primary-bg-hover: var(--agnes-action-soft-hover);
-    --agnes-button-primary-content: var(--agnes-action-soft-text);
+    --agnes-button-primary-bg: var(--agnes-brand-primary);
+    --agnes-button-primary-bg-hover: #dbe2e5;
+    --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-outline-content: var(--agnes-action-soft-text);
+    --agnes-button-disabled-content: var(--agnes-text-tertiary);
+    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
     --agnes-menu-active-bg: var(--agnes-action-indicator);
     --agnes-menu-active-text: #202524;
 
@@ -244,6 +269,8 @@
     --agnes-status-danger-text: #e7b5ad;
     --agnes-status-danger-bg: #382321;
     --agnes-status-danger-solid: #d48e84;
+    --agnes-workspace-menu-danger-text: var(--agnes-status-danger-text);
+    --agnes-workspace-menu-danger-icon: var(--agnes-status-danger-text);
     --agnes-status-info-text: #b9c9d2;
     --agnes-status-info-bg: #212c33;
     --agnes-status-info-solid: #93aebc;
@@ -260,7 +287,6 @@
     /* Specular top rims & calm obsidian depth */
     --agnes-card-highlight: inset 0 0.5px 0 rgb(255 255 255 / 7%);
     --agnes-empty-glow: radial-gradient(ellipse 68% 52% at 50% 0%, rgb(196 205 209 / 5%), transparent 70%);
-    --shadow-sheet: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 2px 12px rgb(0 0 0 / 36%);
     --shadow-card: inset 0 0.5px 0 rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%);
     --shadow-card-hover: inset 0 0.5px 0 rgb(255 255 255 / 10%), 0 4px 14px rgb(0 0 0 / 38%);
     --shadow-raised: inset 0 0.5px 0 rgb(255 255 255 / 9%), 0 1px 2px rgb(0 0 0 / 34%);
@@ -318,10 +344,6 @@
     --agnes-input-surface-focus: #fffdf8;
     --agnes-input-content-strong: #292820;
     --agnes-input-border-focus: #495344;
-    --agnes-switch-track: #8b897d;
-    --agnes-switch-knob: #fffff8;
-    --agnes-switch-checked-bg: #515f4d;
-    --agnes-switch-checked-knob: #fffff8;
 
     --agnes-button-primary-bg: #414c3f;
     --agnes-button-primary-bg-hover: #343e32;
@@ -378,10 +400,6 @@
     --agnes-input-surface-focus: #32332b;
     --agnes-input-content-strong: #f1f0e7;
     --agnes-input-border-focus: #cad2b9;
-    --agnes-switch-track: #6f7064;
-    --agnes-switch-knob: #f1f0e7;
-    --agnes-switch-checked-bg: #bfcbad;
-    --agnes-switch-checked-knob: #22261f;
 
     --agnes-button-primary-bg: #d1d7c2;
     --agnes-button-primary-bg-hover: #dfe4d3;
@@ -439,10 +457,6 @@
     --agnes-input-surface-focus: #fdfefe;
     --agnes-input-content-strong: #222b2f;
     --agnes-input-border-focus: #375461;
-    --agnes-switch-track: #7d8c90;
-    --agnes-switch-knob: #ffffff;
-    --agnes-switch-checked-bg: #405b65;
-    --agnes-switch-checked-knob: #ffffff;
 
     --agnes-button-primary-bg: #364f59;
     --agnes-button-primary-bg-hover: #2a3f48;
@@ -499,10 +513,6 @@
     --agnes-input-surface-focus: #2b363b;
     --agnes-input-content-strong: #eaf0f0;
     --agnes-input-border-focus: #b4cbd4;
-    --agnes-switch-track: #637278;
-    --agnes-switch-knob: #eaf0f0;
-    --agnes-switch-checked-bg: #abc5ce;
-    --agnes-switch-checked-knob: #1a262b;
 
     --agnes-button-primary-bg: #c2d4d9;
     --agnes-button-primary-bg-hover: #d4e3e7;
@@ -530,12 +540,11 @@
   :root[data-agnes-palette="agnes"] {
     --agnes-brand-primary: var(--agnes-palette-agnes-accent);
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
-    --agnes-brand-emphasis-soft: #edf0fc;
-    --agnes-text-emphasis: #2b3e9a;
-    --agnes-bg-selected: #e2e7f9;
+    --agnes-brand-emphasis-soft: rgb(50 72 175 / 5%);
+    --agnes-text-emphasis: #3248af;
+    --agnes-bg-selected: #e0e0e3;
 
     --agnes-input-border-focus: var(--agnes-brand-focus-ring);
-    --agnes-switch-checked-bg: var(--agnes-brand-primary);
     --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-primary-bg: var(--agnes-brand-primary);
     --agnes-button-primary-bg-hover: #293c94;
@@ -550,7 +559,6 @@
     --agnes-bg-selected: #2c344e;
 
     --agnes-input-border-focus: var(--agnes-brand-focus-ring);
-    --agnes-switch-checked-bg: var(--agnes-brand-primary);
     --agnes-button-primary-content: var(--agnes-text-inverse);
     --agnes-button-primary-bg: var(--agnes-brand-primary);
     --agnes-button-primary-bg-hover: #bec9ff;
@@ -701,7 +709,6 @@
     --ant-font-size-lg: var(--font-size-lg);
     --ant-font-family: var(--font-sans);
     --ant-font-family-code: var(--font-mono);
-    /* Controls 8px, menus and cards 14px. X doubles the control radius for its sender card (16px). */
     --ant-border-radius: var(--radius-control);
     --ant-border-radius-xs: var(--radius-xs);
     --ant-border-radius-sm: var(--radius-sm);
@@ -822,14 +829,14 @@
     --ant-tabs-item-selected-color: var(--agnes-text-primary);
     --ant-tabs-item-hover-color: var(--agnes-text-primary);
     --ant-tabs-item-active-color: var(--agnes-text-primary);
-    --ant-input-active-border-color: var(--agnes-input-border-focus);
+    --ant-input-active-border-color: var(--agnes-brand-primary);
     --ant-input-hover-border-color: var(--agnes-input-border-emphasis);
     --ant-input-active-bg: var(--agnes-input-surface-focus);
     --ant-input-hover-bg: var(--agnes-input-surface);
     --ant-input-addon-bg: var(--agnes-bg-card);
-    --ant-input-active-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
-    --ant-input-error-active-shadow: 0 0 0 3px var(--agnes-status-danger-bg);
-    --ant-input-warning-active-shadow: 0 0 0 3px var(--agnes-status-warning-bg);
+    --ant-input-active-shadow: none;
+    --ant-input-error-active-shadow: none;
+    --ant-input-warning-active-shadow: none;
 
     /* Ant Design X component variables. The components themselves are restyled by their owners;
      this block only guarantees that no X surface keeps a library light-theme colour. */
@@ -1020,7 +1027,6 @@
     min-height: var(--control-height-form);
     /* The text line is centred in the control height, less the 1px border on each side. */
     padding: calc((var(--control-height-form) - var(--line-sm)) / 2 - 1px) var(--s12);
-    /* Recessed pearl fill + whisper top-bevel hairline; lifts cleanly on focus with Apple halo. */
     border: 1px solid var(--agnes-input-border);
     border-radius: var(--radius-control);
     background: var(--agnes-input-surface);
@@ -1043,9 +1049,9 @@
   }
   .agnes-settings-input:focus-visible {
     outline: none;
-    border-color: var(--agnes-input-border-focus);
+    border-color: var(--agnes-brand-primary);
     background-color: var(--agnes-input-surface-focus);
-    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
+    box-shadow: none;
   }
   .agnes-settings-input:disabled {
     border-color: var(--agnes-line-primary);
@@ -1284,18 +1290,18 @@
     align-items: center;
     gap: var(--s2);
     max-width: 100%;
-    padding: 3px;
+    padding: var(--s2);
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
   }
   .agnes-settings-section-tabs-track[data-tab-indicator]::after {
     position: absolute;
-    inset-block: 3px;
+    inset-block: var(--s2);
     inset-inline-start: 0;
     z-index: 0;
     width: var(--tab-indicator-width);
-    border-radius: calc(var(--radius-segmented) - 3px);
+    border-radius: var(--radius-segmented);
     background: var(--agnes-bg-control);
     box-shadow: var(--shadow-control);
     content: "";
@@ -1312,7 +1318,7 @@
     height: auto;
     padding: 0.25rem var(--s12);
     border: 0;
-    border-radius: calc(var(--radius-segmented) - 3px);
+    border-radius: var(--radius-segmented);
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
@@ -2031,57 +2037,35 @@
     font-size: inherit;
     color: var(--agnes-brand-primary);
   }
-  /* The rating popover: a reason, an optional note, and (for a thumbs-down) a draft request. */
-  .agnes-feedback-popover .ant-popover-inner {
-    padding: var(--s12) var(--s12) var(--s12) var(--s16);
-  }
   .feedback-popover {
     display: grid;
-    gap: var(--s10);
-    width: min(340px, calc(100vw - 2 * var(--s16)));
+    gap: var(--s12);
+    max-height: 55dvh;
+    overflow-y: auto;
+    padding: var(--s4);
     font-size: var(--font-size-sm);
   }
   .feedback-popover-head {
     display: flex;
     align-items: baseline;
-    gap: var(--s8);
+    gap: var(--s4);
   }
   .feedback-popover-head strong {
-    font-weight: 600;
+    font-weight: var(--font-weight-medium);
   }
   .feedback-popover-head span,
   .feedback-popover-foot > span {
-    color: var(--agnes-text-tertiary);
+    color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
-  .feedback-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .feedback-reasons {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--s4);
     min-width: 0;
     margin: 0;
     padding: 0;
     border: 0;
-  }
-  .feedback-popover .feedback-chip.agh-btn:not(:disabled) {
-    height: 26px;
-    padding: 0 var(--s10);
-    border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-full);
-    corner-shape: round;
-    background: var(--agnes-bg-surface);
-    color: var(--agnes-text-secondary);
-    font-size: var(--font-size-sm);
-    box-shadow: none;
-  }
-  .feedback-popover .feedback-chip.agh-btn:not(:disabled):hover {
-    background: var(--agnes-bg-hover);
-    color: var(--agnes-text-primary);
-  }
-  .feedback-popover .feedback-chip.agh-btn[aria-pressed="true"]:not(:disabled) {
-    border-color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
-    color: var(--agnes-brand-primary);
   }
   .feedback-popover .feedback-note {
     width: 100%;
@@ -2105,7 +2089,8 @@
   }
   .feedback-generate small {
     display: block;
-    color: var(--agnes-text-tertiary);
+    margin-block-start: var(--s4);
+    color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
   }
   .feedback-popover-foot {
@@ -2113,7 +2098,6 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--s8);
-    margin-top: 2px;
   }
   .agnes-intelligent-surface > header h3 {
     min-width: 0;

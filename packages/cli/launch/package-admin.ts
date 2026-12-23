@@ -12,6 +12,7 @@ import type {
   DaemonNotice,
   PackageCatalogGetParams,
   PackageCatalogListParams,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
@@ -38,6 +39,7 @@ import {
   METHODS,
   normalizeRpcError,
   type RpcError,
+  rpcError,
   validatePackageAdminCall,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
@@ -58,6 +60,7 @@ import { createCloudGateway } from './cloud-gateway.js'
 import { contextAdmin } from './context-admin.js'
 import { doctorAdmin } from './doctor-admin.js'
 import { launchFailure } from './launch-failure.js'
+import { cleanValue, jsonBody, record, serviceReply } from './package-admin-http.js'
 import { createPackageDocsBridge } from './package-docs.js'
 import { pluginStreamProxy } from './plugin-stream-proxy.js'
 import { profileServiceRelay } from './profile-service-relay.js'
@@ -65,61 +68,6 @@ import { runtimeVersionAdmin } from './runtime-version-admin.js'
 
 const CLIENT_SERVICE_PATH = '/api/client-modules/service'
 const CLIENT_EFFECT_PATH = '/api/client-modules/effect'
-const IDENTITY_KEYS = new Set([
-  'actor',
-  'auth',
-  'authorization',
-  'commandid',
-  'credential',
-  'identity',
-  'principal',
-  'secret',
-  'sessionid',
-  'token',
-])
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function cleanValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(cleanValue)
-  if (!record(value)) return value
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => !IDENTITY_KEYS.has(key.toLowerCase()))
-      .map(([key, child]) => [key, cleanValue(child)]),
-  )
-}
-
-async function jsonBody(request: IncomingMessage): Promise<Record<string, unknown> | undefined> {
-  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') return undefined
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += bytes.length
-    if (size > 1_048_576) return undefined
-    chunks.push(bytes)
-  }
-  try {
-    const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-    return record(value) ? value : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function serviceReply(response: ServerResponse, status: number, value: unknown): void {
-  response.writeHead(status, {
-    'Cache-Control': 'no-store',
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-  })
-  response.end(JSON.stringify(value))
-}
 
 /** The local launcher's private Unix connection is the admin authority; it is never sent to Web. */
 export function localPackageAdmin(
@@ -306,6 +254,31 @@ export function localPackageAdmin(
             : includeCommunity !== undefined && features.includes('packages.community-discovery.v1')
               ? { includeCommunity }
               : {}),
+        })
+        if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
+          throw new Error('The backend returned an invalid community catalog projection.')
+        return result
+      }
+      case 'catalog/refresh': {
+        const { communityVersion, profile } = params as PackageCatalogRefreshParams
+        const features = (await client.initialize()).features ?? []
+        if (!features.includes('packages.community-discovery.refresh.v1')) {
+          const denied = rpcError('CAPABILITY_DENIED')
+          throw Object.assign(new Error(denied.message), {
+            code: denied.code,
+            data: denied.data,
+            rpc: denied,
+          })
+        }
+        const version =
+          communityVersion === 3 && features.includes('packages.community-discovery.v3')
+            ? 3
+            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
+              ? 2
+              : undefined
+        const result = await client.packages.catalog.refresh({
+          profile,
+          ...(version !== undefined ? { communityVersion: version } : {}),
         })
         if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
           throw new Error('The backend returned an invalid community catalog projection.')

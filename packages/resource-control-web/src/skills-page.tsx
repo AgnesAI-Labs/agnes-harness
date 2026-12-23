@@ -68,6 +68,7 @@ export function SkillsPage({
   const create = (
     <Menu
       label={t('skills.new')}
+      tone="neutral"
       trigger={
         <Button appearance="primary" icon={<Icon name="plus" />} data-testid="skill-new">
           {t('skills.new')}

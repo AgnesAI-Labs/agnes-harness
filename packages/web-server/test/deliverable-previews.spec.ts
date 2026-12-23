@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -19,6 +20,8 @@ import { twoPages } from './pdf-fixture.js'
 
 const repository = resolve(import.meta.dirname, '../../..')
 const require = createRequire(join(repository, 'packages/web-ui/package.json'))
+const officeBytes = Buffer.from('office fixture')
+const officeDigest = createHash('sha256').update(officeBytes).digest('hex')
 const fixture = process.env.AGH_DELIVERABLE_PREVIEW_FIXTURE
   ? JSON.parse(readFileSync(process.env.AGH_DELIVERABLE_PREVIEW_FIXTURE, 'utf8'))
   : {
@@ -145,7 +148,7 @@ for (const cloud of [false, true])
 import { createElement as h, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { DocumentPreview, HtmlPreviewFrame } from './packages/web-ui/src/conversation-vendor.ts'
-import { FileCard } from './packages/package-manager/bundled-plugins/deliverables-ui/src/client.js'
+import { FileCard, FileList } from './packages/package-manager/bundled-plugins/deliverables-ui/src/client.js'
 import { Context } from '@agnes/cordis'
 import { ClientResourceService, SessionService } from './packages/web-client/src/index.ts'
 addEventListener('DOMContentLoaded', () => {
@@ -159,7 +162,7 @@ addEventListener('DOMContentLoaded', () => {
   const snapshots=${JSON.stringify(snapshots)};
   const attack='<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><script>window.__svgExecuted=true</script><image href="https://preview-network.invalid/image.png"/><rect width="40" height="40" fill="red"/></svg>';
   const missing='<img src="missing.svg">';
-  const entries=[...snapshots.files,{sha256:'e'.repeat(64),base64:btoa(attack)},{sha256:'f'.repeat(64),base64:btoa(missing)}];
+  const entries=[...snapshots.files,{sha256:'e'.repeat(64),base64:btoa(attack)},{sha256:'f'.repeat(64),base64:btoa(missing)},${JSON.stringify({ sha256: officeDigest, base64: officeBytes.toString('base64') })}];
   const sdk={call:async (method,input)=>{
     if(method!=='_agnes/v1/artifact.read'||input.sessionId!=='preview-session'||input.laneId!=='main')throw Error('unauthorized fixture read');
     const base64=entries.find(entry=>entry.sha256===input.artifact.sha256)?.base64;
@@ -177,8 +180,10 @@ addEventListener('DOMContentLoaded', () => {
   function LegacyPdf(){const[open,setOpen]=useState(true);return h('section',{id:'legacy-pdf'},
     h('button',{id:'close-legacy',onClick:()=>setOpen(false)},'Close legacy PDF'),
     open&&h(DocumentPreview,{kind:'pdf',resourceUrl:blobOnlyUrl}));}
+  const office={sha256:${JSON.stringify(officeDigest)},size:${officeBytes.length},mime:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
   createRoot(host).render(h('div',null,
     h(LegacyPdf),
+    h('section',{id:'office'},h(FileList,{inline:true,files:[{id:'office',name:'南京旅游攻略.pptx',laneId:'main',artifact:office}],ctx})),
     h('input',{id:'form-field',type:'text','aria-label':'form field'}),
     h('section',{id:'markdown'},h(DocumentPreview,{kind:'markdown',theme:${JSON.stringify(theme)},content:${JSON.stringify(fixture.markdown)}})),
     h('section',{id:'self-contained'},h(HtmlPreviewFrame,{html:'<h1 id="content">HTML 正常</h1><svg width="80" height="40"><rect width="80" height="40" fill="red"/></svg>',title:'self contained'})),
@@ -231,6 +236,21 @@ addEventListener('DOMContentLoaded', () => {
       try {
         await page.goto(web.url)
         const host = cloud ? page.frameLocator('#cloud') : page
+        const office = host.locator('#office')
+        const download = office.getByTestId('deliverable-download')
+        await expect(download).toHaveText(locale === 'zh-CN' ? '下载' : 'Download')
+        await expect(office.getByRole('heading')).toHaveText('南京旅游攻略.pptx')
+        await expect(download).toHaveClass(/agh-btn--ghost/)
+        await expect(office.locator('.deliverable-actions')).toHaveCSS('border-top-width', '0px')
+        await expect(office.locator('.deliverable-meta')).toHaveText([
+          '<1 KiB',
+          locale === 'zh-CN' ? '不支持站内预览' : 'No in-app preview',
+        ])
+        expect((await office.getByTestId('turn-deliverables').boundingBox())?.width).toBeLessThan(640)
+        await download.focus()
+        const saved = page.waitForEvent('download')
+        await download.press('Enter')
+        expect((await saved).suggestedFilename()).toBe('南京旅游攻略.pptx')
         const markdown = host.locator('#markdown')
         const legacy = host.frameLocator('#legacy-pdf iframe')
         await expect

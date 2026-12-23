@@ -8324,6 +8324,9 @@
     "PackageCatalogListParams": {
       "$ref": "package-admin.json#/$defs/PackageCatalogListParams"
     },
+    "PackageCatalogRefreshParams": {
+      "$ref": "package-admin.json#/$defs/PackageCatalogRefreshParams"
+    },
     "PackageCatalogPage": {
       "$ref": "package-admin.json#/$defs/PackageCatalogPage"
     },

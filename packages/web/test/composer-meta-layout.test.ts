@@ -10,6 +10,40 @@ const rule = (selector: string) =>
   )?.[1] ?? ''
 
 describe('composer rows', () => {
+  it('keeps 20px around the assistant response body', () => {
+    expect(rule('.process-identity')).toContain('margin: var(--s16) 0 var(--s20)')
+    expect(rule('.turn-footer')).toContain('margin: var(--s20) 0 0 -0.375rem')
+    expect(rule('.turn-final .conversation-markdown > :last-child')).toContain('margin-bottom: 0')
+  })
+
+  it('uses 28px conversation boundaries while preserving the empty welcome layout', () => {
+    expect(rule('#transcript-content')).toContain('padding: var(--s28) 0 var(--s28)')
+    expect(rule('.conversation-turn')).toContain('margin: 0')
+    expect(rule('[data-agnes-conversation-messages] .ant-bubble-list-scroll-content')).toContain(
+      'gap: var(--s28)',
+    )
+    expect(css).toContain('--composer-bottom-space: var(--s28)')
+    expect(rule('.agh-bubble-row:has(.timeline-unassigned[hidden])')).toContain('display: none')
+  })
+
+  it('uses the 8px semantic gap for workspace controls', () => {
+    expect(
+      rule(
+        ':is(.composer-meta, .composer-controls)\n    :is(.composer-workspace, .composer-permission, .composer-agent.agnes-ui-button)',
+      ),
+    ).toContain('gap: var(--s8)')
+  })
+
+  it('leaves 12px above and below the workspace metadata row', () => {
+    expect(rule('.composer-meta')).toContain('margin: var(--s12) auto var(--s12)')
+  })
+
+  it('keeps 16px text/peer gaps and 8px action-edge clearance', () => {
+    expect(rule('.composer-content')).toContain('padding: var(--s16) var(--s16) var(--s4)')
+    expect(rule('.composer-footer')).toContain('padding: var(--s4) var(--s8) var(--s8) var(--s16)')
+    expect(rule('.composer-controls')).toContain('gap: var(--s16)')
+  })
+
   it('puts context use against the model picker and takes no room below an empty card', () => {
     expect(css).toMatch(/\.composer-controls > #session-usage \{[^}]*margin-inline-start: auto;/)
     expect(css).toMatch(

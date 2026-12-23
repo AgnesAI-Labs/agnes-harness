@@ -65,7 +65,7 @@
     [aria-disabled="true"]
   ) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-fill-hover);
+    background: var(--agnes-bg-hover);
     border-color: transparent;
   }
   :is(.agh-btn--primary, .primary-button):not(:disabled):not([aria-disabled="true"]) {
@@ -138,8 +138,8 @@
   }
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button):disabled,
   :is(.agh-btn, .agnes-ui-button, .primary-button, .secondary-button, .icon-button)[aria-disabled="true"] {
-    color: var(--agnes-text-tertiary);
-    background: var(--agnes-bg-subtle);
+    color: var(--agnes-button-disabled-content);
+    background: var(--agnes-button-disabled-bg);
     border-color: transparent;
     box-shadow: none;
     opacity: 1;
@@ -189,7 +189,7 @@
   }
   .agh-btn--secondary:hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
-    background: var(--agnes-bg-control-hover);
+    background: var(--agnes-bg-hover);
     border-color: var(--agnes-control-border-hover);
   }
   /* Keyboard hint: one small rounded keycap per key, a light fill and no outline, never the primary
@@ -679,17 +679,26 @@
   }
   /* Tooltips raised by vendor components share the surface of the Tooltip primitive. */
   :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-inner,
-  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-container {
-    color: var(--agnes-text-primary);
-    background: var(--agnes-bg-popover);
+  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-container,
+  .composer-voice-hint .ant-popover-container {
+    min-height: 0;
+    max-width: min(26rem, calc(100vw - var(--s16)));
+    padding: var(--s8) var(--s12);
+    color: var(--agnes-composer-tooltip-text);
+    background: var(--agnes-composer-tooltip-surface);
     border: 0;
-    border-radius: var(--radius-control);
-    box-shadow: var(--elevation-1);
-    font-size: var(--font-size-sm);
-    line-height: 1.6;
+    border-radius: var(--radius-sm);
+    box-shadow: none;
+    font-size: var(--font-size-xs);
+    line-height: var(--s20);
+    overflow-wrap: anywhere;
   }
-  :is(.agh-tooltip, .ant-tooltip) .ant-tooltip-arrow {
-    --antd-arrow-background-color: var(--agnes-bg-popover);
+  :is(.agh-tooltip, .ant-tooltip, .composer-voice-hint.ant-popover) {
+    --ant-tooltip-arrow-background-color: var(--agnes-composer-tooltip-surface);
+    filter: none;
+  }
+  .composer-voice-hint .voice-reason .agh-btn--link:not(:disabled) {
+    color: inherit;
   }
   .agh-menu {
     display: grid;
@@ -831,7 +840,7 @@
     margin-inline: auto;
   }
   .agnes-settings-page[data-layout="list"] {
-    max-width: 960px;
+    max-width: var(--chat-content-width, 776px);
   }
   .agnes-settings-page > .agnes-settings-page-heading,
   .agnes-settings-page .agnes-settings-page-top {
@@ -1003,7 +1012,7 @@
     align-items: center;
     gap: var(--s12);
     min-height: 56px;
-    padding-block: var(--s10);
+    padding-block: var(--s10) calc(var(--s10) - 1px);
     border-bottom: 1px solid var(--agnes-line-primary);
     color: var(--agnes-text-primary);
   }
@@ -1126,12 +1135,21 @@
   }
   .agh-dialog .ant-modal-container,
   .agh-dialog .ant-modal-content {
+    padding: var(--agh-dialog-inset);
     border: 1px solid var(--agnes-line-subtle);
     border-radius: var(--radius-modal);
     box-shadow: var(--elevation-2);
     max-height: var(--dialog-max-height);
     display: flex;
     flex-direction: column;
+  }
+  /* Shared navigation contract for settings shells in any host. */
+  .settings-nav-group {
+    gap: var(--s2);
+  }
+  .settings-nav-item {
+    padding-inline: var(--s16);
+    gap: var(--s8);
   }
   /* One title scale for every dialog, whether the caller passed text or its own heading element. */
   .agh-dialog .ant-modal-title,
@@ -1149,8 +1167,8 @@
   }
   /* The close control is a compact icon button centred on the title line. */
   .agh-dialog .ant-modal-close {
-    top: 18px;
-    inset-inline-end: var(--s16);
+    top: var(--agh-dialog-inset);
+    inset-inline-end: var(--agh-dialog-inset);
     width: var(--control-height-sm);
     height: var(--control-height-sm);
     min-height: var(--control-height-sm);
@@ -1329,8 +1347,8 @@
     width: min(720px, calc(100vw - var(--s32)));
   }
   @media (max-width: 767px) {
-    /* Native hosts retain their IDs and controllers; dimensions supersede desktop ID widths. */
-    dialog:not(.agh-drawer):not(.lightbox):not([data-presentation="page"])[open] {
+    /* The settings frame owns its size at every viewport. Other native hosts use sheets. */
+    dialog:not(#config, .agh-drawer, .lightbox, [data-presentation="page"])[open] {
       --dialog-max-height: min(46rem, calc(100dvh - var(--s16) - var(--control-height-touch)));
       display: flex;
       flex-direction: column;
@@ -1720,13 +1738,15 @@
     white-space: nowrap;
   }
   @media (prefers-reduced-motion: no-preference) {
-    .agh-completion[data-animated] {
+    :is(.agh-completion[data-animated], .settings-save-feedback) {
       animation:
         agh-completion-enter var(--motion-base) var(--ease-fluid-out),
         agh-completion-exit var(--motion-feedback-exit) var(--ease-fluid-in) var(--motion-feedback-hold)
         forwards;
     }
-    .agh-completion[data-animated] > .agh-icon :is(path, polyline) {
+    :is(.agh-completion[data-animated], .settings-save-feedback > .agh-completion)
+      > .agh-icon
+      :is(path, polyline) {
       stroke-dasharray: 24;
       animation: agh-completion-stroke var(--motion-base) var(--ease-fluid-out);
     }
@@ -1864,21 +1884,31 @@
   .agnes-ui-tabs > .ant-tabs-nav::before {
     border-bottom: 1px solid var(--agnes-line-subtle);
   }
+  .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom):not(.backend-session-tabs)
+    > .ant-tabs-nav
+    .ant-tabs-tab {
+    min-inline-size: 40px;
+    min-block-size: 54px;
+    justify-content: center;
+    padding: var(--s16);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+  }
   .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab {
-    padding: var(--s8) 0;
     color: var(--agnes-text-secondary);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-regular);
   }
   .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab:hover {
     color: var(--agnes-text-primary);
   }
   .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
-    color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold);
+    color: var(--agnes-brand-primary);
+    font-weight: var(--font-weight-medium);
+    text-shadow: none;
   }
   .agnes-ui-tabs > .ant-tabs-nav .ant-tabs-ink-bar {
-    height: 2px;
-    border-radius: var(--radius-pill);
+    height: 1px;
+    border-radius: 0;
   }
   .agnes-ui-tabs :is(.ant-tabs-ink-bar, .ant-tabs-nav-list) {
     transition: none;
@@ -2163,7 +2193,7 @@
     background: var(--agnes-input-surface);
   }
   .agh-search-bar-field > input:focus-visible {
-    border-color: var(--agnes-input-border-focus);
+    border-color: var(--agnes-brand-primary);
     background: var(--agnes-input-surface);
   }
   .agh-search-bar-filters,
@@ -2291,7 +2321,7 @@
   .agnes-settings-item {
     display: flex;
     align-items: center;
-    gap: var(--s12);
+    gap: var(--s8);
     min-width: 0;
     min-height: 3.5rem;
     box-sizing: border-box;
@@ -2324,7 +2354,7 @@
     gap: var(--s2);
     width: fit-content;
     max-width: 100%;
-    padding: 3px;
+    padding: var(--s2);
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     border-color: var(--agnes-line-subtle);
@@ -2337,7 +2367,7 @@
     align-items: center;
     min-height: 1.875rem;
     padding: var(--s4) var(--s10);
-    border-radius: calc(var(--radius-segmented) - 3px);
+    border-radius: var(--radius-segmented);
     gap: 0.375rem;
     color: var(--agnes-text-secondary);
   }
@@ -2791,7 +2821,7 @@
   .agnes-settings-drill {
     width: 100%;
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-menu-item);
     color: inherit;
     background: transparent;
     font: inherit;
@@ -2809,21 +2839,11 @@
     cursor: default;
     opacity: 0.6;
   }
-  .agnes-settings-group > :first-child > .agnes-settings-drill,
-  .agnes-settings-group > .agnes-settings-drill:first-child {
-    border-start-start-radius: var(--radius-card);
-    border-start-end-radius: var(--radius-card);
-  }
-  .agnes-settings-group > :last-child > .agnes-settings-drill:last-of-type,
-  .agnes-settings-group > .agnes-settings-drill:last-child {
-    border-end-start-radius: var(--radius-card);
-    border-end-end-radius: var(--radius-card);
-  }
   .agnes-settings-value {
     display: inline-flex;
     flex: 0 1 auto;
     align-items: center;
-    gap: var(--s4);
+    gap: var(--s8);
     min-width: 0;
     margin-inline-start: auto;
     overflow: hidden;
@@ -2870,6 +2890,7 @@
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-subtle);
     font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-regular);
     line-height: var(--line-sm);
     white-space: nowrap;
   }
@@ -3644,7 +3665,7 @@
     border: 0;
     border-radius: var(--radius-pill);
     background: var(--agnes-switch-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
+    box-shadow: none;
     cursor: pointer;
     transition: background-color var(--motion-base) var(--ease-fluid-out);
   }
@@ -3959,7 +3980,6 @@
   .agh-disclosure[data-variant="card"].agnes-settings-technical > .agh-disclosure-summary > .agh-icon-tile {
     width: 24px;
     height: 24px;
-    border-radius: var(--radius-xs);
   }
 }
 
@@ -4297,5 +4317,33 @@
   }
   .agh-stepped-slider-label:disabled {
     cursor: not-allowed;
+  }
+}
+
+@layer ui {
+  /* Normal filled buttons use the same geometry for React and native callers. */
+  :is(
+    .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary),
+    .primary-button,
+    .secondary-button
+  ):not(.agh-btn--icon, .agh-btn--sm, .compact) {
+    box-sizing: border-box;
+    height: 36px;
+    min-height: 36px;
+    min-width: 40px;
+    padding: var(--s8) var(--s16);
+    gap: var(--s8);
+    border-width: 0;
+    border-radius: var(--s12);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+  }
+  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)
+    :is(.ant-btn-icon > .icon, .ant-btn-icon > svg, .icon) {
+    width: var(--s16);
+    height: var(--s16);
+    color: currentColor;
+    flex-shrink: 0;
   }
 }

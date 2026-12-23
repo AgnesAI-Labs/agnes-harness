@@ -6,6 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { resolveLaunchResources } from './resources.js'
 
 const temporary: string[] = []
+const publicSvgs = [
+  'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
+]
 
 afterEach(async () => {
   await Promise.all(temporary.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
@@ -48,6 +55,7 @@ async function writeWebFixture(directory: string): Promise<void> {
       'vendor/interaction-renderer.js',
       'vendor/presentation-renderers.js',
       'brand-mark.png',
+      ...publicSvgs,
     ].map((asset) => writeFile(join(directory, asset), '')),
   )
 }
@@ -102,16 +110,18 @@ describe('local launch resources', () => {
     expect(resources.webRoot).toBe(join(directory, 'web'))
   })
 
-  it.each(['resources.html', 'vendor/workspace-read-scope.js', 'vendor/workspace-change-summary.js'])(
-    'requires packaged asset %s',
-    async (asset) => {
-      const directory = await packagedDirectory()
-      await rm(join(directory, 'web', asset))
-      expect(() => resolveLaunchResources(pathToFileURL(join(directory, 'agnes.mjs')).href)).toThrow(
-        /resources are unavailable/,
-      )
-    },
-  )
+  it.each([
+    'resources.html',
+    'vendor/workspace-read-scope.js',
+    'vendor/workspace-change-summary.js',
+    ...publicSvgs,
+  ])('requires packaged asset %s', async (asset) => {
+    const directory = await packagedDirectory()
+    await rm(join(directory, 'web', asset))
+    expect(() => resolveLaunchResources(pathToFileURL(join(directory, 'agnes.mjs')).href)).toThrow(
+      /resources are unavailable/,
+    )
+  })
 
   it('fails production lookup when sibling resources are incomplete', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'agnes-launch-resources-missing-'))

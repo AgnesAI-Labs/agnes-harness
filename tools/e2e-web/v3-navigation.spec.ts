@@ -6,11 +6,12 @@ import {
   checkHomeLayouts,
   chooseView,
   chooseWorkspace,
-  closeSettings,
   expand,
+  expectWorkspacePath,
   fresh,
   preferences,
   section,
+  selectValue,
   settings,
   turn,
 } from './ui.js'
@@ -176,7 +177,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await expect(address.locator('option')).toHaveText([...gateways])
   await expect(address).toHaveValue(gateways[0])
   for (const baseUrl of gateways.slice(1)) {
-    await address.selectOption(baseUrl)
+    await selectValue(local, 'refinement-endpoint', baseUrl)
     await expect
       .poll(async () => (await client.refinement.get()).settings)
       .toEqual({ baseUrl, enabled: false, mode: 'manual' })
@@ -495,13 +496,13 @@ it('v3 home entries preserve local routes across cloud and session switches', as
   await page.goto(`${runtime.url}/?new=1&workspaceId=${alternate.workspaceId}`)
   const workspaceChip = local.locator('#composer-workspace')
   const alternatePath = await realpath(alternateWorkspace)
-  await expect(workspaceChip).toHaveAttribute('title', alternatePath)
+  await expectWorkspacePath(page, alternatePath)
   await local.getByTestId('home-entry-rsi').click()
   await expect.poll(() => query('page')).toBe('rsi')
   await page.reload()
   await expect(local.getByTestId('home-page-rsi')).toBeVisible()
   await expect(localTab).toBeVisible({ timeout: 30_000 })
-  await expect(workspaceChip).toHaveAttribute('title', alternatePath)
+  await expect(workspaceChip.locator('[data-workspace-label]')).toHaveText(alternate.name)
   expect(query('new')).toBe('1')
   expect(query('workspaceId')).toBe(alternate.workspaceId)
   expect(query('session')).toBeNull()
@@ -647,7 +648,7 @@ test('v3 archive filter restores the same session and its conversation', async (
   await expect(page.getByTestId('conversation-turn')).toContainText('REG5_ARCHIVE_CONTENT')
 })
 
-it('v3 settings exposes five daily entries, consolidated diagnostics and legacy plugin redirects', async ({
+it('v3 settings exposes separate run configuration, diagnostics and legacy plugin redirects', async ({
   page,
   runtime,
 }) => {
@@ -662,7 +663,7 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
     permission: 'full-access',
   })
   const local = page
-  const setSection = (id: string) => local.getByTestId(`settings-nav-${id}`).click()
+  const navigation = local.getByTestId('settings-navigation')
   const route = () => new URL(page.url()).searchParams.get('settings')
   const advancedGroup = local.getByTestId('settings-advanced')
   const glowAnimation = () =>
@@ -697,20 +698,41 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   )
   if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
   expect(markOrigin).toBeCloseTo(nameOrigin, 1)
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await local.locator('.empty-state-lockup').hover()
+  await expect(brand.last()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+
+  const prompt = local.locator('#prompt')
+  await prompt.fill('开始输入')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('none')
+  await prompt.fill('')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
   await expect.poll(async () => (await composerFlow())[0]).toBe('none')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto(`${runtime.url}/?session=${session.id}&settings=model`)
   await expect(local.locator('#config[open]')).toBeVisible()
-  await expect(local.getByTestId('settings-navigation').locator('[data-settings-section]')).toHaveCount(6)
+  await expect(navigation.locator('[data-settings-section]')).toHaveCount(7)
   await expect(local.getByTestId('settings-advanced-switch')).toHaveCount(0)
-  await expect(advancedGroup).toBeVisible()
-  for (const id of ['general', 'model', 'security', 'cloud-connection', 'application', 'diagnostics']) {
-    await setSection(id)
+  await expect(advancedGroup.getByTestId('settings-nav-diagnostics')).toBeVisible()
+  for (const [id, name] of Object.entries({
+    general: '通用',
+    model: '模型与账号',
+    security: '权限与凭据',
+    'cloud-connection': '云端连接',
+    application: '界面与应用',
+    diagnostics: '高级与诊断',
+    models: '运行配置',
+  })) {
+    await navigation.getByRole('button', { name, exact: true }).click()
     await expect.poll(route).toBe(id)
   }
-  await setSection('security')
+  await expect(local.locator('#settings-subsection-models')).toBeVisible()
+  await navigation.getByTestId('settings-nav-security').click()
   await expand(local.getByTestId('auto-review-customize'))
   const reviewTools = local.getByTestId('auto-review-tools')
   await expect(reviewTools).toBeVisible()

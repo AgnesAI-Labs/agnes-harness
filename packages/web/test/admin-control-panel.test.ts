@@ -480,7 +480,7 @@ it('shows declared kinds and observable states without guessing draining or rest
     filter.querySelector('[role="combobox"]')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   })
   const popup = document.querySelector<HTMLElement>('.ant-select-dropdown')
-  expect(popup?.style.minWidth).toBe('10rem')
+  expect(popup?.classList.contains('agnes-ui-text-select')).toBe(true)
   expect(sessionLoopSelection({})).toBeUndefined()
   expect(sessionLoopSelection({ loop: { id: 'old-session-loop', version: '1.0.0' } })).toEqual({
     id: 'old-session-loop',

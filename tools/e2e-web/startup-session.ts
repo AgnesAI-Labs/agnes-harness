@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { expect } from './fixtures.js'
 import type { Runtime } from './runtime.js'
+import { expectWorkspacePath } from './ui.js'
 
 export async function verifyOffPageStartup(page: Page, runtime: Runtime): Promise<void> {
   const client = await runtime.connect()
@@ -117,8 +118,15 @@ export async function verifyOffPageStartup(page: Page, runtime: Runtime): Promis
     releaseOpening?.()
     releaseWorkspaces()
   }
-  await expect(page.locator('#composer-workspace')).toHaveAttribute('title', workspace.path)
+  // The project picker is a draft control. The active session is identified in its sidebar group.
+  const currentProject = page.locator('.workspace-group').filter({
+    has: page.getByTitle(workspace.path, { exact: true }),
+  })
+  await expect(currentProject.locator(`[data-session="${next.id}"][aria-current="page"]`)).toBeVisible()
   await expect(composer).toHaveValue(draft)
   expect(new URL(page.url()).searchParams.get('session')).toBe(next.id)
   expect(opened).toEqual([selected, next.id])
+  await page.locator('#new').click()
+  await expectWorkspacePath(page, workspace.path)
+  expect(new URL(page.url()).searchParams.get('workspaceId')).toBe(workspace.workspaceId)
 }

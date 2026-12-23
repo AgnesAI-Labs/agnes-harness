@@ -119,9 +119,8 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   const details = required<HTMLElement>('.agh-disclosure.turn-usage')
   const summary = required<HTMLElement>('.turn-meta')
   expect(summary.textContent).toContain(model)
-  expect(summary.textContent).toContain('继承历史')
-  // The bar reads «time · model»; tokens, cost and time are in the panel only.
-  expect(summary.textContent).not.toMatch(/输入|输出|\$|用时/)
+  expect(text('.turn-meta-text')).toContain('继承历史')
+  expect(text('.turn-meta-text')).not.toMatch(/输入|输出|\$|用时/)
   expect(host.querySelector('[data-testid="turn-usage-panel"]')).toBeNull()
   await click(summary)
   const list = required<HTMLElement>('[data-testid="turn-usage-panel"]')
@@ -187,21 +186,36 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   expect(host.textContent).not.toContain('$')
 })
 
-it('reads «time · model» on the bar and keeps it on one line', async () => {
+it('shows the localized time beside the model button and treats it as outside the usage panel', async () => {
+  const endedAt = '2026-10-14T08:23:00.000Z'
+  const localeTag = 'en-GB'
   await render({
     turn: turn('one', {
-      endedAt: '2026-10-14T08:23:00.000Z',
+      endedAt,
       durationMs: 13_000,
       finalModel: 'deepseek-flash',
     }),
     finalText: 'answer',
     settled: true,
+    localeTag,
   })
-  const facts = required('.turn-meta-facts').textContent ?? ''
-  expect(facts).toMatch(/^\d{1,2}:\d{2}( [AP]M)? · deepseek-flash$/)
-  expect(required('.turn-meta').textContent).toBe(facts)
-  await click('.turn-meta')
+  const summary = required<HTMLButtonElement>('.turn-meta')
+  const time = required<HTMLElement>('.turn-meta-text > time')
+  expect(summary.textContent).toBe('deepseek-flash')
+  expect(time.getAttribute('datetime')).toBe(endedAt)
+  expect(time.textContent).toBe(
+    new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(new Date(endedAt)),
+  )
+  await click(time)
+  expect(summary.getAttribute('aria-expanded')).toBe('false')
+  expect(host.querySelector('.turn-usage-panel')).toBeNull()
+  await click(summary)
+  const panel = required('.turn-usage-panel')
   expect(text('.turn-usage-took')).toBe('用时 13 秒')
+  await click(time)
+  expect(summary.getAttribute('aria-expanded')).toBe('false')
+  await click(summary)
+  expect(required('.turn-usage-panel')).toBe(panel)
 })
 
 it('dismisses only its own usage on an outside click, retaining inside clicks and process disclosure', async () => {
@@ -574,6 +588,8 @@ it('opens and closes usage without a footer; the bar keeps copy and fork only', 
     button.getAttribute('aria-label'),
   )
   expect(barButtons).toEqual(['复制回答', '分支到新聊天'])
+  expect(host.querySelector('[aria-label="分支到新聊天"] svg[data-agnes-region="icon"]')).not.toBeNull()
+  expect(host.querySelector('[aria-label="分支到新聊天"] img')).toBeNull()
   await act(async () => required<HTMLElement>('.turn-meta').click())
   const usage = required<HTMLElement>('.agh-disclosure.turn-usage')
   expect(usage.dataset.open).toBe('true')

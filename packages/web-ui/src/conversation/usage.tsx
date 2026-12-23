@@ -56,11 +56,11 @@ export function ConversationUsage({ usage, connected, t = fallbackT }: Conversat
       dismissible
       hidden={!usage}
       data-pressure={usage ? (Number(pct) > 90 ? 'high' : Number(pct) > 70 ? 'medium' : 'normal') : undefined}
+      summaryTooltip={usage ? `${summary}. ${t('usage.estimate')}` : undefined}
       summaryProps={{
         'aria-label': usage
           ? `${t('usage.viewAria', { summary })}. ${t('usage.estimate')}`
           : t('usage.viewAriaFallback'),
-        title: usage ? `${summary}. ${t('usage.estimate')}` : t('usage.title'),
       }}
       summary={
         <>

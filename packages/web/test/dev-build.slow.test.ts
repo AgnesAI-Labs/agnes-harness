@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -148,6 +149,14 @@ let dev: Awaited<ReturnType<typeof startWebDevBuild>> | undefined
 const rebuilt = vi.fn()
 const output = (file: string) => join(fixture.web, 'dist/web', file)
 const source = (file: string) => join(fixture.web, file)
+const publicSvgs = [
+  'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
+]
+const svg = (title: string) => `<svg xmlns="http://www.w3.org/2000/svg"><title>${title}</title></svg>`
 
 async function write(path: string, contents: string) {
   await mkdir(dirname(path), { recursive: true })
@@ -182,7 +191,7 @@ async function until(assertion: () => void) {
   }
 }
 
-async function startFixture(scratch: string) {
+async function fixtureBuild(scratch: string) {
   const root = join(await realpath(scratch), 'packages/web')
   const build = await import('../tools/build.js')
   if (build.webRoot !== root || build.webOutput !== join(root, 'dist/web')) {
@@ -198,6 +207,11 @@ async function startFixture(scratch: string) {
     expect(entry.isDirectory()).toBe(true)
     expect(await realpath(build.webOutput)).toBe(build.webOutput)
   }
+  return build
+}
+
+async function startFixture(scratch: string) {
+  await fixtureBuild(scratch)
   const tool = await import('../tools/dev.js')
   return tool.startWebDevBuild({ onRebuilt: rebuilt })
 }
@@ -244,6 +258,7 @@ beforeEach(async () => {
     ...['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png'].map((name) =>
       write(source(`public/${name}`), name),
     ),
+    ...publicSvgs.map((name) => write(source(`public/${name}`), svg(name))),
     ...[
       'tokens',
       'components',
@@ -285,9 +300,31 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
+it('publishes the public SVGs in a full Web build', async () => {
+  const { buildWeb } = await fixtureBuild(directory)
+  await buildWeb()
+  for (const name of publicSvgs) {
+    await expect(readFile(output(name), 'utf8')).resolves.toBe(svg(name))
+  }
+})
+
 describe('native file notifications', () => {
   beforeEach(async () => {
     dev = await startFixture(directory)
+  })
+
+  it('publishes each public SVG edit before notifying the page to reload', async () => {
+    const app = await stat(output('app.js'))
+    const vendor = await stat(output('vendor/workspace-change-summary.js'))
+    for (const [index, name] of publicSvgs.entries()) {
+      expect(await readFile(output(name), 'utf8')).toBe(svg(name))
+      const edited = svg(`edited ${name}`)
+      dev?.setOnRebuilt(() => rebuilt(readFileSync(output(name), 'utf8')))
+      await writeFile(source(`public/${name}`), edited)
+      await until(() => expect(rebuilt).toHaveBeenNthCalledWith(index + 1, edited))
+    }
+    expect((await stat(output('app.js'))).mtimeMs).toBe(app.mtimeMs)
+    expect((await stat(output('vendor/workspace-change-summary.js'))).mtimeMs).toBe(vendor.mtimeMs)
   })
 
   it('publishes application and style changes without rewriting unaffected bundles', async () => {

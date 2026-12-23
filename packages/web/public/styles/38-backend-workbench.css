@@ -23,7 +23,7 @@
   }
   .backend-session-tabs > .ant-tabs-nav {
     flex: none;
-    margin: 0 0 var(--s8);
+    margin: 0 0 var(--s20);
   }
   .backend-session-tabs > .ant-tabs-nav::before,
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-operations,
@@ -34,8 +34,8 @@
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-nav-list {
     width: 100%;
     gap: var(--s2);
-    padding: 2px;
-    border-radius: var(--radius-sm);
+    padding: var(--s2);
+    border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: none;
   }
@@ -49,11 +49,11 @@
     justify-content: center;
     margin: 0;
     padding-block: 0;
-    border-radius: calc(var(--radius-sm) - 2px);
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
     background: transparent;
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
     transition:
       background-color var(--transition-fast),
       color var(--transition-fast),
@@ -64,7 +64,7 @@
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active {
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-raised);
+    box-shadow: none;
   }
   .backend-session-tabs > .ant-tabs-nav .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
     color: var(--agnes-text-primary);
@@ -91,7 +91,7 @@
   }
   .backend-session-native {
     display: grid;
-    gap: var(--s8);
+    gap: var(--s20);
     min-width: 0;
   }
   /* The tab scrolls the whole list. Its leading rows share a grid with the other sessions. */
@@ -101,7 +101,7 @@
   }
   .backend-session-group {
     position: relative;
-    margin-bottom: var(--s12);
+    margin-bottom: var(--s20);
   }
   .backend-session-group .session-conversations {
     height: auto;

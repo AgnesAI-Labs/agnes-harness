@@ -315,9 +315,18 @@ export async function buildLocalWeb(webOut: string): Promise<readonly BuildResul
     logLevel: 'warning',
   })
   await Promise.all(
-    ['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png'].map((file) =>
-      copyFile(join(repoPackages, 'web', 'public', file), join(webOut, file)),
-    ),
+    [
+      'index.html',
+      'admin.html',
+      'resources.html',
+      'brand-mark.png',
+      'welcome-brand-mark.svg',
+      'schedules-empty.svg',
+      'favicon.png',
+      'settings-close.svg',
+      'settings-chevron.svg',
+      'settings-add.svg',
+    ].map((file) => copyFile(join(repoPackages, 'web', 'public', file), join(webOut, file))),
   )
   await writeFile(join(webOut, 'style.css'), readWebStyleSource(join(webRoot, 'public', 'style.css')))
   const webUi = join(repoPackages, 'web-ui')

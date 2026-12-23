@@ -3,6 +3,7 @@ import type {
   PackageCatalogGetParams,
   PackageCatalogListParams,
   PackageCatalogPage,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
@@ -52,6 +53,7 @@ export type PackageAdminClient = Readonly<{
   skillImport(params: SkillImportParams): Promise<SkillImportResult>
   catalog: Readonly<{
     list(params: PackageCatalogListParams): Promise<PackageCatalogPage>
+    refresh(params: PackageCatalogRefreshParams): Promise<PackageCatalogPage>
     get(params: PackageCatalogGetParams): Promise<PackageCatalogDescriptor>
   }>
   publicationStatus(params: PackageListParams): Promise<PluginPublicationStatusResult>
@@ -129,6 +131,8 @@ export function createPackageAdminClient(client: PackageAdminRpc): PackageAdminC
     catalog: Object.freeze({
       list: (params: PackageCatalogListParams): Promise<PackageCatalogPage> =>
         client.call('_agnes/v1/packages.catalog.list', params),
+      refresh: (params: PackageCatalogRefreshParams): Promise<PackageCatalogPage> =>
+        client.call('_agnes/v1/packages.catalog.refresh', params, { timeoutMs: 30_000 }),
       get: (params: PackageCatalogGetParams): Promise<PackageCatalogDescriptor> =>
         client.call('_agnes/v1/packages.catalog.get', params),
     }),

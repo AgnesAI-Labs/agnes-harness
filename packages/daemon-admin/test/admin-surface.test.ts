@@ -403,38 +403,66 @@ describe('local package admin surface trust boundary', () => {
     await Promise.all([rejected, disconnected.promise])
   })
 
-  it('allows a coherent stale-context downgrade but rejects unrequested or mixed indexed versions', async () => {
-    const legacy = {
-      version: '1.0.0',
-      source: { type: 'git', ref: `git:https://github.com/acme/plugin.git#${'a'.repeat(40)}` },
-    }
-    const enriched = { ...legacy, version: '2.0.0', compatibility: { kind: 'undeclared' } }
-    const result = (versions: unknown[]) => ({
-      items: [],
-      nextCursor: null,
-      communityIndex: {
-        state: 'ready',
-        lastSuccessAt: null,
-        nextAttemptAt: null,
-        error: null,
-        totalReported: 1,
-        items: [{ id: 'p', fullName: 'acme/plugin', description: '', versions }],
-      },
-    })
-    const invoke = vi.fn(
-      async (_action: AdminSurfaceAction, _params: unknown): Promise<unknown> => result([legacy]),
-    )
-    const backendFeatures = vi.fn(async () => ['packages.community-discovery.v2'])
-    const admin = await server(invoke, undefined, { backendFeatures })
-    const params = { profile: 'local-dev', communityVersion: 3 }
-    expect((await admin.request('catalog/list', params)).status).toBe(200)
-    expect(backendFeatures).not.toHaveBeenCalled()
-    invoke.mockResolvedValueOnce(result([legacy, enriched]))
-    expect((await admin.request('catalog/list', params)).status).toBe(502)
-    invoke.mockResolvedValueOnce(result([enriched]))
-    expect((await admin.request('catalog/list', { ...params, communityVersion: 2 })).status).toBe(502)
-    expect((await admin.request('catalog/list', { profile: params.profile })).status).toBe(502)
-  })
+  it.each(['catalog/list', 'catalog/refresh'] as const)(
+    'validates catalog projections through %s',
+    async (action) => {
+      const legacy = {
+        version: '1.0.0',
+        source: { type: 'git', ref: `git:https://github.com/acme/plugin.git#${'a'.repeat(40)}` },
+      }
+      const enriched = { ...legacy, version: '2.0.0', compatibility: { kind: 'undeclared' } }
+      const empty = { items: [], nextCursor: null }
+      const snapshot = { state: 'ready', lastSuccessAt: null, nextAttemptAt: null, error: null }
+      const result = (versions: readonly unknown[]) => ({
+        ...empty,
+        communityIndex: {
+          ...snapshot,
+          totalReported: 1,
+          items: [{ id: 'p', fullName: 'acme/plugin', description: '', versions }],
+        },
+      })
+      const invoke = vi.fn(
+        async (_action: AdminSurfaceAction, _params: unknown): Promise<unknown> => result([legacy]),
+      )
+      const backendFeatures = vi.fn(async () => ['packages.community-discovery.v2'])
+      const admin = await server(invoke, undefined, { backendFeatures })
+      const profile = 'local-dev'
+      for (const [communityVersion, versions] of [
+        [2, [legacy]],
+        [3, [enriched]],
+        [3, [legacy]], // The launcher can negotiate v2 after the browser reads a stale v3 context.
+      ] as const) {
+        const page = result(versions)
+        invoke.mockResolvedValueOnce(page)
+        const response = await admin.request(action, { profile, communityVersion })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual(page)
+      }
+
+      for (const [params, page] of [
+        [{ profile, communityVersion: 3 }, result([legacy, enriched])],
+        [{ profile, communityVersion: 2 }, result([enriched])],
+        [{ profile }, result([legacy])],
+        [{ profile }, { ...empty, community: { ...snapshot, totalReported: 0, items: [] } }],
+      ] as const) {
+        invoke.mockResolvedValueOnce(page)
+        const response = await admin.request(action, params)
+        expect(response.status).toBe(502)
+        expect(await response.json()).toEqual({
+          error: {
+            code: -32603,
+            message: 'INTERNAL_ERROR',
+            data: {
+              code: 'E_ADMIN_RESPONSE',
+              messageKey: 'appServer.errors.internal',
+              diagnosticId: expect.any(String),
+            },
+          },
+        })
+      }
+      expect(backendFeatures).not.toHaveBeenCalled()
+    },
+  )
 
   it('returns one freshly verified inventory with the matching context and fails closed on recovery', async () => {
     const s = await server()
@@ -608,6 +636,19 @@ describe('local package admin surface trust boundary', () => {
     const reader = await server(undefined, undefined, { permissions: ['packages.read'] })
     await reader.login()
     expect((await reader.request('application/clear', clear)).status).toBe(403)
+    const noRead = await server(undefined, undefined, { permissions: [] })
+    const catalogParams = { profile: 'local-dev' }
+    const emptyCatalog = { items: [], nextCursor: null }
+    for (const action of ['catalog/list', 'catalog/refresh'] as const) {
+      const denied = await noRead.request(action, catalogParams)
+      expect(denied.status).toBe(403)
+      expect(await denied.json()).toMatchObject({ error: { data: { code: 'E_ADMIN_PERMISSION' } } })
+      s.invoke.mockResolvedValueOnce(emptyCatalog)
+      const allowed = await s.request(action, catalogParams)
+      expect(allowed.status).toBe(200)
+      expect(await allowed.json()).toEqual(emptyCatalog)
+    }
+    expect(noRead.invoke).not.toHaveBeenCalled()
     expect((await s.request('list', { profile: 'local-dev' })).status).toBe(200)
     expect(await (await s.request('context')).json()).toMatchObject({ readOnly: false })
   })
@@ -666,6 +707,7 @@ describe('local package admin surface trust boundary', () => {
       'candidates/approve',
       'candidates/reject',
       'catalog/list',
+      'catalog/refresh',
       'generations',
       'provenance',
       'docs/get',

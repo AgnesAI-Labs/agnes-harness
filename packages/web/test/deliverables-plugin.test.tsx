@@ -27,74 +27,76 @@ import { expectLocalizedDom } from './helpers/localized-dom.js'
 const artifact = { sha256: 'a'.repeat(64), size: 6, mime: 'text/plain' }
 
 it.each([
-  ['text/html', 6, true, ''],
-  ['text/markdown', 6, true, ''],
-  ['application/pdf', 6, true, ''],
+  ['text/html', 6, true],
+  ['text/markdown', 6, true],
+  ['application/pdf', 6, true],
   // PNG, JPEG, WebP, MP4 and WebM show in the answer at once (covered below); SVG still opens on click.
-  ['image/svg+xml', 6, true, ''],
-  ['application/json', 6, true, ''],
-  ['application/javascript', 6, true, ''],
-  [
-    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    6,
-    false,
-    'No in-app preview — click to download',
-  ],
-  ['text/html', 1024 * 1024 + 1, false, 'No in-app preview — click to download'],
-])(
-  'opens only a clicked previewable artifact (%s, %i bytes)',
-  async (mime, size, previewable, unsupported) => {
-    const host = document.createElement('div')
-    document.body.append(host)
-    const root = createRoot(host)
-    const requestPreview = vi.fn()
-    const documents = vi.fn()
-    const files = vi.fn(async () => ({ url: 'blob:download', release: vi.fn() }))
-    const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const ctx = {
-      locale: { locale: 'en', t: (key: string) => key },
-      resources: { documents: { load: documents }, files: { load: files } },
-      requestPreview,
+  ['image/svg+xml', 6, true],
+  ['application/json', 6, true],
+  ['application/javascript', 6, true],
+  ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 6, false],
+  ['text/html', 1024 * 1024 + 1, false],
+])('opens or downloads only after explicit activation (%s, %i bytes)', async (mime, size, previewable) => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const requestPreview = vi.fn()
+  const documents = vi.fn()
+  const files = vi.fn(async () => ({ url: 'blob:download', release: vi.fn() }))
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const ctx = {
+    locale: { locale: 'en', t: (key: string) => key },
+    resources: { documents: { load: documents }, files: { load: files } },
+    requestPreview,
+  }
+  const file = {
+    id: 'clicked-file',
+    name: 'result',
+    artifact: { ...artifact, mime, size },
+    laneId: 'main',
+    workbench: true,
+  }
+  try {
+    await act(async () => root.render(createElement(official.FileCard, { file, ctx, inline: true })))
+    const download = host.querySelector<HTMLButtonElement>('[data-testid=deliverable-download]')
+    const open = host.querySelector<HTMLButtonElement>('.agh-list-row-title')
+    if (previewable) {
+      expect(host.textContent).not.toContain('No in-app preview')
+      expect(open?.getAttribute('aria-label')).toBe('Open: result')
+      expect(download).toBeNull()
+    } else {
+      expect(host.textContent).toContain('No in-app preview')
+      expect(download?.textContent).toBe('Download')
+      expect(download?.getAttribute('aria-label')).toBe('Download: result')
+      expect(open).toBeNull()
+      expect(host.querySelector('.deliverable-actions')?.children).toHaveLength(1)
+      await act(async () => host.querySelector<HTMLElement>('.deliverable-name')?.click())
     }
-    const file = {
-      id: 'clicked-file',
-      name: 'result',
-      artifact: { ...artifact, mime, size },
-      laneId: 'main',
-      workbench: true,
-    }
-    try {
-      await act(async () => root.render(createElement(official.FileCard, { file, ctx, inline: true })))
-      // An unpreviewable card says so before the user clicks; a previewable one never claims it.
-      if (unsupported) expect(host.textContent).toContain(unsupported)
-      else expect(host.textContent).not.toContain('No in-app preview')
+    expect(requestPreview).not.toHaveBeenCalled()
+    expect(documents).not.toHaveBeenCalled()
+    expect(files).not.toHaveBeenCalled()
+    expect(anchor).not.toHaveBeenCalled()
+    await act(async () => (open ?? download)?.click())
+    if (previewable) {
+      expect(requestPreview).toHaveBeenCalledWith(file.id)
+      expect(files).not.toHaveBeenCalled()
+    } else {
       expect(requestPreview).not.toHaveBeenCalled()
       expect(documents).not.toHaveBeenCalled()
+      expect(files).toHaveBeenCalledWith({ laneId: 'main', artifact: file.artifact })
+      expect(anchor).toHaveBeenCalled()
+      files.mockClear()
+      await act(async () =>
+        root.render(createElement(official.FileCard, { file, ctx: { ...ctx, selection: { id: file.id } } })),
+      )
       expect(files).not.toHaveBeenCalled()
-      await act(async () => host.querySelector<HTMLButtonElement>('.agh-list-row-title')!.click())
-      if (previewable) {
-        expect(requestPreview).toHaveBeenCalledWith(file.id)
-        expect(files).not.toHaveBeenCalled()
-      } else {
-        expect(requestPreview).not.toHaveBeenCalled()
-        expect(documents).not.toHaveBeenCalled()
-        expect(files).toHaveBeenCalledWith({ laneId: 'main', artifact: file.artifact })
-        expect(anchor).toHaveBeenCalled()
-        files.mockClear()
-        await act(async () =>
-          root.render(
-            createElement(official.FileCard, { file, ctx: { ...ctx, selection: { id: file.id } } }),
-          ),
-        )
-        expect(files).not.toHaveBeenCalled()
-      }
-    } finally {
-      await act(async () => root.unmount())
-      host.remove()
-      anchor.mockRestore()
     }
-  },
-)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    anchor.mockRestore()
+  }
+})
 
 it.each([
   ['image/png', 'image', 'deliverable-image-card'],
@@ -178,13 +180,14 @@ it('answers a workbench selection of an unpreviewable file with a notice instead
   }
 })
 
-it('shows the open-with menu only on workbench cards, not on a card inside an answer', async () => {
+it('offers the open-with menu in the workbench and previews through the explicit Open button', async () => {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
+  const documents = vi.fn(async () => ({ kind: 'markdown', content: 'Saved brief', release: vi.fn() }))
   const ctx = {
     locale: { locale: 'en', t: (key: string) => key },
-    resources: { documents: { load: vi.fn(async () => ({ release: vi.fn() })) } },
+    resources: { documents: { load: documents } },
   }
   const file = {
     id: 'placement',
@@ -198,7 +201,16 @@ it('shows the open-with menu only on workbench cards, not on a card inside an an
     expect(host.querySelector('[data-testid=deliverable-open-with]')).toBeNull()
     await act(async () => root.render(createElement(official.FileCard, { file, ctx, inline: false })))
     expect(host.querySelector('[data-testid=deliverable-open-with]')).not.toBeNull()
-    expect(host.querySelector('[data-testid=deliverable-open]')).not.toBeNull()
+    const open = host.querySelector<HTMLButtonElement>('[data-testid=deliverable-open]')
+    expect(open?.getAttribute('aria-expanded')).toBe('false')
+    const title = host.querySelector<HTMLElement>('.deliverable-name')
+    expect(title?.textContent).toBe(file.name)
+    await act(async () => title?.click())
+    expect(documents).not.toHaveBeenCalled()
+    await act(async () => open?.click())
+    expect(documents).toHaveBeenCalledWith({ laneId: file.laneId, artifact: file.artifact, kind: 'markdown' })
+    expect(open?.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('Saved brief')
   } finally {
     await act(async () => root.unmount())
     host.remove()

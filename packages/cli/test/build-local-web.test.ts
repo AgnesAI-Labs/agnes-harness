@@ -15,6 +15,13 @@ const workspaceReadScopeSpecifier = '@agnes/sdk/workspace-read-scope'
 const workspaceReadScopeAsset = '/vendor/workspace-read-scope.js'
 const workspaceChangeSummarySpecifier = '@agnes/protocol/workspace-change-summary'
 const workspaceChangeSummaryAsset = '/vendor/workspace-change-summary.js'
+const publicSvgs = [
+  'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
+]
 
 function emittedModules(builds: readonly BuildResult[]) {
   return new Map(
@@ -208,6 +215,14 @@ it('builds local web assets with the shared platform vendor modules', async () =
       expect(favicon.status).toBe(200)
       expect(favicon.headers.get('content-type')).toBe('image/png; charset=utf-8')
       expect(Buffer.from(await favicon.arrayBuffer())).toEqual(await readFile(join(output, 'favicon.png')))
+      for (const file of publicSvgs) {
+        const original = await readFile(join(base, 'public', file))
+        expect(await readFile(join(output, file)), file).toEqual(original)
+        const response = await fetch(`${server.url}/${file}`)
+        expect(response.status, file).toBe(200)
+        expect(response.headers.get('content-type'), file).toBe('image/svg+xml; charset=utf-8')
+        expect(Buffer.from(await response.arrayBuffer()), file).toEqual(original)
+      }
       for (const file of assets) {
         const response = await fetch(`${server.url}/${file}`)
         expect(response.status, file).toBe(200)
@@ -358,7 +373,7 @@ it('builds local web assets with the shared platform vendor modules', async () =
   }
 }, 30_000)
 
-it('rejects a local package when an HTML or import-map asset is missing', async () => {
+it('rejects a local package when a required Web asset is missing', async () => {
   const output = await mkdtemp(join(tmpdir(), 'agnes-local-web-resources-'))
   const web = join(output, 'web')
   try {
@@ -394,6 +409,7 @@ it('rejects a local package when an HTML or import-map asset is missing', async 
       'vendor/goal-renderers.js',
       'vendor/interaction-renderer.js',
       'vendor/presentation-renderers.js',
+      ...publicSvgs,
     ]) {
       const path = join(web, asset)
       const contents = await readFile(path)

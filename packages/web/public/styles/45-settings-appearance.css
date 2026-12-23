@@ -1,0 +1,340 @@
+@layer app {
+  /* Settings dialog appearance. Keep the shared 20/16/8/2px spacing contract and
+     the existing hidden panels, scrolling, focus handling and navigation actions. */
+  #config:has(.settings-shell) {
+    border: 0;
+    background: var(--agnes-bg-page);
+  }
+  #config-form.settings-shell {
+    grid-template-columns: 12.5rem minmax(0, 1fr);
+  }
+  #config #config-form.settings-shell .settings-rail {
+    padding: var(--agh-dialog-inset) var(--s16) var(--s16);
+    background: var(--agnes-bg-dialog-rail, var(--agnes-bg-app-sidebar));
+    border-inline-end: 0;
+  }
+  #config .settings-shell .settings-rail::before {
+    content: none;
+    display: none;
+  }
+  #config .settings-shell .settings-rail-heading {
+    padding-inline: var(--s16) 0;
+  }
+  #config .settings-shell .settings-rail-title {
+    color: var(--agnes-text-primary);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    letter-spacing: 0;
+    font-weight: var(--font-weight-medium);
+  }
+  #config .settings-shell .settings-nav-group {
+    flex: 0 0 auto;
+    gap: var(--s2);
+  }
+  #config .settings-shell #settings-advanced {
+    margin-block-start: 0;
+    padding-block-start: 0;
+  }
+  #config .settings-shell .settings-nav-item {
+    height: 2.25rem;
+    min-height: 2.25rem;
+    justify-content: flex-start;
+    gap: var(--s8);
+    padding-inline: var(--s16);
+    border: 0;
+    border-radius: var(--s8);
+    background: transparent;
+    color: var(--agnes-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    box-shadow: none;
+    text-align: start;
+  }
+  #config .settings-shell .settings-nav-item:hover:not(:disabled):not([aria-current="page"]) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"],
+  #config .settings-shell .settings-nav-item[aria-current="page"]:hover:not(:disabled) {
+    color: var(--agnes-text-primary);
+    background: var(--agnes-segment-track);
+    font-weight: var(--font-weight-medium);
+    box-shadow: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"]::before {
+    content: none;
+  }
+  #config .settings-shell .settings-nav-item[aria-current="page"] .icon {
+    color: var(--agnes-icon-secondary);
+  }
+  #config .settings-shell .settings-nav-item:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: calc(-1 * var(--s2));
+  }
+  #config .settings-shell .settings-nav-item:disabled {
+    background: transparent;
+  }
+  #config
+    .settings-shell
+    :is(.config-card, .agnes-settings-card, .agnes-settings-list, .agnes-settings-group) {
+    border-color: var(--agnes-line-subtle);
+    border-radius: var(--radius-card);
+    background: transparent;
+    box-shadow: none;
+  }
+  #config .settings-shell #config-close {
+    color: var(--agnes-icon-secondary);
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  #config .settings-shell #config-close .icon {
+    width: var(--s16);
+    height: var(--s16);
+    background: currentColor;
+    mask: url("/settings-close.svg") center / contain no-repeat;
+  }
+  #config .settings-shell .agh-push-crumb {
+    border-radius: var(--radius-control);
+  }
+  :root:not(.dark)
+    #config
+    .settings-shell
+    .settings-nav-item:not([aria-current="page"]):not(:disabled):not(:hover) {
+    color: var(--agnes-text-sidebar);
+  }
+  .dark #config #config-form.settings-shell .settings-rail {
+    background: var(--agnes-bg-app-sidebar);
+  }
+  @media (max-width: 767px) {
+    #config-form.settings-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #config .settings-shell .settings-nav-item {
+      height: auto;
+      min-height: 2.25rem;
+    }
+  }
+
+  /* Use the same text hierarchy as the models pane throughout the dialog. */
+  .refinement-settings .agnes-settings-block-label > h3,
+  #config .settings-shell .agnes-settings-block-label > h3 {
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
+  .refinement-settings .agnes-settings-item-label,
+  #config .settings-shell .agnes-settings-item-label {
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+  }
+
+  #config .settings-shell .agnes-settings-subpage-main-header > .agnes-settings-page-top,
+  #config .settings-shell #settings-group-title:not([hidden]),
+  #config .settings-shell #settings-section-tabs,
+  #config .settings-shell #settings-content-slots > .agh-push-crumbs {
+    border-bottom: 0;
+  }
+  /* The rail or mobile back bar names the top-level page. Keep the heading accessible,
+     and leave the action area and the separate drill-down header in place. */
+  #config .settings-shell .agnes-settings-subpage-main-header > .agnes-settings-page-top > .agh-push-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #config .settings-shell .agnes-settings-subpage-main-header > .agnes-settings-page-top {
+    padding-inline: var(--s16) var(--s20);
+    justify-content: flex-end;
+  }
+  #config .settings-shell .agnes-settings-subpage-main > :is(.config-workspace, .agnes-settings-page-body) {
+    padding-block-start: 0;
+    padding-inline: var(--s16) var(--s20);
+    scrollbar-gutter: auto;
+  }
+  @media (min-width: 768px) {
+    #config #config-form.settings-shell {
+      --settings-header-height: calc(var(--s32) + var(--s24));
+    }
+    #config .settings-shell .settings-rail {
+      gap: var(--s16);
+    }
+    #config .settings-shell #settings-everyday {
+      gap: var(--s2);
+    }
+    #config .settings-shell #settings-everyday > [data-agnes-dsh-slot]:empty {
+      display: none;
+    }
+    #config .settings-shell #settings-advanced > .settings-nav-item {
+      margin-block-start: 0;
+    }
+    #config .settings-shell #config-close {
+      top: var(--s12);
+      right: var(--s12);
+      width: var(--s32);
+      min-width: var(--s32);
+      height: var(--s32);
+      min-height: var(--s32);
+    }
+    #config .settings-shell .agnes-settings-subpage-main-header > .agnes-settings-page-top {
+      padding-inline-end: calc(var(--s32) + var(--s20));
+    }
+  }
+  @media (max-width: 767px) {
+    #config
+      .settings-shell
+      .agnes-settings-subpage-main-header
+      > .agnes-settings-page-top:not(:has(> .agnes-settings-actions > *)) {
+      min-height: 0;
+      padding-block: 0;
+    }
+    #config .settings-shell #settings-group-title:not([hidden]) {
+      height: 0;
+      min-height: 0;
+    }
+  }
+  #config #model-settings-pane .agnes-settings-subpage-main > .config-workspace {
+    gap: var(--s16);
+  }
+  #config #model-settings-pane .config-workspace > .agnes-settings-block {
+    gap: var(--s8);
+  }
+  #config #model-settings-pane .config-workspace > .agnes-settings-block > .agnes-settings-block-label {
+    min-height: 0;
+    padding-inline: 0;
+  }
+  #config #model-settings-pane .config-workspace > .agnes-settings-block > .agnes-settings-block-label > h3 {
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+  }
+  #config #model-settings-pane .config-accounts-empty-row {
+    padding: 10px var(--s12);
+  }
+  #config #model-settings-pane .config-accounts-actions {
+    gap: var(--s16);
+  }
+  #config #model-settings-pane .config-accounts-demo .agnes-ui-button {
+    gap: var(--s4);
+  }
+  #config #model-settings-pane .config-accounts-welcome .config-accounts-actions .icon {
+    width: var(--s12);
+    height: var(--s12);
+  }
+  #config #model-settings-pane .config-accounts-demo .icon {
+    color: var(--agnes-icon-secondary);
+  }
+  #config #model-settings-pane .config-accounts-welcome #config-add-account {
+    --settings-control-radius: var(--s8);
+    --settings-control-inline-padding: var(--s12);
+    font-size: var(--font-size-xs);
+  }
+  #config #model-settings-pane .config-accounts-welcome #config-add-account:not(:disabled) {
+    color: var(--agnes-brand-primary);
+  }
+  #config #model-settings-pane .config-accounts-welcome #config-add-account .icon {
+    background: currentColor;
+    mask: url("/settings-add.svg") center / contain no-repeat;
+  }
+  #config #settings-primary-default-model .agnes-settings-item {
+    min-height: calc(var(--s48) - 2px);
+    padding: 0 var(--s12);
+  }
+  #config #settings-primary-default-model .agnes-settings-item-control {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+  }
+  #config #settings-primary-default-model .model-field-trigger {
+    width: auto;
+    min-width: 0;
+    gap: var(--s8);
+    margin-inline-end: calc(-1 * var(--s8));
+  }
+  #config
+    #model-settings-pane
+    :is(
+      .config-accounts-demo .agnes-ui-button,
+      .config-accounts-welcome #config-add-account,
+      #settings-primary-default-model .model-field-trigger
+    ) {
+    min-height: calc(var(--s24) + var(--s2));
+    padding: 0 var(--settings-control-inline-padding, var(--s8));
+    border: 0;
+    border-radius: var(--settings-control-radius, var(--radius-control));
+    line-height: var(--line-sm);
+  }
+  #config
+    #model-settings-pane
+    :is(
+      .config-accounts-demo .agnes-ui-button,
+      .config-accounts-welcome #config-add-account,
+      #settings-primary-default-model .model-field-trigger
+    ):not(:disabled, [aria-disabled="true"]):is(:hover, :active, [aria-expanded="true"]) {
+    background: var(--agnes-bg-hover);
+    box-shadow: none;
+  }
+  #config #settings-primary-default-model .model-field-trigger:not(:focus-visible) {
+    outline: none;
+  }
+  #config #settings-primary-default-model .select-picker-chevron {
+    width: var(--s16);
+    height: var(--s16);
+  }
+  #config #settings-primary-default-model .select-picker-chevron,
+  #config .specialized-models-section .agnes-settings-chevron {
+    color: var(--agnes-icon-muted, var(--agnes-text-tertiary));
+    background: currentColor;
+    mask: url("/settings-chevron.svg") center / contain no-repeat;
+  }
+  #config #settings-primary-default-model .select-picker-chevron::after {
+    content: none;
+  }
+  #config .specialized-models-section .agnes-settings-chevron {
+    transform: rotate(-90deg);
+  }
+  #config
+    .settings-shell
+    :is(
+      #config-close .icon,
+      .config-accounts-welcome #config-add-account .icon,
+      .specialized-models-section .agnes-settings-chevron
+    )
+    > * {
+    visibility: hidden;
+  }
+  #config .specialized-models-section .agnes-settings-drill {
+    padding: var(--s16) var(--s12) 13px;
+    gap: var(--s8);
+  }
+  #config .specialized-models-section .agnes-settings-drill:first-child {
+    padding-block-start: var(--s12);
+  }
+  #config .specialized-models-section .agnes-settings-drill:last-child {
+    padding-block-end: var(--s12);
+  }
+  #config .specialized-models-section .agnes-settings-drill::before {
+    inset-inline: var(--s12);
+  }
+  #config .specialized-models-section .agh-icon-tile {
+    width: var(--s32);
+    height: var(--s32);
+    border: 0;
+  }
+  #config .specialized-models-section .agnes-settings-tag {
+    padding: var(--s2) var(--s8);
+    border-radius: var(--radius-pill);
+    line-height: 1.5;
+  }
+  #config .specialized-models-section .agnes-settings-tag[data-tone="brand"] {
+    background: color-mix(in srgb, var(--agnes-brand-primary) 5%, transparent);
+  }
+  #config .specialized-models-section .agnes-settings-tag[data-tone="muted"] {
+    color: var(--agnes-text-tertiary);
+    background: var(--agnes-bg-fill);
+  }
+}

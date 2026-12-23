@@ -13,8 +13,8 @@ import { mountRenderedIndex, resetWebDom } from './web-dom-fixture.js'
 const css = readWebStyleSource(resolve(__dirname, '../public/style.css')).replace(/\/\*[\s\S]*?\*\//g, '')
 
 /** Every innermost style rule, with its at-rule headers dropped from the selector. */
-function rules(): { selectors: string[]; body: string }[] {
-  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, head = '', body = '']) => ({
+function rules(source = css): { selectors: string[]; body: string }[] {
+  return [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, head = '', body = '']) => ({
     selectors: (head.split(/[;{}]/).pop() ?? '')
       .split(/,(?![^(]*\))/)
       .map((selector) => selector.trim().replace(/\s+/g, ' ')),
@@ -164,12 +164,29 @@ describe('sidebar row actions', () => {
   })
 
   it('keeps row actions and heading tools visible on devices without hover', () => {
-    const media = css.indexOf('@media (max-width: 720px), (hover: none) {')
-    expect(media).toBeGreaterThan(-1)
-    const block = css.slice(media, css.indexOf('}', css.indexOf('}', media) + 1))
-    for (const selector of ['.workspace-heading-row .workspace-row-actions', SECTION_TOOLS, LIST_TOOLS])
-      expect(block).toContain(selector)
-    expect(block).toMatch(/opacity: 1;/)
-    expect(css).toMatch(/@media \(max-width: 720px\), \(hover: none\) \{\s*\.session-menu \{/)
+    // Match whole source blocks at their original indentation to retain each rule's media scope.
+    const touchBlocks = [
+      ...css.matchAll(/^([ \t]*)@media \(max-width: 720px\), \(hover: none\) \{([\s\S]*?)^\1\}/gm),
+    ].map(([, , block = '']) => block)
+    const headingRules = touchBlocks.flatMap((block) =>
+      rules(
+        block.match(
+          /^([ \t]*):where\(html:not\(\[data-agh-desktop-chrome="mac"\]\)\) \{([\s\S]*?)^\1\}/m,
+        )?.[2] ?? '',
+      ),
+    )
+    for (const selector of ['.workspace-heading-row .workspace-row-actions', SECTION_TOOLS, LIST_TOOLS]) {
+      const heading = headingRules.find((rule) => rule.selectors.includes(selector))
+      expect(heading?.body).toMatch(/opacity: 1;/)
+      expect(heading?.body).toMatch(/pointer-events: auto;/)
+    }
+    const sessionMenu = touchBlocks
+      .flatMap((block) => rules(block))
+      .find((rule) =>
+        rule.selectors.includes(':where(html:not([data-agh-desktop-chrome="mac"])) .session-menu'),
+      )
+    expect(sessionMenu?.body).toMatch(/width: 1\.5rem;/)
+    expect(sessionMenu?.body).toMatch(/opacity: 1;/)
+    expect(sessionMenu?.body).toMatch(/pointer-events: auto;/)
   })
 })

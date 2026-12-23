@@ -309,7 +309,7 @@ const definitions: readonly [
       </>
     ),
   ],
-  ['accounts', 'models', 11, (c, t) => <ModelsSettingsSection c={c} t={t} />],
+  ['run-configuration', 'models', 11, (c, t) => <ModelsSettingsSection c={c} t={t} />],
   [
     'advanced',
     'diagnostics',
@@ -350,7 +350,12 @@ for (const [group, id, order, render] of definitions) {
             ? 'diagnostics'
             : group,
     titleKey: id === 'plugins' ? 'settings-shell.page.installed' : `settings-shell.page.${id}`,
-    groupTitleKey: group === 'advanced' ? 'settings-shell.advanced' : `settings-shell.group.${group}`,
+    groupTitleKey:
+      id === 'models'
+        ? 'settings-shell.page.models'
+        : group === 'advanced'
+          ? 'settings-shell.advanced'
+          : `settings-shell.group.${group}`,
     navigationId: id === 'plugins' ? 'plugin-management' : `runtime-settings-${id}`,
     component: ({ context }) => render(context.data as RuntimeSettingsContext, context.t),
     runtimeCatalog: ['models', 'security'].includes(id),

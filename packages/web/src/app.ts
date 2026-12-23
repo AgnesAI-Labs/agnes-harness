@@ -2402,6 +2402,8 @@ const startup = backendFrameStartup(async () => {
   const guided = empty && !currentAddress.get('settings') && !homeOpen && !selected && needsFirstRun(snapshot)
   // A link can restore a draft underneath a home page or the settings dialog.
   const startNew = currentAddress.get('new') === '1'
+  // The workbench canonicalizes the address before the startup lists finish loading.
+  const desktopDraft = startupRequest.get('desktop') === '1' && workbenchLanding
   if (startNew && workbenchLanding) {
     requestNewSession()
     sessionPending = false
@@ -2461,12 +2463,12 @@ const startup = backendFrameStartup(async () => {
       notice.setText(() => t('app.session.notFound'))
       renderControls()
     }
-  } else if (first && !startNew) await open(first.sessionId, { prefetchedRow: first })
-  else if (empty || startNew || (backendFrame() && workbenchLanding)) {
+  } else if (first && !startNew && !desktopDraft) await open(first.sessionId, { prefetchedRow: first })
+  else if (empty || startNew || desktopDraft || (backendFrame() && workbenchLanding)) {
     // Finishing or skipping the guide already starts a draft. Its Host catalogs must not
     // delay account setup; that draft still waits for the same catalogs before submission.
     if (!guided) {
-      if (backendFrame() && !startNew) requestNewSession()
+      if ((desktopDraft || backendFrame()) && !startNew) requestNewSession()
       if (startNew || (backendFrame() && !sessionBinding.targetId)) sessionPending = false
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),
@@ -2482,8 +2484,7 @@ const startup = backendFrameStartup(async () => {
   const modelSelection = sessionBinding.capture()
   await awaitModels()
   if (!sessionBinding.isCurrent(modelSelection)) return
-  const anchored = sessionBinding.session?.id === selected ? selected : undefined
-  openStartupAnchors(startupRequest, anchored, ownerCall)
+  if (sessionBinding.session?.id === selected) openStartupAnchors(startupRequest, selected, ownerCall)
   const shown = await firstRun.initialize(
     snapshot,
     !empty || Boolean(startupSection || startupTerminal || startupMoved || homeNavigation.getSnapshot()),

@@ -183,7 +183,19 @@ export function webBuildGroups(out: string, development = false) {
   }
 }
 
-export const publicFiles = ['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png']
+// The dev build uses these same paths to track inputs and publish the staged files.
+export const publicFiles = [
+  'index.html',
+  'admin.html',
+  'resources.html',
+  'brand-mark.png',
+  'favicon.png',
+  'schedules-empty.svg',
+  'settings-add.svg',
+  'settings-chevron.svg',
+  'settings-close.svg',
+  'welcome-brand-mark.svg',
+]
 export const styleManifest = join(root, 'public', 'style.css')
 const intelligentUiCss = join(root, '..', 'web-ui', 'src', 'intelligent-ui', 'styles.css')
 export const webStyleFiles = [

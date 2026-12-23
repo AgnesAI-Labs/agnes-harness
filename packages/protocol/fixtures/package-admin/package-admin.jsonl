@@ -755,3 +755,15 @@
 {"id":"additive-ui-revoke","target":"method","name":"_agnes/v1/additiveUi.revoke","side":"params","kind":"valid","payload":{"profile":"test","clientId":"browser","commandId":"revoke-1","approvalId":"approval-1"}}
 {"id":"client-modules-list-additive","target":"method","name":"_agnes/v1/clientModules.listAdditive","side":"params","kind":"valid","payload":{"profile":"test"}}
 {"id":"client-modules-list-additive-requires-rows","target":"method","name":"_agnes/v1/clientModules.listAdditive","side":"result","kind":"invalid","payload":{"revision":"roster-1","serverTime":"2026-12-08T00:00:00Z","modules":[],"statuses":[]}}
+{"id":"package-catalog-refresh-params-valid","target":"config","name":"PackageCatalogRefreshParams","kind":"valid","payload":{"profile":"test","communityVersion":3}}
+{"id":"package-catalog-refresh-params-invalid-unknown","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{"profile":"test","unknown":true}}
+{"id":"package-catalog-refresh-params-invalid-missing-profile","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{}}
+{"id":"package-catalog-refresh-params-invalid-version","target":"config","name":"PackageCatalogRefreshParams","kind":"invalid","payload":{"profile":"test","communityVersion":4}}
+{"id":"package-catalog-refresh-method-params-valid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"valid","payload":{"profile":"test"}}
+{"id":"package-catalog-refresh-method-result-valid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"result","kind":"valid","payload":{"items":[],"nextCursor":null}}
+{"id":"package-catalog-refresh-method-reject-actor","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","actor":true}}
+{"id":"package-catalog-refresh-method-reject-audience","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","audience":true}}
+{"id":"package-catalog-refresh-method-reject-permissions","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","permissions":true}}
+{"id":"package-catalog-refresh-method-reject-credential","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","credential":true}}
+{"id":"package-catalog-refresh-method-reject-force","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"params","kind":"invalid","payload":{"profile":"test","force":true}}
+{"id":"package-catalog-refresh-method-result-invalid","target":"method","name":"_agnes/v1/packages.catalog.refresh","side":"result","kind":"invalid","payload":{"items":[],"nextCursor":null,"stack":"internal"}}

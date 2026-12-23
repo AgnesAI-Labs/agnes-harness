@@ -551,6 +551,13 @@ function SessionDock({
                 aria-expanded={showing}
                 aria-pressed={showing}
                 aria-label={t(`workbench.${edge}`)}
+                icon={
+                  edge === 'right' ? (
+                    <Icon name="workbench-monitor" size={20} />
+                  ) : (
+                    <Icon name="terminal" size={18} />
+                  )
+                }
                 onClick={() => {
                   if (extension) {
                     closeExtension()
@@ -570,12 +577,7 @@ function SessionDock({
                       host?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus(),
                     )
                 }}
-              >
-                <span className="workbench-toggle-icon" aria-hidden="true">
-                  <Icon name={edge === 'right' ? 'panel-right' : 'terminal'} size={18} />
-                  {edge === 'right' && <span className="workbench-toggle-pane" />}
-                </span>
-              </Button>
+              />
             </Tooltip>
             {host &&
               createPortal(

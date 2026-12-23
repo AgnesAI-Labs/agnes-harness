@@ -106,31 +106,9 @@
     background: var(--agnes-line-hairline);
   }
   /* A squircle of the same radius reads tighter than an arc, so each role widens with it.
-   Pills, switches and round marks keep their arcs. */
+   Apply it to specialized floating surfaces and feedback. */
   @supports (corner-shape: squircle) {
     :is(
-        .agh-btn:not(.agh-btn--link),
-        .agnes-ui-button,
-        .primary-button,
-        .secondary-button,
-        .icon-button,
-        .agnes-settings-input:not([type="checkbox"], [type="radio"]),
-        .agnes-ui-select.ant-select,
-        .select-picker-trigger,
-        .agh-menu-item,
-        .agh-segmented-option
-      ) {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-control) * var(--corner-scale));
-    }
-    :is(.agh-segmented, .agh-icon-tile, .agh-list-row-icon) {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-segmented) * var(--corner-scale));
-    }
-    :is(
-        .agnes-settings-card,
-        .config-card,
-        .agnes-settings-group,
         .agnes-doctor-card,
         .agh-banner,
         .agh-toast,
@@ -142,12 +120,6 @@
       ) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-card) * var(--corner-scale));
-    }
-    :where(dialog:not(.agh-drawer):not([data-presentation="page"])),
-    .agh-dialog .ant-modal-container,
-    .agh-dialog .ant-modal-content {
-      corner-shape: var(--corner-shape);
-      border-radius: calc(var(--radius-modal) * var(--corner-scale));
     }
   }
 
@@ -161,7 +133,7 @@
   }
   :is(.agh-btn--secondary, .secondary-button):hover:not(:disabled):not([aria-disabled="true"]) {
     color: var(--agnes-button-outline-content);
-    background: var(--agnes-bg-control-hover);
+    background: color-mix(in srgb, var(--agnes-bg-control) 84%, var(--agnes-bg-control-hover));
     border-color: var(--agnes-control-border-hover);
   }
   :is(.agh-btn--primary, .primary-button, .agh-btn--danger-filled):not(:disabled):not(
@@ -234,7 +206,7 @@
     min-height: var(--switch-height);
     padding: 0;
     background: var(--agnes-switch-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-subtle);
+    box-shadow: none;
   }
   :is(.agnes-ui-switch.ant-switch, .switch) {
     transition:
@@ -263,7 +235,7 @@
     transition: transform var(--motion-base) var(--ease-fluid-spring);
   }
 
-  /* Segmented control: a rounded-rectangle track with a raised block on the picked option. */
+  /* Segmented control: a rounded track with a filled thumb on the selected option. */
   .agh-segmented {
     line-height: calc(var(--line-sm) + var(--s2));
     --agh-segment-thumb-left: 2px;
@@ -274,25 +246,26 @@
     align-items: stretch;
     gap: var(--s2);
     padding: var(--s2);
+    inline-size: fit-content;
     max-width: 100%;
     min-width: 0;
     margin: 0;
     border: 0;
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
-    box-shadow: inset 0 0 0 var(--hairline) var(--agnes-line-hairline);
   }
   .agh-segmented[data-block="true"] {
     display: flex;
+    inline-size: 100%;
   }
   .agh-segmented-thumb {
     position: absolute;
     inset-block: var(--s2);
     left: var(--agh-segment-thumb-left);
     width: var(--agh-segment-thumb-width);
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
+    box-shadow: var(--shadow-raised);
     transition:
       left var(--motion-base) var(--ease-fluid-spring),
       width var(--motion-base) var(--ease-fluid-spring);
@@ -313,11 +286,11 @@
     height: auto;
     padding: 0 var(--s12);
     border: 0;
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    font-weight: var(--font-weight-regular);
     line-height: var(--line-sm);
     white-space: nowrap;
   }
@@ -329,10 +302,11 @@
     background: transparent;
     border-color: transparent;
   }
-  .agh-segmented > .agh-segmented-option[data-selected="true"] {
+  .agh-segmented > .agh-segmented-option[data-selected="true"],
+  .agh-segmented > .agh-segmented-option[data-selected="true"]:hover:not(:disabled) {
     border-color: currentColor;
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-medium);
     background: transparent;
     box-shadow: none;
   }
@@ -472,7 +446,7 @@
    the text contrast is that of the solid popover; the pointed or keyboard-current row takes the
    accent fill with its own content colour. */
   .agh-menu-popup .agh-menu,
-  .ant-select-dropdown {
+  .ant-select-dropdown:not(.agnes-ui-text-select) {
     padding: var(--s4);
     border: 0;
     background: var(--agnes-bg-popover-material);
@@ -511,8 +485,9 @@
     background: transparent;
   }
   .agh-menu-popup--neutral .agh-menu-item:hover:not([aria-disabled="true"]),
-  .agh-menu-popup--neutral .agh-menu-item:focus:not([aria-disabled="true"]),
-  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
+  .agh-menu-popup--neutral:not(.agnes-ui-text-menu) .agh-menu-item:focus:not([aria-disabled="true"]),
+  .agh-menu-popup--neutral.agnes-ui-text-menu .agh-menu-item:focus-visible:not([aria-disabled="true"]),
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer, .agnes-ui-text-menu)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
@@ -588,6 +563,103 @@
     .ant-select-item-option-active:not(.ant-select-item-option-disabled)
     .ant-select-item-option-state {
     color: inherit;
+  }
+  .agnes-ui-text-select.ant-select-open .ant-select-content-has-value {
+    opacity: 1;
+  }
+  .select-picker-panel {
+    pointer-events: auto;
+    position: fixed;
+    inset: auto;
+    z-index: var(--agh-z-dropdown);
+    box-sizing: border-box;
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--agnes-line-emphasis) transparent;
+    border: 0;
+  }
+  .select-picker-group + .select-picker-group {
+    margin-top: var(--s8);
+  }
+  .select-picker-heading {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0.625rem 0.625rem var(--s8);
+    color: var(--agnes-text-tertiary);
+    font-size: var(--font-size-xs);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.25rem;
+    text-transform: none;
+    cursor: default;
+    user-select: none;
+  }
+  .select-picker-heading::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--agnes-line-primary);
+  }
+  .select-picker-option {
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .select-picker-option[aria-disabled="true"] {
+    color: var(--agnes-text-tertiary);
+    cursor: default;
+  }
+  :is(
+    .agnes-ui-text-select.ant-select-dropdown,
+    .select-picker-panel.agnes-ui-text-menu,
+    .agnes-ui-text-menu .agh-menu
+  ) {
+    width: max-content;
+    min-width: var(--agnes-text-select-min-width);
+    max-width: min(20rem, calc(100dvw - var(--s16)));
+    padding: var(--s8);
+    border-radius: var(--s16);
+    background: var(--agnes-bg-popover);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: var(--shadow-text-menu);
+    font-family: "PingFang SC", var(--font-sans);
+  }
+  :is(
+    .agnes-ui-text-select .ant-select-item-option,
+    .select-picker-panel .select-picker-option,
+    .agnes-ui-text-menu .agh-menu-item
+  ) {
+    min-height: 2.25rem;
+    padding: var(--s8);
+    align-items: center;
+    border-radius: var(--s12);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-regular);
+    line-height: 1.5;
+    letter-spacing: 0;
+  }
+  .agnes-ui-text-select .ant-select-item-option + .ant-select-item-option,
+  .select-picker-panel .select-picker-option + .select-picker-option,
+  .agnes-ui-text-menu .agh-menu-item + .agh-menu-item {
+    margin-top: var(--s2);
+  }
+  .agnes-ui-text-select .ant-select-item-option:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option:not([aria-disabled="true"]) {
+    color: var(--agnes-text-primary);
+  }
+  .agnes-ui-text-select .ant-select-item-option-active:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option:hover:not([aria-disabled="true"]),
+  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
+    background: var(--agnes-bg-hover);
+  }
+  .agnes-ui-text-select .ant-select-item-option-selected:not(.ant-select-item-option-disabled),
+  .select-picker-panel .select-picker-option[aria-selected="true"] {
+    background: var(--agnes-bg-fill);
   }
   @media (max-width: 767px) {
     .agh-menu-popup .agh-menu-item {
@@ -727,22 +799,22 @@
     inline-size: max-content;
     min-inline-size: 100%;
     grid-auto-flow: column;
-    grid-auto-columns: var(--agh-scroll-tab-width);
-    border-block-end: var(--hairline) solid var(--agnes-line-primary);
-  }
-  .agh-scroll-tabs-list:lang(zh) {
-    --agh-scroll-tab-width: var(--agh-scroll-tab-width-zh);
+    grid-auto-columns: max-content;
+    gap: var(--s8);
+    border-block-end: 1px solid var(--agnes-line-subtle);
   }
   .agh-scroll-tabs-list > button[role="tab"] {
-    min-block-size: var(--control-height-touch);
-    padding-inline: var(--s8);
+    min-inline-size: 40px;
+    min-block-size: 54px;
+    padding: var(--s16);
     border: 0;
     border-radius: var(--radius-control) var(--radius-control) 0 0;
     background: transparent;
     color: var(--agnes-text-secondary);
     font: inherit;
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
+    font-size: var(--font-size-body);
+    line-height: 1.5;
+    font-weight: var(--font-weight-regular);
     white-space: nowrap;
     transition:
       color var(--transition-fast),
@@ -753,26 +825,12 @@
     background: var(--agnes-bg-hover);
   }
   .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-    color: var(--agnes-action-soft-text);
-    background: var(--agnes-action-soft-bg);
-    font-weight: var(--font-weight-semibold);
+    color: var(--agnes-brand-primary);
+    font-weight: var(--font-weight-medium);
+    box-shadow: inset 0 -1px 0 var(--agnes-brand-primary);
   }
   .agh-scroll-tabs-list > button[role="tab"]:focus-visible {
     outline-offset: calc(-1 * var(--s2));
-  }
-  .agh-scroll-tabs-ink {
-    position: absolute;
-    inset-block-end: 0;
-    inset-inline-start: 0;
-    inline-size: var(--agh-scroll-tab-width);
-    block-size: 2px;
-    border-radius: var(--radius-pill);
-    background: var(--agnes-action-indicator);
-    translate: calc(var(--agh-scroll-tab-index) * 100%) 0;
-    pointer-events: none;
-  }
-  .agh-scroll-tabs-ink:dir(rtl) {
-    translate: calc(var(--agh-scroll-tab-index) * -100%) 0;
   }
   @media (max-width: 760px) {
     .agh-scroll-tabs[data-overflow-start="true"]::before,
@@ -806,17 +864,8 @@
       white-space: nowrap;
       padding-inline: var(--s12);
     }
-    .agh-scroll-tabs-list > button[role="tab"][aria-selected="true"] {
-      box-shadow: inset 0 -2px 0 0 var(--agnes-brand-primary);
-    }
-    .agh-scroll-tabs-ink {
-      display: none;
-    }
   }
   @media (prefers-reduced-motion: no-preference) {
-    .agh-scroll-tabs-ink {
-      transition: translate var(--motion-medium) var(--ease-fluid-spring);
-    }
     .agh-scroll-tabs-panel:not([hidden]) {
       animation: agh-tab-fade var(--motion-layer-exit) var(--ease-fluid-out) both;
     }
@@ -931,22 +980,46 @@
         transparent calc(50% + 0.75px)
       );
   }
-  :is(.agnes-settings-input, .select-picker-trigger):focus-visible,
-  .agnes-ui-select.ant-select-focused:not(.ant-select-disabled),
-  .select-picker-trigger[aria-expanded="true"] {
+  .agnes-settings-input:not(select, [type="checkbox"], [type="radio"]):focus-visible {
     outline: none;
     border-color: var(--agnes-input-border-focus);
     background-color: var(--agnes-input-surface-focus);
     box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger) {
-    --agnes-input-border-focus: var(--agnes-action-indicator);
-    --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-action-indicator) 22%, transparent);
+    --agnes-input-border-focus: var(--agnes-brand-primary);
+    --ant-select-hover-border-color: var(--agnes-input-border-focus);
+    --ant-select-active-border-color: var(--agnes-input-border-focus);
+    --ant-select-active-outline-color: transparent;
+    box-shadow: none;
+  }
+  :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger):where(
+    :not(
+      :disabled,
+      .ant-select-disabled,
+      [aria-disabled="true"],
+      [readonly],
+      [aria-readonly="true"],
+      [data-readonly="true"]
+    )
+  ):is(:hover, :focus-visible, .ant-select-focused, .ant-select-open, [aria-expanded="true"]) {
+    outline: none;
+    border-color: var(--agnes-input-border-focus);
+    box-shadow: none;
+  }
+  :is(
+    .agnes-ui-select.ant-select:has(input:focus-visible),
+    select.agnes-settings-input:focus-visible,
+    .select-picker-trigger:focus-visible
+  ):where(:not(:disabled, .ant-select-disabled, [aria-disabled="true"])) {
+    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
   }
   :is(.agnes-settings-input, .agnes-ui-select.ant-select, .select-picker-trigger)[aria-invalid="true"],
   .agnes-ui-select.ant-select-status-error {
+    --agnes-input-border-focus: var(--agnes-status-danger-text);
     --ant-color-border: var(--agnes-status-danger-text);
     --ant-select-hover-border-color: var(--agnes-status-danger-text);
+    --ant-select-active-border-color: var(--agnes-status-danger-text);
     border-color: var(--agnes-status-danger-text);
   }
   :is(.agnes-settings-input, .select-picker-trigger)[readonly],

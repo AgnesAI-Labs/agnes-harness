@@ -12,7 +12,7 @@
   }
   .settings-nav-group {
     display: grid;
-    gap: var(--s4);
+    gap: var(--s2);
   }
   .settings-nav-label {
     display: none;
@@ -23,8 +23,8 @@
     align-items: center;
     justify-content: flex-start;
     gap: var(--s8);
-    padding: 0.5625rem var(--s16) 0.5625rem var(--s12);
-    border-radius: var(--radius-control);
+    padding: 0.5625rem var(--s16);
+    border-radius: var(--radius-menu-item);
     font-size: var(--font-size-body);
     font-weight: 400;
     text-align: start;
@@ -126,6 +126,7 @@
   }
   /* An account is one row: monochrome squircle, name + inline badge over model summary, then toggle + menu. */
   .config-account {
+    border-radius: var(--radius-menu-item);
     background: transparent;
     transition: background-color var(--transition-fast);
   }
@@ -258,84 +259,6 @@
   #account-dialog {
     width: min(30rem, calc(100vw - 3rem));
   }
-  .select-picker-panel {
-    pointer-events: auto;
-    position: fixed;
-    inset: auto;
-    z-index: var(--agh-z-dropdown);
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0.375rem;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--agnes-line-emphasis) transparent;
-    border: 0;
-    border-radius: var(--radius-popover);
-    /* This panel spans areas of the page it covers, so it needs its own opaque surface: the shared
-       94% material only hides them while the backdrop blur composites, and runtimes that skip the
-       filter leave the text underneath readable (menus keep that material). */
-    background: var(--agnes-bg-popover);
-    color: var(--agnes-text-primary);
-    box-shadow: var(--shadow-popover);
-    font-size: var(--font-size-sm);
-  }
-  .select-picker-group + .select-picker-group {
-    margin-top: var(--s8);
-  }
-  .select-picker-heading {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.625rem 0.625rem var(--s8);
-    color: var(--agnes-text-tertiary);
-    font-size: var(--font-size-xs);
-    font-weight: 400;
-    letter-spacing: 0;
-    line-height: 1.25rem;
-    text-transform: none;
-    cursor: default;
-    user-select: none;
-  }
-  .select-picker-heading::after {
-    content: "";
-    flex: 1;
-    border-top: 1px solid var(--agnes-line-primary);
-  }
-  .select-picker-option {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--s12);
-    min-height: var(--control-height-form);
-    box-sizing: border-box;
-    padding: var(--s2) var(--s8);
-    border-radius: var(--radius-menu-item);
-    line-height: var(--line-sm);
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-  .select-picker-option[aria-selected="true"] {
-    color: var(--agnes-action-soft-text);
-    background: var(--agnes-action-soft-bg);
-    font-weight: var(--font-weight-medium);
-  }
-  .select-picker-option:hover,
-  .select-picker-option:active,
-  .select-picker-panel[data-keyboard="true"] .select-picker-option[data-active="true"] {
-    color: var(--agnes-menu-active-text);
-    background: var(--agnes-menu-active-bg);
-  }
-  .select-picker-check {
-    flex: 0 0 1rem;
-    color: inherit;
-    text-align: center;
-  }
-  @media (max-width: 767px) {
-    .select-picker-option {
-      min-height: var(--control-height-touch);
-    }
-  }
   :is(#account-dialog, .account-page-host) .account-dialog-close {
     position: absolute;
     top: 0.75rem;
@@ -444,7 +367,7 @@
     gap: var(--s12);
     padding: 0.875rem;
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
   }
   :is(#account-dialog, .account-page-host) .oauth-controls[hidden] {
@@ -536,15 +459,10 @@
     min-width: 7rem;
     min-height: var(--control-height);
     flex: 0 0 auto;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-control);
   }
 
   @media (max-width: 900px) {
-    #config {
-      width: calc(100vw - 1.25rem);
-      height: calc(100dvh - 1.25rem);
-      max-height: calc(100dvh - 1.25rem);
-    }
     #config-form {
       grid-template-columns: 13rem minmax(0, 1fr);
     }
@@ -561,16 +479,6 @@
   }
 
   @media (max-width: 840px) {
-    #config {
-      width: 100vw;
-      max-width: none;
-      height: 100dvh;
-      max-height: 100dvh;
-      margin: 0;
-      border: 0;
-      border-radius: 0;
-      background: var(--agnes-bg-page);
-    }
     #config-form {
       grid-template-columns: 1fr;
       grid-template-rows: auto minmax(0, 1fr);
@@ -600,7 +508,7 @@
     .settings-nav-item {
       min-height: 2.25rem;
       width: auto;
-      padding: var(--s8) 0.625rem;
+      padding: var(--s8) var(--s16);
     }
     .settings-content {
       overflow-y: auto;
@@ -754,6 +662,16 @@
     font-weight: var(--font-weight-medium);
     line-height: var(--line-sm);
   }
+  .feedback-reasons .appearance-option {
+    align-items: center;
+    gap: var(--s8);
+    padding: var(--s8);
+  }
+  .feedback-reasons .appearance-option-name {
+    font-size: var(--font-size-sm);
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
   .agnes-settings-choices--inline .appearance-option-name {
     color: inherit;
     font-size: var(--font-size-xs);
@@ -790,7 +708,8 @@
     color: var(--agnes-text-tertiary);
   }
   #config-form .appearance-option input,
-  .runtime-settings .appearance-option input {
+  .runtime-settings .appearance-option input,
+  .feedback-reasons .appearance-option input {
     flex: 0 0 auto;
     width: 1rem;
     height: 1rem;
@@ -833,7 +752,6 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--s8);
-    font-weight: var(--font-weight-semibold);
   }
   .agnes-settings-modes .appearance-option:has(input:disabled) .appearance-option-name {
     color: var(--agnes-text-secondary);
@@ -866,7 +784,7 @@
     min-height: var(--control-height-xs);
     box-sizing: border-box;
     padding: 0 var(--s12);
-    border-radius: calc(var(--radius-segmented) - var(--s2));
+    border-radius: var(--radius-segmented);
     color: var(--agnes-text-secondary);
   }
   .appearance-choices .appearance-option-name {
@@ -1023,8 +941,8 @@
     gap: var(--s2);
     width: fit-content;
     max-width: 100%;
-    padding: 3px;
-    border: 1px solid var(--agnes-line-subtle);
+    padding: var(--s2);
+    border: 0;
     border-radius: var(--radius-segmented);
     background: var(--agnes-segment-track);
     box-shadow: none;
@@ -1034,9 +952,9 @@
   }
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option {
     align-items: center;
-    min-height: 1.875rem;
-    padding: var(--s4) var(--s10);
-    border-radius: calc(var(--radius-segmented) - 3px);
+    min-height: var(--control-height-xs);
+    padding: 0 var(--s12);
+    border-radius: var(--radius-segmented);
     gap: 0.375rem;
     color: var(--agnes-text-secondary);
   }
@@ -1047,8 +965,8 @@
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:checked) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-control);
-    box-shadow: var(--shadow-control);
-    font-weight: var(--font-weight-semibold);
+    box-shadow: none;
+    font-weight: var(--font-weight-medium);
   }
   .agnes-settings-choices.agnes-settings-choices--inline > .appearance-option:has(input:focus-visible) {
     outline-offset: 1px;
@@ -1252,7 +1170,7 @@
   }
   .account-quick-models-list .agh-btn {
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-control);
     background: var(--agnes-bg-surface);
     font-family: var(--font-mono);
     font-size: var(--font-size-xs);
@@ -1260,7 +1178,7 @@
   .account-quick-models-list .agh-btn:hover:not(:disabled) {
     border-color: var(--agnes-brand-primary);
     color: var(--agnes-brand-primary);
-    background: var(--agnes-brand-emphasis-soft);
+    background: var(--agnes-bg-hover);
   }
   /* Grouped inset action row at the foot of the account card: hairline separated, quiet neutral text. */
   .config-account-add.agnes-ui-button {
@@ -1271,7 +1189,7 @@
     gap: var(--s8);
     padding: var(--s10) var(--s16);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-control);
     color: var(--agnes-text-secondary);
     background: transparent;
     font-size: var(--font-size-sm);
@@ -1370,7 +1288,7 @@
   }
   .config-accounts-empty-copy {
     min-width: 0;
-    color: var(--agnes-text-secondary);
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
     font-weight: var(--font-weight-regular);
     line-height: var(--line-sm);
@@ -1379,16 +1297,33 @@
     display: inline-flex;
   }
   .config-accounts-actions .agnes-ui-button {
-    min-height: var(--control-height-form);
-    padding-inline: var(--s10);
+    min-height: 26px;
+    height: auto;
+    padding: var(--s4) var(--s12);
     gap: var(--s8);
+    font-size: 13px;
+    font-weight: var(--font-weight-regular);
+    line-height: 18px;
+  }
+  .config-accounts-actions #config-add-account:not(:disabled) {
+    border: 0;
+    border-radius: var(--radius-control);
+    color: var(--agnes-action-soft-text);
+    background: var(--agnes-action-soft-bg);
+    box-shadow: none;
+  }
+  .config-accounts-actions #config-add-account:hover:not(:disabled) {
+    background: var(--agnes-bg-hover);
+  }
+  #settings-primary-default-model .model-field-trigger,
+  .config-accounts-demo .agnes-ui-button {
+    color: var(--agnes-text-primary);
     font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
-    line-height: var(--line-sm);
+    font-weight: var(--font-weight-regular);
   }
   .config-accounts-actions .icon {
-    width: 1rem;
-    height: 1rem;
+    width: var(--s16);
+    height: var(--s16);
   }
   .config-auxiliary-disabled {
     opacity: 0.55;
@@ -1473,7 +1408,7 @@
     gap: var(--s12);
     padding: var(--s10) var(--s16);
     border: 0;
-    border-radius: 0;
+    border-radius: var(--radius-menu-item);
     background: transparent;
     box-shadow: none;
     text-align: start;
@@ -1497,7 +1432,7 @@
     display: inline-grid;
     place-items: center;
     border: 1px solid var(--agnes-line-subtle);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-tile);
     color: var(--agnes-text-secondary);
     background: var(--agnes-bg-fill);
     font-size: 0.6875rem;
@@ -1658,7 +1593,7 @@
   #config-account-advanced {
     margin-block: var(--s8) 0;
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
   }
   #config-account-advanced > .agh-disclosure-summary,
   .agnes-first-run .agh-disclosure-summary {
@@ -1741,7 +1676,7 @@
     box-sizing: border-box;
     padding: var(--s12) var(--s16);
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
     background: var(--agnes-bg-surface);
   }
   .account-dialog-body[data-inline="true"] .account-provider-card {
@@ -1958,7 +1893,7 @@
 
   @media (max-width: 767px) {
     dialog[data-agnes-region="dialog"]:has(.account-dialog-body) {
-      border-radius: var(--radius-surface) var(--radius-surface) 0 0;
+      border-radius: var(--radius-modal) var(--radius-modal) 0 0;
     }
   }
 
