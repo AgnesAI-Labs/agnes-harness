@@ -99,6 +99,16 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   )
   await page.goto('https://workbench.test/')
   await page.addStyleTag({ content: readWebStyleSource(resolve(web, 'public/style.css')) })
+  const firstTrack = await page.locator('body').evaluate((body) => {
+    const root = body.ownerDocument.documentElement
+    const tracks = ['336px', '240px'].map((saved) => {
+      root.style.setProperty('--agh-desktop-sidebar-width-saved', saved)
+      return getComputedStyle(body).gridTemplateColumns.split(' ')[0]
+    })
+    root.style.removeProperty('--agh-desktop-sidebar-width-saved')
+    return tracks
+  })
+  expect(firstTrack).toEqual(['336px', '288px'])
   await page.addStyleTag({ content: readWebUiStyleSource(resolve(web, '../web-ui/src/tokens.css')) })
   await page.addStyleTag({
     content: readFileSync(resolve(web, '../superagent-ui/src/superagent.css'), 'utf8'),
@@ -257,7 +267,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await expect(divider).toHaveAttribute('aria-valuenow', '420')
   expect(await sheet.boundingBox()).toEqual({ x: 420, y: 0, width: 860, height: 800 })
   await page.mouse.move(220, 300)
-  await expect(divider).toHaveAttribute('aria-valuenow', '240')
+  await expect(divider).toHaveAttribute('aria-valuenow', '288')
   await page.mouse.move(130, 300)
   await expect(divider).toBeHidden()
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
@@ -325,15 +335,15 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
   await page.getByRole('button', { name: 'Search' }).click({ trial: true })
   await page.getByRole('button', { name: 'Close sidebar' }).click({ trial: true })
   await divider.press('ArrowRight')
-  await expect(divider).toHaveAttribute('aria-valuenow', '248')
+  await expect(divider).toHaveAttribute('aria-valuenow', '296')
   await page.setViewportSize({ width: 900, height: 600 })
-  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 652, height: 600 })
+  expect(await sheet.boundingBox()).toEqual({ x: 296, y: 0, width: 604, height: 600 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.locator('#sidebar-close').click()
   await page.setViewportSize({ width: 1280, height: 800 })
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
   await toggle.click()
-  expect(await sheet.boundingBox()).toEqual({ x: 248, y: 0, width: 1032, height: 800 })
+  expect(await sheet.boundingBox()).toEqual({ x: 296, y: 0, width: 984, height: 800 })
   await page.addScriptTag({
     content: `
     window.testSidebar.dispose();
@@ -341,7 +351,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     window.testSidebar = window.bindTestSidebar();
   `,
   })
-  await expect(divider).toHaveAttribute('aria-valuenow', '248')
+  await expect(divider).toHaveAttribute('aria-valuenow', '296')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
 
   const pauseToggle = () =>
@@ -368,7 +378,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     return { main: main.getBoundingClientRect().x, sidebar: rail.getBoundingClientRect().right }
   })
   expect(halfClose.main).toBeGreaterThan(0)
-  expect(halfClose.main).toBeLessThan(248)
+  expect(halfClose.main).toBeLessThan(296)
   expect(halfClose.sidebar).toBeCloseTo(halfClose.main)
   expect(await toggle.boundingBox()).toEqual({ x: 88, y: 17, width: 28, height: 28 })
   await toggle.click({ trial: true })
@@ -381,7 +391,7 @@ test('aligns the macOS workbench sheet across conversation and sidebar views', a
     }
   })
   await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
-  expect(await sheet.boundingBox()).toMatchObject({ x: 248, width: 1032 })
+  expect(await sheet.boundingBox()).toMatchObject({ x: 296, width: 984 })
 
   await page.locator('#sidebar-close').click()
   await expect(sidebar).toBeHidden()

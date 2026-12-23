@@ -19,6 +19,7 @@ import {
   THEME_STORAGE_KEY,
   watchSystemTheme,
 } from '@agnes/web-foundation/theme'
+import { restoreNavigationWidth } from './navigation-resize.js'
 
 /**
  * First-frame entry to prevent theme flicker.
@@ -32,6 +33,13 @@ import {
  */
 
 const storage = safeThemeStorage(window)
+if (
+  document.documentElement.dataset.agnesShell === 'workbench' &&
+  (window as Window & { agnesMacDesktop?: boolean }).agnesMacDesktop === true
+) {
+  document.documentElement.dataset.aghDesktopChrome = 'mac'
+  restoreNavigationWidth(document.documentElement, storage)
+}
 // Retire preferences whose switches were removed before the workbench reads them.
 try {
   storage.removeItem(PALETTE_STORAGE_KEY)

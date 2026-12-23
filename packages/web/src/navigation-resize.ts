@@ -1,6 +1,13 @@
 const WIDTH_PROPERTY = '--agh-desktop-sidebar-width'
 const STORAGE_KEY = 'agnes.navigation.width.v1'
 
+export function restoreNavigationWidth(root: HTMLElement, storage: Pick<Storage, 'getItem'>): void {
+  const saved = parseFloat(storage.getItem(STORAGE_KEY) ?? '')
+  if (Number.isFinite(saved)) {
+    root.style.setProperty(`${WIDTH_PROPERTY}-saved`, `${Math.round(saved)}px`)
+  }
+}
+
 export function bindNavigationResize(
   handle: HTMLElement,
   setCollapsed: (collapsed: boolean) => void,

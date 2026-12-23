@@ -1,8 +1,19 @@
 @layer app {
   :root {
     --agh-desktop-sidebar-width-default: 288px;
-    --agh-desktop-sidebar-width-min: 240px;
+    --agh-desktop-sidebar-width-min: var(--agh-desktop-sidebar-width-default);
     --agh-desktop-sidebar-width-max: 420px;
+    --agh-desktop-sidebar-width-saved: var(--agh-desktop-sidebar-width-default);
+    --agh-desktop-sidebar-width-initial: clamp(
+      var(--agh-desktop-sidebar-width-min),
+      var(--agh-desktop-sidebar-width-saved),
+      var(--agh-desktop-sidebar-width-max)
+    );
+  }
+
+  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:not(.sidebar-collapsed) {
+    grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(0, 1fr);
+    transition: none;
   }
 
   .sidebar {

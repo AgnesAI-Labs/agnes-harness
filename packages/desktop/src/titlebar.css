@@ -109,7 +109,7 @@
   }
 
   html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"] {
-    --agh-desktop-sidebar-width: var(--agh-desktop-sidebar-width-default);
+    --agh-desktop-sidebar-width: var(--agh-desktop-sidebar-width-initial);
     grid-template-columns: var(--agh-desktop-sidebar-width) minmax(0, 1fr);
     transition: none;
 
