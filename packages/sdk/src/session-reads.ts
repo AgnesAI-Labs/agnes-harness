@@ -1,7 +1,9 @@
 import {
   type MethodName,
+  type SessionProjectUIOpeningParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
+  type UIOpeningResult,
   validateMethod,
 } from '@agnes/protocol'
 import type { Client } from './client.js'
@@ -9,8 +11,10 @@ import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
 import {
   callCancellableSessionRead,
+  dispatchUIOpening,
   type SessionReadBinding,
   supportsSessionReadCancellation,
+  uiOpeningMethod,
 } from './session-read-cancellation.js'
 
 type ReadFlight = {
@@ -27,6 +31,15 @@ type BoundRead<T> = {
 }
 
 const changesMethod = '_agnes/v1/session.workspace.changes'
+// A legacy opening can still publish a baseline after the client stops waiting. Its slot is
+// shared across handles for the same session on that connection, regardless of opening options.
+const legacyOpenings = new WeakMap<InitializeInfo, Map<string, Promise<void>>>()
+const openingDrains = new WeakMap<Promise<UIOpeningResult>, Promise<void>>()
+
+/** Keep the projection queue occupied until the original opening RPC settles. */
+export function waitForUIOpeningDrain(opening: Promise<UIOpeningResult>): Promise<void> | undefined {
+  return openingDrains.get(opening)
+}
 
 /** Observe an already-started promise, leaving its settlement independent of this caller. */
 function waitForRead<T>(pending: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
@@ -83,6 +96,84 @@ export class SessionReads {
       attached: boolean
     },
   ) {}
+
+  projectUIOpening(
+    params: SessionProjectUIOpeningParams,
+    signal: AbortSignal | undefined,
+    check: (result: UIOpeningResult) => void,
+  ): Promise<UIOpeningResult> {
+    const validate = (result: UIOpeningResult) => {
+      check(result)
+      return result
+    }
+    const readSignal = signal && AbortSignal.any([signal])
+    const pending = this.openUI(params, readSignal)
+    const result = (readSignal ? waitForRead(pending, readSignal) : pending).then(validate)
+    openingDrains.set(
+      result,
+      pending.then(
+        () => undefined,
+        () => undefined,
+      ),
+    )
+    return result
+  }
+
+  private async openUI(
+    params: SessionProjectUIOpeningParams,
+    signal?: AbortSignal,
+  ): Promise<UIOpeningResult> {
+    signal?.throwIfAborted()
+    const scope = this.scope
+    const { generation, attached } = this.position()
+    let disconnected = false
+    const off = this.client.on('reconnecting', () => {
+      disconnected = true
+    })
+    const isCurrent = () => {
+      const current = this.position()
+      return (
+        !disconnected &&
+        !this.client.isClosed &&
+        scope === this.scope &&
+        !current.closed &&
+        current.generation === generation &&
+        (!attached || current.attached)
+      )
+    }
+    try {
+      const initializing = this.client.initialize()
+      const info = await waitForRead(initializing, signal)
+      const binding = { initializing, isCurrent }
+      const supported = supportsSessionReadCancellation(info, uiOpeningMethod)
+      let pending: Promise<UIOpeningResult>
+      if (supported) {
+        pending = dispatchUIOpening(this.client, params, binding, signal, true)
+      } else {
+        const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
+        legacyOpenings.set(info, openings)
+        const id = params.sessionId
+        for (let previous = openings.get(id); previous; previous = openings.get(id))
+          await waitForRead(previous, signal)
+        signal?.throwIfAborted()
+        pending = dispatchUIOpening(this.client, params, binding, signal)
+        const drain = pending
+          .then(
+            () => undefined,
+            () => undefined,
+          )
+          .finally(() => {
+            openings.delete(id)
+          })
+        openings.set(id, drain)
+      }
+      const result = await pending
+      if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
+      return result
+    } finally {
+      off()
+    }
+  }
 
   workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal) {
     return this.read<SessionWorkspaceChangesResult>(changesMethod, params, {

@@ -1,11 +1,12 @@
 import { type AppServerParams, type AppServerResult, META_KEY } from '@agnes/protocol'
 import type { Client } from './client.js'
 import type { CallOptions, InitializeInfo, InitializeResponseBody } from './client-types.js'
-import { TransportClosed } from './errors.js'
+import { RequestTimeout, TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 
-type CancellableReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
+export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
+type WorkspaceReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
 
 export type SessionReadBinding = {
   initializing: Promise<InitializeInfo>
@@ -16,9 +17,10 @@ export type SessionReadBinding = {
 const sessionReadCancellation = Symbol('sessionReadCancellation')
 type SessionReadCallOptions = CallOptions & {
   [sessionReadCancellation]?: {
-    method: CancellableReadMethod
+    method: WorkspaceReadMethod | typeof uiOpeningMethod
     sessionId: string
     binding: SessionReadBinding | undefined
+    onDispatch?: () => void
   }
 }
 
@@ -30,7 +32,7 @@ export type SessionReadRpcOptions = RequestOptions & {
   }
 }
 
-export function callCancellableSessionRead<M extends CancellableReadMethod>(
+export function callCancellableSessionRead<M extends WorkspaceReadMethod>(
   client: Client,
   method: M,
   params: AppServerParams<M>,
@@ -43,6 +45,53 @@ export function callCancellableSessionRead<M extends CancellableReadMethod>(
     [sessionReadCancellation]: { method, sessionId: params.sessionId, binding },
   }
   return client.call<AppServerResult<M>>(method, params, options)
+}
+
+/** Opening can publish a baseline. Retain its reply even after the caller abandons the wait. */
+export function dispatchUIOpening(
+  client: Client,
+  params: AppServerParams<typeof uiOpeningMethod>,
+  binding: SessionReadBinding,
+  signal?: AbortSignal,
+  supported = false,
+): Promise<AppServerResult<typeof uiOpeningMethod>> {
+  const { sessionId } = params
+  const requestId = signal && supported ? crypto.randomUUID() : undefined
+  let cancellationSent = false
+  const abort = () => {
+    if (requestId === undefined || cancellationSent) return
+    cancellationSent = true
+    const options: SessionReadCallOptions = {
+      [sessionReadCancellation]: {
+        method: uiOpeningMethod,
+        sessionId,
+        // Release this exact request even if its session handle has detached in the meantime.
+        binding: { initializing: binding.initializing, isCurrent: () => true },
+      },
+    }
+    void client
+      .call('_agnes/v1/session.read.cancel', { sessionId, requestId }, options)
+      .catch(() => undefined)
+  }
+  const options: SessionReadCallOptions = {
+    ...(requestId === undefined ? {} : { metadata: { [META_KEY]: { readRequestId: requestId } } }),
+    [sessionReadCancellation]: {
+      method: uiOpeningMethod,
+      sessionId,
+      binding,
+      onDispatch() {
+        signal?.throwIfAborted()
+        if (requestId !== undefined) signal?.addEventListener('abort', abort, { once: true })
+      },
+    },
+  }
+  return client
+    .request(uiOpeningMethod, params, options)
+    .catch((error: unknown) => {
+      if (!signal?.aborted && error instanceof RequestTimeout) abort()
+      throw error
+    })
+    .finally(() => signal?.removeEventListener('abort', abort))
 }
 
 // Keep the handshake advertisement independent of InitializeInfo's public fields.
@@ -93,6 +142,7 @@ export function readRpcOptions(
   if (!read || !info) return rpcOptions
   const stillCurrent = () => isCurrent() && (read.binding?.isCurrent() ?? true)
   if (!stillCurrent()) throw new TransportClosed({ reason: 'closed' })
+  read.onDispatch?.()
   if (!options.signal) return rpcOptions
   options.signal.throwIfAborted()
   if (!supportsSessionReadCancellation(info, read.method)) {

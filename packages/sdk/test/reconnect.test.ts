@@ -8,6 +8,7 @@ import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
 import { memoryJournal } from '../src/journal.js'
 import { Session } from '../src/session.js'
+import { waitForUIOpeningDrain } from '../src/session-reads.js'
 import type { JsonRpcRequest } from '../src/transport/types.js'
 import { fakeEndpoint, flush } from './helpers/fake-endpoint.js'
 import { flakyEndpoint } from './helpers/flaky-endpoint.js'
@@ -94,6 +95,88 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('retires the old opening and its queue before opening on the replacement connection', async () => {
+    const method = '_agnes/v1/session.projectUIOpening'
+    let resolveOld!: (value: unknown) => void
+    const opening = (generation: number) => ({
+      timeline: { sessionId: 's', upto: 0, generation, opState: null, nodes: [], turns: [] },
+      history: { hasEarlier: false, startIndex: 0, totalNodes: 0 },
+    })
+    const f = flakyEndpoint({
+      initialize: () => ({
+        ...stockInitResult,
+        agentCapabilities: {
+          _meta: {
+            [META_KEY]: {
+              sessionReadCancellation: [
+                f.connects === 1 ? 'session.workspace.browse' : 'session.projectUIOpening',
+              ],
+            },
+          },
+        },
+      }),
+      'session/load': () => ({}),
+      '_agnes/v1/session.attach': () => ({ generation: f.connects, lastSeq: 0, resolvedProfileHash: null }),
+      [method]: () =>
+        f.connects === 1
+          ? new Promise((resolve) => {
+              resolveOld = resolve
+            })
+          : opening(f.connects),
+    })
+    const frames: { connection: number; request: JsonRpcRequest }[] = []
+    const c = client(f, {
+      transportFactories: {
+        inproc: () => async (handlers) => {
+          const transport = await f.factory(handlers)
+          const connection = f.connects
+          return {
+            ...transport,
+            send(message) {
+              if ('method' in message && 'id' in message) frames.push({ connection, request: message })
+              return transport.send(message)
+            },
+          }
+        },
+      },
+    })
+    const session = await c.session.load('s')
+    await session.attach()
+    const controller = new AbortController()
+    const old = session.projectUIOpening({ maxNodes: 10 }, { signal: controller.signal })
+    const oldClosed = expect(old).rejects.toMatchObject({ kind: 'transport-closed' })
+    await flush()
+    const queued = session.projectUIOpening({ maxNodes: 11 }, { signal: new AbortController().signal })
+    const queuedClosed = expect(queued).rejects.toMatchObject({ kind: 'transport-closed' })
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    f.drop()
+    await Promise.all([oldClosed, queuedClosed, waitForUIOpeningDrain(old), restored])
+    controller.abort()
+    await expect(
+      session.projectUIOpening({ maxNodes: 12 }, { signal: new AbortController().signal }),
+    ).resolves.toEqual(opening(2))
+    resolveOld(opening(1))
+    await flush()
+    expect(
+      frames
+        .filter(({ request }) => [method, '_agnes/v1/session.read.cancel'].includes(request.method))
+        .map(({ connection, request }) => ({
+          connection,
+          method: request.method,
+          params: request.params,
+          meta: request._meta,
+        })),
+    ).toEqual([
+      { connection: 1, method, params: { sessionId: 's', maxNodes: 10 }, meta: undefined },
+      {
+        connection: 2,
+        method,
+        params: { sessionId: 's', maxNodes: 12 },
+        meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+      },
+    ])
+  })
+
   it('does not send workspace changes on a replacement connection when the original drops before send', async () => {
     const f = flakyEndpoint({
       initialize: stockInit,

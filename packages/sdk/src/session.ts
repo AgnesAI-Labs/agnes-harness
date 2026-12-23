@@ -566,15 +566,19 @@ export class Session {
    * Reads a bounded tail window at one stable ledger cut. The returned opaque history cursor is
    * only for projectUIHistory(); it is deliberately unrelated to the live event attach cursor.
    */
-  async projectUIOpening(opts: UIOpeningOptions = {}): Promise<UIOpeningResult> {
-    const result = await this.client.call<UIOpeningResult>('_agnes/v1/session.projectUIOpening', {
+  projectUIOpening(
+    opts: UIOpeningOptions = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<UIOpeningResult> {
+    const params = {
       sessionId: this.id,
       ...(opts.surface !== undefined ? { surface: opts.surface } : {}),
       ...(opts.maxNodes !== undefined ? { maxNodes: opts.maxNodes } : {}),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-    })
-    checkOpeningResult(this.id, result, opts.maxNodes, opts.maxBytes)
-    return result
+    }
+    return this.reads.projectUIOpening(params, options.signal, (result) =>
+      checkOpeningResult(this.id, result, params.maxNodes, params.maxBytes),
+    )
   }
 
   /** Reads the next older page without moving the live event/projection watermark. */

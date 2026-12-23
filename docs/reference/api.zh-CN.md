@@ -178,11 +178,11 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 ## 取消会话读取
 
-`initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read` 和 `session.workspace.changes` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
+`initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes` 和 `session.projectUIOpening` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
 
 当前连接的数组包含所调用的方法时，客户端可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`。各方法沿用原有 `params` 和结果结构。每次读取都应使用新的请求标识。这些方法在同一连接和会话内共用活动标识，重复使用时返回 `INVALID_PARAMS`。数组中缺少该方法或无需取消时，省略此元数据。普通 RPC 请求即使参数相同，仍各自独立执行。每条带标识的 RPC 可以单独取消。
 
-取消时，向 `_agnes/v1/session.read.cancel` 发送且只发送 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。守护进程独立核验两次请求的会话归属，每次读取都核验工作区访问权限。取消只针对同一连接、会话实例和 Worker 上匹配的读取。守护进程发送读取结果前会再次核验会话归属、会话实例和 Worker 绑定。成功的取消请求返回 `Empty`（`{}`），重复或迟到的取消也返回该结果。被显式取消的读取返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`。引用搜索使用 `_agnes/v1/session.references.cancel`。
+取消时，向 `_agnes/v1/session.read.cancel` 发送且只发送 `{ sessionId, requestId }`，两个字符串的长度分别为 1–512 和 1–128 个字符。守护进程独立核验两次请求的会话归属，读取工作区时也会核验工作区访问权限。取消只针对同一连接、会话实例和 Worker 上匹配的读取。守护进程发送读取结果前会再次核验会话归属、会话实例和 Worker 绑定。成功的取消请求返回 `Empty`（`{}`），重复或迟到的取消也返回该结果。被显式取消的读取返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`。引用搜索使用 `_agnes/v1/session.references.cancel`。
 
 带 `readRequestId` 的读取要求当前连接的协商结果、已准入的 Worker 代次以及绑定到该 Worker 的会话都支持所调用的方法。守护进程受理带标识的读取或取消请求时，若所需协商缺失或失效，将返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLATION_UNAVAILABLE`。发送结果前复核失败时返回 `CAPABILITY_DENIED`。Worker 更换后，可在新连接上初始化并重新协商。连接关闭时，守护进程取消该连接上仍在处理的带标识读取。遇到拒绝、Worker 换代或连接断开时，直接报告结果，禁止自动重发读取。
 
@@ -199,6 +199,12 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 如果当前连接未为所调用的方法协商取消能力，例如连接了旧版服务端或 Worker，SDK 会发出不带取消元数据的普通 RPC。`workspaceList`、`workspaceRead` 和 `workspaceChanges` 的独立调用发出后，即使信号中止，也会继续等待实际应答、请求超时或连接故障。共享的 `workspaceChanges` 读取也会持续到普通 RPC 结算，即使已有调用方结束自己的等待。`workspaceBrowse` 在信号中止时仍会以 `signal.reason` 结束本地等待，服务端可以继续处理请求。未传信号的独立调用沿用普通 RPC 及其完成行为。
 
 Web 工作台的文件面板最多并行列出四个目录。未协商取消的目录列表请求一旦发出，会占用一个并发槽位，直到该 RPC 结束。
+
+### 在 SDK 中取消 UI 首屏读取
+
+向 `Session.projectUIOpening(opts, { signal })` 传入 `AbortSignal`，可以结束对有界 UI 首屏的等待。第一个参数传 `{}` 时使用默认边界。发出前中止会以 `signal.reason` 拒绝，且不会发出首屏请求。发出后中止也会以 `signal.reason` 拒绝。如果当前连接已协商 `session.projectUIOpening`，SDK 还会请求服务端取消。每次首屏调用各发一条请求。省略信号时沿用普通请求帧。
+
+缺少此方法的取消能力时，SDK 同样使用普通请求帧，并保留该连接上同一会话的首屏槽位，直到原请求应答、超时或连接断开。调用方停止等待后，服务端可能继续处理普通请求。应使用成功返回的首屏 cut 作为实时补丁的基线。服务端支持取消此方法时，已取消、已过期或失去授权的首屏不能建立或覆盖基线。
 
 ## 会话书签
 

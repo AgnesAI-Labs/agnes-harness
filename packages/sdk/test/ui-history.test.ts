@@ -1,13 +1,27 @@
-import { rpcError, UI_PROJECTION_RESYNC_REQUIRED } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { META_KEY, rpcError, UI_PROJECTION_RESYNC_REQUIRED } from '@agnes/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
 import { ProtocolViolation } from '../src/errors.js'
 import { memoryJournal } from '../src/journal.js'
-import { fakeEndpoint, type Handler } from './helpers/fake-endpoint.js'
+import { waitForUIOpeningDrain } from '../src/session-reads.js'
+import type { JsonRpcRequest } from '../src/transport/types.js'
+import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
+const openingMethod = '_agnes/v1/session.projectUIOpening'
+const cancelMethod = '_agnes/v1/session.read.cancel'
+const emptyOpening = (sessionId: string, upto = 0) => ({
+  timeline: { sessionId, upto, generation: 2, opState: null, nodes: [], turns: [] },
+  history: { hasEarlier: false as const, startIndex: 0, totalNodes: 0 },
+})
+
+const clients: ReturnType<typeof createClient>[] = []
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const client of clients.splice(0)) await client.close()
+})
 
 const user = (id: string, seq: number, text = '') => ({
   kind: 'user' as const,
@@ -16,18 +30,35 @@ const user = (id: string, seq: number, text = '') => ({
   content: text ? [{ type: 'text' as const, text }] : [],
 })
 
-function harness(methods: Record<string, Handler>) {
+function harness(methods: Record<string, Handler>, advertised?: string[], timeoutMs?: number) {
   const f = fakeEndpoint({
-    initialize: init,
+    initialize: advertised
+      ? () => ({
+          protocolVersion: 1,
+          agentCapabilities: { _meta: { [META_KEY]: { sessionReadCancellation: advertised } } },
+        })
+      : init,
     '_agnes/v1/session.attach': () => ({ generation: 2, lastSeq: 9, resolvedProfileHash: null }),
     ...methods,
   })
+  const frames: JsonRpcRequest[] = []
   const client = createClient({
-    transport: { kind: 'inproc', endpoint: f.endpoint },
+    transport: {
+      kind: 'inproc',
+      endpoint: {
+        ...f.endpoint,
+        handle(message) {
+          if ('method' in message && 'id' in message) frames.push(message)
+          return f.endpoint.handle(message)
+        },
+      },
+    },
     journal: memoryJournal(),
     authProviders: providers,
+    ...(timeoutMs === undefined ? {} : { timeouts: { request: timeoutMs } }),
   })
-  return { f, session: () => client.session.attach('s') }
+  clients.push(client)
+  return { client, f, frames, session: (id = 's') => client.session.attach(id) }
 }
 
 describe('bounded UI opening and history SDK', () => {
@@ -87,6 +118,138 @@ describe('bounded UI opening and history SDK', () => {
     })
   })
 
+  it('cancels only the matching opening frame and leaves other openings independent', async () => {
+    const cancelled = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
+    const resolvers = new Map<number, (result: unknown) => void>()
+    const { session, frames } = harness(
+      {
+        [openingMethod]: (params) =>
+          new Promise((resolve) => resolvers.set((params as { maxNodes: number }).maxNodes, resolve)),
+        [cancelMethod]: () => ({}),
+      },
+      ['session.workspace.browse', 'session.projectUIOpening'],
+    )
+    const s = await session()
+    const controller = new AbortController()
+    const reason = new Error('view stopped')
+    const old = s.projectUIOpening({ maxNodes: 12 }, { signal: controller.signal })
+    const oldResult = old.catch((error: unknown) => error)
+    const fresh = s.projectUIOpening({ maxNodes: 13 })
+    void fresh.catch(() => undefined)
+    await flush()
+    const opened = frames.filter(({ method }) => method === openingMethod)
+    expect(opened.map(({ params, _meta }) => ({ params, _meta }))).toEqual([
+      {
+        params: { sessionId: 's', maxNodes: 12 },
+        _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+      },
+      { params: { sessionId: 's', maxNodes: 13 }, _meta: undefined },
+    ])
+    resolvers.get(13)?.(emptyOpening('s', 2))
+    await expect(fresh).resolves.toEqual(emptyOpening('s', 2))
+    controller.abort(reason)
+    await expect(oldResult).resolves.toBe(reason)
+    let drained = false
+    const drain = waitForUIOpeningDrain(old)?.then(() => {
+      drained = true
+    })
+    await flush()
+    const { readRequestId } = (opened[0]?._meta?.[META_KEY] ?? {}) as { readRequestId?: string }
+    expect(frames.filter(({ method }) => method === cancelMethod).map(({ params }) => params)).toEqual([
+      { sessionId: 's', requestId: readRequestId },
+    ])
+    expect(drained).toBe(false)
+    resolvers.get(12)?.(Promise.reject(cancelled))
+    await drain
+    expect(drained).toBe(true)
+  })
+
+  it('stops waiting on legacy A without sending new A until its original reply, while B stays independent', async () => {
+    const resolvers = new Map<number, (result: unknown) => void>()
+    const { session, frames } = harness(
+      {
+        [openingMethod]: (params) =>
+          new Promise((resolve) => resolvers.set((params as { maxNodes: number }).maxNodes, resolve)),
+      },
+      ['session.workspace.browse', 'session.workspace.changes'],
+    )
+    const a = await session('a')
+    const b = await session('b')
+    const oldController = new AbortController()
+    const queuedController = new AbortController()
+    const reason = new Error('selection changed')
+    const read = (session: typeof a, maxNodes: number, controller = new AbortController()) =>
+      session.projectUIOpening({ maxNodes }, { signal: controller.signal })
+    const old = read(a, 12, oldController).catch((error: unknown) => error)
+    await flush()
+    oldController.abort(reason)
+    const other = read(b, 13)
+    const queued = read(a, 14, queuedController).catch((error: unknown) => error)
+    const fresh = read(a, 15)
+    void other.catch(() => undefined)
+    void fresh.catch(() => undefined)
+    await flush()
+    expect([...resolvers.keys()]).toEqual([12, 13])
+    await expect(old).resolves.toBe(reason)
+    queuedController.abort(reason)
+    await expect(queued).resolves.toBe(reason)
+    expect([...resolvers.keys()]).toEqual([12, 13])
+    resolvers.get(13)?.(emptyOpening('b'))
+    await expect(other).resolves.toEqual(emptyOpening('b'))
+    resolvers.get(12)?.(Promise.reject(rpcError('CAPABILITY_DENIED')))
+    await flush()
+    expect([...resolvers.keys()]).toEqual([12, 13, 15])
+    resolvers.get(15)?.(emptyOpening('a'))
+    await expect(fresh).resolves.toEqual(emptyOpening('a'))
+    expect(frames.filter(({ method }) => method === cancelMethod)).toEqual([])
+    expect(frames.filter(({ method }) => method === openingMethod).map(({ _meta }) => _meta)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ])
+  })
+
+  it.each([false, true])(
+    'bounds an unanswered legacy opening after dispatch (aborted: %s)',
+    async (aborted) => {
+      const resolvers = new Map<number, (result: unknown) => void>()
+      const { session } = harness(
+        {
+          [openingMethod]: (params) =>
+            new Promise((resolve) => resolvers.set((params as { maxNodes: number }).maxNodes, resolve)),
+        },
+        undefined,
+        100,
+      )
+      const s = await session()
+      const reason = new Error('already stopped')
+      await expect(s.projectUIOpening({ maxNodes: 10 }, { signal: AbortSignal.abort(reason) })).rejects.toBe(
+        reason,
+      )
+      vi.useFakeTimers()
+      const controller = new AbortController()
+      const old = s.projectUIOpening({ maxNodes: 11 }, { signal: controller.signal })
+      const failed = aborted
+        ? expect(old).rejects.toBe(reason)
+        : expect(old).rejects.toMatchObject({ kind: 'request-timeout', method: openingMethod })
+      await flush()
+      const fresh = s.projectUIOpening({ maxNodes: 12 })
+      void fresh.catch(() => undefined)
+      if (aborted) {
+        controller.abort(reason)
+        await failed
+      }
+      await flush()
+      expect([...resolvers.keys()]).toEqual([11])
+      await vi.advanceTimersByTimeAsync(101)
+      await Promise.all([failed, waitForUIOpeningDrain(old)])
+      await flush()
+      expect([...resolvers.keys()]).toEqual([11, 12])
+      resolvers.get(12)?.(emptyOpening('s', 2))
+      await expect(fresh).resolves.toEqual(emptyOpening('s', 2))
+    },
+  )
+
   it('passes only the opaque history cursor and page budgets', async () => {
     const page = {
       sessionId: 's',
@@ -109,6 +272,35 @@ describe('bounded UI opening and history SDK', () => {
     })
   })
 
+  it('keeps opening available to a read-only scoped session and surfaces refusals without retry', async () => {
+    let refusal: ReturnType<typeof rpcError> | undefined
+    const { client, frames } = harness(
+      {
+        [openingMethod]: () => {
+          if (refusal) throw refusal
+          return emptyOpening('s')
+        },
+        'session/load': () => ({}),
+        '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
+      },
+      ['session.workspace.browse', 'session.projectUIOpening'],
+    )
+    const scoped = await client.session.load('s', { permission: 'read-only' })
+    const options = { signal: new AbortController().signal }
+    await expect(scoped.projectUIOpening({}, options)).resolves.toEqual(emptyOpening('s'))
+
+    refusal = rpcError('CAPABILITY_DENIED')
+    await expect(scoped.projectUIOpening({}, options)).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED' },
+    })
+
+    refusal = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+    await expect(scoped.projectUIOpening({}, options)).rejects.toMatchObject({
+      data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' },
+    })
+    expect(frames.filter(({ method }) => method === openingMethod)).toHaveLength(3)
+  })
+
   it('rejects out-of-contract input before sending the projection request', async () => {
     const { f, session } = harness({
       '_agnes/v1/session.projectUIOpening': () => {
@@ -117,7 +309,9 @@ describe('bounded UI opening and history SDK', () => {
     })
     const s = await session()
 
-    await expect(s.projectUIOpening({ maxNodes: 0 })).rejects.toBeInstanceOf(ProtocolViolation)
+    await expect(
+      s.projectUIOpening({ maxNodes: 0 }, { signal: new AbortController().signal }),
+    ).rejects.toBeInstanceOf(ProtocolViolation)
     expect(f.calls.some((call) => call.method === '_agnes/v1/session.projectUIOpening')).toBe(false)
   })
 
@@ -146,9 +340,9 @@ describe('bounded UI opening and history SDK', () => {
         history: { hasEarlier: true, cursor: 'c', startIndex: 8, totalNodes: 10 },
       }),
     })
-    await expect((await wrongCoordinates.session()).projectUIOpening()).rejects.toThrow(
-      /opening window coordinates mismatch/,
-    )
+    await expect(
+      (await wrongCoordinates.session()).projectUIOpening({}, { signal: new AbortController().signal }),
+    ).rejects.toThrow(/opening window coordinates mismatch/)
 
     const wrongSession = harness({
       '_agnes/v1/session.projectUIOpening': () => ({
