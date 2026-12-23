@@ -70,6 +70,7 @@ import {
 import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 import { notifyListeners } from './events.js'
+import { callCancellableSessionRead } from './session-read-cancellation.js'
 import { SessionReads } from './session-reads.js'
 import * as toolRecords from './session-tool-records.js'
 // A handle on one conversation. It owns two things the client cannot own for it:
@@ -595,8 +596,8 @@ export class Session {
     })
   }
 
-  workspaceList(path = ''): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this.client, this.id, path, false)
+  workspaceList(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
+    return listSessionWorkspace(this.client, this.id, path, false, options.signal)
   }
 
   workspaceBrowse(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
@@ -610,11 +611,12 @@ export class Session {
     return searchSessionReferences(this.client, this.id, query, options)
   }
 
-  workspaceRead(path: string): Promise<SessionWorkspaceReadResult> {
-    return this.client.call<SessionWorkspaceReadResult>('_agnes/v1/session.workspace.read', {
-      sessionId: this.id,
-      path,
-    })
+  workspaceRead(
+    path: string,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceReadResult> {
+    const params = { sessionId: this.id, path }
+    return callCancellableSessionRead(this.client, '_agnes/v1/session.workspace.read', params, signal)
   }
 
   setPreset(preset: string): Promise<EffectiveFromResult> {

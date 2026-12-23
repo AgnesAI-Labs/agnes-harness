@@ -426,61 +426,79 @@ it('ends the stream of a handle without a workspace that the daemon no longer ho
   }
 })
 
-it('cancels a workspace browse during initialization and keeps the handshake for the next selection', async () => {
-  let finish!: (value: unknown) => void
-  let started!: () => void
-  const handshake = new Promise((resolve) => {
-    finish = resolve
-  })
-  const initializing = new Promise<void>((resolve) => {
-    started = resolve
-  })
-  const listing = {
-    path: 'next',
-    observedAt: '2026-01-01T00:00:00.000Z',
-    revision: 'test',
-    gitStatus: 'unavailable',
-    truncated: false,
-    entries: [],
-  }
-  const f = fakeEndpoint({
-    initialize: () => {
-      started()
-      return handshake
-    },
-    '_agnes/v1/session.workspace.browse': () => listing,
-  })
-  const client = createClient({
-    transport: { kind: 'inproc', endpoint: f.endpoint },
-    journal: memoryJournal(),
-    authProviders: providers,
-  })
-  try {
-    const session = new Session(client, 'workspace')
-    const reason = new Error('selection switched')
-    await expect(session.workspaceBrowse('early', { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
-    expect(f.calls).toEqual([])
-    const controller = new AbortController()
-    const interrupted = expect(session.workspaceBrowse('old', { signal: controller.signal })).rejects.toBe(
-      reason,
-    )
-    await initializing
-    const next = session.workspaceBrowse('next', { signal: new AbortController().signal })
-    controller.abort(reason)
-    await interrupted
-    expect(f.calls.map(({ method }) => method)).toEqual(['initialize'])
-    finish({
-      protocolVersion: 1,
-      agentCapabilities: { _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.browse'] } } },
+it.each([
+  ['workspaceBrowse', 'browse'],
+  ['workspaceList', 'list'],
+  ['workspaceRead', 'read'],
+] as const)(
+  'cancels %s during initialization and keeps the handshake for the next selection',
+  async (invoke, name) => {
+    let finish!: (value: unknown) => void
+    let started!: () => void
+    const handshake = new Promise((resolve) => {
+      finish = resolve
     })
-    await expect(next).resolves.toEqual(listing)
-    expect(f.calls.slice(1)).toEqual([
-      { method: '_agnes/v1/session.workspace.browse', params: { sessionId: 'workspace', path: 'next' } },
-    ])
-  } finally {
-    await client.close()
-  }
-})
+    const initializing = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const listing = {
+      path: 'next',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      revision: 'test',
+      gitStatus: 'unavailable',
+      truncated: false,
+      entries: [],
+    }
+    const method = `_agnes/v1/session.workspace.${name}`
+    const result =
+      name === 'read'
+        ? {
+            path: 'next',
+            revision: listing.revision,
+            observedAt: listing.observedAt,
+            size: 0,
+            binary: false,
+            truncated: false,
+            text: '',
+          }
+        : listing
+    const f = fakeEndpoint({
+      initialize: () => {
+        started()
+        return handshake
+      },
+      [method]: () => result,
+    })
+    const client = createClient({
+      transport: { kind: 'inproc', endpoint: f.endpoint },
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = new Session(client, 'workspace')
+      const reason = new Error('selection switched')
+      await expect(session[invoke]('early', { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+      expect(f.calls).toEqual([])
+      const controller = new AbortController()
+      const interrupted = expect(session[invoke]('old', { signal: controller.signal })).rejects.toBe(reason)
+      await initializing
+      const next = session[invoke]('next', { signal: new AbortController().signal })
+      controller.abort(reason)
+      await interrupted
+      expect(f.calls.map(({ method }) => method)).toEqual(['initialize'])
+      finish({
+        protocolVersion: 1,
+        agentCapabilities: {
+          _meta: { [META_KEY]: { sessionReadCancellation: [`session.workspace.${name}`] } },
+        },
+      })
+      await expect(next).resolves.toEqual(result)
+      expect(f.calls.slice(1)).toEqual([{ method, params: { sessionId: 'workspace', path: 'next' } }])
+    } finally {
+      await client.close()
+    }
+  },
+)
 
 it('handles a failed handshake after a workspace browse is aborted in the same turn', async () => {
   const listing = {

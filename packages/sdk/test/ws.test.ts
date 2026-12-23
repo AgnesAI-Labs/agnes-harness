@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { MAX_FRAME_BYTES, META_KEY, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
-import { WebSocketServer } from 'ws'
+import { type WebSocket, WebSocketServer } from 'ws'
 import { ProtocolViolation, TransportClosed } from '../src/errors.js'
 import { createClient } from '../src/index.node.js'
 import { memoryJournal } from '../src/journal.js'
@@ -32,6 +32,8 @@ async function server() {
 }
 
 const browseMethod = '_agnes/v1/session.workspace.browse'
+const listMethod = '_agnes/v1/session.workspace.list'
+const readMethod = '_agnes/v1/session.workspace.read'
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const browseResult = {
   path: '',
@@ -40,6 +42,19 @@ const browseResult = {
   gitStatus: 'unavailable',
   truncated: false,
   entries: [],
+}
+const readResult = {
+  path: 'A',
+  observedAt: browseResult.observedAt,
+  revision: browseResult.revision,
+  size: 0,
+  binary: false,
+  truncated: false,
+  text: '',
+}
+
+function reply(socket: WebSocket, id: JsonRpcRequest['id'], body: { result: unknown } | { error: unknown }) {
+  socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...body }))
 }
 
 it.each([
@@ -82,96 +97,287 @@ it.each([
   )
 })
 
-it('sends a scoped cancellation for only the abandoned browse in a concurrent A → B → A', async () => {
-  const s = await server()
-  const reads: JsonRpcRequest[] = []
-  const cancellations: JsonRpcRequest[] = []
-  const refused = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
-  let firstSent!: () => void
-  let cancelSent!: () => void
-  const firstReceived = new Promise<void>((resolve) => {
-    firstSent = resolve
-  })
-  const cancelReceived = new Promise<void>((resolve) => {
-    cancelSent = resolve
-  })
-  s.wss.on('connection', (socket) =>
-    socket.on('message', (raw) => {
-      const request = JSON.parse(raw.toString()) as JsonRpcRequest
-      const reply = (id: JsonRpcRequest['id'], body: object) =>
-        socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...body }))
-      if (request.method === 'initialize') {
-        reply(request.id, {
-          result: {
-            protocolVersion: 1,
-            agentCapabilities: {
-              _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.browse'] } },
+it.each([
+  {
+    methods: [browseMethod, browseMethod, browseMethod],
+    calls: ['workspaceBrowse', 'workspaceBrowse', 'workspaceBrowse'],
+  },
+  {
+    methods: [readMethod, listMethod, browseMethod],
+    calls: ['workspaceRead', 'workspaceList', 'workspaceBrowse'],
+  },
+  {
+    methods: [listMethod, browseMethod, readMethod],
+    calls: ['workspaceList', 'workspaceBrowse', 'workspaceRead'],
+  },
+] as const)(
+  'scopes cancellation to the abandoned $calls.0 in a concurrent A → B → A',
+  async ({ methods, calls }) => {
+    const s = await server()
+    const reads: JsonRpcRequest[] = []
+    const cancellations: JsonRpcRequest[] = []
+    const refused = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+    let firstSent!: () => void
+    let cancelSent!: () => void
+    const firstReceived = new Promise<void>((resolve) => {
+      firstSent = resolve
+    })
+    const cancelReceived = new Promise<void>((resolve) => {
+      cancelSent = resolve
+    })
+    s.wss.on('connection', (socket) =>
+      socket.on('message', (raw) => {
+        const request = JSON.parse(raw.toString()) as JsonRpcRequest
+        if (request.method === 'initialize') {
+          reply(socket, request.id, {
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {
+                _meta: {
+                  [META_KEY]: {
+                    sessionReadCancellation: [
+                      ...new Set(methods.map((method) => method.slice('_agnes/v1/'.length))),
+                    ],
+                  },
+                },
+              },
             },
-          },
-        })
-      } else if (request.method === cancelReadMethod) {
-        cancellations.push(request)
-        reply(request.id, { error: refused })
-        cancelSent()
-      } else {
-        reads.push(request)
-        if (reads.length === 1) firstSent()
-        if (reads.length === 3) {
-          for (const read of reads) reply(read.id, { result: browseResult })
+          })
+        } else if (request.method === cancelReadMethod) {
+          cancellations.push(request)
+          reply(socket, request.id, { error: refused })
+          cancelSent()
+        } else {
+          reads.push(request)
+          if (reads.length === 1) firstSent()
+          if (reads.length === 3) {
+            for (const read of reads)
+              reply(
+                socket,
+                read.id,
+                read === reads[0]
+                  ? { error: refused }
+                  : { result: read.method === readMethod ? readResult : browseResult },
+              )
+          }
+          if (reads.length === 4) reply(socket, request.id, { error: refused })
+          if (reads.length === 5)
+            reply(socket, request.id, { result: request.method === readMethod ? readResult : browseResult })
         }
-        if (reads.length === 4) reply(request.id, { error: refused })
-        if (reads.length === 5) reply(request.id, { result: browseResult })
-      }
-    }),
-  )
-  const client = createClient({ transport: { kind: 'ws', url: s.url }, journal: memoryJournal() })
-  cleanup.push(() => client.close())
-  const session = new Session(client, 's')
-  const first = new AbortController()
-  const middle = new AbortController()
-  const last = new AbortController()
-  const rejected = new AbortController()
-  const abandoned = session.workspaceBrowse('A', { signal: first.signal })
-  const reason = { selection: 'B' }
-  const aborted = expect(abandoned).rejects.toBe(reason)
-  await firstReceived
-  const b = session.workspaceBrowse('B', { signal: middle.signal })
-  first.abort(reason)
-  const a = session.workspaceBrowse('A', { signal: last.signal })
-  await aborted
-  first.abort()
-  await expect(Promise.all([b, a])).resolves.toEqual([browseResult, browseResult])
-  const readId = (read: JsonRpcRequest | undefined) =>
-    (read?._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
-  expect(reads).toEqual(
-    ['A', 'B', 'A'].map((path) => ({
-      jsonrpc: '2.0',
-      id: expect.any(Number),
-      method: browseMethod,
-      params: { sessionId: 's', path },
-      _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
-    })),
-  )
-  expect(new Set(reads.map(readId)).size).toBe(3)
-  await cancelReceived
-  middle.abort()
-  last.abort()
-  await expect(session.workspaceBrowse('refused', { signal: rejected.signal })).rejects.toMatchObject({
-    code: refused.code,
-    data: refused.data,
-  })
-  rejected.abort()
-  await expect(session.workspaceBrowse()).resolves.toEqual(browseResult)
-  expect(cancellations).toEqual([
-    {
-      jsonrpc: '2.0',
-      id: expect.any(Number),
-      method: cancelReadMethod,
-      params: { sessionId: 's', requestId: readId(reads[0]) },
-    },
-  ])
-  expect(reads).toHaveLength(5)
-})
+      }),
+    )
+    const client = createClient({ transport: { kind: 'ws', url: s.url }, journal: memoryJournal() })
+    cleanup.push(() => client.close())
+    const session = new Session(client, 's')
+    const first = new AbortController()
+    const middle = new AbortController()
+    const last = new AbortController()
+    const rejected = new AbortController()
+    const abandoned = session[calls[0]]('A', { signal: first.signal })
+    const reason = { selection: 'B' }
+    const aborted = abandoned.catch((error: unknown) => error)
+    await firstReceived
+    const b = session[calls[1]]('B', { signal: middle.signal })
+    first.abort(reason)
+    const a = session[calls[2]]('A', { signal: last.signal })
+    expect(await aborted).toBe(reason)
+    first.abort()
+    const resultFor = (method: string) => (method === readMethod ? readResult : browseResult)
+    await expect(Promise.all([b, a])).resolves.toEqual(methods.slice(1).map(resultFor))
+    const readId = (read: JsonRpcRequest | undefined) =>
+      (read?._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
+    expect(reads).toEqual(
+      ['A', 'B', 'A'].map((path, i) => ({
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: methods[i],
+        params: { sessionId: 's', path },
+        _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+      })),
+    )
+    expect(new Set(reads.map(readId)).size).toBe(3)
+    await cancelReceived
+    middle.abort()
+    last.abort()
+    await expect(session[calls[0]]('refused', { signal: rejected.signal })).rejects.toMatchObject({
+      code: refused.code,
+      data: refused.data,
+    })
+    rejected.abort()
+    await expect(session[calls[0]]('A')).resolves.toEqual(resultFor(methods[0]))
+    expect(reads[4]?._meta).toBeUndefined()
+    expect(cancellations).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: cancelReadMethod,
+        params: { sessionId: 's', requestId: readId(reads[0]) },
+      },
+    ])
+    expect(reads).toHaveLength(5)
+  },
+)
+
+it.each([
+  { advertised: ['session.workspace.browse'], calls: ['workspaceList', 'workspaceRead'] },
+  { advertised: ['session.workspace.browse', 'session.workspace.list'], calls: ['workspaceRead'] },
+  { advertised: ['session.workspace.browse', 'session.workspace.read'], calls: ['workspaceList'] },
+] as const)(
+  'keeps four in-flight slots occupied for reads absent from $advertised',
+  async ({ advertised, calls }) => {
+    const s = await server()
+    const requests: JsonRpcRequest[] = []
+    const waiting: Array<() => void> = []
+    const refused = rpcError('CAPABILITY_DENIED', { sessionId: 's' })
+    let firstBatchReceived!: () => void
+    const firstBatch = new Promise<void>((resolve) => {
+      firstBatchReceived = resolve
+    })
+    let peak = 0
+    s.wss.on('connection', (socket) =>
+      socket.on('message', (raw) => {
+        const request = JSON.parse(raw.toString()) as JsonRpcRequest
+        if (request.method === 'initialize') {
+          reply(socket, request.id, {
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { _meta: { [META_KEY]: { sessionReadCancellation: advertised } } },
+            },
+          })
+          return
+        }
+        if (request.method === 'test/barrier') {
+          reply(socket, request.id, { result: {} })
+          return
+        }
+        requests.push(request)
+        const path = (request.params as { path: string }).path
+        const finish = () => {
+          if (path === '0') reply(socket, request.id, { error: refused })
+          else
+            reply(socket, request.id, {
+              result: { ...(request.method === readMethod ? readResult : browseResult), path },
+            })
+        }
+        if (requests.length <= 4) {
+          waiting.push(finish)
+          peak = Math.max(peak, waiting.length)
+          if (waiting.length === 4) firstBatchReceived()
+        } else {
+          peak = Math.max(peak, waiting.length + 1)
+          finish()
+        }
+      }),
+    )
+    const client = createClient({ transport: { kind: 'ws', url: s.url }, journal: memoryJournal() })
+    cleanup.push(() => client.close())
+    const session = new Session(client, 's')
+    const abort = new AbortController()
+    const settled: Array<unknown> = []
+    const run = async (index: number, options: { signal?: AbortSignal } = {}) => {
+      const invoke = calls[index % calls.length] ?? calls[0]
+      const result = await session[invoke](String(index), options).catch((error: unknown) => error)
+      settled[index] = result
+    }
+    const slots = Array.from({ length: 4 }, async (_, i) => {
+      await run(i, { signal: abort.signal })
+      await run(i + 4)
+    })
+    await firstBatch
+    abort.abort(new Error('selection switched'))
+    await client.call('test/barrier', {})
+    expect(requests).toHaveLength(4)
+    expect(settled).toEqual([])
+    for (const finish of waiting.splice(0)) finish()
+    await Promise.all(slots)
+    expect(peak).toBe(4)
+    expect(settled[0]).toMatchObject({ code: refused.code, data: refused.data })
+    for (let i = 1; i < 8; i++) expect(settled[i]).toMatchObject({ path: String(i) })
+    expect(requests.map(({ method, params, _meta }) => ({ method, params, _meta }))).toEqual(
+      Array.from({ length: 8 }, (_, i) => ({
+        method: calls[i % calls.length] === 'workspaceRead' ? readMethod : listMethod,
+        params: { sessionId: 's', path: String(i) },
+        _meta: undefined,
+      })),
+    )
+  },
+)
+
+it.each([
+  { end: 'deadline', negotiated: false },
+  { end: 'peer disconnect', negotiated: false },
+  { end: 'client close', negotiated: false },
+  { end: 'peer disconnect', negotiated: true },
+] as const)(
+  'settles the file read on $end with cancellation negotiated: $negotiated',
+  async ({ end, negotiated }) => {
+    const s = await server()
+    const reads: JsonRpcRequest[] = []
+    let connections = 0
+    let receive!: (socket: WebSocket) => void
+    const received = new Promise<WebSocket>((resolve) => {
+      receive = resolve
+    })
+    s.wss.on('connection', (socket) => {
+      const supportsRead = ++connections === 1 && negotiated
+      socket.on('message', (raw) => {
+        const request = JSON.parse(raw.toString()) as JsonRpcRequest
+        if (request.method === 'initialize') {
+          reply(socket, request.id, {
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: supportsRead
+                ? { _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.read'] } } }
+                : {},
+            },
+          })
+        } else {
+          reads.push(request)
+          if (reads.length === 1) receive(socket)
+          else reply(socket, request.id, { result: readResult })
+        }
+      })
+    })
+    const client = createClient({
+      transport: { kind: 'ws', url: s.url },
+      journal: memoryJournal(),
+      reconnect: { baseMs: 1, maxMs: 5, jitter: 0 },
+      timeouts: { request: 300 },
+    })
+    cleanup.push(() => client.close())
+    const session = new Session(client, 's')
+    const controller = new AbortController()
+    const result = session
+      .workspaceRead('held', { signal: controller.signal })
+      .catch((error: unknown) => error)
+    const socket = await received
+    if (!negotiated) controller.abort(new Error('selection switched'))
+    if (end === 'deadline') {
+      expect(await result).toMatchObject({ kind: 'request-timeout', method: readMethod, timeoutMs: 300 })
+    } else {
+      if (end === 'peer disconnect') socket.terminate()
+      else await client.close()
+      expect(await result).toBeInstanceOf(TransportClosed)
+    }
+    if (negotiated) controller.abort(new Error('selection switched after disconnect'))
+    if (end !== 'client close')
+      await expect(session.workspaceRead('A', { signal: new AbortController().signal })).resolves.toEqual(
+        readResult,
+      )
+    expect(connections).toBe(end === 'peer disconnect' ? 2 : 1)
+    expect(reads).toEqual(
+      (end === 'client close' ? ['held'] : ['held', 'A']).map((path) => ({
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: readMethod,
+        params: { sessionId: 's', path },
+        ...(negotiated && path === 'held'
+          ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } }
+          : {}),
+      })),
+    )
+  },
+)
 
 it('round-trips text JSON and rejects pending RPC on actual peer termination', async () => {
   const s = await server()

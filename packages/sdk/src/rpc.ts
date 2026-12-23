@@ -205,6 +205,7 @@ export class RpcConnection {
         this.takePending(id)?.reject(error)
       }
       try {
+        if (abortRead && !abortRead.isValid()) throw new TransportClosed({ reason: 'closed' })
         write = transport.send(msg)
         void write.catch(onSendFailure)
         if (abandonedDuringSend) cancelSentRequest()

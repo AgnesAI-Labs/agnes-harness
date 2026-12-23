@@ -839,19 +839,24 @@ export class Client {
     if (this.isClosed) throw new TransportClosed({ reason: 'closed' })
     const readSignal = readSignalFor(o)
     let info: InitializeInfo | undefined
+    let generation: Promise<InitializeInfo> | undefined
     if (!o.skipInit) {
-      let generation: Promise<InitializeInfo>
       do {
         readSignal?.throwIfAborted()
-        generation = this.initialize()
-        info = await (readSignal ? untilAborted(() => generation, readSignal) : generation)
+        const initializing = this.initialize()
+        generation = initializing
+        info = await (readSignal ? untilAborted(() => initializing, readSignal) : initializing)
       } while (generation !== this.initPromise)
       o.checkCapabilities?.(info)
     }
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }
-    const result = await this.conn.request<T>(method, params, readRpcOptions(this, info, o))
+    const result = await this.conn.request<T>(
+      method,
+      params,
+      readRpcOptions(info, o, () => generation === this.initPromise && !this.isClosed),
+    )
     this.checkResult(method, result)
     return result
   }

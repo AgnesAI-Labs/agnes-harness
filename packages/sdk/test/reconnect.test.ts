@@ -94,97 +94,124 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
-  it('uses only the current workspace browse capability and never sends a stale cancellation', async () => {
-    const browse = '_agnes/v1/session.workspace.browse'
-    let started!: () => void
-    const sent = new Promise<void>((resolve) => {
-      started = resolve
-    })
-    const listing = {
-      path: '',
-      observedAt: '2026-01-01T00:00:00.000Z',
-      revision: 'test',
-      gitStatus: 'unavailable',
-      truncated: false,
-      entries: [],
-    }
-    const f = flakyEndpoint({
-      initialize: () => ({
-        ...stockInitResult,
-        agentCapabilities:
-          f.connects === 2
-            ? {}
-            : { _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.browse'] } } },
-      }),
-      [browse]: (params) => {
-        if ((params as { path?: string }).path !== 'pending') return listing
-        started()
-        return new Promise(() => {})
-      },
-    })
-    const frames: { connection: number; request: JsonRpcRequest }[] = []
-    const c = client(f, {
-      transportFactories: {
-        inproc: () => async (handlers) => {
-          const transport = await f.factory(handlers)
-          const connection = f.connects
-          return {
-            ...transport,
-            send(message) {
-              if ('method' in message && 'id' in message && message.method !== 'initialize')
-                frames.push({ connection, request: message })
-              return transport.send(message)
+  it.each([
+    ['workspaceBrowse', 'browse', 'list'],
+    ['workspaceList', 'list', 'read'],
+    ['workspaceRead', 'read', 'browse'],
+  ] as const)(
+    'uses only the current %s capability and never sends a stale cancellation',
+    async (invoke, name, other) => {
+      const method = `_agnes/v1/session.workspace.${name}`
+      let started!: () => void
+      const sent = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const listing = {
+        path: '',
+        observedAt: '2026-01-01T00:00:00.000Z',
+        revision: 'test',
+        gitStatus: 'unavailable',
+        truncated: false,
+        entries: [],
+      }
+      const result =
+        name === 'read'
+          ? {
+              path: 'file',
+              revision: listing.revision,
+              observedAt: listing.observedAt,
+              size: 0,
+              binary: false,
+              truncated: false,
+            }
+          : listing
+      const f = flakyEndpoint({
+        initialize: () => ({
+          ...stockInitResult,
+          agentCapabilities: {
+            _meta: {
+              [META_KEY]: {
+                sessionReadCancellation: [`session.workspace.${f.connects === 2 ? other : name}`],
+              },
             },
-          }
+          },
+        }),
+        [method]: (params) => {
+          if ((params as { path?: string }).path !== 'pending') return result
+          started()
+          return new Promise(() => {})
         },
-      },
-    })
-    const session = new Session(c, 's')
-    await c.initialize()
-    const beforeSend = session.workspaceBrowse('', { signal: new AbortController().signal })
-    f.drop()
-    await expect(beforeSend).resolves.toEqual(listing)
-    expect(frames).toEqual([
-      {
-        connection: 2,
-        request: { jsonrpc: '2.0', id: expect.any(Number), method: browse, params: { sessionId: 's' } },
-      },
-    ])
+      })
+      const frames: { connection: number; request: JsonRpcRequest }[] = []
+      const c = client(f, {
+        transportFactories: {
+          inproc: () => async (handlers) => {
+            const transport = await f.factory(handlers)
+            const connection = f.connects
+            return {
+              ...transport,
+              send(message) {
+                if ('method' in message && 'id' in message && message.method !== 'initialize')
+                  frames.push({ connection, request: message })
+                return transport.send(message)
+              },
+            }
+          },
+        },
+      })
+      const session = new Session(c, 's')
+      await c.initialize()
+      const path = name === 'read' ? 'file' : ''
+      const beforeSend = session[invoke](path, { signal: new AbortController().signal })
+      f.drop()
+      await expect(beforeSend).resolves.toEqual(result)
+      expect(frames).toEqual([
+        {
+          connection: 2,
+          request: {
+            jsonrpc: '2.0',
+            id: expect.any(Number),
+            method,
+            params: { sessionId: 's', ...(path ? { path } : {}) },
+          },
+        },
+      ])
 
-    const restored = () => new Promise((resolve) => c.on('reconnected', resolve))
-    let nextConnection = restored()
-    f.drop()
-    await nextConnection
-    const controller = new AbortController()
-    const pending = session.workspaceBrowse('pending', { signal: controller.signal })
-    const failed = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
-    await sent
-    nextConnection = restored()
-    f.drop()
-    controller.abort()
-    await failed
-    await nextConnection
-    await expect(session.workspaceBrowse('fresh', { signal: new AbortController().signal })).resolves.toEqual(
-      listing,
-    )
-    const meta = { [META_KEY]: { readRequestId: expect.any(String) } }
-    expect(frames.slice(1)).toEqual(
-      [
-        { connection: 3, path: 'pending' },
-        { connection: 4, path: 'fresh' },
-      ].map(({ connection, path }) => ({
-        connection,
-        request: {
-          jsonrpc: '2.0',
-          id: expect.any(Number),
-          method: browse,
-          params: { sessionId: 's', path },
-          _meta: meta,
-        },
-      })),
-    )
-    expect(frames[1]?.request._meta).not.toEqual(frames[2]?.request._meta)
-  })
+      const restored = () => new Promise((resolve) => c.on('reconnected', resolve))
+      let nextConnection = restored()
+      f.drop()
+      await nextConnection
+      const controller = new AbortController()
+      const pending = session[invoke]('pending', { signal: controller.signal })
+      const failed = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+      await sent
+      nextConnection = restored()
+      f.drop()
+      controller.abort()
+      await failed
+      await nextConnection
+      await expect(session[invoke]('fresh', { signal: new AbortController().signal })).resolves.toEqual(
+        result,
+      )
+      const meta = { [META_KEY]: { readRequestId: expect.any(String) } }
+      expect(frames.slice(1)).toEqual(
+        [
+          { connection: 3, path: 'pending' },
+          { connection: 4, path: 'fresh' },
+        ].map(({ connection, path }) => ({
+          connection,
+          request: {
+            jsonrpc: '2.0',
+            id: expect.any(Number),
+            method,
+            params: { sessionId: 's', path },
+            _meta: meta,
+          },
+        })),
+      )
+      expect(frames[1]?.request._meta).not.toEqual(frames[2]?.request._meta)
+    },
+  )
 
   it('rejects an exact lookup if the connection loses support before session.list is sent', async () => {
     let supported = true

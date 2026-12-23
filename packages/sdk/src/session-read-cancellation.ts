@@ -5,9 +5,9 @@ import { TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 
-type CancellableReadMethod = '_agnes/v1/session.workspace.browse'
+type CancellableReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read'}`
 
-// Package-private opt-in. The public call options and Session methods need no new fields.
+// Package-private opt-in. Session methods expose only the signal.
 const sessionReadCancellation = Symbol('sessionReadCancellation')
 type SessionReadCallOptions = CallOptions & {
   [sessionReadCancellation]?: { capability: string; sessionId: string }
@@ -25,8 +25,9 @@ export function callCancellableSessionRead<M extends CancellableReadMethod>(
   client: Client,
   method: M,
   params: AppServerParams<M>,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<AppServerResult<M>> {
+  if (!signal) return client.call<AppServerResult<M>>(method, params)
   const options: SessionReadCallOptions = {
     signal,
     [sessionReadCancellation]: { capability: method.slice('_agnes/v1/'.length), sessionId: params.sessionId },
@@ -57,22 +58,25 @@ export function readSignalFor(options: CallOptions): AbortSignal | undefined {
 }
 
 export function readRpcOptions(
-  client: Client,
   info: InitializeInfo | undefined,
   options: CallOptions,
+  isCurrent: () => boolean,
 ): SessionReadRpcOptions {
   const rpcOptions: SessionReadRpcOptions = transportOptions(options)
   const read = (options as SessionReadCallOptions)[sessionReadCancellation]
   if (!read || !options.signal || !info) return rpcOptions
-  if (client.isClosed) throw new TransportClosed({ reason: 'closed' })
+  if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
   options.signal.throwIfAborted()
-  if (cancellableReads.get(info)?.includes(read.capability)) {
-    const requestId = crypto.randomUUID()
-    rpcOptions.metadata = { [META_KEY]: { readRequestId: requestId } }
-    rpcOptions[abortSessionRead] = {
-      params: { sessionId: read.sessionId, requestId },
-      isValid: () => !client.isClosed,
-    }
+  if (!cancellableReads.get(info)?.includes(read.capability)) {
+    // Legacy list/read callers hold the in-flight slot until the RPC really settles.
+    if (read.capability !== 'session.workspace.browse') delete rpcOptions.signal
+    return rpcOptions
+  }
+  const requestId = crypto.randomUUID()
+  rpcOptions.metadata = { [META_KEY]: { readRequestId: requestId } }
+  rpcOptions[abortSessionRead] = {
+    params: { sessionId: read.sessionId, requestId },
+    isValid: isCurrent,
   }
   return rpcOptions
 }

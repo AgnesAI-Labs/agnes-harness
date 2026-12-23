@@ -21,12 +21,11 @@ export function listSessionWorkspace(
   signal?: AbortSignal,
 ): Promise<SessionWorkspaceListResult> {
   const params = { sessionId, ...(path ? { path } : {}) }
-  if (browse && signal)
-    return callCancellableSessionRead(client, '_agnes/v1/session.workspace.browse', params, signal)
-  return client.call<SessionWorkspaceListResult>(
+  return callCancellableSessionRead(
+    client,
     browse ? '_agnes/v1/session.workspace.browse' : '_agnes/v1/session.workspace.list',
     params,
-    signal ? { signal } : {},
+    signal,
   )
 }
 

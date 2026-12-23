@@ -219,6 +219,29 @@ describe('RpcConnection', () => {
     }
   })
 
+  it('refuses an opted-in read if its handshake is stale at the write', async () => {
+    const sent: JsonRpcMessage[] = []
+    const ft = fakeTransport((message) => {
+      sent.push(message)
+    })
+    const connection = new RpcConnection(ft.factory, { requestTimeoutMs: 1000 })
+    try {
+      await connection.connect()
+      const opts: SessionReadRpcOptions = {
+        signal: new AbortController().signal,
+        [abortSessionRead]: { params: { sessionId: 's', requestId: 'r' }, isValid: () => false },
+      }
+      const result = connection
+        .request('_agnes/v1/session.workspace.list', { sessionId: 's' }, opts)
+        .catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await result).toBeInstanceOf(TransportClosed)
+      expect(sent).toEqual([])
+    } finally {
+      await connection.close()
+    }
+  })
+
   it('answers server requests through the registered handler and rejects unknown ones', async () => {
     const sent: JsonRpcMessage[] = []
     const ft = fakeTransport((msg) => {
