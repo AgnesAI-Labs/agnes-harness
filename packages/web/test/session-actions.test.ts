@@ -3,19 +3,43 @@ import type { PageSessionMeta } from '@agnes/protocol'
 import type { Client } from '@agnes/sdk/browser'
 import { unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { channelBindingsStore, registerChannelCaller } from '../src/channels/draft-channel-state.js'
 import { renderSessionNavigation, renderWorkspaceOptions } from '../src/navigation.js'
 import { createSessionActions, forkTitle } from '../src/session-actions.js'
 import { enT, zhT } from './helpers/locale.js'
 
 const controllers: ReturnType<typeof createSessionActions>[] = []
+let documentLanguage: string | null
+const unexpectedFetches: string[] = []
+const rejectUnexpectedFetch: typeof fetch = async (input, init) => {
+  const url = input instanceof Request ? input.url : String(input)
+  const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+  const body = typeof init?.body === 'string' ? ` ${init.body}` : ''
+  const request = `${method} ${url}${body}`
+  unexpectedFetches.push(request)
+  throw new Error(`Unexpected fetch: ${request}`)
+}
+const fetchFixture = vi.fn(rejectUnexpectedFetch)
+beforeEach(() => {
+  documentLanguage = document.documentElement.getAttribute('lang')
+  fetchFixture.mockReset().mockImplementation(rejectUnexpectedFetch)
+  vi.stubGlobal('fetch', fetchFixture)
+})
 afterEach(() => {
-  for (const controller of controllers.splice(0)) controller.dispose()
-  document.querySelectorAll<HTMLElement>('nav, [data-picker-fixture]').forEach(unmountRegion)
-  document.body.replaceChildren()
-  document.documentElement.lang = 'en'
-  vi.restoreAllMocks()
+  try {
+    for (const controller of controllers.splice(0)) controller.dispose()
+    document.querySelectorAll<HTMLElement>('nav, [data-picker-fixture]').forEach(unmountRegion)
+    document.body.replaceChildren()
+    // The UI can catch fetch rejections, so assert the blocked requests after unmounting.
+    expect(unexpectedFetches.splice(0), 'Unexpected requests blocked by the fetch fixture').toEqual([])
+  } finally {
+    if (documentLanguage === null) document.documentElement.removeAttribute('lang')
+    else document.documentElement.setAttribute('lang', documentLanguage)
+    unexpectedFetches.length = 0
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  }
 })
 const row = (id: string, archived = false) => ({
   sessionId: id,
@@ -365,12 +389,34 @@ it.each([
 
 it('shows the Host runtime descriptor in the session menu dialog, with pending and restart notes', async () => {
   document.documentElement.lang = 'zh-CN'
+  fetchFixture.mockImplementationOnce(async (input, init) => {
+    if (input !== '/api/client-modules/service' || init?.method !== 'POST' || typeof init.body !== 'string') {
+      return rejectUnexpectedFetch(input, init)
+    }
+    try {
+      expect(JSON.parse(init.body)).toEqual({
+        rowId: 'web:builtin:agnes/heads-up',
+        sessionId: 's',
+        service: 'headsup.read',
+        input: {},
+      })
+    } catch {
+      return rejectUnexpectedFetch(input, init)
+    }
+    return Response.json({ output: { enabled: false } })
+  })
   const { actions, session, call, trigger } = setup((key, values) =>
     (document.documentElement.lang === 'en' ? enT : zhT)(key, values),
   )
   await actions.act('runtime', 's', '名称', trigger)
   await vi.waitFor(() => expect(document.querySelector('[data-session-runtime="s"]')).not.toBeNull())
   expect(session.runtime).toHaveBeenCalledWith('s')
+  await vi.waitFor(() => {
+    const headsUp = document.querySelector<HTMLButtonElement>(
+      '[data-testid="session-runtime-heads-up"] [role="switch"]',
+    )
+    expect(headsUp?.disabled).toBe(false)
+  })
   await vi.waitFor(() => expect(document.querySelector('[data-testid="session-schedules"]')).not.toBeNull())
   expect(call).toHaveBeenCalledWith('_agnes/v1/schedules.list', { scope: 'session', sessionKey: 's' })
   const text = document.querySelector('[data-session-runtime="s"]')?.textContent ?? ''
