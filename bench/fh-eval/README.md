@@ -151,6 +151,19 @@ must say so.
 
 Neither text has been measured on tasks outside the leaderboard's set.
 
+## A note the trajectory does not show
+
+When a run has a time limit (`--timeout`), AGH adds a short note to each request made in the last 60
+seconds: the time used, the time left, and that the turn should end once the result works and its
+check passes. The note goes out with the request only. It is not written to the session ledger or to
+the output log, so it does not appear in the trajectory. The notes at 50%, 75% and 90% of the limit
+are separate and are recorded.
+
+This is default product behavior, not a change made for the evaluation. It depends on the clock alone
+and is the same for every task (`packages/core/src/execution/turn/turn-limits.ts`). `fh-std-l2-dc2`
+and `fh-std-l2-dc2-fi` leave it on; the `no-turn-time-note` switch turns it off. A submission should
+say that this note exists.
+
 Each arm uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
 `presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
 preset read that arm's settings.
