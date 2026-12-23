@@ -114,7 +114,6 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     renderRegion(host, <ChangesPanel context={context} />)
     await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=changed-file]')).toHaveLength(3))
     expect(host.querySelector('[data-testid=changes-summary]')?.textContent).toBe('3 个文件 · +446 −18')
-    // The open panel shares what it read with its tab count.
     expect(changesCount.read(context)).toBe(3)
     const [first, second, third] = [...host.querySelectorAll<HTMLElement>('[data-testid=changed-file]')]
     expect(first?.querySelector('.workbench-file-type')?.textContent).toBe('HTML')
@@ -516,7 +515,6 @@ it('keeps the changes badge bound to its session, workspace and subscribed water
     await vi.waitFor(() => expect(changesCount.read(context(b))).toBe(2))
     expect(workspaceChanges.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
     stale.finish(7)
-    changesCount.set({ session: a, root: '/synthetic', upto: 1 }, 8)
     expect(changesCount.read(context(b))).toBe(2)
     expect(changesCount.read(context(a))).toBeUndefined()
     await vi.waitFor(() => expect(changesCount.read(context(a))).toBe(1))
@@ -536,23 +534,18 @@ it('keeps the changes badge bound to its session, workspace and subscribed water
     stop = changesCount.subscribe(updated)
     await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(4))
     canceled.finish(9)
-    changesCount.set({ session: a, root: '/synthetic', upto: 1 }, 8)
     expect(changesCount.read(context(a, 2))).toBeUndefined()
     reopened.finish(3)
     await vi.waitFor(() => expect(changesCount.read(context(a, 2))).toBe(3))
 
     expect(changesCount.read(context(a, 2, '/moved'))).toBeUndefined()
     await vi.waitFor(() => expect(changesCount.read(context(a, 2, '/moved'))).toBe(1))
-    changesCount.set({ session: a, root: '/synthetic', upto: 2 }, 8)
-    expect(changesCount.read(context(a, 2, '/moved'))).toBe(1)
-    changesCount.set({ session: a, root: '/moved', upto: 2 }, 4)
-    expect(changesCount.read(context(a, 2, '/moved'))).toBe(4)
     expect(workspaceChanges).toHaveBeenCalledTimes(5)
 
     const hidden = delayed()
     workspaceChanges.mockImplementationOnce(() => hidden.result)
     const latest = context(a, 3, '/moved')
-    expect(changesCount.read(latest)).toBe(4)
+    expect(changesCount.read(latest)).toBe(1)
     await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(6))
     visibility.mockReturnValue('hidden')
     document.dispatchEvent(new Event('visibilitychange'))
@@ -562,14 +555,14 @@ it('keeps the changes badge bound to its session, workspace and subscribed water
     workspaceChanges.mockRejectedValueOnce(new Error('Read refused'))
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(7))
-    expect(changesCount.read(latest)).toBe(4)
+    expect(changesCount.read(latest)).toBe(1)
     await Promise.resolve()
     expect(workspaceChanges).toHaveBeenCalledTimes(7)
 
     const detached = delayed()
     workspaceChanges.mockImplementationOnce(() => detached.result)
     const later = context(a, 4, '/moved')
-    expect(changesCount.read(later)).toBe(4)
+    expect(changesCount.read(later)).toBe(1)
     await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(8))
     expect(changesCount.read({ t: later.t, data: {} })).toBeUndefined()
     await vi.waitFor(() => expect(workspaceChanges.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true))
@@ -583,7 +576,7 @@ it('keeps the changes badge bound to its session, workspace and subscribed water
   }
 })
 
-it('keeps the detail poll across ledger updates and publishes a count only for its starting watermark', async () => {
+it('keeps the detail poll across ledger updates and isolates the badge from filtered refreshes', async () => {
   const file = change({ path: 'detail.ts' })
   const snapshot = (count: number) => ({
     files: Array.from({ length: count }, (_, index) => change({ path: `file-${index}.ts` })),
@@ -595,13 +588,17 @@ it('keeps the detail poll across ledger updates and publishes a count only for i
   })
   let badgeCount = 1
   const detail = vi.fn(async () => oldDetail)
-  const workspaceChanges = vi.fn(async ({ path }: { path?: string }) =>
-    path ? detail() : snapshot(badgeCount),
-  )
-  const session = { id: 'detail-watermark', workspaceChanges } as unknown as Session
+  const workspaceChanges = vi.fn(async (_input: { path?: string }) => detail())
+  const workspaceChangeSummary = vi.fn(async (_mode: string, _options?: { signal?: AbortSignal }) => ({
+    mode: 'count',
+    count: badgeCount,
+    truncated: false,
+    unrecorded: false,
+  }))
+  const session = { id: 'detail-watermark', workspaceChanges, workspaceChangeSummary } as unknown as Session
   const host = document.body.appendChild(document.createElement('div'))
   const t = (key: string) => key
-  const selection = { sessionId: session.id, path: file.path }
+  const selection = { sessionId: session.id, path: file.path, revision: hash('a') }
   const context = (upto: number) => ({ t, selection, data: { session, timeline: { upto } } })
   const render = (upto: number) =>
     act(async () => {
@@ -612,6 +609,11 @@ it('keeps the detail poll across ledger updates and publishes a count only for i
   try {
     await render(1)
     expect(detail).toHaveBeenCalledTimes(1)
+    expect(workspaceChangeSummary).toHaveBeenCalledWith('count', { signal: expect.any(AbortSignal) })
+    expect(workspaceChanges).toHaveBeenCalledWith(
+      { path: file.path, expectedRevision: selection.revision, scope: 'session' },
+      { signal: expect.any(AbortSignal) },
+    )
     for (const upto of [2, 3, 4]) {
       badgeCount = upto
       await render(upto)
@@ -625,7 +627,8 @@ it('keeps the detail poll across ledger updates and publishes a count only for i
     detail.mockResolvedValueOnce(snapshot(5))
     await act(async () => host.querySelector<HTMLElement>('[data-testid=changes-refresh]')?.click())
     expect(detail).toHaveBeenCalledTimes(2)
-    expect(changesCount.read(context(4))).toBe(5)
+    expect(changesCount.read(context(4))).toBe(4)
+    expect(workspaceChangeSummary).toHaveBeenCalledTimes(4)
   } finally {
     await act(async () => unmountRegion(host))
     stop()

@@ -38,7 +38,7 @@ export function workbenchSessionView(session: Session): Session {
   return view
 }
 
-/** Only FilesPanel consumes the read scope. Requests still use the Session it received. */
+/** Workbench readers observe the scope while sending requests through the Session they received. */
 export function fileReadScope(session: Session | undefined): FileReadScope {
   return (session && panelScopes.get(session)) ?? observeScope(session)
 }

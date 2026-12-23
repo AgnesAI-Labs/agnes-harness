@@ -5,6 +5,8 @@ import {
   type SessionWorkspaceEntry as Entry,
   META_KEY,
   rpcError,
+  type SessionWorkspaceChangeSummaryResult,
+  type SessionWorkspaceChangesResult,
   type SessionWorkspaceReadResult,
 } from '@agnes/protocol'
 import {
@@ -21,7 +23,7 @@ import { HTML_PREVIEW_FRAME } from '@agnes/web-ui/conversation'
 import type { Window as HappyWindow } from 'happy-dom'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ReviewFileAction } from '../src/workbench/changes-panel.js'
+import { ChangesPanel, ReviewFileAction } from '../src/workbench/changes-panel.js'
 import { workbenchSessionView } from '../src/workbench/file-read-scope.js'
 import { fileType, formatSize, renderedKind } from '../src/workbench/file-types.js'
 import {
@@ -33,6 +35,7 @@ import {
   WRAP_KEY,
 } from '../src/workbench/files-panel.js'
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
+import { changesCount } from '../src/workbench/tab-counts.js'
 import { act } from './workbench-act.js'
 
 const TEXT: Record<string, string> = {
@@ -895,16 +898,26 @@ describe('separate folder and file read results', () => {
     const a = fakeSession()
     const b = fakeSession()
     const requests: { signal?: AbortSignal; finish: (kind?: string) => void }[] = []
-    for (const session of [a, b])
-      session.workspaceChanges?.mockImplementation((_input, options?: { signal?: AbortSignal }) => {
-        return new Promise((resolve, reject) => {
+    for (const session of [a, b]) {
+      session.workspaceChangeSummary = vi.fn<Session['workspaceChangeSummary']>((mode, options) => {
+        if (mode !== 'marks') throw new Error(`Unexpected summary mode ${mode}`)
+        return new Promise<SessionWorkspaceChangeSummaryResult>((resolve, reject) => {
           requests.push({
             ...(options?.signal ? { signal: options.signal } : {}),
             finish: (kind) =>
-              kind ? resolve({ files: [{ path: 'main.ts', kind }] }) : reject(new Error('Access denied')),
+              kind === 'added' || kind === 'modified'
+                ? resolve({
+                    mode,
+                    count: 1,
+                    truncated: false,
+                    unrecorded: true,
+                    files: [{ path: 'main.ts', kind, added: 0, removed: 0 }],
+                  })
+                : reject(new Error('Access denied')),
           })
         })
       })
+    }
     host.id = 'files-header'
     const render = (session: Session, path = '/w', panelVisible = true, upto = 1) =>
       act(async () => {
@@ -932,6 +945,8 @@ describe('separate folder and file read results', () => {
     await finish(1, 'modified')
     await finish(0, 'modified')
     expect(badge()).toContain('A')
+    expect(a.workspaceChanges).not.toHaveBeenCalled()
+    expect(b.workspaceChanges).not.toHaveBeenCalled()
     await render(a, '/moved')
     expect(badge()).toBeUndefined()
     const refresh = () => act(async () => click('button[aria-label="Refresh workspace files"]'))
@@ -1142,7 +1157,7 @@ describe('conditional file previews', () => {
     return { promise, resolve, reject }
   }
 
-  async function setup({ conditional = true, cancellable = true } = {}) {
+  async function setup({ conditional = true, cancellable = true, changeSummary = false } = {}) {
     const full = vi.fn<
       (_params: unknown) => SessionWorkspaceReadResult | Promise<SessionWorkspaceReadResult>
     >(() => file)
@@ -1155,7 +1170,10 @@ describe('conditional file previews', () => {
         _meta: {
           [META_KEY]: {
             workspaceReadIfChanged: conditional,
-            sessionReadCancellation: cancellable ? ['session.workspace.read'] : [],
+            workspaceChangeSummary: changeSummary,
+            sessionReadCancellation: cancellable
+              ? ['session.workspace.read', 'session.workspace.changes']
+              : [],
           },
         },
       },
@@ -1210,7 +1228,8 @@ describe('conditional file previews', () => {
     const folderSession = fakeSession()
     function makeSession(session = new Session(client, 's', '/w')) {
       vi.spyOn(session, 'workspaceList').mockImplementation(folderSession.workspaceList)
-      vi.spyOn(session, 'workspaceChanges').mockImplementation(folderSession.workspaceChanges)
+      if (!changeSummary)
+        vi.spyOn(session, 'workspaceChanges').mockImplementation(folderSession.workspaceChanges)
       const read = vi.spyOn(session, 'workspaceRead')
       const readIfChanged = vi.spyOn(session, 'workspaceReadIfChanged')
       return { session, read, readIfChanged }
@@ -1227,6 +1246,7 @@ describe('conditional file previews', () => {
       attach,
       prompt,
       drop: () => disconnect(),
+      handlers,
       makeSession,
       ...makeSession(session),
     }
@@ -1258,6 +1278,291 @@ describe('conditional file previews', () => {
     await vi.waitFor(() => expect(q(`[data-path="${filePath}"]`)).not.toBeNull())
     await act(async () => click(`[data-path="${filePath}"]`))
   }
+
+  it('uses SDK flights for count, marks and unfiltered detail across Web panel transitions', async () => {
+    const { client, session, handlers, cancel, drop, initialize, makeSession } = await setup({
+      changeSummary: true,
+    })
+    const summaryMethod = '_agnes/v1/session.workspace.changeSummary'
+    const changesMethod = '_agnes/v1/session.workspace.changes'
+    const marks = {
+      mode: 'marks',
+      count: 1,
+      truncated: true,
+      unrecorded: true,
+      files: [{ path, kind: 'modified' }],
+    }
+    const pending = deferred<unknown>()
+    const summary = vi.fn((params: unknown): unknown =>
+      (params as { mode: string }).mode === 'count'
+        ? { mode: 'count', count: 1, truncated: true, unrecorded: true }
+        : marks,
+    )
+    const empty = {
+      scope: 'session',
+      files: [],
+      revision,
+      observedAt: file.observedAt,
+      fromSeq: 1,
+      toSeq: 1,
+      turn: null,
+      truncated: false,
+      unrecorded: true,
+    }
+    const fullPending = deferred<unknown>()
+    const detail = vi.fn((_params: unknown) => fullPending.promise)
+    handlers.set(summaryMethod, summary)
+    handlers.set(changesMethod, detail)
+    const view = workbenchSessionView(session)
+    const t = createCatalogTranslator(workbenchLocaleCatalog, 'en')
+    let active = view
+    const context = (upto: number) => ({ t, data: { session: active, timeline: { upto } } })
+    const badge = (upto: number) => changesCount.read(context(upto))
+    const render = (upto: number, panel?: 'files' | 'changes') =>
+      act(async () => {
+        badge(upto)
+        renderRegion(
+          host,
+          panel === 'files' ? (
+            <FilesPanel context={context(upto)} />
+          ) : panel === 'changes' ? (
+            <ChangesPanel context={context(upto)} />
+          ) : null,
+        )
+      })
+    const stop = changesCount.subscribe(() => {})
+    try {
+      await render(1)
+      await vi.waitFor(() => expect(badge(1)).toBe(1))
+      expect(summary.mock.calls).toEqual([[{ sessionId: 's', mode: 'count' }]])
+      expect(detail).not.toHaveBeenCalled()
+
+      await render(1, 'files')
+      expect(q('[data-testid="file-change-badge"]')?.textContent).toContain('M')
+      expect(summary.mock.calls.at(-1)).toEqual([{ sessionId: 's', mode: 'marks' }])
+
+      summary.mockReturnValueOnce(pending.promise)
+      await render(2, 'files')
+      expect(summary.mock.calls.map(([params]) => params)).toEqual([
+        { sessionId: 's', mode: 'count' },
+        { sessionId: 's', mode: 'marks' },
+        { sessionId: 's', mode: 'marks' },
+      ])
+      await render(2)
+      expect(cancel).not.toHaveBeenCalled() // The badge still consumes the marks flight.
+      session.onNotification('session/update', { sessionId: session.id })
+      await render(3, 'changes')
+      expect(detail).toHaveBeenCalledExactlyOnceWith({ sessionId: 's', scope: 'session' })
+      expect(summary).toHaveBeenCalledTimes(3)
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
+      await act(async () => pending.resolve(marks))
+      await act(async () => fullPending.resolve(empty))
+      expect(badge(3)).toBe(0)
+      expect(q('[data-testid=changes-summary]')?.textContent).toContain('0')
+
+      await render(3)
+      await act(async () => {
+        drop()
+        await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(2))
+        await vi.waitFor(() => expect(session.client.connectionState).toBe('connected'))
+      })
+      await vi.waitFor(() => expect(badge(3)).toBe(1))
+      expect(summary.mock.calls.at(-1)).toEqual([{ sessionId: 's', mode: 'count' }])
+      expect(summary).toHaveBeenCalledTimes(4)
+
+      summary.mockImplementationOnce(() => {
+        throw rpcError('CAPABILITY_DENIED')
+      })
+      await render(4)
+      await vi.waitFor(() => expect(badge(4)).toBeUndefined())
+      summary.mockReturnValueOnce(marks)
+      await render(5)
+      expect(badge(5)).toBeUndefined()
+      expect(summary).toHaveBeenCalledTimes(6)
+      expect(detail).toHaveBeenCalledTimes(1)
+
+      active = workbenchSessionView(makeSession().session)
+      expect(active.attached).toBe(false)
+      await render(5, 'files')
+      expect(summary.mock.calls.slice(6)).toEqual(
+        expect.arrayContaining([[{ sessionId: 's', mode: 'count' }], [{ sessionId: 's', mode: 'marks' }]]),
+      )
+      expect(summary).toHaveBeenCalledTimes(8)
+
+      active = view
+      await render(5)
+      await vi.waitFor(() => expect(badge(5)).toBe(1))
+      initialize.mockImplementationOnce(() => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          _meta: {
+            [META_KEY]: {
+              workspaceReadIfChanged: false,
+              workspaceChangeSummary: false,
+              sessionReadCancellation: [],
+            },
+          },
+        },
+      }))
+      await act(async () => {
+        drop()
+        await vi.waitFor(() => expect(initialize).toHaveBeenCalledTimes(3))
+      })
+      await vi.waitFor(() => expect(badge(5)).toBe(0))
+      expect(detail).toHaveBeenCalledTimes(2)
+      expect(summary).toHaveBeenCalledTimes(9)
+    } finally {
+      pending.resolve(marks)
+      fullPending.resolve(empty)
+      stop()
+      await act(async () => unmountRegion(host))
+      await client.close()
+    }
+  })
+
+  it('keeps the badge in sync with fresh unfiltered detail at the same ledger cut', async () => {
+    const { client, session, handlers } = await setup({ changeSummary: true })
+    const view = workbenchSessionView(session)
+    const empty: SessionWorkspaceChangesResult = {
+      scope: 'session',
+      files: [],
+      revision,
+      observedAt: file.observedAt,
+      fromSeq: 1,
+      toSeq: 3,
+      turn: 1,
+      truncated: false,
+      unrecorded: false,
+    }
+    const restored: SessionWorkspaceChangesResult = {
+      ...empty,
+      files: [
+        {
+          path,
+          kind: 'modified',
+          basis: 'session',
+          diffStatus: 'available',
+          freshness: 'current',
+          afterRevision: revision,
+          currentRevision: revision,
+          effects: [
+            {
+              callSeq: 1,
+              receiptSeq: 2,
+              resultSeq: 3,
+              toolUseId: 'write-1',
+              tool: 'write',
+              turn: 1,
+              observedAt: file.observedAt,
+              decisionId: 'allow-write',
+              enforcement: 'full',
+            },
+          ],
+        },
+      ],
+    }
+    const count = { mode: 'count', count: 1, truncated: false, unrecorded: false }
+    const summary = vi.fn<() => unknown>(() => count)
+    const detail = vi.fn<() => unknown>(() => restored)
+    handlers.set('_agnes/v1/session.workspace.changeSummary', summary)
+    handlers.set('_agnes/v1/session.workspace.changes', detail)
+    const t = createCatalogTranslator(workbenchLocaleCatalog, 'en')
+    const context = (upto: number, root = '/w') => ({
+      t,
+      data: { session: view, timeline: { upto }, workspace: { name: 'Work', path: root } },
+    })
+    const badge = (upto = 3) => changesCount.read(context(upto))
+    const render = (
+      upto: number,
+      root?: string,
+      selection?: { sessionId: string; path: string; revision: string },
+    ) => act(async () => renderRegion(host, <ChangesPanel context={{ ...context(upto, root), selection }} />))
+    const refresh = () => act(async () => click('[data-testid=changes-refresh]'))
+    const newer = deferred<SessionWorkspaceChangesResult>()
+    const older = deferred<typeof count>()
+    const canceled = deferred<SessionWorkspaceChangesResult>()
+    const stop = changesCount.subscribe(() => {})
+    try {
+      badge()
+      await vi.waitFor(() => expect(badge()).toBe(1))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await render(3)
+      expect(q('[data-testid=changed-file]')).not.toBeNull()
+
+      detail.mockReturnValueOnce(empty)
+      await refresh()
+      expect(q('[data-testid=changed-file]')).toBeNull()
+      expect(badge()).toBe(0)
+      expect(summary).toHaveBeenCalledTimes(1)
+      expect(detail).toHaveBeenCalledTimes(2)
+
+      await act(async () => vi.advanceTimersByTimeAsync(3000))
+      expect(badge()).toBe(1)
+
+      const changedFile = restored.files[0]
+      if (!changedFile) throw new Error('Missing change fixture')
+      detail.mockReturnValueOnce({ ...empty, selected: { ...changedFile, beforeRevision: revision } })
+      await refresh()
+      expect(badge()).toBe(1)
+      detail.mockReturnValueOnce({ ...empty, scope: 'turn' })
+      await refresh()
+      expect(badge()).toBe(1)
+      detail.mockReturnValueOnce(empty)
+      await act(async () => click('[data-testid=changes-scope-turn]'))
+      expect(badge()).toBe(1)
+      await act(async () => click('[data-testid=changes-scope-session]'))
+      detail.mockImplementationOnce(() => {
+        throw new Error('Read interrupted')
+      })
+      await refresh()
+      expect(badge()).toBe(1)
+      detail.mockImplementationOnce(() => {
+        throw rpcError('CAPABILITY_DENIED')
+      })
+      await refresh()
+      expect(badge()).toBeUndefined()
+      await refresh()
+      expect(badge()).toBe(1)
+
+      detail.mockReturnValueOnce(empty)
+      await render(3, '/w', { sessionId: view.id, path, revision })
+      expect(q('[data-testid=changed-file]')).toBeNull()
+      expect(badge()).toBe(1)
+      await render(3)
+
+      detail.mockReturnValueOnce(empty)
+      await render(3, '/other')
+      expect(q('[data-testid=changed-file]')).toBeNull()
+      expect(badge()).toBe(1)
+
+      summary.mockReturnValueOnce(older.promise)
+      badge(4)
+      await vi.waitFor(() => expect(summary).toHaveBeenCalledTimes(2))
+      detail.mockReturnValueOnce(newer.promise)
+      await render(4)
+      await act(async () => newer.resolve(empty))
+      expect(badge(4)).toBe(0)
+      await act(async () => older.resolve(count))
+      expect(badge(4)).toBe(0)
+      expect(summary).toHaveBeenCalledTimes(2)
+
+      detail.mockReturnValueOnce(canceled.promise)
+      await refresh()
+      detail.mockReturnValueOnce(empty)
+      await refresh()
+      await act(async () => canceled.resolve(restored))
+      expect(q('[data-testid=changed-file]')).toBeNull()
+      expect(badge(4)).toBe(0)
+    } finally {
+      older.resolve(count)
+      newer.resolve(empty)
+      canceled.resolve(restored)
+      stop()
+      await act(async () => unmountRegion(host))
+      vi.useRealTimers()
+      await client.close()
+    }
+  })
 
   it('revalidates empty text on refresh and uses the complete changed result for an equal-length edit', async () => {
     const { client, session, full, verify, initialize } = await setup()

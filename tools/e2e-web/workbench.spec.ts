@@ -12,6 +12,9 @@ import { toolResult } from './sdk.js'
 import { verifyOffPageStartup } from './startup-session.js'
 import { sandboxedSession } from './test/sandbox.js'
 import { chooseWorkspace, fresh, openGoal, turn, workbenchTab } from './ui.js'
+import { verifyWorkspaceChangeSummaries } from './workbench-change-summaries.js'
+
+test('workbench requests change count, marks and full review as needed', verifyWorkspaceChangeSummaries)
 
 async function openWorkbench(page: Page, runtime: Runtime) {
   await page.addInitScript(() => {

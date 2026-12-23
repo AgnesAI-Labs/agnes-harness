@@ -1,4 +1,5 @@
 import type { SessionWorkspaceChangesResult, SessionWorkspaceReadResult } from '@agnes/protocol'
+import { projectWorkspaceChangeSummary } from '@agnes/protocol/workspace-change-summary'
 import { factChainLinks, type UiExtensionContext } from '@agnes/web-client'
 import {
   appServerErrorMessage,
@@ -9,11 +10,12 @@ import {
   Segmented,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
+import { fileReadScope } from './file-read-scope.js'
 import { fileType } from './file-types.js'
-import { changesCount } from './tab-counts.js'
+import { observeChangesCount } from './tab-counts.js'
 import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 import { visiblePoll } from './visible-poll.js'
 
@@ -47,7 +49,12 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
   const { session, mention, timeline, workspace, panelVisible = true } = panelContext(context),
     { t } = context
   const visible = useWorkspaceReadVisibility(panelVisible)
-  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const scopeSource = useMemo(() => fileReadScope(session), [session])
+  const binding = useSyncExternalStore(scopeSource.subscribe, scopeSource.snapshot)
+  const authority = useMemo(
+    () => ({ session, root: workspace?.path, binding }),
+    [session, workspace?.path, binding],
+  )
   const upto = timeline?.upto ?? 0
   const committedUpto = useRef(upto)
   useLayoutEffect(() => {
@@ -80,12 +87,16 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     setOutsideHistory(false)
   }, [path, authority])
   useLayoutEffect(() => {
-    const { session, root } = authority
-    if (!session || !visible) return
+    const { session, root, binding } = authority
+    if (!session || !visible || binding === null || session.closed) return
     const controller = new AbortController()
     const { signal } = controller
+    const isCurrent = () => !signal.aborted && scopeSource.snapshot() === binding
     const read = async () => {
-      const upto = committedUpto.current
+      const count =
+        scope === 'session' && !path && !expectedRevision
+          ? observeChangesCount({ session, root, upto: committedUpto.current, scope: binding }, signal)
+          : undefined
       try {
         const result = await session.workspaceChanges(
           {
@@ -95,18 +106,22 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
           },
           { signal },
         )
-        if (signal.aborted) return
+        if (!isCurrent()) return
         setReview({ authority, snapshot: result, confirmedRefresh: refresh })
-        if (scope === 'session') changesCount.set({ session, root, upto }, result.files.length)
+        if (count) {
+          const summary = projectWorkspaceChangeSummary(result, 'count')
+          if (summary.ok) count.accept(summary.result.count)
+        }
       } catch (cause) {
-        if (signal.aborted) return
+        if (!isCurrent()) return
+        count?.refuse(cause)
         setReview({
           authority,
           error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
         })
         setOutsideHistory(false)
       } finally {
-        if (!signal.aborted) setLoading(false)
+        if (isCurrent()) setLoading(false)
       }
     }
     setLoading(true)
@@ -115,7 +130,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
       stop()
       controller.abort()
     }
-  }, [authority, visible, scope, path, expectedRevision, refresh, t])
+  }, [authority, visible, scope, path, expectedRevision, refresh, scopeSource, t])
   if (!session)
     return (
       <section

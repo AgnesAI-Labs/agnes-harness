@@ -26,6 +26,7 @@ import { fileReadScope } from './file-read-scope.js'
 import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
+import { observeChangesCount } from './tab-counts.js'
 import { useDirectoryListings } from './use-directory-listings.js'
 import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 
@@ -205,9 +206,9 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const [limit, setLimit] = useState(false)
   const [marks, setMarks] = useState<{
     authority: typeof authority
+    scope: symbol | null | undefined
     files: ReadonlyMap<string, SessionChange>
   }>()
-  const changes = marks?.authority === authority ? marks.files : new Map<string, SessionChange>()
   const [refresh, setRefresh] = useState(0)
   const [reread, setReread] = useState(0)
   const [query, setQuery] = useState('')
@@ -241,7 +242,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     const saved = readStoredTabs(session.id)
     // The restored tab is highlighted only when its folders are open, so reveal its row as well.
     setExpanded(['', ...treeFolders(saved?.active ?? '')])
-    setMarks(undefined)
     setQuery('')
     setTabs(saved?.tabs ?? [])
     setActive(saved?.active ?? '')
@@ -269,35 +269,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setExpanded((paths) => [...new Set([...paths, ...ancestors])])
     if (requested.directory !== true) openPath(path)
   }, [session, requested])
-  // The A / M marks reuse the review tab's session-scope change list; without it rows carry no mark.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate the change list.
-  useLayoutEffect(() => {
-    if (!readsVisible || !restored || typeof authority.session?.workspaceChanges !== 'function') return
-    const controller = new AbortController()
-    const { signal } = controller
-    void authority.session
-      .workspaceChanges({ scope: 'session' }, { signal })
-      .then((result) => {
-        if (!signal.aborted)
-          setMarks({
-            authority,
-            files: new Map(
-              result.files.map(({ path, kind, added, removed }) => [
-                path,
-                {
-                  kind,
-                  ...(added === undefined ? {} : { added }),
-                  ...(removed === undefined ? {} : { removed }),
-                },
-              ]),
-            ),
-          })
-      })
-      .catch(() => {
-        if (!signal.aborted) setMarks(undefined)
-      })
-    return () => controller.abort()
-  }, [authority, refresh, version, readsVisible, restored])
   // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
   const read = useMemo(
     () => ({ authority: previewAuthority, path: active, refresh, reread, version, t }),
@@ -311,10 +282,9 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   }>()
   const [retryFor, setRetryFor] = useState<PreviewAuthority>()
   const scopeSource = useMemo(() => fileReadScope(session), [session])
-  const hasTabs = tabs.length > 0
   const subscribeScope = useCallback(
     (changed: () => void) => {
-      if (!session || !hasTabs) return noSubscription()
+      if (!session) return noSubscription()
       return scopeSource.subscribe(() => {
         const next = scopeSource.snapshot()
         const previous = attempt.current
@@ -327,9 +297,57 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
         changed()
       })
     },
-    [session, hasTabs, scopeSource],
+    [session, scopeSource],
   )
   const scope = useSyncExternalStore(subscribeScope, scopeSource.snapshot, noSnapshot)
+  const changes =
+    marks?.authority === authority && marks.scope === scope ? marks.files : new Map<string, SessionChange>()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh requests current marks.
+  useLayoutEffect(() => {
+    if (!readsVisible || !session || session.closed || scope === null) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const isCurrent = () => !signal.aborted && scopeSource.snapshot() === scope
+    const count =
+      typeof session.workspaceChangeSummary === 'function'
+        ? observeChangesCount({ session, root: authority.root, upto: version ?? 0, scope }, signal)
+        : undefined
+    const readMarks = async () => {
+      if (typeof session.workspaceChangeSummary === 'function') {
+        const summary = await session.workspaceChangeSummary('marks', { signal })
+        return summary.mode === 'marks' ? summary : undefined
+      }
+      if (typeof session.workspaceChanges === 'function')
+        return await session.workspaceChanges({ scope: 'session' }, { signal })
+    }
+    void readMarks()
+      .then((result) => {
+        if (!isCurrent()) return
+        setMarks(
+          result && {
+            authority,
+            scope,
+            files: new Map(
+              result.files.map(({ path, kind, added, removed }) => [
+                path,
+                {
+                  kind,
+                  ...(added === undefined ? {} : { added }),
+                  ...(removed === undefined ? {} : { removed }),
+                },
+              ]),
+            ),
+          },
+        )
+        if (result && 'mode' in result) count?.accept(result.count)
+      })
+      .catch((cause) => {
+        if (!isCurrent()) return
+        setMarks(undefined)
+        count?.refuse(cause)
+      })
+    return () => controller.abort()
+  }, [authority, session, scope, scopeSource, refresh, version, readsVisible])
   const savedRecord = records.get(active)
   const record =
     savedRecord?.authority === previewAuthority && savedRecord.scope === scope ? savedRecord : undefined

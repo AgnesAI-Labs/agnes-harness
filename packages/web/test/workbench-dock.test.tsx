@@ -1,7 +1,12 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
 import { Context } from '@agnes/cordis'
-import { META_KEY, rpcError, type SessionWorkspaceReadResult } from '@agnes/protocol'
+import {
+  META_KEY,
+  rpcError,
+  type SessionWorkspaceChangesResult,
+  type SessionWorkspaceReadResult,
+} from '@agnes/protocol'
 import { createClient, memoryJournal, Session } from '@agnes/sdk'
 import { workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
 import {
@@ -647,6 +652,44 @@ it('uses the live SDK binding through Dock while keeping file actions and review
   const cancel = vi.fn(() => ({}))
   const load = vi.fn<() => unknown>(() => ({}))
   const ownerCall = vi.fn(() => ({}))
+  const changes = vi.fn(
+    (_params: unknown): SessionWorkspaceChangesResult => ({
+      scope: 'session',
+      files: [
+        {
+          path,
+          kind: 'modified',
+          basis: 'session',
+          added: 1,
+          removed: 0,
+          diffStatus: 'available',
+          freshness: 'current',
+          afterRevision: revision,
+          currentRevision: revision,
+          effects: [
+            {
+              callSeq: 1,
+              receiptSeq: 2,
+              resultSeq: 3,
+              toolUseId: 'use-write',
+              tool: 'write',
+              turn: 1,
+              observedAt: '2026-10-14T00:00:00Z',
+              decisionId: 'allowed-write',
+              enforcement: 'full',
+            },
+          ],
+        },
+      ],
+      revision,
+      observedAt: '2026-10-14T00:00:00Z',
+      fromSeq: 1,
+      toSeq: 3,
+      turn: 1,
+      truncated: false,
+      unrecorded: false,
+    }),
+  )
   let stopNotifications: () => void = () => {}
   const handlers = {
     initialize: () => ({
@@ -660,6 +703,7 @@ it('uses the live SDK binding through Dock while keeping file actions and review
     'session/new': () => ({ sessionId: id }),
     'session/load': load,
     '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    '_agnes/v1/session.workspace.changes': changes,
     '_agnes/v1/session.workspace.read': full,
     '_agnes/v1/session.workspace.readIfChanged': conditional,
     '_agnes/v1/session.read.cancel': cancel,
@@ -732,30 +776,6 @@ it('uses the live SDK binding through Dock while keeping file actions and review
       observedAt: '2026-10-14T00:00:00Z',
       entries: [path, other].map((name) => ({ name, kind: 'file' })),
     })
-    vi.spyOn(session, 'workspaceChanges').mockResolvedValue({
-      scope: 'session',
-      files: [
-        {
-          path,
-          kind: 'modified',
-          basis: 'session',
-          added: 1,
-          removed: 0,
-          diffStatus: 'available',
-          freshness: 'current',
-          afterRevision: revision,
-          currentRevision: revision,
-          effects: [],
-        },
-      ],
-      revision,
-      observedAt: '2026-10-14T00:00:00Z',
-      fromSeq: 0,
-      toSeq: 0,
-      turn: null,
-      truncated: false,
-      unrecorded: false,
-    })
   }
   let finishLoad: (value: object) => void = () => {}
   let finishRead: (value: unknown) => void = () => {}
@@ -799,6 +819,9 @@ it('uses the live SDK binding through Dock while keeping file actions and review
     await vi.waitFor(() => expect(views.has('review')).toBe(true))
     await assertRestricted('review')
     expect(document.querySelector('[data-testid="file-review"]')).not.toBeNull()
+    expect(changes).toHaveBeenCalledWith({ sessionId: id, scope: 'session' })
+    const count = () => document.querySelector('[data-testid="workbench-tab-count-changed-files"]')
+    expect(count()?.textContent).toBe('1')
 
     const original = preview()
     render(1)
@@ -879,6 +902,23 @@ it('uses the live SDK binding through Dock while keeping file actions and review
     expect(conditional).toHaveBeenCalledTimes(3)
     finishRead({ unchanged: false, file: contents(path, 'Late from previous object') })
     expect(preview()?.textContent).toBe('Different session object')
+
+    const refresh = '[aria-label="Refresh workspace files"]'
+    const fileReview = () => document.querySelector('[data-testid="file-review"]')
+    await vi.waitFor(() => expect(fileReview()).not.toBeNull())
+    expect(count()?.textContent).toBe('1')
+    const changeReads = changes.mock.calls.length
+    const snapshot = changes.mock.results.at(-1)?.value
+    if (!snapshot) throw new Error('Missing changes snapshot')
+    changes.mockReturnValueOnce({ ...snapshot, files: [] })
+    open(refresh)
+    await vi.waitFor(() => expect(fileReview()).toBeNull())
+    expect(count()).toBeNull()
+    expect(changes).toHaveBeenCalledTimes(changeReads + 1)
+    open(refresh)
+    await vi.waitFor(() => expect(count()?.textContent).toBe('1'))
+    expect(fileReview()).not.toBeNull()
+    expect(changes).toHaveBeenCalledTimes(changeReads + 2)
 
     const entries = workbenchPanels.entries()
     replacement = vi.spyOn(workbenchPanels, 'entries').mockReturnValue(
