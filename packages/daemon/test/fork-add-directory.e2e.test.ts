@@ -10,8 +10,16 @@ import {
   type ResolvedProfile,
   sha256hex,
 } from '@agnes/host'
-import { META_KEY, type SessionReferenceSearchResult } from '@agnes/protocol'
-import { createClient, memoryJournal } from '@agnes/sdk'
+import { type ApisListResult, META_KEY, type SessionReferenceSearchResult } from '@agnes/protocol'
+import {
+  createClient,
+  type JsonRpcRequest,
+  memoryJournal,
+  type PermissionOutcome,
+  RpcConnection,
+  TransportClosed,
+  unixTransport,
+} from '@agnes/sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
 import { daemonSocketPaths } from '../src/supervisor/socket-paths.js'
@@ -76,6 +84,28 @@ function configFor(dir: string): DaemonConfig {
   }
 }
 
+async function startFixtureSupervisor(dir: string, workspace: string) {
+  const profile = buildProfile(dir)
+  const profileFile = join(dir, 'profile.json')
+  writeFileSync(profileFile, JSON.stringify(profile))
+  const storage = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
+  const tables = adaptHostTables(storage.tables('@agnes/daemon'))
+  const sup = await startSupervisor({
+    config: configFor(dir),
+    profile,
+    profileDir: join(dir, 'profiles', 'local-dev'),
+    profileFile,
+    workspaceRoot: workspace,
+    jobTables: tables,
+    processIdentity,
+    ...workerSpawnOpts,
+  }).catch((error: unknown) => {
+    storage.close()
+    throw error
+  })
+  return { sup, storage, tables }
+}
+
 it('forks a session into one that can read an added directory, leaving the parent fenced out', async () => {
   const dir = tempDir('agnes-fork-dir-data-')
   const workspace = tempDir('agnes-fork-dir-ws-')
@@ -89,24 +119,10 @@ it('forks a session into one that can read an added directory, leaving the paren
     mkdirSync(join(workspace, 'src', `match-${suffix}`))
     if (n < 21) writeFileSync(join(workspace, 'src', `match-${suffix}.txt`), 'reference')
   }
-  const profile = buildProfile(dir)
-  const profileFile = join(dir, 'profile.json')
-  writeFileSync(profileFile, JSON.stringify(profile))
-  const storage = createSqliteStorage({ file: join(dir, 'sessions.db'), tablesDir: join(dir, 'tables') })
-  const tables = adaptHostTables(storage.tables('@agnes/daemon'))
   process.env.AGNES_FAKE_WORKER_READ = '1'
   process.env.AGNES_FAKE_WORKER_TURNS = '4'
   vi.stubEnv('AGNES_FAKE_WORKER_REFERENCES', '1')
-  const sup = await startSupervisor({
-    config: configFor(dir),
-    profile,
-    profileDir: join(dir, 'profiles', 'local-dev'),
-    profileFile,
-    workspaceRoot: workspace,
-    jobTables: tables,
-    processIdentity,
-    ...workerSpawnOpts,
-  }).finally(() => {
+  const { sup, storage, tables } = await startFixtureSupervisor(dir, workspace).finally(() => {
     delete process.env.AGNES_FAKE_WORKER_READ
     delete process.env.AGNES_FAKE_WORKER_TURNS
   })
@@ -242,6 +258,214 @@ it('forks a session into one that can read an added directory, leaving the paren
     await recovered.close()
     await connected.close()
     await sdk.close()
+    await sup.close()
+    storage.close()
+  }
+}, 120_000)
+
+const browseMethod = '_agnes/v1/session.workspace.browse'
+const cancelReadMethod = '_agnes/v1/session.read.cancel'
+const cancellationMeta = ['agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation']
+const readRefusal = (code: string) => ({ rpc: { message: 'SEMANTIC_REJECTED', data: { code } } })
+const cancelledBrowse = readRefusal('SESSION_READ_CANCELLED')
+const unavailableBrowse = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
+const duplicateBrowse = { rpc: { message: 'INVALID_PARAMS' } }
+
+function observingClient(path: string, clientId: string, onRequest: (request: JsonRpcRequest) => void) {
+  return createClient({
+    transport: localSdkTransport(path),
+    journal: memoryJournal(clientId),
+    transportFactories: {
+      unix: (options) => async (handlers) => {
+        if (options.kind !== 'unix') throw new Error('expected a local transport')
+        const wire = await unixTransport(options)(handlers)
+        return {
+          ...wire,
+          send(message) {
+            const sent = wire.send(message)
+            if ('id' in message && 'method' in message) onRequest(message)
+            return sent
+          },
+        }
+      },
+    },
+  })
+}
+
+it('scopes cancellable workspace browses to a local connection and its admitted worker', async () => {
+  const dir = tempDir('agnes-browse-data-')
+  const workspace = tempDir('agnes-browse-ws-')
+  for (const path of ['A', 'B']) {
+    mkdirSync(join(workspace, path))
+    writeFileSync(join(workspace, path, `${path}.txt`), `file in ${path}`)
+  }
+  vi.stubEnv('AGNES_FAKE_WORKER_PERMISSION', '1')
+  vi.stubEnv('AGNES_FAKE_WORKER_TURNS', '4')
+  const { sup, storage } = await startFixtureSupervisor(dir, workspace)
+  const transport = localSdkTransport(sup.socketPath)
+  const oldFrames: JsonRpcRequest[] = []
+  const old = observingClient(sup.socketPath, 'browse-before-worker', (frame) => oldFrames.push(frame))
+  const abort = new AbortController()
+  const reason = new Error('directory selection changed')
+  let reportCancel!: (frame: JsonRpcRequest) => void
+  const sentCancel = new Promise<JsonRpcRequest>((resolve) => {
+    reportCancel = resolve
+  })
+  const sdkFrames: JsonRpcRequest[] = []
+  const sdk = observingClient(sup.socketPath, 'browse-sdk', (frame) => {
+    if (frame.method === browseMethod) {
+      sdkFrames.push(frame)
+      abort.abort(reason)
+    }
+    if (frame.method === cancelReadMethod) reportCancel(frame)
+  })
+  const openWire = unixTransport(transport)
+  const rpcOptions = { requestTimeoutMs: 10_000 }
+  const localRpc = () => new RpcConnection(openWire, rpcOptions)
+  let closeOnDuplicate = false
+  const first = new RpcConnection(
+    (handlers) =>
+      openWire({
+        ...handlers,
+        onMessage(message) {
+          handlers.onMessage(message)
+          if (closeOnDuplicate && 'error' in message && message.error?.message === 'INVALID_PARAMS')
+            void first.close()
+        },
+      }),
+    rpcOptions,
+  )
+  const second = localRpc()
+  const reconnected = localRpc()
+  const replacement = localRpc()
+  const initialize = async (rpc: RpcConnection) => {
+    await rpc.connect()
+    return rpc.request('initialize', {
+      protocolVersion: 1,
+      _meta: { [META_KEY]: { clientId: 'browse-wire' } },
+    })
+  }
+  const sessionMethods = (apis: ApisListResult) =>
+    apis.families.find(({ name }) => name === 'session')?.methods
+  const listing = (path: string) => ({ path, entries: [{ kind: 'file', name: `${path}.txt` }] })
+  const params = (sessionId: string, path: string) => ({ sessionId, path })
+  const browse = (rpc: RpcConnection, sessionId: string, path: string, requestId: string) =>
+    rpc.request(browseMethod, params(sessionId, path), {
+      metadata: { [META_KEY]: { readRequestId: requestId } },
+    })
+  const cancel = (rpc: RpcConnection, sessionId: string, requestId: string) =>
+    rpc.request(cancelReadMethod, { sessionId, requestId })
+
+  try {
+    expect((await old.initialize()).capabilities).not.toHaveProperty(cancellationMeta.slice(1))
+    const legacySession = await old.session.new({ cwd: workspace })
+    const { id } = legacySession
+    await expect(
+      legacySession.workspaceBrowse('A', { signal: new AbortController().signal }),
+    ).resolves.toMatchObject(listing('A'))
+    expect(oldFrames.filter(({ method }) => method === browseMethod || method === cancelReadMethod)).toEqual([
+      { jsonrpc: '2.0', id: expect.any(Number), method: browseMethod, params: params(id, 'A') },
+    ])
+    expect(sessionMethods(await old.apis())).not.toContain(cancelReadMethod)
+    await expect(old.call(cancelReadMethod, { sessionId: id, requestId: 'A-first' })).rejects.toMatchObject(
+      unavailableBrowse,
+    )
+
+    for (const rpc of [first, second]) {
+      expect(await initialize(rpc)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
+    }
+    expect(sessionMethods(await first.request<ApisListResult>('_agnes/v1/apis.list', {}))).toContain(
+      cancelReadMethod,
+    )
+    const session = await sdk.session.load(id, { cwd: workspace })
+    let approvalReached!: (signal: AbortSignal) => void
+    const approval = new Promise<AbortSignal>((resolve) => {
+      approvalReached = resolve
+    })
+    let allowTurn!: (outcome: PermissionOutcome) => void
+    const permission = new Promise<PermissionOutcome>((resolve) => {
+      allowTurn = resolve
+    })
+    session.onPermissionRequest((_request, { signal }) => {
+      approvalReached(signal)
+      return permission
+    })
+    const turn = session.prompt('run the permission probe')
+    const approvalSignal = await Promise.race([
+      approval,
+      turn.then(() => {
+        throw new Error('user turn settled before requesting permission')
+      }),
+    ])
+
+    // Queue these frames before awaiting any reply. Each return to a directory has a fresh ID.
+    await Promise.all([
+      expect(browse(second, id, 'A', 'A-first')).resolves.toMatchObject(listing('A')),
+      expect(browse(first, id, 'A', 'A-first')).rejects.toMatchObject(cancelledBrowse),
+      expect(browse(first, id, 'B', 'A-first')).rejects.toMatchObject(duplicateBrowse),
+      expect(browse(first, id, 'B', 'B-first')).rejects.toMatchObject(cancelledBrowse),
+      expect(first.request('_agnes/v1/session.workspace.read', params(id, 'B/B.txt'))).resolves.toMatchObject(
+        { path: 'B/B.txt', text: 'file in B' },
+      ),
+      expect(cancel(first, id, 'A-first')).resolves.toEqual({}),
+      expect(browse(first, id, 'A', 'A-return')).resolves.toMatchObject(listing('A')),
+      expect(cancel(first, id, 'B-first')).resolves.toEqual({}),
+      expect(cancel(first, id, 'A-first')).resolves.toEqual({}),
+    ])
+    await expect(cancel(first, id, 'A-first')).resolves.toEqual({})
+
+    await expect(session.workspaceBrowse('B', { signal: abort.signal })).rejects.toBe(reason)
+    const sdkCancel = await sentCancel
+    expect(sdkFrames).toEqual([
+      expect.objectContaining({
+        method: browseMethod,
+        params: params(id, 'B'),
+        _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+      }),
+    ])
+    const sdkMeta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId: string } | undefined
+    expect(sdkCancel.params).toEqual({ sessionId: id, requestId: sdkMeta?.readRequestId })
+
+    expect(approvalSignal.aborted).toBe(false)
+    allowTurn({ verdict: 'allowed-once' })
+    await expect(turn).resolves.toMatchObject({ reason: 'completed' })
+    expect(readFileSync(join(dir, 'permission-dispatched'), 'utf8')).toBe('yes')
+
+    // The duplicate refusal confirms admission. Close as it arrives, before dispatching any later reply.
+    closeOnDuplicate = true
+    await Promise.all([
+      expect(browse(first, id, 'B', 'disconnect')).rejects.toBeInstanceOf(TransportClosed),
+      expect(browse(first, id, 'B', 'disconnect')).rejects.toMatchObject(duplicateBrowse),
+    ])
+    await first.close()
+    await expect(browse(second, id, 'B', 'disconnect')).resolves.toMatchObject(listing('B'))
+    expect(await initialize(reconnected)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
+    await expect(browse(reconnected, id, 'B', 'disconnect')).resolves.toMatchObject(listing('B'))
+
+    expect(sup.retireSharedWorkerNow()).toBe(true)
+    // Reopen the same durable session before comparing the old and replacement handshakes.
+    await sdk.session.load(id, { cwd: workspace })
+    expect(await initialize(replacement)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
+    expect(sessionMethods(await second.request<ApisListResult>('_agnes/v1/apis.list', {}))).not.toContain(
+      cancelReadMethod,
+    )
+    await expect(browse(second, id, 'A', 'old-worker')).rejects.toMatchObject(unavailableBrowse)
+    await expect(cancel(second, id, 'old-worker')).rejects.toMatchObject(unavailableBrowse)
+    await expect(second.request(browseMethod, params(id, 'A'))).resolves.toMatchObject(listing('A'))
+    await Promise.all([
+      expect(browse(replacement, id, 'A', 'old-worker')).rejects.toMatchObject(cancelledBrowse),
+      expect(cancel(replacement, id, 'old-worker')).resolves.toEqual({}),
+      expect(browse(replacement, id, 'B', 'new-worker')).resolves.toMatchObject(listing('B')),
+    ])
+  } finally {
+    await Promise.all([
+      first.close(),
+      second.close(),
+      reconnected.close(),
+      replacement.close(),
+      sdk.close(),
+      old.close(),
+    ])
     await sup.close()
     storage.close()
   }
