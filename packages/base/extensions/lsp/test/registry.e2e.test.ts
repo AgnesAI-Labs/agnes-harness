@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createEditTool } from '../../tools-core/src/tools/edit.js'
 import { createWriteTool } from '../../tools-core/src/tools/write.js'
 import { LspSessions } from '../src/registry.js'
+import { createLspDiagnosticsTool } from '../src/tool.js'
 import { fakeInstall, lspContext, sandboxHarness, sleep } from './harness.js'
 
 const BAD = 'const x = BAD\n'
@@ -115,7 +116,7 @@ describe('automatic diagnostics', () => {
     },
   )
 
-  it('waits for the version it sent, not for a stale publish', async () => {
+  it('waits for a usable publish for the current text after stale and malformed publishes', async () => {
     const lsp = setup({ 'typescript-language-server': ['--stale'] })
     const ctx = lspContext(harness)
     await until(() => lsp.diagnosticsFor(ctx, TS, BAD))
@@ -135,8 +136,8 @@ describe('automatic diagnostics', () => {
     expect(Date.now() - started).toBeLessThan(500)
   })
 
-  it('uses pull diagnostics when the server offers them', async () => {
-    const lsp = setup({ 'typescript-language-server': ['--pull'] })
+  it('uses pull diagnostics and answers each configuration item when the server asks', async () => {
+    const lsp = setup({ 'typescript-language-server': ['--pull', '--check-configuration'] })
     const ctx = lspContext(harness)
     await until(() => lsp.diagnosticsFor(ctx, TS, BAD))
     expect(await lsp.diagnosticsFor(ctx, TS, 'a\nBAD\n')).toContain('2:1 bad word on line 2')
@@ -413,5 +414,66 @@ describe('lsp_diagnostics path', () => {
     expect((await lsp.check(child, ['a.ts']))[0]?.diags).toHaveLength(1)
     const [remote] = await lsp.check(lspContext(undefined, { 'a.ts': BAD }), ['a.ts'])
     expect(remote?.note).toMatch(/need a local sandbox/)
+  })
+
+  describe.each(['push', 'pull'])('%s diagnostic validation', (mode) => {
+    const range = { start: { line: 1, character: 2 }, end: { line: 1, character: 3 } }
+    const diagnostic = { range, message: 'recovered error', source: 'fake', code: 42, tags: [1] }
+    const recovered = '1 error, 0 warnings in 1 file\na.ts:\n  2:3 error recovered error (fake 42)'
+
+    function openDiagnostics(items: unknown) {
+      const flags = mode === 'pull' ? ['--diagnostic-json', '--pull'] : ['--diagnostic-json']
+      const lsp = setup({ 'typescript-language-server': flags }, { toolWaitMs: 200 })
+      const ctx = lspContext(harness, { 'a.ts': JSON.stringify(items) })
+      const tool = createLspDiagnosticsTool(lsp)
+      return {
+        ctx,
+        run: async () => (await tool.execute({ paths: ['a.ts'], severity: 'all' }, ctx)).content,
+      }
+    }
+
+    it.each([
+      ['null entry', null],
+      ['empty object', {}],
+      ['missing start', { ...diagnostic, range: { end: range.end } }],
+      ['missing end', { ...diagnostic, range: { start: range.start } }],
+      ['missing start character', { ...diagnostic, range: { ...range, start: { line: 1 } } }],
+      ['invalid end coordinate', { ...diagnostic, range: { ...range, end: { ...range.end, line: -1 } } }],
+      ['non-string message', { ...diagnostic, message: 42 }],
+      ['invalid severity', { ...diagnostic, severity: 5 }],
+      ['non-string source', { ...diagnostic, source: false }],
+      ['invalid code', { ...diagnostic, code: {} }],
+    ])('reports a batch containing only %s as unchecked and accepts a later valid batch', async (_, item) => {
+      const { ctx, run } = openDiagnostics([item])
+      expect(await run()).toEqual([
+        {
+          type: 'text',
+          text: '0 errors, 0 warnings in 1 file\na.ts: not checked - the language server did not answer in time; try again',
+        },
+      ])
+      const write = (items: unknown) => ctx.fs.write(TS, new TextEncoder().encode(JSON.stringify(items)))
+      await write([diagnostic])
+      expect(await run()).toEqual([{ type: 'text', text: recovered }])
+      await write([])
+      expect(await run()).toEqual([
+        { type: 'text', text: '0 errors, 0 warnings in 1 file\na.ts: no diagnostics' },
+      ])
+    })
+
+    it('keeps and formats valid diagnostics from a mixed batch', async () => {
+      const { run } = openDiagnostics([
+        null,
+        diagnostic,
+        { ...diagnostic, message: 'a warning', severity: 2, code: 'W1' },
+        { ...diagnostic, message: 'invalid source', source: [] },
+        {},
+      ])
+      expect(await run()).toEqual([
+        {
+          type: 'text',
+          text: '1 error, 1 warning in 1 file\na.ts:\n  2:3 error recovered error (fake 42)\n  2:3 warning a warning (fake W1)',
+        },
+      ])
+    })
   })
 })
