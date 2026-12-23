@@ -8,7 +8,7 @@ import {
   SessionPrincipalOwnershipIndex,
 } from '@agnes/daemon-foundation/storage/session-ownership'
 import { withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
-import { sessionKey as canonicalSessionKey } from '@agnes/host'
+import { sessionKey as canonicalSessionKey, SCAN_PAGE_MAX } from '@agnes/host'
 import { type EventEnvelope, META_KEY, rpcError, type UITimeline } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
@@ -46,7 +46,7 @@ function deferredStep() {
   return { done, release }
 }
 
-function historyOwnerRpc() {
+function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
   const sessionId = 'attached-history'
   const principal = 'local'
   const clock = () => 0
@@ -55,6 +55,7 @@ function historyOwnerRpc() {
   ownership.activateNew(sessionId, principal)
   const connectors: LocalEndpoint[] = []
   const state = {
+    lastSeq,
     stamp: Symbol() as symbol | undefined,
     binding: Symbol() as symbol | undefined,
   }
@@ -64,15 +65,14 @@ function historyOwnerRpc() {
     seq: index + 1,
     content: [{ type: 'text', text: `history ${index}` }],
   })
-  const lastSeq = 12
-  const timeline: UITimeline = {
+  const timeline = (): UITimeline => ({
     sessionId,
     generation: 1,
-    upto: lastSeq,
+    upto: state.lastSeq,
     opState: null,
     nodes: [node(11)],
     turns: [],
-  }
+  })
   const page = (cut: number, beforeIndex: number) => ({
     sessionId,
     cut,
@@ -88,9 +88,16 @@ function historyOwnerRpc() {
   )
   const scan = vi.fn(async (): Promise<EventEnvelope[]> => [])
   const session = {
-    lastSeq,
+    get lastSeq() {
+      return state.lastSeq
+    },
     scan,
-    projectUIOpening: async () => ({ timeline, hasEarlier: true, startIndex: 11, totalNodes: 12 }),
+    projectUIOpening: async () => ({
+      timeline: timeline(),
+      hasEarlier: true,
+      startIndex: 11,
+      totalNodes: 12,
+    }),
     projectUIHistory,
     get historyCutReaderBinding() {
       return state.binding
@@ -144,7 +151,7 @@ function historyOwnerRpc() {
         attached.get(sessionId)?.onEvent({
           v: 1,
           type: 'user/message',
-          seq: lastSeq + 1,
+          seq: state.lastSeq + 1,
           id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
           actor: { id: principal, org: 'local', role: 'owner', deptPath: [], attrs: {} },
           origin: 'principal',
@@ -184,7 +191,7 @@ function historyOwnerRpc() {
     attach: (ep: LocalEndpoint, replay = false) =>
       call(ep, 'attach', {
         sessionId,
-        cursor: { fromSeq: replay ? 0 : lastSeq, generation: entry.generation },
+        cursor: { fromSeq: replay ? 0 : state.lastSeq, generation: entry.generation },
       }),
     detach: (ep: LocalEndpoint) => call(ep, 'detach', { sessionId }),
     history: (ep: LocalEndpoint, cursor: string, extra = {}) =>
@@ -201,6 +208,7 @@ describe('private reader for authenticated attached history', () => {
     try {
       await ep.handle(initialize)
       const firstCursor = await h.open(ep)
+      h.state.lastSeq++
       await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
       expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
       await expect(h.attach(ep)).resolves.toHaveProperty('result.generation', 1)
@@ -208,7 +216,13 @@ describe('private reader for authenticated attached history', () => {
       const readers = new Set<string | undefined>()
       for (let i = 0; i < 10; i++) {
         const result = (await h.history(ep, cursor)) as { result: { cursor: string; startIndex: number } }
-        expect(result.result.startIndex).toBe(10 - i)
+        expect(result.result).toMatchObject({
+          cut: SCAN_PAGE_MAX + 1,
+          nodes: [{ id: `node-${10 - i}` }],
+          startIndex: 10 - i,
+          totalNodes: 12,
+          hasEarlier: true,
+        })
         readers.add(h.lastAccess()?.reader)
         cursor = result.result.cursor
       }
@@ -220,7 +234,10 @@ describe('private reader for authenticated attached history', () => {
       h.changeOwner(false)
       h.changeOwner(true)
       const resumed = await h.history(ep, cursor)
-      expect(resumed).toHaveProperty('result.startIndex', 0)
+      expect(resumed).toMatchObject({
+        result: { startIndex: 0, nodes: [{ id: 'node-0' }], hasEarlier: false },
+      })
+      expect(resumed).not.toHaveProperty('result.cursor')
       expect(h.lastAccess()?.reader).toEqual(expect.any(String))
       expect(h.lastAccess()?.reader).not.toBe(reader)
       expect(JSON.stringify(resumed)).not.toContain(h.lastAccess()?.reader)
@@ -234,11 +251,64 @@ describe('private reader for authenticated attached history', () => {
       await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
       expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
       h.state.binding = undefined
+      readOwnerStamp.mockClear()
       await expect(h.history(ep, firstCursor)).resolves.toHaveProperty('result.nodes')
       expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      expect(readOwnerStamp).not.toHaveBeenCalled()
       await expect(h.history(ep, firstCursor, { historyCutReader: reader })).resolves.toMatchObject({
         error: { code: -32602 },
       })
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('uses the signed ledger cut to choose the worker call and avoids sampling outside the window', async () => {
+    const h = historyOwnerRpc(151)
+    const { ep, readOwnerStamp } = h.connect()
+    try {
+      await ep.handle(initialize)
+      const cuts = [151, SCAN_PAGE_MAX - 1, SCAN_PAGE_MAX, SCAN_PAGE_MAX + 1, 10_000, 10_001]
+      const cursors = new Map<number, string>()
+      await expect(h.attach(ep)).resolves.toHaveProperty('result.generation', 1)
+      for (const cut of cuts) {
+        h.state.lastSeq = cut
+        const cursor = await h.open(ep)
+        cursors.set(cut, cursor)
+        if (cut === 10_000) {
+          await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.cut', cut)
+          expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+          expect(readOwnerStamp).not.toHaveBeenCalled()
+        }
+      }
+      h.state.lastSeq++
+      for (const [cut, cursor] of cursors) {
+        readOwnerStamp.mockClear()
+        await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.cut', cut)
+        if (cut === SCAN_PAGE_MAX + 1 || cut === 10_000) {
+          expect(h.lastAccess()?.reader).toEqual(expect.any(String))
+          expect(readOwnerStamp).toHaveBeenCalled()
+        } else {
+          expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+          expect(readOwnerStamp).not.toHaveBeenCalled()
+        }
+      }
+
+      h.projectUIHistory.mockClear()
+      await expect(h.history(ep, 'invalid')).resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+      h.changeOwner(false)
+      await expect(h.history(ep, 'invalid')).resolves.toMatchObject(denied)
+      expect(h.projectUIHistory).not.toHaveBeenCalled()
+      expect(readOwnerStamp).not.toHaveBeenCalled()
+      h.changeOwner(true)
+      readOwnerStamp.mockImplementationOnce(() => {
+        h.changeOwner(false)
+        return h.state.stamp
+      })
+      const eligible = cursors.get(SCAN_PAGE_MAX + 1)
+      if (!eligible) throw new Error('missing eligible history cursor')
+      await expect(h.history(ep, eligible)).resolves.toMatchObject(denied)
+      expect(h.projectUIHistory).not.toHaveBeenCalled()
     } finally {
       await h.close()
     }
@@ -251,6 +321,7 @@ describe('private reader for authenticated attached history', () => {
     try {
       await ep.handle(initialize)
       const cursor = await h.open(ep)
+      h.state.lastSeq++
       await h.attach(ep)
       await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
       const reader = h.lastAccess()?.reader
@@ -287,6 +358,7 @@ describe('private reader for authenticated attached history', () => {
     try {
       await ep.handle(initialize)
       const cursor = await h.open(ep)
+      h.state.lastSeq++
       h.scan.mockImplementationOnce(async () => {
         await replay.done
         throw rpcError('INTERNAL_ERROR')
@@ -348,21 +420,34 @@ describe('private reader for authenticated attached history', () => {
   })
 
   it('rechecks the Owner after the read and immediately before sending', async () => {
-    const h = historyOwnerRpc()
-    const { ep } = h.connect()
+    const h = historyOwnerRpc(151)
+    const { ep, readOwnerStamp } = h.connect()
     const workerReturned = deferredStep()
+    const smallWorker = deferredStep()
+    const nextWorkerPage = deferredStep()
+    const lateSmallPage = deferredStep()
     try {
       await ep.handle(initialize)
+      const smallCursor = await h.open(ep)
+      h.state.lastSeq = SCAN_PAGE_MAX + 1
       const cursor = await h.open(ep)
+      h.state.lastSeq++
       await h.attach(ep)
+      const smallReady = await h.history(ep, smallCursor)
       const ready = await h.history(ep, cursor)
       expect(ready).toHaveProperty('result.nodes')
+      expect(smallReady).toHaveProperty('result.nodes')
       h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
         await workerReturned.done
         return h.page(cut, beforeIndex)
       })
       const pending = h.history(ep, cursor)
       const interrupted = h.lastAccess()
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await smallWorker.done
+        return h.page(cut, beforeIndex)
+      })
+      const smallPending = h.history(ep, smallCursor)
       await expect(
         ep.handle({
           jsonrpc: '2.0',
@@ -373,17 +458,25 @@ describe('private reader for authenticated attached history', () => {
       ).resolves.toMatchObject({ error: { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } } })
       expect(interrupted?.signal.aborted).toBe(false)
       h.changeOwner(false)
+      readOwnerStamp.mockClear()
+      smallWorker.release()
+      await expect(smallPending).resolves.toMatchObject(denied)
+      expect(readOwnerStamp).not.toHaveBeenCalled()
+      expect(interrupted?.signal.aborted).toBe(true)
       workerReturned.release()
       await expect(pending).resolves.toMatchObject(denied)
-      expect(interrupted?.signal.aborted).toBe(true)
-      if (!ready) throw new Error('missing history response')
+      if (!ready || !smallReady) throw new Error('missing history response')
       expect(ep.beforeSend(ready)).toMatchObject(denied)
+      expect(ep.beforeSend(smallReady)).toMatchObject(denied)
+      h.projectUIHistory.mockClear()
       await expect(h.history(ep, cursor)).resolves.toMatchObject(denied)
+      await expect(h.history(ep, smallCursor)).resolves.toMatchObject(denied)
+      expect(h.projectUIHistory).not.toHaveBeenCalled()
       h.changeOwner(true)
       await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
       expect(ep.beforeSend(ready)).toMatchObject(denied)
+      expect(ep.beforeSend(smallReady)).toMatchObject(denied)
 
-      const nextWorkerPage = deferredStep()
       h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
         await nextWorkerPage.done
         return h.page(cut, beforeIndex)
@@ -391,60 +484,88 @@ describe('private reader for authenticated attached history', () => {
       const previousReader = h.lastAccess()?.reader
       const callsBeforeWrite = h.projectUIHistory.mock.calls.length
       const beforeWrite = h.history(ep, cursor)
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await lateSmallPage.done
+        return h.page(cut, beforeIndex)
+      })
+      readOwnerStamp.mockClear()
+      const lateSmall = h.history(ep, smallCursor)
+      expect(readOwnerStamp).not.toHaveBeenCalled()
       h.state.stamp = Symbol() // A write elsewhere in the database.
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      const newerReader = h.lastAccess()?.reader
+      expect(newerReader).toEqual(expect.any(String))
+      expect(newerReader).not.toBe(previousReader)
       nextWorkerPage.release()
       await expect(beforeWrite).resolves.toHaveProperty('result.nodes')
+      readOwnerStamp.mockClear()
+      lateSmallPage.release()
+      await expect(lateSmall).resolves.toHaveProperty('result.cut', 151)
+      expect(readOwnerStamp).not.toHaveBeenCalled()
       await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
-      expect(h.projectUIHistory.mock.calls.length).toBe(callsBeforeWrite + 2)
-      expect(h.lastAccess()?.reader).toEqual(expect.any(String))
-      expect(h.lastAccess()?.reader).not.toBe(previousReader)
+      expect(h.projectUIHistory.mock.calls.length).toBe(callsBeforeWrite + 4)
+      expect(h.lastAccess()?.reader).toBe(newerReader)
+    } finally {
+      workerReturned.release()
+      smallWorker.release()
+      nextWorkerPage.release()
+      lateSmallPage.release()
+      await h.close()
+    }
+  })
+
+  it.each([
+    ['reattach', SCAN_PAGE_MAX + 1],
+    ['detach', SCAN_PAGE_MAX + 1],
+    ['overload', SCAN_PAGE_MAX + 1],
+    ['retire', SCAN_PAGE_MAX + 1],
+    ['disconnect', SCAN_PAGE_MAX + 1],
+    ['reattach', 151],
+    ['detach', 151],
+    ['overload', 151],
+    ['retire', 151],
+    ['disconnect', 151],
+  ] as const)('suppresses in-flight and queued pages on %s at cut %i', async (invalidate, cut) => {
+    const h = historyOwnerRpc(cut)
+    const { ep, overload, readOwnerStamp } = h.connect()
+    const workerReturned = deferredStep()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      h.state.lastSeq++
+      await h.attach(ep)
+      const queued = await h.history(ep, cursor)
+      expect(queued).toHaveProperty('result.nodes')
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await workerReturned.done
+        return h.page(cut, beforeIndex)
+      })
+      const pending = h.history(ep, cursor)
+      const active = h.lastAccess()
+      if (cut > SCAN_PAGE_MAX) expect(active?.signal.aborted).toBe(false)
+      else expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      if (invalidate === 'reattach') await h.attach(ep)
+      if (invalidate === 'detach') await h.detach(ep)
+      if (invalidate === 'overload') overload()
+      if (invalidate === 'retire') {
+        h.entry.ac.abort()
+        h.entry.ac = new AbortController()
+        h.entry.generation++
+      }
+      if (invalidate === 'disconnect') await ep.close()
+      if (active) expect(active.signal.aborted).toBe(true)
+      workerReturned.release()
+      await expect(pending).resolves.toMatchObject(
+        invalidate === 'retire' ? { error: { message: 'GENERATION_STALE' } } : denied,
+      )
+      if (!queued) throw new Error('missing history response')
+      expect(ep.beforeSend(queued)).toMatchObject(denied)
+      if (cut <= SCAN_PAGE_MAX) expect(readOwnerStamp).not.toHaveBeenCalled()
     } finally {
       workerReturned.release()
       await h.close()
     }
   })
-
-  it.each(['reattach', 'detach', 'overload', 'retire', 'disconnect'] as const)(
-    'cancels private work and suppresses queued pages on %s',
-    async (invalidate) => {
-      const h = historyOwnerRpc()
-      const { ep, overload } = h.connect()
-      const workerReturned = deferredStep()
-      try {
-        await ep.handle(initialize)
-        const cursor = await h.open(ep)
-        await h.attach(ep)
-        const queued = await h.history(ep, cursor)
-        expect(queued).toHaveProperty('result.nodes')
-        h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
-          await workerReturned.done
-          return h.page(cut, beforeIndex)
-        })
-        const pending = h.history(ep, cursor)
-        const active = h.lastAccess()
-        expect(active?.signal.aborted).toBe(false)
-        if (invalidate === 'reattach') await h.attach(ep)
-        if (invalidate === 'detach') await h.detach(ep)
-        if (invalidate === 'overload') overload()
-        if (invalidate === 'retire') {
-          h.entry.ac.abort()
-          h.entry.ac = new AbortController()
-          h.entry.generation++
-        }
-        if (invalidate === 'disconnect') await ep.close()
-        expect(active?.signal.aborted).toBe(true)
-        workerReturned.release()
-        await expect(pending).resolves.toMatchObject(
-          invalidate === 'retire' ? { error: { message: 'GENERATION_STALE' } } : denied,
-        )
-        if (!queued) throw new Error('missing history response')
-        expect(ep.beforeSend(queued)).toMatchObject(denied)
-      } finally {
-        workerReturned.release()
-        await h.close()
-      }
-    },
-  )
 })
 
 describe('authenticated session ownership RPC guard', () => {

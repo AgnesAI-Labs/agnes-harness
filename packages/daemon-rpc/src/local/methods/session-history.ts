@@ -6,6 +6,7 @@ import type {
   ConnectionState,
   LocalEndpoint,
 } from '@agnes/daemon-foundation/local/endpoint'
+import { SCAN_PAGE_MAX } from '@agnes/host'
 import {
   rpcError,
   type SessionProjectUIHistoryParams,
@@ -21,6 +22,8 @@ import type { SessionEntry } from '../sessions.js'
 import type { AgnesContext } from './agnes.js'
 
 const UI_HISTORY_CURSOR_SECRET = randomBytes(32)
+// Keep reader admission within Core's private history-cut.ts row limit.
+const HISTORY_READER_MAX_ROWS = 10_000
 type UIHistoryCursorPayload = {
   sessionId: string
   generation: number
@@ -155,18 +158,9 @@ export function registerSessionHistory(
       // A failed sample leaves only the ordinary Owner-authorized read available.
     }
   }
-  const authorize = (
-    sessionId: string,
-    call: CallContext,
-    attachment?: HistoryAttachment,
-    reader?: Reader,
-  ) => {
-    let stamp: symbol | undefined
+  const authorize = (sessionId: string, call: CallContext, attachment?: HistoryAttachment) => {
     try {
-      const before = attachment && readStamp()
       requireOwner(historyMethod, sessionId, call)
-      if (before !== undefined && before === readStamp()) stamp = before
-      return stamp
     } catch (error) {
       if (attachment) {
         const revoked = attachment.ownership
@@ -175,11 +169,24 @@ export function registerSessionHistory(
         revoked.abort()
       }
       throw error
+    }
+  }
+  const sampleAuthorizedOwner = (
+    sessionId: string,
+    call: CallContext,
+    attachment: HistoryAttachment,
+    reader: Reader | undefined,
+  ) => {
+    let stamp: symbol | undefined
+    try {
+      const before = readStamp()
+      authorize(sessionId, call, attachment)
+      if (before !== undefined && before === readStamp()) stamp = before
+      return stamp
     } finally {
       // An unrelated write may rotate the reader without affecting the current Owner's page.
       // An older in-flight response must never evict a newer reader.
-      if (attachment && reader && attachment.reader === reader && reader.stamp !== stamp)
-        delete attachment.reader
+      if (reader && attachment.reader === reader && reader.stamp !== stamp) delete attachment.reader
     }
   }
 
@@ -203,15 +210,16 @@ export function registerSessionHistory(
     const p = params as SessionProjectUIHistoryParams
     const feed = attached.get(p.sessionId)
     const grant = liveLocalCall(c) && feed ? completed.get(feed) : undefined
-    const stamp = authorize(p.sessionId, c, grant, grant?.reader)
+    // Keep Owner errors ahead of cursor and projection errors for every request.
+    authorize(p.sessionId, c, grant)
     const decoded = decodeUIHistoryCursor(p.cursor)
     if (!decoded || decoded.sessionId !== p.sessionId)
       throw rpcError('INVALID_PARAMS', { reason: 'invalid UI history cursor' })
     const entry = cx.registry.require(p.sessionId)
     if (decoded.generation !== entry.generation)
       throw rpcError('GENERATION_STALE', { generation: entry.generation })
-    if (decoded.cut > entry.session.lastSeq)
-      throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
+    const lastSeq = entry.session.lastSeq
+    if (decoded.cut > lastSeq) throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq })
     const denied = () => rpcError('CAPABILITY_DENIED', { method: historyMethod, sessionId: p.sessionId })
     if (c.signal.aborted || entry.ac.signal.aborted) throw denied()
     const limit = boundedProjectionInteger(
@@ -246,16 +254,26 @@ export function registerSessionHistory(
     const ownership = bound?.ownership.signal
     let reader: Reader | undefined
     let access: HistoryReadAccess | undefined
-    if (bound && ownership && stamp !== undefined) {
-      reader = bound.reader ??= { stamp, id: randomUUID() }
-      access = {
-        reader: reader.id,
-        signal: AbortSignal.any([c.signal, entry.ac.signal, bound.closed.signal, ownership]),
-        binding: bound.binding,
+    if (
+      bound &&
+      ownership &&
+      decoded.cut > SCAN_PAGE_MAX &&
+      decoded.cut <= HISTORY_READER_MAX_ROWS &&
+      decoded.cut < lastSeq
+    ) {
+      const stamp = sampleAuthorizedOwner(p.sessionId, c, bound, bound.reader)
+      if (stamp !== undefined) {
+        reader = bound.reader ??= { stamp, id: randomUUID() }
+        access = {
+          reader: reader.id,
+          signal: AbortSignal.any([c.signal, entry.ac.signal, bound.closed.signal, ownership]),
+          binding: bound.binding,
+        }
       }
     }
     const verify = () => {
-      authorize(p.sessionId, c, bound, reader)
+      if (bound && reader) sampleAuthorizedOwner(p.sessionId, c, bound, reader)
+      else authorize(p.sessionId, c, bound)
       const current = cx.registry.get(p.sessionId)
       if (current && current.generation !== decoded.generation)
         throw rpcError('GENERATION_STALE', { generation: current.generation })
