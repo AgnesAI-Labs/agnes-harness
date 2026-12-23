@@ -17,6 +17,12 @@ import type {
   ToolDetailRead,
   ToolDetailReadResult,
 } from '@agnes/worker-runtime'
+import {
+  type HistoryCutAccess,
+  type HistoryCutOptions,
+  historyCutParams,
+  historyCutReaderUnavailable,
+} from './worker-history-read.js'
 import type { SessionReadCancellationOptions, WorkerSessionChannel } from './worker-link.js'
 import {
   type SessionReadCancellationMethod,
@@ -54,6 +60,7 @@ export class RemoteSession {
   private activityLeases = 0
   private queuedInputReservation = 0
   private readonly latestCache = new Map<string, unknown>()
+  private historyBinding?: { channel: symbol; session: symbol }
 
   constructor(
     readonly key: string,
@@ -633,12 +640,30 @@ export class RemoteSession {
     return this.link.command('projectUIOpening', o)
   }
 
+  /** A registry session has its own binding even when the pool reuses a channel. */
+  get historyCutReaderBinding(): symbol | undefined {
+    const channel = this.link.historyCutReaderBinding
+    if (channel === undefined) return undefined
+    if (this.historyBinding?.channel !== channel) this.historyBinding = { channel, session: Symbol() }
+    return this.historyBinding.session
+  }
+
   projectUIHistory(
     cut: number,
     beforeIndex: number,
-    o: { surface?: string; limit?: number; maxBytes?: number } = {},
+    opts: HistoryCutOptions = {},
+    access?: HistoryCutAccess,
   ): Promise<unknown> {
-    return this.link.command('projectUIHistory', { cut, beforeIndex, ...o })
+    const params = historyCutParams(cut, beforeIndex, opts)
+    if (access === undefined) return this.link.command('projectUIHistory', params)
+    const binding = this.historyCutReaderBinding
+    if (binding === undefined || access?.binding !== binding || !this.historyBinding)
+      return Promise.reject(historyCutReaderUnavailable())
+    return this.link.readHistory(params, {
+      reader: access.reader,
+      signal: access.signal,
+      binding: this.historyBinding.channel,
+    })
   }
 
   append(tx: unknown[]): Promise<{ seqs: number[] }> {

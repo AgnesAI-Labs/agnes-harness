@@ -101,6 +101,294 @@ async function setupBrowse(
   return { ...connection, ...session, binding }
 }
 
+describe('WorkerLink history cut readers', () => {
+  const helloFrame = { ...sessionWorkerHello, historyCutReader: true }
+  const reader = '70f91029-d373-4c6e-9a98-6f109d459bf7'
+  const unavailable = { data: { code: 'HISTORY_CUT_READER_UNAVAILABLE' } }
+
+  async function setupHistory(frame: object = helloFrame) {
+    const connection = setup()
+    connection.socket.emit('data', encodeFrame(frame))
+    connection.link.admit(await connection.link.hello)
+    return { ...connection, ...(await openBrowseSession(connection)) }
+  }
+
+  function historyBinding(remote: RemoteSession) {
+    const binding = remote.historyCutReaderBinding
+    expect(typeof binding).toBe('symbol')
+    if (binding === undefined) throw new Error('history worker did not publish its binding')
+    return binding
+  }
+
+  it.each([false, true])('keeps the first hello offer after admission (opted in: %s)', async (optedIn) => {
+    const connection = setup()
+    const { link, socket } = connection
+    const { remote } = await openBrowseSession(connection)
+    socket.emit('data', encodeFrame(optedIn ? helloFrame : sessionWorkerHello))
+    const hello = await link.hello
+    link.admit({ ...hello, historyCutReader: true })
+    expect(remote.historyCutReaderBinding).toBeUndefined()
+    link.admit(hello)
+    const binding = remote.historyCutReaderBinding
+    expect(typeof binding === 'symbol').toBe(optedIn)
+
+    socket.emit('data', encodeFrame(optedIn ? sessionWorkerHello : helloFrame))
+    const ping = link.command('ping', {})
+    socket.reply(socket.lastFrame().requestId, { result: true })
+    await ping
+    link.admit(await link.hello)
+    expect(remote.historyCutReaderBinding).toBe(binding)
+    expect(remote.sessionReadCancellationMethods).toBeUndefined()
+  })
+
+  it.each([
+    { ...sessionWorkerHello, historyCutReader: false },
+    { ...sessionWorkerHello, historyCutReader: 'true' },
+    { ...sessionWorkerHello, historyCutReader: null },
+    { ...helloFrame, workerKind: 'service', workerKey: 'service' },
+    { ...helloFrame, workerKey: 'dedicated' },
+  ])('rejects an invalid or inapplicable history reader offer', async (frame) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(frame))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+  })
+
+  it.each([sessionWorkerHello, workspaceChangesWorkerHello, helloFrame])(
+    'uses the legacy frame without reader access and strips extra options',
+    async (frame) => {
+      const { socket, remote } = await setupHistory(frame)
+      const opts = { surface: 'chat', limit: 3, maxBytes: 256, reader, historyCutReader: reader }
+      const pending = remote.projectUIHistory(4, 2, opts)
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        method: 'projectUIHistory',
+        sessionKey: 'session-a',
+        requestId,
+        params: { cut: 4, beforeIndex: 2, surface: 'chat', limit: 3, maxBytes: 256 },
+      })
+      socket.reply(requestId, { result: [] }, 'session-a')
+      await expect(pending).resolves.toEqual([])
+    },
+  )
+
+  it('keeps history cancellation separate from plain reads, sibling reads, workspace and runs', async () => {
+    vi.useFakeTimers()
+    const connection = await setupHistory({ ...workspaceChangesWorkerHello, historyCutReader: true })
+    const { socket, remote, channel } = connection
+    const { remote: sibling } = await openBrowseSession(connection, 'session-b')
+    const binding = historyBinding(remote)
+    const siblingBinding = historyBinding(sibling)
+    expect(siblingBinding).not.toBe(binding)
+    expect(remote.sessionReadCancellationMethods).toEqual([
+      'session.workspace.browse',
+      'session.workspace.list',
+      'session.workspace.read',
+      'session.workspace.changes',
+    ])
+    const live = new AbortController()
+    const plain = remote.projectUIHistory(4, 2)
+    const plainId = socket.lastFrame().requestId
+    const siblingRead = sibling.projectUIHistory(
+      4,
+      2,
+      {},
+      { reader, signal: live.signal, binding: siblingBinding },
+    )
+    const siblingId = socket.lastFrame().requestId
+    const workspaceBinding = remote.sessionReadCancellationBinding
+    if (workspaceBinding === undefined) throw new Error('workspace worker did not publish its binding')
+    const workspace = remote.workspaceChanges({}, { signal: live.signal, binding: workspaceBinding })
+    const workspaceId = socket.lastFrame().requestId
+    expect(socket.lastFrame()).not.toHaveProperty('historyCutReader')
+    const run = channel.command('run', { runId: 'turn' })
+    const runRequestId = socket.lastFrame().requestId
+    const controller = new AbortController()
+    const opts = { surface: 'chat', limit: 3, maxBytes: 256, requestId: 'external', runId: 'turn' }
+    const pending = remote.projectUIHistory(4, 2, opts, { reader, signal: controller.signal, binding })
+    const { requestId } = socket.lastFrame()
+    expect(socket.lastFrame()).toEqual({
+      kind: 'command',
+      method: 'projectUIHistory',
+      sessionKey: 'session-a',
+      requestId: expect.stringMatching(/^s\d+$/),
+      params: { cut: 4, beforeIndex: 2, surface: 'chat', limit: 3, maxBytes: 256 },
+      historyCutReader: reader,
+      cancellableRead: true,
+    })
+    expect(new Set([requestId, plainId, siblingId, workspaceId, runRequestId]).size).toBe(5)
+    expect(vi.getTimerCount()).toBe(0)
+    const reason = new Error('request disconnected')
+    const rejected = expect(pending).rejects.toBe(reason)
+    controller.abort(reason)
+    await rejected
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    socket.reply(requestId, { result: 'late' }, 'session-a')
+    socket.reply(plainId, { result: 'plain' }, 'session-a')
+    socket.reply(siblingId, { result: 'sibling' }, 'session-b')
+    socket.reply(workspaceId, { result: 'workspace' }, 'session-a')
+    socket.reply(runRequestId, { result: 'run' }, 'session-a')
+    await expect(Promise.all([plain, siblingRead, workspace, run])).resolves.toEqual([
+      'plain',
+      'sibling',
+      'workspace',
+      'run',
+    ])
+    live.abort()
+    expect(socket.lastFrame().requestId).toBe(requestId)
+  })
+
+  it('refuses pre-aborted, stale, unsupported and malformed reader access without writing', async () => {
+    const connection = await setupHistory()
+    const { socket, remote } = connection
+    const binding = historyBinding(remote)
+    const { signal } = new AbortController()
+    const reason = new Error('already disconnected')
+    const count = socket.writes.length
+    await expect(
+      remote.projectUIHistory(4, 2, {}, { reader, binding, signal: AbortSignal.abort(reason) }),
+    ).rejects.toBe(reason)
+    await expect(
+      remote.projectUIHistory(4, 2, {}, { reader, binding: Symbol(), signal }),
+    ).rejects.toMatchObject(unavailable)
+    await expect(
+      remote.projectUIHistory(4, 2, {}, { reader: 'not-a-reader', binding, signal }),
+    ).rejects.toMatchObject(unavailable)
+    await expect(
+      remote.projectUIHistory(Number.NaN, 2, {}, { reader, binding, signal }),
+    ).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(count)
+
+    const legacy = await setupHistory(sessionWorkerHello)
+    await expect(legacy.remote.projectUIHistory(4, 2, {}, { reader, binding, signal })).rejects.toMatchObject(
+      unavailable,
+    )
+    expect(legacy.socket.writes).toHaveLength(1)
+  })
+
+  it('fences history access during same-link replacement before sending the command', async () => {
+    const connection = await setupHistory()
+    const { remote, channel, socket } = connection
+    const signal = new AbortController().signal
+    const access = { reader, signal, binding: historyBinding(remote) }
+    const anotherRemote = new RemoteSession(
+      remote.key,
+      remote.writerRunId,
+      remote.generation,
+      channel,
+      remote.cwd,
+    )
+    await expect(anotherRemote.projectUIHistory(4, 2, {}, access)).rejects.toMatchObject(unavailable)
+    const pending = remote.projectUIHistory(4, 2, {}, access)
+    const { requestId } = socket.lastFrame()
+    const rejected = expect(pending).rejects.toThrow('worker session replaced')
+    let replacement: ReturnType<typeof openBrowseSession> | undefined
+    const opts = {
+      get limit() {
+        replacement = openBrowseSession(connection)
+        return 4
+      },
+    }
+    await expect(remote.projectUIHistory(4, 2, opts, access)).rejects.toMatchObject(unavailable)
+    await rejected
+    const next = await replacement
+    if (!next) throw new Error('expected the session to be replaced')
+    const count = socket.writes.length
+    await expect(next.remote.projectUIHistory(4, 2, {}, access)).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(count)
+    expect(socket.writes.slice(-2).map((frame) => JSON.parse(frame.toString()))).toEqual([
+      { kind: 'session.read.cancel', requestId, sessionKey: remote.key },
+      expect.objectContaining({ kind: 'session.open', sessionKey: remote.key }),
+    ])
+  })
+
+  it('cancels a timed-out reader once and preserves worker refusals', async () => {
+    vi.useFakeTimers()
+    const { remote, socket } = await setupHistory()
+    const binding = historyBinding(remote)
+    const controller = new AbortController()
+    const timeout = new DOMException('history read timed out', 'TimeoutError')
+    const pending = remote.projectUIHistory(4, 2, {}, { reader, binding, signal: controller.signal })
+    const { requestId } = socket.lastFrame()
+    const rejected = expect(pending).rejects.toBe(timeout)
+    setTimeout(() => controller.abort(timeout), 10)
+    await vi.advanceTimersByTimeAsync(10)
+    await rejected
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' })
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+
+    const next = new AbortController()
+    const denied = remote.projectUIHistory(4, 2, {}, { reader, binding, signal: next.signal })
+    const deniedId = socket.lastFrame().requestId
+    const error = { code: 'CAPABILITY_DENIED', message: 'refused' }
+    socket.reply(requestId, { result: 'late' }, 'session-a')
+    socket.reply(deniedId, { error }, 'session-a')
+    await expect(denied).rejects.toEqual(error)
+    next.abort()
+    expect(socket.lastFrame().requestId).toBe(deniedId)
+  })
+
+  it.each(['close', 'interrupt', 'disconnect'] as const)(
+    'retires an active reader on %s and refuses its binding on the replacement',
+    async (end) => {
+      const connection = await setupHistory()
+      const { socket, remote } = connection
+      const controller = new AbortController()
+      const access = { reader, signal: controller.signal, binding: historyBinding(remote) }
+      const pending = remote.projectUIHistory(4, 2, {}, access)
+      const { requestId } = socket.lastFrame()
+      const rejected = expect(pending).rejects.toThrow(/session closed|interrupted|worker link closed/)
+      if (end === 'close') {
+        const closing = remote.close()
+        const close = socket.lastFrame()
+        expect(close.kind).toBe('session.close')
+        socket.reply(close.requestId, { result: {} }, 'session-a')
+        await closing
+      } else if (end === 'interrupt') {
+        socket.emit(
+          'data',
+          encodeFrame({ kind: 'session.interrupted', sessionKey: 'session-a', reason: 'interrupted' }),
+        )
+      } else socket.emit('close')
+      await rejected
+      const cancellations = socket.writes
+        .map((frame) => JSON.parse(frame.toString()))
+        .filter((frame) => frame.kind === 'session.read.cancel')
+      expect(cancellations).toEqual(
+        end === 'disconnect' ? [] : [{ kind: 'session.read.cancel', requestId, sessionKey: 'session-a' }],
+      )
+      expect(remote.historyCutReaderBinding).toBeUndefined()
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+      controller.abort()
+      socket.reply(requestId, { result: 'late' }, 'session-a')
+
+      const replacement =
+        end === 'close'
+          ? { socket, ...(await openBrowseSession(connection)) }
+          : await setupHistory({ ...helloFrame, workerGeneration: 2 })
+      const nextBinding = historyBinding(replacement.remote)
+      const signal = new AbortController().signal
+      const count = replacement.socket.writes.length
+      await expect(
+        replacement.remote.projectUIHistory(4, 2, {}, { ...access, signal }),
+      ).rejects.toMatchObject(unavailable)
+      await expect(remote.projectUIHistory(4, 2, {}, { ...access, signal })).rejects.toMatchObject(
+        unavailable,
+      )
+      expect(replacement.socket.writes).toHaveLength(count)
+      const recovered = replacement.remote.projectUIHistory(
+        4,
+        2,
+        {},
+        { reader, signal, binding: nextBinding },
+      )
+      replacement.socket.reply(replacement.socket.lastFrame().requestId, { result: 'current' }, 'session-a')
+      await expect(recovered).resolves.toBe('current')
+    },
+  )
+})
+
 describe('WorkerLink workspace read cancellation', () => {
   const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
 
