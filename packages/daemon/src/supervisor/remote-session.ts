@@ -29,8 +29,10 @@ import type { UIPatchReadCommand } from './worker-ui-patch-read.js'
 import {
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
+  type WorkspaceChangeSummaryInput,
   type WorkspaceChangesInput,
   type WorkspaceReadCondition,
+  workspaceChangeSummaryMethod,
   workspaceReadCancellationMethod,
   workspaceReadCancellationUnavailable,
   workspaceReadIfChangedMethod,
@@ -279,6 +281,13 @@ export class RemoteSession {
       : this.link.readWorkspace('session.workspace.changes', input, cancellation)
   }
 
+  readonly workspaceChangeSummaryAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceChangeSummaryMethod)
+
+  workspaceChangeSummary(input: WorkspaceChangeSummaryInput, access: SessionReadCancellationOptions) {
+    return this.link.readWorkspace(workspaceChangeSummaryMethod, input, access)
+  }
+
   undoPreview(input: { turn?: number }): Promise<unknown> {
     return this.link.command('undoPreview', input)
   }
@@ -329,7 +338,8 @@ export class RemoteSession {
     return this.link.sessionReadCancellationMethods
   }
 
-  readonly workspaceReadIfChangedAccess = (binding: symbol) => this.link.workspaceReadIfChangedAccess(binding)
+  readonly workspaceReadIfChangedAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceReadIfChangedMethod)
 
   workspaceReadIfChanged(condition: WorkspaceReadCondition, access: SessionReadCancellationOptions) {
     return this.link.readWorkspace(workspaceReadIfChangedMethod, condition, access)

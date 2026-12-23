@@ -36,6 +36,7 @@ import { type UIPatchReadCommand, WorkerUIPatchReads } from './worker-ui-patch-r
 import {
   type CancellableReadOptions,
   type CancellableWorkspaceRead,
+  createWorkspaceProjectionAccess,
   dispatchCancellableRead,
   dispatchWorkspaceRead,
   type SessionReadCancellationMethod,
@@ -43,6 +44,9 @@ import {
   uiHistoryReadMethod,
   uiPatchReadMethod,
   WorkerReadCancellation,
+  type WorkspaceProjectionMethod,
+  workspaceChangeSummaryMethod,
+  workspaceReadIfChangedMethod,
 } from './workspace-read-cancellation.js'
 
 export type { WorkerCommandOptions } from './worker-command.js'
@@ -58,7 +62,11 @@ export class WorkerSessionChannel {
   private closed = false
   private opened = false
   private readonly patchBinding = Symbol()
-  private readonly compactWorkspaceAccess = Symbol()
+  readonly workspaceProjectionAccess = createWorkspaceProjectionAccess((method) =>
+    this.sessionReadCancellationBinding === undefined
+      ? undefined
+      : this.worker.workspaceProjectionBinding(method),
+  )
 
   constructor(
     readonly sessionKey: string,
@@ -113,18 +121,8 @@ export class WorkerSessionChannel {
       : this.worker.sessionReadCancellationMethods
   }
 
-  readWorkspace(...read: CancellableWorkspaceRead): Promise<unknown> {
-    return this.worker.commandCancellableWorkspaceRead(this, ...read)
-  }
-
-  workspaceReadIfChangedAccess(binding: symbol): symbol | undefined {
-    if (
-      typeof binding === 'symbol' &&
-      this.sessionReadCancellationBinding !== undefined &&
-      this.worker.workspaceReadIfChangedBinding() === binding
-    )
-      return this.compactWorkspaceAccess
-  }
+  readonly readWorkspace = (...read: CancellableWorkspaceRead): Promise<unknown> =>
+    this.worker.commandCancellableWorkspaceRead(this, ...read)
 
   projectUIOpening(opts: UIOpeningOptions, access?: SessionReadCancellationOptions, timeoutMs?: number) {
     return this.worker.commandUIOpening(this, opts, access, timeoutMs)
@@ -237,8 +235,11 @@ export class WorkerLink {
     return this.writable ? this.sessionReads.binding : undefined
   }
 
-  readonly workspaceReadIfChangedBinding = () =>
-    this.writable ? this.sessionReads.conditionalBinding : undefined
+  readonly workspaceReadIfChangedBinding = () => this.workspaceProjectionBinding(workspaceReadIfChangedMethod)
+  readonly workspaceChangeSummaryBinding = () => this.workspaceProjectionBinding(workspaceChangeSummaryMethod)
+
+  readonly workspaceProjectionBinding = (method: WorkspaceProjectionMethod): symbol | undefined =>
+    this.writable ? this.sessionReads.projectionBinding(method) : undefined
 
   private get writable(): boolean {
     return this.alive && !this.socket.destroyed && !this.socket.writableEnded
@@ -738,9 +739,8 @@ export class WorkerLink {
   }
 
   commandCancellableWorkspaceRead(channel: WorkerSessionChannel, ...read: CancellableWorkspaceRead) {
-    return dispatchWorkspaceRead(this, channel, read, (command, options, timeoutMs) =>
-      this.sendCancellableRead(channel.sessionKey, command, options, timeoutMs),
-    )
+    const send = this.sendCancellableRead.bind(this, channel.sessionKey)
+    return dispatchWorkspaceRead(this, channel, read, this.openingReads.signalFor(channel), send)
   }
 
   commandCancellableHistoryRead(

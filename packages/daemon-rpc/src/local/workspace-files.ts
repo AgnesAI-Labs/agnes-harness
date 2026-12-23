@@ -12,7 +12,10 @@ import {
   type SessionWorkspaceReadResult,
   validateMethod,
 } from '@agnes/protocol'
-import { projectWorkspaceChangeSummary } from '@agnes/protocol/workspace-change-summary'
+import {
+  projectWorkspaceChangeSummary,
+  validateWorkspaceChangeSummary,
+} from '@agnes/protocol/workspace-change-summary'
 import { normalizeWorkspacePath, sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
@@ -71,10 +74,15 @@ function requireWorkspaceReadBody(file: SessionWorkspaceReadResult | undefined, 
     throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method })
 }
 
-type ConditionalReply = { compact: boolean; result: unknown }
+type WorkspaceProjectionReply = { compact: boolean; result: unknown }
+
+const projectionDispatch = (
+  send: ((access: WorkspaceReadCancellation) => Promise<unknown>) | undefined,
+  compact: boolean,
+) => send && (async (access: WorkspaceReadCancellation) => ({ compact, result: await send(access) }))
 
 function projectConditionalRead(
-  { compact, result }: ConditionalReply,
+  { compact, result }: WorkspaceProjectionReply,
   path: string,
   revision: string,
 ): SessionWorkspaceReadIfChangedResult {
@@ -208,19 +216,26 @@ export function registerWorkspaceFiles(
     const requestId = workspaceReadRequestId(sessionId, call)
     if (!negotiatedChangeSummaryBinding(call.conn, cx)) throw workspaceChangeSummaryUnavailable()
     const session: WorkspaceReadSession = cx.registry.require(sessionId).session
-    const dispatch =
+    const ordinary =
       typeof session.workspaceChanges === 'function'
         ? session.workspaceChanges.bind(session, { scope: 'session' })
         : undefined
-    const result = await cancellableRead(
+    const compact =
+      typeof session.workspaceChangeSummary === 'function'
+        ? session.workspaceChangeSummary.bind(session, { mode })
+        : undefined
+    const reply = await cancellableRead(
       workspaceChangeSummaryMethod,
       session,
       sessionId,
       requestId,
       call,
-      dispatch,
+      projectionDispatch(ordinary, false),
+      projectionDispatch(compact, true),
     )
-    const summary = projectWorkspaceChangeSummary(result, mode)
+    const summary = reply.compact
+      ? validateWorkspaceChangeSummary(reply.result, mode)
+      : projectWorkspaceChangeSummary(reply.result, mode)
     if (!summary.ok)
       throw rpcError('INTERNAL_ERROR', {
         code: 'RESULT_INVALID',
@@ -269,18 +284,14 @@ export function registerWorkspaceFiles(
       typeof session.workspaceReadIfChanged === 'function'
         ? session.workspaceReadIfChanged.bind(session, { path, revision })
         : undefined
-    const dispatch = (
-      send: ((access: WorkspaceReadCancellation) => Promise<unknown>) | undefined,
-      compact: boolean,
-    ) => send && (async (access: WorkspaceReadCancellation) => ({ compact, result: await send(access) }))
-    const reply = await cancellableRead<ConditionalReply>(
+    const reply = await cancellableRead(
       workspaceReadIfChangedMethod,
       session,
       sessionId,
       requestId,
       call,
-      dispatch(ordinary, false),
-      dispatch(compact, true),
+      projectionDispatch(ordinary, false),
+      projectionDispatch(compact, true),
     )
     return projectConditionalRead(reply, path, revision)
   })

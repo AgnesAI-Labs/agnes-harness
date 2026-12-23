@@ -4,7 +4,10 @@ import { setImmediate } from 'node:timers/promises'
 import { type HostSession, scanPages } from '@agnes/host'
 import type { EventEnvelope, ToolCall, ToolResult } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
+import { projectWorkspaceChangeSummary } from '@agnes/protocol/workspace-change-summary'
+import type { SessionCommandFrame } from './frames.js'
 import { type ReviewDiffSummary, reviewDiff, reviewDiffSummary } from './review-diff.js'
+import { requireWorkspaceChangeSummary } from './workspace-change-summary-access.js'
 import {
   assertWorkspacePublicRoot,
   normalizeWorkspacePath,
@@ -492,4 +495,17 @@ export async function sessionWorkspaceChanges(
       })
     : port.run(invoke))
   return complete()
+}
+
+export async function sessionWorkspaceChangeSummary(
+  session: HostSession,
+  frame: Pick<SessionCommandFrame, 'params'>,
+  readSignal: AbortSignal | undefined,
+) {
+  const { mode, signal } = requireWorkspaceChangeSummary(frame, session.key, readSignal)
+  const changes = await sessionWorkspaceChanges(session, { scope: 'session' }, signal)
+  signal.throwIfAborted()
+  const summary = projectWorkspaceChangeSummary(changes, mode)
+  if (!summary.ok) throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID' })
+  return summary.result
 }

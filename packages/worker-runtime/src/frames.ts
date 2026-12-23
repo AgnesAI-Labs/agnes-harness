@@ -55,6 +55,7 @@ export type SessionMethod =
   | 'workspaceReadIfChanged'
   | 'fileUpload'
   | 'workspaceChanges'
+  | 'workspaceChangeSummary'
   | 'undoPreview'
   | 'undo'
   | 'append'
@@ -151,6 +152,7 @@ export type WorkerHello = {
   sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
   workspaceReadIfChanged?: true
   sessionWorkspaceChangesCancellation?: true
+  workspaceChangeSummary?: true
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
   sessionUIPatchCancellation?: true
@@ -229,6 +231,13 @@ export function parseWorkerHello(value: unknown): WorkerHello {
       (hello[flag] !== true || !Object.hasOwn(hello, 'sessionReadCancellation'))
     )
       throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'workspaceChangeSummary') &&
+    (hello.workspaceChangeSummary !== true ||
+      !Object.hasOwn(hello, 'sessionWorkspaceChangesCancellation') ||
+      hello.sessionWorkspaceChangesCancellation !== true)
+  )
+    throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello
 }
 

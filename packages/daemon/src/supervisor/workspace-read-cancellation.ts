@@ -1,5 +1,9 @@
 import { addAbortListener } from 'node:events'
-import { rpcError, type SessionWorkspaceReadIfChangedParams } from '@agnes/protocol'
+import {
+  rpcError,
+  type SessionWorkspaceChangeSummaryParams,
+  type SessionWorkspaceReadIfChangedParams,
+} from '@agnes/protocol'
 import type { SessionCommandFrame, WorkerHello } from './frames.js'
 import { encodeFrame } from './framing.js'
 
@@ -11,6 +15,10 @@ export const workspaceReadModes = {
 
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const workspaceReadIfChangedMethod = 'session.workspace.readIfChanged'
+export const workspaceChangeSummaryMethod = 'session.workspace.changeSummary'
+export type WorkspaceProjectionMethod =
+  | typeof workspaceReadIfChangedMethod
+  | typeof workspaceChangeSummaryMethod
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
 export const uiPatchReadMethod = 'session.projectUIPatch'
@@ -28,10 +36,12 @@ export type WorkspaceChangesInput = {
 }
 
 export type WorkspaceReadCondition = Pick<SessionWorkspaceReadIfChangedParams, 'path' | 'revision'>
+export type WorkspaceChangeSummaryInput = Pick<SessionWorkspaceChangeSummaryParams, 'mode'>
 
 export type WorkspaceReadRequest =
   | [method: WorkspaceFileReadMethod, path: string]
   | [method: 'session.workspace.changes', input: WorkspaceChangesInput]
+  | [method: typeof workspaceChangeSummaryMethod, input: WorkspaceChangeSummaryInput]
   | [method: typeof workspaceReadIfChangedMethod, input: WorkspaceReadCondition]
 
 export type SessionReadCancellationOptions = Readonly<{ signal: AbortSignal; binding: symbol }>
@@ -42,6 +52,17 @@ export type CancellableWorkspaceRead = [
 ]
 
 function workspaceReadCommand([method, input]: CancellableWorkspaceRead) {
+  if (method === workspaceChangeSummaryMethod) {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      Reflect.ownKeys(input).length !== 1 ||
+      !Object.hasOwn(input, 'mode') ||
+      (input.mode !== 'count' && input.mode !== 'marks')
+    )
+      throw rpcError('INVALID_PARAMS')
+    return { method: 'workspaceChangeSummary' as const, params: { mode: input.mode } }
+  }
   if (method === workspaceReadIfChangedMethod) {
     if (!input || !Object.hasOwn(input, 'path') || !Object.hasOwn(input, 'revision'))
       throw rpcError('INVALID_PARAMS')
@@ -67,31 +88,51 @@ export const workspaceReadCancellationUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
 export const workspaceReadIfChangedUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+export const workspaceChangeSummaryUnavailable = () =>
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
+
+/** Translate a Worker offer to a token unique to this channel and projection. */
+export function createWorkspaceProjectionAccess(
+  offer: (method: WorkspaceProjectionMethod) => symbol | undefined,
+) {
+  const conditional = Symbol()
+  const summary = Symbol()
+  return (binding: symbol, method: WorkspaceProjectionMethod): symbol | undefined => {
+    if (typeof binding === 'symbol' && offer(method) === binding)
+      return method === workspaceChangeSummaryMethod ? summary : conditional
+  }
+}
 
 type WorkspaceReadLink = {
   readonly sessionReadCancellationBinding: symbol | undefined
   readonly sessionReadCancellationMethods: readonly SessionReadCancellationMethod[] | undefined
-  workspaceReadIfChangedBinding: () => symbol | undefined
+  workspaceProjectionBinding: (method: WorkspaceProjectionMethod) => symbol | undefined
 }
 type WorkspaceReadChannel = {
   readonly sessionReadCancellationBinding: symbol | undefined
-  workspaceReadIfChangedAccess: (workerBinding: symbol) => symbol | undefined
+  workspaceProjectionAccess: (workerBinding: symbol, method: WorkspaceProjectionMethod) => symbol | undefined
 }
 
 export async function dispatchWorkspaceRead(
   worker: WorkspaceReadLink,
   channel: WorkspaceReadChannel,
   read: CancellableWorkspaceRead,
+  lifetime: AbortSignal | undefined,
   send: (
     command: Pick<SessionCommandFrame, 'method' | 'params'>,
     options: CancellableReadOptions,
     timeoutMs?: number,
   ) => Promise<unknown>,
 ) {
-  const [method, , { binding, signal }, timeoutMs] = read
-  const compact = method === workspaceReadIfChangedMethod
-  const workerMethod = compact ? 'session.workspace.read' : method
-  const unavailable = compact ? workspaceReadIfChangedUnavailable : workspaceReadCancellationUnavailable
+  const [method, , { binding, signal: caller }, timeoutMs] = read
+  const summary = method === workspaceChangeSummaryMethod
+  const conditional = method === workspaceReadIfChangedMethod
+  const workerMethod = summary ? 'session.workspace.changes' : conditional ? 'session.workspace.read' : method
+  const unavailable = summary
+    ? workspaceChangeSummaryUnavailable
+    : conditional
+      ? workspaceReadIfChangedUnavailable
+      : workspaceReadCancellationUnavailable
   const isAdmitted = () => {
     const current = worker.sessionReadCancellationBinding
     if (
@@ -101,14 +142,20 @@ export async function dispatchWorkspaceRead(
       worker.sessionReadCancellationMethods?.includes(workerMethod) !== true
     )
       return false
-    if (!compact) return current === binding
-    const offer = worker.workspaceReadIfChangedBinding()
-    return offer !== undefined && channel.workspaceReadIfChangedAccess(offer) === binding
+    if (!summary && !conditional) return current === binding
+    const offer = worker.workspaceProjectionBinding(method)
+    return offer !== undefined && channel.workspaceProjectionAccess(offer, method) === binding
   }
   if (!isAdmitted()) throw unavailable()
+  if (summary && (!lifetime || !(caller instanceof AbortSignal))) throw unavailable()
+  const signal = summary && lifetime ? AbortSignal.any([caller, lifetime]) : caller
   signal.throwIfAborted()
   const command = workspaceReadCommand(read)
-  const result = await send(command, { signal, isAdmitted, unavailable }, timeoutMs)
+  const result = await send(
+    command,
+    { signal, isAdmitted, unavailable, ...(summary ? { cancelAfterRetirement: true } : {}) },
+    timeoutMs,
+  )
   signal.throwIfAborted()
   if (!isAdmitted()) throw unavailable()
   return result
@@ -176,23 +223,35 @@ export class WorkerReadCancellation {
     generation: WorkerHello['workerGeneration']
     methods: readonly SessionReadCancellationMethod[]
     compact: boolean
+    summary: boolean
   }
   binding: symbol | undefined
   private compactBinding?: symbol
+  private summaryBinding?: symbol
 
   observe(frame: WorkerHello, hello: WorkerHello, first: boolean): void {
     const methods = workspaceReadCancellationOffer(frame)
     const compact = Object.getOwnPropertyDescriptor(frame, 'workspaceReadIfChanged')
     if (compact && (compact.value !== true || !methods?.includes('session.workspace.read')))
       throw new Error('invalid worker hello')
+    const summary = Object.getOwnPropertyDescriptor(frame, 'workspaceChangeSummary')
+    if (summary && (summary.value !== true || !methods?.includes('session.workspace.changes')))
+      throw new Error('invalid worker hello')
     if (first && methods)
-      this.offered = { hello, generation: frame.workerGeneration, methods, compact: compact !== undefined }
+      this.offered = {
+        hello,
+        generation: frame.workerGeneration,
+        methods,
+        compact: !!compact,
+        summary: !!summary,
+      }
   }
 
   admit(hello: WorkerHello): void {
     if (this.offered?.hello === hello && this.offered.generation === hello.workerGeneration) {
       this.binding ??= Symbol()
       if (this.offered.compact) this.compactBinding ??= Symbol()
+      if (this.offered.summary) this.summaryBinding ??= Symbol()
     }
   }
 
@@ -200,8 +259,9 @@ export class WorkerReadCancellation {
     return this.binding === undefined ? undefined : this.offered?.methods
   }
 
-  get conditionalBinding(): symbol | undefined {
-    return this.binding === undefined ? undefined : this.compactBinding
+  projectionBinding(method: WorkspaceProjectionMethod): symbol | undefined {
+    if (this.binding !== undefined)
+      return method === workspaceChangeSummaryMethod ? this.summaryBinding : this.compactBinding
   }
 }
 

@@ -44,7 +44,7 @@ import { SIDE_CALL_COMMANDS, workerSideCall } from './side-question.js'
 import { refreshSkills } from './skills-refresh.js'
 import { projectSessionOpening } from './ui-opening-read-access.js'
 import { projectSessionUI } from './ui-patch-read-access.js'
-import { sessionWorkspaceChanges } from './workspace-changes.js'
+import { sessionWorkspaceChangeSummary, sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles, sessionWorkspaceReadIfChanged } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
 
@@ -380,6 +380,8 @@ export async function handleCommand(
       return commandReferences(session, p.operation, p.input, p.runId, o.aborts)
     case 'workspaceChanges':
       return sessionWorkspaceChanges(session, p, o.readSignal)
+    case 'workspaceChangeSummary':
+      return sessionWorkspaceChangeSummary(session, cmd, o.readSignal)
     case 'undoPreview':
       return sessionUndoPreview(session, p as Parameters<typeof sessionUndoPreview>[1])
     case 'undo':

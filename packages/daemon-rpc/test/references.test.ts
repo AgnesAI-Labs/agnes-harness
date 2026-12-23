@@ -108,7 +108,13 @@ function workspaceReadRpc() {
     string,
     { signal: AbortSignal; complete: () => void; reject: (error: unknown) => void }
   >()
-  const worker: { binding?: symbol; methods?: readonly string[]; compact?: symbol; changes?: boolean } = {}
+  const worker: {
+    binding?: symbol
+    methods?: readonly string[]
+    compact?: symbol
+    changes?: boolean
+    summary?: symbol | undefined
+  } = {}
   const workerCapability = {
     get sessionReadCancellationBinding() {
       return worker.binding
@@ -117,6 +123,7 @@ function workspaceReadRpc() {
       return worker.methods
     },
     workspaceReadIfChangedBinding: () => worker.compact,
+    workspaceChangeSummaryBinding: () => worker.summary,
     get commandCancellableWorkspaceRead() {
       return worker.changes ? () => undefined : undefined
     },
@@ -125,6 +132,7 @@ function workspaceReadRpc() {
   const fileResults = new Map<string, object>()
   const compactResults = new Map<string, object>()
   const changesResults = new Map<string, object>()
+  const summaryResults = new Map<string, object>()
   const owned = new Map<string, string>()
   const sessions = new Map<string, Pick<SessionEntry, 'session' | 'generation' | 'ac'>>()
   const remote = (
@@ -135,6 +143,8 @@ function workspaceReadRpc() {
   ) => {
     const compactWorker = worker.compact
     const compactAccess = Symbol()
+    const summaryWorker = worker.summary
+    const summaryAccess = Symbol()
     const respond = (path: string, result: unknown, cancel?: Cancellation, expected = binding) => {
       if (!cancel) return Promise.resolve(result)
       if (cancel.binding !== expected) throw new Error('Read used a different binding')
@@ -184,6 +194,10 @@ function workspaceReadRpc() {
       ),
       workspaceChanges: vi.fn((input: ChangesInput, cancel?: Cancellation) =>
         respond(input.path ?? '', changesResults.get(sessionId) ?? changes(input.scope), cancel),
+      ),
+      workspaceChangeSummaryAccess: (offer: symbol) => (offer === summaryWorker ? summaryAccess : undefined),
+      workspaceChangeSummary: vi.fn((input: { mode: 'count' | 'marks' }, access: Cancellation) =>
+        respond('summary', summaryResults.get(input.mode), access, summaryAccess),
       ),
     }
     sessions.set(sessionId, {
@@ -245,6 +259,7 @@ function workspaceReadRpc() {
     fileResults,
     compactResults,
     changesResults,
+    summaryResults,
     replaceWorker: (inherited = false) => {
       currentWorker = inherited
         ? (Object.create(workerCapability) as typeof currentWorker)
@@ -1103,6 +1118,78 @@ it('projects validated session changes into ordered marks or a count, preserving
         ...(mode === 'marks' ? { files: [] } : {}),
       })
     }
+  } finally {
+    await f.close()
+  }
+})
+
+it('validates a compact Worker result without retrying or changing ordinary changes', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  const { worker } = f
+  f.owned.set('one', 'owner')
+  worker.binding = Symbol()
+  worker.methods = workspaceMethods
+  worker.changes = true
+  const unbound = f.remote('one', worker.binding)
+  worker.summary = Symbol()
+  try {
+    expect(await f.initialize(ep)).toHaveProperty(summaryCapability, true)
+    await expect(f.summary(ep, 'marks')).resolves.toMatchObject(unavailableSummary)
+    expect(unbound.workspaceChanges).not.toHaveBeenCalled()
+    const remote = f.remote('one', worker.binding)
+    const valid = {
+      mode: 'marks',
+      count: 1,
+      truncated: true,
+      unrecorded: false,
+      files: [{ path: 'dir/界.md', kind: 'modified', added: 0, removed: 2 }],
+    }
+    for (const reply of [
+      valid,
+      { ...valid, count: 2 },
+      { ...valid, count: 51 },
+      { ...valid, mode: 'count' },
+      { ...valid, files: [{ ...valid.files[0], path: '../private.md' }] },
+      { ...valid, count: 2, files: [...valid.files, ...valid.files] },
+      { ...valid, files: [{ ...valid.files[0], effects: [] }] },
+      changes(),
+    ]) {
+      f.summaryResults.set('marks', reply)
+      const pending = f.summary(ep, 'marks')
+      f.pending('one', 'summary').complete()
+      if (reply === valid) await expect(pending).resolves.toHaveProperty('result', valid)
+      else await expect(pending).resolves.toMatchObject({ error: { data: { code: 'RESULT_INVALID' } } })
+    }
+
+    const countResult = { mode: 'count', count: 50, truncated: true, unrecorded: true }
+    f.summaryResults.set('count', countResult)
+    const prepared = ep.handleForSend(f.summaryRequest({ sessionId: 'one', mode: 'count' }))
+    f.pending('one', 'summary').complete()
+    const reply = await prepared
+    assert(reply)
+    expect(reply).toHaveProperty('result', countResult)
+    f.owned.set('one', 'other')
+    expect(ep.beforeSend(reply)).toMatchObject(deniedRead)
+    f.owned.set('one', 'owner')
+
+    const active = f.summary(ep, 'marks', 'compact-active')
+    const work = f.pending('one', 'summary')
+    await expect(f.summary(ep, 'count', 'compact-active')).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+    await expect(f.cancel(ep, 'one', 'compact-active')).resolves.toHaveProperty('result', {})
+    expect(work.signal.aborted).toBe(true)
+    await expect(active).resolves.toMatchObject(cancelledRead)
+    expect(remote.workspaceChanges).not.toHaveBeenCalled()
+    await expect(f.changes(ep, 'one', {})).resolves.toHaveProperty('result', changes())
+
+    const activeSummaryBinding = worker.summary
+    worker.summary = undefined
+    await expect(f.summary(ep, 'marks')).resolves.toMatchObject(unavailableSummary)
+    worker.summary = activeSummaryBinding
+    await expect(f.summary(ep, 'marks')).resolves.toMatchObject(unavailableSummary)
+    expect(remote.workspaceChanges).toHaveBeenCalledOnce()
   } finally {
     await f.close()
   }

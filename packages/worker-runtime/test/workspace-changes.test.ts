@@ -3,11 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setImmediate } from 'node:timers'
-import { createSqliteStorage, type HostSession } from '@agnes/host'
+import { createSqliteStorage, type Host, type HostSession } from '@agnes/host'
 import { type EventEnvelope, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
+import { handleCommand } from '../src/commands.js'
+import type { SessionCommandFrame } from '../src/frames.js'
+import { encodeFrame } from '../src/framing.js'
 import { reviewDiff } from '../src/review-diff.js'
+import { SessionReadCancellation } from '../src/session-read-cancellation.js'
 import { readWorkspaceChanges } from '../src/workspace-changes.js'
+import type { WorkspaceAuthority } from '../src/workspace-files.js'
 
 const roots: string[] = []
 const temp = () => {
@@ -121,12 +126,48 @@ function ledger(root: string) {
 const authority = { stat: async () => ({}) }
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
 
+function workspaceCommands(
+  reader: ReturnType<typeof ledger>['reader'],
+  root: string,
+  access: WorkspaceAuthority = authority,
+) {
+  const workspace = { root, fs: () => access, documentReadScope: () => access.readScope }
+  const session = Object.assign(Object.create(reader), {
+    d: {
+      workspaceInvocation: {
+        run: (invoke: (view: typeof workspace) => unknown) => invoke(workspace),
+      },
+    },
+  }) as HostSession
+  const reads = new SessionReadCancellation()
+  const requestId = 'workspace-read'
+  const command = (method: SessionCommandFrame['method'], params: SessionCommandFrame['params']) => {
+    const frame: SessionCommandFrame = {
+      kind: 'command',
+      sessionKey: session.key,
+      requestId,
+      method,
+      params,
+      cancellableRead: true,
+    }
+    const read = reads.register(frame)
+    if (!read) throw new Error('read was not registered')
+    return handleCommand(session, frame, {
+      host: {} as Host,
+      aborts: new Map(),
+      readSignal: read.signal,
+    }).finally(read.release)
+  }
+  return { command, cancel: () => reads.cancel(requestId, session.key) }
+}
+
 it.each([
-  { at: 'page', abortAfterRows: 20, abortDuringBackfill: false },
-  { at: 'backfill', abortAfterRows: 500, abortDuringBackfill: true },
+  { at: 'page', abortAfterRows: 20, abortDuringBackfill: false, compact: false },
+  { at: 'backfill', abortAfterRows: 500, abortDuringBackfill: true, compact: false },
+  { at: 'compact backfill', abortAfterRows: 500, abortDuringBackfill: true, compact: true },
 ])(
   'stops SQLite history after the in-flight $at and rescans on retry',
-  async ({ abortAfterRows, abortDuringBackfill }) => {
+  async ({ abortAfterRows, abortDuringBackfill, compact }) => {
     const root = temp(),
       fixture = ledger(root)
     fixture.effect('note', '', 'new\n')
@@ -143,30 +184,29 @@ it.each([
         backfillRows = 0,
         fileChecks = 0,
         abortOnScan = true
+      const checkedAuthority = {
+        stat: async (path: string) => {
+          if (basename(path) === 'note') fileChecks++
+          return {}
+        },
+      }
+      const { command, cancel } = workspaceCommands(fixture.reader, root, checkedAuthority)
+      const abort = compact ? cancel : () => controller.abort(reason)
       fixture.reader.scan = async (query = {}) => {
         const rows = await storage.scan(fixture.reader.key, query)
         if (Array.isArray(query?.type)) {
           pagingRows += rows.length
-          if (abortOnScan && !abortDuringBackfill && pagingRows === abortAfterRows)
-            setImmediate(() => controller.abort(reason))
+          if (abortOnScan && !abortDuringBackfill && pagingRows === abortAfterRows) setImmediate(abort)
         } else if (query && !query.type) {
           backfillRows += rows.length
-          if (abortOnScan && abortDuringBackfill) setImmediate(() => controller.abort(reason))
+          if (abortOnScan && abortDuringBackfill) setImmediate(abort)
         }
         return rows
       }
-      const checkedAuthority = {
-        stat: async (path: string) => {
-          if (basename(path) === 'note') fileChecks++
-        },
-      }
-      const outcome = await readWorkspaceChanges(
-        fixture.reader,
-        root,
-        checkedAuthority,
-        {},
-        controller.signal,
-      ).then(
+      const pending = compact
+        ? command('workspaceChangeSummary', { mode: 'marks' })
+        : readWorkspaceChanges(fixture.reader, root, checkedAuthority, {}, controller.signal)
+      const outcome = await pending.then(
         () => 'completed',
         (error: unknown) => error,
       )
@@ -178,7 +218,10 @@ it.each([
       })
       abortOnScan = false
       pagingRows = backfillRows = 0
-      await expect(readWorkspaceChanges(fixture.reader, root, checkedAuthority, {})).resolves.toMatchObject({
+      const retry = compact
+        ? command('workspaceChanges', { scope: 'session' })
+        : readWorkspaceChanges(fixture.reader, root, checkedAuthority, {})
+      await expect(retry).resolves.toMatchObject({
         files: [{ path: 'note', freshness: 'current' }],
         unrecorded: false,
       })
@@ -485,6 +528,7 @@ it('refuses symlinks, installation home, path escapes and old parent-session eff
 it('caps history, files and text, and marks unsupported successful mutations as unrecorded', async () => {
   const root = temp(),
     fixture = ledger(root)
+  const { command } = workspaceCommands(fixture.reader, root)
   fixture.effect('binary', '', '\0', { status: 'binary' })
   writeFileSync(join(root, 'binary'), '\0')
   fixture.effect('large', '', 'a'.repeat(20_000), { status: 'too-large' })
@@ -498,6 +542,12 @@ it('caps history, files and text, and marks unsupported successful mutations as 
     freshness: 'unavailable',
     currentRevision: expect.stringMatching(/^weak:/),
   })
+  await expect(command('workspaceChangeSummary', { mode: 'count' })).resolves.toEqual({
+    mode: 'count',
+    count: 2,
+    truncated: false,
+    unrecorded: true,
+  })
   for (let i = 0; i < 60; i++) {
     fixture.effect(`f${i}`, '', 'new\n')
     writeFileSync(join(root, `f${i}`), 'new\n')
@@ -506,6 +556,21 @@ it('caps history, files and text, and marks unsupported successful mutations as 
   expect(capped.files).toHaveLength(50)
   expect(capped.truncated).toBe(true)
   expect(Buffer.byteLength(JSON.stringify(capped))).toBeLessThan(750 * 1024)
+  const full = await command('workspaceChanges', { scope: 'session' })
+  expect(full).toEqual({ ...capped, observedAt: expect.any(String) })
+  const coverage = { count: 50, truncated: capped.truncated, unrecorded: capped.unrecorded }
+  const count = await command('workspaceChangeSummary', { mode: 'count' })
+  const marks = await command('workspaceChangeSummary', { mode: 'marks' })
+  expect(count).toEqual({ mode: 'count', ...coverage })
+  expect(marks).toEqual({
+    mode: 'marks',
+    ...coverage,
+    files: capped.files.map(({ path, kind, added, removed }) => ({ path, kind, added, removed })),
+  })
+  const replyBytes = (result: unknown) =>
+    encodeFrame({ kind: 'reply', requestId: 's1', sessionKey: fixture.reader.key, result }).byteLength
+  expect(replyBytes(count)).toBe(123)
+  expect(replyBytes(marks)).toBeLessThan(replyBytes(full) / 4)
   const lastResult = fixture.reader.lastSeq
   for (let i = 0; i < 498; i++)
     fixture.add('tool/call', { toolUseId: `irrelevant-${i}`, name: 'read', args: {}, ordinal: 0 })

@@ -65,6 +65,7 @@ const workspaceChangesWorkerHello = {
   ...workspaceReadWorkerHello,
   sessionWorkspaceChangesCancellation: true,
 } as const
+const workspaceSummaryWorkerHello = { ...workspaceChangesWorkerHello, workspaceChangeSummary: true } as const
 
 async function openBrowseSession(
   { link, socket }: ReturnType<typeof setup>,
@@ -98,6 +99,7 @@ async function setupBrowse(
     sessionWorkspaceChangesCancellation?: true
     sessionUIOpeningCancellation?: true
     workspaceReadIfChanged?: true
+    workspaceChangeSummary?: true
   } = browseWorkerHello,
   onActivity?: (sessionKey: string) => void,
 ) {
@@ -1830,6 +1832,126 @@ describe('WorkerLink compact workspace reads', () => {
         expect(next.socket.writes).toHaveLength(writes)
       }
       expect(socket.writes).toHaveLength(before + 1)
+    },
+  )
+})
+
+describe('WorkerLink workspace change summaries', () => {
+  const params = { mode: 'marks' } as const
+  const unavailable = { data: { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' } }
+
+  it.each([false, true])(
+    'takes the summary offer only from the admitted first hello (%s)',
+    async (compact) => {
+      const { link, socket } = setup()
+      socket.emit('data', encodeFrame(compact ? workspaceSummaryWorkerHello : workspaceChangesWorkerHello))
+      const hello = await link.hello
+      link.admit({ ...hello, workspaceChangeSummary: true })
+      expect(link.workspaceChangeSummaryBinding()).toBeUndefined()
+      link.admit(hello)
+      const { remote } = await openBrowseSession({ link, socket })
+      const worker = link.workspaceChangeSummaryBinding()
+      expect(typeof worker === 'symbol').toBe(compact)
+      socket.emit('data', encodeFrame(compact ? workspaceChangesWorkerHello : workspaceSummaryWorkerHello))
+      const ping = link.command('ping', {})
+      socket.reply(socket.lastFrame().requestId, { result: true })
+      await ping
+      expect(link.workspaceChangeSummaryBinding()).toBe(worker)
+
+      // A caller without a summary grant keeps the original changes frame on either version.
+      const binding = remote.sessionReadCancellationBinding as symbol
+      const signal = new AbortController().signal
+      await expect(remote.workspaceChangeSummary(params, { signal, binding })).rejects.toMatchObject(
+        unavailable,
+      )
+      const original = remote.workspaceChanges({ scope: 'session' }, { signal, binding })
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: remote.key,
+        method: 'workspaceChanges',
+        params: { scope: 'session' },
+        cancellableRead: true,
+      })
+      socket.reply(requestId, { result: 'full' }, remote.key)
+      await expect(original).resolves.toBe('full')
+    },
+  )
+
+  it.each([
+    { ...browseWorkerHello, workspaceChangeSummary: true },
+    { ...workspaceSummaryWorkerHello, workspaceChangeSummary: false },
+    { ...workspaceSummaryWorkerHello, workspaceChangeSummary: 'true' },
+    { ...workspaceSummaryWorkerHello, workerKind: 'service' },
+  ])('rejects invalid summary combinations', async (hello) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(hello))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+  })
+
+  it.each(['abort', 'timeout', 'replaced', 'unsupported', 'wrong session'] as const)(
+    'settles a compact frame once on %s',
+    async (failure) => {
+      vi.useFakeTimers()
+      const { link, socket, remote, channel } = await setupBrowse(1, workspaceSummaryWorkerHello)
+      const worker = link.workspaceChangeSummaryBinding()
+      const binding = worker === undefined ? undefined : remote.workspaceChangeSummaryAccess(worker)
+      if (binding === undefined) throw new Error('summary access unavailable')
+      const controller = new AbortController()
+      const access = { binding, signal: controller.signal }
+      const before = socket.writes.length
+      await expect(channel.command('workspaceChangeSummary', params)).rejects.toMatchObject(unavailable)
+      await expect(
+        link.commandForSession(remote.key, 'workspaceChangeSummary', params),
+      ).rejects.toMatchObject(unavailable)
+      const filtered = { ...params, path: 'note.md' }
+      await expect(remote.workspaceChangeSummary(filtered, access)).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+      })
+      expect(socket.writes).toHaveLength(before)
+
+      const work = channel.readWorkspace('session.workspace.changeSummary', params, access, 10)
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: remote.key,
+        method: 'workspaceChangeSummary',
+        params,
+        cancellableRead: true,
+      })
+      const result = work.catch((error: unknown) => error)
+      const reason = new Error('cancelled by caller')
+      const unsupported = { code: 'E_COMMAND', message: 'unsupported command' }
+      if (failure === 'abort') controller.abort(reason)
+      else if (failure === 'timeout') await vi.advanceTimersByTimeAsync(10)
+      else if (failure === 'replaced') {
+        const replacement = await openBrowseSession({ link, socket }, remote.key, 2)
+        await expect(replacement.remote.workspaceChangeSummary(params, access)).rejects.toMatchObject(
+          unavailable,
+        )
+      } else if (failure === 'unsupported') socket.reply(requestId, { error: unsupported }, remote.key)
+      else socket.reply(requestId, { result: {} }, 'different-session')
+      const expected = {
+        abort: reason,
+        timeout: new Error('worker command workspaceChangeSummary timed out'),
+        replaced: new Error('worker session replaced'),
+        unsupported,
+        'wrong session': new Error('worker reply session mismatch'),
+      }[failure]
+      await expect(result).resolves.toEqual(expected)
+      socket.reply(requestId, { result: 'late' }, remote.key)
+      controller.abort()
+      const writes = socket.writes.slice(before).map((bytes) => JSON.parse(bytes.toString()))
+      expect(writes.map(({ kind }) => kind)).toEqual([
+        'command',
+        ...(['abort', 'timeout', 'replaced'].includes(failure) ? ['session.read.cancel'] : []),
+        ...(failure === 'replaced' ? ['session.open'] : []),
+      ])
+      if (writes[1])
+        expect(writes[1]).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: remote.key })
+      expect(vi.getTimerCount()).toBe(0)
     },
   )
 })

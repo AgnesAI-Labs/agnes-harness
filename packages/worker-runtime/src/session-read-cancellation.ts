@@ -5,6 +5,10 @@ import type { SessionCommandFrame } from './frames.js'
 import { bindHistoryRead, parseHistoryCutReader } from './history-read-access.js'
 import { bindUIOpeningRead } from './ui-opening-read-access.js'
 import { bindUIPatchRead, isUIPatchRead } from './ui-patch-read-access.js'
+import {
+  bindWorkspaceChangeSummary,
+  parseWorkspaceChangeSummaryMode,
+} from './workspace-change-summary-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
 import { bindWorkspaceReadCondition, parseWorkspaceReadCondition } from './workspace-read-condition.js'
 
@@ -14,6 +18,7 @@ export const sessionReadCapabilities = {
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
   workspaceReadIfChanged: true,
   sessionWorkspaceChangesCancellation: true,
+  workspaceChangeSummary: true,
   sessionUIOpeningCancellation: true,
   sessionUIHistoryCancellation: true,
   sessionUIPatchCancellation: true,
@@ -33,6 +38,8 @@ export class SessionReadCancellation {
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
     const condition =
       frame.method === 'workspaceReadIfChanged' ? parseWorkspaceReadCondition(frame) : undefined
+    const summary =
+      frame.method === 'workspaceChangeSummary' ? parseWorkspaceChangeSummaryMode(frame) : undefined
     const history = frame.method === 'projectUIHistory'
     const reader = history ? parseHistoryCutReader(frame) : undefined
     const patch = isUIPatchRead(frame)
@@ -45,7 +52,15 @@ export class SessionReadCancellation {
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening && !patch && !condition) return
+    } else if (
+      frame.method !== 'workspaceChanges' &&
+      !historyRead &&
+      !opening &&
+      !patch &&
+      !condition &&
+      !summary
+    )
+      return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -53,8 +68,10 @@ export class SessionReadCancellation {
       typeof sessionKey !== 'string' ||
       !sessionKey ||
       this.active.has(requestId)
-    )
+    ) {
+      if (summary) throw rpcError('INVALID_PARAMS')
       throw new Error('invalid cancellable session read identity')
+    }
     const entry = { sessionKey, controller: new AbortController() }
     if (this.stopping) entry.controller.abort(cancelled())
     else this.active.set(requestId, entry)
@@ -64,6 +81,7 @@ export class SessionReadCancellation {
     else if (opening) releaseAccess = bindUIOpeningRead(frame, signal)
     else if (patch) releaseAccess = bindUIPatchRead(frame, signal)
     else if (condition) releaseAccess = bindWorkspaceReadCondition(frame, signal, condition)
+    else if (summary) releaseAccess = bindWorkspaceChangeSummary(frame, signal, summary)
     return {
       signal,
       release: () => {

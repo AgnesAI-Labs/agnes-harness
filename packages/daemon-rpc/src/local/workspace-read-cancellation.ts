@@ -5,6 +5,7 @@ import {
   META_KEY,
   rpcError,
   type SessionReadCancelParams,
+  type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceReadIfChangedParams,
   toRpcError,
@@ -46,6 +47,7 @@ type WorkspaceReadCapability = {
   readonly sessionReadCancellationBinding?: symbol | undefined
   readonly sessionReadCancellationMethods?: readonly WorkspaceReadMethod[] | undefined
   readonly workspaceReadIfChangedBinding?: () => symbol | undefined
+  readonly workspaceChangeSummaryBinding?: () => symbol | undefined
   readonly commandCancellableWorkspaceRead?: unknown
 }
 
@@ -63,11 +65,9 @@ const negotiated = new WeakMap<
 type WorkerReadGrant = {
   readonly worker: WorkspaceReadCapability
   readonly binding: symbol
-}
-type ConditionalReadGrant = WorkerReadGrant & {
-  readonly kind: 'conditional'
   readonly compactBinding: symbol | undefined
 }
+type ConditionalReadGrant = WorkerReadGrant & { readonly kind: 'conditional' }
 type ChangeSummaryGrant = WorkerReadGrant & { readonly kind: 'summary' }
 type ReadBinding = symbol | ConditionalReadGrant | ChangeSummaryGrant
 const conditionalReads = new WeakMap<ConnectionState, ConditionalReadGrant>()
@@ -140,13 +140,12 @@ function conditionalWorkerBinding(worker: WorkspaceReadCapability | undefined): 
     return binding
 }
 
-function compactWorkerBinding(worker: WorkspaceReadCapability): symbol | undefined {
-  if (
-    !Object.hasOwn(worker, 'workspaceReadIfChangedBinding') ||
-    typeof worker.workspaceReadIfChangedBinding !== 'function'
-  )
-    return undefined
-  const binding = worker.workspaceReadIfChangedBinding()
+function compactWorkerBinding(
+  worker: WorkspaceReadCapability,
+  offer: 'workspaceReadIfChangedBinding' | 'workspaceChangeSummaryBinding',
+): symbol | undefined {
+  if (!Object.hasOwn(worker, offer) || typeof worker[offer] !== 'function') return undefined
+  const binding = worker[offer]()
   return typeof binding === 'symbol' ? binding : undefined
 }
 
@@ -159,7 +158,7 @@ export function negotiateWorkspaceReadIfChanged(conn: ConnectionState, cx: Works
     kind: 'conditional',
     worker,
     binding,
-    compactBinding: compactWorkerBinding(worker),
+    compactBinding: compactWorkerBinding(worker, 'workspaceReadIfChangedBinding'),
   })
   return { workspaceReadIfChanged: true as const }
 }
@@ -171,7 +170,7 @@ export function negotiatedConditionalReadBinding(conn: ConnectionState, cx: Work
   if (
     worker === grant.worker &&
     grant.binding === conditionalWorkerBinding(worker) &&
-    grant.compactBinding === compactWorkerBinding(worker)
+    grant.compactBinding === compactWorkerBinding(worker, 'workspaceReadIfChangedBinding')
   )
     return grant
   conditionalReads.delete(conn)
@@ -179,8 +178,7 @@ export function negotiatedConditionalReadBinding(conn: ConnectionState, cx: Work
 }
 
 function changeSummaryWorkerBinding(worker: WorkspaceReadCapability | undefined): symbol | undefined {
-  // The daemon projects on the concrete WorkerLink's original changes channel. A symbol-only
-  // cancellation source or an in-process session implementation cannot offer that channel.
+  // Both transports need the concrete WorkerLink's cancellable changes channel.
   if (
     typeof worker?.commandCancellableWorkspaceRead === 'function' &&
     typeof worker.sessionReadCancellationBinding === 'symbol' &&
@@ -193,7 +191,12 @@ export function negotiateWorkspaceChangeSummary(conn: ConnectionState, cx: Works
   const worker = cx.sessionReadCancellationWorker?.()
   const binding = changeSummaryWorkerBinding(worker)
   if (!worker || binding === undefined) return {}
-  changeSummaries.set(conn, { kind: 'summary', worker, binding })
+  changeSummaries.set(conn, {
+    kind: 'summary',
+    worker,
+    binding,
+    compactBinding: compactWorkerBinding(worker, 'workspaceChangeSummaryBinding'),
+  })
   return { workspaceChangeSummary: true as const }
 }
 
@@ -201,7 +204,12 @@ export function negotiatedChangeSummaryBinding(conn: ConnectionState, cx: Worksp
   const grant = changeSummaries.get(conn)
   if (!grant) return undefined
   const worker = cx.sessionReadCancellationWorker?.()
-  if (worker === grant.worker && grant.binding === changeSummaryWorkerBinding(worker)) return grant
+  if (
+    worker === grant.worker &&
+    grant.binding === changeSummaryWorkerBinding(worker) &&
+    grant.compactBinding === compactWorkerBinding(worker, 'workspaceChangeSummaryBinding')
+  )
+    return grant
   changeSummaries.delete(conn)
   return undefined
 }
@@ -232,12 +240,27 @@ export type WorkspaceReadSession = HostSession &
       input: Omit<SessionWorkspaceChangesParams, 'sessionId'>,
       cancellation?: WorkspaceReadCancellation,
     ) => Promise<unknown>
+    readonly workspaceChangeSummaryAccess?: (workerBinding: symbol) => symbol | undefined
+    workspaceChangeSummary?: (
+      input: Pick<SessionWorkspaceChangeSummaryParams, 'mode'>,
+      access: WorkspaceReadCancellation,
+    ) => Promise<unknown>
     readonly workspaceReadIfChangedAccess?: (workerBinding: symbol) => symbol | undefined
     workspaceReadIfChanged?: (
       condition: WorkspaceReadCondition,
       access: WorkspaceReadCancellation,
     ) => Promise<unknown>
   }
+
+function sessionProjectionAccess(
+  session: WorkspaceReadSession,
+  grant: WorkerReadGrant,
+  offer: 'workspaceReadIfChangedAccess' | 'workspaceChangeSummaryAccess',
+) {
+  if (grant.compactBinding === undefined) return grant.binding
+  if (Object.hasOwn(session, offer) && typeof session[offer] === 'function')
+    return session[offer](grant.compactBinding)
+}
 
 function sessionReadBinding(session: WorkspaceReadSession, binding: ReadBinding, method: BoundReadMethod) {
   if (method === workspaceChangeSummaryMethod) {
@@ -247,19 +270,13 @@ function sessionReadBinding(session: WorkspaceReadSession, binding: ReadBinding,
       session.sessionReadCancellationBinding === binding.binding &&
       offersRead(session, workspaceChangesMethod)
     )
-      return binding.binding
+      return sessionProjectionAccess(session, binding, 'workspaceChangeSummaryAccess')
     return undefined
   }
   if (typeof binding !== 'symbol') {
     if (binding.kind !== 'conditional') return undefined
     if (conditionalWorkerBinding(session) !== binding.binding) return undefined
-    if (binding.compactBinding === undefined) return binding.binding
-    if (
-      Object.hasOwn(session, 'workspaceReadIfChangedAccess') &&
-      typeof session.workspaceReadIfChangedAccess === 'function'
-    )
-      return session.workspaceReadIfChangedAccess(binding.compactBinding)
-    return undefined
+    return sessionProjectionAccess(session, binding, 'workspaceReadIfChangedAccess')
   }
   if (
     method === workspaceReadIfChangedMethod ||
@@ -407,9 +424,7 @@ export function registerWorkspaceReadCancellation(
     ) => {
       const binding = requireBinding(call.conn, method)
       const selected =
-        typeof binding !== 'symbol' && binding.kind === 'conditional' && binding.compactBinding !== undefined
-          ? compactDispatch
-          : dispatch
+        typeof binding !== 'symbol' && binding.compactBinding !== undefined ? compactDispatch : dispatch
       if (!selected) throw unavailableRead(method)
       const summary = method === workspaceChangeSummaryMethod
       if (

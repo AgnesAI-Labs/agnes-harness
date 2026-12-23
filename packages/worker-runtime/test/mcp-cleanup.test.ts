@@ -386,6 +386,11 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     method: 'workspaceReadIfChanged',
     params: { path: 'note.txt', revision: 'a'.repeat(64) },
   })
+  const summaryCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'workspaceChangeSummary',
+    params: { mode: 'count' },
+  })
   const openingCommand = (requestId: string) => ({
     ...readCommand(requestId),
     method: 'projectUIOpening',
@@ -422,6 +427,18 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   await runWorker(f.env, f.io)
   open(f)
   await expect.poll(() => replies(f, 'open')).toMatchObject([{ result: { sessionKey: 'session' } }])
+
+  const invalid = [
+    { ...summaryCommand('summary-path'), params: { mode: 'count', path: 'note.txt' } },
+    { ...summaryCommand('summary-mode'), params: { mode: 'full' } },
+    { ...summaryCommand('summary-unregistered'), cancellableRead: false },
+    { ...summaryCommand('summary-no-signal'), cancellableRead: undefined },
+  ]
+  push(f, ...invalid)
+  await expect
+    .poll(() => invalid.map(({ requestId }) => replies(f, requestId)))
+    .toMatchObject(invalid.map(() => [{ error: { message: 'INVALID_PARAMS' } }]))
+  expect(runWorkspace).not.toHaveBeenCalled()
 
   const gate = enterRead.mock.instances.at(-1) as LocalGate
   let releaseWriter = () => {}
@@ -479,11 +496,17 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await expect.poll(() => replies(f, 'active-fallback')).toMatchObject([cancelledReply])
 
     writer = gate.withClosed(() => blocked)
+    const duplicate = summaryCommand('duplicate-summary')
+    push(f, duplicate, duplicate, cancel(duplicate.requestId))
+    await expect
+      .poll(() => replies(f, duplicate.requestId))
+      .toMatchObject([{ error: { message: 'INVALID_PARAMS' } }, cancelledReply])
     const queued = [
       ...Array.from({ length: 18 }, (_, index) =>
         readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
       ),
       { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
+      summaryCommand('queued-summary'),
       conditionalCommand('queued-conditional'),
       { ...historyCommand('queued-reader'), historyCutReader: '00000000-0000-4000-8000-000000000001' },
       historyCommand('queued-history'),
@@ -505,6 +528,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       f,
       readCommand('disconnect', 'read'),
       conditionalCommand('disconnect-conditional'),
+      summaryCommand('disconnect-summary'),
       openingCommand('disconnect-opening'),
       historyCommand('history'),
     )
@@ -519,14 +543,19 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       replacement,
       cancel('disconnect'),
       cancel('disconnect-conditional'),
+      cancel('disconnect-summary'),
       readCommand('disconnect', 'read'),
       conditionalCommand('disconnect-conditional'),
+      summaryCommand('disconnect-summary'),
     )
     await expect
       .poll(() => replies(replacement, 'disconnect'))
       .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
     await expect
       .poll(() => replies(replacement, 'disconnect-conditional'))
+      .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
+    await expect
+      .poll(() => replies(replacement, 'disconnect-summary'))
       .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
     push(replacement, cancel('disconnect-opening'), openingCommand('disconnect-opening'))
     await expect
@@ -590,6 +619,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await writer
   }
   expect(replies(f, 'disconnect')).toEqual([])
+  expect(replies(f, 'disconnect-summary')).toEqual([])
   expect(replies(f, 'disconnect-conditional')).toEqual([])
   expect(replies(f, 'disconnect-opening')).toEqual([])
   expect(replies(f, 'active-opening')).toEqual([])
@@ -621,6 +651,7 @@ it.each(['session', 'service'])(
     expect(hello).toMatchObject({ workerKey: '@shared', workerKind: kind })
     if (kind === 'session') {
       expect(hello).toHaveProperty('workspaceReadIfChanged', true)
+      expect(hello).toHaveProperty('workspaceChangeSummary', true)
       expect(hello).toHaveProperty('sessionReferenceFolders', true)
       expect(hello).toHaveProperty('sessionReadCancellation', ['session.workspace.browse'])
       expect(hello).toHaveProperty('sessionReadCancellationAdditional', [
@@ -634,6 +665,7 @@ it.each(['session', 'service'])(
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
       expect(hello).not.toHaveProperty('workspaceReadIfChanged')
+      expect(hello).not.toHaveProperty('workspaceChangeSummary')
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
