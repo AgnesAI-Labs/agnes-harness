@@ -885,6 +885,73 @@ describe('separate folder and file read results', () => {
     await current.finish('', 'late')
   })
 
+  it('cancels obsolete marks across same-id replacement, refresh, hiding and reopening', async () => {
+    const a = fakeSession()
+    const b = fakeSession()
+    const requests: { signal?: AbortSignal; finish: (kind?: string) => void }[] = []
+    for (const session of [a, b])
+      session.workspaceChanges?.mockImplementation((_input, options?: { signal?: AbortSignal }) => {
+        return new Promise((resolve, reject) => {
+          requests.push({
+            ...(options?.signal ? { signal: options.signal } : {}),
+            finish: (kind) =>
+              kind ? resolve({ files: [{ path: 'main.ts', kind }] }) : reject(new Error('Access denied')),
+          })
+        })
+      })
+    host.id = 'files-header'
+    const render = (session: Session, path = '/w', panelVisible = true, upto = 1) =>
+      act(async () => {
+        const view = pluginSession(session)
+        mount(
+          view,
+          { data: { session: view, workspace: { path }, panelVisible, timeline: { upto } } },
+          host.id,
+        )
+      })
+    const finish = (index: number, kind?: string) => act(async () => requests[index]?.finish(kind))
+    const badge = () => q('[data-testid="file-change-badge"]')?.textContent
+    const visibility = vi.spyOn(document, 'visibilityState', 'get')
+    const showPage = (visible: boolean) =>
+      act(async () => {
+        visibility.mockReturnValue(visible ? 'visible' : 'hidden')
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+
+    await render(a)
+    await render(b)
+    await render(a)
+    expect(requests.map(({ signal }) => signal?.aborted)).toEqual([true, true, false])
+    await finish(2, 'added')
+    await finish(1, 'modified')
+    await finish(0, 'modified')
+    expect(badge()).toContain('A')
+    await render(a, '/moved')
+    expect(badge()).toBeUndefined()
+    const refresh = () => act(async () => click('button[aria-label="Refresh workspace files"]'))
+    await refresh()
+    expect(requests[3]?.signal?.aborted).toBe(true)
+    await render(a, '/moved', false)
+    expect(requests[4]?.signal?.aborted).toBe(true)
+    await showPage(false)
+    await render(a, '/moved', true, 2)
+    expect(requests).toHaveLength(5)
+    await showPage(true)
+    await finish(5, 'modified')
+    await finish(4, 'added')
+    expect(badge()).toContain('M')
+    await refresh()
+    await finish(6)
+    expect(badge()).toBeUndefined()
+    await refresh()
+    await finish(7, 'added')
+    expect(badge()).toContain('A')
+    await render(a, '/moved', true, 3)
+    unmountRegion(host)
+    expect(requests[8]?.signal?.aborted).toBe(true)
+    await finish(8, 'modified')
+  })
+
   it('keeps a failed folder separate from successful files and siblings, and retries the branch', async () => {
     const session = fakeSession({
       truncated: true,

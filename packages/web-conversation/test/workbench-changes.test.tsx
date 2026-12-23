@@ -108,12 +108,14 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     t: createCatalogTranslator(workbenchLocaleCatalog, 'zh-CN'),
     data: { session, disabled: false, mention: vi.fn(), command: vi.fn() },
   }
+  changesCount.read(context)
+  const stopCount = changesCount.subscribe(() => {})
   try {
     renderRegion(host, <ChangesPanel context={context} />)
     await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=changed-file]')).toHaveLength(3))
     expect(host.querySelector('[data-testid=changes-summary]')?.textContent).toBe('3 个文件 · +446 −18')
     // The open panel shares what it read with its tab count.
-    expect(changesCount.read({ t: (key) => key, data: { session: { id: 's' } } })).toBe(3)
+    expect(changesCount.read(context)).toBe(3)
     const [first, second, third] = [...host.querySelectorAll<HTMLElement>('[data-testid=changed-file]')]
     expect(first?.querySelector('.workbench-file-type')?.textContent).toBe('HTML')
     expect(first?.querySelector('.workbench-tag')?.textContent).toBe('新建')
@@ -224,12 +226,18 @@ it('lists changed files in one row each and opens a numbered diff with versions 
 
     flushSync(() => (host.querySelector('[data-testid=changes-scope-turn]') as HTMLInputElement).click())
     await vi.waitFor(() => expect(host.querySelectorAll('[data-testid=changed-file]')).toHaveLength(1))
-    expect(workspaceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'turn' }))
+    expect(workspaceChanges).toHaveBeenLastCalledWith(
+      { scope: 'turn', path: 'scene.svg' },
+      {
+        signal: expect.any(AbortSignal),
+      },
+    )
     // The latest-turn scope never replaces the session's tab count.
-    expect(changesCount.read({ t: (key) => key, data: { session: { id: 's' } } })).toBe(3)
+    expect(changesCount.read(context)).toBe(3)
   } finally {
     unmountRegion(host)
     host.remove()
+    stopCount()
   }
 })
 
@@ -386,11 +394,13 @@ it.each([false, true])(
       revision: 'r',
       observedAt: '2026-10-18T00:00:00Z',
     }
-    const workspaceChanges = vi.fn(async () => {
-      if (inFlight && !finish)
+    const workspaceChanges = vi.fn(async (_input: object, _options?: { signal?: AbortSignal }) => {
+      if (inFlight && !finish) {
         await new Promise<void>((resolve) => {
           finish = resolve
         })
+        return { ...snapshot, files: [change({ path: 'stale-hidden.ts' })] }
+      }
       return snapshot
     })
     const session = { id: 'synthetic', workspaceChanges } as unknown as Session
@@ -402,20 +412,22 @@ it.each([false, true])(
       render(true)
       await vi.advanceTimersByTimeAsync(0)
       expect(workspaceChanges).toHaveBeenCalledTimes(1)
-      hidden = true
-      document.dispatchEvent(new Event('visibilitychange'))
+      await act(async () => {
+        hidden = true
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
       await vi.advanceTimersByTimeAsync(9000)
       expect(workspaceChanges).toHaveBeenCalledTimes(1)
-      hidden = false
-      document.dispatchEvent(new Event('visibilitychange'))
-      window.dispatchEvent(new Event('focus'))
+      if (inFlight) expect(workspaceChanges.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      await act(async () => {
+        hidden = false
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+      })
       await vi.advanceTimersByTimeAsync(0)
-      if (inFlight) {
-        expect(workspaceChanges).toHaveBeenCalledTimes(1)
-        finish?.()
-        await vi.advanceTimersByTimeAsync(0)
-      }
       expect(workspaceChanges).toHaveBeenCalledTimes(2)
+      await act(async () => finish?.())
+      expect(host.textContent).not.toContain('stale-hidden.ts')
       await vi.advanceTimersByTimeAsync(3000)
       expect(workspaceChanges).toHaveBeenCalledTimes(3)
 
@@ -428,7 +440,8 @@ it.each([false, true])(
       )
       await vi.advanceTimersByTimeAsync(3000)
       expect(workspaceChanges).toHaveBeenCalledTimes(4)
-      render(false)
+      await act(async () => render(false))
+      expect(workspaceChanges.mock.calls[3]?.[1]?.signal?.aborted).toBe(true)
       if (!inFlight) await act(async () => settle())
       window.dispatchEvent(new Event('focus'))
       await vi.advanceTimersByTimeAsync(60_000)
@@ -441,9 +454,11 @@ it.each([false, true])(
       await act(async () => render(true))
       if (hidden) {
         expect(workspaceChanges).toHaveBeenCalledTimes(4)
-        hidden = false
-        document.dispatchEvent(new Event('visibilitychange'))
-        window.dispatchEvent(new Event('focus'))
+        await act(async () => {
+          hidden = false
+          document.dispatchEvent(new Event('visibilitychange'))
+          window.dispatchEvent(new Event('focus'))
+        })
         await act(async () => vi.advanceTimersByTimeAsync(0))
       }
       expect(workspaceChanges).toHaveBeenCalledTimes(5)
@@ -465,3 +480,155 @@ it.each([false, true])(
     }
   },
 )
+
+it('keeps the changes badge bound to its session, workspace and subscribed watermark', async () => {
+  const delayed = () => {
+    let settle!: (result: { files: unknown[] }) => void
+    const result = new Promise<{ files: unknown[] }>((resolve) => {
+      settle = resolve
+    })
+    return { result, finish: (count: number) => settle({ files: Array(count).fill({}) }) }
+  }
+  const stale = delayed(),
+    canceled = delayed(),
+    reopened = delayed()
+  const workspaceChanges = vi
+    .fn(async (_input: object, _options?: { signal?: AbortSignal }) => ({ files: [{}] as unknown[] }))
+    .mockImplementationOnce(() => stale.result)
+  const a = { id: 'badge', workspaceChanges } as unknown as Session
+  const bRead = vi.fn(async (_input: object, _options?: { signal?: AbortSignal }) => ({ files: [{}, {}] }))
+  const b = { id: a.id, workspaceChanges: bRead } as unknown as Session
+  const context = (session: Session, upto = 1, path = '/synthetic') => ({
+    t: (key: string) => key,
+    data: { session, timeline: { upto }, workspace: { path } },
+  })
+  const updated = vi.fn()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  let stop = () => {}
+  try {
+    expect(changesCount.read(context(a))).toBeUndefined()
+    await Promise.resolve()
+    expect(workspaceChanges).not.toHaveBeenCalled()
+    stop = changesCount.subscribe(updated)
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(1))
+    expect(changesCount.read(context(b))).toBeUndefined()
+    expect(workspaceChanges).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(changesCount.read(context(b))).toBe(2))
+    expect(workspaceChanges.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    stale.finish(7)
+    changesCount.set({ session: a, root: '/synthetic', upto: 1 }, 8)
+    expect(changesCount.read(context(b))).toBe(2)
+    expect(changesCount.read(context(a))).toBeUndefined()
+    await vi.waitFor(() => expect(changesCount.read(context(a))).toBe(1))
+
+    workspaceChanges.mockImplementationOnce(() => canceled.result)
+    expect(changesCount.read(context(a, 2))).toBe(1)
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(3))
+    const pending = workspaceChanges.mock.calls.at(-1)?.[1]?.signal
+    const stopSecond = changesCount.subscribe(vi.fn())
+    stop()
+    expect(pending?.aborted).toBe(false)
+    stopSecond()
+    expect(pending?.aborted).toBe(true)
+    await Promise.resolve()
+    expect(changesCount.read(context(a, 2))).toBeUndefined()
+    workspaceChanges.mockImplementationOnce(() => reopened.result)
+    stop = changesCount.subscribe(updated)
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(4))
+    canceled.finish(9)
+    changesCount.set({ session: a, root: '/synthetic', upto: 1 }, 8)
+    expect(changesCount.read(context(a, 2))).toBeUndefined()
+    reopened.finish(3)
+    await vi.waitFor(() => expect(changesCount.read(context(a, 2))).toBe(3))
+
+    expect(changesCount.read(context(a, 2, '/moved'))).toBeUndefined()
+    await vi.waitFor(() => expect(changesCount.read(context(a, 2, '/moved'))).toBe(1))
+    changesCount.set({ session: a, root: '/synthetic', upto: 2 }, 8)
+    expect(changesCount.read(context(a, 2, '/moved'))).toBe(1)
+    changesCount.set({ session: a, root: '/moved', upto: 2 }, 4)
+    expect(changesCount.read(context(a, 2, '/moved'))).toBe(4)
+    expect(workspaceChanges).toHaveBeenCalledTimes(5)
+
+    const hidden = delayed()
+    workspaceChanges.mockImplementationOnce(() => hidden.result)
+    const latest = context(a, 3, '/moved')
+    expect(changesCount.read(latest)).toBe(4)
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(6))
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(workspaceChanges.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true)
+    hidden.finish(7)
+    visibility.mockReturnValue('visible')
+    workspaceChanges.mockRejectedValueOnce(new Error('Read refused'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(7))
+    expect(changesCount.read(latest)).toBe(4)
+    await Promise.resolve()
+    expect(workspaceChanges).toHaveBeenCalledTimes(7)
+
+    const detached = delayed()
+    workspaceChanges.mockImplementationOnce(() => detached.result)
+    const later = context(a, 4, '/moved')
+    expect(changesCount.read(later)).toBe(4)
+    await vi.waitFor(() => expect(workspaceChanges).toHaveBeenCalledTimes(8))
+    expect(changesCount.read({ t: later.t, data: {} })).toBeUndefined()
+    await vi.waitFor(() => expect(workspaceChanges.mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true))
+    detached.finish(9)
+    expect(changesCount.read(later)).toBeUndefined()
+    await vi.waitFor(() => expect(changesCount.read(later)).toBe(1))
+  } finally {
+    stop()
+    visibility.mockRestore()
+    changesCount.read({ t: (key) => key, data: {} })
+  }
+})
+
+it('keeps the detail poll across ledger updates and publishes a count only for its starting watermark', async () => {
+  const file = change({ path: 'detail.ts' })
+  const snapshot = (count: number) => ({
+    files: Array.from({ length: count }, (_, index) => change({ path: `file-${index}.ts` })),
+    selected: file,
+  })
+  let finish!: (result: ReturnType<typeof snapshot>) => void
+  const oldDetail = new Promise<ReturnType<typeof snapshot>>((resolve) => {
+    finish = resolve
+  })
+  let badgeCount = 1
+  const detail = vi.fn(async () => oldDetail)
+  const workspaceChanges = vi.fn(async ({ path }: { path?: string }) =>
+    path ? detail() : snapshot(badgeCount),
+  )
+  const session = { id: 'detail-watermark', workspaceChanges } as unknown as Session
+  const host = document.body.appendChild(document.createElement('div'))
+  const t = (key: string) => key
+  const selection = { sessionId: session.id, path: file.path }
+  const context = (upto: number) => ({ t, selection, data: { session, timeline: { upto } } })
+  const render = (upto: number) =>
+    act(async () => {
+      changesCount.read(context(upto))
+      renderRegion(host, <ChangesPanel context={context(upto)} />)
+    })
+  const stop = changesCount.subscribe(() => {})
+  try {
+    await render(1)
+    expect(detail).toHaveBeenCalledTimes(1)
+    for (const upto of [2, 3, 4]) {
+      badgeCount = upto
+      await render(upto)
+    }
+    expect(detail).toHaveBeenCalledTimes(1)
+    expect(changesCount.read(context(4))).toBe(4)
+    await act(async () => finish(snapshot(1)))
+    expect(host.querySelector('.workbench-change-name')?.textContent).toBe(file.path)
+    expect(changesCount.read(context(4))).toBe(4)
+
+    detail.mockResolvedValueOnce(snapshot(5))
+    await act(async () => host.querySelector<HTMLElement>('[data-testid=changes-refresh]')?.click())
+    expect(detail).toHaveBeenCalledTimes(2)
+    expect(changesCount.read(context(4))).toBe(5)
+  } finally {
+    await act(async () => unmountRegion(host))
+    stop()
+    host.remove()
+  }
+})

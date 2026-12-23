@@ -238,13 +238,14 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   }, [session, requested])
   // The A / M marks reuse the review tab's session-scope change list; without it rows carry no mark.
   // biome-ignore lint/correctness/useExhaustiveDependencies: explicit refresh and ledger watermarks invalidate the change list.
-  useEffect(() => {
-    let live = true
-    if (typeof authority.session?.workspaceChanges !== 'function') return
-    authority.session
-      .workspaceChanges({ scope: 'session' })
+  useLayoutEffect(() => {
+    if (!readsVisible || !restored || typeof authority.session?.workspaceChanges !== 'function') return
+    const controller = new AbortController()
+    const { signal } = controller
+    void authority.session
+      .workspaceChanges({ scope: 'session' }, { signal })
       .then((result) => {
-        if (live)
+        if (!signal.aborted)
           setMarks({
             authority,
             files: new Map(
@@ -260,12 +261,10 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
           })
       })
       .catch(() => {
-        if (live) setMarks(undefined)
+        if (!signal.aborted) setMarks(undefined)
       })
-    return () => {
-      live = false
-    }
-  }, [authority, refresh, version])
+    return () => controller.abort()
+  }, [authority, refresh, version, readsVisible, restored])
   // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
   const read = useMemo(
     () => ({ authority, path: active, refresh, reread, version, t }),

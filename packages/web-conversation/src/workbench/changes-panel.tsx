@@ -9,7 +9,7 @@ import {
   Segmented,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
 import { fileType } from './file-types.js'
@@ -44,62 +44,78 @@ export function ChangesPanel({ context, headerId }: { context: UiExtensionContex
 type Version = 'before' | 'after' | 'current'
 
 function SessionChangesPanel({ context }: { context: UiExtensionContext; headerId?: string }) {
-  const { session, mention, panelVisible = true } = panelContext(context),
+  const { session, mention, timeline, workspace, panelVisible = true } = panelContext(context),
     { t } = context
+  const visible = useWorkspaceReadVisibility(panelVisible)
+  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const upto = timeline?.upto ?? 0
+  const committedUpto = useRef(upto)
+  useLayoutEffect(() => {
+    committedUpto.current = upto
+  }, [upto])
   const incoming = fileSelection(context.selection, session?.id)
   const [scope, setScope] = useState<'session' | 'turn'>('session')
   const [path, setPath] = useState(incoming?.path ?? '')
   const [expectedRevision, setExpectedRevision] = useState(incoming?.revision)
-  const [snapshot, setSnapshot] = useState<SessionWorkspaceChangesResult>()
-  const [error, setError] = useState(''),
-    [loading, setLoading] = useState(true)
+  const [review, setReview] = useState<{
+    authority: typeof authority
+    snapshot?: SessionWorkspaceChangesResult
+    confirmedRefresh?: number
+    error?: string
+  }>()
+  const { snapshot, confirmedRefresh = 0, error } = review?.authority === authority ? review : {}
+  const [loading, setLoading] = useState(true)
   const [outsideHistory, setOutsideHistory] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [confirmedRefresh, setConfirmedRefresh] = useState(0)
   const [version, setVersion] = useState<Version>('after')
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPath(incoming?.path ?? '')
     setExpectedRevision(incoming?.revision)
-    setSnapshot(undefined)
-    setError('')
+    setReview(undefined)
     setOutsideHistory(false)
   }, [incoming?.path, incoming?.revision])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a newly chosen file opens on its recorded change.
   useEffect(() => {
     setVersion('after')
     setOutsideHistory(false)
-  }, [path])
-  useEffect(() => {
-    if (!session || !panelVisible) return
-    let alive = true
+  }, [path, authority])
+  useLayoutEffect(() => {
+    const { session, root } = authority
+    if (!session || !visible) return
+    const controller = new AbortController()
+    const { signal } = controller
     const read = async () => {
+      const upto = committedUpto.current
       try {
-        const result = await session.workspaceChanges({
-          scope,
-          ...(path ? { path } : {}),
-          ...(expectedRevision ? { expectedRevision } : {}),
-        })
-        if (!alive) return
-        setSnapshot(result)
-        setConfirmedRefresh(refresh)
-        if (scope === 'session') changesCount.set(session.id, result.files.length)
-        setError('')
+        const result = await session.workspaceChanges(
+          {
+            scope,
+            ...(path ? { path } : {}),
+            ...(expectedRevision ? { expectedRevision } : {}),
+          },
+          { signal },
+        )
+        if (signal.aborted) return
+        setReview({ authority, snapshot: result, confirmedRefresh: refresh })
+        if (scope === 'session') changesCount.set({ session, root, upto }, result.files.length)
       } catch (cause) {
-        if (!alive) return
-        setSnapshot(undefined)
+        if (signal.aborted) return
+        setReview({
+          authority,
+          error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+        })
         setOutsideHistory(false)
-        setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
       } finally {
-        if (alive) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       }
     }
     setLoading(true)
     const stop = visiblePoll(read, 3000)
     return () => {
-      alive = false
       stop()
+      controller.abort()
     }
-  }, [session, panelVisible, scope, path, expectedRevision, refresh, t])
+  }, [authority, visible, scope, path, expectedRevision, refresh, t])
   if (!session)
     return (
       <section
@@ -148,7 +164,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
           testId="changes-scope"
           onChange={(value) => {
             setScope(value as 'session' | 'turn')
-            setSnapshot(undefined)
+            setReview(undefined)
           }}
           options={(['session', 'turn'] as const).map((value) => ({
             value,
