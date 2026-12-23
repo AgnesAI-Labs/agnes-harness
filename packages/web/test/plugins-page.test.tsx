@@ -3239,6 +3239,12 @@ describe('community plugin install and update hints', () => {
         })
 
         const refreshBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="market-refresh"]')!
+        expect(refreshBtn().classList.contains('plugin-market-refresh')).toBe(true)
+        const refreshSvg = refreshBtn().querySelector('svg')
+        const searchSvg = host.querySelector('.agh-search-bar-field > svg')
+        expect(refreshSvg?.getAttribute('width')).toBe('16')
+        expect(refreshSvg?.getAttribute('height')).toBe('16')
+        expect(refreshSvg?.getAttribute('width')).toBe(searchSvg?.getAttribute('width'))
         await act(async () => {
           refreshBtn().click()
         })

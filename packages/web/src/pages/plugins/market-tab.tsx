@@ -347,6 +347,8 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
           canRefreshCommunity ? (
             <IconButton
               name="refresh-cw"
+              iconSize={16}
+              className="plugin-market-refresh"
               label={t('refresh')}
               data-testid="market-refresh"
               disabled={refreshingCommunity}
