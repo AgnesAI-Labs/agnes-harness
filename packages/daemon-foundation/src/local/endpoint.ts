@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { types as utilTypes } from 'node:util'
 import {
   AGNES_ERRORS,
   attachmentErrorCode,
+  JSONRPC_ERRORS,
   METHODS,
   type MethodName,
   publicRejectionRpc,
   type RpcError,
   rpcError,
   toRpcError,
+  UI_PROJECTION_RESYNC_REQUIRED,
   validateMethod,
 } from '@agnes/protocol'
 import { failureFacts } from '@agnes/worker-runtime'
@@ -117,6 +120,7 @@ type OpeningResponseLifecycle = {
 }
 
 type OpeningResponse = {
+  method: MethodName
   /** Undefined until registered. Null once settled, including a call that never registered. */
   lifecycle?: OpeningResponseLifecycle | null
   beforeRespond?: () => void
@@ -129,7 +133,7 @@ export type CallContext = {
   clock: () => number
   signal: AbortSignal
   beforeRespond?: (verify: () => void) => void
-  /** Available only to the opening and history handlers. The endpoint owns release after registration. */
+  /** Available only to the opening, history, and patch handlers. The endpoint owns release after registration. */
   openingResponse?: (lifecycle: OpeningResponseLifecycle) => void
   metadata?: Record<string, unknown>
 }
@@ -276,6 +280,29 @@ const isRpcError = (e: unknown): e is RpcError =>
   typeof (e as RpcError).message === 'string' &&
   'data' in e
 
+const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+
+function isPatchResyncError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || utilTypes.isProxy(error)) return false
+  if (Object.getPrototypeOf(error) !== Object.prototype) return false
+  const fields = Object.getOwnPropertyDescriptors(error)
+  const data: unknown = fields.data?.value
+  if (!data || typeof data !== 'object' || utilTypes.isProxy(data)) return false
+  const code = Object.getOwnPropertyDescriptor(data, 'code')
+  return (
+    Reflect.ownKeys(fields).length === 3 &&
+    fields.code?.enumerable === true &&
+    fields.code.value === JSONRPC_ERRORS.INTERNAL_ERROR &&
+    fields.message?.enumerable === true &&
+    fields.message.value === 'INTERNAL_ERROR' &&
+    fields.data?.enumerable === true &&
+    Object.getPrototypeOf(data) === Object.prototype &&
+    Reflect.ownKeys(data).length === 1 &&
+    code?.enumerable === true &&
+    code.value === UI_PROJECTION_RESYNC_REQUIRED
+  )
+}
+
 export class LocalEndpoint implements RpcEndpoint {
   readonly conn: ConnectionState
   private readonly handlers = new Map<string, Handler>()
@@ -383,6 +410,8 @@ export class LocalEndpoint implements RpcEndpoint {
         e.data?.code === 'SESSION_READ_CANCELLED'
       )
         return fail(message.id, e)
+      if (opening.method === uiPatchMethod && isPatchResyncError(e))
+        return fail(message.id, rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED }))
       return fail(message.id, rpcError('CAPABILITY_DENIED'))
     }
   }
@@ -581,8 +610,9 @@ export class LocalEndpoint implements RpcEndpoint {
     if (!h) return no(rpcError('METHOD_NOT_FOUND', { method: call.method, code: 'NOT_REGISTERED' }))
     const opening: OpeningResponse | undefined =
       call.method === '_agnes/v1/session.projectUIOpening' ||
-      call.method === '_agnes/v1/session.projectUIHistory'
-        ? {}
+      call.method === '_agnes/v1/session.projectUIHistory' ||
+      call.method === uiPatchMethod
+        ? { method: call.method }
         : undefined
     let awaitingHandoff = false
     try {
