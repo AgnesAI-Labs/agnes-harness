@@ -34,6 +34,11 @@ import { createReadOnlyController } from './app/read-only-controller.js'
 import { SessionActivityView } from './app/session-activity.js'
 import { createSessionController, type OpenSessionOptions } from './app/session-controller.js'
 import { SessionBindingOwner } from './app/session-owner.js'
+import {
+  beginStartupSession,
+  linkedStartupSessionId,
+  startupSidebarSelection,
+} from './app/startup-session.js'
 import { createSubmissionController } from './app/submission-controller.js'
 import { SubmissionOwner } from './app/submission-owner.js'
 import { bindTerminalNavigation } from './app/terminal-navigation.js'
@@ -970,6 +975,7 @@ const stopSurfaceSettings = onSurfaceEvent('agnes:open-settings', (event) => {
 const skillsWorkspace = createExternalStore<string | undefined | null | false>(null)
 const initialSkillsBinding = sessionBinding.capture()
 let startupSkillsScope: 'loading' | 'ready' | 'unavailable' = 'loading'
+let startupWorkspacePending = false
 const homePages = mountHomePages(hosts.homePage, {
   locale: clientModules.locale,
   channelAuthScope: () => JSON.stringify([frontendBackendIdentity(), profileName]),
@@ -1453,7 +1459,7 @@ const sessionSearch = mountSessionSearch({
       const row = sessionRows.find((item) => item.sessionId === id)
       if (row && !row.archived && sessionInventory.getSnapshot().mode === 'archived')
         sessionInventory.setMode('active')
-      if (id !== sessionBinding.session?.id || draftingNew) await open(id)
+      if (shouldOpenSession(id)) await open(id)
     }),
 })
 refreshSearchTotal = sessionSearch.refresh
@@ -1609,7 +1615,8 @@ function updateSkillsWorkspace(): void {
   const id =
     selectedWorkspace?.workspaceId ?? (cwd && workspaceRows.find((row) => row.path === cwd)?.workspaceId)
   const workspace = id && /^[a-f0-9]{64}$/.test(id) ? id : undefined
-  skillsWorkspace.set(sessionPending ? null : (workspace ?? (workspaceController.loaded ? undefined : false)))
+  const pending = sessionPending || (startupWorkspacePending && !workspaceController.loaded)
+  skillsWorkspace.set(pending ? null : (workspace ?? (workspaceController.loaded ? undefined : false)))
 }
 // During streaming every event makes the trace panel walk all nodes, costing more than the timeline in long sessions.
 // While busy, throttle panel updates to 500ms with a trailing update using the latest view; terminal and idle paths
@@ -1641,7 +1648,7 @@ function transcriptMeta(): {
 function searchApproval(limit?: number): void {
   turnController.searchApproval(limit)
 }
-async function list(change?: ClientModuleSessionChange, metadata = false): Promise<PageSessionMeta> {
+async function list(change?: ClientModuleSessionChange, metadata = false): Promise<void> {
   const epoch = ++listGeneration
   if (change) sidebarPages.invalidateSession(change.sessionId, change.cwd, workspaceRows, change.workspaceId)
   // A metadata refresh can reveal new sessions started by automation or while disconnected.
@@ -1651,15 +1658,14 @@ async function list(change?: ClientModuleSessionChange, metadata = false): Promi
       change.workspaceId ?? workspaceRows.find((row) => row.path === change.cwd)?.workspaceId ?? 'unassigned'
     await sidebarPages.created(groupId)
   } else await sidebarPages.refresh(metadata)
-  const page = { items: sidebarPages.rows() }
-  if (epoch !== listGeneration) return page
-  const rows = new Map(page.items.map((row) => [row.sessionId, row]))
+  if (epoch !== listGeneration) return
+  const rows = new Map(sidebarPages.rows().map((row) => [row.sessionId, row]))
   const selected = sessionBinding.session
   if (selected) {
     const binding = sessionBinding.capture()
     const current = () => epoch === listGeneration && sessionBinding.isCurrent(binding, selected)
     const match = await lookupSession(client, selected.id, current)
-    if (!current()) return page
+    if (!current()) return
     if (match) {
       if (match.title) sessionTitles.set(match.sessionId, match.title)
       rows.set(match.sessionId, match)
@@ -1671,18 +1677,21 @@ async function list(change?: ClientModuleSessionChange, metadata = false): Promi
   const selectedRow = sessionRows.find((row) => row.sessionId === sessionBinding.session?.id)
   if (selectedRow?.title || (selectedRow && !projection?.nodes.some((node) => node.kind === 'user')))
     topbarRuntime.setTaskTitle(selectedRow.title ?? t('app.status.newTask'))
-  return page
 }
 function open(id: string, options: OpenSessionOptions = {}): Promise<void> {
   pluginUiEntries.close('sidebar')
   return sessionController.open(id, options)
+}
+function shouldOpenSession(id: string): boolean {
+  if (sessionPending && sessionBinding.targetId === id) return false
+  return draftingNew || sessionBinding.session?.id !== id
 }
 function openWorkbenchSession(id: string): void {
   run(async () => {
     pluginUiEntries.close('sidebar')
     homeNavigation.close()
     // The session already showing behind a page needs no second open.
-    if (id !== sessionBinding.session?.id || draftingNew) await open(id)
+    if (shouldOpenSession(id)) await open(id)
     clientModules.sidebar?.close()
   })
 }
@@ -2205,7 +2214,7 @@ onHistoryNavigation(() => {
   if (!id && params.has('settings') && !params.has('new')) return
   run(async () => {
     if (id) {
-      if (sessionBinding.session?.id !== id) await open(id)
+      if (shouldOpenSession(id)) await open(id)
       return
     }
     const workspace =
@@ -2315,42 +2324,48 @@ const startup = backendFrameStartup(async () => {
     () => ({ status: 'fulfilled' as const }),
     (reason: unknown) => ({ status: 'rejected' as const, reason }),
   )
-  const [workspaces, sessions] = await readPreparationLists(client.workspace, list)
-  if (workspaces.status === 'fulfilled') {
+  const linkedId = () => linkedStartupSessionId(localStartupSearchParams(), !!homeNavigation.getSnapshot())
+  const startLinked = (id: string) =>
+    beginStartupSession({
+      owner: sessionBinding,
+      requested: () => linkedId() === id,
+      lookup: async (current) =>
+        sessionRows.find((row) => row.sessionId === id) ?? lookupSession(client, id, current),
+      open: (row) => open(id, { prefetchedRow: row }),
+      restorePrompt: () => {
+        if (requestedPrompt && sessionBinding.session?.id === id) composerRuntime.setDraft(requestedPrompt)
+      },
+    })
+  const id = linkedId()
+  const linked = id && sessionBinding.isCurrent(startupSelection) ? startLinked(id) : undefined
+  const startupCurrent = () => linked?.current() ?? sessionBinding.isCurrent(startupSelection)
+  startupWorkspacePending = !!linked
+  // The session has its own authorized metadata read. The first sidebar refresh only loads pages.
+  const [workspaces, sessions] = await readPreparationLists(client.workspace, () =>
+    linked ? sidebarPages.refresh() : list(),
+  )
+  if (intentionalClose) return
+  startupWorkspacePending = false
+  if (workspaces.status === 'fulfilled' && !workspaceController.loaded) {
+    const cwd = sessionBinding.session?.cwd
+    if (!selectedWorkspace && (cwd || startupCurrent())) {
+      selectedWorkspace = workspaces.value.items.find((row) =>
+        cwd ? row.path === cwd : row.workspaceId === startupRequest.get('workspaceId'),
+      )
+    }
     workspaceController.apply(workspaces.value)
-    // A link that names a workspace selects it, unless the reader has already chosen one.
-    const workspaceId = startupRequest.get('workspaceId')
-    const requested = workspaceRows.find((row) => row.workspaceId === workspaceId)
-    if (requested && !selectedWorkspace && sessionBinding.isCurrent(startupSelection))
-      selectedWorkspace = requested
-  } else showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
-  if (sessions.status === 'rejected') throw sessions.reason
+  } else if (workspaces.status === 'rejected' && startupCurrent() && !sessionRecovery)
+    showError(new Error(t('app.workspaceList.unreadable'), { cause: workspaces.reason }))
   moduleSessionChanged = async (change) => {
     if (change.created) workspaceController.apply(await client.workspace.list())
     await list(change, !change.created)
   }
   for (const change of pendingModuleSessionChanges.splice(0))
     void moduleSessionChanged(change).catch(showError)
-  const page = sessions.value
-  const sidebar = sidebarPages.snapshot()
-  const sidebarReady = sidebar.ready && !sidebar.loading && !sidebar.error
-  // Unloaded/failed pages are not evidence of an empty account. Summary counts own emptiness.
-  const empty =
-    sidebarReady &&
-    sidebar.groups.every(
-      (group) => group.ready && !group.loading && !group.error && !group.stale && group.total === 0,
-    )
-  const first = sidebarReady
-    ? sidebar.groups
-        .filter(
-          (group) =>
-            group.opened && group.ready && group.loaded && !group.loading && !group.error && !group.stale,
-        )
-        .flatMap((group) => group.items)
-        .find((item) => !item.archived)
-    : undefined
   // A user choice also owns whether the account setup dialog may open.
-  if (!sessionBinding.isCurrent(startupSelection)) return
+  if (!startupCurrent()) return updateSkillsWorkspace()
+  if (sessions.status === 'rejected') throw sessions.reason
+  const { empty, first } = startupSidebarSelection(sidebarPages.snapshot())
   // Accounts without a usable model get a notice that leads to settings; a load never opens the dialog.
   let modelNotice = false
   let modelsHandled = false
@@ -2381,16 +2396,13 @@ const startup = backendFrameStartup(async () => {
     })
   }
   const currentAddress = localStartupSearchParams()
-  const guided =
-    empty &&
-    !currentAddress.get('settings') &&
-    !homeNavigation.getSnapshot() &&
-    !currentAddress.get('session') &&
-    needsFirstRun(snapshot)
-  const selected = currentAddress.get('session')
+  const selected = linked ? id : currentAddress.get('session')
+  const homeOpen = !!homeNavigation.getSnapshot()
+  const workbenchLanding = !currentAddress.has('settings') && !homeOpen
+  const guided = empty && !currentAddress.get('settings') && !homeOpen && !selected && needsFirstRun(snapshot)
   // A link can restore a draft underneath a home page or the settings dialog.
   const startNew = currentAddress.get('new') === '1'
-  if (startNew && !currentAddress.has('settings') && !homeNavigation.getSnapshot()) {
+  if (startNew && workbenchLanding) {
     requestNewSession()
     sessionPending = false
     const draftReady = beginNewDraft(configured, undefined, false, requestedPrompt || undefined)
@@ -2439,28 +2451,18 @@ const startup = backendFrameStartup(async () => {
   const startupMoved = movedSettingsTarget(startupSettings)
   const startupSection = startupMoved ? undefined : settingsSections.get(settingsRoute(startupSettings).id)
   if (selected) {
-    const current = () => sessionBinding.isCurrent(startupSelection)
-    const match =
-      page.items.find((item) => item.sessionId === selected) ??
-      (await lookupSession(client, selected, current))
-    if (!current()) return
-    if (match) {
-      const opening = open(selected, { prefetchedRow: match })
-      const binding = sessionBinding.capture()
-      await opening
-      if (requestedPrompt && sessionBinding.isCurrent(binding)) composerRuntime.setDraft(requestedPrompt)
-    } else {
+    const opening = linked ?? startLinked(selected)
+    const result = await opening.result
+    if (result === 'superseded' || !opening.current()) return
+    if (typeof result === 'object') throw result.error
+    if (result === 'missing') {
       missingSession = true
       scheduleClientRosterRead(true)
       notice.setText(() => t('app.session.notFound'))
       renderControls()
     }
   } else if (first && !startNew) await open(first.sessionId, { prefetchedRow: first })
-  else if (
-    empty ||
-    startNew ||
-    (backendFrame() && !currentAddress.has('settings') && !homeNavigation.getSnapshot())
-  ) {
+  else if (empty || startNew || (backendFrame() && workbenchLanding)) {
     // Finishing or skipping the guide already starts a draft. Its Host catalogs must not
     // delay account setup; that draft still waits for the same catalogs before submission.
     if (!guided) {

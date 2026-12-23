@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { access, copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -8,6 +7,7 @@ import type { Page, TestInfo } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
 import { toolResult } from './sdk.js'
+import { verifyOffPageStartup } from './startup-session.js'
 import { sandboxedSession } from './test/sandbox.js'
 import { chooseWorkspace, fresh, openGoal, turn, workbenchTab } from './ui.js'
 
@@ -789,43 +789,6 @@ test.describe('server sidebar pagination', () => {
     runtime,
   }) => {
     test.setTimeout(300_000)
-    const client = await runtime.connect()
-    const ids: string[] = []
-    for (let index = 0; index < 11; index++) {
-      const session = await client.session.new({
-        sessionKey: randomUUID(),
-        cwd: runtime.workspace,
-        preset: 'standard',
-        permission: 'full-access',
-      })
-      ids.push(session.id)
-      await client.session.rename(session.id, `Paging task ${index}`)
-    }
-    const groups = await client.session.groups()
-    const group = groups.items.find((item) => item.total === 11)
-    expect(group?.ready).toBe(true)
-    if (!group) throw new Error('missing session group')
-    const first = await client.session.list({ sidebar: { groupId: group.groupId }, limit: 5 })
-    expect(first.items).toHaveLength(5)
-    const selected = ids.find((id) => !first.items.some((row) => row.sessionId === id))!
-    await page.goto(`${runtime.url}/?session=${selected}`)
-    await expect(page.locator('.session-row')).toHaveCount(5)
-    await expect(page.locator(`[data-session-action-id="${selected}"]`)).toHaveCount(0)
-    await expect(page.getByRole('textbox', { name: 'Task content', exact: true })).toBeEnabled()
-    const more = page.getByTestId('workspace-sessions-toggle')
-    await more.click()
-    await expect(page.locator('.session-row')).toHaveCount(10)
-    await more.click()
-    await expect(page.locator('.session-row')).toHaveCount(11)
-    await more.click()
-    await expect(page.locator('.session-row')).toHaveCount(5)
-    // The project heading folds its sessions; the Workspaces section heading above it is not the target.
-    const project = page.locator('.workspace-group .workspace-heading')
-    await expect(project).toHaveAttribute('aria-expanded', 'true')
-    await project.click()
-    await expect(page.locator('.session-row')).toHaveCount(0)
-    await project.click()
-    await expect(page.locator('.session-row')).toHaveCount(5)
-    expect(new URL(page.url()).searchParams.get('session')).toBe(selected)
+    await verifyOffPageStartup(page, runtime)
   })
 })

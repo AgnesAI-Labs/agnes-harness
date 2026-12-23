@@ -30,6 +30,7 @@
     "artifact-ui.ts",
     "session-navigation-cards-fixture.ts",
     "session-navigation-cards-helpers.ts",
+    "startup-session.ts",
     "v3-skills-scope.ts",
     "../../packages/web-ui/test/button-contrast.spec.ts",
     "../../packages/web-ui/test/primitives.spec.ts"
