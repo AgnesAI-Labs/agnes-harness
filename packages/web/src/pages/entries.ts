@@ -1,6 +1,5 @@
-import { type HomeEntryBadge, homeEntries, homeNavigation } from '@agnes/web-client'
+import { type HomeEntryBadge, homeEntries, homeNavigation, type reserveOwnerOnly } from '@agnes/web-client'
 import { registerOwnerInputEntry } from '../owner-input-list.js'
-import type { OwnerInputCall } from '../owner-input-panel.js'
 import { homeAdmin } from './admin-api.js'
 import { deferHomePage } from './deferred.js'
 
@@ -70,7 +69,7 @@ function pendingReviewBadge(): HomeEntryBadge & { refresh(): void; dispose(): vo
  * Register the built-in home entries the way a plugin registers its own. With the page's own owner-only
  * caller, the owner input list joins them once something waits on the owner.
  */
-export function registerBuiltinHomeEntries(ownerCall?: OwnerInputCall): () => void {
+export function registerBuiltinHomeEntries(ownerCall?: ReturnType<typeof reserveOwnerOnly>): () => void {
   const pending = pendingReviewBadge()
   const disposers = [
     ...(ownerCall ? [registerOwnerInputEntry(ownerCall)] : []),

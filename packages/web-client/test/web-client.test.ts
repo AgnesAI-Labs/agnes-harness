@@ -1933,7 +1933,7 @@ it('keeps SDK request state on the connection behind a frozen module facade acro
   }
 })
 
-it('a client module cannot call managedInput.list, managedInput.get or managedInput.decide', async () => {
+it('a client module cannot call managedInput methods', async () => {
   const sent: string[] = []
   const conn = { request: vi.fn() }
   class FakeClient {
@@ -1959,6 +1959,7 @@ it('a client module cannot call managedInput.list, managedInput.get or managedIn
   )
   await fiber
   for (const method of [
+    '_agnes/v1/managedInput.count',
     '_agnes/v1/managedInput.list',
     '_agnes/v1/managedInput.get',
     '_agnes/v1/managedInput.decide',
@@ -2009,10 +2010,13 @@ async function reservedPageClient(sessionChanged?: ConstructorParameters<typeof 
 const decide = { sessionId: 's-new', target: { kind: 'input', key: 'k1', decision: 'deliver', version: 1 } }
 const refused = { data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedInput.decide' } }
 
-it('ctx.agnes.request cannot reach managedInput.decide', async () => {
+it('ctx.agnes.request cannot reach owner input methods', async () => {
   const { agnes, sent, fiber } = await reservedPageClient()
   // The SDK's request goes through `this.call`, so the check on the page client catches it.
   await expect(agnes.request('_agnes/v1/managedInput.decide', decide as never)).rejects.toMatchObject(refused)
+  await expect(agnes.request('_agnes/v1/managedInput.count', {})).rejects.toMatchObject({
+    data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedInput.count' },
+  })
   await expect(
     agnes.request('_agnes/v1/managedInput.get', { sessionId: 's', key: 'k' }),
   ).rejects.toMatchObject({
@@ -2022,18 +2026,21 @@ it('ctx.agnes.request cannot reach managedInput.decide', async () => {
   await fiber.dispose()
 })
 
-it('a session listed by ctx.agnes.sessions cannot reach managedInput.decide through its client', async () => {
+it('a session listed by ctx.agnes.sessions cannot reach owner input methods through its client', async () => {
   const { agnes, sent, fiber } = await reservedPageClient()
   await agnes.createSession({ cwd: '/work' })
   const listed = [...agnes.sessions.values()][0]
   expect(listed?.id).toBe('s-new')
   await expect(listed?.client.call('_agnes/v1/managedInput.decide', decide)).rejects.toMatchObject(refused)
   await expect(listed?.client.notify('_agnes/v1/managedInput.decide', decide)).rejects.toMatchObject(refused)
+  await expect(listed?.client.call('_agnes/v1/managedInput.count', {})).rejects.toMatchObject({
+    data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedInput.count' },
+  })
   expect(sent).toEqual(['session/new'])
   await fiber.dispose()
 })
 
-it('a session from createSession or session.new cannot reach managedInput.decide', async () => {
+it('a session from createSession or session.new cannot reach owner input methods', async () => {
   const changed = vi.fn(() => {
     throw new Error('Sidebar refresh failed')
   })
@@ -2046,6 +2053,9 @@ it('a session from createSession or session.new cannot reach managedInput.decide
     await expect(
       session.client.request('_agnes/v1/managedInput.decide', decide as never),
     ).rejects.toMatchObject(refused)
+    await expect(session.client.request('_agnes/v1/managedInput.count', {})).rejects.toMatchObject({
+      data: { code: 'CAPABILITY_DENIED', method: '_agnes/v1/managedInput.count' },
+    })
   }
   expect(sent).toEqual(['session/new', 'session/new'])
   await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))

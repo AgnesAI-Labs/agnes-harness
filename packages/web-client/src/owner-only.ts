@@ -1,5 +1,17 @@
-import { rpcError } from '@agnes/protocol'
-import { JsonRpcError } from '@agnes/sdk/browser'
+import {
+  type ManagedInputCountResult,
+  type ManagedInputListResult,
+  META_KEY,
+  rpcError,
+} from '@agnes/protocol'
+import {
+  type CallOptions,
+  type Client,
+  type InitializeInfo,
+  JsonRpcError,
+  ProtocolViolation,
+  TransportClosed,
+} from '@agnes/sdk/browser'
 
 /**
  * Methods only the owner's own workbench page may call: listing, reviewing and deciding owner inputs. Plugin
@@ -25,10 +37,14 @@ export function withoutOwnerOnly<A extends unknown[], R>(
   return (method, ...rest) => (isOwnerOnlyMethod(method) ? refuse(method) : call(method, ...rest))
 }
 
-type Sender = (method: string, ...rest: never[]) => Promise<unknown>
 /** The page's own way to call an owner-only method; only the code that reserved the client holds it. */
 export type OwnerCall = <T>(method: string, params: unknown) => Promise<T>
 const reserved = new WeakSet<object>()
+
+function supportsInputCount({ capabilities }: InitializeInfo): boolean {
+  const meta = capabilities._meta as Record<string, { managedInputCount?: unknown }> | undefined
+  return meta?.[META_KEY]?.managedInputCount === true
+}
 
 /**
  * Make `client` refuse the owner-only methods wherever a call starts: its own `call` and `notify`
@@ -36,14 +52,52 @@ const reserved = new WeakSet<object>()
  * Returns the one caller that still reaches them. The page calls this once, before any plugin code
  * loads, and keeps the result private; a second reservation of the same client is refused.
  */
-export function reserveOwnerOnly(client: { call: Sender; notify: Sender }): OwnerCall {
+export function reserveOwnerOnly(client: Pick<Client, 'call' | 'notify' | 'initialize' | 'on' | 'isClosed'>) {
   if (reserved.has(client)) throw new Error('Owner-only methods are already reserved for this client')
   reserved.add(client)
-  const call = client.call.bind(client) as (method: string, params: unknown) => Promise<unknown>
-  const notify = client.notify.bind(client) as (method: string, params: unknown) => Promise<unknown>
+  const call = client.call.bind(client)
+  const notify = client.notify.bind(client)
   Object.defineProperty(client, 'call', { value: withoutOwnerOnly(call) })
   Object.defineProperty(client, 'notify', { value: withoutOwnerOnly(notify) })
-  return <T>(method: string, params: unknown) => call(method, params) as Promise<T>
+  const ownerCall: OwnerCall = (method, params) => call(method, params)
+  return Object.assign(ownerCall, {
+    async readInputCount(canRead: () => boolean, publish: (count: number) => void): Promise<void> {
+      let current = true
+      // `reconnecting` fires for every transport drop, even during session recovery.
+      const off = client.on('reconnecting', () => {
+        current = false
+      })
+      const canPublish = () => current && !client.isClosed && canRead()
+      let count = 0
+      try {
+        const selected = await client.initialize()
+        if (!canPublish()) return
+        const compact = supportsInputCount(selected)
+        const options: CallOptions = {
+          checkCapabilities(info) {
+            // SDK call can finish waiting on a different handshake than the one we selected.
+            if (info !== selected || !canPublish()) {
+              current = false
+              throw new TransportClosed({ reason: 'closed' })
+            }
+            if (supportsInputCount(info) !== compact)
+              throw new ProtocolViolation('Owner input count capability changed during dispatch')
+          },
+        }
+        if (compact) {
+          count = (await call<ManagedInputCountResult>('_agnes/v1/managedInput.count', {}, options)).count
+        } else {
+          const list = await call<ManagedInputListResult>('_agnes/v1/managedInput.list', {}, options)
+          count = list.inputs.length + list.parkedReceipts.length
+        }
+      } catch {
+        // A failed current read clears the badge. Only initialize selects the legacy path.
+      } finally {
+        off()
+      }
+      if (canPublish()) publish(count)
+    },
+  })
 }
 
 const clients = new WeakMap<object, object>()

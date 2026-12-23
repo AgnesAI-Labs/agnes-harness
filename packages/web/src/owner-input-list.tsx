@@ -1,5 +1,5 @@
 import type { ManagedInputListResult } from '@agnes/protocol'
-import { type HomeEntryBadge, homeEntries, homeNavigation } from '@agnes/web-client'
+import { type HomeEntryBadge, homeEntries, homeNavigation, type reserveOwnerOnly } from '@agnes/web-client'
 import {
   Button,
   SettingsGroup,
@@ -220,30 +220,32 @@ export function OwnerInputListPage({ call, changed }: { call: OwnerInputCall; ch
 }
 
 /** The count beside the entry: listed inputs and parked messages. A refused or failed read shows none. */
-export function ownerInputCount(call: OwnerInputCall): HomeEntryBadge & { refresh(): Promise<number> } {
+export function ownerInputCount(
+  call: ReturnType<typeof reserveOwnerOnly>,
+): HomeEntryBadge & { refresh(): Promise<number> } {
   return createOwnerInputCount(call)
 }
 
-function createOwnerInputCount(call: OwnerInputCall, visible = () => true, onRead?: (count: number) => void) {
+function createOwnerInputCount(
+  call: ReturnType<typeof reserveOwnerOnly>,
+  visible = () => true,
+  onRead?: (count: number) => void,
+) {
   let count = 0
   let active = true
   let reading: Promise<number> | undefined
   let queued: Promise<number> | undefined
   const listeners = new Set<() => void>()
-  const read = async () => {
-    if (!active || !visible()) return count
-    let next: number
-    try {
-      const list = await call<ManagedInputListResult>('_agnes/v1/managedInput.list', {})
-      next = list.inputs.length + list.parkedReceipts.length
-    } catch {
-      next = 0
-    }
+  const canRead = () => active && visible()
+  const publish = (next: number) => {
     if (active && next !== count) {
       count = next
       for (const listener of listeners) listener()
     }
     if (active) onRead?.(count)
+  }
+  const read = async () => {
+    if (canRead()) await call.readInputCount(canRead, publish)
     return count
   }
   const run = () =>
@@ -252,7 +254,7 @@ function createOwnerInputCount(call: OwnerInputCall, visible = () => true, onRea
       queued = undefined
     })
   const refresh = () => {
-    if (!active || !visible()) return Promise.resolve(count)
+    if (!canRead()) return Promise.resolve(count)
     if (reading) {
       queued ??= reading.then(run)
       return queued
@@ -285,7 +287,7 @@ function createOwnerInputCount(call: OwnerInputCall, visible = () => true, onRea
  * Adds the owner input entry to the home sidebar the first time something waits on the owner, and keeps
  * it from then on with its count. Only the visible page refreshes through its own owner-only caller.
  */
-export function registerOwnerInputEntry(call: OwnerInputCall): () => void {
+export function registerOwnerInputEntry(call: ReturnType<typeof reserveOwnerOnly>): () => void {
   let removeEntry: (() => void) | undefined
   const badge = createOwnerInputCount(call, () => document.visibilityState === 'visible', ensureEntry)
   const refresh = () => void badge.refresh()

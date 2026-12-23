@@ -566,7 +566,7 @@ it('restores explicit dock visibility only for the same session, including new-c
   }
 })
 
-it('a plugin workbench panel cannot decide through its session client', async () => {
+it('a plugin workbench panel cannot call owner input methods through its session client', async () => {
   localStorage.clear()
   document.body.innerHTML =
     '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside><aside id="workbench-bottom" hidden><div id="workbench-bottom-content"></div></aside></div>'
@@ -594,6 +594,7 @@ it('a plugin workbench panel cannot decide through its session client', async ()
       const session = (context.data as { session: { client: typeof client } }).session
       if (!outcomes.length)
         for (const method of [
+          '_agnes/v1/managedInput.count',
           '_agnes/v1/managedInput.decide',
           '_agnes/v1/managedInput.get',
           '_agnes/v1/session.list',
@@ -613,8 +614,13 @@ it('a plugin workbench panel cannot decide through its session client', async ()
     flushSync(() => {
       expect(workbenchNavigation.open('test.plugin-decides')).toBe(true)
     })
-    await vi.waitFor(() => expect(outcomes).toHaveLength(3))
-    expect(await Promise.all(outcomes)).toEqual(['CAPABILITY_DENIED', 'CAPABILITY_DENIED', 'sent'])
+    await vi.waitFor(() => expect(outcomes).toHaveLength(4))
+    expect(await Promise.all(outcomes)).toEqual([
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'CAPABILITY_DENIED',
+      'sent',
+    ])
     expect(sent).toEqual(['_agnes/v1/session.list'])
   } finally {
     unmountWorkbench(host)
