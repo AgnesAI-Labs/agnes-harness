@@ -37,15 +37,9 @@ import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
-import { type ChildTrace, embedChildTraces } from '@agnes/core-ledger/project/child-trace-cache'
 import type { RlafRange } from '@agnes/core-ledger/project/rlaf'
 import type { SurfaceCache, SurfaceNode } from '@agnes/core-ledger/project/surface'
-import {
-  attachChildTraces,
-  collectSubagentKeys,
-  subagentOwners,
-  type TraceOwners,
-} from '@agnes/core-ledger/project/trace'
+import { attachChildTraces, collectSubagentKeys } from '@agnes/core-ledger/project/trace'
 import { turnsForNodes } from '@agnes/core-ledger/project/turns'
 import {
   boundedTimelinePage,
@@ -179,7 +173,14 @@ import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
 import { compactionSettingsFor, contextWindowFor } from './gate.js'
-import { createChildTraceProjection, exportVerifiedRlaf } from './history.js'
+import {
+  createChildTraceProjection,
+  embedWebPatchTurns,
+  embedWebTimeline,
+  exportVerifiedRlaf,
+  probeWebChildren,
+  webTurns,
+} from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
 import {
@@ -636,30 +637,6 @@ export type TurnMemory = {
 const DEFAULT_TIMERS: Timers = {
   setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
   clearTimeout: (h) => globalThis.clearTimeout(h as number),
-}
-
-const encoder = new TextEncoder()
-
-/**
- * Web turns with child trees embedded under the per-turn budget, each built at most once: paging
- * measures a turn by its embedded form, and the page returns that same copy.
- */
-function webTurns(owners: TraceOwners, traces: ReadonlyMap<string, ChildTrace | undefined>) {
-  const built = new Map<string, { turn: UITurn; bytes: number }>()
-  const build = (turn: UITurn) => {
-    let entry = built.get(turn.id)
-    if (!entry) {
-      const copy = structuredClone(turn)
-      embedChildTraces(copy, owners, traces)
-      entry = { turn: copy, bytes: encoder.encode(JSON.stringify(copy)).byteLength }
-      built.set(turn.id, entry)
-    }
-    return entry
-  }
-  return {
-    bytes: (turn: UITurn) => build(turn).bytes,
-    take: (turn: UITurn) => build(turn).turn,
-  }
 }
 
 export class SessionImpl {
@@ -2317,7 +2294,7 @@ export class SessionImpl {
   ): Promise<CoreUITimeline> {
     await this.guardProjection()
     const head = this.lastSeq
-    if (this.d.ui.complete && this.d.ui.upto === head && (upto === undefined || upto >= head)) {
+    if (this.isProjectionHead(head) && (upto === undefined || upto >= head)) {
       const usage = this.headProjectionUsage()
       return this.withChildTraces(await this.d.ui.view({ ...opts, usage }))
     }
@@ -2350,54 +2327,47 @@ export class SessionImpl {
       }
       // Explicit dynamic fills may synthesize nodes. Registry inline cards decorate only the
       // journal changes, so production calls retain the incremental path.
-      const live = () =>
-        this.d.ui.complete && this.d.ui.upto === this.lastSeq && (upto === undefined || upto >= this.lastSeq)
-      if (!live() || opts.fills) return { kind: 'replace', timeline: await this.projectFull(upto, opts) }
+      const live = (head: Seq) => this.isProjectionHead(head) && (upto === undefined || upto >= head)
+      const replaceFull = async (): Promise<CoreUIProjectionUpdate> => ({
+        kind: 'replace',
+        timeline: await this.projectFull(upto, opts),
+      })
+      if (!live(this.lastSeq) || opts.fills) return replaceFull()
       if (opts.surface !== 'web') {
         const usage = this.headProjectionUsage()
         const patch = this.d.ui.journalPatch(after, usage)
         if (!patch) return { kind: 'replace', timeline: await this.d.ui.view({ ...opts, usage }) }
         return filledPatch(patch)
       }
-      const traces = await this.probeChildren(this.d.ui.turnList)
-      if (!live()) return { kind: 'replace', timeline: await this.projectFull(upto, opts) }
-      const turns = this.d.ui.turnList
-      const owners = subagentOwners(turns)
-      const usage = this.headProjectionUsage()
-      const patch = this.d.ui.journalPatch(after, usage)
-      const replace = async (): Promise<CoreUIProjectionUpdate> => {
+      // The live list can change during probes or slot fills. Retry a moved head once before replacing.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const head = this.lastSeq
+        if (!live(head)) break
+        const turns = this.d.ui.turnList
+        const children = await this.probeChildren(turns)
+        if (!live(head)) continue
+        const usage = this.headProjectionUsage()
+        const patch = this.d.ui.journalPatch(after, usage)
+        const embedded =
+          patch &&
+          embedWebPatchTurns(
+            patch,
+            turns,
+            children,
+            (key, baseline) => this.childTraceProjection?.changedSince(key, baseline) ?? false,
+          )
+        if (embedded) return filledPatch(embedded)
         const timeline = await this.d.ui.view({ ...opts, usage })
-        for (const turn of timeline.turns) embedChildTraces(turn, owners, traces)
-        return { kind: 'replace', timeline }
+        if (!live(head)) continue
+        return { kind: 'replace', timeline: embedWebTimeline(timeline, children) }
       }
-      if (!patch) return replace()
-      // Child rows and visibility changes can leave the parent head fixed. Re-send the owner
-      // turn to every baseline that may still hold the previous tree.
-      const listed = new Set(
-        patch.turnChanges.map((change) => (change.op === 'remove' ? change.id : change.turn.id)),
-      )
-      const stale = new Set<string>()
-      for (const key of traces.keys()) {
-        const owner = owners.get(key)
-        if (owner && !listed.has(owner.turnId) && this.childTraceProjection?.changedSince(key, after))
-          stale.add(owner.turnId)
+      const head = this.lastSeq
+      if (!live(head)) return replaceFull()
+      const timeline = await this.projectHistoricalUI(head, opts, false)
+      return {
+        kind: 'replace',
+        timeline: embedWebTimeline(timeline, await this.probeChildren(timeline.turns)),
       }
-      const removals = patch.turnChanges.filter((change) => change.op === 'remove')
-      const upserts = patch.turnChanges.filter((change) => change.op === 'upsert')
-      for (const change of upserts) embedChildTraces(change.turn, owners, traces)
-      // Past one projection page of re-sent turns (e.g. right after an opening folded many children
-      // at its own head), a replacement lets the client reopen within a budget instead.
-      let resent = 0
-      for (const [index, turn] of turns.entries()) {
-        if (!stale.has(turn.id)) continue
-        const copy = structuredClone(turn)
-        embedChildTraces(copy, owners, traces)
-        resent += encoder.encode(JSON.stringify(copy)).byteLength
-        if (resent > UI_PROJECTION_DEFAULT_MAX_BYTES) return replace()
-        upserts.push({ op: 'upsert', index, turn: copy })
-      }
-      upserts.sort((a, b) => a.index - b.index)
-      return filledPatch({ ...patch, turnChanges: [...removals, ...upserts] })
     }).then((update) =>
       update.kind === 'patch'
         ? { ...update, patch: { ...update.patch, yolo: this.yolo } }
@@ -2419,29 +2389,30 @@ export class SessionImpl {
     return this.exclusively(async () => {
       await this.guardProjection()
       const web = opts.surface === 'web'
-      if (this.d.ui.complete && this.d.ui.upto === this.lastSeq) {
+      const head = this.lastSeq
+      if (this.isProjectionHead(head)) {
         const usage = this.headProjectionUsage()
         if (!web) return this.d.ui.opening({ ...opts, maxNodes, maxBytes, usage })
-        const traces = await this.probeChildren(this.d.ui.turnList)
-        const embed = webTurns(subagentOwners(this.d.ui.turnList), traces)
-        const opening = await this.d.ui.opening({
-          ...opts,
-          maxNodes,
-          maxBytes,
-          usage,
-          turnBytes: embed.bytes,
-        })
-        return {
-          ...opening,
-          timeline: { ...opening.timeline, turns: opening.timeline.turns.map(embed.take) },
+        const children = await this.probeChildren(this.d.ui.turnList)
+        if (this.isProjectionHead(head)) {
+          const embed = webTurns(children)
+          const opening = await this.d.ui.opening({
+            ...opts,
+            maxNodes,
+            maxBytes,
+            usage,
+            turnBytes: embed.bytes,
+          })
+          if (this.isProjectionHead(head))
+            return {
+              ...opening,
+              timeline: { ...opening.timeline, turns: opening.timeline.turns.map(embed.take) },
+            }
         }
       }
 
-      const head = this.lastSeq
-      const full = await this.projectHistoricalUI(head, opts, !web)
-      const embed = web
-        ? webTurns(subagentOwners(full.turns), await this.probeChildren(full.turns))
-        : undefined
+      const full = await this.projectHistoricalUI(this.lastSeq, opts, !web)
+      const embed = web ? webTurns(await this.probeChildren(full.turns)) : undefined
       const page = boundedTimelinePage(
         full.nodes,
         full.nodes.length,
@@ -2485,11 +2456,10 @@ export class SessionImpl {
     return this.exclusively(async () => {
       await this.guardProjection()
       const web = opts.surface === 'web'
-      const live = () => this.d.ui.complete && cut === this.lastSeq && this.d.ui.upto === cut
-      if (live()) {
-        const traces = web ? await this.probeChildren(this.d.ui.turnList) : undefined
-        if (live()) {
-          const embed = traces && webTurns(subagentOwners(this.d.ui.turnList), traces)
+      if (this.isProjectionHead(cut)) {
+        const children = web ? await this.probeChildren(this.d.ui.turnList) : undefined
+        if (this.isProjectionHead(cut)) {
+          const embed = children && webTurns(children)
           const page = await fillInlinePage(
             this.d.ui.history(cut, beforeIndex, limit, maxBytes, embed?.bytes),
             opts,
@@ -2507,9 +2477,7 @@ export class SessionImpl {
       const full = await this.projectHistoricalUI(cut, opts, !web)
       if (beforeIndex > full.nodes.length)
         throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
-      const embed = web
-        ? webTurns(subagentOwners(full.turns), await this.probeChildren(full.turns))
-        : undefined
+      const embed = web ? webTurns(await this.probeChildren(full.turns)) : undefined
       const page = boundedTimelinePage(
         full.nodes,
         beforeIndex,
@@ -2539,12 +2507,12 @@ export class SessionImpl {
     return result
   }
 
-  /** Resolves every child the turns name through the cache; each call records the parent head. */
-  private async probeChildren(turns: readonly UITurn[]): Promise<Map<string, ChildTrace | undefined>> {
-    const cache = this.childTraces()
-    const keys = [...subagentOwners(turns).keys()]
-    const found = await Promise.all(keys.map((key) => cache?.resolve(key, this.lastSeq)))
-    return new Map(keys.map((key, index) => [key, found[index]]))
+  private isProjectionHead(cut: Seq): boolean {
+    return this.d.ui.complete && this.d.ui.upto === cut && this.lastSeq === cut
+  }
+
+  private probeChildren(turns: readonly UITurn[]) {
+    return probeWebChildren(turns, this.lastSeq, this.childTraces())
   }
 
   private async guardProjection(): Promise<void> {

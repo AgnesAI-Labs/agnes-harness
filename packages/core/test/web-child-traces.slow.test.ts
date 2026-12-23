@@ -1,4 +1,5 @@
 import type { Seq } from '@agnes/core-common/types'
+import { SCAN_PAGE_MAX } from '@agnes/core-ledger/log/storage'
 import {
   type ChildTrace,
   embedChildTraces,
@@ -29,12 +30,12 @@ import {
 
 const setup = (provider: Provider) => setupWith(provider, (options) => Kernel.create(options))
 /** Same, with room for many children of one parent. */
-const setupWide = (provider: Provider) =>
+const setupWide = (provider: Provider, maxFanOut = 64) =>
   setupWith(provider, (options) =>
     Kernel.create({
       loops: defaultLoops(),
       ...options,
-      preset: { ...options.preset, maxFanOut: 64 } as typeof options.preset,
+      preset: { ...options.preset, maxFanOut } as typeof options.preset,
     }),
   )
 
@@ -307,6 +308,161 @@ async function bigChild(k: Kernel, parent: SessionImpl, turns: number, calls: nu
   // Per turn: the turn root and one span per call.
   return { key: handle.key, spans: turns * (calls + 1) }
 }
+
+describe('web child trace probe cost', () => {
+  it.each([0, 20, 200])(
+    'checks all %i children even when the opening shows only ordinary nodes',
+    async (size) => {
+      const { storage, k, parent } = await setupWide(scripted(['unused']), 200)
+      const initialRows = new Map<string, Seq[]>()
+      for (let i = 0; i < size; i += 1) {
+        const { key } = await bigChild(k, parent, 1, 0, `child ${i}`)
+        // Keep one child able to grow so its delta does not depend on probe order or cache eviction.
+        if (i < size - 1) {
+          const record = await storage.lookupByKey(key)
+          if (!record) throw new Error('expected a child record')
+          expect(await storage.casState(key, record.stateRevision, 'completed')).toBe(true)
+        }
+        const rows = await childRows(storage, key)
+        const seqs = rows.map((event) => event.seq)
+        initialRows.set(key, seqs)
+      }
+      const keys = [...initialRows.keys()]
+      for (let start = 0; start < keys.length; start += 20)
+        await parent.d.log.append(spawnTurn(start / 20 + 1, keys.slice(start, start + 20)))
+      const turnCount = Math.ceil(size / 20)
+      if (turnCount) await parent.d.log.append([titleCost(turnCount, 1)])
+      await parent.d.log.append(Array.from({ length: 80 }, (_, i) => note(`ordinary ${i}`)))
+
+      const lookupRecord = storage.lookupByKey.bind(storage)
+      const scanRows = storage.scan.bind(storage)
+      let revoked: string | undefined
+      let peak = 0
+      const lookups = { active: 0, peak: 0 }
+      const scans = { active: 0, peak: 0 }
+      const observe = async <T>(work: typeof lookups, run: () => Promise<T>): Promise<T> => {
+        work.active += 1
+        work.peak = Math.max(work.peak, work.active)
+        peak = Math.max(peak, lookups.active + scans.active)
+        try {
+          return await run()
+        } finally {
+          work.active -= 1
+        }
+      }
+      const lookup = vi
+        .spyOn(storage, 'lookupByKey')
+        .mockImplementation((key) =>
+          observe(lookups, async () => (key === revoked ? null : lookupRecord(key))),
+        )
+      const pages = new Map<string, Seq[]>()
+      const scan = vi.spyOn(storage, 'scan').mockImplementation((key, query) => {
+        if (key === parent.key) return scanRows(key, query)
+        return observe(scans, async () => {
+          const rows = await scanRows(key, query)
+          const seqs = rows.map((event) => event.seq)
+          pages.set(key, seqs)
+          return rows
+        })
+      })
+      const empty = new Map<string, Seq[]>()
+      const probe = async <T>(
+        phase: string,
+        project: () => Promise<T>,
+        expectedRows = empty,
+        allowCachedPrefix = false,
+      ): Promise<T> => {
+        lookup.mockClear()
+        scan.mockClear()
+        pages.clear()
+        peak = lookups.peak = scans.peak = 0
+        const result = await project()
+        const sortedKeys = [...keys].sort()
+        const visibleKeys = sortedKeys.filter((key) => key !== revoked)
+        expect(lookup.mock.calls.map(([key]) => key).sort(), phase).toEqual(sortedKeys)
+        const reads = scan.mock.calls.filter(([key]) => key !== parent.key)
+        expect(reads.map(([key]) => key).sort(), phase).toEqual(visibleKeys)
+        expect(peak, phase).toBeLessThanOrEqual(8)
+        if (size > 1) expect(lookups.peak, phase).toBeGreaterThan(1)
+        if (visibleKeys.length > 1) expect(scans.peak, phase).toBeGreaterThan(1)
+        for (const [key, query] of reads) {
+          const label = `${phase}, child ${key}`
+          expect(query.limit ?? Infinity, label).toBeLessThanOrEqual(SCAN_PAGE_MAX)
+          const seqs = pages.get(key)
+          if (!seqs) throw new Error(`missing scan result for ${label}`)
+          const expected = expectedRows.get(key) ?? []
+          expect(seqs.length, label).toBeLessThanOrEqual(expected.length)
+          expect(seqs, label).toEqual(
+            allowCachedPrefix ? expected.slice(expected.length - seqs.length) : expected,
+          )
+        }
+        return result
+      }
+      const web = { surface: 'web' } as const
+      const opening = await probe(
+        'opening',
+        () => parent.projectUIOpening({ ...web, maxNodes: 50, maxBytes: MiB }),
+        initialRows,
+      )
+      expect(opening.timeline.nodes.map((node) => node.kind === 'user' && node.content)).toEqual(
+        Array.from({ length: 50 }, (_, i) => [{ type: 'text', text: `ordinary ${i + 30}` }]),
+      )
+      expect(opening.timeline.turns).toEqual([])
+      expect(bytes({ nodes: opening.timeline.nodes, turns: opening.timeline.turns })).toBeLessThanOrEqual(MiB)
+      const cut = opening.timeline.upto
+      const history = () =>
+        parent.projectUIHistory(cut, opening.startIndex, { ...web, limit: 500, maxBytes: MiB })
+      const live = await probe('live history', history)
+      expect(live.turns.map((turn) => turn.turn)).toEqual(Array.from({ length: turnCount }, (_, i) => i + 1))
+      const owners = live.turns
+        .flatMap((turn) => (turn.trace ? walk(turn.trace) : []))
+        .filter((span) => span.kind === 'subagent')
+      expect(owners.map((span) => span.childSessionKey)).toEqual(keys)
+      for (const owner of owners) expect(owner.children.map((span) => span.id)).toEqual(['turn:1'])
+      expect(bytes({ nodes: live.nodes, turns: live.turns })).toBeLessThanOrEqual(MiB)
+      for (const turn of live.turns) expect(embeddedBytes(turn)).toBeLessThanOrEqual(TRACE_SUBTREE_BUDGET)
+      await parent.d.log.append([note('advance once')])
+      const flush = await parent.projectUIPatch(cut, undefined, web)
+      await parent.d.log.append([note('ordinary append')])
+      const next = await probe('ordinary patch', () => parent.projectUIPatch(uptoOf(flush), undefined, web))
+      expect(upserted(next)).toEqual([])
+      expect(await probe('historical history', history)).toEqual(live)
+
+      const last = keys.at(-1)
+      if (!last) return
+      const child = k.get(last)
+      if (!child) throw new Error('expected an open child')
+      const base = uptoOf(next)
+      const readCurrent = async () => {
+        const patch = await parent.projectUIPatch(base, undefined, web)
+        expect(uptoOf(patch)).toBe(base)
+        return upserted(patch)
+      }
+      const { seqs: appended } = await child.append([
+        row('turn/start', { turn: 2, trigger: 'prompt' }),
+        row('turn/end', { reason: 'completed', lastAssistantSeq: null }),
+      ])
+      const grown = await probe('child-only append', readCurrent, new Map([[last, appended]]))
+      expect(grown.map((turn) => turn.turn)).toEqual([turnCount])
+      expect(subagentSpan(grown, last)?.children.map((span) => span.id)).toEqual(['turn:1', 'turn:2'])
+      expect(grown[0]?.usage.totals).toMatchObject({ input: 1, output: 1 })
+
+      const cleared = structuredClone(grown)
+      const owner = subagentSpan(cleared, last)
+      if (!owner) throw new Error('expected an owner span for the growing child')
+      owner.children = []
+      revoked = last
+      for (const client of [1, 2]) {
+        expect(await probe(`revoked client ${client}`, readCurrent)).toEqual(cleared)
+      }
+      revoked = undefined
+      const restoredRows = new Map([[last, [...(initialRows.get(last) ?? []), ...appended]]])
+      expect(await probe('restored client 1', readCurrent, restoredRows, true)).toEqual(grown)
+      expect(await probe('restored client 2', readCurrent)).toEqual(grown)
+    },
+    30_000,
+  )
+})
 
 /** A parent with `messages` large user messages, then one turn that spawns the given child. */
 async function bigSession(spans: number, messages: number) {

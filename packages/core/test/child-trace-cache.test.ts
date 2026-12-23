@@ -106,6 +106,94 @@ async function childTurn(k: Kernel, childKey: string, turn: number, calls = 3) {
 }
 
 describe('web projection holds one session-level lock across probe and compute', () => {
+  it.each(['opening', 'opening slots', 'history', 'patch', 'patch replacement'] as const)(
+    '%s matches its parent cut when a new owner arrives while it waits',
+    async (surface) => {
+      const { storage, k, parent } = await setup(scripted(['unused']))
+      const first = await spawnChild(parent, 'first')
+      const next = await spawnChild(parent, 'next')
+      await childTurn(k, first.key, 1)
+      await childTurn(k, next.key, 1)
+      await parent.d.log.append(spawnTurn(1, [first.key]))
+      const cut = parent.lastSeq
+      const web = { surface: 'web' } as const
+      const resumes = Array.from({ length: surface === 'patch replacement' ? 2 : 1 }, () => {
+        let resolve: () => void = () => undefined
+        const promise = new Promise<void>((done) => {
+          resolve = done
+        })
+        return { promise, resolve }
+      })
+      let paused = 0
+      const pause = async () => {
+        const resume = resumes[paused]
+        if (resume) {
+          paused += 1
+          await resume.promise
+        }
+      }
+      const lookup = storage.lookupByKey.bind(storage)
+      vi.spyOn(storage, 'lookupByKey').mockImplementation(async (key) => {
+        if (surface !== 'opening slots' && key === first.key) await pause()
+        return lookup(key)
+      })
+      const project = async () => {
+        if (surface === 'history') {
+          const page = await parent.projectUIHistory(cut, 1, web)
+          return { upto: page.cut, turns: page.turns }
+        }
+        if (surface === 'patch' || surface === 'patch replacement') {
+          const update = await parent.projectUIPatch(cut, undefined, web)
+          if (surface === 'patch replacement') {
+            if (update.kind !== 'replace') throw new Error('expected a captured replacement')
+            return update.timeline
+          }
+          if (update.kind !== 'patch') throw new Error('expected a live patch')
+          return {
+            upto: update.patch.upto,
+            turns: update.patch.turnChanges.flatMap((change) =>
+              change.op === 'upsert' ? [change.turn] : [],
+            ),
+          }
+        }
+        const { timeline } = await parent.projectUIOpening({
+          ...web,
+          maxNodes: 20,
+          ...(surface === 'opening slots'
+            ? {
+                fills: async (_surface, trigger) => {
+                  if (trigger.kind === 'tick') await pause()
+                  return []
+                },
+              }
+            : {}),
+        })
+        return timeline
+      }
+      const pending = project()
+      try {
+        expect(await until(() => paused === 1)).toBe(true)
+        await parent.d.log.append(spawnTurn(2, [next.key]))
+        if (surface === 'patch replacement') {
+          resumes[0]?.resolve()
+          expect(await until(() => paused === 2)).toBe(true)
+          await parent.d.log.append(spawnTurn(3, [next.key]))
+        }
+      } finally {
+        for (const resume of resumes) resume.resolve()
+      }
+      const result = await pending
+      expect(subagentSpan(result.turns, first.key)?.children).toHaveLength(1)
+      if (surface === 'history') {
+        expect(result.upto).toBe(cut)
+        expect(subagentSpan(result.turns, next.key)).toBeUndefined()
+      } else {
+        expect(result.upto).toBe(parent.lastSeq)
+        expect(subagentSpan(result.turns, next.key)?.children).toHaveLength(1)
+      }
+    },
+  )
+
   it('a client whose patch probed a child before it changed still gets the change on its next patch', async () => {
     const { storage, k, parent } = await setup(scripted(['unused']))
     const c1 = await spawnChild(parent, 'one')
