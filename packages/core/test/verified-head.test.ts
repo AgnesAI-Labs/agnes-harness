@@ -761,7 +761,8 @@ describe('verified head checkpoint under attack', () => {
     await second.session.close()
   })
 
-  it.each(['opening', 'history'] as const)('keeps integrity refusal on %s abort', async (projection) => {
+  const cancellableProjections = ['opening', 'history', 'patch', 'patch fallback'] as const
+  it.each(cancellableProjections)('keeps integrity refusal on %s abort', async (projection) => {
     const storage = new MemoryStorage()
     const first = await openSession({ storage, provider: fakeProvider([textTurn('one')]) })
     await first.session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
@@ -803,12 +804,21 @@ describe('verified head checkpoint under attack', () => {
         return []
       },
     }
+    const patch = second.session.projectUIPatch.bind(second.session) as (
+      ...args: [...Parameters<typeof second.session.projectUIPatch>, signal: AbortSignal]
+    ) => ReturnType<typeof second.session.projectUIPatch>
+    const full = second.session.projectUI.bind(second.session) as (
+      ...args: [...Parameters<typeof second.session.projectUI>, signal: AbortSignal]
+    ) => ReturnType<typeof second.session.projectUI>
+    const read = () => {
+      if (projection === 'opening') return opening(opts, control.signal)
+      if (projection === 'history')
+        return history(second.log.lastSeq - 1, 0, opts, { signal: control.signal })
+      if (projection === 'patch') return patch(second.log.lastSeq, undefined, opts, control.signal)
+      return full(undefined, opts, control.signal)
+    }
     try {
-      await expect(
-        projection === 'opening'
-          ? opening(opts, control.signal)
-          : history(second.log.lastSeq - 1, 0, opts, { signal: control.signal }),
-      ).rejects.toMatchObject(integrity)
+      await expect(read()).rejects.toMatchObject(integrity)
     } finally {
       release()
     }

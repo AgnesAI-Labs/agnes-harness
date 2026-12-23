@@ -319,12 +319,16 @@ export class UIProjectionCell {
   async view(
     opts: Pick<UIOptions, 'surface' | 'fills' | 'inlineFills' | 'liveFills' | 'usage'> = {},
   ): Promise<CoreUITimeline> {
-    const nodes = structuredClone(this.nodes)
-    const tools = new Map(
-      nodes.filter((node): node is ToolNode => node.kind === 'tool').map((node) => [node.toolUseId, node]),
-    )
+    // Fills can append before they settle. Capture the whole view before invoking them.
+    const timeline = this.timeline(structuredClone(this.nodes), opts.usage)
+    const { nodes, upto } = timeline
     if (opts.surface && opts.fills) {
       const surface = opts.surface
+      const completedResults = this.completedResults.slice()
+      const turnEnds = this.turnEnds.slice()
+      const tools = new Map(
+        nodes.filter((node): node is ToolNode => node.kind === 'tool').map((node) => [node.toolUseId, node]),
+      )
       const fill = async (trigger: SlotTrigger, seq: Seq, tool?: ToolNode) => {
         let results: SlotFill[]
         try {
@@ -357,19 +361,19 @@ export class UIProjectionCell {
           }
         }
       }
-      for (const trigger of this.completedResults)
+      for (const trigger of completedResults)
         await fill(
           { kind: 'tool_result', toolUseId: trigger.toolUseId },
           trigger.seq,
           tools.get(trigger.toolUseId),
         )
-      for (const seq of this.turnEnds) await fill({ kind: 'turn_end' }, seq)
-      await fill({ kind: 'tick' }, this.upto)
+      for (const seq of turnEnds) await fill({ kind: 'turn_end' }, seq)
+      await fill({ kind: 'tick' }, upto)
     }
     await fillInlineNodes(nodes, opts)
-    nodes.sort((a, b) => (a.seq ?? this.upto) - (b.seq ?? this.upto))
+    nodes.sort((a, b) => (a.seq ?? upto) - (b.seq ?? upto))
     const slots = await fillLiveSlots(opts)
-    return { ...this.timeline(nodes, opts.usage), ...(slots ? { slots } : {}) }
+    return slots ? { ...timeline, slots } : timeline
   }
 
   /** The live turn list, not a copy; callers only read it. */

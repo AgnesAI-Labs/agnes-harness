@@ -106,10 +106,21 @@ async function childTurn(k: Kernel, childKey: string, turn: number, calls = 3) {
   ])
 }
 
+const readPatch = (session: import('../src/step/session.js').SessionImpl) =>
+  session.projectUIPatch.bind(session) as (
+    ...args: [...Parameters<typeof session.projectUIPatch>, signal: AbortSignal]
+  ) => ReturnType<typeof session.projectUIPatch>
+
 describe('web projection holds one session-level lock across probe and compute', () => {
-  it.each(['head', 'older cut'] as const)(
-    'cancels child scan pages for history at the %s and drains sibling reads before patch',
-    async (path) => {
+  it.each([
+    ['history', 'head'],
+    ['history', 'older cut'],
+    ['patch', 'head'],
+    ['patch', 'older cut'],
+    ['patch fallback', 'head'],
+  ] as const)(
+    'cancels child scan pages for %s at the %s and drains active reads before the next patch',
+    async (projection, path) => {
       const { storage, k, parent } = await setup(scripted(['unused']))
       const first = await spawnChild(parent, 'first')
       const sibling = await spawnChild(parent, 'sibling')
@@ -119,7 +130,7 @@ describe('web projection holds one session-level lock across probe and compute',
       const cut = parent.lastSeq
       if (path === 'older cut') await parent.d.log.append(spawnTurn(2, []))
       const control = new AbortController()
-      const reason = new Error('history child probe cancelled')
+      const reason = new Error('child probe cancelled')
       let releaseFirst = () => {}
       let releaseSibling = () => {}
       const firstPage = new Promise<void>((resolve) => {
@@ -141,8 +152,20 @@ describe('web projection holds one session-level lock across probe and compute',
       const history = parent.projectUIHistory.bind(parent) as (
         ...args: [...Parameters<typeof parent.projectUIHistory>, { signal: AbortSignal }]
       ) => ReturnType<typeof parent.projectUIHistory>
+      const full = parent.projectUI.bind(parent) as (
+        ...args: [...Parameters<typeof parent.projectUI>, signal: AbortSignal]
+      ) => ReturnType<typeof parent.projectUI>
+      const project = (signal: AbortSignal) => {
+        if (projection === 'history') return history(cut, 1, opts, { signal })
+        if (projection === 'patch fallback') return full(cut, opts, signal)
+        return readPatch(parent)(cut, cut, opts, signal)
+      }
+      const expectedPages =
+        projection === 'history' || (projection === 'patch' && path === 'head')
+          ? [first.key, sibling.key]
+          : [first.key]
       let settled = false
-      const pending = history(cut, 1, opts, { signal: control.signal }).then(
+      const pending = project(control.signal).then(
         () => {
           settled = true
         },
@@ -152,34 +175,59 @@ describe('web projection holds one session-level lock across probe and compute',
         },
       )
       let patch: ReturnType<typeof parent.projectUIPatch> | undefined
+      let patchReturned = false
       try {
-        await vi.waitFor(() => expect(pages.slice().sort()).toEqual([first.key, sibling.key].sort()))
+        await vi.waitFor(() => expect(pages.slice().sort()).toEqual(expectedPages.slice().sort()))
         control.abort(reason)
-        releaseFirst()
-        patch = parent.projectUIPatch(cut, undefined, opts)
+        if (expectedPages.length === 2) releaseFirst()
+        patch = parent.projectUIPatch(cut).then((result) => {
+          patchReturned = true
+          return result
+        })
         await new Promise<void>((resolve) => setImmediate(resolve))
         expect(settled).toBe(false)
-        expect(pages).toHaveLength(2)
+        expect(patchReturned).toBe(false)
       } finally {
         releaseFirst()
         releaseSibling()
         await Promise.allSettled([pending, patch])
       }
       await expect(pending).resolves.toBe(reason)
+      expect(pages.slice().sort()).toEqual(expectedPages.slice().sort())
       await expect(patch).resolves.toMatchObject({
         kind: 'patch',
         patch: { from: cut, upto: parent.lastSeq },
       })
-      const resumed = await history(cut, 1, opts, { signal: new AbortController().signal })
-      const ordinary = await parent.projectUIHistory(cut, 1, opts)
+      const resumed = await project(new AbortController().signal)
+      const ordinary =
+        projection === 'history'
+          ? await parent.projectUIHistory(cut, 1, opts)
+          : projection === 'patch fallback'
+            ? await parent.projectUI(cut, opts)
+            : await parent.projectUIPatch(cut, cut, opts)
       expect(resumed).toEqual(ordinary)
-      expect(subagentSpan(resumed.turns, first.key)?.children).toHaveLength(1)
-      expect(subagentSpan(resumed.turns, sibling.key)?.children).toHaveLength(1)
+      const turns =
+        'turns' in resumed
+          ? resumed.turns
+          : resumed.kind === 'replace'
+            ? resumed.timeline.turns
+            : resumed.patch.turnChanges.flatMap((change) => (change.op === 'upsert' ? [change.turn] : []))
+      expect(subagentSpan(turns, first.key)?.children).toHaveLength(1)
+      expect(subagentSpan(turns, sibling.key)?.children).toHaveLength(1)
     },
   )
 
-  it.each(['opening', 'opening slots', 'history', 'patch', 'patch replacement'] as const)(
-    '%s matches its parent cut when a new owner arrives while it waits',
+  it.each([
+    'opening',
+    'opening slots',
+    'history',
+    'patch',
+    'patch replacement',
+    'cancellable patch',
+    'cancellable replacement',
+    'cancelled retry',
+  ] as const)(
+    '%s preserves the parent cut and child ownership when a new turn commits while the projection waits',
     async (surface) => {
       const { storage, k, parent } = await setup(scripted(['unused']))
       const first = await spawnChild(parent, 'first')
@@ -189,7 +237,17 @@ describe('web projection holds one session-level lock across probe and compute',
       await parent.d.log.append(spawnTurn(1, [first.key]))
       const cut = parent.lastSeq
       const web = { surface: 'web' } as const
-      const resumes = Array.from({ length: surface === 'patch replacement' ? 2 : 1 }, () => {
+      const cancellable =
+        surface === 'cancellable patch' ||
+        surface === 'cancellable replacement' ||
+        surface === 'cancelled retry'
+      const retried =
+        surface === 'patch replacement' ||
+        surface === 'cancellable replacement' ||
+        surface === 'cancelled retry'
+      const control = new AbortController()
+      const reason = new Error('patch retry superseded')
+      const resumes = Array.from({ length: retried ? 2 : 1 }, () => {
         let resolve: () => void = () => undefined
         const promise = new Promise<void>((done) => {
           resolve = done
@@ -214,9 +272,11 @@ describe('web projection holds one session-level lock across probe and compute',
           const page = await parent.projectUIHistory(cut, 1, web)
           return { upto: page.cut, turns: page.turns }
         }
-        if (surface === 'patch' || surface === 'patch replacement') {
-          const update = await parent.projectUIPatch(cut, undefined, web)
-          if (surface === 'patch replacement') {
+        if (cancellable || surface === 'patch' || surface === 'patch replacement') {
+          const update = cancellable
+            ? await readPatch(parent)(cut, undefined, web, control.signal)
+            : await parent.projectUIPatch(cut, undefined, web)
+          if (retried) {
             if (update.kind !== 'replace') throw new Error('expected a captured replacement')
             return update.timeline
           }
@@ -242,19 +302,35 @@ describe('web projection holds one session-level lock across probe and compute',
         })
         return timeline
       }
-      const pending = project()
+      const pending = project().then(
+        (timeline) => ({ timeline }),
+        (error: unknown) => ({ error }),
+      )
       try {
         expect(await until(() => paused === 1)).toBe(true)
         await parent.d.log.append(spawnTurn(2, [next.key]))
-        if (surface === 'patch replacement') {
+        if (retried) {
           resumes[0]?.resolve()
           expect(await until(() => paused === 2)).toBe(true)
           await parent.d.log.append(spawnTurn(3, [next.key]))
+          if (surface === 'cancelled retry') control.abort(reason)
         }
       } finally {
         for (const resume of resumes) resume.resolve()
       }
-      const result = await pending
+      const outcome = await pending
+      if (surface === 'cancelled retry') {
+        expect(outcome).toEqual({ error: reason })
+        await expect(
+          readPatch(parent)(cut, undefined, web, new AbortController().signal),
+        ).resolves.toMatchObject({
+          kind: 'patch',
+          patch: { from: cut, upto: parent.lastSeq },
+        })
+        return
+      }
+      if ('error' in outcome) throw outcome.error
+      const result = outcome.timeline
       expect(subagentSpan(result.turns, first.key)?.children).toHaveLength(1)
       if (surface === 'history') {
         expect(result.upto).toBe(cut)

@@ -174,6 +174,7 @@ export class HistoryCutCache {
   readGuard(guard: () => void, signal?: AbortSignal): () => void {
     const authorization = this.#authorization
     return () => {
+      // Preserve session and ledger refusals when a projection is also cancelled.
       guard()
       signal?.throwIfAborted()
       if (authorization !== this.#authorization)

@@ -52,8 +52,6 @@ import {
   type UIOptions,
   type UIProjectionCell,
 } from '@agnes/core-ledger/project/ui'
-import { fillInlineNodes } from '@agnes/core-ledger/project/ui-inline-slots'
-import { fillLiveSlots } from '@agnes/core-ledger/project/ui-live-slots'
 import { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
 import { type EffectTree, effectTree, MAINTENANCE_LANE } from '@agnes/core-ledger/reduce/state'
@@ -171,7 +169,6 @@ import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
 import { compactionSettingsFor, contextWindowFor } from './gate.js'
 import {
   createChildTraceProjection,
-  embedWebPatchTurns,
   embedWebTimeline,
   exportVerifiedRlaf,
   probeWebChildren,
@@ -245,6 +242,7 @@ import {
   rehydratedCallState,
   turnRefusesApproval,
 } from './turn-restore.js'
+import { checkedPatchRead, fillPatch, liveWebPatch, type ProjectionOptions } from './ui-patch.js'
 
 /**
  * One phase edge of a chain committed as a single append. `nextSeq` is the seq this step's first row
@@ -2284,105 +2282,133 @@ export class SessionImpl {
   surface(): readonly SurfaceNode[] {
     return this.d.surface.nodes()
   }
-  private withSlots<T extends Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>>(opts: T): T {
-    return opts.fills || !this.d.slotFills
-      ? opts
-      : { ...opts, inlineFills: this.d.slotFills(), liveFills: this.d.slotFills() }
+  private withSlots<T extends ProjectionOptions>(opts: T, check?: () => void): T {
+    if (opts.fills || !this.d.slotFills) return opts
+    const inlineFills = this.d.slotFills()
+    check?.()
+    return { ...opts, inlineFills, liveFills: this.d.slotFills() }
   }
 
-  projectUI(upto?: Seq, opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> = {}): Promise<CoreUITimeline> {
-    opts = this.withSlots(opts)
+  projectUI(upto?: Seq, opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>): Promise<CoreUITimeline>
+  // The worker can pass a signal for a privately admitted patch fallback.
+  projectUI(upto?: Seq, opts: ProjectionOptions = {}, signal?: AbortSignal): Promise<CoreUITimeline> {
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
     if (upto !== undefined && (!Number.isSafeInteger(upto) || upto < 0))
       return Promise.reject(
         new CoreError('E_ENVELOPE', 'UI upper bound must be a nonnegative safe sequence number'),
       )
-    return this.exclusively(async () => ({ ...(await this.projectFull(upto, opts)), yolo: this.yolo }))
+    return this.readPatchProjection(opts, signal, async (readOpts, check) => ({
+      ...(await this.projectFull(upto, readOpts, check)),
+      yolo: this.yolo,
+    }))
   }
 
   private async projectFull(
     upto: Seq | undefined,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
+    opts: ProjectionOptions,
+    check?: () => void,
   ): Promise<CoreUITimeline> {
-    await this.guardProjection()
     const head = this.lastSeq
     if (this.isProjectionHead(head) && (upto === undefined || upto >= head)) {
-      const usage = this.headProjectionUsage()
-      return this.withChildTraces(await this.d.ui.view({ ...opts, usage }))
+      const timeline = await this.d.ui.view({ ...opts, usage: this.headProjectionUsage() })
+      check?.()
+      return this.withChildTraces(timeline, check)
     }
-    return this.projectHistoricalUI(Math.min(upto ?? head, head), opts)
+    return this.projectHistoricalUI(Math.min(upto ?? head, head), opts, true, undefined, check)
   }
 
   projectUIPatch(
     after: Seq,
     upto?: Seq,
-    opts: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> = {},
+    opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'>,
+  ): Promise<CoreUIProjectionUpdate>
+  // The worker supplies the signal only for a privately admitted patch.
+  projectUIPatch(
+    after: Seq,
+    upto?: Seq,
+    opts: ProjectionOptions = {},
+    signal?: AbortSignal,
   ): Promise<CoreUIProjectionUpdate> {
-    opts = this.withSlots(opts)
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
     if (
       !Number.isSafeInteger(after) ||
       after < 0 ||
       (upto !== undefined && (!Number.isSafeInteger(upto) || upto < after))
     )
       return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI projection patch bounds'))
-    return this.exclusively<CoreUIProjectionUpdate>(async () => {
-      await this.guardProjection()
-      const filledPatch = async (
-        patch: import('@agnes/core-ledger/project/ui').CoreUITimelinePatch,
-      ): Promise<CoreUIProjectionUpdate> => {
-        await fillInlineNodes(
-          patch.changes.flatMap((change) => (change.op === 'upsert' ? [change.node] : [])),
-          opts,
-        )
-        const slots = await fillLiveSlots(opts)
-        return { kind: 'patch', patch: { ...patch, ...(slots ? { slots } : {}) } }
-      }
-      // Explicit dynamic fills may synthesize nodes. Registry inline cards decorate only the
-      // journal changes, so production calls retain the incremental path.
+    const read = async (readOpts: ProjectionOptions, check?: () => void): Promise<CoreUIProjectionUpdate> => {
       const live = (head: Seq) => this.isProjectionHead(head) && (upto === undefined || upto >= head)
-      const replaceFull = async (): Promise<CoreUIProjectionUpdate> => ({
-        kind: 'replace',
-        timeline: await this.projectFull(upto, opts),
-      })
-      if (!live(this.lastSeq) || opts.fills) return replaceFull()
-      if (opts.surface !== 'web') {
+      const replaceFull = async (): Promise<CoreUIProjectionUpdate> => {
+        check?.()
+        await this.guardProjection()
+        check?.()
+        return { kind: 'replace', timeline: await this.projectFull(upto, readOpts, check) }
+      }
+      // Explicit dynamic fills may synthesize nodes. Registry cards only decorate journal changes.
+      if (!live(this.lastSeq) || readOpts.fills) return replaceFull()
+      if (readOpts.surface !== 'web') {
         const usage = this.headProjectionUsage()
         const patch = this.d.ui.journalPatch(after, usage)
-        if (!patch) return { kind: 'replace', timeline: await this.d.ui.view({ ...opts, usage }) }
-        return filledPatch(patch)
+        if (patch) return fillPatch(patch, readOpts, check)
+        const timeline = await this.d.ui.view({ ...readOpts, usage })
+        check?.()
+        return { kind: 'replace', timeline }
       }
-      // The live list can change during probes or slot fills. Retry a moved head once before replacing.
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const head = this.lastSeq
-        if (!live(head)) break
-        const turns = this.d.ui.turnList
-        const children = await this.probeChildren(turns)
-        if (!live(head)) continue
-        const usage = this.headProjectionUsage()
-        const patch = this.d.ui.journalPatch(after, usage)
-        const embedded =
-          patch &&
-          embedWebPatchTurns(
-            patch,
-            turns,
-            children,
-            (key, baseline) => this.childTraceProjection?.changedSince(key, baseline) ?? false,
-          )
-        if (embedded) return filledPatch(embedded)
-        const timeline = await this.d.ui.view({ ...opts, usage })
-        if (!live(head)) continue
-        return { kind: 'replace', timeline: embedWebTimeline(timeline, children) }
-      }
+      const update = await liveWebPatch(
+        after,
+        readOpts,
+        {
+          ui: this.d.ui,
+          liveHead: () => (live(this.lastSeq) ? this.lastSeq : undefined),
+          usage: () => this.headProjectionUsage(),
+          probeChildren: (turns) => this.probeChildren(turns, check),
+          changedSince: (key, baseline) => this.childTraceProjection?.changedSince(key, baseline) ?? false,
+        },
+        check,
+      )
+      if (update) return update
       const head = this.lastSeq
       if (!live(head)) return replaceFull()
-      const timeline = await this.projectHistoricalUI(head, opts, false)
+      const timeline = await this.projectHistoricalUI(head, readOpts, false, undefined, check)
       return {
         kind: 'replace',
-        timeline: embedWebTimeline(timeline, await this.probeChildren(timeline.turns)),
+        timeline: embedWebTimeline(timeline, await this.probeChildren(timeline.turns, check)),
       }
-    }).then((update) =>
+    }
+    return this.readPatchProjection(opts, signal, read, (update) =>
       update.kind === 'patch'
         ? { ...update, patch: { ...update.patch, yolo: this.yolo } }
         : { ...update, timeline: { ...update.timeline, yolo: this.yolo } },
+    )
+  }
+
+  private readPatchProjection<T>(
+    opts: ProjectionOptions,
+    signal: AbortSignal | undefined,
+    run: (opts: ProjectionOptions, check?: () => void) => Promise<T>,
+    finish?: (result: T) => T,
+  ): Promise<T> {
+    const project = async (check?: () => void) => {
+      await this.guardProjection()
+      check?.()
+      const readOpts = check ? withHistoryFillChecks(this.withSlots(opts, check), check) : opts
+      check?.()
+      return run(readOpts, check)
+    }
+    if (!signal) {
+      const pending = this.exclusively(project)
+      return finish ? pending.then(finish) : pending
+    }
+    // The worker owns admission. Capture the session authorization generation once for this read.
+    const check = this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    return checkedPatchRead(
+      signal,
+      check,
+      (next) => this.exclusively(next),
+      () => project(check),
+      finish,
     )
   }
 

@@ -52,6 +52,14 @@ type ReadOpening = (
   signal: AbortSignal,
 ) => ReturnType<SessionImpl['projectUIOpening']>
 const readOpening = (session: SessionImpl): ReadOpening => session.projectUIOpening.bind(session)
+const readPatch = (session: SessionImpl) =>
+  session.projectUIPatch.bind(session) as (
+    ...args: [...Parameters<SessionImpl['projectUIPatch']>, signal: AbortSignal]
+  ) => ReturnType<SessionImpl['projectUIPatch']>
+const readPatchFallback = (session: SessionImpl) =>
+  session.projectUI.bind(session) as (
+    ...args: [...Parameters<SessionImpl['projectUI']>, signal: AbortSignal]
+  ) => ReturnType<SessionImpl['projectUI']>
 const row = (type: string, data: EventInput['data'], extra: Partial<EventInput> = {}): EventInput => ({
   type,
   data,
@@ -262,6 +270,12 @@ it.each([
   ['history', 'abort'],
   ['history', 'revoke'],
   ['history', 'error'],
+  ['patch', 'abort'],
+  ['patch', 'revoke'],
+  ['patch', 'abort and error'],
+  ['patch fallback', 'abort'],
+  ['patch fallback', 'revoke'],
+  ['patch fallback', 'error'],
 ] as const)(
   'keeps a blocked %s serialized through guard %s and recovers without filling it',
   async (projection, cause) => {
@@ -289,14 +303,18 @@ it.each([
       delete session.catchUpSummaryReceipts
       enter()
       await blocked
+      if (cause === 'abort and error') throw new Error('late receipt failure')
       if (cause === 'error') throw reason
     }
     const fills = vi.fn<SlotFillRunner>(async () => [])
     const opts = { surface: 'web', fills } as const
-    const read = (signal: AbortSignal) =>
-      projection === 'opening'
-        ? readOpening(session)(opts, signal)
-        : readHistory(session)(baseline.timeline.upto, 1, opts, { signal })
+    const read = (signal: AbortSignal) => {
+      const cut = baseline.timeline.upto
+      if (projection === 'opening') return readOpening(session)(opts, signal)
+      if (projection === 'history') return readHistory(session)(cut, 1, opts, { signal })
+      if (projection === 'patch') return readPatch(session)(cut, undefined, opts, signal)
+      return readPatchFallback(session)(undefined, opts, signal)
+    }
     const first = read(control.signal).catch((error: unknown) => error)
     await started
     const queued = new AbortController()
@@ -308,7 +326,7 @@ it.each([
     let patch: ReturnType<SessionImpl['projectUIPatch']> | undefined
     try {
       queued.abort(reason)
-      if (cause === 'abort') control.abort(reason)
+      if (cause === 'abort' || cause === 'abort and error') control.abort(reason)
       if (cause === 'revoke') revoke()
       await session.append([message('after baseline')])
       patch = session.projectUIPatch(baseline.timeline.upto).then((result) => {
@@ -347,7 +365,7 @@ it.each([
   },
 )
 
-it.each(['opening', 'history'] as const)(
+it.each(['opening', 'history', 'patch replacement', 'patch fallback'] as const)(
   'stops dispatching dynamic and live fills on %s abort',
   async (projection) => {
     const { session } = await open()
@@ -370,10 +388,12 @@ it.each(['opening', 'history'] as const)(
     const opts = { surface: 'web', fills, liveFills } as const
     const cut = session.lastSeq
     if (projection === 'history') await session.append([message('past the cut')])
-    const read = (signal: AbortSignal) =>
-      projection === 'opening'
-        ? readOpening(session)(opts, signal)
-        : readHistory(session)(cut, 1, opts, { signal })
+    const read = (signal: AbortSignal) => {
+      if (projection === 'opening') return readOpening(session)(opts, signal)
+      if (projection === 'history') return readHistory(session)(cut, 1, opts, { signal })
+      if (projection === 'patch replacement') return readPatch(session)(0, undefined, opts, signal)
+      return readPatchFallback(session)(undefined, opts, signal)
+    }
     const stopped = await read(control.signal).catch((error: unknown) => error)
     expect(triggers).toEqual(['turn_end'])
     expect(stopped).toBe(reason)
@@ -558,37 +578,50 @@ it('skips an inherited prefix even when the provider offers a stamp', async () =
   expect(stamp).not.toHaveBeenCalled()
 })
 
-it.each(['with reader', 'without reader'] as const)('stops parent scans on cancellation %s', async (mode) => {
-  const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
-  const history = readHistory(session)
-  const reader = mode === 'with reader' ? access : {}
-  const cancelled = new Error('history request cancelled')
+it.each(['with reader', 'without reader', 'patch replacement', 'patch fallback'] as const)(
+  'stops parent scans on cancellation %s',
+  async (mode) => {
+    const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
+    const project = (signal: AbortSignal) => {
+      if (mode === 'patch replacement') return readPatch(session)(0, cut, {}, signal)
+      if (mode === 'patch fallback') return readPatchFallback(session)(cut, {}, signal)
+      const reader = mode === 'with reader' ? access : {}
+      return readHistory(session)(cut, 2, {}, { ...reader, signal })
+    }
+    const cancelled = new Error('request cancelled')
 
-  const admission = new AbortController()
-  admission.abort(cancelled)
-  await expect(history(cut, 2, {}, { ...reader, signal: admission.signal })).rejects.toBe(cancelled)
-  expect(stamp).not.toHaveBeenCalled()
-  expect(scan).not.toHaveBeenCalled()
+    await expect(project(AbortSignal.abort(cancelled))).rejects.toBe(cancelled)
+    expect(stamp).not.toHaveBeenCalled()
+    expect(scan).not.toHaveBeenCalled()
 
-  const paging = new AbortController()
-  scan.mockImplementationOnce(async (key, query) => {
-    const rows = await read(key, query)
-    paging.abort(cancelled)
-    return rows
-  })
-  await expect(history(cut, 2, {}, { ...reader, signal: paging.signal })).rejects.toBe(cancelled)
-  expect(scan).toHaveBeenCalledTimes(1)
-  expect(await scan.mock.results[0]?.value).toHaveLength(500)
-  const base = await history(cut, 2, {}, { ...reader, signal: new AbortController().signal })
-  expect(scan).toHaveBeenCalledTimes(3)
-  if (mode === 'without reader') expect(stamp).not.toHaveBeenCalled()
-  expect(base).toEqual(await session.projectUIHistory(cut, 2))
-})
+    const paging = new AbortController()
+    scan.mockImplementationOnce(async (key, query) => {
+      const rows = await read(key, query)
+      paging.abort(cancelled)
+      return rows
+    })
+    await expect(project(paging.signal)).rejects.toBe(cancelled)
+    expect(scan).toHaveBeenCalledTimes(1)
+    expect(await scan.mock.results[0]?.value).toHaveLength(500)
+    const base = await project(new AbortController().signal)
+    expect(scan).toHaveBeenCalledTimes(3)
+    if (mode !== 'with reader') expect(stamp).not.toHaveBeenCalled()
+    const ordinary =
+      mode === 'patch replacement'
+        ? await session.projectUIPatch(0, cut)
+        : mode === 'patch fallback'
+          ? await session.projectUI(cut)
+          : await session.projectUIHistory(cut, 2)
+    expect(base).toEqual(ordinary)
+  },
+)
 
 it.each([
   ['hit', 0, 0],
   ['different reader', 2, 0],
   ['signal only', 1, 0],
+  ['patch', 1, 0],
+  ['patch fallback', 1, 0],
   ['stale stamp', 1, 2],
   ['stamp moves during fill', 1, 2],
 ] as const)(
@@ -619,8 +652,16 @@ it.each([
       path === 'signal only'
         ? { signal }
         : { reader: path === 'different reader' ? randomUUID() : access.reader, signal }
-    await expect(history(cut, 2, { surface: 'tui', fills }, readAccess)).rejects.toBe(cancelled)
+    const opts = { surface: 'tui', fills } as const
+    const pending =
+      path === 'patch'
+        ? readPatch(session)(0, cut, opts, signal)
+        : path === 'patch fallback'
+          ? readPatchFallback(session)(cut, opts, signal)
+          : history(cut, 2, opts, readAccess)
+    await expect(pending).rejects.toBe(cancelled)
     expect(scan).toHaveBeenCalledTimes(interruptedScans)
+    if (path === 'patch' || path === 'patch fallback') expect(stamp).not.toHaveBeenCalled()
     if (path === 'signal only') expect(stamp).not.toHaveBeenCalled()
     scan.mockClear()
     expect(await history(cut, 2, {}, access)).toEqual(base)
@@ -835,6 +876,48 @@ it('falls back to an authoritative historical replacement when append races past
   expect(JSON.stringify(update.timeline.nodes)).toContain('at cut')
   expect(JSON.stringify(update.timeline.nodes)).not.toContain('after cut')
   expect(scan).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['web', 'journal patch'],
+  ['tui', 'journal patch'],
+  ['web', 'stale baseline'],
+  ['tui', 'stale baseline'],
+  ['web', 'explicit replacement'],
+  ['web', 'patch fallback'],
+] as const)('keeps a coherent %s %s when a live fill advances the head', async (surface, projection) => {
+  const { session } = await open({ provider: fakeProvider([]) })
+  const after = session.lastSeq
+  await session.append([message('first')])
+  const cut = session.lastSeq
+  if (projection === 'stale baseline') session.d.ui.sealReplay()
+  const signal = new AbortController().signal
+  const timeline = await session.projectUI(cut, { surface, liveFills: async () => [] })
+  const liveFills = vi.fn<SlotFillRunner>(async () => {
+    if (session.lastSeq === cut) await session.append([message('during fill')])
+    return []
+  })
+  const opts = {
+    surface,
+    liveFills,
+    ...(projection === 'explicit replacement' ? { fills: async () => [] } : {}),
+  }
+  const result =
+    projection === 'patch fallback'
+      ? { kind: 'replace', timeline: await readPatchFallback(session)(undefined, opts, signal) }
+      : await readPatch(session)(after, undefined, opts, signal)
+  expect(liveFills).toHaveBeenCalledTimes(1)
+  expect(session.lastSeq).toBeGreaterThan(cut)
+  if (projection === 'journal patch') {
+    expect(result).toMatchObject({
+      kind: 'patch',
+      patch: { from: after, upto: cut, totalNodes: 1, opState: timeline.opState },
+    })
+  } else expect(result).toEqual({ kind: 'replace', timeline })
+  await expect(readPatch(session)(cut, undefined, { surface }, signal)).resolves.toMatchObject({
+    kind: 'patch',
+    patch: { from: cut, upto: session.lastSeq, totalNodes: 2 },
+  })
 })
 
 it('bounds the change journal and rejects gaps instead of publishing a plausible delta', async () => {
@@ -1574,10 +1657,67 @@ it('rejects invalid bounds and unknown events rather than returning a plausible 
   await expect(history(cut, -1, {}, { signal })).rejects.toMatchObject(invalid)
   const reason = new Error('cancelled before admission')
   await expect(history(cut, -1, {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+  await expect(readPatch(session)(-1, cut, {}, signal)).rejects.toMatchObject(invalid)
+  await expect(readPatchFallback(session)(-1, {}, signal)).rejects.toMatchObject(invalid)
+  await expect(readPatch(session)(-1, cut, {}, AbortSignal.abort(reason))).rejects.toBe(reason)
+  await expect(readPatchFallback(session)(-1, {}, AbortSignal.abort(reason))).rejects.toBe(reason)
   expect(scan).not.toHaveBeenCalled()
   expect(stamp).not.toHaveBeenCalled()
   await expect(history(cut, 4, {}, { signal })).rejects.toMatchObject(invalid)
 })
+
+it.each([
+  ['tui', 'inline', 'abort'],
+  ['tui', 'live', 'abort'],
+  ['web', 'live', 'revoke'],
+] as const)(
+  'refuses a %s journal patch when a %s fill triggers %s and recovers from the same coordinate',
+  async (surface, phase, stop) => {
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    let revoke = () => {}
+    const { session } = await open({
+      provider: fakeProvider([toolTurn('read', {}), toolTurn('read', {}), textTurn('done')]),
+      registry,
+      onHistoryAuthorizationChanged: (notify) => {
+        revoke = notify
+        return () => {}
+      },
+    })
+    const after = session.lastSeq
+    await input(session)
+    await run(session)
+    const cut = session.lastSeq
+    const control = new AbortController()
+    const reason = new Error('patch superseded')
+    const triggers: string[] = []
+    session.d.slotFills = () => async (_surface, trigger) => {
+      triggers.push(trigger.kind)
+      if (phase === 'inline' || trigger.kind === 'tick') {
+        if (stop === 'abort') control.abort(reason)
+        else if (session.lastSeq === cut) {
+          await session.append([message('after revocation cut')])
+          revoke()
+        }
+      }
+      return []
+    }
+    const opts = { surface }
+    const stopped = readPatch(session)(after, undefined, opts, control.signal)
+    if (stop === 'abort') await expect(stopped).rejects.toBe(reason)
+    else {
+      await expect(stopped).rejects.toEqual(
+        rpcError('CAPABILITY_DENIED', { reason: 'history read authorization changed' }),
+      )
+      expect(session.lastSeq).toBeGreaterThan(cut)
+    }
+    expect(triggers).toEqual(phase === 'inline' ? ['tool_result'] : ['tool_result', 'tool_result', 'tick'])
+    triggers.length = 0
+    const resumed = await readPatch(session)(after, undefined, opts, new AbortController().signal)
+    expect(resumed).toMatchObject({ kind: 'patch', patch: { from: after, upto: session.lastSeq } })
+    expect(triggers).toEqual(['tool_result', 'tool_result', 'tick'])
+  },
+)
 
 it('fills only supported surface triggers after real results, never pending tool cards', async () => {
   const registry = new ToolRegistry()
@@ -1744,45 +1884,82 @@ it('refuses projection after storage fault and reconstructs the committed prefix
   ).rejects.toThrow()
   await expect(session.projectUI()).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
   await expect(read(cut, 1, {}, access)).rejects.toMatchObject({ code: 'E_STORAGE_FAULT' })
+  const signal = new AbortController().signal
+  await expect(readPatch(session)(cut, undefined, {}, signal)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
+  await expect(readPatchFallback(session)(undefined, {}, signal)).rejects.toMatchObject({
+    code: 'E_STORAGE_FAULT',
+  })
   failing.mockRestore()
   await session.close()
   const reopened = (await open({ storage, provider: fakeProvider([]) })).session
   expect(await reopened.projectUI()).toEqual(before)
 })
 
-it('keeps two-turn notifications in source order and same-sequence fills stable', async () => {
-  const { session } = await open({ provider: fakeProvider([textTurn('first'), textTurn('second')]) })
-  await input(session)
-  await run(session)
-  await input(session)
-  await run(session)
-  const turnEnds = await session.scan({ type: 'turn/end', toSeq: session.lastSeq })
-  expect(turnEnds).toHaveLength(2)
-  const fills: SlotFillRunner = async (_surface, trigger) =>
-    trigger.kind === 'turn_end'
-      ? [
-          { slot: 'notification', extId: 'test/first', payload: { title: 'first fill', body: 'one' } },
-          { slot: 'notification', extId: 'test/second', payload: { title: 'second fill', body: 'two' } },
-        ]
-      : [{ slot: 'status.line', extId: 'test/tick', payload: { text: 'current', level: 'info' } }]
-  const timeline = await session.projectUI(undefined, { surface: 'web', fills })
-  const slots = kind(timeline.nodes, 'slot')
-  expect(slots.map((node) => [node.seq, node.fill.extId])).toEqual([
-    [turnEnds[0]?.seq, 'test/first'],
-    [turnEnds[0]?.seq, 'test/second'],
-    [turnEnds[1]?.seq, 'test/first'],
-    [turnEnds[1]?.seq, 'test/second'],
-    [session.lastSeq, 'test/tick'],
-  ])
-  const secondUser = kind(timeline.nodes, 'user')[1]
-  if (!secondUser || !slots[0] || !slots[1]) throw new Error('missing projected nodes')
-  expect(timeline.nodes.indexOf(slots[0])).toBeLessThan(timeline.nodes.indexOf(secondUser))
-  expect(timeline.nodes.indexOf(slots[1])).toBeLessThan(timeline.nodes.indexOf(secondUser))
-  expect(timeline.nodes.map((node) => node.seq)).toEqual(
-    timeline.nodes.map((node) => node.seq).sort((a, b) => (a ?? 0) - (b ?? 0)),
-  )
-  expect(timeline.nodes.at(-1)).toBe(slots.at(-1))
-})
+it.each(['stable head', 'append during fill'] as const)(
+  'keeps turn notifications in source order and same-sequence fills stable with %s',
+  async (mode) => {
+    const registry = new ToolRegistry()
+    registry.add(readTool(), { source: 'test', trust: 'builtin' })
+    const { session } = await open({
+      registry,
+      provider: fakeProvider([
+        toolTurn('read', {}),
+        textTurn('first'),
+        textTurn('second'),
+        toolTurn('read', {}),
+        textTurn('third'),
+      ]),
+    })
+    await input(session)
+    await run(session)
+    await input(session)
+    await run(session)
+    const cut = session.lastSeq
+    const base = await session.projectUI(cut, { surface: 'web' })
+    const turnEnds = await session.scan({ type: 'turn/end', toSeq: cut })
+    expect(turnEnds).toHaveLength(2)
+    const fills = vi.fn<SlotFillRunner>(async (_surface, trigger) => {
+      if (mode === 'append during fill' && session.lastSeq === cut) {
+        await input(session)
+        await run(session)
+      }
+      if (trigger.kind === 'tool_result') return []
+      return trigger.kind === 'turn_end'
+        ? [
+            { slot: 'notification', extId: 'test/first', payload: { title: 'first fill', body: 'one' } },
+            { slot: 'notification', extId: 'test/second', payload: { title: 'second fill', body: 'two' } },
+          ]
+        : [{ slot: 'status.line', extId: 'test/tick', payload: { text: 'current', level: 'info' } }]
+    })
+    const timeline = await session.projectUI(undefined, { surface: 'web', fills })
+    expect(fills.mock.calls.map(([, trigger]) => trigger.kind)).toEqual([
+      'tool_result',
+      'turn_end',
+      'turn_end',
+      'tick',
+    ])
+    if (mode === 'append during fill') expect(session.lastSeq).toBeGreaterThan(cut)
+    const slots = kind(timeline.nodes, 'slot')
+    expect({ ...timeline, nodes: timeline.nodes.filter((node) => node.kind !== 'slot') }).toEqual(base)
+    expect(slots.map((node) => [node.seq, node.fill.extId])).toEqual([
+      [turnEnds[0]?.seq, 'test/first'],
+      [turnEnds[0]?.seq, 'test/second'],
+      [turnEnds[1]?.seq, 'test/first'],
+      [turnEnds[1]?.seq, 'test/second'],
+      [cut, 'test/tick'],
+    ])
+    const secondUser = kind(timeline.nodes, 'user')[1]
+    if (!secondUser || !slots[0] || !slots[1]) throw new Error('missing projected nodes')
+    expect(timeline.nodes.indexOf(slots[0])).toBeLessThan(timeline.nodes.indexOf(secondUser))
+    expect(timeline.nodes.indexOf(slots[1])).toBeLessThan(timeline.nodes.indexOf(secondUser))
+    expect(timeline.nodes.map((node) => node.seq)).toEqual(
+      timeline.nodes.map((node) => node.seq).sort((a, b) => (a ?? 0) - (b ?? 0)),
+    )
+    expect(timeline.nodes.at(-1)).toBe(slots.at(-1))
+  },
+)
 
 describe('cache health on the live projection cell', () => {
   const usageOpts = {
