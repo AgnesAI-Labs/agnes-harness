@@ -11,7 +11,12 @@ import type {
 import type { Client } from './client.js'
 import type { Disposer } from './events.js'
 import type { LedgerEvent, Session, UIOpeningOptions } from './session.js'
-import { waitForUIHistoryDrain, waitForUIOpeningDrain, waitForUIPatchDrain } from './session-reads.js'
+import {
+  installWorkspaceChangesOpening,
+  waitForUIHistoryDrain,
+  waitForUIOpeningDrain,
+  waitForUIPatchDrain,
+} from './session-reads.js'
 
 export const REPROJECT_DEBOUNCE_MS = 50
 export const OPENING_RETRY_MS = 500
@@ -535,6 +540,7 @@ export class UIProjectionSync {
     }
     const window = this.window
     if (!window) throw new Error('UI_PROJECTION_WINDOW_MISSING')
+    if (reason === 'opening') installWorkspaceChangesOpening(this.session)
     this.sink.timeline(timeline, {
       ...window,
       hasEarlier: this.history?.cursor !== undefined,

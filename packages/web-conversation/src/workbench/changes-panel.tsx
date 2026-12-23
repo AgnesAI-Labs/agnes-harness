@@ -15,6 +15,7 @@ import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
 import { fileReadScope } from './file-read-scope.js'
 import { fileType } from './file-types.js'
+import { projectionOpenings } from './projection-opening.js'
 import { observeChangesCount } from './tab-counts.js'
 import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 import { visiblePoll } from './visible-poll.js'
@@ -55,6 +56,8 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     () => ({ session, root: workspace?.path, binding }),
     [session, workspace?.path, binding],
   )
+  const opening = timeline && projectionOpenings.get(timeline)
+  const position = useMemo(() => ({ authority, opening }), [authority, opening])
   const upto = timeline?.upto ?? 0
   const committedUpto = useRef(upto)
   useLayoutEffect(() => {
@@ -65,12 +68,12 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
   const [path, setPath] = useState(incoming?.path ?? '')
   const [expectedRevision, setExpectedRevision] = useState(incoming?.revision)
   const [review, setReview] = useState<{
-    authority: typeof authority
+    position: typeof position
     snapshot?: SessionWorkspaceChangesResult
     confirmedRefresh?: number
     error?: string
   }>()
-  const { snapshot, confirmedRefresh = 0, error } = review?.authority === authority ? review : {}
+  const { snapshot, confirmedRefresh = 0, error } = review?.position === position ? review : {}
   const [loading, setLoading] = useState(true)
   const [outsideHistory, setOutsideHistory] = useState(false)
   const [refresh, setRefresh] = useState(0)
@@ -87,7 +90,10 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     setOutsideHistory(false)
   }, [path, authority])
   useLayoutEffect(() => {
-    const { session, root, binding } = authority
+    const {
+      authority: { session, root, binding },
+      opening,
+    } = position
     if (!session || !visible || binding === null || session.closed) return
     const controller = new AbortController()
     const { signal } = controller
@@ -95,7 +101,10 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
     const read = async () => {
       const count =
         scope === 'session' && !path && !expectedRevision
-          ? observeChangesCount({ session, root, upto: committedUpto.current, scope: binding }, signal)
+          ? observeChangesCount(
+              { session, root, upto: committedUpto.current, opening, scope: binding },
+              signal,
+            )
           : undefined
       try {
         const result = await session.workspaceChanges(
@@ -107,7 +116,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
           { signal },
         )
         if (!isCurrent()) return
-        setReview({ authority, snapshot: result, confirmedRefresh: refresh })
+        setReview({ position, snapshot: result, confirmedRefresh: refresh })
         if (count) {
           const summary = projectWorkspaceChangeSummary(result, 'count')
           if (summary.ok) count.accept(summary.result.count)
@@ -116,7 +125,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
         if (!isCurrent()) return
         count?.refuse(cause)
         setReview({
-          authority,
+          position,
           error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
         })
         setOutsideHistory(false)
@@ -130,7 +139,7 @@ function SessionChangesPanel({ context }: { context: UiExtensionContext; headerI
       stop()
       controller.abort()
     }
-  }, [authority, visible, scope, path, expectedRevision, refresh, scopeSource, t])
+  }, [position, visible, scope, path, expectedRevision, refresh, scopeSource, t])
   if (!session)
     return (
       <section

@@ -7,6 +7,7 @@ import {
   UIProjectionSync,
   type UIProjectionWindow,
 } from '@agnes/sdk/browser'
+import { projectionOpenings } from './workbench/projection-opening.js'
 
 /**
  * Web opens with the last screenful or so and pages earlier records in on scroll: rendering a long
@@ -70,9 +71,15 @@ export function createLiveProjection(
   let authoritative: UITimeline | undefined
   let shown: UITimeline | undefined
   let window: UIProjectionWindow | undefined
+  let opening = Symbol()
   const continuity = new Map<string, { text: string; thinking?: string }>()
   const positions = new Map<string, 'finished' | { index: number; node: Assistant }[]>()
   const overlays = new Map<number, Assistant>()
+
+  const markOpening = (value: UITimeline): UITimeline => {
+    projectionOpenings.set(value, opening)
+    return value
+  }
 
   // The SDK resets offset accounting after reconnect. Keep only the last displayed text while
   // the new authoritative opening is empty; the first fresh preview or committed result replaces it.
@@ -117,9 +124,10 @@ export function createLiveProjection(
     session,
     {
       timeline(value, at) {
+        if (at.reason === 'opening') opening = Symbol()
         window = at
         authoritative = value
-        sink.timeline(display(value), at)
+        sink.timeline(markOpening(display(value)), at)
       },
       preview(p) {
         if (!merger.add(p) || !authoritative) return
@@ -128,7 +136,7 @@ export function createLiveProjection(
         if (!matches) return
         // The SDK remembers only a bounded set of finished IDs; let apply retire stale previews again.
         if (matches === 'finished') {
-          sink.stream(display(authoritative))
+          sink.stream(markOpening(display(authoritative)))
           return
         }
         const stream = merger.text(p.effectId)
@@ -141,7 +149,7 @@ export function createLiveProjection(
           })
         }
         shown = previewSnapshot(authoritative, [...overlays])
-        sink.stream(shown)
+        sink.stream(markOpening(shown))
       },
       event: (event) => sink.event(event),
       error: (error) => sink.error(error),

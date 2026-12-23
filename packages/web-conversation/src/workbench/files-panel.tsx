@@ -26,6 +26,7 @@ import { fileReadScope } from './file-read-scope.js'
 import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
+import { projectionOpenings } from './projection-opening.js'
 import { observeChangesCount } from './tab-counts.js'
 import { useDirectoryListings } from './use-directory-listings.js'
 import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
@@ -191,12 +192,14 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   useSyncExternalStore(fileViewerActions.subscribe, fileViewerActions.getSnapshot)
   const readsVisible = useWorkspaceReadVisibility(panelVisible)
   const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const opening = timeline && projectionOpenings.get(timeline)
+  const filePosition = useMemo(() => ({ ...authority, opening }), [authority, opening])
   const readinessStore = context.session?.readiness
   const readiness = useSyncExternalStore(
     readinessStore?.subscribe ?? noSubscription,
     readinessStore?.getSnapshot ?? noSnapshot,
   )
-  const previewAuthority = useMemo(() => ({ position: authority, readiness }), [authority, readiness])
+  const previewAuthority = useMemo(() => ({ position: filePosition, readiness }), [filePosition, readiness])
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState('')
   const [records, setRecords] = useState<ReadonlyMap<string, FileRecord>>(() => new Map())
@@ -205,7 +208,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const [restoredFor, setRestoredFor] = useState('')
   const [limit, setLimit] = useState(false)
   const [marks, setMarks] = useState<{
-    authority: typeof authority
+    position: typeof filePosition
     scope: symbol | null | undefined
     files: ReadonlyMap<string, SessionChange>
   }>()
@@ -231,7 +234,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const version = timeline?.upto
   const restored = restoredFor === session?.id
   const { directories, expanded, setExpanded, loading, error, retry } = useDirectoryListings(
-    authority,
+    filePosition,
     refresh,
     version,
     readsVisible && restored,
@@ -301,16 +304,17 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   )
   const scope = useSyncExternalStore(subscribeScope, scopeSource.snapshot, noSnapshot)
   const changes =
-    marks?.authority === authority && marks.scope === scope ? marks.files : new Map<string, SessionChange>()
+    marks?.position === filePosition && marks.scope === scope ? marks.files : new Map<string, SessionChange>()
   // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh requests current marks.
   useLayoutEffect(() => {
     if (!readsVisible || !session || session.closed || scope === null) return
+    const { root, opening } = filePosition
     const controller = new AbortController()
     const { signal } = controller
     const isCurrent = () => !signal.aborted && scopeSource.snapshot() === scope
     const count =
       typeof session.workspaceChangeSummary === 'function'
-        ? observeChangesCount({ session, root: authority.root, upto: version ?? 0, scope }, signal)
+        ? observeChangesCount({ session, root, upto: version ?? 0, opening, scope }, signal)
         : undefined
     const readMarks = async () => {
       if (typeof session.workspaceChangeSummary === 'function') {
@@ -325,7 +329,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
         if (!isCurrent()) return
         setMarks(
           result && {
-            authority,
+            position: filePosition,
             scope,
             files: new Map(
               result.files.map(({ path, kind, added, removed }) => [
@@ -347,7 +351,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
         count?.refuse(cause)
       })
     return () => controller.abort()
-  }, [authority, session, scope, scopeSource, refresh, version, readsVisible])
+  }, [filePosition, session, scope, scopeSource, refresh, version, readsVisible])
   const savedRecord = records.get(active)
   const record =
     savedRecord?.authority === previewAuthority && savedRecord.scope === scope ? savedRecord : undefined

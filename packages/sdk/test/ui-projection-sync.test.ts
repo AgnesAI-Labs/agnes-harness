@@ -1,5 +1,7 @@
 import {
   META_KEY,
+  rpcError,
+  type SessionWorkspaceChangesResult,
   type UIHistoryPage,
   type UINode,
   type UIOpeningResult,
@@ -721,6 +723,112 @@ describe('UIProjectionSync event bypass', () => {
 })
 
 describe('UIProjectionSync review fixes', () => {
+  it.each([false, true])(
+    'reads changes anew after a same-cut opening (compact summaries: %s)',
+    async (compact) => {
+      const opening = { ...open(2, []), timeline: { ...timeline(2, []), turns: [] } }
+      const old = deferRead<SessionWorkspaceChangesResult>()
+      const changes: SessionWorkspaceChangesResult = {
+        scope: 'session',
+        revision: 'a'.repeat(64),
+        fromSeq: 0,
+        toSeq: 2,
+        observedAt: '2026-01-01T00:00:00Z',
+        turn: null,
+        truncated: false,
+        unrecorded: false,
+        files: [],
+      }
+      const denied = rpcError('CAPABILITY_DENIED')
+      const full = vi
+        .fn((): SessionWorkspaceChangesResult | Promise<SessionWorkspaceChangesResult> => changes)
+        .mockImplementationOnce(() => old.result)
+      const marks = { mode: 'marks', files: [], count: 0, truncated: false, unrecorded: false }
+      const summary = vi.fn(() => marks)
+      const remote = fakeEndpoint({
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { _meta: { [META_KEY]: { workspaceChangeSummary: compact } } },
+        }),
+        '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 2, resolvedProfileHash: null }),
+        '_agnes/v1/session.projectUIOpening': () => opening,
+        '_agnes/v1/session.workspace.changes': full,
+        '_agnes/v1/session.workspace.changeSummary': summary,
+      })
+      const client = node.createClient({
+        transport: { kind: 'inproc', endpoint: remote.endpoint },
+        journal: node.memoryJournal(),
+      })
+      const session = await client.session.attach('s')
+      const sink = { timeline: vi.fn(), error: vi.fn() }
+      const first = new UIProjectionSync(session, sink)
+      const second = new UIProjectionSync(session, sink)
+      try {
+        await first.start()
+        await second.start()
+        const previous = Promise.allSettled([
+          session.workspaceChanges(),
+          session.workspaceChangeSummary('count'),
+        ])
+        await flush()
+        expect(full).toHaveBeenCalledTimes(1)
+        expect(summary).not.toHaveBeenCalled()
+
+        await first.resync()
+        expect(sink.timeline).toHaveBeenCalledTimes(3)
+        expect(sink.timeline).toHaveBeenLastCalledWith(opening.timeline, {
+          startIndex: 0,
+          totalNodes: 0,
+          hasEarlier: false,
+          reason: 'opening',
+        })
+        full.mockImplementationOnce(() => {
+          throw denied
+        })
+        const next = [
+          session.workspaceChanges(),
+          session.workspaceChangeSummary('count'),
+          session.workspaceChangeSummary('marks'),
+        ].map((request) => request.catch((error: unknown) => error))
+        await flush()
+        expect(full).toHaveBeenCalledTimes(2)
+        expect(summary).not.toHaveBeenCalled()
+        for (const result of await Promise.all(next)) expect(result).toMatchObject({ code: denied.code })
+        old.resolve(changes)
+        await expect(previous).resolves.toMatchObject([
+          { status: 'fulfilled', value: changes },
+          { status: 'fulfilled', value: { mode: 'count', count: 0 } },
+        ])
+
+        await second.resync()
+        const [count, files] = await Promise.all([
+          session.workspaceChangeSummary('count'),
+          session.workspaceChangeSummary('marks'),
+        ])
+        expect(count).toMatchObject({ mode: 'count', count: 0 })
+        expect(files).toEqual(marks)
+        if (compact) {
+          expect(full).toHaveBeenCalledTimes(2)
+          expect(
+            remote.calls.filter(({ method }) => method === '_agnes/v1/session.workspace.changeSummary'),
+          ).toEqual([
+            {
+              method: '_agnes/v1/session.workspace.changeSummary',
+              params: { sessionId: 's', mode: 'marks' },
+            },
+          ])
+        } else {
+          expect(full).toHaveBeenCalledTimes(3)
+          expect(summary).not.toHaveBeenCalled()
+        }
+      } finally {
+        old.resolve(changes)
+        await Promise.all([first.stop(), second.stop()])
+        await client.close()
+      }
+    },
+  )
+
   it('keeps start() pending across a drop during the first opening in reject mode', async () => {
     vi.useFakeTimers()
     const conn = connection()

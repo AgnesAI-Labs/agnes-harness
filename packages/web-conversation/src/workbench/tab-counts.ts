@@ -3,6 +3,7 @@ import { JsonRpcError, type Session } from '@agnes/sdk/browser'
 import type { UiExtensionContext, WorkbenchPanelCount } from '@agnes/web-client'
 import { panelContext } from './context.js'
 import { fileReadScope } from './file-read-scope.js'
+import { projectionOpenings } from './projection-opening.js'
 
 export type SessionCount = WorkbenchPanelCount & {
   /** A panel that has just read the same fact shares it, so the tab never lags the open panel. */
@@ -67,6 +68,7 @@ type ChangesReadPosition = {
   session: Session
   root: string | undefined
   upto: number
+  opening: symbol | undefined
   scope: symbol | null | undefined
 }
 type ChangesCountKey = ChangesReadPosition & { source: ReturnType<typeof fileReadScope> }
@@ -101,13 +103,17 @@ function workspaceChangesCount() {
     for (const listener of listeners) listener()
   }
 
-  function observePanelRead({ session, root, upto, scope }: ChangesReadPosition, signal: AbortSignal) {
+  function observePanelRead(
+    { session, root, upto, opening, scope }: ChangesReadPosition,
+    signal: AbortSignal,
+  ) {
     const key = current
     if (
       !key ||
       key.session !== session ||
       key.root !== root ||
       key.upto !== upto ||
+      key.opening !== opening ||
       key.scope !== scope ||
       typeof scope !== 'symbol' ||
       (root ?? session.cwd) === undefined ||
@@ -231,12 +237,17 @@ function workspaceChangesCount() {
       const { session, workspace, timeline } = panelContext(context) ?? {}
       const root = workspace?.path
       const upto = timeline?.upto ?? 0
+      const opening = timeline && projectionOpenings.get(timeline)
       const source = session && (current?.session === session ? current.source : fileReadScope(session))
       const scope = source?.snapshot()
-      const sameAuthority = current?.session === session && current?.root === root && current?.scope === scope
+      const sameAuthority =
+        current?.session === session &&
+        current?.root === root &&
+        current?.scope === scope &&
+        current?.opening === opening
       if (!sameAuthority) value = undefined
       if (!sameAuthority || (session && current?.upto !== upto)) {
-        current = session && source ? { session, root, upto, source, scope } : undefined
+        current = session && source ? { session, root, upto, opening, source, scope } : undefined
         schedule()
       }
       return value

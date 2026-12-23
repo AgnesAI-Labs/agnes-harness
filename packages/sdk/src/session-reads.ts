@@ -65,7 +65,12 @@ type BoundRead<T> = {
 // shared across handles for the same session on that connection, regardless of opening options.
 const legacyOpenings = new WeakMap<InitializeInfo, Map<string, Promise<void>>>()
 const projectionDrains = new WeakMap<Promise<unknown>, Promise<void>>()
-const readsBySession = new WeakMap<Session, SessionReads>()
+const readsBySession = new WeakMap<object, SessionReads>()
+
+/** A projection opening starts a fresh workspace observation for this attachment. */
+export function installWorkspaceChangesOpening(session: object): void {
+  readsBySession.get(session)?.advanceWorkspaceChangesOpening()
+}
 
 /** A permission facade uses the attachment's fences without borrowing its in-flight results. */
 export function scopedWorkspaceChanges(
@@ -136,7 +141,12 @@ export class SessionReads {
   private scope = 0
   private epoch = 0
   private watermark = 0
+  private changesOpening = 0
   private pending = new WeakMap<InitializeInfo, Map<string, ReadFlight>>()
+
+  advanceWorkspaceChangesOpening(): void {
+    this.changesOpening += 1
+  }
 
   changed(): void {
     this.watermark += 1
@@ -371,6 +381,11 @@ export class SessionReads {
     const signal = bound?.signal
     signal?.throwIfAborted()
     const workspaceBinding = bound?.changeKind ? this.workspaceScope.snapshot() : undefined
+    // Keep earlier consumers in their original sharing group, including through initialization.
+    const changesOpening =
+      method === workspaceChangesMethod || method === workspaceChangeSummaryMethod
+        ? this.changesOpening
+        : undefined
     const initializing = this.client.initialize()
     // Both kinds of workspace changes caller enter the same queue in call order.
     const info = await (bound ? waitForRead(initializing, signal) : initializing)
@@ -436,12 +451,12 @@ export class SessionReads {
     const requestedKind = bound?.changeKind
     const changeKind = requestedKind && (supportsWorkspaceChangeSummary(info) ? requestedKind : 'full')
     if (bound && !changeKind && !validateMethod(method, 'params', params).ok) return independent()
-    const changeKey = (kind: ChangeReadKind) => `workspace-change:${generation}:${kind}`
+    const changeKey = (kind: ChangeReadKind) => `workspace-change:${generation}:${changesOpening}:${kind}`
     let key: string
     try {
       key = changeKind
         ? changeKey(changeKind)
-        : JSON.stringify([generation, method, Object.entries(params).sort()])
+        : JSON.stringify([generation, method, Object.entries(params).sort(), changesOpening])
     } catch {
       return independent()
     }

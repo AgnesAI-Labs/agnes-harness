@@ -80,10 +80,12 @@ function daemon(history = 0) {
     }
   }
   const head = () => ledger.at(-1)?.seq ?? 0
-  const projectUIOpening = vi.fn(async (_opts?: unknown): Promise<UIOpeningResult> => {
-    const timeline = fold(head())
-    return { timeline, history: { hasEarlier: false, startIndex: 0, totalNodes: timeline.nodes.length } }
-  })
+  const projectUIOpening = vi.fn(
+    async (_opts?: unknown, _read?: { signal?: AbortSignal }): Promise<UIOpeningResult> => {
+      const timeline = fold(head())
+      return { timeline, history: { hasEarlier: false, startIndex: 0, totalNodes: timeline.nodes.length } }
+    },
+  )
   let hold: Promise<void> | undefined
   const projectUIPatch = vi.fn(
     async (after: number, _upto?: number, _opts?: unknown): Promise<UIProjectionUpdate> => {
@@ -213,12 +215,10 @@ describe('Web live projection', () => {
     const s = sink()
     const live = createLiveProjection(d.session as never, connected, s.sink)
     await live.start()
-    expect(d.projectUIOpening).toHaveBeenCalledTimes(1)
-    expect(d.projectUIOpening).toHaveBeenCalledWith({
-      surface: 'web',
-      maxNodes: 50,
-      maxBytes: UI_PROJECTION_MAX_BYTES,
-    })
+    expect(d.projectUIOpening).toHaveBeenCalledExactlyOnceWith(
+      { surface: 'web', maxNodes: 50, maxBytes: UI_PROJECTION_MAX_BYTES },
+      { signal: expect.any(AbortSignal) },
+    )
     expect(d.events).toHaveBeenCalledWith({ preview: true, cursor: { fromSeq: 40, generation: 1 } })
     expect(d.projectUIPatch).not.toHaveBeenCalled()
     await live.stop()
