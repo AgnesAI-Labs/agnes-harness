@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { Context } from '@agnes/cordis'
-import type { UITimeline } from '@agnes/protocol'
+import { META_KEY, type UITimeline } from '@agnes/protocol'
 import type { LedgerEvent, Session } from '@agnes/sdk/browser'
 import { SessionService } from '@agnes/web-client'
 import { createLiveProjection, type LiveProjectionSink } from '@agnes/web-conversation/live-projection'
@@ -58,6 +58,7 @@ it.each(['before', 'after'])(
         reconciler: { reconcileNow: async () => {} },
       },
       client: {
+        initialize: async () => ({ capabilities: { _meta: { [META_KEY]: { sessionExactLookup: true } } } }),
         session: {
           open: async (id: string) => {
             if (id === 'B') return { id } as Session
@@ -69,7 +70,9 @@ it.each(['before', 'after'])(
             new Promise((resolve) => {
               showPreview = resolve
             }),
-          list: async () => ({ items: [] }),
+          list: vi.fn(async ({ q }: { q: { exactSessionId?: string } }) => ({
+            items: q.exactSessionId === 'B' ? [{ sessionId: 'B', permission: 'read-only' }] : [],
+          })),
           runtime: async () => ({}),
           integrity: async () => ({ state: 'verified' }),
         },
@@ -172,6 +175,8 @@ it.each(['before', 'after'])(
       const previous = sink
       previous?.stream({ ...latest, nodes: [{ kind: 'assistant', id: 'a', seq: 2, text: 'answer!' }] })
       await controller.open('B')
+      expect(context.sessionRows).toContainEqual({ sessionId: 'B', permission: 'read-only' })
+      expect(context.client.session.list).toHaveBeenCalledWith({ q: { exactSessionId: 'B' }, limit: 1 })
       const next = { ...formal, sessionId: 'B' }
       sink?.timeline(next, { reason: 'opening', startIndex: 0, totalNodes: 0, hasEarlier: false })
       expect(context.projection).toBe(next)

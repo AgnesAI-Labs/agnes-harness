@@ -7,6 +7,7 @@ import {
 import { appServerErrorMessage } from '@agnes/web-ui'
 import type { AppSessionContext } from '../app.js'
 import { appReadOnly } from '../app-notices.js'
+import { lookupSession } from '../session-lookup.js'
 import type { SessionBinding } from './session-owner.js'
 
 type ViewScan = { fromSeq: number; throughSeq: number } | undefined
@@ -76,18 +77,18 @@ export function createReadOnlyController(
 
   /** Fetches a view and commits it in one step; false when a newer request or selection superseded it. */
   async function load(id: string, maxNodes: number, epoch: SessionBinding): Promise<boolean> {
-    const ticket = ++latest
+    latest++
     reading?.abort()
     const request = new AbortController()
     reading = request
+    const current = () => reading === request && context.sessionBinding.isCurrent(epoch)
     try {
       const [view, metadata] = await Promise.all([
         context.client.session.view(id, { maxNodes }, { signal: request.signal }),
-        context.client.session.list({ q: { prefix: id }, limit: 100 }).catch(() => undefined),
+        lookupSession(context.client, id, current).catch(() => undefined),
       ])
-      if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return false
-      const title = metadata?.items.find((row) => row.sessionId === id)?.title
-      if (title) context.sessionTitles.set(id, title)
+      if (!current()) return false
+      if (metadata?.title) context.sessionTitles.set(id, metadata.title)
       scan = view.history.scan
       context.readOnly = { id, maxNodes, hasEarlier: view.history.hasEarlier }
       // Before admission, recorded views bind only the presentation identity. Admission may
@@ -98,7 +99,7 @@ export function createReadOnlyController(
       return true
     } catch (error) {
       // An obsolete failure must not replace the current selection with recovery UI either.
-      if (ticket !== latest || !context.sessionBinding.isCurrent(epoch)) return false
+      if (!current()) return false
       throw error
     } finally {
       if (reading === request) reading = undefined

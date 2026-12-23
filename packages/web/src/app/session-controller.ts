@@ -9,6 +9,7 @@ import { localLocationUrl } from '../backends/local-workbench-bus.js'
 import { measurePreparation } from '../preparation-timing.js'
 import { forkTitle } from '../session-actions.js'
 import { bindWebSession, loadWebSession } from '../session-binding.js'
+import { lookupSession } from '../session-lookup.js'
 import { sessionPermissionLevel } from '../session-permission.js'
 import { receiptFromTurns, recordRunEvent } from '../view.js'
 import { broadcast } from './global-events.js'
@@ -226,14 +227,14 @@ export function createSessionController(
       // renderer buffers it until mount; neither read grants execution to an unadmitted module.
       const rosterReady = context.clientModules.reconciler.reconcileNow()
       rosterReady.catch(() => undefined)
-      if (!context.sessionBinding.isCurrent(epoch)) {
+      const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
+      if (!selected()) {
         binding.offPermission?.()
         return
       }
       if (!options.created && !context.sessionRows.some((row) => row.sessionId === id)) {
-        const page = await context.client.session.list({ q: { prefix: id }, limit: 100 })
-        if (!context.sessionBinding.isCurrent(epoch)) return
-        const row = page.items.find((item) => item.sessionId === id)
+        const row = await lookupSession(context.client, id, selected)
+        if (!selected()) return
         if (row) context.sessionRows = [...context.sessionRows.filter((item) => item.sessionId !== id), row]
       }
       if (!options.created) {
@@ -256,7 +257,6 @@ export function createSessionController(
           (options.workspace?.path === workspacePath ? options.workspace : undefined)
       updateSessionLocation(id)
       let opened = false
-      const selected = () => context.sessionBinding.isCurrent(epoch, loaded)
       const liveProjection = createLiveProjection(loaded, context.client, {
         timeline(value, window) {
           if (!selected()) return

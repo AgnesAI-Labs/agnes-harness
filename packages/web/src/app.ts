@@ -112,6 +112,7 @@ import { SESSION_SEARCH_EVENT } from './regions/session-tools.js'
 import { sessionViewCommands } from './regions/session-views.js'
 import { createSessionActions } from './session-actions.js'
 import { sessionInventory } from './session-inventory.js'
+import { lookupSession } from './session-lookup.js'
 import {
   allowedPermissionLevels,
   draftPermissionMode,
@@ -1172,10 +1173,9 @@ const sessionLabels = new Map<string, string>()
 const sessionTitles = new Map<string, string>()
 const titleRefresh = createTitleRefresh(async (id) => {
   const version = listGeneration
-  const page = await client.session.list({ q: { prefix: id }, limit: 100 })
-  if (version !== listGeneration) return false
-  const row = page.items.find((item) => item.sessionId === id)
-  if (!row?.title) return false
+  const current = () => version === listGeneration && !intentionalClose
+  const row = await lookupSession(client, id, current)
+  if (!current() || !row?.title) return false
   sessionTitles.set(id, row.title)
   const index = sessionRows.findIndex((item) => item.sessionId === id)
   if (index >= 0) sessionRows[index] = row
@@ -1654,10 +1654,12 @@ async function list(change?: ClientModuleSessionChange, metadata = false): Promi
   const page = { items: sidebarPages.rows() }
   if (epoch !== listGeneration) return page
   const rows = new Map(page.items.map((row) => [row.sessionId, row]))
-  if (sessionBinding.session) {
-    const selected = await client.session.list({ q: { prefix: sessionBinding.session.id }, limit: 100 })
-    if (epoch !== listGeneration) return page
-    const match = selected.items.find((row) => row.sessionId === sessionBinding.session?.id)
+  const selected = sessionBinding.session
+  if (selected) {
+    const binding = sessionBinding.capture()
+    const current = () => epoch === listGeneration && sessionBinding.isCurrent(binding, selected)
+    const match = await lookupSession(client, selected.id, current)
+    if (!current()) return page
     if (match) {
       if (match.title) sessionTitles.set(match.sessionId, match.title)
       rows.set(match.sessionId, match)
@@ -2437,12 +2439,16 @@ const startup = backendFrameStartup(async () => {
   const startupMoved = movedSettingsTarget(startupSettings)
   const startupSection = startupMoved ? undefined : settingsSections.get(settingsRoute(startupSettings).id)
   if (selected) {
-    const candidates = page.items.some((item) => item.sessionId === selected)
-      ? page
-      : await client.session.list({ q: { prefix: selected }, limit: 100 })
-    if (candidates.items.some((item) => item.sessionId === selected)) {
-      await open(selected)
-      if (requestedPrompt) composerRuntime.setDraft(requestedPrompt)
+    const current = () => sessionBinding.isCurrent(startupSelection)
+    const match =
+      page.items.find((item) => item.sessionId === selected) ??
+      (await lookupSession(client, selected, current))
+    if (!current()) return
+    if (match) {
+      const opening = open(selected)
+      const binding = sessionBinding.capture()
+      await opening
+      if (requestedPrompt && sessionBinding.isCurrent(binding)) composerRuntime.setDraft(requestedPrompt)
     } else {
       missingSession = true
       scheduleClientRosterRead(true)
