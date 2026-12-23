@@ -19,13 +19,14 @@
     --agnes-font-sans:
       "PingFang SC", "Inter", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif !important;
     --agnes-font-heading: -apple-system, "SF Pro", var(--agnes-font-sans);
-    --agnes-heading-size: 36px;
-    --agnes-subheading-size: 24px;
-    --agnes-card-title-size: 18px;
-    --agnes-body-size: 16px;
+    --agnes-heading-size: 20px;
+    --agnes-card-title-size: 14px;
+    --agnes-body-size: 14px;
     --agnes-control-size: 13px;
     --agnes-caption-size: 12px;
     --agnes-reading-line: 1.7;
+    --agnes-space-20: 20px;
+    --agnes-space-28: 28px;
   }
   html[data-agh-mhs-desktop] h1,
   html[data-agh-mhs-desktop] .section-title {
@@ -38,6 +39,7 @@
     font-weight: 600 !important;
   }
   html[data-agh-mhs-desktop] .section-lead {
+    font-size: var(--agnes-body-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
   html[data-agh-mhs-desktop] .badge {
@@ -79,10 +81,6 @@
   }
   html[data-agh-mhs-desktop] .button--motion:hover {
     background: var(--agnes-color-line) !important;
-  }
-  html[data-agh-mhs-desktop]:lang(en) .section-title {
-    font-size: clamp(28px, 3.5vw, var(--agnes-heading-size)) !important;
-    line-height: 1.35 !important;
   }
 
   /* SiteHeader.astro */
@@ -311,25 +309,43 @@
   }
 
   /* ChapterEntrances.astro */
+  html[data-agh-mhs-desktop] .chapter-entrances .overview-heading {
+    margin-block-end: var(--agnes-space-16) !important;
+  }
+  html[data-agh-mhs-desktop] .chapter-entrances .entrance-list > li {
+    gap: var(--agnes-space-8) var(--agnes-space-20) !important;
+    padding-block: var(--agnes-space-16) !important;
+  }
+  html[data-agh-mhs-desktop] :is(.chapter-entrances, .delivery-bridge, .topic-next) .section-link {
+    min-height: 32px !important;
+    margin-block-start: var(--agnes-space-4) !important;
+  }
+  @media (min-width: 900px) {
+    html[data-agh-mhs-desktop] .chapter-entrances :is(.overview-heading, .entrance-list > li),
+    html[data-agh-mhs-desktop]
+      :is(.delivery-bridge .bridge-layout, .topic-next .next-layout, #scenario .case-heading) {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+  }
   html[data-agh-mhs-desktop] .chapter-entrances h3 {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
-  html[data-agh-mhs-desktop] .chapter-entrances .entrance-copy p {
+  html[data-agh-mhs-desktop] .chapter-entrances .entrance-copy p,
+  html[data-agh-mhs-desktop] .delivery-bridge p,
+  html[data-agh-mhs-desktop] .topic-next .next-copy p {
+    font-size: var(--agnes-body-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
 
   /* DeliveryBridge.astro */
   html[data-agh-mhs-desktop] .delivery-bridge h2 {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
+    font-size: var(--agnes-card-title-size) !important;
     line-height: 1.5 !important;
-    font-weight: 600 !important;
-  }
-  html[data-agh-mhs-desktop] .delivery-bridge p {
-    line-height: var(--agnes-reading-line) !important;
+    font-weight: 500 !important;
   }
 
   /* HubAccessSection.astro */
@@ -342,8 +358,8 @@
   }
   html[data-agh-mhs-desktop] .hub-access-section .access-card h3 {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
   html[data-agh-mhs-desktop] .hub-access-section .access-description {
@@ -415,29 +431,26 @@
   /* TopicNext.astro */
   html[data-agh-mhs-desktop] .topic-next h2 {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
+    font-size: var(--agnes-card-title-size) !important;
     line-height: 1.5 !important;
-    font-weight: 600 !important;
-  }
-  html[data-agh-mhs-desktop] .topic-next .next-copy p {
-    line-height: var(--agnes-reading-line) !important;
+    font-weight: 500 !important;
   }
 
   /* CaseSection.astro */
-  html[data-agh-mhs-desktop] #scenario .case-heading .section-title {
-    font-size: clamp(26px, 3.6vw, var(--agnes-heading-size)) !important;
-    line-height: 1.5 !important;
-  }
   html[data-agh-mhs-desktop] #scenario .case-goal {
     border-radius: var(--agnes-radius-card) !important;
   }
+  html[data-agh-mhs-desktop] #scenario :is(.case-goal-label, .case-disclosure) {
+    font-size: var(--agnes-caption-size) !important;
+    font-weight: 400 !important;
+  }
   html[data-agh-mhs-desktop] #scenario .case-goal-headline {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
   }
   html[data-agh-mhs-desktop] #scenario .case-events h2 {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
   html[data-agh-mhs-desktop] #scenario .case-event {
@@ -445,12 +458,6 @@
   }
   html[data-agh-mhs-desktop] #scenario .case-event-index {
     border-radius: var(--agnes-radius-control) !important;
-  }
-  @media (max-width: 600px) {
-    html[data-agh-mhs-desktop] #scenario .case-heading .section-title {
-      font-size: 26px !important;
-      line-height: 1.5 !important;
-    }
   }
 
   /* case-demo.css */
@@ -460,19 +467,19 @@
   }
   html[data-agh-mhs-desktop] .case-demo .case-map-heading h2 {
     font-size: var(--agnes-card-title-size) !important;
-    font-weight: 600 !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
   html[data-agh-mhs-desktop] .case-demo .case-viewport {
     border-radius: var(--agnes-radius-control) !important;
   }
   html[data-agh-mhs-desktop] .case-demo .case-panel-title {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
   html[data-agh-mhs-desktop] .case-demo .case-card-body {
-    font-size: var(--agnes-control-size) !important;
+    font-size: var(--agnes-caption-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
   html[data-agh-mhs-desktop] .case-demo .case-join {
@@ -481,9 +488,12 @@
 
   /* CapabilitiesSection.astro */
   html[data-agh-mhs-desktop] #capabilities .role-title {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
+  }
+  html[data-agh-mhs-desktop] #capabilities .capability-role dd {
+    font-size: var(--agnes-body-size) !important;
   }
   html[data-agh-mhs-desktop] #capabilities .capability-scene {
     border-radius: var(--agnes-radius-card) !important;
@@ -491,8 +501,8 @@
     background: var(--agnes-color-selected) !important;
   }
   html[data-agh-mhs-desktop] #capabilities .bridge-title {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
 
@@ -503,29 +513,24 @@
     font-weight: 600 !important;
     line-height: 1.5 !important;
   }
-  html[data-agh-mhs-desktop]:lang(en) #decision-model h2 {
-    font-size: var(--agnes-heading-size) !important;
-  }
   html[data-agh-mhs-desktop] #decision-model .decision-description {
-    font-size: 16px !important;
+    font-size: var(--agnes-body-size) !important;
     line-height: var(--agnes-reading-line) !important;
+  }
+  html[data-agh-mhs-desktop] #decision-model :is(.decision-label, .decision-note) {
+    font-size: var(--agnes-caption-size) !important;
+    font-weight: 400 !important;
   }
   html[data-agh-mhs-desktop] #decision-model .decision-bridge-title {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
-  }
-  @media (max-width: 1040px) {
-    html[data-agh-mhs-desktop] #decision-model h2,
-    html[data-agh-mhs-desktop]:lang(en) #decision-model h2 {
-      font-size: clamp(28px, 5vw, var(--agnes-heading-size)) !important;
-    }
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
   }
 
   /* ArchitectureSection.astro */
   html[data-agh-mhs-desktop] #architecture .rsi-decision-exchange .exchange-title {
     font-size: var(--agnes-card-title-size) !important;
-    font-weight: 600 !important;
+    font-weight: 500 !important;
   }
   html[data-agh-mhs-desktop] #architecture .architecture-badge {
     width: fit-content !important;
@@ -534,11 +539,12 @@
     border-radius: var(--agnes-radius-card) !important;
   }
   html[data-agh-mhs-desktop] #architecture .architecture-stage h2 {
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
   }
   html[data-agh-mhs-desktop] #architecture .conclusion-title {
-    font-size: var(--agnes-subheading-size) !important;
-    font-weight: 600 !important;
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
     line-height: 1.5 !important;
   }
 
@@ -548,16 +554,17 @@
     line-height: 1.5 !important;
   }
   html[data-agh-mhs-desktop] main .delivery-lead {
-    font-size: 16px !important;
+    font-size: var(--agnes-body-size) !important;
   }
   html[data-agh-mhs-desktop] main .delivery-context > p {
+    font-size: var(--agnes-body-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
   html[data-agh-mhs-desktop] .delivery-form h2 {
     font-family: var(--agnes-font-sans) !important;
-    font-size: var(--agnes-subheading-size) !important;
+    font-size: var(--agnes-card-title-size) !important;
     line-height: 1.5 !important;
-    font-weight: 600 !important;
+    font-weight: 500 !important;
   }
   html[data-agh-mhs-desktop] main .form-value {
     font-size: var(--agnes-body-size) !important;
@@ -574,25 +581,22 @@
   html[data-agh-mhs-desktop] main .form-boundary {
     line-height: var(--agnes-reading-line) !important;
   }
-  @media (max-width: 480px) {
-    html[data-agh-mhs-desktop][data-site-page="delivery"] .delivery-heading h1 {
-      font-size: 28px !important;
-    }
-  }
 
   /* DeliveryGuide.astro */
   html[data-agh-mhs-desktop] .guide-section dd,
   html[data-agh-mhs-desktop] .guide-section .onboarding-step p,
   html[data-agh-mhs-desktop] .guide-section .improvement-principles p {
+    font-size: var(--agnes-body-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
   html[data-agh-mhs-desktop] .guide-section dt,
   html[data-agh-mhs-desktop] .guide-section h3 {
     font-size: var(--agnes-card-title-size) !important;
     line-height: 1.5 !important;
-    font-weight: 600 !important;
+    font-weight: 500 !important;
   }
-  html[data-agh-mhs-desktop] .guide-section .oversight-note {
+  html[data-agh-mhs-desktop] .guide-section :is(.oversight-note, .independence-note) {
+    font-size: var(--agnes-caption-size) !important;
     line-height: var(--agnes-reading-line) !important;
   }
   html[data-agh-mhs-desktop] .guide-section .onboarding-step {
@@ -614,6 +618,159 @@
   html[data-agh-mhs-desktop] .delivery-forms .architecture-image {
     border: 1px solid var(--agnes-color-line) !important;
     background: var(--agnes-color-selected) !important;
+  }
+
+  /* Embedded content follows the desktop UI type and spacing scale. */
+  html[data-agh-mhs-desktop]:not([data-site-page="home"]) {
+    --agnes-radius-card: 12px !important;
+    --agnes-text-heading-muted: var(--agnes-text-body) !important;
+  }
+
+  html[data-agh-mhs-desktop]:not([data-site-page="home"]) main {
+    color: var(--agnes-text-primary);
+    font-family: var(--agnes-font-sans);
+    font-size: var(--agnes-body-size);
+    font-weight: 400;
+  }
+
+  html[data-agh-mhs-desktop]:not([data-site-page="home"])
+    main
+    :is(.section-lead, .delivery-lead, .decision-description) {
+    color: var(--agnes-text-body) !important;
+    font-size: var(--agnes-body-size) !important;
+    font-weight: 400 !important;
+    line-height: var(--agnes-reading-line) !important;
+  }
+
+  html[data-agh-mhs-desktop]
+    :is(main > .section, .delivery-bridge, .decision-section, .delivery-introduction, .topic-next) {
+    padding-block: var(--agnes-space-28) !important;
+  }
+
+  html[data-agh-mhs-desktop] :is(.section-heading, .delivery-heading, .bridge-layout, .next-layout) {
+    gap: var(--agnes-space-12) var(--agnes-space-20) !important;
+  }
+
+  html[data-agh-mhs-desktop]:not([data-site-page="home"])
+    main
+    :is(.section-content, .case-section-content, .guide-content) {
+    gap: var(--agnes-space-20) !important;
+  }
+
+  html[data-agh-mhs-desktop]
+    :is(.case-demo-row, .case-event-rail, .loop-explanations, .delivery-contents, .guide-onward) {
+    gap: var(--agnes-space-16) !important;
+  }
+
+  html[data-agh-mhs-desktop] :is(.capability-layout, .architecture-conclusion, .delivery-context) {
+    gap: var(--agnes-space-20) var(--agnes-space-28) !important;
+  }
+
+  html[data-agh-mhs-desktop] .delivery-context {
+    margin-block-start: var(--agnes-space-16) !important;
+  }
+
+  html[data-agh-mhs-desktop] .delivery-forms {
+    --delivery-column-gap: var(--agnes-space-20) !important;
+    padding-block-end: var(--agnes-space-28) !important;
+  }
+
+  html[data-agh-mhs-desktop] .hub-access-section .hub-access-content,
+  html[data-agh-mhs-desktop]
+    .guide-section
+    :is(.onboarding-layout, .availability, .improvement-layout, .responsibility) {
+    gap: var(--agnes-space-16) var(--agnes-space-20) !important;
+  }
+
+  html[data-agh-mhs-desktop] .guide-section :is(.onboarding-step, .responsibility) {
+    padding-block-end: var(--agnes-space-16) !important;
+  }
+
+  html[data-agh-mhs-desktop] #scenario .case-goal {
+    padding: var(--agnes-space-16) !important;
+    gap: var(--agnes-space-12) var(--agnes-space-20) !important;
+  }
+
+  html[data-agh-mhs-desktop] .case-demo .case-map-heading {
+    margin-block-end: var(--agnes-space-12) !important;
+  }
+
+  html[data-agh-mhs-desktop] .case-demo :is(.case-scene-card, .case-reasoning-panel) {
+    padding: var(--agnes-space-16) !important;
+  }
+
+  html[data-agh-mhs-desktop] .case-demo .case-panel-card {
+    border-radius: var(--agnes-radius-card) !important;
+  }
+
+  html[data-agh-mhs-desktop] #scenario :is(.case-introduction > p:last-child, .case-event > p),
+  html[data-agh-mhs-desktop]
+    #architecture
+    :is(.architecture-introduction, .loop-explanations, .conclusion-note) {
+    color: var(--agnes-text-body) !important;
+    font-size: var(--agnes-body-size) !important;
+    line-height: var(--agnes-reading-line) !important;
+  }
+
+  html[data-agh-mhs-desktop] #scenario .case-event h3 {
+    font-size: var(--agnes-card-title-size) !important;
+    font-weight: 500 !important;
+    line-height: 1.5 !important;
+  }
+
+  html[data-agh-mhs-desktop] #decision-model .decision-bridge {
+    gap: var(--agnes-space-16) var(--agnes-space-28) !important;
+    margin-block-start: var(--agnes-space-28) !important;
+    padding-block-start: var(--agnes-space-20) !important;
+  }
+
+  html[data-agh-mhs-desktop][data-site-page="delivery"] .access-cards {
+    gap: var(--agnes-space-16) !important;
+  }
+
+  html[data-agh-mhs-desktop] #contact .access-card {
+    padding: var(--agnes-space-16) !important;
+    border: 1px solid var(--agnes-color-line) !important;
+    border-radius: var(--agnes-radius-card) !important;
+    background: var(--agnes-color-surface) !important;
+  }
+
+  html[data-agh-mhs-desktop] #contact .launch-steps,
+  html[data-agh-mhs-desktop] #contact .launch-steps :is(li, span) {
+    font-size: var(--agnes-body-size) !important;
+  }
+
+  html[data-agh-mhs-desktop] .access-card .access-description {
+    color: var(--agnes-text-body) !important;
+    font-size: var(--agnes-caption-size) !important;
+  }
+
+  html[data-agh-mhs-desktop]:not([data-site-page="home"]) main .button--primary {
+    gap: var(--agnes-space-8) !important;
+    background: var(--agnes-color-ink) !important;
+    color: var(--agnes-text-inverse) !important;
+    font-size: var(--agnes-control-size) !important;
+    white-space: normal !important;
+  }
+
+  html[data-agh-mhs-desktop]:not([data-site-page="home"]) main .button--primary:hover {
+    background: var(--agnes-color-hover) !important;
+  }
+
+  html[data-agh-mhs-desktop][data-site-page="delivery"] main :is(.delivery-contents, .guide-onward) a,
+  html[data-agh-mhs-desktop][data-site-page="delivery"] main .contact-email,
+  html[data-agh-mhs-desktop][data-site-page="capabilities"] main :is(.bridge-note, .decision-bridge > a) {
+    color: var(--agnes-text-primary) !important;
+    font-size: var(--agnes-control-size) !important;
+    line-height: 1.5 !important;
+    text-underline-offset: 4px !important;
+  }
+
+  @media (max-width: 600px) {
+    html[data-agh-mhs-desktop]
+      :is(main > .section, .delivery-bridge, .decision-section, .delivery-introduction, .topic-next) {
+      padding-block: var(--agnes-space-20) !important;
+    }
   }
 
   /* Reset declarations still present in the deployed styles and style the added icons. */
