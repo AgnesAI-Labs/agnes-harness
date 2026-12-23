@@ -12,7 +12,7 @@ import { createSqliteStorage } from '@agnes/host-infrastructure/adapters/storage
 import type { EventEnvelope } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { MemorySessionWorkspaces, SessionWorkspaceIndex } from '../src/storage/lister.js'
-import { sessionPageCandidates } from '../src/supervisor/registry-facade.js'
+import { sessionPageCandidates, supervisorArchivedList } from '../src/supervisor/registry-facade.js'
 import { supervisorLister } from '../src/supervisor/supervisor.js'
 
 // No live workers: every row comes from the durable workspace projection.
@@ -216,6 +216,32 @@ describe('supervisorLister', () => {
       expect(candidates('owner', { q: 'live', cwd: '/repo' })).toEqual([])
       expect(candidates('owner', { cursor: 'bad' })).toBeUndefined()
       expect(candidates('owner', { q: 'demo\0' })).toBeUndefined()
+      const archivePreferences = new SessionPreferencesStore(t)
+      for (const key of [paired, privateUse, liveOnly, 'zz-live', 'foreign', 'renamed', 'missing'])
+        archivePreferences.archive(key, true)
+      ownership.bindNew('missing', 'owner')
+      ownership.activateNew('missing', 'owner')
+      const archive = supervisorArchivedList(live, durable, ownership)
+      const archiveQuery = { q: undefined, cwd: undefined, after: undefined, limit: 3 }
+      const firstArchived = [
+        { key: paired, at: tied },
+        { key: privateUse, at: tied },
+        { key: liveOnly, at: '' },
+      ]
+      // An unsafe live key forces the compatibility path even though that key is outside the owner scope.
+      for (const fallback of [false, true]) {
+        if (fallback) liveKeys.push('outside\ud800')
+        expect(archive.candidates('owner', archiveQuery)).toEqual(firstArchived)
+        expect(archive.candidates('owner', { ...archiveQuery, after: firstArchived[1] })).toEqual([
+          { key: liveOnly, at: '' },
+          { key: 'zz-live', at: '' },
+        ])
+        expect(archive.candidates('owner', { ...archiveQuery, cwd: '/repo' })).toEqual(
+          firstArchived.slice(0, 2),
+        )
+        expect(archive.candidates('other', archiveQuery)).toMatchObject([{ key: 'foreign' }])
+        if (fallback) liveKeys.pop()
+      }
       const query = { sessionIds, limit: 2 }
       const seen: string[] = []
       let cursor: string | undefined

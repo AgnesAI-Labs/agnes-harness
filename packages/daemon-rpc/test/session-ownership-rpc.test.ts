@@ -1020,6 +1020,130 @@ describe('authenticated session ownership RPC guard', () => {
       await h.close()
     }
   })
+  it.each([
+    'withdraw',
+    'restore',
+    'lookahead',
+    'handoff',
+    'handoff-cursor',
+    'cancel',
+    'repeat',
+    'corrupt',
+    'empty',
+  ] as const)('revalidates an archive page after enrichment and at handoff: %s', async (change) => {
+    const h = await openTestHost()
+    const endpoint = new LocalEndpoint({ clock: Date.now, principalId: 'owner' })
+    const seed = ['a-page', 'ab-new', 'b-lookahead', 'c-next', 'd-last']
+    const active = new Set(seed)
+    active.delete('ab-new')
+    let corrupt = false
+    const entered = deferredStep()
+    const resume = deferredStep()
+    const ownership = new MemorySessionPrincipalOwnership()
+    const lister: SessionLister = {
+      async list({ sessionIds = [], includePromptTitles }) {
+        if (sessionIds.includes('a-page')) {
+          entered.release()
+          await resume.done
+        }
+        return {
+          items: sessionIds.map((key) => ({
+            ...meta(key),
+            archived: true,
+            ...(includePromptTitles ? { title: `Title for ${key}` } : {}),
+          })),
+        }
+      },
+    }
+    const archive = {
+      decode: (cursor: string | undefined) => {
+        if (cursor === undefined) return undefined
+        const [at, key] = JSON.parse(cursor) as [string, string]
+        return { at, key }
+      },
+      candidates: (principalId: string, q: { after: { key: string } | undefined; limit: number }) => {
+        expect(principalId).toBe('owner')
+        const keys = change === 'repeat' && q.after ? seed : seed.filter((key) => active.has(key))
+        return keys
+          .filter((key) => !q.after || change === 'repeat' || key > q.after.key)
+          .slice(0, q.limit)
+          .map((key) => ({ key, at: '' }))
+      },
+      activeIds: (principalId: string, keys: readonly string[]) => {
+        expect(principalId).toBe('owner')
+        if (corrupt) throw new Error('synthetic private owner data')
+        return keys.filter((key) => active.has(key))
+      },
+    }
+    endpoint.conn.initialized = true
+    registerSessionList(endpoint, {
+      workspaces: h.workspaces,
+      sessionOwnership: ownership,
+      lister,
+      sessionArchivedList: archive,
+    })
+    try {
+      const read = (cursor?: string) =>
+        endpoint.handleForSend({
+          jsonrpc: '2.0',
+          id: 1,
+          method: '_agnes/v1/session.list',
+          params: {
+            q: { archivedOnly: true },
+            limit: 1,
+            includePromptTitles: true,
+            ...(cursor && { cursor }),
+          },
+        })
+      const first = read()
+      // An unsupported request can settle before entering the asynchronous lister.
+      expect(await Promise.race([entered.done.then(() => 'entered'), first])).toBe('entered')
+      if (change === 'withdraw' || change === 'restore' || change === 'repeat') active.delete('a-page')
+      if (change === 'restore' || change === 'lookahead') active.delete('b-lookahead')
+      if (change === 'restore') active.add('ab-new')
+      if (change === 'empty') active.clear()
+      corrupt = change === 'corrupt'
+      if (change === 'cancel') await endpoint.close()
+      resume.release()
+      const ready = await first
+      if (!ready) throw new Error('missing archive response')
+      if (change === 'handoff') active.delete('b-lookahead')
+      if (change === 'handoff-cursor') active.delete('a-page')
+      const response = endpoint.beforeSend(ready)
+      endpoint.finishSend(ready, response === ready)
+      if (
+        change.startsWith('handoff') ||
+        change === 'cancel' ||
+        change === 'repeat' ||
+        change === 'corrupt'
+      ) {
+        expect(response).toHaveProperty('error.message', 'CAPABILITY_DENIED')
+        expect(JSON.stringify(response)).not.toMatch(/a-page|b-lookahead|private owner data/)
+        if (change.startsWith('handoff')) {
+          const key = change === 'handoff' ? 'a-page' : 'b-lookahead'
+          await expect(read()).resolves.toHaveProperty('result.next', JSON.stringify(['', key]))
+        }
+        if (change === 'corrupt') {
+          active.clear()
+          await expect(read()).resolves.toHaveProperty('error.message', 'CAPABILITY_DENIED')
+        }
+      } else if (change === 'empty') {
+        expect(response).toHaveProperty('result', { items: [] })
+      } else {
+        const key = change === 'withdraw' ? 'b-lookahead' : change === 'restore' ? 'ab-new' : 'a-page'
+        const next = JSON.stringify(['', key])
+        expect(response).toHaveProperty('result', {
+          items: [{ ...meta(key), archived: true, title: `Title for ${key}` }],
+          next,
+        })
+        await expect(read(next)).resolves.toHaveProperty('result.items.0.sessionId', 'c-next')
+      }
+    } finally {
+      resume.release()
+      await endpoint.close()
+      await h.close()
+    }
+  })
   it('keeps the Host canonical session key when the client does not supply one', async () => {
     const h = await openTestHost()
     const endpoint = h.endpoint()

@@ -56,11 +56,14 @@ export { wireResourceSnapshotNotifications } from './resource-snapshot-notificat
 
 export { deliverWorkerEvent } from './worker-events.js'
 
+const defaultArchiveList = Symbol()
+
 type SupervisorOwnership = {
   home: string
   lock: Awaited<ReturnType<typeof acquireOwnerLock>>
   storageLocked: boolean
   storage?: ReturnType<typeof createSqliteStorage>
+  [defaultArchiveList]?: boolean
 }
 
 export async function startSupervisor(
@@ -146,7 +149,12 @@ export async function startSupervisor(
       )
       if (close) lifetime.own({ dispose: close })
     }
-    const { ready: workers } = await lifetime.assemble((owner) => openWorkers({ ...base, ...stores }, owner))
+    const { ready: workers } = await lifetime.assemble((owner) =>
+      openWorkers(
+        { ...base, ...stores, defaultArchiveList: ownership?.[defaultArchiveList] === true },
+        owner,
+      ),
+    )
     const { ready: listener } = await lifetime.assemble((owner) =>
       listenWorkers({ ...base, ...workers }, owner),
     )
@@ -271,7 +279,7 @@ export async function startProductionSupervisor(
         ...reads,
         telemetry,
       },
-      { home, lock, storageLocked: true, storage },
+      { home, lock, storageLocked: true, storage, [defaultArchiveList]: defaultLedger !== undefined },
     )
     lifetime.own({ dispose: () => supervisor.close() })
     return {

@@ -2,9 +2,13 @@ import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/loc
 import type { Disposer } from '@agnes/daemon-foundation/local/tail'
 import type { PreviewSnapshotEntry, PreviewUpdate, Registry } from '@agnes/daemon-foundation/registry'
 import { canAccessPermissionTurn, checkPermissionTurn } from '@agnes/daemon-foundation/registry'
-import type { SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
-import type { SessionPrincipalOwnership } from '@agnes/daemon-foundation/storage/session-ownership'
+import { SessionWorkspaceIndex, type SessionWorkspacePort } from '@agnes/daemon-foundation/storage/lister'
+import type {
+  SessionPrincipalOwnership,
+  SessionPrincipalOwnershipIndex,
+} from '@agnes/daemon-foundation/storage/session-ownership'
 import type { WorkspaceBindingEnvelope } from '@agnes/daemon-foundation/storage/workspaces'
+import type { AgnesContext } from '@agnes/daemon-rpc/local/methods/agnes'
 import type { SessionEntry } from '@agnes/daemon-rpc/local/sessions'
 import type { HostSession } from '@agnes/host'
 import { type EventEnvelope, rpcError } from '@agnes/protocol'
@@ -313,6 +317,33 @@ function activityWindow(q: PageQuery) {
   return { limit, filters: { q: q.q, cwd: q.cwd, after, limit: limit + 1 } }
 }
 
+type ActivityWorkspace = Pick<SessionWorkspacePort, 'metadata'> & Partial<Pick<SessionWorkspacePort, 'get'>>
+
+function visibleDirectoryKeys(
+  workspaces: Pick<SessionWorkspacePort, 'get'>,
+  live: readonly string[],
+  scope: Iterable<string>,
+) {
+  const liveKeys = new Set(live)
+  return [...scope].filter((key) => liveKeys.has(key) || workspaces.get(key) !== undefined)
+}
+
+function fallbackActivity(
+  keys: Iterable<string>,
+  workspaces: ActivityWorkspace,
+  { q, cwd, after, limit }: ReturnType<typeof activityWindow>['filters'],
+) {
+  return [...keys]
+    .filter((key) => (!q || key.includes(q)) && (cwd === undefined || workspaces.get?.(key) === cwd))
+    .map((key) => {
+      const projected = workspaces.metadata(key)
+      return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
+    })
+    .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
+    .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
+    .slice(0, limit)
+}
+
 export function sessionPageCandidates(
   registry: Pick<SupervisorRegistry, 'keys'>,
   workspaces: Pick<SessionWorkspacePort, 'activityPage'>,
@@ -331,6 +362,30 @@ export function sessionPageCandidates(
   }
 }
 
+export function supervisorArchivedList(
+  registry: Pick<SupervisorRegistry, 'keys'>,
+  workspaces: Pick<SessionWorkspacePort, 'get' | 'metadata' | 'activityPage'>,
+  ownership: Pick<SessionPrincipalOwnershipIndex, 'activeArchivedSessionIds'>,
+): NonNullable<AgnesContext['sessionArchivedList']> {
+  return {
+    decode: recencyCursor,
+    activeIds: (principalId, keys) => ownership.activeArchivedSessionIds(principalId, keys),
+    candidates(principalId, filters) {
+      const live = registry.keys()
+      const indexed = workspaces.activityPage?.({
+        ...filters,
+        principalId,
+        archivedOnly: true,
+        scope: undefined,
+        live,
+      })
+      if (indexed) return indexed
+      const keys = visibleDirectoryKeys(workspaces, live, ownership.activeArchivedSessionIds(principalId))
+      return fallbackActivity(keys, workspaces, filters).map(({ key, at }) => ({ key, at }))
+    },
+  }
+}
+
 export function supervisorLister(
   registry: SupervisorRegistry,
   workspaces: Pick<SessionWorkspacePort, 'keys' | 'metadata' | 'activityPage'> &
@@ -341,7 +396,6 @@ export function supervisorLister(
       const { limit, filters } = activityWindow(q)
       const scope = q.sessionIds ? new Set(q.sessionIds) : undefined
       if (scope?.size === 0) return { items: [] }
-      const { after } = filters
       const live = registry.keys()
       const indexed = workspaces.activityPage?.({ ...filters, scope, live })
       let page: Array<{ key: string; at: string; projected: ReturnType<SessionWorkspacePort['metadata']> }>
@@ -352,16 +406,11 @@ export function supervisorLister(
           .map(({ key, at }) => ({ key, at, projected: workspaces.metadata(key) }))
         hasMore = indexed.length > limit
       } else {
-        const all = [...new Set([...workspaces.keys(), ...live])]
-          .filter((k) => !scope || scope.has(k))
-          .filter((k) => !q.q || k.includes(q.q))
-          .filter((k) => q.cwd === undefined || workspaces.get?.(k) === q.cwd)
-          .map((key) => {
-            const projected = workspaces.metadata(key)
-            return { key, projected, at: projected?.lastActiveAt || projected?.createdAt || '' }
-          })
-          .sort((a, b) => byCodeUnit(b.at, a.at) || byCodeUnit(a.key, b.key))
-          .filter((row) => !after || row.at < after.at || (row.at === after.at && row.key > after.key))
+        const keys =
+          scope && workspaces instanceof SessionWorkspaceIndex
+            ? visibleDirectoryKeys(workspaces, live, scope)
+            : [...new Set([...workspaces.keys(), ...live])].filter((key) => !scope || scope.has(key))
+        const all = fallbackActivity(keys, workspaces, filters)
         page = all.slice(0, limit)
         hasMore = all.length > limit
       }

@@ -1,11 +1,29 @@
-import type { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import type { SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
+import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import type { SessionLister, SessionMetaRow } from '@agnes/daemon-foundation/local/ports'
 import { rpcError, type SessionListParams } from '@agnes/protocol'
 import type { AgnesContext } from './agnes.js'
 
+type Position = { key: string; at: string }
+type ListQuery = Omit<Parameters<SessionLister['list']>[0], 'sessionIds'>
+
+/** Private port installed with the default same-database archive and list path. */
+export type SessionArchivedList = {
+  decode(cursor: string | undefined): Position | undefined
+  candidates(
+    principalId: string,
+    query: { q: string | undefined; cwd: string | undefined; after: Position | undefined; limit: number },
+  ): Position[]
+  activeIds(principalId: string, keys: readonly string[]): readonly string[]
+}
+
 type ListContext = Pick<
   AgnesContext,
-  'lister' | 'sidebarSessions' | 'workspaces' | 'sessionOwnership' | 'sessionPageCandidates'
+  | 'lister'
+  | 'sidebarSessions'
+  | 'workspaces'
+  | 'sessionOwnership'
+  | 'sessionPageCandidates'
+  | 'sessionArchivedList'
 >
 
 export function supportsSessionExactLookup(
@@ -30,7 +48,9 @@ export function registerSessionList(ep: LocalEndpoint, cx: ListContext) {
         ...(p.limit !== undefined ? { limit: p.limit } : {}),
       })
     }
-    if (p.q?.archivedOnly === true)
+    const archived = p.q?.archivedOnly === true
+    const archive = cx.sessionArchivedList
+    if (archived && !archive)
       throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_ARCHIVED_LIST_UNAVAILABLE' })
     const exactId = p.q?.exactSessionId
     if (exactId !== undefined && !supportsSessionExactLookup(cx))
@@ -66,6 +86,7 @@ export function registerSessionList(ep: LocalEndpoint, cx: ListContext) {
       ...(p.cursor !== undefined ? { cursor: p.cursor } : {}),
       ...(p.limit !== undefined ? { limit: p.limit } : {}),
     }
+    if (archived && archive) return listArchivedSessions(c, archive, cx.lister, query, enrich)
     const candidates = ownership.activePageIds
       ? ownerRead(() => cx.sessionPageCandidates?.(principalId, query))
       : undefined
@@ -100,4 +121,79 @@ function ownerRead<T>(read: () => T): T {
   } catch {
     throw ownerUnavailable()
   }
+}
+
+function checkProgress(rows: readonly Position[], after: Position | undefined) {
+  for (const row of rows) {
+    if (after && (row.at > after.at || (row.at === after.at && row.key <= after.key)))
+      throw ownerUnavailable()
+    after = row
+  }
+}
+
+async function listArchivedSessions(
+  call: CallContext,
+  archive: SessionArchivedList,
+  lister: SessionLister,
+  query: ListQuery,
+  enrich: (item: SessionMetaRow) => SessionMetaRow,
+) {
+  const { principalId } = call.conn
+  const limit = query.limit ?? 50
+  let after = archive.decode(query.cursor)
+  let page: Array<{ position: Position; item: SessionMetaRow }> = []
+  let lookahead: Position | undefined
+  const active = (positions: readonly Position[]) => {
+    if (call.signal.aborted) throw ownerUnavailable()
+    const keys = positions.map(({ key }) => key)
+    return new Set(ownerRead(() => archive.activeIds(principalId, keys)))
+  }
+
+  for (;;) {
+    if (call.signal.aborted) throw ownerUnavailable()
+    const kept = page.length
+    const remaining = limit - kept
+    const candidates = ownerRead(() =>
+      archive.candidates(principalId, { q: query.q, cwd: query.cwd, after, limit: remaining + 1 }),
+    )
+    checkProgress(candidates, after)
+    const batch = candidates.slice(0, remaining)
+    const alreadyListed = new Set(page.map(({ position }) => position.key))
+    const approved = batch.length ? active(batch) : new Set<string>()
+    const selected = batch.filter(({ key }) => approved.has(key) && !alreadyListed.has(key))
+    if (selected.length) {
+      const { items } = await lister.list({
+        sessionIds: selected.map(({ key }) => key),
+        limit: selected.length,
+        ...(query.includePromptTitles !== undefined
+          ? { includePromptTitles: query.includePromptTitles }
+          : {}),
+      })
+      const byKey = new Map(items.map((item) => [item.sessionId, item]))
+      for (const position of selected) {
+        const item = byKey.get(position.key)
+        if (item) page.push({ position, item })
+      }
+    }
+
+    const extra = candidates[remaining]
+    const checked = [...page.map(({ position }) => position), ...(extra ? [extra] : [])]
+    const visible = active(checked)
+    page = page.filter(({ position }) => visible.has(position.key))
+    lookahead = extra && !alreadyListed.has(extra.key) && visible.has(extra.key) ? extra : undefined
+    if (!candidates.length || (lookahead && page.length === limit)) break
+    if (!extra && page.length === kept + batch.length) break
+    // Advance privately over the visited batch and query again for the next eligible row.
+    // A removed lookahead can leave a gap containing a newly eligible row.
+    after = batch.at(-1) ?? extra
+  }
+
+  const checked = [...page.map(({ position }) => position), ...(lookahead ? [lookahead] : [])]
+  const last = page.at(-1)?.position
+  const items = page.map(({ item }) => enrich({ ...item, archived: true }))
+  call.beforeRespond?.(() => {
+    const visible = active(checked)
+    if (checked.some(({ key }) => !visible.has(key))) throw ownerUnavailable()
+  })
+  return { items, ...(lookahead && last ? { next: JSON.stringify([last.at, last.key]) } : {}) }
 }

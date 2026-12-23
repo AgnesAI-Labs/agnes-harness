@@ -61,13 +61,14 @@ import { mapCore } from './agnes.js'
 import { authPromptError } from './prompt-error.js'
 import { createSessionBtw } from './session-btw.js'
 import { registerSessionIntegrity } from './session-integrity.js'
-import { supportsSessionExactLookup } from './session-list.js'
+import { type SessionArchivedList, supportsSessionExactLookup } from './session-list.js'
 import { throwWorkspaceRpcError } from './workspaces.js'
 
 export type LocalContext = WorkspaceReadCancellationSource & {
   /** The default supervisor can publish its optional workspace-read offer on this endpoint. */
   workspaceReadOnAttach?: boolean
   sessionPromptTitles?: boolean
+  sessionArchivedList?: SessionArchivedList
   /** Opaque identity of the currently admitted session worker with folder search support. */
   referenceFoldersBinding?: () => symbol | undefined
   profileFeatures?: readonly string[]
@@ -653,6 +654,7 @@ export function registerAcp(
             sessionBtw: true,
             ...(cx.sessionPromptTitles ? { sessionPromptTitles: true } : {}),
             ...(supportsSessionExactLookup(cx) ? { sessionExactLookup: true } : {}),
+            ...(cx.sessionArchivedList ? { sessionArchivedList: true } : {}),
             ...(cx.workspaces.admitsExtraRoots ? { forkAdditionalDirectories: true } : {}),
           },
         },

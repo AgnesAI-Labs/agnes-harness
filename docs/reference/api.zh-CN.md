@@ -168,11 +168,13 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 只有当 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionExactLookup === true` 时，才可用 `q.exactSessionId` 查询已知的会话 ID。若当前连接未协商此能力，SDK 的 `client.session.list()` 会在本地拒绝精确查询并抛出 `Unsupported`。守护进程按 UTF-16 码元校验 ID 字符串的长度，允许 1 到 512 个码元。请省略 `sidebar`、`cursor`、`q.cwd`、`q.prefix` 和 `q.text`，即使值为空也不能传入。仍可指定 `limit`（1 到 500）和 `includePromptTitles`。服务器最多返回一条与该 ID 匹配且当前登录账号可见的会话，不返回 `next` 游标。查到会话不代表有权执行该会话。
 
-协议为仅包含已归档会话的分页查询预留了 `q.archivedOnly: true`。只有当前连接的 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionArchivedList === true` 时才可发送。此字段可与 `q.cwd`、`q.prefix`、`q.text`、`cursor`、`limit` 和 `includePromptTitles` 一起使用。与 `sidebar` 或 `q.exactSessionId` 同时传入，或该字段取值有别于 `true`，均返回 `INVALID_PARAMS`。
+使用 `q.archivedOnly: true` 只分页查询已归档会话。只有当前连接的 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionArchivedList === true` 时才可发送。此字段可与 `q.cwd`、`q.prefix`、`q.text`、`cursor`、`limit` 和 `includePromptTitles` 一起使用。与 `sidebar` 或 `q.exactSessionId` 同时传入，或该字段取值有别于 `true`，均返回 `INVALID_PARAMS`。
 
-当前守护进程省略此能力，并以 `SEMANTIC_REJECTED` 拒绝格式合法的仅归档查询，`data.code` 为 `SESSION_ARCHIVED_LIST_UNAVAILABLE`。当前连接省略该能力时，请在发出请求前选择普通分页。收到拒绝后直接向调用方报告。
+默认 SQLite 守护进程在列表、归属和偏好共用同一个数据库时宣告此能力。守护进程先按归属和归档偏好筛选，再分页。读取期间如果归属或归档状态变化，服务器会复核本页并查找替补会话。只有查到下一条符合条件的会话时，服务器才会按本页最后一条返回的会话生成后续游标。发送时如果本页会话或后续游标已失效，服务器返回 `CAPABILITY_DENIED`。调用方可以重新请求同一页以读取当前列表。
 
-未指定 `sidebar` 时，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，服务器即使对空页也会拒绝请求。
+当前连接省略该能力时，请在发出请求前选择普通分页。识别该字段但不支持归档分页的守护进程会返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_ARCHIVED_LIST_UNAVAILABLE`。收到拒绝后直接向调用方报告。
+
+对于普通平铺分页，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，两种平铺分页即使对空页也会拒绝请求。
 
 ## 引用搜索中的工作区目录
 
