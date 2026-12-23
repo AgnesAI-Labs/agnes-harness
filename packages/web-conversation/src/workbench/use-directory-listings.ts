@@ -10,31 +10,36 @@ type Tree = { expanded: string[]; batch?: Batch; results: Map<string, Listing> }
 const MAX_LISTS = 4
 
 function createLoader(publish: (batch: Batch, results: Map<string, Listing>) => void) {
-  const jobs = new Map<string, object>()
+  const pending = new Map<string, AbortController>()
   const queued = new Set<string>()
   const results = new Map<string, Listing>()
   let batch: Batch | undefined
+  let enabled = false
   let running = 0
   let scheduled = false
 
   function clear() {
-    // workspaceList cannot abort: obsolete calls still occupy slots until they settle.
     batch = undefined
-    jobs.clear()
+    for (const controller of pending.values()) controller.abort()
+    pending.clear()
     queued.clear()
     results.clear()
   }
 
-  async function load(session: Session, path: string, job: object) {
+  async function load(session: Session, path: string, controller: AbortController) {
+    const { signal } = controller
     running++
-    let listing: Listing
+    let listing: Listing | undefined
     try {
-      listing = { result: await session.workspaceList(path) }
+      listing = { result: await session.workspaceList(path, { signal }) }
     } catch (cause) {
-      listing = { error: appServerErrorMessage(cause, document.documentElement.lang) ?? '' }
+      if (!signal.aborted)
+        listing = { error: appServerErrorMessage(cause, document.documentElement.lang) ?? '' }
     }
+    // A legacy server keeps its slot until the sent RPC settles, including after cancellation.
     running--
-    if (jobs.get(path) === job) {
+    if (listing && pending.get(path) === controller) {
+      pending.delete(path)
       results.set(path, listing)
       if (!scheduled) {
         scheduled = true
@@ -49,29 +54,34 @@ function createLoader(publish: (batch: Batch, results: Map<string, Listing>) => 
 
   function pump() {
     const session = batch?.authority.session
-    if (!session) return
+    if (!session || !enabled) return
     for (const path of queued) {
       if (running >= MAX_LISTS) break
       queued.delete(path)
-      const job = jobs.get(path)
-      if (job) void load(session, path, job)
+      const controller = new AbortController()
+      pending.set(path, controller)
+      void load(session, path, controller)
     }
   }
 
-  function sync(next: Batch, expanded: readonly string[]) {
+  function sync(next: Batch, expanded: readonly string[], visible: boolean) {
     if (batch !== next) clear()
     batch = next
+    enabled = visible
     const wanted = new Set(expanded)
-    for (const path of jobs.keys()) {
-      if (wanted.has(path)) continue
-      jobs.delete(path)
-      queued.delete(path)
-      results.delete(path)
+    for (const [path, controller] of pending) {
+      if (visible && wanted.has(path)) continue
+      pending.delete(path)
+      controller.abort()
     }
-    for (const path of wanted) {
-      if (jobs.has(path)) continue
-      jobs.set(path, {})
-      queued.add(path)
+    for (const path of results.keys()) {
+      if (!wanted.has(path)) results.delete(path)
+    }
+    queued.clear()
+    if (visible) {
+      for (const path of wanted) {
+        if (!pending.has(path) && !results.has(path)) queued.add(path)
+      }
     }
     pump()
   }
@@ -104,7 +114,12 @@ function visible(tree: Tree, batch: Batch) {
   return { directories, loading, error }
 }
 
-export function useDirectoryListings(authority: Authority, refresh: number, version: number | undefined) {
+export function useDirectoryListings(
+  authority: Authority,
+  refresh: number,
+  version: number | undefined,
+  panelVisible: boolean,
+) {
   const batch = useMemo(() => ({ authority, refresh, version }), [authority, refresh, version])
   const [tree, setTree] = useState<Tree>(() => ({ expanded: [''], results: new Map() }))
   const [loader] = useState(() =>
@@ -124,7 +139,10 @@ export function useDirectoryListings(authority: Authority, refresh: number, vers
     })
   }, [])
   useLayoutEffect(() => loader.clear, [loader])
-  useLayoutEffect(() => loader.sync(batch, tree.expanded), [loader, batch, tree.expanded])
+  useLayoutEffect(
+    () => loader.sync(batch, tree.expanded, panelVisible),
+    [loader, batch, tree.expanded, panelVisible],
+  )
   const state = useMemo(() => visible(tree, batch), [tree, batch])
   return { ...state, expanded: tree.expanded, setExpanded, retry: loader.retry }
 }

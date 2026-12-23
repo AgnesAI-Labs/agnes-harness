@@ -9,11 +9,12 @@ import {
   Segmented,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { panelContext } from './context.js'
 import { type DiffRow, diffSide, foldDiff, parseDiff, textRows } from './diff-lines.js'
 import { fileType } from './file-types.js'
 import { changesCount } from './tab-counts.js'
+import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 import { visiblePoll } from './visible-poll.js'
 
 type Selection = { sessionId: string; path: string; revision?: string }
@@ -479,31 +480,44 @@ function CurrentFile({
   revision: string
   confirmedRefresh: number
 }) {
-  const { session } = panelContext(context),
+  const { session, workspace, panelVisible = true } = panelContext(context),
     { t } = context
-  const [file, setFile] = useState<SessionWorkspaceReadResult>()
-  const [error, setError] = useState('')
+  const visible = useWorkspaceReadVisibility(panelVisible)
+  const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const [record, setRecord] = useState<{
+    authority: typeof authority
+    file?: SessionWorkspaceReadResult
+    error?: string
+  }>()
+  const { file, error } = record?.authority === authority ? record : {}
   useEffect(() => {
-    if (confirmedRefresh > 0) setError('')
+    if (confirmedRefresh > 0) setRecord((previous) => (previous?.error ? undefined : previous))
   }, [confirmedRefresh])
-  useEffect(() => {
-    if (!session || file || error) return
-    let alive = true
-    void session
-      .workspaceRead(path)
-      .then((value) => {
-        if (!alive) return
-        if (value.revision === revision) setFile(value)
-        else setError(t('workbench.error'))
-      })
-      .catch((cause) => {
-        if (alive)
-          setError(appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'))
-      })
+  useLayoutEffect(() => {
+    if (!session || !visible || file || error) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let pending = true
+    void session.workspaceRead(path, { signal }).then(
+      (value) => {
+        pending = false
+        if (signal.aborted) return
+        if (value.revision === revision) setRecord({ authority, file: value })
+        else setRecord({ authority, error: t('workbench.error') })
+      },
+      (cause) => {
+        pending = false
+        if (signal.aborted) return
+        setRecord({
+          authority,
+          error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
+        })
+      },
+    )
     return () => {
-      alive = false
+      if (pending) controller.abort()
     }
-  }, [session, path, revision, file, error, t])
+  }, [session, visible, authority, path, revision, file, error, t])
   if (error) return <SettingsState tone="error">{error}</SettingsState>
   if (!file) return <SettingsState tone="loading">{t('workbench.files.loading')}</SettingsState>
   if (file.binary) return <SettingsState tone="empty">{t('workbench.files.binary')}</SettingsState>

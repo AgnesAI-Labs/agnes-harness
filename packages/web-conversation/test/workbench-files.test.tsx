@@ -1,7 +1,15 @@
 /** @vitest-environment happy-dom */
 import { readFileSync } from 'node:fs'
 import { URL as NodeURL } from 'node:url'
-import type { Session } from '@agnes/sdk/browser'
+import type { SessionWorkspaceEntry as Entry } from '@agnes/protocol'
+import {
+  createClient,
+  memoryJournal,
+  parseMessage,
+  Session,
+  type WebSocketLike,
+  wsTransport,
+} from '@agnes/sdk'
 import { fileViewerActions, pluginSession } from '@agnes/web-client'
 import { createCatalogTranslator, renderRegion, unmountRegion } from '@agnes/web-ui'
 import { HTML_PREVIEW_FRAME } from '@agnes/web-ui/conversation'
@@ -21,7 +29,6 @@ import {
 import { workbenchLocaleCatalog } from '../src/workbench/locales.js'
 import { act } from './workbench-act.js'
 
-type Entry = { name: string; kind: 'file' | 'directory' | 'other'; git?: string }
 const TEXT: Record<string, string> = {
   'portal.html': '<!doctype html>\n<h1>Hi</h1>',
   'story.md': '# Story\n\nOnce.',
@@ -575,11 +582,11 @@ describe('opening a file chip and naming a folder', () => {
     mount(view, { selection: { path: 'src/util.ts', directory: false } })
     await vi.waitFor(() => expect(q('[data-path="src"]')?.getAttribute('aria-expanded')).toBe('true'))
     await vi.waitFor(() => expect(q('[data-path="src/util.ts"]')?.getAttribute('aria-pressed')).toBe('true'))
-    await vi.waitFor(() => expect(session.workspaceRead).toHaveBeenCalledWith('src/util.ts'))
+    await vi.waitFor(() => expect(vi.mocked(session.workspaceRead).mock.lastCall?.[0]).toBe('src/util.ts'))
     await act(async () => {
       mount(view, { selection: { path: 'src', directory: true } })
     })
-    expect(vi.mocked(session.workspaceList).mock.calls).toEqual([[''], ['src']])
+    expect(vi.mocked(session.workspaceList).mock.calls.map(([path]) => path)).toEqual(['', 'src'])
     unmountRegion(host)
     // The file tab belongs to the session, so a fresh panel would restore it; start from an empty list.
     localStorage.clear()
@@ -652,10 +659,10 @@ describe('separate folder and file read results', () => {
     await act(async () => {
       mount(pluginSession(session))
     })
-    expect(list.mock.calls).toEqual([['']])
+    expect(list.mock.calls.map(([path]) => path)).toEqual([''])
     for (const path of names) await toggle(path)
     await toggle('d0/main.ts')
-    expect(list.mock.calls).toEqual(['', ...names].map((path) => [path]))
+    expect(list.mock.calls.map(([path]) => path)).toEqual(['', ...names])
     list.mockClear()
     await toggle('__proto__')
     type('[data-testid="files-filter"]', 'main')
@@ -665,38 +672,39 @@ describe('separate folder and file read results', () => {
     for (const path of names.slice(1)) await toggle(path)
     expect(list).not.toHaveBeenCalled()
     await toggle('__proto__')
-    expect(list.mock.calls).toEqual([['__proto__']])
+    expect(list.mock.calls.map(([path]) => path)).toEqual(['__proto__'])
     expect(q(row('__proto__/main.ts'))).not.toBeNull()
   })
 
   function holdLists(session: Session) {
-    const requests: { path: string; resolve?: (name?: string) => void }[] = []
+    type Names = string | string[]
+    const requests: { path: string; signal?: AbortSignal; resolve?: (names?: Names) => void }[] = []
     let peak = 0
-    vi.mocked(session.workspaceList).mockImplementation(async (path = '') => {
-      const name = await new Promise<string | undefined>((resolve) => {
-        requests.push({ path, resolve })
+    vi.mocked(session.workspaceList).mockImplementation(async (path = '', { signal } = {}) => {
+      const names = await new Promise<Names | undefined>((resolve) => {
+        requests.push({ path, ...(signal ? { signal } : {}), resolve })
         peak = Math.max(peak, requests.filter((r) => r.resolve).length)
       })
-      if (!name) throw new Error('Access denied')
+      if (!names) throw new Error('Access denied')
       return {
         path,
-        entries: [{ name, kind: 'directory' }],
+        entries: directories(...(Array.isArray(names) ? names : [names])),
         truncated: false,
         gitStatus: 'available',
         revision: 'r',
         observedAt: '2026-10-14T00:00:00Z',
       }
     })
-    const finish = (path: string, name?: string, occurrence?: number) =>
+    const finish = (path: string, names?: Names, occurrence?: number) =>
       act(async () => {
         const matches = requests.filter((r) => r.path === path)
         const request = occurrence ? matches[occurrence - 1] : matches.find((r) => r.resolve)
         if (!request?.resolve)
           throw new Error(`No pending listing for ${path || '/'} #${occurrence ?? 'next'}`)
-        request.resolve(name)
+        request.resolve(names)
         delete request.resolve
       })
-    return { paths: () => requests.map((r) => r.path), finish, peak: () => peak }
+    return { requests, paths: () => requests.map((r) => r.path), finish, peak: () => peak }
   }
 
   const showTree = (session: Session, upto = 1, path = '/w', folder?: string) =>
@@ -709,61 +717,135 @@ describe('separate folder and file read results', () => {
 
   it('prunes queued deep links and ignores late results after reopening', async () => {
     const session = fakeSession()
-    const { paths, finish, peak } = holdLists(session)
+    const { requests, paths, finish, peak } = holdLists(session)
     await showTree(session)
-    await finish('', 'a')
+    await finish('', ['a', 'b'])
     await toggle('a')
+    await toggle('b')
     await showTree(session, 1, '/w', 'a/b/c/d/e/f')
     const started = paths()
     expect(new Set(started).size).toBe(5)
     await toggle('a')
+    expect(requests.slice(1).map(({ signal }) => signal?.aborted)).toEqual([true, false, true, true])
     await toggle('a')
     for (const path of started.filter((p) => p.startsWith('a/'))) await finish(path)
     await finish('a', 'new', 2)
     expect(q(row('a/new'))).not.toBeNull()
     await finish('a', 'old')
     expect(q(row('a/new'))).not.toBeNull()
+    await finish('b', 'neighbour')
+    expect(q(row('b/neighbour'))).not.toBeNull()
     expect(q(folderError)).toBeNull()
     expect(paths().sort()).toEqual([...started, 'a'].sort())
     expect(peak()).toBe(4)
   })
 
-  it('shares four slots across refreshes and watermarks and stops dispatch on unmount', async () => {
+  it('shares four slots against a delayed legacy endpoint across refreshes and unmount', async () => {
     host.id = 'files-header'
-    const session = fakeSession()
-    const { paths, finish, peak } = holdLists(session)
+    const requests: { path: string; reply?: (name: string) => void }[] = []
+    const paths = () => requests.map(({ path }) => path)
+    const finish = (path: string, name: string) =>
+      act(async () => {
+        const request = requests.find((request) => request.path === path && request.reply)
+        if (!request?.reply) throw new Error(`No pending listing for ${path}`)
+        request.reply(name)
+        delete request.reply
+      })
+    let peak = 0
+    const cancellation = vi.fn()
+    const socketFactory = (): WebSocketLike => {
+      let onMessage: Parameters<WebSocketLike['addEventListener']>[1] | undefined
+      const socket = {
+        readyState: 1,
+        bufferedAmount: 0,
+        close() {
+          socket.readyState = 3
+        },
+        addEventListener(type, handler) {
+          if (type === 'message') onMessage = handler
+        },
+        removeEventListener(type, handler) {
+          if (type === 'message' && onMessage === handler) onMessage = undefined
+        },
+        send(data) {
+          const request = parseMessage(data)
+          if (!('method' in request)) return
+          if (request.method === '_agnes/v1/session.read.cancel') cancellation(request)
+          if (!('id' in request)) return
+          const reply = (result: unknown) =>
+            queueMicrotask(() =>
+              onMessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) }),
+            )
+          if (request.method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: {} })
+          if (request.method === '_agnes/v1/session.workspace.changes') reply({ files: [] })
+          if (request.method !== '_agnes/v1/session.workspace.list') return
+          const { params } = request
+          const path =
+            params && typeof params === 'object' && 'path' in params && typeof params.path === 'string'
+              ? params.path
+              : ''
+          requests.push({
+            path,
+            reply: (name) =>
+              reply({
+                path,
+                entries: directories(name),
+                truncated: false,
+                gitStatus: 'available',
+                revision: 'r',
+                observedAt: '2026-10-14T00:00:00Z',
+              }),
+          })
+          peak = Math.max(peak, requests.filter((request) => request.reply).length)
+        },
+      } satisfies WebSocketLike
+      return socket
+    }
+    const url = 'ws://synthetic.invalid'
+    const client = createClient({
+      transport: { kind: 'ws', url },
+      transportFactories: { ws: () => wsTransport({ url, socketFactory }) },
+      journal: memoryJournal(),
+    })
+    const session = new Session(client, 's', '/w')
     const batch = ['', 'a', 'a/b', 'a/b/c', 'a/b/c/d']
     const refresh = '[aria-label="Refresh workspace files"]'
-    await showTree(session, 1, '/w', 'a/b/c/d')
-    const initial = paths()
-    expect(initial).toHaveLength(4)
-    await act(async () => click(refresh))
-    expect(paths()).toEqual(initial)
-    for (const path of initial) await finish(path, 'old')
-    const manual = paths().slice(initial.length)
-    expect(new Set(manual).size).toBe(4)
-    const before = paths().length
-    await showTree(session, 2)
-    for (const path of manual) await finish(path, 'stale')
-    const child = paths()
-      .slice(before)
-      .find((path) => path.includes('/'))
-    if (!child) throw new Error('No child listing started')
-    await finish(child, 'sub')
-    expect(paths().slice(before).sort()).toEqual(batch)
-    await finish('a', 'new')
-    await finish('', 'a')
-    expect(q(row('a/new'))).not.toBeNull()
-    expect(q(refresh)?.getAttribute('aria-busy')).toBe('true')
-    for (const path of batch.filter((p) => p.includes('/') && p !== child)) await finish(path, 'sub')
-    expect(q(refresh)?.getAttribute('aria-busy')).toBe('false')
-    const completed = paths().length
-    await act(async () => click(refresh))
-    const started = paths()
-    unmountRegion(host)
-    for (const path of started.slice(completed)) await finish(path, 'ignored')
-    expect(paths()).toEqual(started)
-    expect(peak()).toBe(4)
+    try {
+      await showTree(session, 1, '/w', 'a/b/c/d')
+      const initial = paths()
+      expect(initial).toHaveLength(4)
+      await act(async () => click(refresh))
+      expect(paths()).toEqual(initial)
+      for (const path of initial) await finish(path, 'old')
+      const manual = paths().slice(initial.length)
+      expect(new Set(manual).size).toBe(4)
+      const before = paths().length
+      await showTree(session, 2)
+      for (const path of manual) await finish(path, 'stale')
+      const child = paths()
+        .slice(before)
+        .find((path) => path.includes('/'))
+      if (!child) throw new Error('No child listing started')
+      await finish(child, 'sub')
+      expect(paths().slice(before).sort()).toEqual(batch)
+      await finish('a', 'new')
+      await finish('', 'a')
+      expect(q(row('a/new'))).not.toBeNull()
+      expect(q(refresh)?.getAttribute('aria-busy')).toBe('true')
+      for (const path of batch.filter((p) => p.includes('/') && p !== child)) await finish(path, 'sub')
+      expect(q(refresh)?.getAttribute('aria-busy')).toBe('false')
+      const completed = paths().length
+      await act(async () => click(refresh))
+      const started = paths()
+      unmountRegion(host)
+      for (const path of started.slice(completed)) await finish(path, 'ignored')
+      expect(paths()).toEqual(started)
+      expect(peak).toBe(4)
+      expect(requests.filter(({ reply }) => reply)).toHaveLength(0)
+      expect(cancellation).not.toHaveBeenCalled()
+    } finally {
+      await client.close()
+    }
   })
 
   it('hides old listings and marks on same-id replacement and workspace moves', async () => {
@@ -783,6 +865,7 @@ describe('separate folder and file read results', () => {
     await showTree(first, 2, '/another')
     const current = holdLists(next)
     await showTree(next, 2, '/another')
+    expect(old.requests[0]?.signal?.aborted).toBe(true)
     expect(q(row('main.ts'))).toBeNull()
     expect(q('[data-testid="files-truncated"]')).toBeNull()
     await current.finish('', 'new')
@@ -796,6 +879,10 @@ describe('separate folder and file read results', () => {
     await current.finish('', 'restored', 3)
     expect(q(row('restored'))).not.toBeNull()
     expect(q(folderError)).toBeNull()
+    await showTree(next, 3, '/other')
+    unmountRegion(host)
+    expect(current.requests.at(-1)?.signal?.aborted).toBe(true)
+    await current.finish('', 'late')
   })
 
   it('keeps a failed folder separate from successful files and siblings, and retries the branch', async () => {
@@ -825,7 +912,7 @@ describe('separate folder and file read results', () => {
     await toggle('test/main.ts')
     list.mockClear().mockImplementation(original)
     await act(async () => click(`${folderError} button`))
-    expect(list.mock.calls).toEqual([['src']])
+    expect(list.mock.calls.map(([path]) => path)).toEqual(['src'])
     expect(q(row('src/main.ts'))).not.toBeNull()
     expect(q(folderError)).toBeNull()
     expect(q('[data-testid="file-read-error"]')).not.toBeNull()
@@ -848,6 +935,45 @@ describe('separate folder and file read results', () => {
     await vi.waitFor(() => expect(q('[data-path="main.ts"]')).not.toBeNull())
     click('[data-path="main.ts"]')
     expect(q('[data-testid="file-read-loading"]')?.textContent).toContain('Reading this file')
+  })
+
+  it('cancels pending directory and file reads when covered and restarts only those reads', async () => {
+    const session = fakeSession()
+    const context = mount(session)
+    const list = vi.mocked(session.workspaceList)
+    const read = vi.mocked(session.workspaceRead)
+    const abortRead = (_path?: string, { signal }: { signal?: AbortSignal } = {}) =>
+      new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    await vi.waitFor(() => expect(q(row('main.ts'))).not.toBeNull())
+    list.mockImplementationOnce(abortRead)
+    read.mockImplementationOnce(abortRead)
+    await toggle('src')
+    await toggle('main.ts')
+    const folder = list.mock.lastCall?.[1]?.signal
+    const preview = read.mock.lastCall?.[1]?.signal
+    const show = (panelVisible: boolean) =>
+      act(async () =>
+        renderRegion(host, <FilesPanel context={{ ...context, data: { ...context.data, panelVisible } }} />),
+      )
+
+    await show(false)
+    expect(folder?.aborted).toBe(true)
+    expect(preview?.aborted).toBe(true)
+    expect(list.mock.calls.map(([path]) => path)).toEqual(['', 'src'])
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(q(folderError)).toBeNull()
+    expect(q('[data-testid="file-read-error"]')).toBeNull()
+
+    await show(true)
+    expect(list.mock.calls.map(([path]) => path)).toEqual(['', 'src', 'src'])
+    expect(q(row('src/util.ts'))).not.toBeNull()
+    expect(q('[data-testid="file-preview"]')?.textContent).toContain('const a = 1')
+    await show(false)
+    await show(true)
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -947,10 +1073,13 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
       if (outcome === 'success') pending.resolve(value)
       else pending.reject(new Error('Superseded read failed'))
     })
+  const signal = (current = session) => vi.mocked(current.workspaceRead).mock.lastCall?.[1]?.signal
 
   const closed = deferRead()
   await update(2)
+  const closedSignal = signal()
   click('[data-testid="file-tab-close"]')
+  expect(closedSignal?.aborted).toBe(true)
   expect(q('[data-testid="file-pane"]')).toBeNull()
   const reopened = deferRead()
   click('[data-path="portal.html"]')
@@ -961,8 +1090,11 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
 
   const switched = deferRead()
   await update(3)
+  const switchedSignal = signal()
   const other = deferRead()
   click('[data-path="main.ts"]')
+  expect(switchedSignal?.aborted).toBe(true)
+  const otherSignal = signal()
   expect(q('[data-testid="file-preview"]')).toBeNull()
   expect(q('[data-testid="file-read-loading"]')).not.toBeNull()
   await settleLate(switched)
@@ -971,6 +1103,8 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
   expect(q('[data-testid="file-read-error"]')).toBeNull()
   const returned = deferRead()
   click('[data-path="portal.html"]')
+  expect(otherSignal?.aborted).toBe(true)
+  expect(signal()?.aborted).toBe(false)
   expect(preview()).toBe('Reopened')
   await act(async () => returned.resolve({ ...oldFile, text: 'Returned' }))
   await settleLate(other, { ...oldFile, path: 'main.ts', text: 'Other' })
@@ -979,8 +1113,10 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
 
   const refreshed = deferRead()
   await update(4)
+  const refreshedSignal = signal()
   read.mockResolvedValueOnce({ ...oldFile, revision: 'new', text: '<h1>New</h1>' })
   await update(5)
+  expect(refreshedSignal?.aborted).toBe(true)
   await settleLate(refreshed)
   expect(preview()).toContain('New')
   const revoked = deferRead()
@@ -996,9 +1132,11 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
 
   const previous = deferRead()
   await update(8)
+  const previousSignal = signal()
   const replacement = fakeSession()
   const current = deferRead(replacement)
   await update(8, replacement)
+  expect(previousSignal?.aborted).toBe(true)
   expect(q('[data-testid="file-preview"]')).toBeNull()
   await act(async () => current.resolve({ ...oldFile, text: 'Replacement' }))
   await settleLate(previous)
@@ -1006,7 +1144,9 @@ it.each(['success', 'failure'])('clears unreadable files and ignores late read %
 
   const unmounted = deferRead(replacement)
   await update(9, replacement)
+  const unmountedSignal = signal(replacement)
   unmountRegion(host)
+  expect(unmountedSignal?.aborted).toBe(true)
   await settleLate(unmounted)
   const restored = deferRead(replacement)
   mount(replacement)

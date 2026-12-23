@@ -17,6 +17,7 @@ import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
 import { useDirectoryListings } from './use-directory-listings.js'
+import { useWorkspaceReadVisibility } from './use-workspace-read-visibility.js'
 
 /** At this panel width the tree moves beside the preview instead of above it. */
 export const FILES_SPLIT_WIDTH = 640
@@ -149,9 +150,10 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   useEffect(() => {
     setHeader(headerId ? document.getElementById(headerId) : null)
   }, [headerId])
-  const { session, timeline, mention, workspace } = panelContext(context)
+  const { session, timeline, mention, workspace, panelVisible = true } = panelContext(context)
   const { t } = context
   useSyncExternalStore(fileViewerActions.subscribe, fileViewerActions.getSnapshot)
+  const readsVisible = useWorkspaceReadVisibility(panelVisible)
   const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState('')
@@ -178,7 +180,7 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const shownWidth = Math.min(Math.max(treeWidth, TREE_MIN), maxTree)
   // Scroll offsets stay in memory only: a page reload changes the text height they would point into.
   const scroll = useRef<Record<string, number>>({})
-  const previousSession = useRef<typeof session>()
+  const previousAuthority = useRef<typeof authority>()
   // A tab click or close moves focus once its DOM update has committed; the tree is the fallback.
   const focusAfter = useRef<string | 'tree' | null>(null)
   useLayoutEffect(() => {
@@ -186,10 +188,12 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     else panel?.style.removeProperty('--workbench-tree-width')
   }, [panel, split, shownWidth])
   const version = timeline?.upto
+  const restored = restoredFor === session?.id
   const { directories, expanded, setExpanded, loading, error, retry } = useDirectoryListings(
     authority,
     refresh,
     version,
+    readsVisible && restored,
   )
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new session resets the tree and restores its saved tabs.
   useEffect(() => {
@@ -207,13 +211,12 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     scroll.current = {}
     setRestoredFor(session.id)
   }, [session?.id])
-  // A replaced session object is a new read authority: the tabs stay, their cached bytes do not.
+  // Keep the tabs on a same-id authority change and clear the bytes read under the previous authority.
   useLayoutEffect(() => {
-    const previous = previousSession.current
-    previousSession.current = session
-    if (!session || !previous || previous === session || previous.id !== session.id) return
-    setRecords({})
-  }, [session])
+    const previous = previousAuthority.current
+    previousAuthority.current = authority
+    if (previous?.session && previous.session.id === authority.session?.id) setRecords({})
+  }, [authority])
   // Only the tab list, the active tab and the view modes are stored; reads and errors are not.
   useEffect(() => {
     if (!session || restoredFor !== session.id) return
@@ -264,17 +267,29 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     }
   }, [authority, refresh, version])
   // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh, retry and ledger watermarks re-read the active tab.
-  useEffect(() => {
-    let live = true
-    if (!session || !active) return
-    const path = active
+  const read = useMemo(
+    () => ({ authority, path: active, refresh, reread, version, t }),
+    [authority, active, refresh, reread, version, t],
+  )
+  const finishedRead = useRef<typeof read>()
+  useLayoutEffect(() => {
+    const {
+      path,
+      t,
+      authority: { session },
+    } = read
+    if (finishedRead.current === read) return
+    finishedRead.current = undefined
+    if (!session || !path || !readsVisible || !restored) return
+    const controller = new AbortController()
+    const { signal } = controller
     // The previous text stays on screen during a reread; an error is stale the moment the read starts.
     setRecords((previous) => ({ ...previous, [path]: { file: previous[path]?.file, error: '' } }))
     void session
-      .workspaceRead(path)
+      .workspaceRead(path, { signal })
       .then((value) => {
-        if (!live) return
+        if (signal.aborted) return
+        finishedRead.current = read
         setRecords((previous) => {
           const current = previous[path]?.file
           const same =
@@ -288,7 +303,8 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
       })
       .catch((cause) => {
         // A failed read cannot establish continuing visibility (including deletion/revocation).
-        if (!live) return
+        if (signal.aborted) return
+        finishedRead.current = read
         setRecords((previous) => ({
           ...previous,
           [path]: {
@@ -298,9 +314,9 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
         }))
       })
     return () => {
-      live = false
+      if (finishedRead.current !== read) controller.abort()
     }
-  }, [session, active, refresh, reread, version, t])
+  }, [read, readsVisible, restored])
   // The closed tab's neighbour takes focus; closing the last tab returns focus to the file tree.
   useLayoutEffect(() => {
     const target = focusAfter.current

@@ -94,7 +94,7 @@ it('lists changed files in one row each and opens a numbered diff with versions 
   const original = { revision: currentRevision, text: 'now 1\nnow 2\n', binary: false, truncated: false }
   let finishRead: (() => void) | undefined
   const workspaceRead = vi
-    .fn(async () => original)
+    .fn(async (_path: string, _options?: { signal?: AbortSignal }) => original)
     .mockImplementationOnce(
       () =>
         new Promise<typeof original>((resolve) => {
@@ -156,7 +156,8 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     const preview = () => host.querySelector('.workbench-change-preview')?.textContent
     flushSync(() => (host.querySelector('[data-testid=changes-version-current]') as HTMLInputElement).click())
     await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.files.loading')))
-    expect(workspaceRead).toHaveBeenCalledWith('styles/theme.css')
+    const [readPath, readOptions] = workspaceRead.mock.lastCall ?? []
+    expect(readPath).toBe('styles/theme.css')
     viewerChanged = true
     refresh()
     await vi.waitFor(() => expect(preview()).toContain(context.t('workbench.changes.viewerChanged')))
@@ -166,6 +167,7 @@ it('lists changed files in one row each and opens a numbered diff with versions 
     workspaceRead.mockResolvedValueOnce({ ...original, revision: currentRevision, text: 'external edit' })
     refresh()
     await vi.waitFor(() => expect(preview()).toContain('external edit'))
+    expect(readOptions?.signal?.aborted).toBe(true)
     finishRead?.()
     viewerChanged = false
     refresh()
@@ -297,6 +299,77 @@ it.each(['after', 'current'])(
     }
   },
 )
+
+it('cancels only obsolete current file previews across A–B–A, hiding and unmount', async () => {
+  const files = [change({}), change({ path: 'second.txt' })]
+  const workspaceChanges = vi.fn(async ({ path }: { path?: string }) => ({
+    files,
+    selected: files.find((file) => file.path === path),
+  }))
+  const requests: { path: string; signal?: AbortSignal; finish: (text: string) => void }[] = []
+  const workspaceRead = vi.fn((path: string, { signal }: { signal?: AbortSignal } = {}) => {
+    return new Promise((resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      requests.push({
+        path,
+        ...(signal ? { signal } : {}),
+        finish: (text) => resolve({ revision: hash('a'), text, binary: false, truncated: false }),
+      })
+    })
+  })
+  const session = { id: 's', workspaceChanges, workspaceRead } as unknown as Session
+  const host = document.body.appendChild(document.createElement('div'))
+  const t = (key: string) => key
+  const click = (selector: string) => act(async () => host.querySelector<HTMLElement>(selector)?.click())
+  const current = () => click('[data-testid=changes-version-current]')
+  const render = (panelVisible: boolean) =>
+    act(async () => renderRegion(host, <ChangesPanel context={{ t, data: { session, panelVisible } }} />))
+  const open = async (path: string) => {
+    await click(`[data-path="${path}"]`)
+    await vi.waitFor(() => expect(host.querySelector('[data-testid=changes-version-current]')).not.toBeNull())
+    await current()
+    expect(requests.at(-1)?.path).toBe(path)
+  }
+  let hidden = false
+  const visibility = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockImplementation(() => (hidden ? 'hidden' : 'visible'))
+  const showPage = (visible: boolean) =>
+    act(async () => {
+      hidden = !visible
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  try {
+    await render(true)
+    await open('boot-portal.html')
+    await open('second.txt')
+    await open('boot-portal.html')
+    expect(requests.map(({ signal }) => signal?.aborted)).toEqual([true, true, false])
+    expect(host.textContent).not.toContain('workbench.error')
+
+    await render(false)
+    expect(requests.at(-1)?.signal?.aborted).toBe(true)
+    expect(requests).toHaveLength(3)
+    await render(true)
+    expect(requests).toHaveLength(4)
+    await showPage(false)
+    expect(requests.at(-1)?.signal?.aborted).toBe(true)
+    expect(requests).toHaveLength(4)
+    await showPage(true)
+    expect(requests).toHaveLength(5)
+    await act(async () => requests.at(-1)?.finish('current A'))
+    expect(host.querySelector('[data-testid=changes-diff]')?.textContent).toContain('current A')
+    await click('[data-testid=changes-version-after]')
+    await current()
+    expect(requests).toHaveLength(6)
+    unmountRegion(host)
+    expect(requests.at(-1)?.signal?.aborted).toBe(true)
+  } finally {
+    unmountRegion(host)
+    host.remove()
+    visibility.mockRestore()
+  }
+})
 
 it.each([false, true])(
   'pauses changes polling and catches up once (read in flight: %s)',
