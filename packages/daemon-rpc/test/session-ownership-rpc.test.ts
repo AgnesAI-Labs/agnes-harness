@@ -965,7 +965,7 @@ describe('authenticated session ownership RPC guard', () => {
       }
     },
   )
-  it('binds sidebar queries to the authenticated principal and never enumerates legacy owner IDs', async () => {
+  it('binds sidebar queries to the authenticated principal and refuses unavailable list modes', async () => {
     const h = await openTestHost()
     const groups = vi.fn(async () => ({ items: [], ready: true }))
     const list = vi.fn(async () => ({ items: [], total: 0, revision: 'v1' }))
@@ -980,47 +980,41 @@ describe('authenticated session ownership RPC guard', () => {
     })
     try {
       const initialized = await endpoint.handle(initialize)
-      expect(initialized).not.toHaveProperty([
-        'result',
-        'agentCapabilities',
-        '_meta',
-        'ai.agnes.harness',
-        'sessionExactLookup',
-      ])
+      const capabilities = ['result', 'agentCapabilities', '_meta', 'ai.agnes.harness']
+      expect(initialized).toHaveProperty(capabilities)
+      for (const capability of ['sessionExactLookup', 'sessionArchivedList'])
+        expect(initialized).not.toHaveProperty([...capabilities, capability])
+      const read = (params: unknown) =>
+        endpoint.handle({ jsonrpc: '2.0', id: 3, method: '_agnes/v1/session.list', params })
       await expect(
         endpoint.handle({ jsonrpc: '2.0', id: 2, method: '_agnes/v1/session.groups', params: {} }),
       ).resolves.toMatchObject({ result: { ready: true } })
       expect(groups).toHaveBeenCalledWith('sidebar-owner')
-      await expect(
-        endpoint.handle({
-          jsonrpc: '2.0',
-          id: 3,
-          method: '_agnes/v1/session.list',
-          params: { sidebar: { groupId: 'unassigned' }, limit: 5 },
-        }),
-      ).resolves.toMatchObject({ result: { total: 0, revision: 'v1' } })
-      expect(list).toHaveBeenCalledWith('sidebar-owner', { groupId: 'unassigned', limit: 5 })
-      await expect(
-        endpoint.handle({
-          jsonrpc: '2.0',
-          id: 5,
-          method: '_agnes/v1/session.list',
-          params: { q: { exactSessionId: 'known' } },
-        }),
-      ).resolves.toMatchObject({
-        error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_EXACT_LOOKUP_UNAVAILABLE' } },
+      const sidebar = { groupId: 'unassigned' }
+      await expect(read({ sidebar, limit: 5 })).resolves.toMatchObject({
+        result: { total: 0, revision: 'v1' },
       })
+      expect(list).toHaveBeenCalledWith('sidebar-owner', { groupId: 'unassigned', limit: 5 })
+      for (const [params, code] of [
+        [{ q: { exactSessionId: 'known' } }, 'SESSION_EXACT_LOOKUP_UNAVAILABLE'],
+        [{ q: { archivedOnly: true } }, 'SESSION_ARCHIVED_LIST_UNAVAILABLE'],
+        [{ q: { archivedOnly: true, text: 'match' }, cursor: 'opaque' }, 'SESSION_ARCHIVED_LIST_UNAVAILABLE'],
+      ] as const)
+        await expect.soft(read(params)).resolves.toMatchObject({
+          error: { message: 'SEMANTIC_REJECTED', data: { code } },
+        })
+      for (const params of [
+        { sidebar, q: {} },
+        { sidebar, limit: 6 },
+        { sidebar, principalId: 'foreign' },
+        { sidebar, q: { archivedOnly: true } },
+        { q: { archivedOnly: true, exactSessionId: 'known' } },
+        { q: { archivedOnly: false } },
+      ])
+        await expect(read(params)).resolves.toMatchObject({ error: { message: 'INVALID_PARAMS' } })
+      expect(list).toHaveBeenCalledTimes(1)
       expect(enumerate).not.toHaveBeenCalled()
       expect(legacy).not.toHaveBeenCalled()
-      for (const params of [
-        { sidebar: { groupId: 'unassigned' }, q: {} },
-        { sidebar: { groupId: 'unassigned' }, limit: 6 },
-        { sidebar: { groupId: 'unassigned' }, principalId: 'foreign' },
-      ])
-        await expect(
-          endpoint.handle({ jsonrpc: '2.0', id: 4, method: '_agnes/v1/session.list', params }),
-        ).resolves.toHaveProperty('error')
-      expect(list).toHaveBeenCalledTimes(1)
     } finally {
       await endpoint.close()
       await h.close()

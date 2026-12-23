@@ -30,6 +30,8 @@ export function registerSessionList(ep: LocalEndpoint, cx: ListContext) {
         ...(p.limit !== undefined ? { limit: p.limit } : {}),
       })
     }
+    if (p.q?.archivedOnly === true)
+      throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_ARCHIVED_LIST_UNAVAILABLE' })
     const exactId = p.q?.exactSessionId
     if (exactId !== undefined && !supportsSessionExactLookup(cx))
       throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_EXACT_LOOKUP_UNAVAILABLE' })

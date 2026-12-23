@@ -7275,7 +7275,8 @@
             "anyOf": [
               { "type": "object", "required": ["exactSessionId", "cwd"] },
               { "type": "object", "required": ["exactSessionId", "prefix"] },
-              { "type": "object", "required": ["exactSessionId", "text"] }
+              { "type": "object", "required": ["exactSessionId", "text"] },
+              { "type": "object", "required": ["exactSessionId", "archivedOnly"] }
             ]
           },
           "properties": {
@@ -7284,6 +7285,10 @@
               "minLength": 1,
               "maxLength": 512,
               "description": "Look up one known session ID without a cursor or other filters. Send only when initialize reports ai.agnes.harness.sessionExactLookup === true."
+            },
+            "archivedOnly": {
+              "const": true,
+              "description": "Request archived sessions in a non-sidebar list. Send only when initialize reports ai.agnes.harness.sessionArchivedList === true. May be combined with ordinary filters and a cursor."
             },
             "cwd": {
               "type": "string"

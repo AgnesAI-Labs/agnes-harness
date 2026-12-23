@@ -1462,6 +1462,8 @@ describe('methods (I1 set)', () => {
   it('list pages SessionMeta and accepts an optional query', () => {
     const sidebar = { groupId: 'unassigned' }
     const exact = { exactSessionId: 's' }
+    const archive = { archivedOnly: true }
+    const paramsOk = (params: unknown) => validateMethod('_agnes/v1/session.list', 'params', params).ok
     for (const input of [
       {},
       { q: {}, cursor: '' },
@@ -1470,14 +1472,26 @@ describe('methods (I1 set)', () => {
       { q: exact },
       { q: exact, limit: 1, includePromptTitles: false },
       { q: { exactSessionId: 's'.repeat(512) }, limit: 500, includePromptTitles: true },
+      { q: archive, cursor: '' },
+      {
+        q: { ...archive, cwd: '/work', prefix: 'x', text: 'hello' },
+        cursor: 'opaque😀',
+        limit: 500,
+        includePromptTitles: false,
+      },
     ])
-      expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(true)
+      expect.soft(paramsOk(input), JSON.stringify(input)).toBe(true)
     for (const input of [
       { limit: 0 },
       { sidebar, limit: 0 },
       { sidebar, limit: 6 },
       { sidebar, q: { cwd: '/work' } },
       { sidebar, q: exact },
+      { sidebar, q: archive },
+      { q: { ...exact, ...archive } },
+      { q: { ...archive, unknown: true } },
+      { archivedOnly: true },
+      ...[false, null, 'true', 1, {}].map((archivedOnly) => ({ q: { archivedOnly } })),
       { q: { exactSessionId: '' } },
       { q: { exactSessionId: 's'.repeat(513) } },
       { q: { exactSessionId: 1 } },
@@ -1491,7 +1505,7 @@ describe('methods (I1 set)', () => {
       { q: { ...exact, unknown: true } },
       { q: exact, unknown: true },
     ])
-      expect(validateMethod('_agnes/v1/session.list', 'params', input).ok).toBe(false)
+      expect(paramsOk(input)).toBe(false)
     const meta = {
       sessionId: 's'.repeat(512),
       createdAt: '2026-09-10T00:00:00.000Z',
@@ -1505,10 +1519,12 @@ describe('methods (I1 set)', () => {
     for (const next of [cursor, 'c'.repeat(4096)]) {
       const page = { items: [meta], next }
       expect(validateMethod('_agnes/v1/session.list', 'result', page).ok).toBe(true)
-      expect(validateMethod('_agnes/v1/session.list', 'params', { cursor: page.next }).ok).toBe(true)
+      expect(paramsOk({ cursor: page.next })).toBe(true)
+      expect.soft(paramsOk({ q: archive, cursor: page.next })).toBe(true)
     }
     const oversized = 'c'.repeat(4097)
-    expect(validateMethod('_agnes/v1/session.list', 'params', { cursor: oversized }).ok).toBe(false)
+    expect(paramsOk({ cursor: oversized })).toBe(false)
+    expect(paramsOk({ q: archive, cursor: oversized })).toBe(false)
     expect(validateMethod('_agnes/v1/session.list', 'result', { items: [meta], next: oversized }).ok).toBe(
       false,
     )

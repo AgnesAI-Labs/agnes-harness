@@ -182,6 +182,10 @@ When `session.list` returns `next`, pass it unchanged as `cursor` to fetch the n
 
 To look up a known session ID, send `q.exactSessionId` only when `initialize` reports `agentCapabilities._meta['ai.agnes.harness'].sessionExactLookup === true`. Without this capability on the current connection, the SDK’s `client.session.list()` rejects exact lookups locally with `Unsupported`. The daemon accepts ID strings of 1 to 512 UTF-16 code units. Omit `sidebar`, `cursor`, `q.cwd`, `q.prefix` and `q.text` even if empty. You can still set `limit` (1 to 500) and `includePromptTitles`. The server returns at most one matching session visible to the signed-in account and no `next` cursor. A match does not grant permission to run the session.
 
+The protocol reserves `q.archivedOnly: true` for archive-only pages. Send it only when `initialize` on the current connection reports `agentCapabilities._meta['ai.agnes.harness'].sessionArchivedList === true`. It can accompany `q.cwd`, `q.prefix`, `q.text`, `cursor`, `limit` and `includePromptTitles`. Combining it with `sidebar` or `q.exactSessionId`, or supplying any value other than `true`, returns `INVALID_PARAMS`.
+
+The current daemon omits this capability and rejects valid archive-only requests with `SEMANTIC_REJECTED` and `data.code` set to `SESSION_ARCHIVED_LIST_UNAVAILABLE`. When the connection omits the capability, select ordinary pagination before sending a request. Surface any refusal directly to the caller.
+
 Without `sidebar`, the server checks session ownership for the signed-in account before paging and again before returning the page. If the account loses access to a session during the read, the server omits that session when the page has no continuation cursor. If the page has a continuation cursor, the server instead returns `CAPABILITY_DENIED` without any rows or cursor. Request the same page again to read the current list. If the ownership store fails or contains invalid active records for this account, the server rejects even an empty page.
 
 ## Workspace folders in reference search
