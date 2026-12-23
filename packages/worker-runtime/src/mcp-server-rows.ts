@@ -112,13 +112,13 @@ function withLiveReview(
  *
  * **Update one row, never the whole tree.** A row never carries a `config`: the definition lives only
  * in the factory's closure, and an edit surfaces as a new `revision` -> `spec.revision` ->
- * `entryRevision` -> mount identity (plugin-runtime's `buildMountIdentity`). `canReuseRowImporter`
- * (host/src/runtime-target-publisher.ts) lets an identity change through the live-tree transaction,
- * so only that server's row is swapped. A row that instead changed its `config` under an unchanged
- * identity would hit the `builtin:` config-equality check there and fall back to a full rebuild --
- * which is why the caller must `prepare()` these rows without a `config` (host/test/assemble/
- * ext-rows-dynamic.test.ts pins both shapes). The extension id itself stays stable per server
- * (`hash8(serverId)`), so an edit is a replace of the same row id, not a remove plus an add.
+ * `entryRevision` -> mount identity (plugin-runtime's `buildMountIdentity`). In
+ * `host-providers/src/runtime-target-publisher.ts`, `canReuseRowImporter` lets an identity change
+ * through the live-tree transaction, so only that server's row is swapped. Changing `config`
+ * under an unchanged identity triggers the `builtin:` config-equality check and a full rebuild.
+ * The caller must `prepare()` these rows without a `config`. Both cases are covered in
+ * `host/test/assemble/ext-rows-dynamic.test.ts`. The extension id stays stable per server
+ * (`hash8(serverId)`), so an edit replaces the existing row.
  */
 export function mcpServerRowsFromDefinitions(
   entries: readonly McpServerSnapshotEntry[],

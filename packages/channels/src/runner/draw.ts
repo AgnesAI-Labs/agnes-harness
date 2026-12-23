@@ -16,10 +16,9 @@ import { escapeReviewText } from '../degrade.js'
 import { surfaceBlock } from './surface.js'
 import { nextTextChunk } from './throttle.js'
 
-// UINode's approval options are Agnes' own vocabulary (it has a 'allow_permanent' entry for the
-// durable-grant flow, core/src/project/ui.ts:1018-1023); the channel card only understands ACP's
-// four native PermissionOptionKind values and has no "grant permanently" button to offer, so that
-// entry is dropped rather than forwarded to a wire field that cannot represent it.
+// `UIProjectionCell` in `core-ledger/src/project/ui.ts` maps durable grants to `allow_permanent`.
+// Channel cards forward only the four ACP `PermissionOptionKind` values. The wire field has no
+// permanent-grant option, so the card omits `allow_permanent`.
 const ACP_OPTION_KINDS = new Set<AcpPermissionKind>([
   'allow_once',
   'allow_always',

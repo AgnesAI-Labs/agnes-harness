@@ -16,10 +16,9 @@ const EXPLICIT_CREDENTIAL =
   /^secret:\/\/|^(?:authorization|proxy-authorization|bearer|cookie|set-cookie|token|credentials?|pwd|passphrase)$|(?:password|passwd|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key|private[_-]?key|(?:access|auth|refresh|session|github|npm)[_-]?token|passphrase)$/i
 const URL_KEY = /^(baseUrl|url|endpoint)$/i
 
-// Mirrors host/src/adapters/secrets.ts:10's REF shape exactly (case-insensitive, since Web-side
-// values are not guaranteed to be lower-cased already). Only a bare, whole-string reference is
-// exempt from redaction — a reference embedded in a longer sentence, or followed by trailing
-// content, is not a pointer anymore and must go through the normal text/field redaction below.
+// `BARE_REF` follows the anchored namespace/name shape of `REF` in
+// `host-infrastructure/src/adapters/secrets.ts`. Case-insensitive matching is for diagnostic
+// references only, since Web values can contain uppercase. The host resolver uses `REF`.
 const BARE_REF = /^secret:\/\/[a-z0-9-]+\/[a-z0-9._-]+$/i
 
 // Shared alternation for the two "name: value" / "name": "value" lookbehind rules below.
@@ -247,11 +246,9 @@ function redactSecretField(value: unknown): unknown {
 }
 
 function redactValue(value: unknown, seen: WeakSet<object>, depth: number): unknown {
-  // A bare secret:// reference (the whole string, nothing else) is a pointer rather than a
-  // credential; the same exemption is applied structurally in host/src/adapters/secrets.ts. Only a
-  // BARE_REF match skips the generic EXTRA text rules below — a reference embedded in a longer
-  // string (extra prose, or another secret concatenated after it) still goes through full
-  // redaction, otherwise the "secret://" prefix alone would launder anything appended after it.
+  // Only a whole-string `BARE_REF` match for the shape of `REF` in
+  // `host-infrastructure/src/adapters/secrets.ts` skips generic text redaction. References
+  // surrounded by prose or followed by another credential still go through text redaction.
   if (typeof value === 'string') return BARE_REF.test(value) ? value : redactTextValue(value, depth)
   if (value === null || typeof value !== 'object') return value
 
