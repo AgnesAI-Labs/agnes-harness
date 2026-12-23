@@ -160,6 +160,21 @@ describe('WorkerPool', () => {
             profileHash: 'h1',
             ...(confirmed ? { mcpObservation: badInvitation ? '0'.repeat(32) : confirmed } : {}),
             resources: { snapshotRevision: 'b'.repeat(64), skills: [], mcp: [] },
+            ...(confirmed
+              ? {
+                  mcpBootRegistration: {
+                    snapshotRevision: 'b'.repeat(64),
+                    rows: [
+                      {
+                        serverId: 'fixture',
+                        revision: 'a'.repeat(64),
+                        installation: 1,
+                        remainingMs: null,
+                      },
+                    ],
+                  },
+                }
+              : {}),
           }),
           statusFrame('1', confirmed ? undefined : worker.invitation),
           statusFrame('c', confirmed),
@@ -173,6 +188,9 @@ describe('WorkerPool', () => {
       worker.side.write(encodeFrame({ kind: 'reply', requestId: worker.requestIds[0], result: null }))
       const link = await worker.acquiring
       expect(link.mcpObservation?.invitation).toBe(worker.confirmed)
+      expect((await link.hello).mcpBootRegistration?.rows[0]?.serverId).toBe(
+        worker.confirmed ? 'fixture' : undefined,
+      )
       expect(pool.isCurrentSharedWorker(link)).toBe(true)
       return link
     }

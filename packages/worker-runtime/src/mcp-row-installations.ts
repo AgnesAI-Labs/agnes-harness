@@ -1,5 +1,6 @@
 import type { ConnectionStatusEvent } from '@agnes/base'
 import type { McpStatus } from '@agnes/protocol'
+import type { McpBootRegistrationRow } from './mcp-boot-registration.js'
 import type { McpInitialCatalogs } from './mcp-initial-catalogs.js'
 import type { McpServerSnapshotEntry } from './mcp-server-rows.js'
 
@@ -30,11 +31,20 @@ type McpRowObservation = Readonly<{
   tools?: Extract<ConnectionStatusEvent, { state: 'ready' }>['tools']
 }>
 
-type Attempt = { ready: Promise<unknown>; deadline: number; cancel(): void; tracked?: boolean }
+type Attempt = {
+  ready: Promise<unknown>
+  deadline: number
+  cancel(): void
+  tracked?: boolean
+  settled?: boolean
+  cancelled?: boolean
+}
 type Installation = {
+  readonly id: number
   readonly mount: McpRowMount
   readonly plan: RowPlan
   readonly observationId: string | undefined
+  replaced?: boolean
   first?: McpRowObservation
   latest?: McpRowObservation
   published?: McpRowObservation
@@ -68,6 +78,7 @@ export function createMcpRowInstallations(
   const admitted = new Map<string, RowPlan>()
   const selected = new Map<string, Installation>()
   let publishing: Publication | undefined
+  let nextInstallationId = 0
 
   const cancel = (plan: RowPlan | undefined) => {
     for (const installation of plan?.installations ?? []) installation.attempt?.cancel()
@@ -85,6 +96,7 @@ export function createMcpRowInstallations(
     const plan = admitted.get(serverId)
     const next = newest(plan)
     const previous = selected.get(serverId)
+    if (previous && (previous !== next || !next?.latest)) previous.replaced = true
     if (next?.latest) {
       selected.set(serverId, next)
       const first = next.first
@@ -99,7 +111,7 @@ export function createMcpRowInstallations(
       const attempt = installation.attempt
       if (attempt && !attempt.tracked) {
         attempt.tracked = true
-        initialCatalogs.track(attempt.ready, attempt.deadline - performance.now(), serverId)
+        initialCatalogs.trackUntil(attempt.ready, attempt.deadline, serverId)
       }
     }
   }
@@ -107,7 +119,12 @@ export function createMcpRowInstallations(
   function mountObserver(plan: RowPlan): ObserveMcpRowMount {
     return (mount) => {
       const { serverId, signal } = mount
-      const installation: Installation = { mount, plan, observationId: plan.observationId }
+      const installation: Installation = {
+        id: ++nextInstallationId,
+        mount,
+        plan,
+        observationId: plan.observationId,
+      }
       const pending = () => publishing?.plans.get(serverId) === plan
       const eligible = () => !signal.aborted && (pending() || admitted.get(serverId) === plan)
       if (eligible()) {
@@ -148,11 +165,20 @@ export function createMcpRowInstallations(
           const retired = new Promise<{ error: DOMException }>((resolve) => {
             cancel = () => resolve(retiredAttempt())
           })
-          installation.attempt = {
+          if (installation.attempt) installation.replaced = true
+          const attempt: Attempt = {
             ready: Promise.race([ready, retired]),
             deadline: performance.now() + cap,
-            cancel,
+            cancel() {
+              attempt.cancelled = true
+              cancel()
+            },
           }
+          installation.attempt = attempt
+          const settle = () => {
+            attempt.settled = true
+          }
+          void attempt.ready.then(settle, settle)
           // Host's live restorer can also track this attempt for recovery. The shared tracker
           // keys by promise, so both registrations use the same retirement and catalog outcome.
           reportAttempt?.(installation.attempt.ready)
@@ -167,6 +193,7 @@ export function createMcpRowInstallations(
     begin() {
       const publication: Publication = { plans: new Map(), started: new Set() }
       publishing = publication
+      let succeeded = false
       return {
         row(serverId: string, revision: string, epoch: number | undefined, observationId?: string) {
           const plan = [requested.get(serverId), admitted.get(serverId)].find(
@@ -192,9 +219,34 @@ export function createMcpRowInstallations(
             else admitted.delete(serverId)
             sync(serverId, justConfirmed && next.observationId !== undefined)
           }
+          succeeded = ok
           return [...publication.started].flatMap(({ mount, plan, attempt }) =>
             admitted.get(mount.serverId) === plan && !mount.signal.aborted && attempt ? [attempt.ready] : [],
           )
+        },
+        bootRegistration(
+          serverId: string,
+          revision: string,
+          invitation: string,
+        ): McpBootRegistrationRow | undefined {
+          if (!succeeded || publishing || requested !== publication.plans) return undefined
+          const installation = selected.get(serverId)
+          const attempt = installation?.attempt
+          if (
+            !installation ||
+            installation.replaced ||
+            installation.mount.signal.aborted ||
+            installation.mount.revision !== revision ||
+            installation.observationId !== invitation ||
+            newest(admitted.get(serverId)) !== installation ||
+            !publication.started.has(installation) ||
+            !attempt?.tracked ||
+            attempt.cancelled
+          )
+            return undefined
+          const remainingMs = attempt.settled ? null : Math.ceil(attempt.deadline - performance.now())
+          if (remainingMs !== null && remainingMs <= 0) return undefined
+          return { serverId, revision, installation: installation.id, remainingMs }
         },
       }
     },

@@ -10,6 +10,7 @@ import type {
   WorkerGeneration,
 } from '@agnes/protocol'
 import { workerGeneration } from '@agnes/protocol'
+import { isMcpBootRegistration, type McpBootRegistration } from './mcp-boot-registration.js'
 
 export type SessionMethod =
   | 'permissionContext'
@@ -157,6 +158,8 @@ export type WorkerHello = {
   sessionWorkspaceChangesCancellation?: true
   workspaceChangeSummary?: true
   mcpObservation?: string
+  /** Historical startup evidence. A consumer must recheck the link, snapshot and installations. */
+  mcpBootRegistration?: McpBootRegistration
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
   sessionUIPatchCancellation?: true
@@ -188,6 +191,15 @@ export function parseWorkerHello(value: unknown): WorkerHello {
     (hello.workerKind !== 'session' || !isMcpObservationId(hello.mcpObservation))
   )
     throw new Error('invalid MCP observation hello')
+  if (
+    Object.hasOwn(hello, 'mcpBootRegistration') &&
+    (!hello.mcpObservation ||
+      !isMcpBootRegistration(hello.mcpBootRegistration) ||
+      hello.resources?.snapshotRevision !== hello.mcpBootRegistration.snapshotRevision ||
+      !Array.isArray(hello.resources.mcp) ||
+      hello.resources.mcp.length !== 0)
+  )
+    throw new Error('invalid MCP boot registration hello')
   if (
     Object.hasOwn(hello, 'sessionReferenceFolders') &&
     (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)

@@ -655,12 +655,13 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     )
     let capturedHost: Host | undefined
     const { link, fromWorker } = fakeLink()
-    const invitation = mode === 'negotiated supervisor' ? 'b'.repeat(32) : undefined
+    const invitation = mode === 'legacy supervisor' ? undefined : 'b'.repeat(32)
     cleanup.push(async () => {
       link.removeAllListeners()
       link.destroy()
       await capturedHost?.close()
     })
+    const startupAt = performance.now()
     await runWorker(
       {
         AGNES_WORKER_TOKEN: 'tok',
@@ -688,11 +689,25 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
             ...resources,
           })
           capturedHost = host
+          if (mode === 'partial startup publication') {
+            const apply = host.extensionRows.apply.bind(host.extensionRows)
+            vi.spyOn(host.extensionRows, 'apply').mockImplementationOnce(async (rows) => ({
+              ...(await apply(rows)),
+              publication: {
+                operation: 'extension-rows',
+                ok: false,
+                recovery: 'retry-same-input',
+                containers: [
+                  { compositionHash: 'current', status: 'applied' },
+                  { compositionHash: 'retained', status: 'failed', error: 'synthetic startup refusal' },
+                ],
+              },
+            }))
+          }
           return host
         },
       },
     )
-    const openedAt = Date.now()
     await vi.waitFor(
       () =>
         expect(fromWorker).toContainEqual(expect.objectContaining({ kind: 'hello', workerKey: '@shared' })),
@@ -703,6 +718,12 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       fromWorker.filter(
         (frame): frame is ResourceStatusFrame => (frame as ResourceStatusFrame).kind === 'resourceStatus',
       )
+    if (mode === 'partial startup publication') {
+      expect(fromWorker[helloIndex]).toHaveProperty('mcpObservation', invitation)
+      expect(fromWorker[helloIndex]).not.toHaveProperty('mcpBootRegistration')
+      expect(observations()).toEqual([])
+      return
+    }
     const first = observations()[0]
     expect(fromWorker.indexOf(first)).toBeGreaterThan(helloIndex)
     expect(first?.status).toMatchObject({
@@ -712,9 +733,23 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     })
     if (invitation) {
       expect(fromWorker[helloIndex]).toHaveProperty('mcpObservation', invitation)
+      expect(fromWorker[helloIndex]).toHaveProperty('mcpBootRegistration', {
+        snapshotRevision: createHash('sha256')
+          .update(await readFile(snapshotPath))
+          .digest('hex'),
+        rows: [
+          {
+            serverId: 'a',
+            revision: 'a'.repeat(64),
+            installation: expect.any(Number),
+            remainingMs: expect.any(Number),
+          },
+        ],
+      })
       expect(first?.observation).toMatchObject({ id: invitation, revision: 'a'.repeat(64) })
     } else {
       expect(fromWorker[helloIndex]).not.toHaveProperty('mcpObservation')
+      expect(fromWorker[helloIndex]).not.toHaveProperty('mcpBootRegistration')
       expect(first).not.toHaveProperty('observation')
     }
     const canonicalRoot = await realpath(root)
@@ -746,7 +781,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       { timeout: 3_000, interval: 20 },
     )
     expect(reply.error).toBeUndefined()
-    expect(Date.now() - openedAt).toBeLessThan(3_000)
+    expect(performance.now() - startupAt).toBeLessThan(5_000)
     expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeUndefined()
     releaseCatalog()
     await vi.waitFor(() => expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeDefined(), {
@@ -800,4 +835,6 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     checkHeldCatalog,
     20_000,
   )
+  it('omits proof when startup publication only partially succeeds', () =>
+    checkHeldCatalog('partial startup publication'))
 })

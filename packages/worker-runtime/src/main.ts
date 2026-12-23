@@ -6,9 +6,7 @@ import { createSkillCordisService } from '@agnes/resource-control-runtime'
 import {
   bootstrapWorkerResources,
   createWorkerMcpServerOpener,
-  deploymentMcpPolicy,
   SkillScanCache,
-  syncManagedMcpExecutableAllowlist,
   type WorkerResourceBootstrapInput,
 } from '@agnes/resource-control-worker'
 import { workerArtifactReader } from './artifact-media-response.js'
@@ -74,13 +72,12 @@ import {
   removeWorkspaceSkill,
   type WorkerResourceSlot,
 } from './commands.js'
-import {
-  parseWorkerHello,
-  type SessionCommandFrame,
-  type SessionOpenFrame,
-  type SupervisorToWorker,
-  type WorkerHello,
-  type WorkerReplyFrame,
+import type {
+  SessionCommandFrame,
+  SessionOpenFrame,
+  SupervisorToWorker,
+  WorkerHello,
+  WorkerReplyFrame,
 } from './frames.js'
 import { encodeFrame, JsonlDecoder } from './framing.js'
 import {
@@ -95,7 +92,8 @@ import {
   sessionScopedKey,
 } from './hosted-sessions.js'
 import { isMcpChange, mcpObservationInvitation, workerMcpChange } from './mcp-observation-wire.js'
-import { createMcpRowRuntime } from './mcp-row-runtime.js'
+import { createMcpRowRuntime, type McpRowApplyResult } from './mcp-row-runtime.js'
+import { encodeMcpWorkerHello, mcpBootAllowlist } from './mcp-worker-startup.js'
 import { frameFailure, installWorkerProcessGuards, sessionFailure } from './process-guards.js'
 import {
   createRuntimeTargetSlot,
@@ -476,31 +474,23 @@ export async function runWorker(
         })()
   host = await assemble(hostCandidate)
   const statusFrames = createMcpStatusFrameBuffer(send, !!mcpObservation)
+  let mountedMcp: McpRowApplyResult | undefined
   // Mount the snapshot's MCP servers as rows before anything can open a session. A failed first apply
   // leaves Host without them and is owed exactly like a missed `resource.stale`: the next turn's
   // reload re-derives the rows and applies them again.
   if (workerKind === 'session' && host && bootResources) {
-    const deploymentAllowed = deploymentMcpPolicy(env).allowedExecutables
-    const restoreUnsetAllowlist = env.AGNES_MCP_STDIO_ALLOWLIST === undefined
     const mcpRows = createMcpRowRuntime({
       host,
       opener: sharedMcpOpener,
       initialCatalogs: initialMcpCatalogs,
-      beforeApply: (entries) =>
-        syncManagedMcpExecutableAllowlist(
-          entries,
-          deploymentAllowed,
-          managedAllowed,
-          env,
-          restoreUnsetAllowlist,
-        ),
+      beforeApply: mcpBootAllowlist(env, managedAllowed),
       // Rows are this worker's only MCP connections (design §3.2): their live status is what the
       // daemon's journal and admin page now show, in place of a resident management-plane worker's.
       onStatus: statusFrames.report,
     })
     resourceSlot.mcpRows = mcpRows
     try {
-      await mcpRows.apply(bootResources.mcpEntries, {
+      mountedMcp = await mcpRows.apply(bootResources.mcpEntries, {
         settleCatalogs: false,
         ...(mcpObservation ? { bootObservation: mcpObservation } : {}),
       })
@@ -864,7 +854,7 @@ export async function runWorker(
       : {}),
   }
   try {
-    send(parseWorkerHello(hello))
+    link.write(encodeMcpWorkerHello(hello, mountedMcp))
   } catch (error) {
     // Destroying the link emits close; mark shutdown first so that callback cannot close twice or
     // convert the startup failure into a successful process exit.

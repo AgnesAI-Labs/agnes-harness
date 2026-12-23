@@ -175,8 +175,13 @@
       "mcpServerRowsFromDefinitions(mounting",
       "await deps.host.extensionRows.apply([...others, ...prepared])",
       "if (options?.settleCatalogs !== false) await settledWithin(started, cap)",
-      "FIRST_ATTEMPT_TIMEOUT_MS = 10_000"
+      "import { FIRST_ATTEMPT_TIMEOUT_MS } from './mcp-attempt-budget.js'",
+      "const cap = deps.firstAttemptTimeoutMs ?? FIRST_ATTEMPT_TIMEOUT_MS"
     ]
+  },
+  {
+    "path": "packages/worker-runtime/src/mcp-attempt-budget.ts",
+    "includes": ["FIRST_ATTEMPT_TIMEOUT_MS = 10_000"]
   },
   {
     "path": "packages/worker-runtime/src/mcp-server-rows.ts",

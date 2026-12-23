@@ -8,6 +8,8 @@ import {
 } from '@agnes/protocol'
 import { McpOAuthNeedsReconnectError, mcpConnectionFailure } from '@agnes/resource-control-runtime'
 import type { McpObservationTicket } from './frames.js'
+import { FIRST_ATTEMPT_TIMEOUT_MS } from './mcp-attempt-budget.js'
+import type { McpBootRegistrationRow } from './mcp-boot-registration.js'
 import { withMcpCatalogReadScope } from './mcp-catalog-scope.js'
 import {
   createMcpInitialCatalogs,
@@ -132,6 +134,8 @@ export type McpRowApplyResult = Readonly<{
    *  unchanged row's carried-over status, or a skipped entry's synthesized one. This is what
    *  `resourceMcpApply` returns to the daemon synchronously - no wait for an async status frame. */
   statuses: ReadonlyMap<string, McpStatus>
+  /** Read once at hello, after successful boot publication, while these mounts are still selected. */
+  bootRegistration?(): readonly McpBootRegistrationRow[] | undefined
 }>
 
 /** Keeps the tree's MCP rows equal to one resource snapshot's MCP entries. */
@@ -353,7 +357,29 @@ export function createMcpRowRuntime(
           const observed = status(serverId)
           if (observed) settled.set(serverId, observed)
         }
-        return Object.freeze({ rowIds, skipped, statuses: settled })
+        const invitation = options?.bootObservation
+        const bootRegistration =
+          invitation && options?.settleCatalogs === false && !options.changes
+            ? () => {
+                const rows: McpBootRegistrationRow[] = []
+                for (const { definition, revision, desired, trust } of entries) {
+                  if (desired !== 'enabled' || trust !== 'trusted' || definition.transport.kind === 'stdio')
+                    continue
+                  const serverId = definition.serverId
+                  if (epochs.has(serverId)) return undefined
+                  const row = publication.bootRegistration(serverId, revision, invitation)
+                  if (!row) return undefined
+                  rows.push(row)
+                }
+                return rows.length ? rows : undefined
+              }
+            : undefined
+        return Object.freeze({
+          rowIds,
+          skipped,
+          statuses: settled,
+          ...(bootRegistration ? { bootRegistration } : {}),
+        })
       },
     ),
     async prepareTurn(signal, explicitTools, evidence) {
@@ -443,8 +469,7 @@ export function createMcpRowRuntime(
  * after this starts the turn without its tools, and the session shows a quiet notice instead; its
  * tools join the next turn once connected. Cold historical restore uses the same cap but does not
  * spend it on servers the turn did not name. */
-export const FIRST_ATTEMPT_TIMEOUT_MS = 10_000
-export { settledWithin }
+export { FIRST_ATTEMPT_TIMEOUT_MS, settledWithin }
 
 /** Matches the protocol schema's `McpToolCatalogPage.items` cap. */
 const PAGE_SIZE = 100

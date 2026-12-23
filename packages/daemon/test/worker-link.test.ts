@@ -68,6 +68,59 @@ const workspaceChangesWorkerHello = {
 const workspaceSummaryWorkerHello = { ...workspaceChangesWorkerHello, workspaceChangeSummary: true } as const
 const workspaceBatchWorkerHello = { ...workspaceReadWorkerHello, workspaceListBatch: true } as const
 
+describe('WorkerLink MCP boot registration', () => {
+  const row = { serverId: 'slow', revision: 'a'.repeat(64), installation: 1, remainingMs: 4_000 }
+  const resources = { snapshotRevision: 'b'.repeat(64), skills: [], mcp: [] }
+  const oldHello = { ...sessionWorkerHello, resources, mcpObservation: 'c'.repeat(32) }
+  const registration = { snapshotRevision: resources.snapshotRevision, rows: [row] }
+  const hello = { ...oldHello, mcpBootRegistration: registration }
+  const managerStatus = {
+    serverId: 'slow',
+    connectionState: 'ready',
+    observedRevision: row.revision,
+    catalogRevision: 'd'.repeat(64),
+    toolCount: 1,
+    observedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const invalidTargets: [string, unknown[]][] = [
+    ['empty target set', []],
+    ['duplicate server', [row, { ...row, installation: 2 }]],
+    ['duplicate installation', [row, { ...row, serverId: 'offline' }]],
+    ['invalid definition revision', [{ ...row, revision: 'old' }]],
+    ['invalid server ID', [{ ...row, serverId: 'https://fixture.invalid/' }]],
+    ['invalid installation', [{ ...row, installation: 0 }]],
+    ['elapsed budget', [{ ...row, remainingMs: 0 }]],
+    ['fresh budget above cap', [{ ...row, remainingMs: 10_001 }]],
+    ['unexpected private data', [{ ...row, url: 'https://fixture.invalid/' }]],
+  ]
+
+  it('accepts the old negotiated hello and rejects a later hello that adds proof', async () => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(oldHello))
+    expect(await link.hello).not.toHaveProperty('mcpBootRegistration')
+    socket.emit('data', encodeFrame(hello))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+  })
+
+  it.each<[string, object]>([
+    ['missing invitation', { mcpObservation: undefined }],
+    ['missing resources', { resources: undefined }],
+    ['wrong snapshot', { resources: { ...resources, snapshotRevision: 'd'.repeat(64) } }],
+    ['service Worker', { workerKind: 'service', workerKey: 'helper' }],
+    ['manager status', { resources: { ...resources, mcp: [managerStatus] } }],
+    ['null proof', { mcpBootRegistration: null }],
+    ...invalidTargets.map(([description, rows]): [string, object] => [
+      description,
+      { mcpBootRegistration: { ...registration, rows } },
+    ]),
+  ])('rejects %s on the first hello', async (_description, changes) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame({ ...hello, ...changes }))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+    expect(JSON.parse(String(socket.writes.at(-1)))).toMatchObject({ kind: 'close' })
+  })
+})
+
 async function openBrowseSession(
   { link, socket }: ReturnType<typeof setup>,
   key = 'session-a',

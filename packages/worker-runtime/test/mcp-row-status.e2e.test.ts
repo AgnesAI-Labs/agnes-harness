@@ -11,6 +11,140 @@ import { generationExtensionRestorer } from '../src/runtime-generation-restore.j
 import { fixtureTool } from './mcp-review-fixture.js'
 import { ALPHA_PREFIX, cleanup, countingOpener, entry, hostDir, testHost, tool } from './mcp-row-test-host.js'
 
+function remoteEntry(serverId: string): McpServerSnapshotEntry {
+  return {
+    ...entry(serverId, 'a'.repeat(64), null),
+    definition: {
+      serverId,
+      displayName: serverId,
+      transport: { kind: 'http', url: 'https://fixture.invalid/mcp' },
+      secretBinding: { kind: 'none' },
+    },
+  }
+}
+
+describe('MCP boot registration', () => {
+  const options = { bootObservation: 'b'.repeat(32), settleCatalogs: false }
+
+  it('reports the original remaining budget for a named first turn and omits expired attempts', async () => {
+    const host = await testHost()
+    const opener: McpServerOpener = {
+      connect: (_definition, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+    }
+    let now = 1_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const runtime = createMcpRowRuntime({ host, opener })
+    try {
+      const result = await runtime.apply([remoteEntry('alpha')], options)
+      expect(runtime.status('alpha')?.connectionState).toBe('connecting')
+      now += 6_000
+      expect(result.bootRegistration?.()).toMatchObject([{ serverId: 'alpha', remainingMs: 4_000 }])
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      await runtime.prepareTurn?.(undefined, () => ['unrelated_tool'])
+      let settled = false
+      const named = runtime
+        .prepareTurn?.(undefined, () => [mcpPublicToolName('alpha', 'ping')])
+        .then(() => {
+          settled = true
+        })
+      await vi.advanceTimersByTimeAsync(3_999)
+      expect(settled).toBe(false)
+      now += 4_000
+      await vi.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await named
+      expect(result.bootRegistration?.()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+      clock.mockRestore()
+    }
+  })
+
+  it.each(['unmounted', 'skipped by derivation', 'partial publication'] as const)(
+    'omits the complete proof when a target is %s',
+    async (fault) => {
+      const host = await testHost()
+      const { opener } = countingOpener()
+      let fix = false
+      const runtime = createMcpRowRuntime({
+        opener,
+        host: {
+          extensionRows: {
+            ...host.extensionRows,
+            async apply(rows) {
+              if (fix || fault === 'skipped by derivation') return host.extensionRows.apply(rows)
+              const report = await host.extensionRows.apply(rows.slice(0, -1))
+              const publication: HostPublicationReport = {
+                operation: 'extension-rows',
+                ok: false,
+                recovery: 'retry-same-input',
+                containers: [
+                  { compositionHash: 'primary', status: 'applied' },
+                  { compositionHash: 'retained', status: 'failed', error: 'synthetic refusal' },
+                ],
+              }
+              return fault === 'unmounted' ? report : { ...report, publication }
+            },
+          },
+        },
+      })
+      const targets = [remoteEntry('alpha'), remoteEntry('beta')]
+      const beta = remoteEntry('beta')
+      const attempted =
+        fault === 'skipped by derivation'
+          ? [remoteEntry('alpha'), { ...beta, definition: { ...beta.definition, displayName: '' } }]
+          : targets
+      const applying = runtime.apply(attempted, options)
+      if (fault === 'partial publication') await expect(applying).rejects.toThrow('E_COMPOSITION_PUBLICATION')
+      else expect((await applying).bootRegistration?.()).toBeUndefined()
+      expect(runtime.status('beta')?.connectionState).toBe(
+        fault === 'skipped by derivation' ? 'unavailable' : undefined,
+      )
+      fix = true
+      // Recovery publishes both rows but cannot turn an old or partially successful hello into proof.
+      const recovered = await runtime.apply(targets)
+      expect(recovered.bootRegistration).toBeUndefined()
+      expect([...recovered.statuses.keys()]).toEqual(['alpha', 'beta'])
+    },
+  )
+
+  it.each(['disable', 'reconnect', 'sign-out', 'same-revision remount', 'shutdown'] as const)(
+    'invalidates the complete registration on %s',
+    async (change) => {
+      const host = await testHost()
+      const ordinary = host.extensionRows.current()
+      const { opener } = countingOpener()
+      const runtime = createMcpRowRuntime({ host, opener })
+      const alpha = remoteEntry('alpha')
+      const targets = [
+        alpha,
+        remoteEntry('beta'),
+        entry('local'),
+        { ...remoteEntry('off'), desired: 'disabled' as const },
+      ]
+      const result = await runtime.apply(targets, options)
+      await runtime.prepareTurn?.()
+      expect(result.bootRegistration?.()).toMatchObject([
+        { serverId: 'alpha', installation: expect.any(Number), remainingMs: null },
+        { serverId: 'beta', installation: expect.any(Number), remainingMs: null },
+      ])
+      if (change === 'disable') await runtime.apply([{ ...alpha, desired: 'disabled' }, ...targets.slice(1)])
+      if (change === 'reconnect') runtime.reconnect('alpha')
+      if (change === 'sign-out') runtime.signOut('alpha')
+      if (change === 'same-revision remount') {
+        const published = host.extensionRows.current()
+        await host.extensionRows.apply(ordinary)
+        await host.extensionRows.apply(published)
+      }
+      if (change === 'shutdown') await host.close()
+      expect(result.bootRegistration?.()).toBeUndefined()
+    },
+  )
+})
+
 describe('createMcpRowRuntime first connection attempts', () => {
   it("resolves only after a started row's first attempt: its tools are there when apply returns", async () => {
     const host = await testHost()
