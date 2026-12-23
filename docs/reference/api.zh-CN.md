@@ -168,6 +168,8 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 处理合并请求时，守护进程分别核验搜索和工作区浏览的会话归属，并在返回前再次核验。响应绑定到该请求获准使用的会话和 Worker。缺少对应协商的请求可能以 `SEMANTIC_REJECTED` 被拒绝，`data.code` 为 `SESSION_REFERENCE_FOLDERS_UNAVAILABLE`。Worker 换代后，请建立新连接并初始化，重新协商此能力。响应缺少 `folders` 应视为协议错误。所选调用发生拒绝、取消或连接失败时，直接向调用方报告。
 
+要取消 `session.references.searchCancelable` 请求，向 `_agnes/v1/session.references.cancel` 发送 `{ sessionId, requestId }`。守护进程核验取消请求的会话归属，并在同一连接和会话中匹配搜索。每次搜索使用新的 `requestId`。显式取消先于搜索结果时，搜索立即返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`，无需等待 Worker 结束。普通搜索与设置 `includeFolders: true` 的搜索均适用。取消调用本身返回 `{}`，没有匹配的进行中搜索时也一样。迟到的取消保留先前的结果、拒绝或故障。
+
 ## 取消会话读取
 
 `initialize` 在已准入的业务 Worker 支持取消工作区浏览时返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation: ['session.workspace.browse']`。该能力绑定到当前连接和 Worker。协商有效期间，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。

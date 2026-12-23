@@ -481,21 +481,17 @@ it.each([
 )
 
 it('cancels only the matching session reference request', async () => {
-  const ep = new LocalEndpoint({ clock: () => 0, principalId: 'tester' })
-  ep.conn.initialized = true
-  ep.conn.authKind = 'local'
-  ep.conn.credentialKind = 'local'
   const binding = Symbol()
-  negotiateReferenceFolders(ep.conn, binding)
   const signals = new Map<string, AbortSignal>()
   const replies = new Map<string, (value: unknown) => void>()
   const listings: Array<{ operation: string; path: string; browse: boolean }> = []
   const session = (id: string) =>
     ({
       referenceFoldersBinding: binding,
-      references: (_operation: string, _query: unknown, signal: AbortSignal) => {
-        signals.set(id, signal)
-        return new Promise((resolve) => replies.set(id, resolve))
+      references: (_operation: string, input: unknown, signal: AbortSignal) => {
+        const key = typeof input === 'string' ? input : id
+        signals.set(key, signal)
+        return new Promise((resolve) => replies.set(key, resolve))
       },
       workspaceFiles: (operation: string, path: string, browse: boolean) => {
         listings.push({ operation, path, browse })
@@ -511,81 +507,94 @@ it('cancels only the matching session reference request', async () => {
     }) as unknown as HostSession
   const sessions = new Map([
     ['one', session('one')],
-    ['two', session('two')],
+    ['one\0same', session('one\0same')],
   ])
-  registerWorkspaceFiles(
-    ep,
-    {
-      referenceFoldersBinding: () => binding,
-      registry: {
-        get: (id) => {
-          const session = sessions.get(id)
-          return session ? { session } : undefined
-        },
-        require: (id) => {
-          const found = sessions.get(id)
-          if (!found) throw new Error('Unknown test session')
-          return { session: found }
+  let denyCancel = false
+  const connect = () => {
+    const ep = new LocalEndpoint({ clock: () => 0, principalId: 'tester' })
+    ep.conn.initialized = true
+    ep.conn.authKind = 'local'
+    ep.conn.credentialKind = 'local'
+    negotiateReferenceFolders(ep.conn, binding)
+    registerWorkspaceFiles(
+      ep,
+      {
+        referenceFoldersBinding: () => binding,
+        registry: {
+          get: (id) => {
+            const session = sessions.get(id)
+            return session ? { session } : undefined
+          },
+          require: (id) => {
+            const found = sessions.get(id)
+            if (!found) throw new Error('Unknown test session')
+            return { session: found }
+          },
         },
       },
-    },
-    () => {},
-  )
+      (method) => {
+        if (denyCancel && method === 'session.references.cancel') throw rpcError('CAPABILITY_DENIED')
+      },
+    )
+    return ep
+  }
+  const ep = connect()
+  const other = connect()
   const request = (id: number, method: string, params: unknown) => ({
     jsonrpc: '2.0' as const,
     id,
     method,
     params,
   })
-  const one = ep.handle(
-    request(1, '_agnes/v1/session.references.searchCancelable', {
-      sessionId: 'one',
-      query: '',
-      includeFolders: true,
-      requestId: 'same',
-    }),
+  const searchMethod = '_agnes/v1/session.references.searchCancelable'
+  const cancelMethod = '_agnes/v1/session.references.cancel'
+  const cancelParams = { sessionId: 'one', requestId: 'same\0read' }
+  const one = ep.handle(request(1, searchMethod, { ...cancelParams, query: '', includeFolders: true }))
+  const two = ep.handle(request(2, searchMethod, { sessionId: 'one\0same', query: 'two', requestId: 'read' }))
+  const sibling = ep.handle(
+    request(3, searchMethod, { ...cancelParams, query: 'sibling', requestId: 'other' }),
   )
-  const two = ep.handle(
-    request(2, '_agnes/v1/session.references.searchCancelable', {
-      sessionId: 'two',
-      query: 'x',
-      requestId: 'same',
-    }),
-  )
-  await vi.waitFor(() => expect(signals.size).toBe(2))
-  const cancelParams = { sessionId: 'one', requestId: 'same' }
+  const otherSearch = other.handle(request(1, searchMethod, { ...cancelParams, query: 'other connection' }))
+  expect.soft(signals.size).toBe(4)
   const cancelRead = (id: number, params: unknown) =>
     ep.handle(request(id, '_agnes/v1/session.read.cancel', params))
-  await expect(cancelRead(3, cancelParams)).resolves.toMatchObject({
+  await expect(cancelRead(4, cancelParams)).resolves.toMatchObject({
     error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
   })
-  await expect(cancelRead(4, { ...cancelParams, requestId: 'r'.repeat(129) })).resolves.toMatchObject({
+  await expect(cancelRead(5, { ...cancelParams, requestId: 'r'.repeat(129) })).resolves.toMatchObject({
     error: { message: 'INVALID_PARAMS' },
   })
-  await expect(cancelRead(5, { ...cancelParams, runId: 'same' })).resolves.toMatchObject({
+  await expect(cancelRead(6, { ...cancelParams, runId: 'same' })).resolves.toMatchObject({
     error: { message: 'INVALID_PARAMS' },
   })
   expect(signals.get('one')?.aborted).toBe(false)
-  expect(signals.get('two')?.aborted).toBe(false)
   expect(listings).toEqual([])
-  await expect(
-    ep.handle(request(6, '_agnes/v1/session.references.cancel', cancelParams)),
-  ).resolves.toHaveProperty('result', {})
+  denyCancel = true
+  await expect(ep.handle(request(7, cancelMethod, cancelParams))).resolves.toMatchObject(deniedRead)
+  expect(signals.get('one')?.aborted).toBe(false)
+  denyCancel = false
+  await expect(ep.handle(request(8, cancelMethod, cancelParams))).resolves.toHaveProperty('result', {})
   expect(signals.get('one')?.aborted).toBe(true)
-  expect(signals.get('two')?.aborted).toBe(false)
   replies.get('one')?.({
     items: [],
     truncated: false,
     folders: { paths: ['never-returned'], truncated: false },
   })
-  replies.get('two')?.({ items: [], truncated: false })
-  await expect(one).resolves.toHaveProperty('error')
-  await expect(two).resolves.toHaveProperty('result', { items: [], truncated: false })
+  await expect.soft(one).resolves.toMatchObject(cancelledRead)
+  for (const [key, reply] of [
+    ['two', two],
+    ['sibling', sibling],
+    ['other connection', otherSearch],
+  ] as const) {
+    expect.soft(signals.get(key)?.aborted).toBe(false)
+    replies.get(key)?.({ items: [], truncated: false })
+    await expect.soft(reply).resolves.toHaveProperty('result', { items: [], truncated: false })
+  }
   await expect(
-    ep.handle(request(7, '_agnes/v1/session.workspace.browse', { sessionId: 'one', path: 'src' })),
+    ep.handle(request(9, '_agnes/v1/session.workspace.browse', { sessionId: 'one', path: 'src' })),
   ).resolves.toMatchObject({ result: { path: 'src', revision: 'test', entries: [] } })
   await expect(
-    ep.handle(request(8, '_agnes/v1/session.workspace.list', { sessionId: 'one', path: 'src' })),
+    ep.handle(request(10, '_agnes/v1/session.workspace.list', { sessionId: 'one', path: 'src' })),
   ).resolves.toMatchObject({ result: { path: 'src', revision: 'test', entries: [] } })
   expect(listings).toEqual([
     { operation: 'list', path: 'src', browse: true },
@@ -593,14 +602,140 @@ it('cancels only the matching session reference request', async () => {
   ])
 
   const disconnected = ep.handle(
-    request(9, '_agnes/v1/session.references.search', { sessionId: 'two', query: '', includeFolders: true }),
+    request(11, '_agnes/v1/session.references.search', { sessionId: 'one', query: '', includeFolders: true }),
   )
-  await ep.close()
-  expect(signals.get('two')?.aborted).toBe(true)
-  replies.get('two')?.({
+  await Promise.all([ep.close(), other.close()])
+  expect(signals.get('one')?.aborted).toBe(true)
+  replies.get('one')?.({
     items: [],
     truncated: false,
     folders: { paths: ['never-returned'], truncated: false },
   })
   await expect(disconnected).resolves.toHaveProperty('error')
 })
+
+function referenceSearchRpc(includeFolders: boolean) {
+  const ep = new LocalEndpoint({ clock: () => 0, principalId: 'owner' })
+  ep.conn.initialized = true
+  const binding = Symbol()
+  negotiateReferenceFolders(ep.conn, binding)
+  const result = {
+    items: [],
+    truncated: false,
+    ...(includeFolders ? { folders: { paths: ['src/lib'], truncated: false } } : {}),
+  }
+  const work: Array<{ signal: AbortSignal; complete: () => void; reject: (error: unknown) => void }> = []
+  const session = {
+    referenceFoldersBinding: binding,
+    references: (_operation: string, _query: unknown, signal: AbortSignal) =>
+      new Promise((resolve, reject) => work.push({ signal, complete: () => resolve(result), reject })),
+  } as unknown as HostSession
+  const entry = () => ({ session })
+  registerWorkspaceFiles(
+    ep,
+    { registry: { require: entry, get: entry }, referenceFoldersBinding: () => binding },
+    () => {},
+  )
+  let id = 0
+  const key = { sessionId: 'owned', requestId: 'ref' }
+  const rpc = (method: string, params: object) => ep.handle({ jsonrpc: '2.0', id: ++id, method, params })
+  return {
+    result,
+    search: () =>
+      rpc('_agnes/v1/session.references.searchCancelable', {
+        ...key,
+        query: 'file src/',
+        ...(includeFolders ? { includeFolders: true } : {}),
+      }),
+    cancel: () => rpc('_agnes/v1/session.references.cancel', key),
+    pending: () => {
+      const request = work.at(-1)
+      if (!request) throw new Error('Expected an in-flight reference search')
+      return request
+    },
+    close: () => ep.close(),
+  }
+}
+
+it.each([
+  [false, 'success'],
+  [false, 'error'],
+  [true, 'success'],
+  [true, 'error'],
+] as const)('cancels with folders=%s before late %s and releases the id', async (folders, late) => {
+  const f = referenceSearchRpc(folders)
+  try {
+    const search = f.search()
+    const original = f.pending()
+    await expect(f.cancel()).resolves.toHaveProperty('result', {})
+    await expect(f.cancel()).resolves.toHaveProperty('result', {})
+    const beforeWorkerReply = await Promise.race([search, new Promise((resolve) => setImmediate(resolve))])
+    expect.soft(beforeWorkerReply).toMatchObject(cancelledRead)
+    expect.soft(original.signal.reason).toMatchObject(cancelledRead.error)
+
+    const retry = f.search()
+    const replacement = f.pending()
+    if (late === 'success') original.complete()
+    else original.reject(new Error('worker cancelled the reference search'))
+    await expect.soft(search).resolves.toMatchObject(cancelledRead)
+    expect.soft(replacement.signal.aborted).toBe(false)
+    const cancelRetry = f.cancel()
+    replacement.complete()
+    await expect(cancelRetry).resolves.toHaveProperty('result', {})
+    await expect.soft(retry).resolves.toMatchObject(cancelledRead)
+
+    const fresh = f.search()
+    f.pending().complete()
+    await expect(fresh).resolves.toHaveProperty('result', f.result)
+  } finally {
+    await f.close()
+  }
+})
+
+it.each([false, true])(
+  'preserves results and refusals that precede cancellation with folders=%s',
+  async (folders) => {
+    const f = referenceSearchRpc(folders)
+    const internal = { error: { message: 'INTERNAL_ERROR', data: { code: 'INTERNAL' } } }
+    const refused = { error: { message: 'SEMANTIC_REJECTED', data: { code: 'WORKSPACE_PATH_DENIED' } } }
+    try {
+      const completed = f.search()
+      f.pending().complete()
+      await expect(f.cancel()).resolves.toHaveProperty('result', {})
+      await expect.soft(completed).resolves.toHaveProperty('result', f.result)
+      for (const [cause, expected] of [
+        [rpcError('SEMANTIC_REJECTED', { code: 'WORKSPACE_PATH_DENIED' }), refused],
+        [new Error('worker reference search failed'), internal],
+      ] as const) {
+        const failed = f.search()
+        const worker = f.pending()
+        worker.reject(cause)
+        await expect(f.cancel()).resolves.toHaveProperty('result', {})
+        await expect.soft(failed).resolves.toMatchObject(expected)
+        expect.soft(worker.signal.aborted).toBe(false)
+      }
+
+      const deadline = new AbortController()
+      const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+      const timedOut = f.search()
+      expect.soft(timeout).toHaveBeenCalledWith(10_000)
+      timeout.mockRestore()
+      const worker = f.pending()
+      const timeoutError = new DOMException('Reference search timed out', 'TimeoutError')
+      deadline.abort(timeoutError)
+      await expect(f.cancel()).resolves.toHaveProperty('result', {})
+      expect(worker.signal.reason).toBe(timeoutError)
+      worker.reject(timeoutError)
+      await expect(timedOut).resolves.toMatchObject(internal)
+
+      const disconnected = f.search()
+      const disconnectedWorker = f.pending()
+      await f.close()
+      expect(disconnectedWorker.signal.aborted).toBe(true)
+      disconnectedWorker.reject(disconnectedWorker.signal.reason)
+      await expect(disconnected).resolves.toHaveProperty('error.message', 'INTERNAL_ERROR')
+    } finally {
+      await f.close()
+    }
+  },
+)

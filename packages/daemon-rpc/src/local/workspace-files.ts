@@ -1,5 +1,11 @@
-import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import { fileReferenceBrowse, rpcError, type SessionReferenceSearchParams } from '@agnes/protocol'
+import type { CallContext, ConnectionState, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import {
+  fileReferenceBrowse,
+  rpcError,
+  type SessionReferenceCancelParams,
+  type SessionReferenceSearchCancelableParams,
+  type SessionReferenceSearchParams,
+} from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences, requireReferenceFolders } from './references.js'
 import {
@@ -25,11 +31,11 @@ export function registerWorkspaceFiles(
   cx: SessionSource,
   requireOwner: (method: string, sessionId: string, call: CallContext) => void,
 ): void {
-  const active = new WeakMap<object, Map<string, AbortController>>()
+  const active = new WeakMap<ConnectionState, Map<string, Map<string, AbortController>>>()
   for (const cancellable of [false, true]) {
     const method = cancellable ? 'session.references.searchCancelable' : 'session.references.search'
     ep.register(`_agnes/v1/${method}`, async (params, call) => {
-      const p = params as SessionReferenceSearchParams & { requestId?: string }
+      const p = params as SessionReferenceSearchParams
       requireOwner(method, p.sessionId, call)
       const folders = p.includeFolders === true
       if (folders) {
@@ -40,17 +46,18 @@ export function registerWorkspaceFiles(
       const session = cx.registry.require(p.sessionId).session
       const binding = folders ? cx.referenceFoldersBinding?.() : undefined
       if (folders) requireReferenceFolders(call.conn, session, binding)
-      const search = async (signal: AbortSignal) => {
-        if (!folders) return callReferences(session, 'search', p.query, signal)
-        signal.throwIfAborted()
+      const search = async (explicitCancel?: AbortSignal) => {
+        if (!folders) return callReferences(session, 'search', p.query, call.signal, explicitCancel)
+        call.signal.throwIfAborted()
         const result = await callReferences(
           session,
           'search',
           { query: p.query, includeFolders: true },
-          signal,
+          call.signal,
+          explicitCancel,
         )
         const verify = () => {
-          signal.throwIfAborted()
+          call.signal.throwIfAborted()
           requireOwner(method, p.sessionId, call)
           requireOwner('session.workspace.browse', p.sessionId, call)
           if (
@@ -66,27 +73,29 @@ export function registerWorkspaceFiles(
         call.beforeRespond?.(verify)
         return result
       }
-      if (!cancellable) return search(call.signal)
-      let requests = active.get(call.conn)
-      if (!requests) {
-        requests = new Map()
-        active.set(call.conn, requests)
-      }
-      const key = `${p.sessionId}\0${p.requestId}`
-      if (requests.has(key)) throw new Error('Duplicate reference request id')
+      if (!cancellable) return search()
+      const { sessionId, requestId } = params as SessionReferenceSearchCancelableParams
+      const sessions = active.get(call.conn) ?? new Map<string, Map<string, AbortController>>()
+      const requests = sessions.get(sessionId) ?? new Map<string, AbortController>()
+      if (requests.has(requestId)) throw new Error('Duplicate reference request id')
       const controller = new AbortController()
-      requests.set(key, controller)
+      active.set(call.conn, sessions)
+      sessions.set(sessionId, requests)
+      requests.set(requestId, controller)
       try {
-        return await search(AbortSignal.any([call.signal, controller.signal]))
+        return await search(controller.signal)
       } finally {
-        requests.delete(key)
+        requests.delete(requestId)
+        if (requests.size === 0) sessions.delete(sessionId)
+        if (sessions.size === 0) active.delete(call.conn)
       }
     })
   }
   ep.register('_agnes/v1/session.references.cancel', async (params, call) => {
-    const p = params as { sessionId: string; requestId: string }
-    requireOwner('session.references.cancel', p.sessionId, call)
-    active.get(call.conn)?.get(`${p.sessionId}\0${p.requestId}`)?.abort()
+    const { sessionId, requestId } = params as SessionReferenceCancelParams
+    requireOwner('session.references.cancel', sessionId, call)
+    const request = active.get(call.conn)?.get(sessionId)?.get(requestId)
+    request?.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     return {}
   })
   const cancellableBrowse = registerWorkspaceBrowseCancellation(ep, cx, requireOwner)

@@ -182,6 +182,8 @@ The daemon advertises this capability when its shared session worker is ready an
 
 For a combined request, the daemon checks ownership for both search and workspace browsing, then rechecks both before releasing results. The response is bound to the session and worker authorized for the request. A request without matching negotiation can fail with `SEMANTIC_REJECTED` and `data.code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE'`. After a worker replacement, initialize a new connection to negotiate support again. Treat a missing `folders` field as a protocol failure. Surface refusals, cancellations and connection failures directly.
 
+To cancel a `session.references.searchCancelable` request, send `_agnes/v1/session.references.cancel` with `{ sessionId, requestId }`. The daemon checks session ownership for the cancel request and matches the search on the same connection and session. Use a fresh `requestId` for each search. If an explicit cancel wins, the search returns `SEMANTIC_REJECTED` with `data.code` `SESSION_READ_CANCELLED` without waiting for the worker to finish. This applies to ordinary results and to searches with `includeFolders: true`. The cancel call itself returns `{}`, including when no matching search is active. A late cancel leaves the earlier result, refusal, or failure in effect.
+
 ## Session read cancellation
 
 `initialize` advertises `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation: ['session.workspace.browse']` when the admitted business worker supports cancelling workspace browse. The capability is bound to that connection and worker. The daemon lists `_agnes/v1/session.read.cancel` in `apis.list` while that negotiation is current.

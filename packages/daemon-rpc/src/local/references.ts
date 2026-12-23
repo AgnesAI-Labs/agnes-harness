@@ -38,17 +38,62 @@ export function requireReferenceFolders(
     throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' })
 }
 
+function waitForExplicitReferenceCancel(
+  start: (signal: AbortSignal) => Promise<unknown>,
+  lifetime: AbortSignal,
+  explicitCancel: AbortSignal,
+): Promise<unknown> {
+  const controller = new AbortController()
+  const signal = AbortSignal.any([lifetime, controller.signal])
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (settle: () => void) => {
+      if (settled) return
+      settled = true
+      explicitCancel.removeEventListener('abort', cancel)
+      settle()
+    }
+    const cancel = () => {
+      if (lifetime.aborted) return
+      const reason = explicitCancel.reason
+      // Compete with the worker promise at the same microtask boundary. Settle this wait
+      // before aborting the worker so its abort response cannot change the chosen outcome.
+      queueMicrotask(() =>
+        finish(() => {
+          reject(reason)
+          controller.abort(reason)
+        }),
+      )
+    }
+    explicitCancel.addEventListener('abort', cancel, { once: true })
+    try {
+      void start(signal).then(
+        (result) => finish(() => resolve(result)),
+        (error) => finish(() => reject(error)),
+      )
+    } catch (error) {
+      queueMicrotask(() => finish(() => reject(error)))
+    }
+  })
+}
+
 export async function callReferences(
   session: HostSession,
   operation: 'search' | 'resolve',
   input: ReferenceInput,
   signal?: AbortSignal,
+  explicitCancel?: AbortSignal,
 ): Promise<unknown> {
   const remote = session as unknown as RemoteReferences
   const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : undefined
-  const result = remote.references
-    ? remote.references(operation, input, bounded)
-    : sessionReferences(session, operation, input, bounded)
+  const start = (requestSignal?: AbortSignal) =>
+    remote.references
+      ? remote.references(operation, input, requestSignal)
+      : sessionReferences(session, operation, input, requestSignal)
+  const result =
+    bounded && explicitCancel
+      ? waitForExplicitReferenceCancel(start, bounded, explicitCancel)
+      : start(bounded)
   if (typeof input === 'string' || Array.isArray(input)) return result
   const combined = await result
   bounded?.throwIfAborted()
