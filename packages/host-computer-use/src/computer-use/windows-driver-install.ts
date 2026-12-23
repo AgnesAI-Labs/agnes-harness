@@ -11,6 +11,7 @@ import {
   windowsWritePrivateFile,
 } from '@agnes/system-node'
 import { checkDriverPreparation } from './dispatch-authorization.js'
+import { matchesDriverLockRecord } from './driver-install-lock-private.js'
 import { type ComputerUseDriverLock, inspectComputerUseDriverLock } from './driver-lock.js'
 import { connectComputerUseDriver } from './fake/connection.js'
 import {
@@ -490,14 +491,7 @@ function driverRecord(
 }
 
 function matchesLock(value: WindowsComputerUseDriverRecord, lock: ComputerUseDriverLock): boolean {
-  const artifact = selectedArtifact(lock)
-  return (
-    artifact !== undefined &&
-    value.version === lock.source.tag.slice('cua-driver-rs-v'.length) &&
-    value.sourceTag === lock.source.tag &&
-    value.sourceCommit === lock.source.commit &&
-    value.archiveSha256 === artifact.sha256
-  )
+  return matchesDriverLockRecord(value, lock, selectedArtifact(lock))
 }
 
 export async function probeWindowsComputerUseDriverHealth(

@@ -15,6 +15,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createPlatform } from '@agnes/host-infrastructure/adapters/platform'
 import { createPrivateDirectorySync, createPrivateFileSync } from '@agnes/system-node'
 import { checkDriverPreparation } from './dispatch-authorization.js'
+import { matchesDriverLockRecord } from './driver-install-lock-private.js'
 import { type ComputerUseDriverLock, inspectComputerUseDriverLock } from './driver-lock.js'
 import {
   assertComputerUseCoreHealth,
@@ -191,14 +192,7 @@ function selectedArtifact(lock: ComputerUseDriverLock) {
 }
 
 function matchesLock(value: LinuxComputerUseDriverRecord, lock: ComputerUseDriverLock): boolean {
-  const artifact = selectedArtifact(lock)
-  return (
-    artifact !== undefined &&
-    value.version === lock.source.tag.slice('cua-driver-rs-v'.length) &&
-    value.sourceTag === lock.source.tag &&
-    value.sourceCommit === lock.source.commit &&
-    value.archiveSha256 === artifact.sha256
-  )
+  return matchesDriverLockRecord(value, lock, selectedArtifact(lock))
 }
 
 function writeSnapshot(root: string, value: LinuxComputerUseDriverRecord, lock: ComputerUseDriverLock): void {
