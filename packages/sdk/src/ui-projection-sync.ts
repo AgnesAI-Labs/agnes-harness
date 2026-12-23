@@ -11,6 +11,7 @@ import type {
 import type { Client } from './client.js'
 import type { Disposer } from './events.js'
 import type { LedgerEvent, Session, UIOpeningOptions } from './session.js'
+import { waitForUIOpeningDrain } from './session-reads.js'
 
 export const REPROJECT_DEBOUNCE_MS = 50
 export const OPENING_RETRY_MS = 500
@@ -282,6 +283,8 @@ export class UIProjectionSync {
   private iterator?: AsyncIterator<LedgerEvent>
   private timer: ReturnType<typeof setTimeout> | undefined
   private openingRetry: ReturnType<typeof setTimeout> | undefined
+  private openingController: AbortController | undefined
+  private openingDrain: Promise<void> | undefined
   private pendingUpto: number | undefined
   private forced = false
   private urgent = false
@@ -337,14 +340,15 @@ export class UIProjectionSync {
       for (;;) {
         if (this.gated) await new Promise<void>((resolve) => this.connectionWaiters.push(resolve))
         if (this.stopped) return
-        const opened = await this.exclusive(() => this.open())
+        const epoch = this.connectionEpoch
+        const opened = await this.exclusive(() => this.open(epoch))
+        if (this.stopped) return
+        if (epoch !== this.connectionEpoch) continue
         if (opened.ok) {
           this.subscribe()
           return
         }
-        if (this.stopped) return
-        // The connection went away while the first opening was out: wait for it and open again,
-        // so start() settles only once there is a window or a real refusal.
+        // A superseded opening leaves start() waiting for a window or a real refusal.
         if (!('error' in opened)) continue
         // Attaching without an opening cut would resume from the journal/zero and recreate the full
         // history replay this class exists to avoid. Keep the shell usable after a transient
@@ -388,6 +392,7 @@ export class UIProjectionSync {
     this.clearTimers()
     this.invalidateBaseline()
     this.forced = true
+    this.openingController?.abort()
   }
 
   private ungate(): void {
@@ -396,28 +401,29 @@ export class UIProjectionSync {
     for (const resolve of this.connectionWaiters.splice(0)) resolve()
     // A start() still in progress opens by itself.
     if (this.starting) return
-    void this.exclusive(() => this.reopen()).then((opened) => {
-      if (opened && !this.iterator) this.subscribe()
-    })
+    void this.resync()
   }
 
   private exclusive<T>(job: () => Promise<T>): Promise<T> {
     // An idle queue runs the job right away, so a request goes out in the same tick as its trigger.
     const idle = this.jobs === 0
     this.jobs += 1
-    const execute = async () => {
-      try {
-        return await job()
-      } finally {
-        this.jobs -= 1
-        this.schedule()
-      }
+    const previous = this.tail
+    let release!: () => void
+    this.tail = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const run = idle ? job() : previous.then(job)
+    const finish = async () => {
+      // The caller can stop waiting while the RPC still holds the projection slot.
+      const drain = this.openingDrain
+      this.openingDrain = undefined
+      if (drain) await drain
+      this.jobs -= 1
+      release()
+      this.schedule()
     }
-    const run = idle ? execute() : this.tail.then(execute)
-    this.tail = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    void run.then(finish, finish)
     return run
   }
 
@@ -444,11 +450,13 @@ export class UIProjectionSync {
 
   private scheduleOpeningRetry(): void {
     if (this.stopped || this.gated || this.baselineValid || this.openingRetry) return
+    const epoch = this.connectionEpoch
     this.openingRetry = setTimeout(() => {
       this.openingRetry = undefined
-      void this.exclusive(() => this.open()).then((opened) => {
+      void this.exclusive(() => this.open(epoch)).then((opened) => {
+        if (epoch !== this.connectionEpoch) return
         if (opened.ok) this.subscribe()
-        else this.scheduleOpeningRetry()
+        else if ('error' in opened) this.scheduleOpeningRetry()
       })
     }, OPENING_RETRY_MS)
   }
@@ -506,7 +514,7 @@ export class UIProjectionSync {
     }
     if (this.pendingUpto === undefined && !this.forced) return
     if (!this.baselineValid) {
-      this.scheduleOpeningRetry()
+      if (!this.starting) this.scheduleOpeningRetry()
       return
     }
     const remaining = REPROJECT_DEBOUNCE_MS - (Date.now() - this.lastProjectAt)
@@ -564,23 +572,33 @@ export class UIProjectionSync {
     this.install(timeline, 'opening')
   }
 
-  private async open(): Promise<OpenResult> {
-    const epoch = this.connectionEpoch
+  private async open(epoch: number): Promise<OpenResult> {
+    if (this.stopped || this.gated || epoch !== this.connectionEpoch) return { ok: false }
+    if (this.baselineValid) return { ok: true }
+    const controller = new AbortController()
+    const { signal } = controller
+    this.openingController = controller
     this.lastProjectAt = Date.now()
     this.forced = false
     const bounds = this.options.opening ?? {}
     try {
-      const result = await this.session.projectUIOpening({
-        surface: this.surface,
-        ...(bounds.maxNodes === undefined ? {} : { maxNodes: bounds.maxNodes }),
-        ...(bounds.maxBytes === undefined ? {} : { maxBytes: bounds.maxBytes }),
-      })
-      if (this.stopped || epoch !== this.connectionEpoch) return { ok: false }
+      const opening = this.session.projectUIOpening(
+        {
+          surface: this.surface,
+          ...(bounds.maxNodes === undefined ? {} : { maxNodes: bounds.maxNodes }),
+          ...(bounds.maxBytes === undefined ? {} : { maxBytes: bounds.maxBytes }),
+        },
+        { signal },
+      )
+      this.openingDrain = waitForUIOpeningDrain(opening)
+      const result = await opening
+      if (signal.aborted) return { ok: false }
       this.installOpening(result)
-      return { ok: true }
+      return { ok: !signal.aborted }
     } catch (error) {
-      if (this.stopped || epoch !== this.connectionEpoch) return { ok: false }
-      return { ok: false, error }
+      return signal.aborted ? { ok: false } : { ok: false, error }
+    } finally {
+      this.openingController = undefined
     }
   }
 
@@ -592,14 +610,16 @@ export class UIProjectionSync {
     this.deferred.clear()
   }
 
-  private async reopen(): Promise<boolean> {
+  private async reopen(epoch = this.connectionEpoch): Promise<boolean> {
+    if (this.stopped || this.gated || epoch !== this.connectionEpoch) return false
     this.invalidateBaseline()
-    const opened = await this.open()
-    if (!opened.ok) this.scheduleOpeningRetry()
+    const opened = await this.open(epoch)
+    if ('error' in opened && epoch === this.connectionEpoch) this.scheduleOpeningRetry()
     return opened.ok
   }
 
   private async project(): Promise<void> {
+    if (this.stopped || this.gated) return
     if (!this.current || !this.window || !this.baselineValid) {
       this.scheduleOpeningRetry()
       return
@@ -649,7 +669,7 @@ export class UIProjectionSync {
       else {
         this.sink.error(error)
         // The changes the failed request was for are still unseen; ask again after a pause.
-        if (!this.patchRetry)
+        if (!this.stopped && epoch === this.connectionEpoch && !this.patchRetry)
           this.patchRetry = setTimeout(() => {
             this.patchRetry = undefined
             this.refresh()
@@ -761,13 +781,17 @@ export class UIProjectionSync {
       this.invalidateBaseline()
       return
     }
-    const opened = await this.exclusive(() => this.reopen())
-    if (opened && !this.iterator) this.subscribe()
+    const epoch = this.connectionEpoch
+    // Keep invalidation in the queue so earlier patch and history jobs still run in order.
+    this.openingController?.abort()
+    const opened = await this.exclusive(() => this.reopen(epoch))
+    if (opened && epoch === this.connectionEpoch) this.subscribe()
   }
 
   async stop(): Promise<void> {
     if (this.stopped) return
     this.stopped = true
+    this.openingController?.abort()
     this.clearTimers()
     this.historyEpoch += 1
     for (const dispose of this.disposers.splice(0)) dispose()

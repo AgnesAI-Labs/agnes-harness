@@ -1,16 +1,17 @@
-import type {
-  UIHistoryPage,
-  UINode,
-  UIOpeningResult,
-  UIProjectionUpdate,
-  UITimeline,
-  UITimelinePatch,
+import {
+  META_KEY,
+  type UIHistoryPage,
+  type UINode,
+  type UIOpeningResult,
+  type UIProjectionUpdate,
+  type UITimeline,
+  type UITimelinePatch,
 } from '@agnes/protocol'
 import * as node from '@agnes/sdk'
 import * as browser from '@agnes/sdk/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Emitter } from '../src/events.js'
-import type { LedgerEvent } from '../src/session.js'
+import type { LedgerEvent, Session } from '../src/session.js'
 import {
   applyUITimelinePatch,
   applyWindowedUITimelinePatch,
@@ -18,6 +19,7 @@ import {
   UIProjectionSync,
   type UIProjectionSyncOptions,
 } from '../src/ui-projection-sync.js'
+import { fakeEndpoint, flush } from './helpers/fake-endpoint.js'
 
 afterEach(() => vi.useRealTimers())
 
@@ -244,6 +246,23 @@ function open(upto: number, nodes: UINode[], history?: UIOpeningResult['history'
   } as UIOpeningResult
 }
 
+type OpeningArgs = Parameters<Session['projectUIOpening']>
+
+function deferOpening() {
+  let resolve!: (value: UIOpeningResult) => void
+  const result = new Promise<UIOpeningResult>((done) => {
+    resolve = done
+  })
+  return { result, resolve }
+}
+
+function waitForOpeningAbort(...[, request]: OpeningArgs): Promise<UIOpeningResult> {
+  const signal = request?.signal
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+}
+
 function harness(options: UIProjectionSyncOptions = {}, opening: UIOpeningResult = open(0, [])) {
   let receive: ((value: IteratorResult<LedgerEvent>) => void) | undefined
   const iterator = {
@@ -254,7 +273,7 @@ function harness(options: UIProjectionSyncOptions = {}, opening: UIOpeningResult
     return: vi.fn(async () => ({ done: true, value: undefined }) as IteratorResult<LedgerEvent>),
   }
   const projectUIOpening = vi.fn(
-    async (_opts?: unknown): Promise<UIOpeningResult> => structuredClone(opening),
+    async (..._args: OpeningArgs): Promise<UIOpeningResult> => structuredClone(opening),
   )
   const projectUIHistory = vi.fn(async (_cursor?: unknown, _opts?: unknown): Promise<UIHistoryPage> => {
     throw new Error('no history')
@@ -315,7 +334,10 @@ describe('UIProjectionSync options', () => {
       open(4, [text('a', 4)], { hasEarlier: true, startIndex: 3, totalNodes: 4, cursor: 'c' as never }),
     )
     await h.sync.start()
-    expect(h.projectUIOpening).toHaveBeenCalledWith({ surface: 'web', maxNodes: 500, maxBytes: 2_097_152 })
+    expect(h.projectUIOpening).toHaveBeenCalledWith(
+      { surface: 'web', maxNodes: 500, maxBytes: 2_097_152 },
+      { signal: expect.any(AbortSignal) },
+    )
     await h.emit({ seq: 5 })
     await vi.advanceTimersByTimeAsync(50)
     expect(h.projectUIPatch).toHaveBeenLastCalledWith(4, undefined, { surface: 'web' })
@@ -588,20 +610,14 @@ describe('UIProjectionSync review fixes', () => {
     vi.useFakeTimers()
     const conn = connection()
     const h = harness({ connection: conn, openingFailure: 'reject' }, open(2, [text('a', 1)]))
-    let answer!: (value: UIOpeningResult) => void
-    h.projectUIOpening.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve
-        }),
-    )
+    h.projectUIOpening.mockImplementationOnce(waitForOpeningAbort)
     let settled = false
     const started = h.sync.start().then(() => {
       settled = true
     })
     await vi.advanceTimersByTimeAsync(0)
     conn.drop()
-    answer(open(1, []))
+    expect(h.projectUIOpening.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
     await vi.advanceTimersByTimeAsync(1000)
     expect(settled).toBe(false)
     expect(h.sink.timeline).not.toHaveBeenCalled()
@@ -609,8 +625,137 @@ describe('UIProjectionSync review fixes', () => {
     await started
     expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
     expect(h.sink.timeline).toHaveBeenCalledTimes(1)
-    expect(h.events).toHaveBeenCalledTimes(1)
+    expect(h.events).toHaveBeenCalledExactlyOnceWith({ cursor: { fromSeq: 2, generation: 1 } })
+    expect(h.sink.error).not.toHaveBeenCalled()
     await h.sync.stop()
+  })
+
+  it('keeps a legacy reopen in the queue and patches from the latest connection opening', async () => {
+    vi.useFakeTimers()
+    const conn = connection()
+    const h = harness({ connection: conn })
+    await h.sync.start()
+    const pending = deferOpening()
+    h.projectUIOpening
+      .mockImplementationOnce(() => pending.result)
+      .mockResolvedValueOnce(open(4, [text('tail', 4)]))
+    const stale = h.sync.resync()
+    for (let i = 0; i < 2; i++) {
+      conn.drop()
+      conn.restore()
+    }
+    expect(h.projectUIOpening.mock.calls[1]?.[1]?.signal?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS)
+    expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
+    expect(h.projectUIPatch).not.toHaveBeenCalled()
+    pending.resolve(open(3, [text('stale', 3)]))
+    await stale
+    await vi.advanceTimersByTimeAsync(0)
+    h.projectUIPatch.mockResolvedValueOnce({ kind: 'patch', patch: patchOf(4, 5, 1, []) })
+    await h.emit({ seq: 5, type: 'turn/end' })
+    await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
+    expect(h.projectUIPatch).toHaveBeenCalledExactlyOnceWith(4, undefined, { surface: 'tui' })
+    expect(h.projectUIOpening).toHaveBeenCalledTimes(3)
+    expect(h.sink.timeline.mock.calls.map(([value]) => value.upto)).toEqual([0, 4, 5])
+    expect(h.sink.error).not.toHaveBeenCalled()
+    await h.sync.stop()
+  })
+
+  it.each([
+    ['subscribes from the replacement opening', false],
+    ['skips the queued opening after stop', true],
+  ] as const)('supersedes the first opening during resync and %s', async (_name, stop) => {
+    vi.useFakeTimers()
+    const h = harness({}, open(2, []))
+    const pending = deferOpening()
+    h.projectUIOpening.mockImplementationOnce(() => pending.result)
+    const started = h.sync.start()
+    const resync = h.sync.resync()
+    expect(h.projectUIOpening.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    if (stop) await h.sync.stop()
+    pending.resolve(open(1, []))
+    await Promise.all([started, resync])
+    await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
+    expect(h.sink.error).not.toHaveBeenCalled()
+    expect(h.projectUIOpening).toHaveBeenCalledTimes(stop ? 1 : 2)
+    expect(h.sink.timeline.mock.calls.map(([value]) => value.upto)).toEqual(stop ? [] : [2])
+    if (stop) expect(h.events).not.toHaveBeenCalled()
+    else expect(h.events).toHaveBeenCalledExactlyOnceWith({ cursor: { fromSeq: 2, generation: 1 } })
+    await h.sync.stop()
+  })
+
+  it('ignores old opening completions across an A to B to A switch', async () => {
+    vi.useFakeTimers()
+    const a = harness()
+    const b = harness()
+    const nextA = harness({}, open(4, [text('current', 4)]))
+    const pendingA = deferOpening()
+    a.projectUIOpening.mockImplementationOnce(() => pendingA.result)
+    b.projectUIOpening.mockImplementationOnce(waitForOpeningAbort)
+    const first = a.sync.start()
+    const middle = b.sync.start()
+    await a.sync.stop()
+    expect(a.projectUIOpening.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+    expect(b.projectUIOpening.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+    await b.sync.stop()
+    await middle
+    await nextA.sync.start()
+    pendingA.resolve(open(2, [text('stale', 2)]))
+    await first
+    await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
+    for (const h of [a, b]) {
+      expect(h.events).not.toHaveBeenCalled()
+      expect(h.sink.timeline).not.toHaveBeenCalled()
+      expect(h.sink.error).not.toHaveBeenCalled()
+    }
+    expect(nextA.events).toHaveBeenCalledExactlyOnceWith({ cursor: { fromSeq: 4, generation: 1 } })
+    await nextA.sync.stop()
+  })
+
+  it('holds the queue after the SDK cancels its local wait and until the remote reply', async () => {
+    const pending = deferOpening()
+    const result = { ...open(2, []), timeline: { ...timeline(2, []), turns: [] } }
+    const project = vi
+      .fn(async (): Promise<UIOpeningResult> => result)
+      .mockImplementationOnce(() => pending.result)
+    const cancel = vi.fn(() => ({}))
+    const remote = fakeEndpoint({
+      initialize: () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          _meta: {
+            [META_KEY]: { sessionReadCancellation: ['session.workspace.browse', 'session.projectUIOpening'] },
+          },
+        },
+      }),
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 2, resolvedProfileHash: null }),
+      '_agnes/v1/session.projectUIOpening': project,
+      '_agnes/v1/session.read.cancel': cancel,
+    })
+    const client = node.createClient({
+      transport: { kind: 'inproc', endpoint: remote.endpoint },
+      journal: node.memoryJournal(),
+      authProviders: { local: () => node.localAuth() },
+    })
+    try {
+      const session = await client.session.attach('s')
+      const h = harness()
+      h.projectUIOpening.mockImplementation(session.projectUIOpening.bind(session))
+      const started = h.sync.start()
+      await flush()
+      const resync = h.sync.resync()
+      await flush()
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(project).toHaveBeenCalledTimes(1)
+      expect(h.events).not.toHaveBeenCalled()
+      pending.resolve({ ...result, timeline: { ...result.timeline, upto: 1 } })
+      await Promise.all([started, resync])
+      expect(project).toHaveBeenCalledTimes(2)
+      expect(h.events).toHaveBeenCalledExactlyOnceWith({ cursor: { fromSeq: 2, generation: 1 } })
+      await h.sync.stop()
+    } finally {
+      await client.close()
+    }
   })
 
   it('retries a patch that failed with an ordinary error', async () => {
