@@ -1212,6 +1212,7 @@ const sidebarPages = createSidebarPagination(
   },
   (error) => {
     const failure = error as { code?: number; data?: { code?: string }; message?: string }
+    if (failure.message === 'SESSION_SIDEBAR_PAGE_INVALID') return t('session.error.rpc.other')
     return failure.code === -32601 ||
       failure.data?.code === 'SESSION_SIDEBAR_UNAVAILABLE' ||
       failure.message === 'SESSION_SIDEBAR_UNAVAILABLE'

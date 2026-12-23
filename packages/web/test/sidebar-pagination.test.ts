@@ -50,7 +50,13 @@ function setup(
       }
     },
   )
-  const ui = createSidebarPagination({ groups, list }, changed, () => 'Failed', isLeadingGroup)
+  const ui = createSidebarPagination(
+    { groups, list },
+    changed,
+    (error) =>
+      error instanceof Error && error.message === 'SESSION_SIDEBAR_PAGE_INVALID' ? 'Invalid page' : 'Failed',
+    isLeadingGroup,
+  )
   return {
     ui,
     groups,
@@ -510,7 +516,7 @@ it('opens the created session group without rereading a freshly loaded first pag
   expect(s.ui.snapshot().groups[1]).toMatchObject({ opened: true, loaded: true, loading: false })
 })
 
-it.each(['first page', 'continuation'] as const)(
+it.each(['first page', 'continuation', 'stale cursor'] as const)(
   'keeps expanded rows and retries every page after a failed refresh %s',
   async (failedPage) => {
     const s = setup()
@@ -518,18 +524,29 @@ it.each(['first page', 'continuation'] as const)(
     await s.ui.action('a', 'more')
     const before = s.ui.rows()
     s.revision('v2')
-    if (failedPage === 'continuation') s.list.mockImplementationOnce(s.list.getMockImplementation()!)
-    s.list.mockRejectedValueOnce(new Error('offline'))
+    if (failedPage !== 'first page')
+      s.list.mockResolvedValueOnce({ items: before.slice(0, 5), total: 17, revision: 'v2', next: 'expired' })
+    s.list.mockRejectedValueOnce(
+      failedPage === 'stale cursor'
+        ? { data: { code: 'SESSION_SIDEBAR_CURSOR_STALE' } }
+        : new Error('offline'),
+    )
     await s.ui.refresh()
     expect(s.ui.rows()).toEqual(before)
-    expect(s.ui.snapshot().groups[0]?.error).toBe('Failed')
+    expect(s.ui.snapshot().groups[0]).toMatchObject({
+      error: failedPage === 'stale cursor' ? 'Invalid page' : 'Failed',
+      loading: false,
+      stale: false,
+      next: '10',
+    })
     const pending = deferred<PageSessionMeta>()
-    s.list.mockImplementationOnce(() => pending.promise)
+    s.list.mockClear().mockImplementationOnce(() => pending.promise)
     const retry = s.ui.action('a', 'retry')
     await vi.waitFor(() => expect(s.ui.snapshot().groups[0]?.loading).toBe(true))
     expect(s.ui.rows()).toEqual(before)
     pending.resolve({ items: before.slice(0, 5), total: 17, revision: 'v2', next: '5' })
     await retry
+    expect(s.list.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, '5'])
     expect(s.ui.rows()).toEqual(before)
     expect(s.ui.snapshot().groups[0]).toMatchObject({ next: '10', revision: 'v2', stale: false })
     expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
@@ -687,37 +704,76 @@ it('never expands the chats group by default, only the first workspace', async (
   ])
 })
 
+const rereadPage = (ids: number[], next?: string, revision = 'v2'): PageSessionMeta => ({
+  items: ids.map((id) => row(id)),
+  total: 23,
+  revision,
+  ...(next === undefined ? {} : { next }),
+})
+const rereadPages = () => [
+  rereadPage([100, 0, 1, 2, 3], 'first'),
+  rereadPage([4, 5, 6, 7, 8], 'second'),
+  rereadPage([9, 10, 11, 12, 13], 'third'),
+]
+
 it('rereads an expanded group off-screen and commits the pages in one render', async () => {
-  const lengths: number[] = []
-  let observe = () => {}
-  const s = setup(() => observe())
-  observe = () => lengths.push(s.ui.snapshot().groups[0]?.items.length ?? 0)
+  const renders: PageSessionMeta['items'][] = []
+  const s = setup(() => renders.push(s.ui.rows()))
   await s.ui.refresh()
   await s.ui.action('a', 'more')
   await s.ui.action('a', 'more')
-  expect(s.ui.rows()).toHaveLength(15)
-  // A new session lands in the group: the summary revision changes and every row moves down one.
+  const before = s.ui.rows()
+  expect(before).toHaveLength(15)
   s.revision('v2')
-  s.list.mockImplementation(
-    async (input: { sidebar: { groupId: string }; cursor?: string }): Promise<PageSessionMeta> => {
-      const start = Number(input.cursor ?? 0)
-      return {
-        items: Array.from({ length: Math.min(5, 17 - start) }, (_, i) =>
-          row(100 + start + i, input.sidebar.groupId),
-        ),
-        total: 17,
-        revision: 'v2',
-        ...(start + 5 < 17 ? { next: String(start + 5) } : {}),
-      }
-    },
-  )
-  lengths.length = 0
+  for (const page of rereadPages()) s.list.mockResolvedValueOnce(page)
+  renders.length = 0
   await s.ui.refresh()
-  // The one-page intermediate state never renders: no render shows fewer rows than before.
-  expect(lengths.filter((length) => length < 15)).toEqual([])
-  expect(s.ui.rows()).toHaveLength(15)
-  expect(s.ui.rows()[0]?.sessionId).toBe('a100')
-  expect(s.ui.snapshot().groups[0]).toMatchObject({ total: 17, next: '15', opened: true })
+  const after = s.ui.rows()
+  expect(after).toEqual([row(100), ...before.slice(0, 14)])
+  after.slice(1).forEach((item, index) => {
+    expect(item).toBe(before[index])
+  })
+  for (const items of renders) expect(items).toEqual(items[0]?.sessionId === 'a100' ? after : before)
+  expect(s.ui.snapshot().groups[0]).toMatchObject({ total: 23, next: 'third', opened: true, revision: 'v2' })
+})
+
+it.each([
+  ['duplicate in the first page', 0, rereadPage([100, 0, 1, 2, 0], 'first')],
+  ['duplicate in a continuation', 1, rereadPage([4, 5, 6, 7, 5], 'second')],
+  ['duplicate across pages', 2, rereadPage([9, 10, 11, 12, 100], 'third')],
+  ['repeated cursor', 1, rereadPage([4, 5, 6, 7, 8], 'first')],
+  ['repeated final cursor', 2, rereadPage([9, 10, 11, 12, 13], 'second')],
+  ['looping final cursor', 2, rereadPage([9, 10, 11, 12, 13], 'first')],
+  ['empty first page with a cursor', 0, rereadPage([], 'first')],
+  ['empty continuation with a cursor', 1, rereadPage([], 'second')],
+  ['empty continuation without a cursor', 1, rereadPage([])],
+  ['total change', 1, { ...rereadPage([4, 5, 6, 7, 8], 'second'), total: 19 }],
+  ['revision change', 2, rereadPage([9, 10, 11, 12, 13], 'third', 'v3')],
+] as const)('keeps the expanded group retryable on %s', async (_, index, invalid) => {
+  const s = setup()
+  await s.ui.refresh()
+  await s.ui.action('a', 'more')
+  await s.ui.action('a', 'more')
+  const before = s.ui.rows()
+  s.revision('v2')
+  const pages = rereadPages()
+  pages[index] = invalid
+  for (const page of pages) s.list.mockResolvedValueOnce(page)
+  await s.ui.refresh()
+  const retained = s.ui.snapshot().groups[0]
+  expect(retained).toMatchObject({ error: 'Invalid page', loading: false, stale: false })
+  expect(retained).toMatchObject({ items: before, next: '15', total: 17, revision: 'v1' })
+  s.list.mockReset()
+  for (const page of rereadPages()) s.list.mockResolvedValueOnce(page)
+  await s.ui.action('a', 'retry')
+  expect(s.ui.snapshot().groups[0]).toMatchObject({
+    items: [row(100), ...before.slice(0, 14)],
+    next: 'third',
+    revision: 'v2',
+    stale: false,
+    loading: false,
+  })
+  expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
 })
 
 it.each([14, 9, 0])('removes archived rows when a reread group shrinks to %i rows', async (remaining) => {
