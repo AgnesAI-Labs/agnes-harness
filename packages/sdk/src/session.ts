@@ -82,6 +82,7 @@ import {
   submitCompactAware,
   submitInput,
 } from './submit.js'
+import { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type JobControlInput<P = SessionJobsControlParams> = P extends unknown
   ? Omit<P, 'sessionId' | 'commandId'> & { commandId?: string }
@@ -185,6 +186,7 @@ function checkHistoryPage(
 export class Session {
   private readonly reads: SessionReads
   private readonly stream: SessionEventStream
+  readonly #workspaceReadScope: WorkspaceReadScope
   private readonly enders = new Set<() => void>()
   private cursorDirty = 0
   private cursorTimer: ReturnType<typeof setTimeout> | null = null
@@ -202,7 +204,7 @@ export class Session {
   // durable session is only safe with the workspace supplied by session.new/load; never infer one
   // from process.cwd() in a browser-capable SDK.
   private workspace: string | null
-  private restoring: Promise<void> | null = null
+  private restoring: { epoch: number; promise: Promise<void> } | null = null
   private readonly permission = new PermissionGate()
   withdrawPermission(requestId: string, reason: 'stopped' | 'deadline' | 'detached'): void {
     this.permission.withdraw(requestId, reason)
@@ -220,8 +222,12 @@ export class Session {
     readonly id: string,
     cwd?: string,
   ) {
-    this.reads = new SessionReads(client, () => this)
-    this.stream = new SessionEventStream(client, id)
+    this.#workspaceReadScope = new WorkspaceReadScope(this, () => this.restoring !== null)
+    this.reads = new SessionReads(client, () => this, this.#workspaceReadScope)
+    this.stream = new SessionEventStream(client, id, (attached) => {
+      if (attached) this.#workspaceReadScope.confirmAttachment(this.restoring?.epoch !== this.stream.epoch)
+      else this.#workspaceReadScope.update()
+    })
     this.workspace = cwd || null
   }
 
@@ -232,7 +238,9 @@ export class Session {
 
   /** Called when a later explicit load supplies information an older cached handle lacked. */
   rememberWorkspace(cwd: string): void {
-    if (cwd) this.workspace = cwd
+    if (!cwd || cwd === this.workspace) return
+    this.workspace = cwd
+    this.#workspaceReadScope.update()
   }
 
   get lastSeq(): number {
@@ -323,8 +331,9 @@ export class Session {
   }
 
   detach(): Promise<void> {
+    const detaching = this.stream.detach(() => this.flushCursor())
     this.reads.invalidate()
-    return this.stream.detach(() => this.flushCursor())
+    return detaching
   }
 
   // Reconnect must replay pending writes before resuming the event stream.
@@ -358,7 +367,7 @@ export class Session {
       if (error.code === AGNES_ERRORS.GENERATION_STALE) {
         const generation = Number(error.data.generation)
         if (!Number.isSafeInteger(generation) || generation < 1 || generation < this.generation) throw error
-        this.stream.generation = generation
+        this.stream.setGeneration(generation)
         this.client.emit('generationChanged', { sessionId: this.id, generation })
         this.stream.requireCurrent(epoch)
         if (generation < this.generation) throw error
@@ -385,20 +394,27 @@ export class Session {
 
   /** One load/attach sequence per handle, even if several callers observe the reclaimed worker. */
   private restoreAfterReclaim(): Promise<void> {
-    if (this.restoring) return this.restoring
+    if (this.restoring) return this.restoring.promise
     const cwd = this.workspace
     if (!cwd) return Promise.reject(new Error('session workspace unavailable'))
-    this.reads.invalidate()
     const wasAttached = this.attached
     const epoch = this.stream.epoch
-    const restoring = (async () => {
-      await this.client.restoreSession(this.id, cwd)
-      if (wasAttached && this.stream.isCurrent(epoch)) await this.attachForRecovery()
-    })().finally(() => {
-      if (this.restoring === restoring) this.restoring = null
-    })
-    this.restoring = restoring
-    return restoring
+    let restored = false
+    // Publish the attempt and retire its old binding before observers can reenter or the load can start.
+    const promise = Promise.resolve()
+      .then(async () => {
+        this.stream.requireCurrent(epoch)
+        await this.client.restoreSession(this.id, cwd)
+        if (wasAttached && this.stream.isCurrent(epoch)) await this.attachForRecovery()
+        restored = true
+      })
+      .finally(() => {
+        this.restoring = null
+        this.#workspaceReadScope.update(restored && this.stream.isCurrent(epoch))
+      })
+    this.restoring = { epoch, promise }
+    this.reads.invalidate()
+    return promise
   }
 
   budget(): Promise<SessionBudgetResult> {
@@ -718,9 +734,12 @@ export class Session {
       // was reclaimed. Recreate runtime state, restore the raw-event cursor, and retry this prompt
       // exactly once. No other failure is safe to replay here.
       if (scoped.hasPromptReceipt(this)) throw e
-      if (!restored && this.workspace && this.isSessionNotFound(e)) {
-        await this.restoreAfterReclaim()
-        return this.requestPrompt(input, before, true, titleLocale, references, limits)
+      if (this.isSessionNotFound(e)) {
+        if (!restored && this.workspace) {
+          await this.restoreAfterReclaim()
+          return this.requestPrompt(input, before, true, titleLocale, references, limits)
+        }
+        this.#workspaceReadScope.invalidateAttachment()
       }
       // The request itself failing to the transport dropping, not to a cancel or a
       // protocol error, is the one case with anything to wait for: the daemon may already
@@ -902,7 +921,7 @@ export class Session {
   private detachForOverflow(): void {
     if (this.stream.overflowed) return
     this.stream.overflowed = true
-    this.stream.attached = false
+    this.stream.loseAttachment()
     void this.client.call('_agnes/v1/session.detach', { sessionId: this.id }).catch(() => undefined)
   }
 
@@ -938,9 +957,9 @@ export class Session {
 
   // The client waits for the final cursor write before finishing close().
   onClosed(): Promise<void> {
-    this.reads.invalidate()
     if (this.closed) return Promise.resolve()
     this.stream.close()
+    this.reads.invalidate()
     this.permission.close()
     for (const end of this.enders) end()
     const waiters = [...this.quiescenceWaiters]

@@ -29,6 +29,7 @@ import {
   uiPatchMethod,
   workspaceReadMethod,
 } from './session-read-cancellation.js'
+import type { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type ReadFlight = {
   lastSeq: number
@@ -114,6 +115,7 @@ export class SessionReads {
   invalidate(): void {
     this.scope += 1
     this.discard()
+    this.workspaceScope.invalidateAttachment()
   }
 
   private discard(): void {
@@ -130,6 +132,7 @@ export class SessionReads {
       closed: boolean
       attached: boolean
     },
+    private readonly workspaceScope: WorkspaceReadScope,
   ) {}
 
   projectUIOpening(
@@ -214,6 +217,7 @@ export class SessionReads {
   private async withReadBinding<T>(
     signal: AbortSignal | undefined,
     read: (info: InitializeInfo, binding: SessionReadBinding) => Promise<T>,
+    workspaceCurrent?: () => boolean,
   ): Promise<T> {
     signal?.throwIfAborted()
     const scope = this.scope
@@ -231,6 +235,7 @@ export class SessionReads {
         !current.closed &&
         current.id === id &&
         current.generation === generation &&
+        (workspaceCurrent?.() ?? true) &&
         (!attached || current.attached)
       )
     }
@@ -240,6 +245,10 @@ export class SessionReads {
       const result = await read(info, { initializing, isCurrent })
       if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
       return result
+    } catch (error) {
+      if (workspaceCurrent && !(error instanceof TransportClosed) && !signal?.aborted && !isCurrent())
+        throw new TransportClosed({ reason: 'closed' })
+      throw error
     } finally {
       off()
     }
@@ -247,32 +256,37 @@ export class SessionReads {
 
   workspaceReadIfChanged(path: string, revision: string, signal?: AbortSignal) {
     const params = { sessionId: this.position().id, path }
-    return this.withReadBinding<SessionWorkspaceReadIfChangedResult>(signal, async (info, binding) => {
-      if (!supportsConditionalWorkspaceRead(info)) {
-        const file = await callCancellableSessionRead(
+    const scope = this.workspaceScope.snapshot()
+    return this.withReadBinding<SessionWorkspaceReadIfChangedResult>(
+      signal,
+      async (info, binding) => {
+        if (!supportsConditionalWorkspaceRead(info)) {
+          const file = await callCancellableSessionRead(
+            this.client,
+            workspaceReadMethod,
+            params,
+            signal,
+            binding,
+          )
+          checkWorkspaceFilePath(workspaceReadMethod, file.path, path)
+          return { unchanged: false, file }
+        }
+        const result = await callCancellableSessionRead(
           this.client,
-          workspaceReadMethod,
-          params,
+          conditionalWorkspaceReadMethod,
+          { ...params, revision },
           signal,
           binding,
         )
-        checkWorkspaceFilePath(workspaceReadMethod, file.path, path)
-        return { unchanged: false, file }
-      }
-      const result = await callCancellableSessionRead(
-        this.client,
-        conditionalWorkspaceReadMethod,
-        { ...params, revision },
-        signal,
-        binding,
-      )
-      if (!result.unchanged) checkWorkspaceFilePath(conditionalWorkspaceReadMethod, result.file.path, path)
-      else if (result.path !== path || result.revision !== revision)
-        throw new ProtocolViolation(
-          `${conditionalWorkspaceReadMethod} result does not match the requested file`,
-        )
-      return result
-    })
+        if (!result.unchanged) checkWorkspaceFilePath(conditionalWorkspaceReadMethod, result.file.path, path)
+        else if (result.path !== path || result.revision !== revision)
+          throw new ProtocolViolation(
+            `${conditionalWorkspaceReadMethod} result does not match the requested file`,
+          )
+        return result
+      },
+      () => scope === undefined || scope === this.workspaceScope.snapshot(),
+    )
   }
 
   workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal) {

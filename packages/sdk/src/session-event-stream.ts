@@ -52,6 +52,7 @@ export class SessionEventStream {
   constructor(
     private readonly client: Client,
     private readonly id: string,
+    private readonly onReadBindingChanged: (attached?: boolean) => void,
   ) {}
 
   get filter(): AttachFilter {
@@ -78,7 +79,18 @@ export class SessionEventStream {
 
   observe(meta: HarnessMeta): void {
     this.lastSeq = Math.max(this.lastSeq, meta.eventSequence)
-    this.generation = Math.max(this.generation, meta.generation)
+    this.setGeneration(Math.max(this.generation, meta.generation))
+  }
+
+  setGeneration(generation: number): void {
+    if (generation === this.generation) return
+    this.generation = generation
+    this.onReadBindingChanged()
+  }
+
+  loseAttachment(): void {
+    this.attached = false
+    this.onReadBindingChanged()
   }
 
   isCurrent(epoch: number): boolean {
@@ -187,6 +199,7 @@ export class SessionEventStream {
       this.lastApplied = Math.max(this.lastApplied, fromSeq)
     }
     this.attached = !this.overflowed
+    this.onReadBindingChanged(this.attached)
   }
 
   detach(flushCursor: () => Promise<void>): Promise<void> {
@@ -224,7 +237,7 @@ export class SessionEventStream {
     )
       return
     if (++this.recoveryAttempts > 3) {
-      this.attached = false
+      this.loseAttachment()
       this.client.notice({ kind: 'stream-recovery-failed', sessionId: this.id })
       return
     }
@@ -238,7 +251,7 @@ export class SessionEventStream {
           await recover()
         } catch {
           if (!this.isCurrent(epoch)) return
-          this.attached = false
+          this.loseAttachment()
           this.client.notice({ kind: 'stream-recovery-failed', sessionId: this.id })
         }
       })()

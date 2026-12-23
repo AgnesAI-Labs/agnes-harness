@@ -71,7 +71,7 @@ import { RpcConnection } from './rpc.js'
 import * as scoped from './scoped-prompt.js'
 import { Session } from './session.js'
 import { requireAdditionalDirectories, requireForkAdditionalDirectories } from './session-directories.js'
-import { loadSessionHistory } from './session-history-request.js'
+import { loadRequestedSession, loadSessionHistory } from './session-history-request.js'
 import { listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
 import * as reads from './session-read-cancellation.js'
@@ -79,6 +79,7 @@ import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
 import type { CloseInfo, TransportFactory } from './transport/types.js'
+import { beginWorkspaceReadConnection, beginWorkspaceReadOpen } from './workspace-read-scope-state.js'
 
 export type {
   CallOptions,
@@ -522,31 +523,26 @@ export class Client {
           throw error
         }
       }
+      const finishOpen = beginWorkspaceReadOpen(subscription)
+      let opened = false
       try {
         if (o.permission) {
           await scoped.resumePermission(this, session, id, o, this.timeouts.loadHard)
         } else {
-          await loadSessionHistory(
-            this,
-            this.conn,
-            id,
-            o.cwd ?? '',
-            o.onProgress,
-            o.history === 'none',
-            o.signal,
-            o.environment,
-          )
+          await loadRequestedSession(this, this.conn, id, o)
         }
         if (previous && previous !== session) scoped.invalidatePromptReceipt(previous)
         if (o.permission) this.scopedHandles.set(id, session)
         else this.scopedHandles.delete(id)
         this.sessionHistory.set(id, o.history ?? 'full')
         if (o.cwd) session.rememberWorkspace(o.cwd)
-        return o.permission
+        const result = o.permission
           ? scoped.scopedSession(session, subscription, () => {
               if (this.scopedHandles.get(id) === session) this.scopedHandles.delete(id)
             })
           : session
+        opened = true
+        return result
       } catch (error) {
         // A failed load did not establish a usable caller-owned session. Do not leave its handler
         // installed to answer a later request for the same cached handle by accident.
@@ -554,6 +550,8 @@ export class Client {
         if (o.permission && error instanceof JsonRpcError && error.code === -32601)
           throw new Unsupported('One-turn session permission override')
         throw error
+      } finally {
+        finishOpen(opened)
       }
     },
     /** Verifies and restores execution without an ACP transcript replay. */
@@ -766,6 +764,7 @@ export class Client {
       if (this.state === 'idle') this.setConnectionState('connecting')
       this.initPromise = this.doInitialize().then(
         (info) => {
+          beginWorkspaceReadConnection(this)
           if (this.state === 'connecting') this.setConnectionState('connected')
           return info
         },

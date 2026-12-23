@@ -127,7 +127,15 @@ describe('export surface snapshot (规格 §20.5, SDK Task 23)', () => {
       './managed-service': './src/managed-service.node.ts',
       './owned-store': './src/owned-store.node.ts',
       './surface': { browser: './src/surface.browser.ts', default: './src/surface.node.ts' },
+      './workspace-read-scope': './src/workspace-read-scope.ts',
     })
     expect(parseComposerSelection({ permission: 'full' })).toEqual({ permission: 'full' })
+  })
+
+  it('exposes only a workspace read snapshot and a subscription from the internal subpath', async () => {
+    expect(Object.keys(await import('@agnes/sdk/workspace-read-scope')).sort()).toEqual([
+      'subscribeWorkspaceReadScope',
+      'workspaceReadScope',
+    ])
   })
 })

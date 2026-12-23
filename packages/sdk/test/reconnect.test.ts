@@ -3,6 +3,7 @@
 // OVERLOADED override), an in-flight prompt() settling off a post-reconnect notification, and
 // the shutting_down latch that turns the next drop into a real close instead of a retry.
 import { META_KEY, rpcError, validateMethod } from '@agnes/protocol'
+import { subscribeWorkspaceReadScope, workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { localAuth } from '../src/auth.js'
 import { type CreateClientOptions, createClient } from '../src/client.js'
@@ -503,6 +504,10 @@ describe('reconnect', () => {
     expect(c.connectionState).toBe('idle')
     const s = await c.session.attach('s', { filter: { preview: true } })
     expect(c.connectionState).toBe('connected')
+    const scope = workspaceReadScope(s)
+    expect(scope).toBeTypeOf('symbol')
+    const scopes: (symbol | undefined)[] = []
+    const off = subscribeWorkspaceReadScope(s, () => scopes.push(workspaceReadScope(s)))
     const it = s.events({ preview: true })[Symbol.asyncIterator]()
     const p1 = it.next()
     f.notify(ev(1))
@@ -526,13 +531,21 @@ describe('reconnect', () => {
     )
     f.drop()
     expect(c.connectionState).toBe('reconnecting')
+    expect(workspaceReadScope(s)).toBeUndefined()
+    expect(scopes).toEqual([undefined])
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting'])
     await vi.waitFor(() => expect(attaches).toHaveLength(2))
+    expect(workspaceReadScope(s)).toBeUndefined()
     const joining = s.joinEventStream()
     releaseRecovery()
     await joining
     await reconnected
     expect(c.connectionState).toBe('connected')
+    const fresh = workspaceReadScope(s)
+    expect(fresh).toBeTypeOf('symbol')
+    expect(fresh).not.toBe(scope)
+    expect(scopes).toEqual([undefined, fresh])
+    off()
     expect(connectionStates).toEqual(['reconnecting', 'reconnecting', 'connected', 'reconnected'])
 
     const order = f.calls.map((x) => x.method)
@@ -554,6 +567,26 @@ describe('reconnect', () => {
     expect((await p3).value.seq).toBe(3)
     await it.return?.()
     await c.close()
+  })
+
+  it('requires a new attach to rebind a handle that the client does not recover', async () => {
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    })
+    const c = client(f)
+    const s = new Session(c, 's')
+    await s.attach()
+    const scope = workspaceReadScope(s)
+    expect(scope).toBeTypeOf('symbol')
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    f.drop()
+    await restored
+    expect(s.attached).toBe(true)
+    expect(workspaceReadScope(s)).toBeUndefined()
+    await s.attach()
+    expect(workspaceReadScope(s)).toBeTypeOf('symbol')
+    expect(workspaceReadScope(s)).not.toBe(scope)
   })
 
   it('recovers other sessions and emits reconnected when one replay is uncertain', async () => {

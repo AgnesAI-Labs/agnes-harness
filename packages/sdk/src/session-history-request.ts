@@ -61,3 +61,21 @@ export async function loadSessionHistory(
     ...(onProgress ? { onProgress } : {}),
   })
 }
+
+export function loadRequestedSession(
+  client: Client,
+  conn: RpcConnection,
+  id: string,
+  options: SessionLoadOptions,
+): Promise<unknown> {
+  return loadSessionHistory(
+    client,
+    conn,
+    id,
+    options.cwd ?? '',
+    options.onProgress,
+    options.history === 'none',
+    options.signal,
+    options.environment,
+  )
+}
