@@ -47,6 +47,7 @@ import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { sqliteContext } from './sqlite-context.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
 import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
+import { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import { bindSqliteHistoryReader } from './sqlite-history-rows.js'
 import { preserveLedgerText } from './sqlite-utf16-bindings.js'
 import {
@@ -153,7 +154,10 @@ export function createSqliteStorage(opts: {
   const grants = { active: new Map<string, string>(), idle: randomUUID() }
   const storage = recoverableLedger(
     opts.file,
-    (db, retire) => openSqliteStorage(db, opts, owned, retire, grants),
+    (db, retire) => ({
+      storage: openSqliteStorage(db, opts, owned, retire, grants),
+      readHistoryMarker: sqliteHistoryReadMarker(db),
+    }),
     owned.close,
   )
   const openOnce = storage.open

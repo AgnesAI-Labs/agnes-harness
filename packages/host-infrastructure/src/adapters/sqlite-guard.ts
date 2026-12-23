@@ -4,6 +4,7 @@ import { lstatSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
+import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import type { SqliteStorage } from './storage-sqlite.js'
 
 function corrupt(error: unknown) {
@@ -241,11 +242,16 @@ export function ownerConnections() {
  * poisoned connection and its prepared statements retire. Owner table handles are independent. */
 export function recoverableLedger(
   file: string,
-  assemble: (db: DatabaseSync, retire: (e: unknown) => void) => SqliteStorage,
+  assemble: (
+    db: DatabaseSync,
+    retire: (e: unknown) => void,
+  ) => { storage: SqliteStorage; readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> },
   closeOwned: () => Promise<void>,
 ): SqliteStorage {
   let retireCurrent: ((error: unknown) => void) | undefined
   let current: SqliteStorage | undefined
+  let readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> | undefined
+  let historyStamp: { marker: string; stamp: symbol } | undefined
   const path = file === ':memory:' ? file : canonicalFile(file)
   let generation = 0
   let tail = Promise.resolve()
@@ -264,13 +270,17 @@ export function recoverableLedger(
       if (retireCurrent !== retire) return
       retireCurrent = undefined
       current = undefined
+      readHistoryMarker = undefined
+      historyStamp = undefined
       generation++
       memoryLost = file === ':memory:'
       retirement = retireConnection(db, file, error)
     }
     retireCurrent = retire
     try {
-      current = assemble(db, retire)
+      const ledger = assemble(db, retire)
+      current = ledger.storage
+      if (!closing) readHistoryMarker = ledger.readHistoryMarker
       return current
     } catch (error) {
       retire(error)
@@ -342,6 +352,24 @@ export function recoverableLedger(
     claimReservationSend: (...args) => read((storage) => storage.claimReservationSend?.(...args) ?? false),
     coreTableNames: () => read((storage) => storage.coreTableNames()),
     journalMode: () => read((storage) => storage.journalMode()),
+    async historyReadStamp(key) {
+      let marker: string | undefined
+      if (!closing && readHistoryMarker) {
+        try {
+          // Sampling must neither reopen a retired ledger nor wait on forensic capture.
+          assertCaptureComplete(path)
+          marker = readHistoryMarker(key)
+        } catch {
+          // Normal reads own error reporting, recovery and quarantine.
+        }
+      }
+      if (marker === undefined) {
+        historyStamp = undefined
+        return
+      }
+      if (historyStamp?.marker !== marker) historyStamp = { marker, stamp: Symbol() }
+      return historyStamp.stamp
+    },
     crashReclaim: methods(
       first.crashReclaim,
       () => open().crashReclaim,
@@ -349,6 +377,8 @@ export function recoverableLedger(
     ),
     close() {
       closing = true
+      readHistoryMarker = undefined
+      historyStamp = undefined
       if (closePromise) return closePromise
       closePromise = Promise.allSettled([
         closeOwned(),
