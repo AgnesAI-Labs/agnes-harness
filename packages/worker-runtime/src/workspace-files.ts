@@ -410,6 +410,34 @@ export async function listWorkspace(
   }
 }
 
+/** Internal recheck of the shared browse directory and its disclosed entries after resolver work. */
+export default async function recheckWorkspaceReferenceBrowse(
+  cwd: string,
+  requested: string,
+  entries: readonly WorkspaceEntry[],
+  authority: WorkspaceAuthority,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted()
+  const rel = normalizeWorkspacePath(requested)
+  const root = await canonicalRoot(cwd)
+  const dirAbs = await resolveInside(root, rel, authority)
+  if (!(await stat(dirAbs)).isDirectory()) throw invalid()
+  const files = await ignoreFiles(root, rel, authority, true, signal)
+  const kinds = await classifyEntries(
+    dirAbs,
+    entries.map((entry) => entry.name),
+    authority,
+    signal,
+  )
+  for (const [index, entry] of entries.entries()) {
+    const child = rel === '' ? entry.name : `${rel}/${entry.name}`
+    if (kinds[index] !== entry.kind || ignoredBy(child, entry.kind === 'directory', files)) throw denied()
+  }
+  await resolveInside(root, rel, authority)
+  signal.throwIfAborted()
+}
+
 type WorkspaceReferenceCandidates = { paths: readonly string[] | AsyncIterable<string>; truncated: boolean }
 
 /** Validate name-only search candidates with the same ignore and workspace authority as exact reads. */
