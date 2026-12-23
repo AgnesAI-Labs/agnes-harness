@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, realpathSync, statSync, watch as watchFs } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readContextConfig } from '@agnes/base'
@@ -352,6 +353,81 @@ type PackageOperationFeed = Readonly<{
 // `cancelled` is only reported for an abort proven to precede the package manager's commit.
 const PACKAGE_SETTLED = new Set(['completed', 'failed', 'rolled-back'])
 
+async function contextFileIdentity(file: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(file, { bigint: true })
+    if (!stat.isFile() || stat.dev === 0n || stat.ino === 0n || stat.ctimeNs === 0n) return undefined
+    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mtimeNs}:${stat.size}:${stat.mode}`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw error
+  }
+}
+
+function pollCustomSkillRoots(
+  home: string,
+  onRoots: (roots: string[]) => void,
+  log?: Pick<Console, 'warn'>,
+): () => void {
+  const file = join(home, 'context.json')
+  // Start without a fingerprint: startup's synchronous read may have raced with a replacement.
+  let validated: string | undefined
+  let pollsSinceRead = 0
+  let lastWarning: string | undefined
+  let running = false
+  let followUp = false
+  let stopped = false
+
+  const observe = () => contextFileIdentity(file).catch((error: unknown) => ({ error }))
+  const check = async () => {
+    try {
+      const before = await observe()
+      if (stopped) return
+      pollsSinceRead++
+      // Metadata is a read shortcut only. Revalidate every 30 polls even on an apparent match.
+      if (typeof before === 'string' && before === validated && pollsSinceRead < 30) return
+      validated = undefined
+      pollsSinceRead = 0
+      const next = readContextConfig(home).customSkillRoots
+      const after = await observe()
+      if (stopped) return
+      // existsSync in the reader can also return false on denial; only ENOENT establishes absence.
+      if (typeof before === 'object') throw before.error
+      if (typeof after === 'object') throw after.error
+      if (before !== after || (before === 'missing' && next.length > 0)) return
+      onRoots(next)
+      validated = before
+      lastWarning = undefined
+    } catch (error) {
+      if (stopped) return
+      const warning = String(error)
+      if (warning === lastWarning) return
+      lastWarning = warning
+      log?.warn(`skill watcher: invalid context configuration: ${warning}`)
+    }
+  }
+  const timer = setInterval(async () => {
+    if (running) {
+      followUp = true
+      return
+    }
+    running = true
+    try {
+      do {
+        followUp = false
+        await check()
+      } while (followUp && !stopped)
+    } finally {
+      running = false
+    }
+  }, 1000)
+  timer.unref()
+  return () => {
+    stopped = true
+    clearInterval(timer)
+  }
+}
+
 /**
  * Starts the daemon's Skill watcher: the user roots immediately, the daemon's own workspace when it
  * was launched for one, every other workspace once registered or bound, and package Skills after
@@ -367,11 +443,12 @@ export async function startSkillWatcher(o: {
   log?: Pick<Console, 'warn'>
 }): Promise<SkillWatcher> {
   const env = o.env ?? process.env
+  const agnesHomeDir = agnesHome(env)
   const homes = {
     importUserSkills: env.AGNES_SKILLS_IMPORT_USER === '1',
     osHomeDir: env.HOME ?? env.USERPROFILE ?? homedir(),
-    agnesHomeDir: agnesHome(env),
-    customRoots: readContextConfig(agnesHome(env)).customSkillRoots,
+    agnesHomeDir,
+    customRoots: readContextConfig(agnesHomeDir).customSkillRoots,
   }
   const workspaceSkills = (workspaceRoot: string) =>
     (skillRoots({ workspaceRoot, ...homes })[0]?.dirs ?? []).map((dir) => dir.path)
@@ -388,9 +465,9 @@ export async function startSkillWatcher(o: {
       )
   }
   let customIdentity = JSON.stringify(homes.customRoots)
-  const configPoll = setInterval(() => {
-    try {
-      const next = readContextConfig(homes.agnesHomeDir).customSkillRoots
+  const stopConfigPoll = pollCustomSkillRoots(
+    agnesHomeDir,
+    (next) => {
       const identity = JSON.stringify(next)
       if (identity === customIdentity) return
       customIdentity = identity
@@ -405,11 +482,9 @@ export async function startSkillWatcher(o: {
           { followLinks: true },
         )
       watcher.changed({ rootKey: 'user-agnes' })
-    } catch (error) {
-      o.log?.warn(`skill watcher: invalid context configuration: ${String(error)}`)
-    }
-  }, 1000)
-  configPoll.unref()
+    },
+    o.log,
+  )
   const stopRegistered = o.catalog.onRegistered((workspaceId, root) =>
     watcher.watchWorkspace(workspaceId, workspaceSkills(root)),
   )
@@ -441,7 +516,7 @@ export async function startSkillWatcher(o: {
   return Object.freeze({
     ...watcher,
     close: () => {
-      clearInterval(configPoll)
+      stopConfigPoll()
       stopBound()
       stopRemoved?.()
       stopRegistered()
