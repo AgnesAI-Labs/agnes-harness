@@ -2,6 +2,7 @@ import type { ContentBlock, ModelRecord, RequestBody, RouteDecl } from '@agnes/p
 import { createModels, type ImageContent } from '@earendil-works/pi-ai'
 import { type AdapterStreamOptions, WireAdapter, type WireEvent } from '../../adapter.js'
 import { canonicalJson, sha256Hex } from '../../hash.js'
+import { defaultSleep } from './poll-sleep.js'
 import { pollVideoStream, type VideoClient, type VideoStatus } from './video-job.js'
 
 export const IMAGE_ROUTE = 'agnes-media-image'
@@ -190,21 +191,6 @@ export class MediaAdapter extends WireAdapter {
       retryable: false,
     }
   }
-}
-
-const defaultSleep = (ms: number, signal: AbortSignal) => {
-  if (signal.aborted || ms <= 0) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(t)
-      resolve()
-    }
-    const t = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 /**
