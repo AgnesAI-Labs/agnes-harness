@@ -27,6 +27,7 @@ vi.mock('@agnes/host', async () => ({
 }))
 vi.mock('../src/tail.js', () => ({ tailSession: vi.fn() }))
 
+import { parseWorkerHello } from '../src/frames.js'
 import { runWorker } from '../src/main.js'
 
 const roots: string[] = []
@@ -340,8 +341,39 @@ it.each(['session', 'service'])(
     expect(mocks.managerClose).toHaveBeenCalledExactlyOnceWith()
     expect(f.link.destroyed).toBe(true)
     expect(mocks.sessionClose).not.toHaveBeenCalled()
+    const hello = parseWorkerHello(JSON.parse(f.sent[0] ?? 'null'))
+    expect(hello).toMatchObject({ workerKey: '@shared', workerKind: kind })
+    if (kind === 'session') expect(hello).toHaveProperty('sessionReferenceFolders', true)
+    else expect(hello).not.toHaveProperty('sessionReferenceFolders')
   },
 )
+
+const sharedHello = {
+  kind: 'hello',
+  token: 'fixture-token',
+  workerKey: '@shared',
+  workerGeneration: 1,
+  profileHash: 'fixture-profile',
+  workerKind: 'session',
+}
+
+it('accepts older worker hellos and preserves unknown external worker fields', () => {
+  expect(parseWorkerHello(sharedHello)).toEqual(sharedHello)
+  const externalHello = { ...sharedHello, externalFeature: { version: 1 } }
+  expect(parseWorkerHello(externalHello)).toEqual(externalHello)
+})
+
+it.each([false, 1, 'true', null, {}])('rejects an invalid reference folder flag %j', (flag) => {
+  expect(() => parseWorkerHello({ ...sharedHello, sessionReferenceFolders: flag })).toThrow(
+    'invalid worker hello',
+  )
+})
+
+it('rejects a service worker hello carrying the reference folder flag', () => {
+  expect(() =>
+    parseWorkerHello({ ...sharedHello, workerKind: 'service', sessionReferenceFolders: true }),
+  ).toThrow('invalid worker hello')
+})
 
 it('rejects a Host-bearing service worker before connecting to the supervisor', async () => {
   const f = await fixture('service')

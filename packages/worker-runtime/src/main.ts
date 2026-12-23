@@ -844,7 +844,9 @@ export async function runWorker(
 
   const hello: WorkerHello = {
     kind: 'hello',
-    ...(workerKind === 'session' ? { artifactMedia: 1 as const } : {}),
+    ...(workerKind === 'session'
+      ? { artifactMedia: 1 as const, sessionReferenceFolders: true as const }
+      : {}),
     token,
     workerKey,
     workerGeneration,

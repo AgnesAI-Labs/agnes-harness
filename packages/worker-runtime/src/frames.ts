@@ -144,6 +144,7 @@ export type WorkerMethod =
 export type WorkerHello = {
   kind: 'hello'
   artifactMedia?: 1
+  sessionReferenceFolders?: true
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -167,6 +168,11 @@ export function parseWorkerHello(value: unknown): WorkerHello {
     throw new Error('invalid worker hello')
   if (hello.workerKind === 'session' && hello.workerKey !== '@shared')
     throw new Error('invalid shared worker key')
+  if (
+    Object.hasOwn(hello, 'sessionReferenceFolders') &&
+    (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)
+  )
+    throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello
 }
 
