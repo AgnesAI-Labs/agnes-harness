@@ -8,6 +8,7 @@ import { observe, observedVersion, UNKNOWN_VERSION, versionOf } from '../guards/
 import { osWriteFailure } from '../guards/os-write-errors.js'
 import { crlf, usesCrlf } from '../line-endings.js'
 import { normalizeWorkspacePath } from '../paths.js'
+import { editEcho } from './edit-echo.js'
 import { editFailure, mismatchFeedback } from './edit-feedback.js'
 import { matchEdit } from './edit-match.js'
 import {
@@ -27,7 +28,12 @@ import { EditParams, parseEdits } from './schemas.js'
 const dec = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
 
-export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, logicalChanges = false) {
+export function createEditTool(
+  record?: FileChangeRecorder,
+  lsp?: LspSessions,
+  logicalChanges = false,
+  echo = false,
+) {
   return defineTool({
     name: 'edit',
     description: logicalChanges
@@ -241,7 +247,7 @@ export function createEditTool(record?: FileChangeRecorder, lsp?: LspSessions, l
           content: [
             {
               type: 'text',
-              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)`,
+              text: `applied ${edits.length} edit(s) to ${args.path} (${delta >= 0 ? '+' : ''}${delta} lines)${echo ? editEcho(text, planned) : ''}`,
             },
           ],
           details: { path: args.path, bytes: enc.encode(text).byteLength },

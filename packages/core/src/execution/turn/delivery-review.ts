@@ -10,11 +10,11 @@ const reviewPrefix = 'Before finalizing, the execution record may lack a passing
 
 function reviewNote(disk: boolean) {
   if (disk)
-    return `${reviewPrefix} or still show a failure. Check only gaps, within scope, permissions and time.
-1. Reread the request. For files, read back the final contents from disk where authorized, and execute delivered commands/scripts end-to-end. Compare filenames, entry points, field names, option/flag values, command prefixes, exit statements, punctuation, output content type/wrapper format (e.g. plain text vs markup) and numeric limits literally—never drop required syntax or prefixes even if a runtime tolerates shorthand, and for model/pipeline numeric inputs remove any undeclared extra normalization, centering, or magic rescaling constants not present in the request, code, or artifact metadata. Memory and self-written assertions alone are insufficient.
-2. For algorithms, transformations or thresholds, verify beyond the single example using a synthetic shifted, lengthened, scaled, or boundary input. Confirm the output shifts or adapts proportionally with no hardcoded ranges or silent fallback, predict expected behavior independently, and preserve failures.
-3. Confirm no unrequested specialized external solver or engine was probed, installed, or invoked (even for verification) and no web/code search or benchmark lookup was used for task sources or answers. Check for unintended workspace changes and preserve user work.
-Reuse sufficient evidence. Fix and recheck mismatches. If all checks pass, finish immediately in the requested format without further review.`
+    return `${reviewPrefix} or still show a failure. Check only unchecked gaps within scope, permissions, and time; do not re-run expensive training, full builds, or broad sweeps if passing evidence from the current deliverable already exists.
+1. Reread the request. Verify the actual deliverable on disk and run the requested entry point end-to-end. Match every explicit filename, path, flag/option value, field name, command prefix, exit statement, punctuation, and format literally—even where an equivalent spelling behaves the same. For model/pipeline inputs, use only the plain default format/loader conversion and remove any unstated normalization, centering, or remembered dataset constants (never keep them for higher sample confidence or margins).
+2. For algorithms, transformations, or thresholds not yet tested beyond one example, run one small fast synthetic boundary or shifted check in a single step to verify proportional behavior without hardcoded ranges or silent fallback.
+3. Confirm no unrequested specialized external solver or game engine was probed, installed, or invoked (even for verification) and no web/code search or benchmark lookup was used. Confirm deliverables are real (never placeholder binaries/logs) and leave no unintended changes.
+Batch needed checks into one step. Fix mismatches and finish immediately once requirements pass.`
   return `${reviewPrefix} after the last edit or contain an unresolved failure. Inspect the actual deliverable and prior evidence. If needed and permitted, run one small non-destructive check where competing interpretations give different results. Predict the result independently from the user's requirements, compare it to the observed result and preserve the failing exit status. Compare the delivered paths, entry point, command format and constraints literally against each explicit requirement. Fix any mismatch now and recheck the affected behavior. If evidence already suffices, finish now. Respect the original scope, budget and reply format.`
 }
 
@@ -44,16 +44,24 @@ function terminalReply(text: string) {
   )
 }
 
+const TRIVIAL_SHELL_HEAD =
+  /^(?:ls|ll|pwd|cat|head|tail|wc|stat|file|find|grep|rg|ag|sed|tee|ln|readlink|realpath|dirname|basename|chmod|chown|rm|mv|cp|mkdir|rmdir|touch|cd|echo|printf|ps|df|du|free|nproc|uname|which|whereis|type|env|export|true|sleep|date|id|whoami|git\s+(?:status|diff|log|branch|rev-parse|add|commit|checkout|reset)|command\s+-[vV])\b/
+
 // A hint for skipping an optional reminder. Never used to approve or execute a command.
 function testHint(data: Record<string, unknown>, dv: boolean): boolean {
   const args = data.args as { command?: unknown; cmd?: unknown } | null
   const command = args?.command ?? args?.cmd
   if (typeof command !== 'string') return false
-  // An inline assertion can repeat an implementation's assumption.
-  return (
-    (!dv && /(?:^|[\s;&|])assert\b/m.test(command)) ||
-    /(?:^|[\s;&|])(?:pytest\b|unittest\b|ctest\b|(?:go|cargo|npm|pnpm|bun|make)\s+test\b)/m.test(command)
-  )
+  if (/(?:^|[\s;&|])(?:pytest\b|unittest\b|ctest\b|(?:go|cargo|npm|pnpm|bun|make)\s+test\b)/m.test(command))
+    return true
+  if (!dv) return /(?:^|[\s;&|])assert\b/m.test(command)
+  // In minimal-code-dv, any non-trivial post-edit shell execution that exits 0 counts as a check,
+  // avoiding an expensive extra review turn when the model already ran and verified its deliverable.
+  const segments = command
+    .split(/(?:&&|\|\||;|\n)/)
+    .map((s) => s.trim().replace(/^(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+|sudo)\s+)+/, ''))
+    .filter(Boolean)
+  return segments.some((seg) => !TRIVIAL_SHELL_HEAD.test(seg))
 }
 
 // Read the turn ledger rather than the projected context, so a resumed or compacted

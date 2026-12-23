@@ -20,11 +20,16 @@ export async function stopJob(job: Job): Promise<void> {
  */
 export class KeptJobs {
   private readonly owners = new Map<string, Set<string>>()
+  private readonly everything = new Set<string>()
 
   add(ownerKey: string, ids: readonly string[]): void {
     const kept = this.owners.get(ownerKey) ?? new Set<string>()
     for (const id of ids) kept.add(id)
     this.owners.set(ownerKey, kept)
+  }
+
+  addAll(ownerKey: string): void {
+    this.everything.add(ownerKey)
   }
 
   deleteJob(ownerKey: string, id: string): void {
@@ -36,12 +41,16 @@ export class KeptJobs {
 
   delete(ownerKey: string): void {
     this.owners.delete(ownerKey)
+    this.everything.delete(ownerKey)
   }
 
   /** Lets go of the kept jobs still running, with the persistent shells running them; returns their ids. */
   async release(ownerKey: string, jobs: Map<string, Job> | undefined): Promise<Set<string>> {
     const byHolder = new Map<Job, Job[]>()
-    for (const id of this.owners.get(ownerKey) ?? []) {
+    const ids = this.everything.has(ownerKey)
+      ? [...(jobs?.keys() ?? [])]
+      : [...(this.owners.get(ownerKey) ?? [])]
+    for (const id of ids) {
       const job = jobs?.get(id)
       if (!job || job.view.status !== 'running' || job.cleanupPending) continue
       // A command run in a persistent shell is let go through that shell's own process.

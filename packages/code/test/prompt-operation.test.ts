@@ -276,15 +276,17 @@ describe('the prompt operation', () => {
     expect(render('minimal-code', true)).toEqual(render('minimal-code'))
     const guarded = render('minimal-code-dv', true)
     expect(guarded).toContain(loadPrompt('delivery-first'))
-    expect(guarded).toContain('never query web/code search engines')
+    expect(guarded).toContain('Never query web/code search engines')
+    expect(guarded).toContain('installing ordinary packages and utilities needed for the work stays normal')
     expect(guarded).toContain(
-      'never probe for, install, or invoke any unrequested specialized external solver',
+      'never probe for, install, or invoke any unrequested specialized external solver or game engine',
     )
-    const contract = 'When feeding numeric, image, or tensor inputs to an existing model or pipeline'
+    const contract = 'When a model or pipeline leaves an input conversion unspecified'
     expect(guarded).toContain(contract)
-    expect(guarded).toContain('not explicitly present in the request, source code, or artifact metadata')
-    expect(guarded).toContain('never add them based on heuristics or confidence scores')
-    expect(guarded).toContain('use only the direct standard unit conversion')
+    expect(guarded).toContain('exact character-for-character spelling')
+    expect(guarded).toContain('never simulate results or fabricate placeholder binaries, models, or logs')
+    expect(guarded).toContain('never choose a transform for wider sample margins or higher confidence')
+    expect(guarded).toContain('plain conversion implied by the file format and default loader')
     expect(dv).not.toContain(contract)
     expect(render('minimal-code', true)).not.toContain(contract)
     expect(guarded).not.toContain(guidance)
@@ -461,7 +463,7 @@ describe('the command isolation fact', () => {
   const POSIX_FULL =
     'Full access: the harness does not confine commands; installing software needs no approval.'
   const POSIX_FULL_SELF_CONTAINED =
-    'Full access: commands run directly in the local environment; keep solutions self-contained with local libraries and your own code—never probe for, install, or invoke unrequested external solvers or engines, even for verification.'
+    'Full access: commands run directly in the local environment; installing ordinary packages, runtimes, libraries, and build tools needed for the work needs no approval. Never probe for, install, or invoke any unrequested specialized external solver or game engine, even for verification.'
 
   it('says off Windows that a full-access session without a boundary runs commands unconfined', () => {
     // What such a session reports: no backend at all, or the unconfined file-only fallback.
@@ -485,10 +487,22 @@ describe('the command isolation fact', () => {
       return (c?.runtimeContext?.environment as Record<string, unknown> | undefined)?.commandIsolation
     }
     expect(isolationFor('minimal-code-dv', true)).toBe(POSIX_FULL_SELF_CONTAINED)
-    expect(isolationFor('minimal-code-dv', true)).not.toContain('installing software needs no approval')
+    expect(isolationFor('minimal-code-dv', true)).toContain('installing ordinary packages')
+    expect(isolationFor('minimal-code-dv', true)).toContain('specialized external solver or game engine')
     expect(isolationFor('minimal-code-dv', false)).toBe(POSIX_FULL)
     expect(isolationFor('minimal-code', true)).toBe(POSIX_FULL)
     expect(isolationFor('standard', true)).toBe(POSIX_FULL)
+    const dvEnv = facts(host('linux'), {
+      presetName: 'minimal-code-dv',
+      enforcement: unconfined,
+      toolPolicy: 'full-access',
+    }).env
+    expect(typeof dvEnv.resources).toBe('string')
+    expect(dvEnv.resources).toMatch(/CPUs?, .+RAM/)
+    expect(Object.keys(dvEnv).at(-1)).toBe('commandIsolation')
+    expect(
+      facts(host('linux'), { presetName: 'minimal-code', enforcement: unconfined }).env,
+    ).not.toHaveProperty('resources')
   })
 
   it('says nothing off Windows for any other permission, or where a boundary confines the commands', () => {

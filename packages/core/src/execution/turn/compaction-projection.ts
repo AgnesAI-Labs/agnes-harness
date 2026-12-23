@@ -334,6 +334,7 @@ export async function freezePrimary(
   const { preloaded, memoryRevision } = prefix
   const input: DeriveInput = {
     kind: 'turn',
+    ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
     history: p.history,
     surface,
     merged: structuredClone(prefix.merged),

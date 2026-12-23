@@ -106,9 +106,11 @@ export function directShellView(
     }
     if (presetName === 'minimal-code-dv') {
       brief.read += ' To compare images or crops, prefer one compact JPEG labeled grid.'
+      brief.write += ' On success the file holds exactly what you sent; no need to read it back.'
+      brief.edit += ' On success the changed lines are shown with context; no need to read the file back.'
       if (unattended)
         brief.shell +=
-          ' Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or engine—not even for verification or double-checking.'
+          ' Installing ordinary packages, runtimes, libraries, and build tools needed for the work stays normal. Do not query web/code search engines for task answers. For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or game engine—not even for verification or double-checking.'
     }
     const byName = new Map(snapshot.byName)
     const defs = Object.freeze(

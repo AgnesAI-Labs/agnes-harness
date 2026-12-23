@@ -245,10 +245,21 @@ describe('session tool filter: a live session', () => {
           )
           expect(
             item?.description.includes(
-              'For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or engine—not even for verification or double-checking.',
+              'Installing ordinary packages, runtimes, libraries, and build tools needed for the work stays normal.',
+            ),
+          ).toBe(dv && unattended && name === 'shell')
+          expect(
+            item?.description.includes(
+              'For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for, install, or invoke any unrequested specialized external solver or game engine—not even for verification or double-checking.',
             ),
           ).toBe(dv && unattended && name === 'shell')
           expect(item?.description.includes('one compact JPEG labeled grid')).toBe(dv && name === 'read')
+          expect(item?.description.includes('On success the changed lines are shown with context')).toBe(
+            dv && name === 'edit',
+          )
+          expect(item?.description.includes('On success the file holds exactly what you sent')).toBe(
+            dv && name === 'write',
+          )
           expect(item?.parameters).toEqual(
             JSON.parse(JSON.stringify(s.currentTools().resolve(name)?.parameters)),
           )

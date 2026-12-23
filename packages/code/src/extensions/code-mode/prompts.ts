@@ -3,6 +3,7 @@ import { applyVars, loadPrompt, renderPersona, sectionOrder } from '../../prompt
 import {
   commandIsolationFact,
   type EnvironmentFacts,
+  executionResourcesFact,
   type RuntimeSnapshotFacts,
   renderEnvironment,
   renderTools,
@@ -83,6 +84,9 @@ export function runtimeSnapshotFacts(ctx: OpContext, deps: PromptDeps): RuntimeS
     cwd: ctx.session.d.cwd,
     // Paths only, never contents; omitted when empty so sessions without extras stay byte-identical.
     ...(extras?.length ? { extraDirectories: [...extras].sort() } : {}),
+    ...(ctx.preset.name === 'minimal-code-dv'
+      ? { resources: executionResourcesFact(platform.snapshot().os) }
+      : {}),
     ...(commandIsolation ? { commandIsolation } : {}),
   }
 }

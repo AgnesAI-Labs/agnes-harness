@@ -92,37 +92,81 @@ describe('automatic verifier recovery', () => {
         expect(await h.session.decisions.list()).toEqual([])
         expect(await h.log.scan({ type: 'repair/decision', limit: 1 })).toEqual([])
         if (expected === 3) {
-          expect(
-            JSON.stringify(provider.requests[2]?.messages).includes('read back the final contents from disk'),
-          ).toBe(mode === 'disk review')
           const text = JSON.stringify(provider.requests[2]?.messages)
           for (const part of [
-            'execute delivered commands/scripts end-to-end',
-            'option/flag values',
-            'command prefixes, exit statements',
-            'output content type/wrapper format (e.g. plain text vs markup)',
-            'never drop required syntax',
-            'for model/pipeline numeric inputs remove any undeclared extra normalization, centering, or magic rescaling constants',
-            'not present in the request, code, or artifact metadata',
-            'synthetic shifted, lengthened, scaled, or boundary input',
-            'predict expected behavior independently',
-            'preserve failures',
-            'specialized external solver or engine was probed, installed, or invoked (even for verification)',
-            'field names',
+            'Verify the actual deliverable on disk and run the requested entry point end-to-end',
+            'flag/option value',
+            'field name',
+            'command prefix, exit statement',
+            'equivalent spelling behaves the same',
+            'plain default format/loader conversion',
+            'unstated normalization, centering, or remembered dataset constants',
+            'never keep them for higher sample confidence or margins',
+            'synthetic boundary or shifted check',
+            'specialized external solver or game engine was probed, installed, or invoked (even for verification)',
             'web/code search',
+            'never placeholder binaries/logs',
             'finish immediately',
           ]) {
             expect(text.includes(part)).toBe(mode === 'disk review')
           }
-          expect(JSON.stringify(provider.requests[2]?.messages)).toContain(
-            'the execution record may lack a passing check',
-          )
+          expect(text).toContain('the execution record may lack a passing check')
         }
       } finally {
         await h.session.close()
       }
     },
   )
+
+  it('skips delivery review in minimal-code-dv after a passing non-trivial shell check, but still triggers for trivial or failing shell commands', async () => {
+    for (const cfg of [
+      { command: 'python3 verify.py', exitCode: 0, expectedCalls: 3 },
+      { command: 'ls -la && chmod +x run.sh', exitCode: 0, expectedCalls: 4 },
+      { command: 'python3 verify.py', exitCode: 1, expectedCalls: 4 },
+    ]) {
+      const preset = presetDefaults()
+      preset.name = 'minimal-code-dv'
+      preset.model.promptSections = ['tools-direct', 'delivery-review']
+      const registry = new ToolRegistry()
+      registry.add({ ...(writeTool() as ToolDef), name: 'write' }, { source: 'test', trust: 'builtin' })
+      registry.add(
+        {
+          ...(readTool() as ToolDef),
+          name: 'shell',
+          async execute() {
+            return {
+              content: [{ type: 'text', text: cfg.exitCode === 0 ? 'ok' : 'fail' }],
+              exitCode: cfg.exitCode,
+              timedOut: false,
+              signal: null,
+              providerExecuted: true as const,
+              isError: cfg.exitCode !== 0,
+            }
+          },
+        },
+        { source: 'test', trust: 'builtin' },
+      )
+      const provider = fakeProvider([
+        toolTurn('write', {}),
+        toolTurn('shell', { command: cfg.command }),
+        textTurn('done'),
+        textTurn('rechecked'),
+      ])
+      const h = await openSession({ registry, provider, preset, clock: () => 1_750_000_000_000 })
+      try {
+        await h.session.enqueue('next-turn', {
+          actor: { ...actor, attrs: { interaction: 'unattended' } },
+          content: [{ type: 'text', text: 'go' }],
+          maxSteps: 10,
+          timeLimitMs: 120_000,
+        })
+        expect((await run(h)).reason).toBe('completed')
+        expect(provider.requests).toHaveLength(cfg.expectedCalls)
+      } finally {
+        await h.session.close()
+      }
+    }
+  })
 
   it.each(['pass', 'complete', 'unavailable'] as const)(
     'keeps Stop authoritative during after-core (%s)',

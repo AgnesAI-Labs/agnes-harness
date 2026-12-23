@@ -323,7 +323,12 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(language, hasClarificationCallback(t), ctx.preset.name === 'minimal-code-dv'),
+          text: unattendedNote(
+            language,
+            hasClarificationCallback(t),
+            ctx.preset.name === 'minimal-code-dv',
+            ctx.preset.model.unattendedReply === 'outcome',
+          ),
           delivery: 'live-note',
         },
       ],
@@ -611,6 +616,7 @@ export async function prepareInferenceRequest(
       : undefined
   const input: DeriveInput = {
     history,
+    ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
     ...(history && !options.messages ? { hookData: untrustedContext } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),

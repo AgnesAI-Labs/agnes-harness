@@ -21,10 +21,13 @@ export function oneShotArgv(command: string, shell: ShellName | undefined, posix
 }
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
 
+/** Raise child shell oom_score_adj when /proc is present so container OOM kills target commands before the harness. */
+const OOM_ADJ_PRELUDE = '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null\n'
+
 /** Report the foreground status, then supervise children in the original isolated job group. */
 export function oneShotScript(command: string, mark: string): string {
   const onExit = `__agh_rc=$?; printf "\\n${mark}%s\\n" "$__agh_rc" >&2; wait; printf "${mark}exit\\n" >&2; exit "$__agh_rc"`
-  return `trap ${quote(onExit)} EXIT\neval ${quote(command)} </dev/null\nexit $?\n`
+  return `${OOM_ADJ_PRELUDE}trap ${quote(onExit)} EXIT\neval ${quote(command)} </dev/null\nexit $?\n`
 }
 
 /** Serialized commands execute in the same interpreter. Framing is independent of output retention. */
@@ -124,7 +127,7 @@ export class PersistentShell {
       const script =
         this.shell === 'pwsh' || this.shell === 'powershell'
           ? `$global:LASTEXITCODE = 0; try { ${cwd ? 'Set-Location -LiteralPath ' + "'" + cwd.replaceAll("'", "''") + "' -ErrorAction Stop; " : ''}. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(command).toString('base64')}')))); $aghJobCode = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 } } catch { [Console]::Error.WriteLine($_); $aghJobCode = 1 }; [Console]::Out.Write([char]30 + '${token}:' + $aghJobCode + [char]10 + (Get-Location).Path + [char]31); [Console]::Error.Write([char]30 + '${token}:' + [char]31)\n`
-          : `${this.initialized ? '' : 'exec 8>&1 9>&2\n'}trap ${quote('__agh_job_code=$?; ' + waitChildren)} EXIT
+          : `${this.initialized ? '' : `${OOM_ADJ_PRELUDE}exec 8>&1 9>&2\n`}trap ${quote('__agh_job_code=$?; ' + waitChildren)} EXIT
 ${cwd ? 'builtin cd -- ' + quote(cwd) + ' && ' : ''}builtin eval -- ${quote(command)} </dev/null
 __agh_job_code=$?; trap - EXIT; ${waitChildren}; command printf '\\036${token}:%s\\n%s\\037' "$__agh_job_code" "$PWD" >&8; command printf '\\036${token}:\\037' >&9\n`
       this.initialized = true

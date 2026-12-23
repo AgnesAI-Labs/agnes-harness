@@ -262,6 +262,7 @@ export async function summaryRequest(
     deriveRequest({
       history,
       kind: 'summary',
+      ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
       inlineImages: {
         model,
         canRead: false,

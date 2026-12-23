@@ -4,3 +4,9 @@ extends: minimal-code
 model:
   prompt_sections: [persona, environment, tools-direct, shell-foreground, coding-doctrine, delivery-first, delivery-review]
   background_requests: off
+  untrusted_envelope: false
+  unattended_reply: outcome
+tools:
+  collapse_repeated_output: true
+  edit_echo: true
+  leave_background_running: true

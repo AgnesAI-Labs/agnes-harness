@@ -10,8 +10,13 @@ Do not take irreversible actions the user did not explicitly request, including 
 A target is clear when it is explicit or a unique source of truth identifies it. For a new artifact, the target is also clear if the user explicitly delegates the filename and you can choose an unused name in the authorized directory without overwriting an existing file or causing external side effects.
 When the request is unambiguous, the target is clear and the changes are safe and reversible, finish the task end to end. Verify the result and summarize the actions you verified and any assumptions in your final reply.`
 
-const autonomous = `Unattended run
-Do not ask or wait. Complete and verify clear tasks within granted permissions, then report verified results and blockers in the final reply. Stay read-only for ambiguous scope, targets or missing approvals, and require explicit authorization for irreversible actions or external effects.`
+const autonomous = (outcomeReply: boolean) => `Unattended run
+Do not ask or wait. Complete and verify clear tasks within granted permissions.${outcomeReply ? ' When the result is in files or system state, keep the final reply to a few concise sentences: the outcome, any blockers, and any assumptions that affect the result—do not recount steps or passed checks.' : ' Then report verified results and blockers in the final reply.'} Stay read-only for ambiguous scope, targets or missing approvals, and require explicit authorization for irreversible actions or external effects.`
 
-export const unattendedNote = (language?: string, clarification = false, dv = false): string =>
-  withNoteLanguage(dv && !clarification ? autonomous : policy(clarification), language)
+export const unattendedNote = (
+  language?: string,
+  clarification = false,
+  dv = false,
+  outcomeReply = false,
+): string =>
+  withNoteLanguage(dv && !clarification ? autonomous(outcomeReply) : policy(clarification), language)

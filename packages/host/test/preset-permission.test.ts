@@ -140,6 +140,8 @@ describe('resolving a recipe under a chosen permission', () => {
         model: {
           ...(coding.doc.model as object),
           background_requests: 'off',
+          unattended_reply: 'outcome',
+          untrusted_envelope: false,
           prompt_sections: [
             'persona',
             'environment',
@@ -149,6 +151,12 @@ describe('resolving a recipe under a chosen permission', () => {
             'delivery-first',
             'delivery-review',
           ],
+        },
+        tools: {
+          ...(coding.doc.tools as object),
+          collapse_repeated_output: true,
+          edit_echo: true,
+          leave_background_running: true,
         },
       })
       const fields = ['standard', 'ptc', 'channel', 'minimal'].map((name) => {

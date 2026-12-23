@@ -22,6 +22,7 @@ import {
   signalNote,
   timeoutGuidance,
 } from '../../tools-core/src/shell-guidance.js'
+import { memoryPressureFor } from './memory-pressure.js'
 import { OUTPUT_OMITTED } from './output-capture.js'
 import type { ShellJobs, ShellJobView } from './registry.js'
 
@@ -159,11 +160,36 @@ export async function runShellJob(
     const { waitMs, capped } = args.background
       ? { waitMs: ownWaitMs, capped: false }
       : deadlineWait(ctx, boundedMs, { continues })
-    let job = args.background ? started : await jobs.wait(ctx, id, waitMs, { foreground: true })
+    const pressure = memoryPressureFor(jobs, `${ctx.session.key}\0${ctx.session.lane}`)
+    const oomWatch = args.background ? undefined : pressure.watch(waitMs)
+    let job: ShellJobView
+    let oomWoke = false
+    try {
+      if (args.background) {
+        job = started
+      } else if (!oomWatch) {
+        job = await jobs.wait(ctx, id, waitMs, { foreground: true })
+      } else {
+        const outcome = await Promise.race([
+          jobs.wait(ctx, id, waitMs, { foreground: true }),
+          oomWatch.promise,
+        ])
+        if (outcome === 'oom') {
+          oomWoke = true
+          job = await jobs.wait(ctx, id, 0, { foreground: true })
+        } else {
+          job = outcome
+        }
+      }
+    } finally {
+      oomWatch?.stop()
+    }
+    const oomNotice = pressure.notice()
+    if (oomNotice) notes.push(oomNotice)
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
-      if (!args.background && !continues) {
+      if (!args.background && !continues && !oomWoke) {
         job = await jobs.kill(ctx, id)
         jobs.acknowledge(ctx, id)
         const text = capped
@@ -214,6 +240,7 @@ export async function runShellJob(
         : ''
     const outputNotes = commandNotes(ctx, job.signal ? -1 : (code ?? -1), job.stdout, job.stderr)
     if (job.detachedOutput) outputNotes.push(DETACHED_OUTPUT_NOTE)
+    if (oomNotice) outputNotes.push(oomNotice)
     const failed =
       code !== 0 &&
       !(

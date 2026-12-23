@@ -121,6 +121,14 @@
               "enum": ["off"],
               "description": "`off` makes no background model request after a turn ends: neither the session title request nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the turn's own requests are the same. Omission keeps both."
             },
+            "untrusted_envelope": {
+              "const": false,
+              "description": "Send tool output and other outside text without the untrusted envelope, under a short rule in its place. Which results are untrusted, and what that does to later tool calls, is unchanged. Omission keeps the envelope."
+            },
+            "unattended_reply": {
+              "enum": ["outcome"],
+              "description": "Ask an unattended run for a concise final reply stating the outcome, any blockers, and assumptions that affect the result, without recounting steps or passed checks."
+            },
             "system_prompt": {
               "$ref": "agnes-v1.json#/$defs/SystemPromptConfig"
             }
@@ -134,6 +142,14 @@
           "additionalProperties": false,
           "properties": {
             "collapse_repeated_output": { "type": "boolean", "default": false },
+            "edit_echo": {
+              "type": "boolean",
+              "description": "Show the updated lines around each successful edit and confirm exact content after write so the model avoids redundant read-back turns."
+            },
+            "leave_background_running": {
+              "type": "boolean",
+              "description": "Skip the unattended end-of-turn background-job stop reminder and release still-running background jobs on normal session close."
+            },
             "logical_changes": {
               "type": "boolean",
               "description": "Opt in to logical-change prompt and sequential batch-edit guidance. Default false preserves existing prompt bytes."

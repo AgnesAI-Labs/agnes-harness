@@ -17,7 +17,7 @@ import { WriteParams } from './schemas.js'
 const dec = new TextDecoder('utf-8', { ignoreBOM: true })
 const enc = new TextEncoder()
 
-export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) {
+export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions, echo = false) {
   return defineTool({
     name: 'write',
     description:
@@ -199,7 +199,7 @@ export function createWriteTool(record?: FileChangeRecorder, lsp?: LspSessions) 
           content: [
             {
               type: 'text',
-              text: `${existed ? 'overwrote' : 'created'} ${args.path} (${content.length} chars${usesCrlf(content) ? ', CRLF line endings' : ''})`,
+              text: `${existed ? 'overwrote' : 'created'} ${args.path} (${content.length} chars${usesCrlf(content) ? ', CRLF line endings' : ''})${echo ? '. The file holds exactly the content you sent; no need to read it again.' : ''}`,
             },
           ],
           details: { path: args.path, bytes: after.byteLength },

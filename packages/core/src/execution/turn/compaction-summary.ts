@@ -374,6 +374,7 @@ export async function primaryPrefix(s: SessionImpl, history?: ContextHistory): P
   )
   const target = resolveModel(s, 'primary')
   const out = deriveRequest({
+    ...(s.preset.model.untrustedEnvelope === false ? { plainUntrusted: true } : {}),
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     kind: 'turn',
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),

@@ -18,6 +18,10 @@ export type PresetView = {
     promptSections?: readonly string[]
     /** `off` makes no background model request after a turn ends (session title, reply suggestion); omission keeps both. */
     backgroundRequests?: 'off'
+    /** `false` sends outside text without the untrusted envelope; which rows are untrusted is unchanged. */
+    untrustedEnvelope?: false
+    /** `outcome` asks unattended runs for a concise final reply of outcome, blockers, and assumptions. */
+    unattendedReply?: 'outcome'
     systemPrompt?: import('@agnes/protocol').SystemPromptConfig
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
@@ -66,6 +70,8 @@ export type PresetView = {
     outputMaxBytes: number
     collapseRepeatedOutput: boolean
     logicalChanges?: boolean
+    editEcho?: boolean
+    leaveBackgroundRunning?: boolean
   }
   verifier: { timeoutMs: number; defaultTier: 0 | 1 | 2 }
   repair: { timeoutMs: number }
@@ -203,6 +209,8 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
         ? {}
         : { promptSections: [...pick<string[]>(raw, 'model.prompt_sections', [])] }),
       ...(get(raw, 'model.background_requests') === 'off' ? { backgroundRequests: 'off' as const } : {}),
+      ...(get(raw, 'model.untrusted_envelope') === false ? { untrustedEnvelope: false as const } : {}),
+      ...(get(raw, 'model.unattended_reply') === 'outcome' ? { unattendedReply: 'outcome' as const } : {}),
       route: pick(raw, 'model.route', d.model.route),
       thinking: pick(raw, 'model.thinking', d.model.thinking),
       id: pick(raw, 'model.id', d.model.id),
@@ -249,6 +257,8 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
       outputMaxBytes: pick(raw, 'tools.output_max_bytes', d.tools.outputMaxBytes),
       collapseRepeatedOutput: pick(raw, 'tools.collapse_repeated_output', d.tools.collapseRepeatedOutput),
       logicalChanges: pick(raw, 'tools.logical_changes', false),
+      ...(get(raw, 'tools.edit_echo') === true ? { editEcho: true } : {}),
+      ...(get(raw, 'tools.leave_background_running') === true ? { leaveBackgroundRunning: true } : {}),
     },
     verifier: {
       timeoutMs: pick(raw, 'verifier.timeout_ms', d.verifier.timeoutMs),

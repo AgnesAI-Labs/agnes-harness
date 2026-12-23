@@ -9,6 +9,7 @@ import {
   typedGuard,
 } from '../../tools-core/src/guards/output.js'
 import { DETACHED_OUTPUT_NOTE, deadlineWait } from '../../tools-core/src/shell-guidance.js'
+import { clearMemoryPressure, memoryPressureFor } from './memory-pressure.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -182,7 +183,7 @@ const ownerOf = (ctx: Pick<HookContext, 'session'>) => ({
  * server the task asked to keep up cannot be told from the job, so the model is shown each
  * still-running job once and decides; nothing is stopped behind its back.
  */
-export function jobHooks(jobs: ShellJobs) {
+export function jobHooks(jobs: ShellJobs, opts: Readonly<{ leaveRunning?: boolean }> = {}) {
   const notices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
@@ -196,11 +197,16 @@ export function jobHooks(jobs: ShellJobs) {
         foreground.add(key)
       else foreground.delete(key)
       const ended = jobs.announceCompletions(ownerOf(ctx))
-      if (ended.length)
-        notices.set(
-          key,
-          `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
-        )
+      const oom = memoryPressureFor(jobs, key).notice()
+      if (ended.length || oom) {
+        const parts = [
+          ended.length
+            ? `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`
+            : '',
+          oom ?? '',
+        ].filter(Boolean)
+        notices.set(key, parts.join('\n'))
+      }
       const notice = notices.get(key)
       return {
         refreshOnRequest: true,
@@ -219,6 +225,10 @@ export function jobHooks(jobs: ShellJobs) {
     ): Promise<HookReturnMap['turn_stopping']> {
       if (ctx.unattended !== true) return { action: 'stop' }
       const key = keyOf(ctx)
+      if (opts.leaveRunning) {
+        jobs.kept.addAll(key)
+        return { action: 'stop' }
+      }
       const seen = listed.get(key) ?? new Set<string>()
       const running = jobs
         .list(ownerOf(ctx))
@@ -249,22 +259,26 @@ export function jobHooks(jobs: ShellJobs) {
       }
     },
     async shutdown(payload: HookPayloadMap['shutdown'], ctx: HookContext): Promise<void> {
+      const key = keyOf(ctx)
       await jobs.closeSession(ctx.session.key, ctx.session.lane, { releaseKept: payload.reason === 'close' })
-      notices.delete(keyOf(ctx))
-      listed.delete(keyOf(ctx))
-      foreground.delete(keyOf(ctx))
+      clearMemoryPressure(jobs, key)
+      notices.delete(key)
+      listed.delete(key)
+      foreground.delete(key)
     },
   }
 }
 
-export function createJobsExtension(jobs: ShellJobs) {
+export function createJobsExtension(jobs: ShellJobs, preset: Record<string, unknown> = {}) {
+  const leaveRunning =
+    (preset.tools as { leave_background_running?: boolean } | undefined)?.leave_background_running === true
   return defineAgnesPlugin({
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
       const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
-      const hooks = jobHooks(jobs)
+      const hooks = jobHooks(jobs, { leaveRunning })
       disposers.push(plugin.hooks.register('context', hooks.context))
       disposers.push(plugin.hooks.register('turn_stopping', hooks.turn_stopping))
       disposers.push(plugin.hooks.register('shutdown', hooks.shutdown))

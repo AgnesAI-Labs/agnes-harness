@@ -15,9 +15,10 @@ import { confirmRepeatedReads } from './context-freshness.js'
 import type { Merged } from './contribute.js'
 import {
   assertNonce,
+  plainUntrusted,
   sanitize,
   sanitizeJson,
-  UNTRUSTED_RULE_SECTION,
+  untrustedRule,
   wrapNoteData,
   wrapUntrusted,
 } from './envelope.js'
@@ -78,6 +79,7 @@ export {
   sanitize,
   sanitizeJson,
   UNTRUSTED_RULE_SECTION,
+  untrustedRule,
   wrapUntrusted,
 } from './envelope.js'
 
@@ -129,6 +131,8 @@ export type DeriveInput = {
    * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
    */
   requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
+  /** The preset's `model.untrusted_envelope: false`: outside text is sent without the envelope. */
+  plainUntrusted?: boolean
   /**
    * A loop's note for this request: the last message, after Core's notes, scrubbed and never
    * enveloped. When `commit` is set it is also returned among `notes`, to be written with the request,
@@ -538,8 +542,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   //
   // The rule section is exempt because it quotes the delimiter it defines; scrubbing it would eat
   // its own example. Prepending it is also the order clamp — see UNTRUSTED_RULE_SECTION.
+  const rule = untrustedRule(input.plainUntrusted)
   const sections = [
-    UNTRUSTED_RULE_SECTION,
+    rule,
     toolGuidance(input),
     ...composeSystemPrompt(
       input.systemPrompt,
@@ -570,6 +575,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
         input.envelopeCache,
         own(node.seq),
         input.history,
+        input.plainUntrusted,
       ),
     input.toolCalls,
   )
@@ -607,7 +613,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
       throw new CoreError('E_ENVELOPE', 'auxiliary vision text has no matching tool-result message')
     const id = `${input.nonce}-aux-${projection.bindingHash.slice(0, 16)}`
     const body = sanitize(projection.text)
-    block.text += `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
+    block.text += input.plainUntrusted
+      ? `\n${plainUntrusted(projection.text)}`
+      : `\n<untrusted id="${id}" bytes="${utf8(body).length}">${body}</untrusted id="${id}">`
     auxiliaryVisionBindingHash = projection.bindingHash
   }
   // Attached after the messages are built, so a call whose assistant message is masked by a
@@ -662,7 +670,16 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
   if (hookData) {
     const hookNote = noteEvent(REQUEST_HOOK_DATA_HEADER, hookData)
     notes.push(hookNote)
-    messages.push(toMessage(pendingUserNode(hookNote), input.nonce, input.envelopeCache))
+    messages.push(
+      toMessage(
+        pendingUserNode(hookNote),
+        input.nonce,
+        input.envelopeCache,
+        false,
+        undefined,
+        input.plainUntrusted,
+      ),
+    )
   }
   if (changed) {
     event = noteEvent(runtimeContextText)
@@ -710,7 +727,14 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
       messages.push(
         data === undefined
           ? { role: 'user', seq: 0, content: [{ type: 'text', text: rendered }] }
-          : toMessage(pendingUserNode(event), input.nonce, input.envelopeCache),
+          : toMessage(
+              pendingUserNode(event),
+              input.nonce,
+              input.envelopeCache,
+              false,
+              undefined,
+              input.plainUntrusted,
+            ),
       )
     }
   }
@@ -752,7 +776,14 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
             text: sanitize(`${REQUEST_NOTE_OPEN}${note.prefix}${note.text}${REQUEST_NOTE_CLOSE}`),
           },
           ...('quotedData' in note && typeof note.quotedData === 'string'
-            ? [{ type: 'text' as const, text: wrapNoteData(input.nonce, note.quotedData, 1) }]
+            ? [
+                {
+                  type: 'text' as const,
+                  text: input.plainUntrusted
+                    ? plainUntrusted(note.quotedData)
+                    : wrapNoteData(input.nonce, note.quotedData, 1),
+                },
+              ]
             : []),
         ],
       })
@@ -794,7 +825,9 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     ? quote.node.event.trust === 'untrusted' ||
       historyEvidence(quote.node.event) ||
       (quote.node.kind === 'summary' && input.history?.rows.get(quote.node.seq)?.structured)
-      ? wrapUntrusted(quote.node, input.envelopeNonceFor(quote.node.seq) ?? input.nonce, quote.text, -1)
+      ? input.plainUntrusted
+        ? plainUntrusted(quote.text)
+        : wrapUntrusted(quote.node, input.envelopeNonceFor(quote.node.seq) ?? input.nonce, quote.text, -1)
       : sanitize(quote.text)
     : undefined
   if (input.mintedPrefix && input.kind !== 'summary')
@@ -809,10 +842,10 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     }
     const { sections: prefixSections, tools: prefixTools } = input.mintedPrefix
     if (
-      prefixSections[0]?.id !== UNTRUSTED_RULE_SECTION.id ||
-      prefixSections[0]?.text !== UNTRUSTED_RULE_SECTION.text ||
-      prefixSections[0]?.order !== UNTRUSTED_RULE_SECTION.order ||
-      prefixSections[0]?.source !== UNTRUSTED_RULE_SECTION.source ||
+      prefixSections[0]?.id !== rule.id ||
+      prefixSections[0]?.text !== rule.text ||
+      prefixSections[0]?.order !== rule.order ||
+      prefixSections[0]?.source !== rule.source ||
       !prefixSections.slice(1).every(scrubbed) ||
       !prefixTools.every(scrubbed)
     )
@@ -864,10 +897,7 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     sections: input.mintedPrefix
       ? [...input.mintedPrefix.sections]
       : summary
-        ? [
-            UNTRUSTED_RULE_SECTION,
-            { id: 'summary:system', order: 1, text: sanitize(summary.system ?? ''), source: 'core' },
-          ]
+        ? [rule, { id: 'summary:system', order: 1, text: sanitize(summary.system ?? ''), source: 'core' }]
         : sections,
     messages: summary
       ? [

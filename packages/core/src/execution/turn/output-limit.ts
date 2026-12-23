@@ -9,28 +9,21 @@ import { contextTokens, contextWindowFor } from './gate.js'
 import { estimateTokens, resolveModel } from './inference.js'
 
 const continuation = 'x/core/output-continuation'
-const TIMED_DV_MAX_STEP_OUTPUT_TOKENS = 32_768
-const TIMED_DV_MAX_TIME_LIMIT_MS = 3_600_000
 const TIMED_DV_MAX_CONTINUATIONS = 3
 const DEFAULT_FIRST_TOKEN_MS = 120_000
 
 const isTimedUnattendedDv = (s: SessionImpl, t = s.turn) =>
   s.preset.name === 'minimal-code-dv' && t !== null && isUnattended(t) && turnTimeLimit(t) !== undefined
 
-/** Cap a single primary step's output allowance in timed unattended DV turns so runaway reasoning cannot consume the whole turn. */
+/** Preserve the model's declared output allowance so long-reasoning models are not truncated mid-step. */
 export function timedDvStepOutputLimit(
-  s: SessionImpl,
-  t: TurnMemory,
-  slot: string,
+  _s: SessionImpl,
+  _t: TurnMemory,
+  _slot: string,
   resolved: number | undefined,
-  record: ModelRecord | undefined,
+  _record: ModelRecord | undefined,
 ): number | undefined {
-  if (slot !== 'primary' || !isTimedUnattendedDv(s, t)) return resolved
-  const limit = turnTimeLimit(t)
-  if (!limit || limit.timeLimitMs > TIMED_DV_MAX_TIME_LIMIT_MS) return resolved
-  const cap = TIMED_DV_MAX_STEP_OUTPUT_TOKENS
-  if (resolved !== undefined) return Math.min(resolved, cap)
-  return record && record.api !== 'bedrock-converse-stream' && record.maxTokens > cap ? cap : undefined
+  return resolved
 }
 
 /** Bound one primary inference request by preset timeout and remaining turn time so stalled streams recover without cutting active reasoning prematurely. */

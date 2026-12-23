@@ -35,6 +35,7 @@ export function createToolsCoreExtension(
   preset: Record<string, unknown> = {},
 ) {
   const logicalChanges = (preset.tools as { logical_changes?: boolean } | undefined)?.logical_changes ?? false
+  const editEcho = (preset.tools as { edit_echo?: boolean } | undefined)?.edit_echo === true
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],
@@ -45,8 +46,8 @@ export function createToolsCoreExtension(
       }
       const tools = [
         readTool,
-        withStaleWriteHint(createWriteTool(record, lsp)),
-        createEditTool(record, lsp, logicalChanges),
+        withStaleWriteHint(createWriteTool(record, lsp, editEcho)),
+        createEditTool(record, lsp, logicalChanges, editEcho),
         createShellTool(jobs, observationMs),
         todoTool,
         updatePlanTool,
