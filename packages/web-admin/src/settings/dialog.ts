@@ -1,5 +1,5 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { appServerErrorMessage } from '@agnes/web-ui'
+import { appServerErrorMessage, canUseVisibleAnimationFrame } from '@agnes/web-ui'
 import { cleanApiKey } from './account-smart-defaults.js'
 import { COMPATIBLE_PROVIDER } from './account-tiles.js'
 
@@ -190,17 +190,6 @@ const settingsExit = new WeakMap<HTMLDialogElement, () => void>()
 const settingsOpenFrame = new WeakMap<HTMLDialogElement, () => void>()
 const emptyStateWaiter = new WeakMap<Document, MutationObserver>()
 
-function isRealBrowserFrame(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 function setEmptyStatePaused(doc: Document, paused: boolean): void {
   emptyStateWaiter.get(doc)?.disconnect()
   emptyStateWaiter.delete(doc)
@@ -269,7 +258,7 @@ export function showSettingsDialog(dialog: HTMLDialogElement, onOpen?: () => voi
   }
   if (dialog.open) return
   setEmptyStatePaused(dialog.ownerDocument, true)
-  if (isRealBrowserFrame()) {
+  if (canUseVisibleAnimationFrame()) {
     settingsOpenFrame.get(dialog)?.()
     dialog.dataset.opening = ''
     setDialogOpen(dialog, true)

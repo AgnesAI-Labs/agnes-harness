@@ -15,6 +15,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { PluginAdminApi } from '../src/admin/plugins/api.js'
+import { closeSettingsDialog, showSettingsDialog } from '../src/settings/dialog.js'
 import { bindJobsSessions } from '../src/settings/jobs-api.js'
 import { type SettingsAdmin, SettingsPages } from '../src/settings/pages.js'
 import { createSettingsController } from '../src/settings.js'
@@ -55,6 +56,42 @@ const adminOf =
     api: { generations: async () => undefined, ...api } as unknown as PluginAdminApi,
     context: { permissions, readOnly: false } as unknown as SettingsAdmin['context'],
   })
+
+it('cancels a settings opening frame, restores focus and reopens when the page is hidden', () => {
+  const trigger = document.createElement('button')
+  const dialog = document.createElement('dialog')
+  const input = document.createElement('input')
+  dialog.append(input)
+  document.body.append(trigger, dialog)
+  trigger.focus()
+
+  const frames: FrameRequestCallback[] = []
+  const cancelFrame = (id: number) => frames.splice(id - 1, 1)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  vi.stubGlobal('navigator', { userAgent: 'Chrome' })
+  vi.stubGlobal('requestAnimationFrame', frames.push.bind(frames))
+  vi.stubGlobal('cancelAnimationFrame', cancelFrame)
+  const restore = () => trigger.focus()
+  try {
+    showSettingsDialog(dialog, () => expect(dialog.open && dialog.hasAttribute('data-opening')).toBe(true))
+    input.focus()
+    closeSettingsDialog(dialog, restore)
+    expect(dialog.open).toBe(false)
+    expect(dialog.hasAttribute('data-opening')).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+    expect(frames).toHaveLength(0)
+
+    visibility.mockReturnValue('hidden')
+    showSettingsDialog(dialog, () => expect(dialog.open).toBe(true))
+    expect(dialog.hasAttribute('data-opening')).toBe(false)
+    expect(frames).toHaveLength(0)
+  } finally {
+    closeSettingsDialog(dialog, restore)
+    visibility.mockRestore()
+    vi.unstubAllGlobals()
+    vi.stubGlobal('fetch', diagnosticsFetch)
+  }
+})
 
 it('keeps the account dialog close control anchored and the action footer visible in short viewports', () => {
   const css = readWebStyleSource(stylePath)

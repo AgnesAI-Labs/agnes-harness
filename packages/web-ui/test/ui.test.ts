@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import type { SkillRootStatus } from '@agnes/protocol'
 import { createElement, type ReactElement } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UiLocaleSource } from '../src/index.js'
 
 type UiModule = {
@@ -18,6 +18,43 @@ type UiModule = {
 
 afterEach(() => {
   document.body.replaceChildren()
+})
+
+it('checks current DOM visibility and native animation frame availability without scheduling', async () => {
+  const { canUseVisibleAnimationFrame } = await import('../src/index.js')
+  const frame = vi.fn(() => 1)
+  // A bound function has the native source string while letting the test detect any scheduling.
+  const nativeFrame = frame.bind(undefined)
+  const page = { visibilityState: 'visible' }
+  const browser = { userAgent: 'Chrome' }
+  try {
+    vi.stubGlobal('requestAnimationFrame', undefined)
+    expect(canUseVisibleAnimationFrame()).toBe(false)
+    vi.stubGlobal('requestAnimationFrame', nativeFrame)
+    vi.stubGlobal('document', undefined)
+    expect(canUseVisibleAnimationFrame()).toBe(false)
+    vi.stubGlobal('document', page)
+    vi.stubGlobal('navigator', undefined)
+    expect(canUseVisibleAnimationFrame()).toBe(false)
+    vi.stubGlobal('navigator', browser)
+
+    expect(canUseVisibleAnimationFrame()).toBe(true)
+    page.visibilityState = 'hidden'
+    expect(canUseVisibleAnimationFrame()).toBe(false)
+    page.visibilityState = 'visible'
+    for (const userAgent of ['JSDOM', 'happyDOM']) {
+      browser.userAgent = userAgent
+      expect(canUseVisibleAnimationFrame()).toBe(false)
+    }
+    browser.userAgent = 'Chrome'
+    vi.stubGlobal('requestAnimationFrame', frame)
+    expect(canUseVisibleAnimationFrame()).toBe(false)
+    vi.stubGlobal('requestAnimationFrame', nativeFrame)
+    expect(canUseVisibleAnimationFrame()).toBe(true)
+    expect(frame).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 describe('web-ui public component layer', () => {

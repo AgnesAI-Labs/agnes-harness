@@ -5,6 +5,7 @@ import {
   adminListLocaleCatalog,
   Badge,
   Button,
+  canUseVisibleAnimationFrame,
   EmptyState,
   Icon,
   IconTile,
@@ -40,17 +41,6 @@ const BATCH_SIZE = 6
 const SCROLL_BATCH_SIZE = 6
 const INITIAL_RAMP_STEP = 1
 
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 function MarketCard({
   group,
   view,
@@ -61,7 +51,7 @@ function MarketCard({
   t: Text
 }) {
   const [version, setVersion] = useState<string>()
-  const [versionsMounted, setVersionsMounted] = useState(() => !hasNativeRaf())
+  const [versionsMounted, setVersionsMounted] = useState(() => !canUseVisibleAnimationFrame())
   const item = group.find((row) => row.version === version) ?? group[0]!
   const alternatives = group.filter(
     (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
@@ -210,7 +200,7 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   if (view.tab === 'discover') filters.current = { query: view.query, kind: view.kind }
   const { query, kind } = filters.current
   const listKey = JSON.stringify([source, query, kind, unknown])
-  const initialCount = hasNativeRaf() ? 0 : BATCH_SIZE
+  const initialCount = canUseVisibleAnimationFrame() ? 0 : BATCH_SIZE
   const [display, setDisplay] = useState({ key: listKey, count: initialCount, target: BATCH_SIZE })
   const count = display.key === listKey ? display.count : initialCount
   const target = display.key === listKey ? display.target : BATCH_SIZE
@@ -293,8 +283,8 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
   const rampPending = count < Math.min(target, entries.length)
   useEffect(() => {
     if (!rampPending) return
-    const nextCount = hasNativeRaf() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
-    if (!hasNativeRaf()) {
+    const nextCount = canUseVisibleAnimationFrame() ? Math.min(target, count + INITIAL_RAMP_STEP) : target
+    if (!canUseVisibleAnimationFrame()) {
       setDisplay((current) => (current.key === listKey ? { ...current, count: nextCount } : current))
       return
     }
@@ -324,7 +314,9 @@ export function MarketTab({ view, t }: { view: PluginView; t: Text }) {
       }
       active = false
       const nextTarget = target + SCROLL_BATCH_SIZE
-      const nextCount = hasNativeRaf() ? Math.min(nextTarget, count + INITIAL_RAMP_STEP) : nextTarget
+      const nextCount = canUseVisibleAnimationFrame()
+        ? Math.min(nextTarget, count + INITIAL_RAMP_STEP)
+        : nextTarget
       startTransition(() => setDisplay({ key: listKey, count: nextCount, target: nextTarget }))
       if (!moreEntries && cursor) void view.loadCatalog(cursor)
     }

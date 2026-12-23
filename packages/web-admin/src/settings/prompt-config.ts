@@ -1,5 +1,12 @@
 import type { SystemPromptConfig } from '@agnes/protocol'
-import { hasPermission, queueResourceWrite, scopedResourceKey, setResource, useResource } from '@agnes/web-ui'
+import {
+  canUseVisibleAnimationFrame,
+  hasPermission,
+  queueResourceWrite,
+  scopedResourceKey,
+  setResource,
+  useResource,
+} from '@agnes/web-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PluginAdminApi } from '../admin/plugins/api.js'
 import { SystemPromptConflict, systemPromptApi } from './system-prompt-api.js'
@@ -85,17 +92,6 @@ function isVisibleInDialog(node: HTMLElement): boolean {
   return !dialog || (dialog.open && !dialog.hasAttribute('data-opening'))
 }
 
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
-
 /** Whether an element's pane and dialog are open, so a hidden settings pane reads nothing. */
 export function useShown<T extends HTMLElement = HTMLDivElement>(eager: boolean) {
   const ref = useRef<T>(null)
@@ -107,7 +103,7 @@ export function useShown<T extends HTMLElement = HTMLDivElement>(eager: boolean)
     const check = () => {
       if (!isVisibleInDialog(node)) return
       observer.disconnect()
-      if (hasNativeRaf()) {
+      if (canUseVisibleAnimationFrame()) {
         if (frame === undefined)
           frame = requestAnimationFrame(() => {
             frame = undefined
@@ -143,7 +139,7 @@ export function useVisits<T extends HTMLElement = HTMLDivElement>() {
     const check = () => {
       const now = isVisibleInDialog(node)
       if (now && !visible) {
-        if (hasNativeRaf()) {
+        if (canUseVisibleAnimationFrame()) {
           if (frame === undefined)
             frame = requestAnimationFrame(() => {
               frame = undefined

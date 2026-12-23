@@ -3,6 +3,7 @@ import type { ResourceAdminMount } from '@agnes/resource-control-web/admin'
 import {
   Banner,
   Button,
+  canUseVisibleAnimationFrame,
   Icon,
   Menu,
   setResourcePackageNames,
@@ -20,17 +21,6 @@ import { SkillFolders } from './skill-folders.js'
 import { SkillRunPage } from './skill-run.js'
 
 type Text = (key: string, vars?: Readonly<Record<string, string | number>>) => string
-
-function hasNativeRaf(): boolean {
-  return (
-    typeof requestAnimationFrame === 'function' &&
-    typeof document !== 'undefined' &&
-    typeof navigator === 'object' &&
-    !/jsdom|HappyDOM/i.test(navigator.userAgent) &&
-    document.visibilityState !== 'hidden' &&
-    /\[native code\]/.test(Function.prototype.toString.call(requestAnimationFrame))
-  )
-}
 
 /**
  * Skills and MCP servers. The resource controller owns the list, the detail and the add-server
@@ -169,7 +159,7 @@ export function ResourcesTab({
     }
   }, [actionsHost])
   useEffect(() => {
-    if (active && hasNativeRaf()) {
+    if (active && canUseVisibleAnimationFrame()) {
       const frame = requestAnimationFrame(() => {
         if (visible.current === active) mounted.current?.setActive?.(active)
       })
