@@ -1,17 +1,22 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ResolvedPackage } from '@agnes/host-common/profile/types'
 import {
+  type ApprovedCompanionRelease,
   bundledPluginSource,
+  capabilityHash,
   HOST_CAPABILITY_GRANTS,
   type HostGrantDeclaration,
   hashDirectory,
+  type InstalledPackage,
+  installedCompanionRelease,
   parseSource,
   type RuntimePluginSnapshot,
+  runtimePluginSnapshotsFromInventory,
 } from '@agnes/package-manager'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, assert, expect, it } from 'vitest'
 import * as authority from '../src/assemble/host-grants.js'
 
 const manifestVersion = (directory: string): string =>
@@ -290,4 +295,138 @@ it('rejects a changed capability identity after a successful proof', () => {
   expect(grant(origin)).toEqual({ sideCall: true, hookTimeoutMs: 15000 })
   current = { ...source, snapshot: { ...source.snapshot, capabilityHash: 'other' } }
   expect(grant(origin)).toEqual({})
+})
+
+function companionFixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'agh-companion-grant-'))
+  temporary.push(directory)
+  const packageId = '@example/companion'
+  const repository = 'example/agh-plugin-companion'
+  const commit = 'a'.repeat(40)
+  const version = '0.1.0'
+  const rowId = 'ext:example.companion/main'
+  const exportName = 'main'
+  const declaredCapabilities = {
+    store: true,
+    managedServices: [
+      {
+        id: 'skypilot',
+        scope: 'profile' as const,
+        artifact: { kind: 'in-process' as const },
+        healthPath: '/health',
+        apiVersion: '1.0.0',
+        listeners: [],
+        startupTimeoutMs: 5000,
+        shutdownTimeoutMs: 5000,
+        requires: [],
+      },
+    ],
+  }
+  const plugins = [{ id: rowId, export: exportName, apiRange: '^5.0.0', capabilities: declaredCapabilities }]
+  const manifest = join(directory, 'package.json')
+  const entry = join(directory, 'index.mjs')
+  writeFileSync(manifest, JSON.stringify({ name: packageId, version, agnes: { plugins } }))
+  writeFileSync(entry, 'export const main = 1')
+  for (const file of [manifest, entry]) utimesSync(file, 1, 1)
+  const integrity = hashDirectory(directory, { exclude: [] })
+  const release: ApprovedCompanionRelease = {
+    packageId,
+    repository,
+    commit,
+    version,
+    rowId,
+    exportName,
+    integrity,
+    treeIntegrity: integrity,
+    capabilityHash: capabilityHash({ declaredCapabilities, dependencies: {} }),
+    companion: 'skypilot',
+  }
+  const ref = `git:https://github.com/${repository}.git#${commit}`
+  const installed: InstalledPackage = {
+    id: packageId,
+    directory,
+    entry: {
+      source: { type: 'git', ref },
+      version,
+      integrity,
+      treeIntegrity: integrity,
+      declaredCapabilities,
+      dependencies: {},
+      license: 'MIT',
+      trust: 'trusted',
+      state: { installed: '2026-11-26T00:00:00.000Z', trusted: '2026-11-26T00:00:00.000Z', enabled: true },
+      previous: null,
+    },
+    capabilityHash: release.capabilityHash,
+    trusted: true,
+    enabled: true,
+    blockers: [],
+    contributions: [],
+    verifiedRollbackTarget: null,
+  }
+  const inventory = { profile: 'test', hash: 'fixture', packages: [installed] }
+  const [current] = runtimePluginSnapshotsFromInventory(inventory)
+  assert.isDefined(current)
+  const pkg: ResolvedPackage = {
+    id: packageId,
+    version,
+    integrity,
+    source: ref,
+    enabled: true,
+    trust: 'trusted',
+  }
+  const row = { ...origin, packageId, snapshotId: integrity, rowId, exportName }
+  const pin = (source: RuntimePluginSnapshot, approved: ApprovedCompanionRelease = release) =>
+    authority.pinOptionalBundledRowGrants([pkg], () => source, undefined, undefined, undefined, [approved])
+  return { row, pkg, current, release, pin, installed, entry }
+}
+
+it('grants only the explicitly approved market companion and rechecks trust, activation and disk bytes', () => {
+  const { row, pkg, current, release, pin, installed, entry } = companionFixture()
+  expect(authority.pinOptionalBundledRowGrants([pkg], () => current)(row)).toEqual({})
+  const grant = pin(current)
+  expect(grant(row)).toEqual({ companion: 'skypilot' })
+  expect(grant({ ...row, exportName: 'other' })).toEqual({})
+  expect(grant({ ...row, rowId: 'ext:example.companion/other' })).toEqual({})
+  expect(grant({ ...row, snapshotId: 'old' })).toEqual({})
+  expect(pin({ ...current, enabled: false })(row)).toEqual({})
+  expect(pin({ ...current, trusted: false })(row)).toEqual({})
+  pkg.enabled = false
+  expect(grant(row)).toEqual({})
+  pkg.enabled = true
+  expect(installedCompanionRelease(installed)).toBeUndefined()
+  expect(installedCompanionRelease(installed, [release])).toEqual(release)
+  expect(installedCompanionRelease({ ...installed, enabled: false }, [release])).toBeUndefined()
+  expect(installedCompanionRelease({ ...installed, trusted: false }, [release])).toBeUndefined()
+  writeFileSync(entry, 'export const main = 2')
+  utimesSync(entry, 1, 1)
+  expect(grant(row)).toEqual({})
+  expect(installedCompanionRelease(installed, [release])).toBeUndefined()
+})
+
+it('denies a same-name fork, unreviewed commit, short pin or mismatched release evidence', () => {
+  const { row, pkg, current, release, pin, installed } = companionFixture()
+  for (const change of [
+    { repository: 'other/agh-plugin-companion' },
+    { commit: 'b'.repeat(40) },
+    { version: '0.2.0' },
+    { packageId: '@other/companion' },
+    { integrity: `sha256-${'b'.repeat(64)}` },
+    { treeIntegrity: `sha256-${'b'.repeat(64)}` },
+    { capabilityHash: 'b'.repeat(64) },
+    { rowId: 'ext:example.companion/other' },
+    { exportName: 'other' },
+  ]) {
+    const other = { ...release, ...change }
+    expect(pin(current, other)(row)).toEqual({})
+    expect(installedCompanionRelease(installed, [other])).toBeUndefined()
+  }
+  const changed = { ...current.snapshot, capabilityHash: 'b'.repeat(64) }
+  expect(
+    pin({ ...current, snapshot: changed }, { ...release, capabilityHash: changed.capabilityHash })(row),
+  ).toEqual({})
+  const commit = 'a'.repeat(8)
+  pkg.source = pkg.source.replace(release.commit, commit)
+  const snapshot = { ...current.snapshot, source: parseSource(pkg.source) }
+  expect(pin({ ...current, snapshot }, { ...release, commit })(row)).toEqual({})
 })

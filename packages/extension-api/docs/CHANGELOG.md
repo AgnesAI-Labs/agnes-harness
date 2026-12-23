@@ -62,6 +62,12 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.33.0
+
+Introduce an opt-in desktop companion contract for host-reviewed releases. The Host
+checks the installed row against its own approved source, revision, tree and capabilities.
+Existing plugins and bundled applications require no migration.
+
 ## 5.32.0
 
 - Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI
