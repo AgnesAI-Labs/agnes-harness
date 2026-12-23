@@ -39,6 +39,7 @@ import {
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
+  type SessionAttachParams,
   type ThinkingLevel,
   type UINode,
   type UIProjectionNodeChange,
@@ -64,6 +65,7 @@ import { resolvePromptReferences } from '../references.js'
 import { registerSessionJobs, type SessionJobServices } from '../session-jobs.js'
 import { submitCommand } from '../submit-command.js'
 import { registerWorkspaceFiles } from '../workspace-files.js'
+import { prepareWorkspaceReadOnAttach } from '../workspace-read-attach.js'
 import {
   negotiatedChangeSummaryBinding,
   negotiatedConditionalReadBinding,
@@ -894,16 +896,7 @@ export function registerAgnes(
     }
   })
   ep.register('_agnes/v1/session.attach', async (params, c) => {
-    const p = params as {
-      sessionId: string
-      cursor?: { fromSeq: number; generation: number }
-      filter?: {
-        types?: string[]
-        lanes?: string[]
-        preview?: boolean
-        acpUpdates?: boolean
-      }
-    }
+    const p = params as SessionAttachParams
     requireOwner('session.attach', p.sessionId, c)
     const entry = cx.registry.require(p.sessionId)
     const gen = p.cursor?.generation ?? entry.generation
@@ -946,6 +939,17 @@ export function registerAgnes(
     previous?.detach()
     attached.set(p.sessionId, feed)
     try {
+      const completeWorkspaceRead =
+        p.workspaceReadOnAttach === true
+          ? prepareWorkspaceReadOnAttach(ep, cx, attached, {
+              call: c,
+              prefs,
+              entry,
+              feed,
+              sessionId: p.sessionId,
+              requireOwner: (sessionId) => requireOwner('session.attach', sessionId, c),
+            })
+          : undefined
       // Capture only after the live callback can see a holding feed. Rows appended before publication
       // are included in this replay cut; rows appended afterward are held and drained in order.
       const lastSeq = entry.session.lastSeq
@@ -960,8 +964,9 @@ export function registerAgnes(
       const validation = validateMethod(method, 'result', result)
       if (!validation.ok)
         throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method, errors: validation.errors })
+      const reply = completeWorkspaceRead?.(result) ?? result
       historyReaders.completeAttach(c, p.sessionId, entry, gen, feed, prefs)
-      return result
+      return reply
     } catch (error) {
       feed.detach()
       if (attached.get(p.sessionId) === feed) {

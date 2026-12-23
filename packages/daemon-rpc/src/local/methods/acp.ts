@@ -46,6 +46,7 @@ import { negotiateReferenceFolders, resolvePromptReferences } from '../reference
 import { createSessionWithAdmission, type InternalSessionOrigin } from '../session-create.js'
 import { registerSessionLoading } from '../session-loading.js'
 import type { SessionEntry } from '../sessions.js'
+import { WorkspaceReadAttachEndpoint } from '../workspace-read-attach.js'
 import {
   negotiateWorkspaceChangeSummary,
   negotiateWorkspaceListBatch,
@@ -64,6 +65,8 @@ import { supportsSessionExactLookup } from './session-list.js'
 import { throwWorkspaceRpcError } from './workspaces.js'
 
 export type LocalContext = WorkspaceReadCancellationSource & {
+  /** The default supervisor can publish its optional workspace-read offer on this endpoint. */
+  workspaceReadOnAttach?: boolean
   sessionPromptTitles?: boolean
   /** Opaque identity of the currently admitted session worker with folder search support. */
   referenceFoldersBinding?: () => symbol | undefined
@@ -620,7 +623,7 @@ export function registerAcp(
     const clientId = pocket(params).clientId
     if (typeof clientId === 'string') c.conn.clientId = clientId
     const referenceFolders = negotiateReferenceFolders(c.conn, cx.referenceFoldersBinding?.())
-    return {
+    const result = {
       protocolVersion: 1,
       agentCapabilities: {
         loadSession: true,
@@ -664,6 +667,21 @@ export function registerAcp(
         },
       },
     }
+    if (
+      !cx.workspaceReadOnAttach ||
+      !(ep instanceof WorkspaceReadAttachEndpoint) ||
+      !ep.canOfferWorkspaceReadOnAttach(cx)
+    )
+      return result
+    const offered = {
+      ...result,
+      agentCapabilities: {
+        ...result.agentCapabilities,
+        _meta: { [META_KEY]: { ...result.agentCapabilities._meta[META_KEY], workspaceReadOnAttach: true } },
+      },
+    }
+    ep.offerWorkspaceReadOnAttach(offered, result)
+    return offered
   }
   // Credential verification runs before anything else `initialize` does: a failing auth.kind never
   // reaches this handler at all, so `conn.initialized` stays false and every other method keeps

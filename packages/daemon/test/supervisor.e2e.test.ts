@@ -15,7 +15,7 @@ import {
   sha256hex,
 } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
-import { type ApprovalDecideParams, DEFAULT_VOICE_SETTINGS } from '@agnes/protocol'
+import { type ApprovalDecideParams, DEFAULT_VOICE_SETTINGS, META_KEY } from '@agnes/protocol'
 import { createClient, type LedgerEvent, memoryJournal, type Session, wsTransport } from '@agnes/sdk'
 import { afterEach, describe, expect, it, onTestFailed, vi } from 'vitest'
 import { WebSocket } from 'ws'
@@ -878,6 +878,7 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
   // Short prefix deliberately: on macOS the Unix domain socket path (this dir + '/daemon/agnesd.sock')
   // must stay under sun_path's ~104-byte limit alongside an already-long `tmpdir()`.
   const dir = mkdtempSync(join(tmpdir(), 'agnes-local-web-'))
+  writeFileSync(join(dir, 'fixture-read.txt'), 'synthetic workspace')
   const profile = buildProfile(dir)
   const profileFile = join(dir, 'profile.json')
   writeFileSync(profileFile, JSON.stringify(profile))
@@ -914,11 +915,15 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
   })
   try {
     // No trusted source is configured, so locked-package mutation readiness stays unknown.
-    await rpc.call(1, 'initialize', {
+    const unixInitialize = await rpc.call(1, 'initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
       _meta: { 'ai.agnes.harness': { clientId: 'mutation-status-unknown' } },
     })
+    expect(unixInitialize).toHaveProperty(
+      ['result', 'agentCapabilities', '_meta', META_KEY, 'workspaceReadOnAttach'],
+      true,
+    )
     const status = await rpc.call(2, '_agnes/v1/computerUse.status', {})
     expect(status).toMatchObject({ result: { status: 'blocked' } })
     expect(status).not.toHaveProperty('result.lockedPackageMutations')
@@ -926,13 +931,51 @@ it('serves Computer Use status, unix-only mounts, a local Web session and the ac
     await unixClient.initialize()
     await expect(unixClient.surfaces.mounts()).resolves.toEqual({ mounts: [] })
 
-    await wsClient.initialize()
+    const initial = await wsClient.initialize()
+    const harness = ['capabilities', '_meta', META_KEY]
+    expect(initial).toHaveProperty([...harness, 'workspaceReadOnAttach'], true)
+    expect(initial).not.toHaveProperty([...harness, 'workspaceListBatch'])
     await expect(wsClient.surfaces.mounts()).rejects.toMatchObject({
       rpc: { message: 'METHOD_NOT_FOUND', data: { code: 'NOT_REGISTERED' } },
     })
 
     const session = await wsClient.session.new({ cwd: dir })
     expect(session.id).toBeTruthy()
+    const sessionIdForReads = session.id
+    await expect(
+      wsClient.request('_agnes/v1/session.attach', { sessionId: sessionIdForReads }),
+    ).resolves.not.toHaveProperty('workspaceReadOnAttach')
+    const attachment = await wsClient.request('_agnes/v1/session.attach', {
+      sessionId: sessionIdForReads,
+      workspaceReadOnAttach: true,
+    })
+    expect(attachment.workspaceReadOnAttach).toEqual({
+      workspaceListBatch: true,
+      workspaceReadIfChanged: true,
+      workspaceChangeSummary: true,
+    })
+    await expect(
+      rpc.call(13, '_agnes/v1/session.attach', { sessionId: sessionIdForReads, workspaceReadOnAttach: true }),
+    ).resolves.toHaveProperty('result.workspaceReadOnAttach', attachment.workspaceReadOnAttach)
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.listBatch', {
+        sessionId: sessionIdForReads,
+        items: [{ path: '', requestId: 'initial-directory' }],
+      }),
+    ).resolves.toHaveProperty('items.0.result.path', '')
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.readIfChanged', {
+        sessionId: sessionIdForReads,
+        path: 'fixture-read.txt',
+        revision: '0'.repeat(64),
+      }),
+    ).resolves.toMatchObject({ unchanged: false, file: { text: 'synthetic workspace' } })
+    await expect(
+      wsClient.request('_agnes/v1/session.workspace.changeSummary', {
+        sessionId: sessionIdForReads,
+        mode: 'count',
+      }),
+    ).resolves.toMatchObject({ mode: 'count', count: 0 })
     const result = await session.prompt('hello')
     expect(result).toMatchObject({ stopReason: 'end_turn', reason: 'completed' })
     expect((await wsClient.session.list({ limit: 10 })).items.map((x) => x.sessionId)).toContain(session.id)

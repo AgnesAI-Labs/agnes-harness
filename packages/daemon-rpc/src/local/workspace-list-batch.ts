@@ -109,7 +109,8 @@ export function registerWorkspaceListBatch(
     requireOwner(listMethod, sessionId, call)
     const snapshot = snapshotItems(items, call)
     const opening = call.openingResponse
-    if (!opening || !negotiatedListBatchBinding(call.conn, cx)) throw workspaceListBatchUnavailable()
+    if (!opening || !negotiatedListBatchBinding(call.conn, cx, sessionId))
+      throw workspaceListBatchUnavailable()
     const entry = cx.registry.require(sessionId)
     const { generation, ac } = entry
     const session: WorkspaceReadSession = entry.session

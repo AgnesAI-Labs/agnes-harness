@@ -14,8 +14,9 @@ import {
   registerResourceControl,
 } from '@agnes/daemon-admin/resources/index'
 import type { AttachedFeed } from '@agnes/daemon-foundation/local/attached'
-import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import type { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import { runQueued } from '@agnes/daemon-rpc/local/command-queue'
+import { WorkspaceReadAttachEndpoint } from '@agnes/daemon-rpc/local/index'
 import { disposeFeeds, type Feed, registerAcp } from '@agnes/daemon-rpc/local/methods/acp'
 import { registerAppServerAdmin } from '@agnes/daemon-rpc/local/methods/admin'
 import { type AgnesContext, registerAgnes, requireSessionOwner } from '@agnes/daemon-rpc/local/methods/agnes'
@@ -86,7 +87,7 @@ export function createEndpoints(state: EndpointInput, lifetime: AssemblyLifetime
   lifetime.own(shares)
   const registerChannelAuth = channelAuthEndpoints(state)
   const endpoint = (transport: 'unix' | 'ws'): { ep: LocalEndpoint; onClose: () => void } => {
-    const ep = new LocalEndpoint({
+    const ep = new WorkspaceReadAttachEndpoint({
       clock,
       principalId: 'local',
       profile: o.profile.name,
@@ -184,6 +185,7 @@ function createEndpointContext(state: EndpointInput, transport: 'unix' | 'ws', e
   const cx: AgnesContext = {
     referenceFoldersBinding: () => state.pool.businessWorker()?.link.referenceFoldersBinding,
     sessionReadCancellationWorker: () => state.pool.businessWorker()?.link,
+    workspaceReadOnAttach: o.profile.persistence === undefined && o.ports?.resolveActor === undefined,
     profileFeatures: [...profilePorts.features, ...(effectivePackageAdmin?.service.features ?? [])],
     sessionServices: {
       activationBarrier,

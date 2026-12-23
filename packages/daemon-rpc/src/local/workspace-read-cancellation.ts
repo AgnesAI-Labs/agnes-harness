@@ -4,6 +4,7 @@ import type { HostSession } from '@agnes/host'
 import {
   META_KEY,
   rpcError,
+  type SessionAttachResult,
   type SessionReadCancelParams,
   type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangesParams,
@@ -130,9 +131,21 @@ export function negotiatedReadBinding(
   conn: ConnectionState,
   cx: WorkspaceReadCancellationSource,
   method?: WorkspaceReadMethod,
+  sessionId?: string,
 ) {
   const grant = negotiated.get(conn)
-  if (!grant) return undefined
+  if (!grant) {
+    const attached = attachedWorkspaceReads(conn, sessionId)
+    if (
+      attached &&
+      (method === undefined ||
+        (method === workspaceListMethod && attached.listBatch) ||
+        (method === workspaceReadMethod && attached.conditional) ||
+        (method === workspaceChangesMethod && attached.summary))
+    )
+      return attached.binding
+    return undefined
+  }
   const worker = currentWorker(cx)
   if (!worker || grant.binding !== worker.sessionReadCancellationBinding) return undefined
   if (
@@ -174,9 +187,13 @@ export function negotiateWorkspaceReadIfChanged(conn: ConnectionState, cx: Works
   return { workspaceReadIfChanged: true as const }
 }
 
-export function negotiatedConditionalReadBinding(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+export function negotiatedConditionalReadBinding(
+  conn: ConnectionState,
+  cx: WorkspaceReadCancellationSource,
+  sessionId?: string,
+) {
   const grant = conditionalReads.get(conn)
-  if (!grant) return undefined
+  if (!grant) return attachedWorkspaceReads(conn, sessionId)?.conditional
   const worker = cx.sessionReadCancellationWorker?.()
   if (
     worker === grant.worker &&
@@ -211,9 +228,13 @@ export function negotiateWorkspaceChangeSummary(conn: ConnectionState, cx: Works
   return { workspaceChangeSummary: true as const }
 }
 
-export function negotiatedChangeSummaryBinding(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+export function negotiatedChangeSummaryBinding(
+  conn: ConnectionState,
+  cx: WorkspaceReadCancellationSource,
+  sessionId?: string,
+) {
   const grant = changeSummaries.get(conn)
-  if (!grant) return undefined
+  if (!grant) return attachedWorkspaceReads(conn, sessionId)?.summary
   const worker = cx.sessionReadCancellationWorker?.()
   if (
     worker === grant.worker &&
@@ -235,9 +256,13 @@ export function negotiateWorkspaceListBatch(conn: ConnectionState, cx: Workspace
   return { workspaceListBatch: true as const }
 }
 
-export function negotiatedListBatchBinding(conn: ConnectionState, cx: WorkspaceReadCancellationSource) {
+export function negotiatedListBatchBinding(
+  conn: ConnectionState,
+  cx: WorkspaceReadCancellationSource,
+  sessionId?: string,
+) {
   const grant = listBatches.get(conn)
-  if (!grant) return undefined
+  if (!grant) return attachedWorkspaceReads(conn, sessionId)?.listBatch
   const worker = cx.sessionReadCancellationWorker?.()
   if (
     worker === grant.worker &&
@@ -338,6 +363,130 @@ function sessionReadBinding(session: WorkspaceReadSession, binding: ReadBinding,
   return method === uiPatchReadMethod ? session.uiPatchCancellationBinding : binding
 }
 
+type AttachedWorkspaceReads = {
+  sessionId: string
+  binding: symbol
+  listBatch: ListBatchGrant | undefined
+  conditional: ConditionalReadGrant | undefined
+  summary: ChangeSummaryGrant | undefined
+  valid(): boolean
+}
+const attachedReads = new WeakMap<ConnectionState, AttachedWorkspaceReads>()
+
+function attachedWorkspaceReads(conn: ConnectionState, sessionId: string | undefined) {
+  if (sessionId === undefined) return undefined
+  const grant = attachedReads.get(conn)
+  if (grant?.sessionId !== sessionId) return undefined
+  if (grant.valid()) return grant
+  attachedReads.delete(conn)
+  return undefined
+}
+
+/** Capture only the usable subset, without modifying any of the initialize negotiation maps. */
+export function stageAttachedWorkspaceReads(
+  cx: WorkspaceReadCancellationSource,
+  conn: ConnectionState,
+  sessionId: string,
+  session: WorkspaceReadSession,
+  liveAttach: () => boolean,
+) {
+  const worker = cx.sessionReadCancellationWorker?.()
+  const binding = worker?.sessionReadCancellationBinding
+  if (!worker || typeof binding !== 'symbol' || negotiated.has(conn) || attachedReads.has(conn))
+    return undefined
+
+  const batchBinding = worker.workspaceListBatchBinding?.()
+  const batchCandidate: ListBatchGrant | undefined =
+    typeof batchBinding === 'symbol' && offersRead(worker, workspaceListMethod)
+      ? { worker, binding, compactBinding: batchBinding, kind: 'listBatch' }
+      : undefined
+  const listBatchAccess =
+    batchCandidate && sessionReadBinding(session, batchCandidate, workspaceListBatchMethod)
+  const listBatch =
+    typeof listBatchAccess === 'symbol' && typeof session.workspaceListBatch === 'function'
+      ? batchCandidate
+      : undefined
+
+  const conditionalCandidate: ConditionalReadGrant | undefined =
+    conditionalWorkerBinding(worker) === binding
+      ? {
+          worker,
+          binding,
+          compactBinding: compactWorkerBinding(worker, 'workspaceReadIfChangedBinding'),
+          kind: 'conditional',
+        }
+      : undefined
+  const conditionalAccess =
+    conditionalCandidate && sessionReadBinding(session, conditionalCandidate, workspaceReadIfChangedMethod)
+  const conditional =
+    typeof conditionalAccess === 'symbol' &&
+    typeof (conditionalCandidate?.compactBinding
+      ? session.workspaceReadIfChanged
+      : session.workspaceFiles) === 'function'
+      ? conditionalCandidate
+      : undefined
+
+  const summaryCandidate: ChangeSummaryGrant | undefined =
+    changeSummaryWorkerBinding(worker) === binding
+      ? {
+          worker,
+          binding,
+          compactBinding: compactWorkerBinding(worker, 'workspaceChangeSummaryBinding'),
+          kind: 'summary',
+        }
+      : undefined
+  const summaryAccess =
+    summaryCandidate && sessionReadBinding(session, summaryCandidate, workspaceChangeSummaryMethod)
+  const summary =
+    typeof summaryAccess === 'symbol' &&
+    typeof (summaryCandidate?.compactBinding ? session.workspaceChangeSummary : session.workspaceChanges) ===
+      'function'
+      ? summaryCandidate
+      : undefined
+
+  const extras = {
+    ...(conditional && { workspaceReadIfChanged: true as const }),
+    ...(summary && { workspaceChangeSummary: true as const }),
+  }
+  const offer: SessionAttachResult['workspaceReadOnAttach'] = listBatch
+    ? { ...extras, workspaceListBatch: true }
+    : conditional
+      ? { ...extras, workspaceReadIfChanged: true }
+      : summary
+        ? { workspaceChangeSummary: true }
+        : undefined
+  if (!offer) return undefined
+
+  const valid = () => {
+    try {
+      return (
+        liveAttach() &&
+        cx.sessionReadCancellationWorker?.() === worker &&
+        worker.sessionReadCancellationBinding === binding &&
+        (!listBatch ||
+          (offersRead(worker, workspaceListMethod) &&
+            worker.workspaceListBatchBinding?.() === listBatch.compactBinding &&
+            sessionReadBinding(session, listBatch, workspaceListBatchMethod) === listBatchAccess)) &&
+        (!conditional ||
+          (conditionalWorkerBinding(worker) === binding &&
+            compactWorkerBinding(worker, 'workspaceReadIfChangedBinding') === conditional.compactBinding &&
+            sessionReadBinding(session, conditional, workspaceReadIfChangedMethod) === conditionalAccess)) &&
+        (!summary ||
+          (changeSummaryWorkerBinding(worker) === binding &&
+            compactWorkerBinding(worker, 'workspaceChangeSummaryBinding') === summary.compactBinding &&
+            sessionReadBinding(session, summary, workspaceChangeSummaryMethod) === summaryAccess))
+      )
+    } catch {
+      return false
+    }
+  }
+  return {
+    offer,
+    valid,
+    commit: () => attachedReads.set(conn, { sessionId, binding, listBatch, conditional, summary, valid }),
+  }
+}
+
 type ActiveRead = {
   session: WorkspaceReadSession
   binding: ReadBinding
@@ -367,14 +516,14 @@ export function registerWorkspaceReadCancellation(
   requireOwner: OwnerCheck,
 ) {
   const active = new WeakMap<ConnectionState, Map<string, Map<string, ActiveRead>>>()
-  const readBinding = (conn: ConnectionState, method?: BoundReadMethod) => {
-    if (method === workspaceChangeSummaryMethod) return negotiatedChangeSummaryBinding(conn, cx)
-    if (method === workspaceReadIfChangedMethod) return negotiatedConditionalReadBinding(conn, cx)
-    if (method === workspaceListBatchMethod) return negotiatedListBatchBinding(conn, cx)
-    return negotiatedReadBinding(conn, cx, method)
+  const readBinding = (conn: ConnectionState, sessionId: string, method?: BoundReadMethod) => {
+    if (method === workspaceChangeSummaryMethod) return negotiatedChangeSummaryBinding(conn, cx, sessionId)
+    if (method === workspaceReadIfChangedMethod) return negotiatedConditionalReadBinding(conn, cx, sessionId)
+    if (method === workspaceListBatchMethod) return negotiatedListBatchBinding(conn, cx, sessionId)
+    return negotiatedReadBinding(conn, cx, method, sessionId)
   }
-  const requireBinding = (conn: ConnectionState, method?: BoundReadMethod): ReadBinding => {
-    const binding = readBinding(conn, method)
+  const requireBinding = (conn: ConnectionState, sessionId: string, method: BoundReadMethod): ReadBinding => {
+    const binding = readBinding(conn, sessionId, method)
     if (binding === undefined) throw unavailableRead(method)
     return binding
   }
@@ -396,10 +545,10 @@ export function registerWorkspaceReadCancellation(
     }
     if (
       request?.method === workspaceChangeSummaryMethod &&
-      negotiatedReadBinding(call.conn, cx, workspaceChangesMethod) === undefined
+      negotiatedReadBinding(call.conn, cx, workspaceChangesMethod, sessionId) === undefined
     )
       throw workspaceReadCancellationUnavailable()
-    const binding = readBinding(call.conn, request?.method)
+    const binding = readBinding(call.conn, sessionId, request?.method)
     if (binding === undefined) throw workspaceReadCancellationUnavailable()
     if (
       request?.binding === binding &&
@@ -450,7 +599,7 @@ export function registerWorkspaceReadCancellation(
     call.signal.throwIfAborted()
     const verifyBinding = () => {
       if (
-        requireBinding(call.conn, method) !== binding ||
+        requireBinding(call.conn, sessionId, method) !== binding ||
         sessionReadBinding(session, binding, method) !== accessBinding
       )
         throw unavailableRead(method)
@@ -490,7 +639,7 @@ export function registerWorkspaceReadCancellation(
       dispatch: WorkspaceReadDispatch<T> | undefined,
       compactDispatch?: WorkspaceReadDispatch<T>,
     ) => {
-      const binding = requireBinding(call.conn, method)
+      const binding = requireBinding(call.conn, sessionId, method)
       const selected =
         typeof binding !== 'symbol' && binding.compactBinding !== undefined ? compactDispatch : dispatch
       if (!selected) throw unavailableRead(method)
@@ -498,7 +647,7 @@ export function registerWorkspaceReadCancellation(
       if (
         summary &&
         requestId !== undefined &&
-        negotiatedReadBinding(call.conn, cx, workspaceChangesMethod) === undefined
+        negotiatedReadBinding(call.conn, cx, workspaceChangesMethod, sessionId) === undefined
       )
         throw workspaceReadCancellationUnavailable()
       const entry = summary ? cx.registry.require(sessionId) : undefined
@@ -560,7 +709,16 @@ export function registerWorkspaceReadCancellation(
       requestId: string,
       call: CallContext,
       authorize: () => void,
-    ) => beginRead(method, session, sessionId, requestId, call, requireBinding(call.conn, method), authorize),
+    ) =>
+      beginRead(
+        method,
+        session,
+        sessionId,
+        requestId,
+        call,
+        requireBinding(call.conn, sessionId, method),
+        authorize,
+      ),
     beginListBatch: (
       session: WorkspaceReadSession,
       sessionId: string,
@@ -569,7 +727,7 @@ export function registerWorkspaceReadCancellation(
       authorize: () => void,
     ) => {
       const method = workspaceListBatchMethod
-      const binding = requireBinding(call.conn, method)
+      const binding = requireBinding(call.conn, sessionId, method)
       const accessBinding = sessionReadBinding(session, binding, method)
       if (typeof accessBinding !== 'symbol') throw unavailableRead(method)
       authorize()
@@ -590,7 +748,7 @@ export function registerWorkspaceReadCancellation(
         verify: () => {
           authorize()
           if (
-            readBinding(call.conn, method) !== binding ||
+            readBinding(call.conn, sessionId, method) !== binding ||
             sessionReadBinding(session, binding, method) !== accessBinding ||
             items.some(({ requestId }) => !claim.has(requestId))
           )

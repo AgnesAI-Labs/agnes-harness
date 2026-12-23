@@ -221,7 +221,7 @@ export function registerWorkspaceFiles(
     const { sessionId, mode } = params as SessionWorkspaceChangeSummaryParams
     requireOwner(workspaceChangeSummaryMethod, sessionId, call)
     const requestId = workspaceReadRequestId(sessionId, call)
-    if (!negotiatedChangeSummaryBinding(call.conn, cx)) throw workspaceChangeSummaryUnavailable()
+    if (!negotiatedChangeSummaryBinding(call.conn, cx, sessionId)) throw workspaceChangeSummaryUnavailable()
     const session: WorkspaceReadSession = cx.registry.require(sessionId).session
     const ordinary =
       typeof session.workspaceChanges === 'function'
@@ -283,7 +283,7 @@ export function registerWorkspaceFiles(
     requireOwner(workspaceReadIfChangedMethod, sessionId, call)
     const requestId = workspaceReadRequestId(sessionId, call)
     if (revision.length !== 64 || !/^[0-9a-f]{64}$/.test(revision)) throw rpcError('INVALID_PARAMS')
-    if (negotiatedConditionalReadBinding(call.conn, cx) === undefined)
+    if (negotiatedConditionalReadBinding(call.conn, cx, sessionId) === undefined)
       throw workspaceReadIfChangedUnavailable()
     const session: WorkspaceReadSession = cx.registry.require(sessionId).session
     const ordinary = workspaceFileDispatch(session, 'read', path, false)
