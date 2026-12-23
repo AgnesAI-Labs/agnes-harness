@@ -4,6 +4,7 @@ import { admitWorkerCommand } from './commands.js'
 import type { SessionCommandFrame } from './frames.js'
 import { bindHistoryRead, parseHistoryCutReader } from './history-read-access.js'
 import { bindUIOpeningRead } from './ui-opening-read-access.js'
+import { bindUIPatchRead, isUIPatchRead } from './ui-patch-read-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
 
 export const sessionReadCapabilities = {
@@ -13,6 +14,7 @@ export const sessionReadCapabilities = {
   sessionWorkspaceChangesCancellation: true,
   sessionUIOpeningCancellation: true,
   sessionUIHistoryCancellation: true,
+  sessionUIPatchCancellation: true,
 } as const
 
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
@@ -29,6 +31,7 @@ export class SessionReadCancellation {
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
     const history = frame.method === 'projectUIHistory'
     const reader = history ? parseHistoryCutReader(frame) : undefined
+    const patch = isUIPatchRead(frame)
     if (frame.cancellableRead !== true) return
     const explicit = Object.hasOwn(frame, 'cancellableRead')
     const opening = frame.method === 'projectUIOpening' && explicit
@@ -38,7 +41,7 @@ export class SessionReadCancellation {
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening) return
+    } else if (frame.method !== 'workspaceChanges' && !historyRead && !opening && !patch) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -55,6 +58,7 @@ export class SessionReadCancellation {
     let releaseAccess: (() => void) | undefined
     if (historyRead) releaseAccess = bindHistoryRead(frame, signal, reader)
     else if (opening) releaseAccess = bindUIOpeningRead(frame, signal)
+    else if (patch) releaseAccess = bindUIPatchRead(frame, signal)
     return {
       signal,
       release: () => {

@@ -331,7 +331,11 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     throw rpcError('CAPABILITY_DENIED')
   })
   const projectUIHistory = vi.fn(async () => ({ cut: 12 }))
-  const projectUIPatch = vi.fn(async () => ({ cut: 13 }))
+  const projectUIPatch = vi.fn(
+    async (_after: number, _upto?: number, _opts?: unknown, _signal?: AbortSignal) => ({ cut: 13 }),
+  )
+  const projectUI = vi.fn(async (_upto?: number, _opts?: unknown, _signal?: AbortSignal) => ({ upto: 13 }))
+  const append = vi.fn(async (tx: unknown) => tx)
   const projectUIOpening = vi.fn(async (_opts: { surface: string }, _signal?: AbortSignal) => ({
     cut: 12,
     nodes: [],
@@ -352,6 +356,8 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       projectUIHistory,
       projectUIOpening,
       projectUIPatch,
+      projectUI,
+      append,
     }),
   })
   const push = (target: typeof f, ...frames: unknown[]) =>
@@ -377,6 +383,17 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     ...readCommand(requestId),
     method: 'projectUIOpening',
     params: { surface: 'web' },
+  })
+  const patchCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'projectUIPatch',
+    params: { after: 12, upto: 13, surface: 'web' },
+  })
+  const fallbackCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'projectUI',
+    patchFallback: true,
+    params: { upto: 13, surface: 'web' },
   })
   const cancel = (requestId: string) => ({ kind: 'session.read.cancel', requestId, sessionKey: 'session' })
   const cancelledReply = { sessionKey: 'session', error: { data: { code: 'SESSION_READ_CANCELLED' } } }
@@ -408,15 +425,51 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   const openingResult = new Promise<void>((resolve) => {
     releaseOpening = resolve
   })
+  let releaseFallback = () => {}
+  const fallbackResult = new Promise<void>((resolve) => {
+    releaseFallback = resolve
+  })
   let writer: Promise<void> | undefined
   try {
     projectUIOpening.mockImplementationOnce(async () => {
       await openingResult
       return { cut: 11, nodes: [] }
     })
-    push(f, openingCommand('active-opening'))
+    projectUIPatch.mockImplementationOnce(async () => {
+      await openingResult
+      return { cut: 13 }
+    })
+    projectUI.mockImplementationOnce(async () => {
+      await fallbackResult
+      return { upto: 13 }
+    })
+    push(
+      f,
+      openingCommand('active-opening'),
+      patchCommand('active-patch'),
+      fallbackCommand('active-fallback'),
+    )
     await expect.poll(() => projectUIOpening.mock.lastCall?.[1]).toBeInstanceOf(AbortSignal)
+    await expect.poll(() => projectUIPatch.mock.lastCall?.[3]).toBeInstanceOf(AbortSignal)
+    await expect.poll(() => projectUI.mock.lastCall?.[2]).toBeInstanceOf(AbortSignal)
     const activeSignal = projectUIOpening.mock.lastCall?.[1]
+    const activePatchSignal = projectUIPatch.mock.lastCall?.[3]
+    const activeFallbackSignal = projectUI.mock.lastCall?.[2]
+    const tx = { value: 'synthetic' }
+    push(
+      f,
+      cancel('active-fallback'),
+      { ...fallbackCommand('append'), method: 'append', params: { tx } },
+      cancel('append'),
+    )
+    await expect.poll(() => replies(f, 'append')).toMatchObject([{ result: tx }])
+    expect(append).toHaveBeenCalledExactlyOnceWith(tx)
+    expect(activeFallbackSignal?.aborted).toBe(true)
+    expect(activePatchSignal?.aborted).toBe(false)
+    expect(activeSignal?.aborted).toBe(false)
+    expect(replies(f, 'active-fallback')).toEqual([])
+    releaseFallback()
+    await expect.poll(() => replies(f, 'active-fallback')).toMatchObject([cancelledReply])
 
     writer = gate.withClosed(() => blocked)
     const queued = [
@@ -427,6 +480,8 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       { ...historyCommand('queued-reader'), historyCutReader: '00000000-0000-4000-8000-000000000001' },
       historyCommand('queued-history'),
       openingCommand('queued-opening'),
+      patchCommand('queued-patch'),
+      fallbackCommand('queued-fallback'),
     ]
     push(f, ...queued.flatMap((request) => [request, cancel(request.requestId), cancel(request.requestId)]))
     await expect
@@ -435,6 +490,8 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     expect(runWorkspace).not.toHaveBeenCalled()
     expect(projectUIHistory).not.toHaveBeenCalled()
     expect(projectUIOpening).toHaveBeenCalledOnce()
+    expect(projectUIPatch).toHaveBeenCalledOnce()
+    expect(projectUI).toHaveBeenCalledOnce()
     expect(gate.isOpen).toBe(false)
     push(
       f,
@@ -463,13 +520,17 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       replacement,
       cancel('history'),
       historyCommand('history'),
-      { ...historyCommand('patch'), method: 'projectUIPatch', params: { after: 12 } },
-      cancel('patch'),
+      cancel('active-patch'),
+      patchCommand('active-patch'),
+      fallbackCommand('fallback'),
     )
     await expect.poll(() => replies(replacement, 'history')).toMatchObject([{ result: { cut: 12 } }])
     expect(projectUIHistory).toHaveBeenCalledExactlyOnceWith(12, 4, {}, { signal: expect.any(AbortSignal) })
-    await expect.poll(() => replies(replacement, 'patch')).toMatchObject([{ result: { cut: 13 } }])
-    expect(projectUIPatch).toHaveBeenCalledExactlyOnceWith(12, undefined, {})
+    await expect.poll(() => replies(replacement, 'active-patch')).toMatchObject([{ result: { cut: 13 } }])
+    await expect.poll(() => replies(replacement, 'fallback')).toMatchObject([{ result: { upto: 13 } }])
+    expect(projectUIPatch).toHaveBeenLastCalledWith(12, 13, { surface: 'web' }, expect.any(AbortSignal))
+    expect(projectUI).toHaveBeenLastCalledWith(13, { surface: 'web' }, expect.any(AbortSignal))
+    const replacementPatchSignal = projectUIPatch.mock.lastCall?.[3]
 
     const replacementGate = enterRead.mock.instances.at(-1) as LocalGate
     for (const fatal of [false, true]) {
@@ -502,8 +563,11 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await expect.poll(() => exit.mock.calls).toEqual([[0]])
     expect(activeSignal?.aborted).toBe(true)
     expect(replacementSignal?.aborted).toBe(false)
+    expect(activePatchSignal?.aborted).toBe(true)
+    expect(replacementPatchSignal?.aborted).toBe(false)
   } finally {
     releaseOpening()
+    releaseFallback()
     releaseWriter()
     await writer
   }
@@ -511,6 +575,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   expect(replies(f, 'disconnect')).toEqual([])
   expect(replies(f, 'disconnect-opening')).toEqual([])
   expect(replies(f, 'active-opening')).toEqual([])
+  expect(replies(f, 'active-patch')).toEqual([])
   expect(replies(f, 'history')).toEqual([])
   expect(mocks.sessionClose).toHaveBeenCalledOnce()
 })
@@ -546,6 +611,7 @@ it.each(['session', 'service'])(
       expect(hello).toHaveProperty('sessionWorkspaceChangesCancellation', true)
       expect(hello).toHaveProperty('sessionUIOpeningCancellation', true)
       expect(hello).toHaveProperty('sessionUIHistoryCancellation', true)
+      expect(hello).toHaveProperty('sessionUIPatchCancellation', true)
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
@@ -554,6 +620,7 @@ it.each(['session', 'service'])(
       expect(hello).not.toHaveProperty('sessionWorkspaceChangesCancellation')
       expect(hello).not.toHaveProperty('sessionUIOpeningCancellation')
       expect(hello).not.toHaveProperty('sessionUIHistoryCancellation')
+      expect(hello).not.toHaveProperty('sessionUIPatchCancellation')
       expect(hello).not.toHaveProperty('historyCutReader')
     }
   },
@@ -630,6 +697,7 @@ const independentCancellationFlags = [
   'sessionWorkspaceChangesCancellation',
   'sessionUIOpeningCancellation',
   'sessionUIHistoryCancellation',
+  'sessionUIPatchCancellation',
 ]
 
 it.each(independentCancellationFlags)(
@@ -674,6 +742,7 @@ it.each([
   { additional: ['session.workspace.changes'] },
   { additional: ['session.projectUIOpening'] },
   { additional: ['session.projectUIHistory'] },
+  { additional: ['session.projectUIPatch'] },
   { additional: ['session.workspace.list', 'session.workspace.list'] },
 ])('rejects additional cancellation capabilities outside the allowlist $additional', ({ additional }) => {
   expect(() =>

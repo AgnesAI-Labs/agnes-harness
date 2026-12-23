@@ -43,6 +43,7 @@ import { auditSessionHistory } from './session-integrity.js'
 import { SIDE_CALL_COMMANDS, workerSideCall } from './side-question.js'
 import { refreshSkills } from './skills-refresh.js'
 import { projectSessionOpening } from './ui-opening-read-access.js'
+import { projectSessionUI } from './ui-patch-read-access.js'
 import { sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
@@ -528,16 +529,8 @@ export async function handleCommand(
     case 'latest':
       return session.latest(String(p.register), p.key as string | undefined) ?? null
     case 'projectUI':
-      return session.projectUI(
-        p.upto as number | undefined,
-        (p.surface ? { surface: p.surface } : {}) as never,
-      )
     case 'projectUIPatch':
-      return session.projectUIPatch(
-        Number(p.after),
-        p.upto as number | undefined,
-        (p.surface ? { surface: p.surface } : {}) as never,
-      )
+      return projectSessionUI(session, cmd, o.readSignal)
     case 'projectUIOpening':
       return projectSessionOpening(session, cmd, o.readSignal)
     case 'projectUIHistory':

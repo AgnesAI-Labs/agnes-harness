@@ -151,6 +151,7 @@ export type WorkerHello = {
   sessionWorkspaceChangesCancellation?: true
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
+  sessionUIPatchCancellation?: true
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -211,6 +212,7 @@ export function parseWorkerHello(value: unknown): WorkerHello {
     'sessionWorkspaceChangesCancellation',
     'sessionUIOpeningCancellation',
     'sessionUIHistoryCancellation',
+    'sessionUIPatchCancellation',
   ] as const)
     if (
       Object.hasOwn(hello, flag) &&
@@ -366,6 +368,8 @@ export type SessionCommandFrame = {
   cancellableRead?: true
   /** Private to authenticated projectUIHistory frames from the supervisor. */
   historyCutReader?: string
+  /** Private to a cancellable projectUI fallback issued for an admitted patch read. */
+  patchFallback?: true
   params: Record<string, unknown>
 }
 export type SessionTailFrame = {
