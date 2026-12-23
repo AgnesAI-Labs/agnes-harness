@@ -1,5 +1,6 @@
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { HostSession } from '@agnes/host'
+import { rpcError, type SessionReferenceSearchParams } from '@agnes/protocol'
 import { sessionWorkspaceChanges, sessionWorkspaceFiles } from '@agnes/worker-runtime'
 import { callReferences } from './references.js'
 
@@ -22,12 +23,14 @@ export function registerWorkspaceFiles(
     ep.register(
       cancellable ? '_agnes/v1/session.references.searchCancelable' : '_agnes/v1/session.references.search',
       async (params, call) => {
-        const p = params as { sessionId: string; query: string; requestId?: string }
+        const p = params as SessionReferenceSearchParams & { requestId?: string }
         requireOwner(
           cancellable ? 'session.references.searchCancelable' : 'session.references.search',
           p.sessionId,
           call,
         )
+        if (p.includeFolders === true)
+          throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE' })
         const session = cx.registry.require(p.sessionId).session
         if (!cancellable) return callReferences(session, 'search', p.query, call.signal)
         let requests = active.get(call.conn)

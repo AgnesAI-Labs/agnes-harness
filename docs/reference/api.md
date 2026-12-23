@@ -172,6 +172,14 @@ To look up a known session ID, send `q.exactSessionId` only when `initialize` re
 
 Without `sidebar`, the server checks session ownership for the signed-in account before paging and again before returning the page. If the account loses access to a session during the read, the server omits that session when the page has no continuation cursor. If the page has a continuation cursor, the server instead returns `CAPABILITY_DENIED` without any rows or cursor. Request the same page again to read the current list. If the ownership store fails or contains invalid active records for this account, the server rejects even an empty page.
 
+## Workspace folders in reference search
+
+`_agnes/v1/session.references.search` takes `{ sessionId, query }`, and `_agnes/v1/session.references.searchCancelable` also requires `requestId`. For a file browse query, send `includeFolders: true` only if `initialize` on the current connection reports `agentCapabilities._meta['ai.agnes.harness'].sessionReferenceFolders === true`. Omit the field for ordinary searches. Both methods reject other values with `INVALID_PARAMS`.
+
+Both methods still return `items` and `truncated` for reference candidates. A supported, explicitly selected browse returns `folders: { paths, truncated }` alongside them, including an empty `paths` array when there are no matches. `paths` contains up to 40 nonempty slash-separated paths relative to the current workspace, with a daemon limit of 4096 UTF-16 code units per path. `folders.truncated` reports clipping of directory results independently of the top-level `truncated`. Both fields within `folders` are required, and the object is closed to extra fields.
+
+The current daemon omits `sessionReferenceFolders` and rejects folder selection with `SEMANTIC_REJECTED` and `data.code: 'SESSION_REFERENCE_FOLDERS_UNAVAILABLE'` after checking session ownership. Use the separate search and `_agnes/v1/session.workspace.browse` calls only if the connection is known to lack the capability before sending the search. On a supporting connection, treat a missing `folders` field as a protocol failure. Surface refusals, cancellations and connection failures from the selected call directly.
+
 ## Session bookmarks
 
 A session keeps a list of bookmarked user prompts with its other presentation preferences, so every device sees the same list. `client.session.setBookmarks(sessionId, bookmarks)` (`_agnes/v1/session.bookmarks.set`, params `{ sessionId, bookmarks: string[] }`) replaces the whole list and returns `SessionPreferences`:

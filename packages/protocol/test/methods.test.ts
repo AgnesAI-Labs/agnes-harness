@@ -1310,6 +1310,26 @@ describe('methods (I1 set)', () => {
     expect(validateMethod('_agnes/v1/session.fork', 'result', { sessionId: 's-2' }).ok).toBe(true)
   })
 
+  it.each([
+    ['_agnes/v1/session.references.search', { sessionId: 's', query: '' }],
+    ['_agnes/v1/session.references.searchCancelable', { sessionId: 's', query: 'file src/', requestId: 'r' }],
+  ] as const)('%s accepts the legacy and folder-selection wire shapes', (method, params) => {
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    expect.soft(validateMethod(method, 'params', { ...params, includeFolders: true }).ok).toBe(true)
+    for (const includeFolders of [false, null, 'true', 1])
+      expect.soft(validateMethod(method, 'params', { ...params, includeFolders }).ok).toBe(false)
+
+    const legacy = { items: [{ source: 'file', id: 'src/a.ts', label: 'src/a.ts' }], truncated: false }
+    const fullPaths = Array.from({ length: 40 }, (_, index) => `src/dir-${index}`)
+    for (const result of [
+      legacy,
+      { ...legacy, folders: { paths: [], truncated: false } },
+      { ...legacy, folders: { paths: fullPaths, truncated: true } },
+      { ...legacy, truncated: true, folders: { paths: ['src/资料', 'a'.repeat(4096)], truncated: false } },
+    ])
+      expect.soft(validateMethod(method, 'result', result).ok).toBe(true)
+  })
+
   it('list pages SessionMeta and accepts an optional query', () => {
     const sidebar = { groupId: 'unassigned' }
     const exact = { exactSessionId: 's' }

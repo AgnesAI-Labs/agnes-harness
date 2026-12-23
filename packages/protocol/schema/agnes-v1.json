@@ -10690,6 +10690,10 @@
         "query": {
           "type": "string",
           "maxLength": 256
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
       }
     },
@@ -10711,6 +10715,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "includeFolders": {
+          "const": true,
+          "description": "Include folder paths for a file browse query. Send only when initialize reports ai.agnes.harness.sessionReferenceFolders === true."
         }
       }
     },
@@ -10759,6 +10767,26 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "folders": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Workspace folders for a supported browse request with includeFolders: true.",
+          "required": ["paths", "truncated"],
+          "properties": {
+            "paths": {
+              "type": "array",
+              "maxItems": 40,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+)*$",
+                "description": "A nonempty slash-separated path relative to the current workspace."
+              }
+            },
+            "truncated": { "type": "boolean", "description": "Whether the directory results were clipped." }
+          }
         }
       }
     },

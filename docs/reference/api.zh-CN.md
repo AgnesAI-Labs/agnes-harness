@@ -158,6 +158,14 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 未指定 `sidebar` 时，服务器在分页前和返回前都会核实会话是否属于当前登录账号。如果读取期间账号失去了某个会话的访问权，服务器会根据本页是否有后续游标处理。没有后续游标时，服务器移除该会话。有后续游标时，服务器返回 `CAPABILITY_DENIED`，不返回会话或游标。可重新请求同一页以获取最新列表。若归属存储失败或当前账号的活跃归属记录损坏，服务器即使对空页也会拒绝请求。
 
+## 引用搜索中的工作区目录
+
+`_agnes/v1/session.references.search` 接收 `{ sessionId, query }`，`_agnes/v1/session.references.searchCancelable` 还要求 `requestId`。只有在当前连接的 `initialize` 返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReferenceFolders === true` 时，才可在文件浏览查询中发送 `includeFolders: true`。普通搜索请省略此字段。两个方法对该字段的其他值均返回 `INVALID_PARAMS`。
+
+两个方法仍返回引用候选的 `items` 和 `truncated`。服务器支持该能力且请求显式启用时，文件浏览响应还会带上 `folders: { paths, truncated }`。没有匹配目录时，`paths` 为空数组。`paths` 最多包含 40 条相对于当前工作区的非空路径，使用 `/` 分隔路径段。守护进程按 UTF-16 码元计量，每条路径最多 4096 个码元。`folders.truncated` 单独标记目录结果是否被截断。`folders` 中两个字段都必填，且只接受这两个字段。
+
+当前守护进程省略 `sessionReferenceFolders`，并在核验会话归属后以 `SEMANTIC_REJECTED` 拒绝目录请求，`data.code` 为 `SESSION_REFERENCE_FOLDERS_UNAVAILABLE`。只有在发送搜索前已知当前连接缺少该能力时，才分别调用搜索和 `_agnes/v1/session.workspace.browse`。当前连接支持该能力时，响应缺少 `folders` 应视为协议错误。所选调用发生拒绝、取消或连接失败时，直接向调用方报告。
+
 ## 会话书签
 
 会话把书签过的用户提问和其他展示偏好存在一起，所以各台设备看到同一份列表。`client.session.setBookmarks(sessionId, bookmarks)`（`_agnes/v1/session.bookmarks.set`，参数 `{ sessionId, bookmarks: string[] }`）整体替换列表，返回 `SessionPreferences`：
