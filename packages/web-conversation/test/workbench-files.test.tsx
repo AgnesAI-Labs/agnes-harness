@@ -751,13 +751,13 @@ describe('separate folder and file read results', () => {
 
   it('shares four slots against a delayed legacy endpoint across refreshes and unmount', async () => {
     host.id = 'files-header'
-    const requests: { path: string; reply?: (name: string) => void }[] = []
+    const requests: { path: string; reply?: (...names: string[]) => void }[] = []
     const paths = () => requests.map(({ path }) => path)
-    const finish = (path: string, name: string) =>
+    const finish = (path: string, ...names: string[]) =>
       act(async () => {
         const request = requests.find((request) => request.path === path && request.reply)
         if (!request?.reply) throw new Error(`No pending listing for ${path}`)
-        request.reply(name)
+        request.reply(...names)
         delete request.reply
       })
     let peak = 0
@@ -795,10 +795,10 @@ describe('separate folder and file read results', () => {
               : ''
           requests.push({
             path,
-            reply: (name) =>
+            reply: (...names) =>
               reply({
                 path,
-                entries: directories(name),
+                entries: directories(...names),
                 truncated: false,
                 gitStatus: 'available',
                 revision: 'r',
@@ -835,20 +835,27 @@ describe('separate folder and file read results', () => {
         .slice(before)
         .find((path) => path.includes('/'))
       if (!child) throw new Error('No child listing started')
-      await finish(child, 'sub')
+      await finish(child, 'c')
       expect(paths().slice(before).sort()).toEqual(batch)
-      await finish('a', 'new')
+      await finish('a', 'b', 'new')
       await finish('', 'a')
       expect(q(row('a/new'))).not.toBeNull()
       expect(q(refresh)?.getAttribute('aria-busy')).toBe('true')
-      for (const path of batch.filter((p) => p.includes('/') && p !== child)) await finish(path, 'sub')
+      await finish('a/b/c', 'd')
+      await finish('a/b/c/d', 'sub')
       expect(q(refresh)?.getAttribute('aria-busy')).toBe('false')
       const completed = paths().length
       await act(async () => click(refresh))
       const started = paths()
       unmountRegion(host)
-      for (const path of started.slice(completed)) await finish(path, 'ignored')
       expect(paths()).toEqual(started)
+      await showTree(session, 3)
+      expect(paths()).toEqual(started)
+      for (const path of started.slice(completed)) await finish(path, 'ignored')
+      expect(paths()).toEqual([...started, ''])
+      await finish('', 'remounted')
+      expect(q(row('remounted'))).not.toBeNull()
+      expect(q(row('ignored'))).toBeNull()
       expect(peak).toBe(4)
       expect(requests.filter(({ reply }) => reply)).toHaveLength(0)
       expect(cancellation).not.toHaveBeenCalled()

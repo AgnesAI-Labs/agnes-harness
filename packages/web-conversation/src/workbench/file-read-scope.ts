@@ -1,13 +1,20 @@
 import type { Session } from '@agnes/sdk/browser'
-import { subscribeWorkspaceReadScope, workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
+import {
+  subscribeWorkspaceReadScope,
+  workspaceListBatch,
+  workspaceReadScope,
+} from '@agnes/sdk/workspace-read-scope'
 import { pluginSession } from '@agnes/web-client'
 
 // Undefined allows compatibility reads. Null retires an SDK binding until it is restored.
 type ScopeSnapshot = symbol | null | undefined
-type FileReadScope = Readonly<{
+export type FileReadScope = Readonly<{
   snapshot(): ScopeSnapshot
   subscribe(listener: () => void): () => void
+  listBatch?(scope: symbol, items: BatchItems): ReturnType<typeof workspaceListBatch>
 }>
+
+type BatchItems = Parameters<typeof workspaceListBatch>[2]
 
 const panelScopes = new WeakMap<Session, FileReadScope>()
 
@@ -30,7 +37,10 @@ export function workbenchSessionView(session: Session): Session {
   const view = pluginSession(session)
   let scope = panelScopes.get(view)
   if (!scope) {
-    scope = observeScope(session)
+    scope = {
+      ...observeScope(session),
+      listBatch: (token, items) => workspaceListBatch(session, token, items),
+    }
     panelScopes.set(view, scope)
   }
   // The Dock can observe a live binding before it mounts a preview.
@@ -38,7 +48,7 @@ export function workbenchSessionView(session: Session): Session {
   return view
 }
 
-/** Workbench readers observe the scope while sending requests through the Session they received. */
+/** Workbench readers observe the current scope and use the batch closure only on a Host-bound view. */
 export function fileReadScope(session: Session | undefined): FileReadScope {
   return (session && panelScopes.get(session)) ?? observeScope(session)
 }
