@@ -25,7 +25,7 @@ import type {
   SessionImpl,
   SlotOperation,
 } from './session.js'
-import { toolArgumentError, toolArgumentFeedback } from './tool-args.js'
+import { diagnoseToolArguments, toolArgumentFeedback } from './tool-args.js'
 import { recordToolArgumentCheck, restoreToolArgumentRecovery } from './tool-argument-recovery.js'
 import { toolCallPayload } from './tool-call.js'
 import { toolFilterRule } from './tool-filter.js'
@@ -130,7 +130,7 @@ export async function validatedCallPolicy(
   args: unknown,
 ): Promise<ResolvedToolPolicyEnvelope> {
   await restoreToolArgumentRecovery(s)
-  const check = recordToolArgumentCheck(s, def, toolArgumentError(def.parameters, args))
+  const check = recordToolArgumentCheck(s, def, diagnoseToolArguments(def.parameters, args))
   if (check.events.length) await s.d.log.append(check.events)
   const argumentError = check.error
   if (argumentError)
