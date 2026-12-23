@@ -228,6 +228,16 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 只有在同一权限对象下，仍持有上次读取返回的同一工作区相对路径、完整文本和强版本时，才使用条件读取。空字符串也是完整文本。对于二进制文件、截断结果、弱版本或缺少本地完整副本的情况，请使用 `Session.workspaceRead(path)`。版本命中时，守护进程向客户端返回的响应省略文件正文。支持紧凑读取的 Worker 也会在发给守护进程的响应中省略正文，并跳过 UTF-8 解码。新旧 Worker 都会从磁盘完整读取文件并复核访问权限。
 
+## 按版本读取会话作业
+
+协议预留了 `_agnes/v1/session.jobs.readIfChanged`。当前守护进程尚未注册处理器，也不声明该能力。当前 SDK 和 Web 工作台使用 `_agnes/v1/session.jobs.read`。该方法的 `SessionJobsReadResult` 仍要求提供 `jobs` 和 `completions`，并可包含 `job`。
+
+条件请求只接受 `{ sessionId, jobId?, ifVersion? }`。两个 ID 沿用普通读取的限制。`ifVersion` 和响应中的 `version` 都必须是恰好 64 个小写十六进制字符。省略版本或版本不匹配时，返回 `{ changed: true, version, snapshot }`，其中 `snapshot` 为完整的 `SessionJobsReadResult`。只有合法版本匹配时才返回 `{ changed: false, version }`，并原样返回请求的版本。两种响应均要求各自列出的字段，且拒绝额外字段。版本覆盖完整结果，包括长度相同但内容发生变化的结果。
+
+运行时实现后，守护进程仅在当前连接明确支持此方法且具备 `session.jobs.read` 准入资格时，声明 `agentCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged === true`。直接调用同样需要协商和授权。守护进程在处理调用及发出响应前都核验访问权限，沿用普通完整读取、校验和错误映射，并将 `ifVersion` 留在守护进程内。版本命中时，发给客户端的响应省略快照正文。扩展仍收到普通读取请求。此方法不增加权限或作业控制能力。
+
+连接未声明支持时，客户端在发请求前选用普通读取。条件请求发出后，遇到拒绝、故障或非法响应时直接报告，不重发普通读取。客户端只有在确认响应版本与请求版本相等，并仍在同一连接、同一授权绑定下持有该版本对应的完整快照时，才能使用 `changed: false`。快照必须对应同一会话和同一可选作业筛选条件。缺少有效基线时，后续已协商的读取应省略 `ifVersion`，以获取完整快照。
+
 ## 工作区变更摘要契约
 
 `_agnes/v1/session.workspace.changeSummary` 读取整个会话的变更摘要。只有当前连接的 `initialize` 响应声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true` 时，客户端才可选择该方法。取消摘要读取要求同一连接在 `sessionReadCancellation` 中独立声明 `session.workspace.changes`。摘要沿用该条目和同一个 `session.read.cancel` RPC。

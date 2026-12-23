@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 import { ContentBlock as ContentBlockSchema } from '../gen/ts/session-v1.js'
+import type {
+  AppServerParams as StandaloneParams,
+  AppServerResult as StandaloneResult,
+} from '../gen/types/app-server.js'
 import {
+  type AppServerParams,
+  type AppServerResult,
   attachmentLink,
   canAccessResourceControl,
   fromAcpPrompt,
@@ -8,6 +14,7 @@ import {
   type ManagedInputCountResult,
   METHOD_TIERS,
   METHODS,
+  type SessionJob,
   type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangeSummaryResult,
   type SessionWorkspaceListBatchParams,
@@ -427,6 +434,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.view',
         '_agnes/v1/session.tools',
         '_agnes/v1/session.jobs.read',
+        '_agnes/v1/session.jobs.readIfChanged',
         '_agnes/v1/session.jobs.control',
         '_agnes/v1/session.workspace.list',
         '_agnes/v1/session.workspace.listBatch',
@@ -495,6 +503,11 @@ describe('methods (I1 set)', () => {
       administration: { execution: 'read', permission: 'packages.read', identity: 'none' },
     })
     expect(METHOD_TIERS['_agnes/v1/packages.docs.get']).toBe('admin')
+    expect(METHOD_TIERS['_agnes/v1/session.jobs.readIfChanged']).toBe('client')
+    expect(METHODS['_agnes/v1/session.jobs.readIfChanged']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
     expect(METHOD_TIERS['_agnes/v1/session.workspace.readIfChanged']).toBe('client')
     expect(METHODS['_agnes/v1/session.workspace.readIfChanged']).toMatchObject({
       kind: 'request',
@@ -577,6 +590,35 @@ describe('methods (I1 set)', () => {
     expect(validateMethod(list, 'params', params).ok).toBe(false)
     expect(validateMethod(list, 'result', root).ok).toBe(true)
     expect(validateMethod(list, 'result', result).ok).toBe(false)
+  })
+
+  it('keeps the conditional job result variants exclusive and preserves the ordinary job contract', () => {
+    const read = '_agnes/v1/session.jobs.read'
+    const conditional = '_agnes/v1/session.jobs.readIfChanged'
+    const params = { sessionId: 's', jobId: 'j' } satisfies AppServerParams<typeof read>
+    const snapshot = { jobs: [], completions: [] } satisfies AppServerResult<typeof read>
+    const version = 'a'.repeat(64)
+    const changed = { changed: true, version, snapshot } satisfies AppServerResult<typeof conditional>
+    const unchanged = { changed: false, version } satisfies AppServerResult<typeof conditional>
+    type ReadParams = { sessionId: string; jobId?: string }
+    type ReadResult = { jobs: SessionJob[]; completions: SessionJob[]; job?: SessionJob }
+    expectTypeOf<AppServerParams<typeof read>>().toEqualTypeOf<ReadParams>()
+    expectTypeOf<AppServerResult<typeof read>>().toEqualTypeOf<ReadResult>()
+    expectTypeOf<StandaloneParams<typeof read>>().toEqualTypeOf<ReadParams>()
+    expectTypeOf<StandaloneResult<typeof read>>().toEqualTypeOf<ReadResult>()
+
+    expect(validateMethod(read, 'params', params).ok).toBe(true)
+    expect(validateMethod(read, 'params', { ...params, ifVersion: version }).ok).toBe(false)
+    expect(validateMethod(read, 'result', snapshot).ok).toBe(true)
+    for (const result of [{ jobs: [] }, { completions: [] }, changed, unchanged])
+      expect(validateMethod(read, 'result', result).ok).toBe(false)
+
+    expect(validateMethod(conditional, 'params', params).ok).toBe(true)
+    expect(validateMethod(conditional, 'params', { ...params, ifVersion: version }).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', changed).ok).toBe(true)
+    expect(validateMethod(conditional, 'result', unchanged).ok).toBe(true)
+    for (const result of [{ ...unchanged, snapshot }, { changed: true, version }, snapshot])
+      expect(validateMethod(conditional, 'result', result).ok).toBe(false)
   })
 
   it('keeps the conditional result variants exclusive and preserves the ordinary file contract', () => {

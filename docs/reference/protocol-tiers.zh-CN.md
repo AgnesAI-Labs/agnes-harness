@@ -122,6 +122,7 @@
 - `_agnes/v1/session.deliverables`
 - `_agnes/v1/session.navigationCards`
 - `_agnes/v1/session.jobs.read`
+- `_agnes/v1/session.jobs.readIfChanged`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
 - `_agnes/v1/session.workspace.listBatch`

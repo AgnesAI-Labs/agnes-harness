@@ -1547,6 +1547,45 @@
         }
       }
     },
+    "SessionJobsReadVersion": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "SessionJobsReadIfChangedParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "jobId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "ifVersion": { "$ref": "#/$defs/SessionJobsReadVersion" }
+      }
+    },
+    "SessionJobsReadIfChangedResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version", "snapshot"],
+          "properties": {
+            "changed": { "const": true },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" },
+            "snapshot": { "$ref": "#/$defs/SessionJobsReadResult" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["changed", "version"],
+          "properties": {
+            "changed": { "const": false },
+            "version": { "$ref": "#/$defs/SessionJobsReadVersion" }
+          }
+        }
+      ]
+    },
     "SessionJobsControlParams": {
       "oneOf": [
         {

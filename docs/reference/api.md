@@ -242,6 +242,16 @@ Conditional reads require the same session ownership and workspace access as ord
 
 Make a conditional read only when you still hold complete text from the same permission-bearing session object and the same workspace-relative path returned by the earlier read, with a strong revision. An empty string is complete text. Use `Session.workspaceRead(path)` for binary files, truncated results, weak revisions or when you lack a complete local copy. On a revision match, the daemon omits the file body from its response to the client. Workers that support compact reads also omit the body from their response to the daemon and skip UTF-8 decoding. Both older and newer Workers read the entire file from disk and recheck access.
 
+## Conditional session job reads
+
+The protocol reserves `_agnes/v1/session.jobs.readIfChanged`. The current daemon lacks a handler and omits the capability. The current SDK and Web workbench use `_agnes/v1/session.jobs.read`. Its `SessionJobsReadResult` still requires `jobs` and `completions` and may include `job`.
+
+The conditional request accepts only `{ sessionId, jobId?, ifVersion? }`. Both IDs follow the ordinary read rules. `ifVersion` and the response's `version` are exactly 64 lowercase hexadecimal characters. An omitted or different version returns `{ changed: true, version, snapshot }`, with the complete `SessionJobsReadResult` in `snapshot`. Only an equal, valid version returns `{ changed: false, version }`, echoing the supplied version. Each variant requires its listed fields and rejects any extras. The version covers the complete result, including changes that preserve its length.
+
+When implemented, the daemon advertises `agentCapabilities._meta['ai.agnes.harness'].jobsReadIfChanged === true` on a connection only when it explicitly supports this method and is eligible for `session.jobs.read`. Direct calls require the same negotiation and authorization. The daemon checks access while handling the call and again before sending the result. It uses the ordinary complete read, validation and error mapping, and keeps `ifVersion` at the daemon. A version match saves the response body sent to the client. The extension still receives the ordinary read request. The method adds no permissions or job controls.
+
+Clients select ordinary reads before dispatch when support is absent. Once a conditional read has been sent, the client reports refusals, failures and invalid responses without retrying the ordinary read. A client can use `changed: false` only after checking that the returned version equals the requested version and that it still holds the complete snapshot for that version, on the same connection and authorization binding, for the same session and optional job filter. With no valid baseline, a subsequent negotiated read omits `ifVersion` to request the full snapshot.
+
 ## Workspace change summary contract
 
 `_agnes/v1/session.workspace.changeSummary` reads the session-wide summary. Clients may select it only when the current connection's `initialize` response advertises `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true`. For cancellation, the same connection must independently advertise `session.workspace.changes` in `sessionReadCancellation`. The summary method uses that entry and the same `session.read.cancel` RPC.

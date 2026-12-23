@@ -162,6 +162,7 @@ export type MethodName =
   | '_agnes/v1/session.integrity'
   | '_agnes/v1/session.tools'
   | '_agnes/v1/session.jobs.read'
+  | '_agnes/v1/session.jobs.readIfChanged'
   | '_agnes/v1/session.jobs.control'
   | '_agnes/v1/session.workspace.list'
   | '_agnes/v1/session.workspace.listBatch'
@@ -433,6 +434,10 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.integrity': clientRequest(SessionIntegrityParams, SessionIntegrityStatus),
   '_agnes/v1/session.tools': clientRequest(SessionToolsParams, SessionToolsResult),
   '_agnes/v1/session.jobs.read': clientRequest(A.SessionJobsReadParams, A.SessionJobsReadResult),
+  '_agnes/v1/session.jobs.readIfChanged': clientRequest(
+    A.SessionJobsReadIfChangedParams,
+    A.SessionJobsReadIfChangedResult,
+  ),
   '_agnes/v1/session.jobs.control': clientRequest(A.SessionJobsControlParams, A.SessionJobsControlResult),
   '_agnes/v1/session.workspace.list': clientRequest(
     A.SessionWorkspaceListParams,
