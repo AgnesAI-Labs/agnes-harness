@@ -83,6 +83,14 @@ it('returns identical usage through SDK full/patch/opening/history and a reopene
     const otherClient = connect(reopened.host)
     try {
       const loaded = await otherClient.session.load(session.id, { cwd: dataDir })
+      const window = await loaded.projectUIOpening({ surface: 'web', maxNodes: 1 })
+      expect(window.timeline.usage).toEqual(web.usage)
+      await expect(
+        loaded.projectUIPatch(window.timeline.upto, undefined, { surface: 'web' }),
+      ).resolves.toMatchObject({
+        kind: 'patch',
+        patch: { from: window.timeline.upto, upto: window.timeline.upto },
+      })
       const restored = await loaded.projectUI()
       expect(restored.usage).toEqual(web.usage)
       expect(restored.nodes.find((node) => node.id === cost?.id)).toEqual(cost)

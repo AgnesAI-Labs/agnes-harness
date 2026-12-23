@@ -11,6 +11,7 @@ import {
 
 export const sessionReadCancelMethod = '_agnes/v1/session.read.cancel'
 export const workspaceChangesMethod = 'session.workspace.changes'
+export const uiOpeningReadMethod = 'session.projectUIOpening'
 const browseMethod = 'session.workspace.browse'
 export const workspaceReadModes = {
   [browseMethod]: { operation: 'list', browse: true },
@@ -19,8 +20,15 @@ export const workspaceReadModes = {
 } as const
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const workspaceFileReadMethods = Object.keys(workspaceReadModes) as readonly WorkspaceFileReadMethod[]
-type WorkspaceReadMethod = WorkspaceFileReadMethod | typeof workspaceChangesMethod
-const cancellableMethods: WorkspaceReadMethod[] = [...workspaceFileReadMethods, workspaceChangesMethod]
+type WorkspaceReadMethod =
+  | WorkspaceFileReadMethod
+  | typeof workspaceChangesMethod
+  | typeof uiOpeningReadMethod
+const cancellableMethods: WorkspaceReadMethod[] = [
+  ...workspaceFileReadMethods,
+  workspaceChangesMethod,
+  uiOpeningReadMethod,
+]
 
 type WorkspaceReadCapability = {
   readonly sessionReadCancellationBinding?: symbol | undefined
@@ -47,8 +55,10 @@ function currentWorker(cx: WorkspaceReadCancellationSource): WorkspaceReadCapabi
 }
 
 function offersRead(worker: WorkspaceReadCapability, method: WorkspaceReadMethod): boolean {
-  // A legacy symbol-only source covers browse. Expansion requires explicit method support.
-  return worker.sessionReadCancellationMethods?.includes(method) ?? method === browseMethod
+  // Opening is an explicit extension of an admitted browse worker.
+  const methods = worker.sessionReadCancellationMethods
+  if (method === uiOpeningReadMethod && !methods?.includes(browseMethod)) return false
+  return methods?.includes(method) ?? method === browseMethod
 }
 
 /** The authenticated initialize handshake pins capability to the admitted worker for this connection. */
@@ -92,7 +102,7 @@ export function workspaceReadRequestId(sessionId: string, call: CallContext): st
   return requestId as string
 }
 
-type WorkspaceReadCancellation = { signal: AbortSignal; binding: symbol }
+export type WorkspaceReadCancellation = { signal: AbortSignal; binding: symbol }
 type WorkspaceReadDispatch = (cancellation: WorkspaceReadCancellation) => Promise<unknown>
 
 export type WorkspaceReadSession = HostSession &
@@ -118,6 +128,7 @@ type ActiveRead = {
   binding: symbol
   method: WorkspaceReadMethod
   controller: AbortController
+  authorize?: () => void
 }
 type OwnerCheck = (method: string, sessionId: string, call: CallContext) => void
 export type WorkspaceSessionSource = WorkspaceReadCancellationSource & {
@@ -149,22 +160,23 @@ export function registerWorkspaceReadCancellation(
       cx.registry.get(sessionId)?.session === request.session &&
       supportsRead(request.session, binding, request.method)
     ) {
-      requireOwner(request.method, sessionId, call)
+      if (request.authorize) request.authorize()
+      else requireOwner(request.method, sessionId, call)
       request.controller.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     }
     return {}
   })
 
-  return async (
+  const beginRead = (
     method: WorkspaceReadMethod,
     session: WorkspaceReadSession,
     sessionId: string,
     requestId: string,
     call: CallContext,
-    dispatch: WorkspaceReadDispatch | undefined,
+    binding: symbol,
+    authorize?: () => void,
   ) => {
-    const binding = requireBinding(call.conn, method)
-    if (!dispatch || !supportsRead(session, binding, method)) throw unavailable()
+    if (!supportsRead(session, binding, method)) throw unavailable()
     call.signal.throwIfAborted()
 
     const sessions = active.get(call.conn) ?? new Map<string, Map<string, ActiveRead>>()
@@ -174,27 +186,68 @@ export function registerWorkspaceReadCancellation(
 
     const controller = new AbortController()
     const signal = AbortSignal.any([call.signal, controller.signal])
-    const verify = () => {
-      signal.throwIfAborted()
-      requireOwner(method, sessionId, call)
-      if (cx.registry.require(sessionId).session !== session)
-        throw rpcError('CAPABILITY_DENIED', { method, sessionId })
-      if (requireBinding(call.conn, method) !== binding || !supportsRead(session, binding, method))
-        throw unavailable()
-    }
-
+    const request: ActiveRead = { session, binding, method, controller, ...(authorize ? { authorize } : {}) }
     active.set(call.conn, sessions)
     sessions.set(sessionId, requests)
-    requests.set(requestId, { session, binding, method, controller })
-    try {
-      const result = await dispatch({ signal, binding })
-      verify()
-      call.beforeRespond?.(verify)
-      return result
-    } finally {
-      requests.delete(requestId)
-      if (requests.size === 0) sessions.delete(sessionId)
-      if (sessions.size === 0) active.delete(call.conn)
+    requests.set(requestId, request)
+    return {
+      access: { signal, binding },
+      verifyBinding: () => {
+        if (requireBinding(call.conn, method) !== binding || !supportsRead(session, binding, method))
+          throw unavailable()
+      },
+      release: () => {
+        if (requests.get(requestId) !== request) return
+        requests.delete(requestId)
+        if (requests.size === 0) sessions.delete(sessionId)
+        if (sessions.size === 0) active.delete(call.conn)
+      },
     }
+  }
+
+  return {
+    read: async (
+      method: Exclude<WorkspaceReadMethod, typeof uiOpeningReadMethod>,
+      session: WorkspaceReadSession,
+      sessionId: string,
+      requestId: string,
+      call: CallContext,
+      dispatch: WorkspaceReadDispatch | undefined,
+    ) => {
+      const binding = requireBinding(call.conn, method)
+      if (!dispatch) throw unavailable()
+      const read = beginRead(method, session, sessionId, requestId, call, binding)
+      const verify = () => {
+        read.access.signal.throwIfAborted()
+        requireOwner(method, sessionId, call)
+        if (cx.registry.require(sessionId).session !== session)
+          throw rpcError('CAPABILITY_DENIED', { method, sessionId })
+        read.verifyBinding()
+      }
+      try {
+        const result = await dispatch(read.access)
+        verify()
+        call.beforeRespond?.(verify)
+        return result
+      } finally {
+        read.release()
+      }
+    },
+    beginOpening: (
+      session: WorkspaceReadSession,
+      sessionId: string,
+      requestId: string,
+      call: CallContext,
+      authorize: () => void,
+    ) =>
+      beginRead(
+        uiOpeningReadMethod,
+        session,
+        sessionId,
+        requestId,
+        call,
+        requireBinding(call.conn, uiOpeningReadMethod),
+        authorize,
+      ),
   }
 }

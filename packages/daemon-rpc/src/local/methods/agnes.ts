@@ -39,19 +39,9 @@ import {
   type ParticipantParams,
   publicRejectionRpc,
   rpcError,
-  type SessionProjectUIOpeningParams,
-  type SessionProjectUIParams,
-  type SessionProjectUIPatchParams,
   type ThinkingLevel,
-  UI_OPENING_DEFAULT_MAX_NODES,
-  UI_OPENING_MAX_NODES,
-  UI_PROJECTION_DEFAULT_MAX_BYTES,
-  UI_PROJECTION_MAX_BYTES,
-  UI_PROJECTION_MIN_MAX_BYTES,
-  UI_PROJECTION_RESYNC_REQUIRED,
   type UINode,
   type UIProjectionNodeChange,
-  type UIProjectionUpdate,
   type UITimeline,
   type UITimelinePatch,
   validateAgainst,
@@ -80,8 +70,9 @@ import { registerIntelligentUi } from './intelligent-ui.js'
 import { registerSchedules } from './schedules.js'
 import { registerSessionBtw } from './session-btw.js'
 import { registerSessionGrants } from './session-grants.js'
-import { boundedProjectionInteger, encodeUIHistoryCursor, registerSessionHistory } from './session-history.js'
+import { registerSessionHistory } from './session-history.js'
 import { registerSessionList } from './session-list.js'
+import { discardSessionProjections, registerSessionProjections } from './session-projections.js'
 import { dispatchToolFilter, registerSessionSwitches } from './session-switches.js'
 import { registerSessionUndo, undoOf, undoResultFromFact } from './session-undo.js'
 import { registerToolRecordReads } from './tool-records.js'
@@ -194,54 +185,7 @@ type ScannableSession = {
 
 type ScannedEvent = Awaited<ReturnType<ScannableSession['scan']>>[number]
 
-const MAX_UI_PROJECTION_BASELINES_PER_CONNECTION = 32
 const sessionMutationTails = new WeakMap<object, Map<string, Promise<void>>>()
-type ProjectionBaseline = Pick<UITimeline, 'sessionId' | 'generation' | 'upto'> & {
-  mode: 'full' | 'windowed'
-}
-const uiProjectionBaselines = new WeakMap<object, Map<string, ProjectionBaseline>>()
-// Once a connection has opted into a bounded opening it must never receive an implicit full
-// replacement merely because its per-session baseline aged out of the bounded LRU. The marker is
-// connection-scoped and weak, so it has fixed memory and disappears with the connection. A missing
-// baseline then conservatively asks the client to reopen; an extant full baseline remains usable.
-const windowedProjectionConnections = new WeakSet<object>()
-
-const uiProjectionKey = (sessionId: string, surface?: string): string =>
-  JSON.stringify([sessionId, surface ?? null])
-
-function projectionBaselinesFor(connection: object): Map<string, ProjectionBaseline> {
-  let baselines = uiProjectionBaselines.get(connection)
-  if (!baselines) {
-    baselines = new Map()
-    uiProjectionBaselines.set(connection, baselines)
-  }
-  return baselines
-}
-
-function rememberProjection(
-  connection: object,
-  key: string,
-  timeline: Pick<UITimeline, 'sessionId' | 'generation' | 'upto'>,
-  mode: ProjectionBaseline['mode'] = 'full',
-): void {
-  const baselines = projectionBaselinesFor(connection)
-  // Map insertion order is the LRU queue. A connection may inspect arbitrary session ids, so the
-  // weak outer key alone is insufficient. Only watermarks are retained now; Core owns the nodes.
-  baselines.delete(key)
-  baselines.set(key, {
-    sessionId: timeline.sessionId,
-    generation: timeline.generation,
-    upto: timeline.upto,
-    mode,
-  })
-  while (baselines.size > MAX_UI_PROJECTION_BASELINES_PER_CONNECTION) {
-    const oldest = baselines.keys().next().value
-    if (oldest === undefined) break
-    baselines.delete(oldest)
-  }
-}
-
-const projectionResyncRequired = () => rpcError('INTERNAL_ERROR', { code: UI_PROJECTION_RESYNC_REQUIRED })
 
 /**
  * Compares two authoritative Core projections. The daemon does not fold ledger events or invent UI
@@ -284,10 +228,6 @@ export function diffUITimeline(previous: UITimeline, next: UITimeline): UITimeli
     ...(next.usage === undefined ? {} : { usage: structuredClone(next.usage) }),
   }
 }
-
-type CoreUIProjectionUpdate =
-  | { kind: 'patch'; patch: Omit<UITimelinePatch, 'generation'> }
-  | { kind: 'replace'; timeline: Omit<UITimeline, 'generation'> }
 
 async function scanNewest(
   session: ScannableSession,
@@ -614,7 +554,8 @@ export function registerAgnes(
   const requireOwner = requireSessionOwner(cx)
   const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner)
   registerIntelligentUi(ep, cx, requireOwner)
-  registerWorkspaceFiles(ep, cx, requireOwner)
+  const beginOpeningRead = registerWorkspaceFiles(ep, cx, requireOwner)
+  registerSessionProjections(ep, cx, requireOwner, beginOpeningRead)
   registerFileUpload(ep, cx, requireOwner)
   registerSessionJobs(ep, cx.sessionServices, requireOwner)
   registerSessionGrants(ep, cx, requireOwner)
@@ -864,151 +805,12 @@ export function registerAgnes(
     })
     return { state, ledger }
   })
-  ep.register('_agnes/v1/session.projectUI', async (params, c) => {
-    const p = params as SessionProjectUIParams
-    requireOwner('session.projectUI', p.sessionId, c)
-    if (p.upto !== undefined && (!Number.isSafeInteger(p.upto) || p.upto < 0))
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid projection upper bound' })
-    const entry = cx.registry.require(p.sessionId)
-    const generation = entry.generation
-    const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-    const current = { ...timeline, generation } as UITimeline
-    rememberProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), current)
-    return current
-  })
-  ep.register('_agnes/v1/session.projectUIOpening', async (params, c) => {
-    const p = params as SessionProjectUIOpeningParams
-    requireOwner('session.projectUIOpening', p.sessionId, c)
-    const maxNodes = boundedProjectionInteger(
-      p.maxNodes,
-      UI_OPENING_DEFAULT_MAX_NODES,
-      1,
-      UI_OPENING_MAX_NODES,
-      'opening node limit',
-    )
-    const maxBytes = boundedProjectionInteger(
-      p.maxBytes,
-      UI_PROJECTION_DEFAULT_MAX_BYTES,
-      UI_PROJECTION_MIN_MAX_BYTES,
-      UI_PROJECTION_MAX_BYTES,
-      'projection byte limit',
-    )
-    const entry = cx.registry.require(p.sessionId)
-    const core = (await entry.session.projectUIOpening({
-      ...(p.surface ? { surface: p.surface } : {}),
-      maxNodes,
-      // Leave room for timeline metadata, history coordinates, cursor and JSON object keys. The
-      // exact serialized result is checked below; this only avoids cloning avoidable nodes first.
-      maxBytes: Math.max(1, maxBytes - 4096),
-    })) as {
-      timeline: Omit<UITimeline, 'generation'>
-      hasEarlier: boolean
-      startIndex: number
-      totalNodes: number
-    }
-    let nodes = core.timeline.nodes
-    let startIndex = core.startIndex
-    for (;;) {
-      const nodeIds = new Set(nodes.map((node) => node.id))
-      const turns = core.timeline.turns.filter((turn) => turn.nodeIds.some((id) => nodeIds.has(id)))
-      const hasEarlier = startIndex > 0
-      const history = hasEarlier
-        ? {
-            hasEarlier: true as const,
-            cursor: encodeUIHistoryCursor({
-              sessionId: p.sessionId,
-              generation: entry.generation,
-              surface: p.surface ?? null,
-              cut: core.timeline.upto,
-              beforeIndex: startIndex,
-              totalNodes: core.totalNodes,
-            }),
-            startIndex,
-            totalNodes: core.totalNodes,
-          }
-        : { hasEarlier: false as const, startIndex, totalNodes: core.totalNodes }
-      const result = {
-        timeline: { ...core.timeline, generation: entry.generation, nodes, turns },
-        history,
-      }
-      if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) {
-        windowedProjectionConnections.add(c.conn)
-        rememberProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), result.timeline, 'windowed')
-        return result
-      }
-      if (nodes.length <= 1) throw rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_NODE_TOO_LARGE' })
-      nodes = nodes.slice(1)
-      startIndex += 1
-    }
-  })
   ep.register('_agnes/v1/session.tools', async (params, c) => {
     const { sessionId } = params as { sessionId: string }
     requireOwner('session.tools', sessionId, c)
     const catalog = await cx.registry.require(sessionId).session.toolCatalog()
     const capabilities = catalog.capabilities ?? cx.host.sessionCapabilities?.(sessionId)
     return { ...catalog, ...(capabilities ? { capabilities } : {}) }
-  })
-  ep.register('_agnes/v1/session.projectUIPatch', async (params, c): Promise<UIProjectionUpdate> => {
-    const p = params as SessionProjectUIPatchParams
-    requireOwner('session.projectUIPatch', p.sessionId, c)
-    if (
-      !Number.isSafeInteger(p.after) ||
-      p.after < 0 ||
-      (p.upto !== undefined && (!Number.isSafeInteger(p.upto) || p.upto < p.after))
-    )
-      throw rpcError('INVALID_PARAMS', { reason: 'invalid projection patch bounds' })
-    const entry = cx.registry.require(p.sessionId)
-    const baselines = projectionBaselinesFor(c.conn)
-    const key = uiProjectionKey(p.sessionId, p.surface)
-    const previous = baselines.get(key)
-    if (
-      !previous ||
-      previous.sessionId !== p.sessionId ||
-      previous.generation !== entry.generation ||
-      previous.upto !== p.after
-    ) {
-      if (previous?.mode === 'windowed' || (!previous && windowedProjectionConnections.has(c.conn)))
-        throw projectionResyncRequired()
-      const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-      const current = { ...timeline, generation: entry.generation } as UITimeline
-      rememberProjection(c.conn, key, current)
-      return { kind: 'replace', timeline: current }
-    }
-    const update = (await entry.session.projectUIPatch(
-      p.after,
-      p.upto,
-      p.surface ? { surface: p.surface } : {},
-    )) as CoreUIProjectionUpdate
-    if (update.kind === 'replace') {
-      if (previous.mode === 'windowed') throw projectionResyncRequired()
-      const current = { ...update.timeline, generation: entry.generation } as UITimeline
-      rememberProjection(c.conn, key, current)
-      return { kind: 'replace', timeline: current }
-    }
-    const patch = { ...update.patch, generation: entry.generation } as UITimelinePatch
-    const windowCoordinatesValid =
-      previous.mode !== 'windowed' ||
-      (Number.isSafeInteger(patch.totalNodes) &&
-        (patch.totalNodes ?? -1) >= 0 &&
-        patch.changes.every((change) => change.op !== 'upsert' || change.index < (patch.totalNodes ?? 0)))
-    if (
-      patch.sessionId === p.sessionId &&
-      patch.generation === entry.generation &&
-      patch.from === p.after &&
-      patch.upto >= patch.from &&
-      patch.upto <= entry.session.lastSeq &&
-      windowCoordinatesValid
-    ) {
-      rememberProjection(c.conn, key, patch, previous.mode)
-      return { kind: 'patch', patch }
-    }
-    if (previous.mode === 'windowed') throw projectionResyncRequired()
-    // A corrupt or incompatible optimization result never crosses the client boundary. Rebuild
-    // from Core's authoritative projection and repair this connection's baseline instead.
-    const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-    const current = { ...timeline, generation: entry.generation } as UITimeline
-    rememberProjection(c.conn, key, current)
-    return { kind: 'replace', timeline: current }
   })
   ep.register('_agnes/v1/session.activity', async (_params, c) =>
     cx.sessionActivity ? cx.sessionActivity.list(c.conn.principalId) : { items: [] },
@@ -1159,11 +961,7 @@ export function registerAgnes(
     historyReaders.invalidate(feed)
     feed?.detach()
     attached.delete(sessionId)
-    const baselines = uiProjectionBaselines.get(c.conn)
-    if (baselines)
-      for (const key of baselines.keys()) {
-        if ((JSON.parse(key) as [string, string | null])[0] === sessionId) baselines.delete(key)
-      }
+    discardSessionProjections(c.conn, sessionId)
     return {}
   })
   const jobs = (method: string): JobsPort => {

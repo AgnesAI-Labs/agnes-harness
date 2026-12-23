@@ -207,6 +207,63 @@ describe('session extras: budget, projectUI (real, per the 2026-09-10 revision n
     await h.close()
   })
 
+  it('keeps a newer opening usable for patch when an older opening finishes last', async () => {
+    const h = await openTestHost()
+    const ep = h.endpoint({ pollMs: 5 })
+    try {
+      await ep.handle(init)
+      const created = (await ep.handle({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'session/new',
+        params: { cwd: h.dataDir, mcpServers: [] },
+      })) as { result: { sessionId: string } }
+      const { sessionId } = created.result
+      const session = h.host.kernel.get(sessionId)
+      assert(session)
+      const open = (id: number) =>
+        ep.handle({
+          jsonrpc: '2.0',
+          id,
+          method: '_agnes/v1/session.projectUIOpening',
+          params: { sessionId, surface: 'web', maxNodes: 1 },
+        })
+      const original = session.projectUIOpening.bind(session)
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => {
+        resume = resolve
+      })
+      let captured!: () => void
+      const started = new Promise<void>((resolve) => {
+        captured = resolve
+      })
+      vi.spyOn(session, 'projectUIOpening').mockImplementationOnce(async (options) => {
+        const result = await original(options)
+        captured()
+        await held
+        return result
+      })
+      const older = open(3)
+      await started
+      await session.append([session.ev('user/message', { content: [{ type: 'text', text: 'newer' }] })])
+      const newer = (await open(4)) as { result: { timeline: UITimeline } }
+      const after = newer.result.timeline.upto
+      resume()
+      await older
+      expect(
+        await ep.handle({
+          jsonrpc: '2.0',
+          id: 5,
+          method: '_agnes/v1/session.projectUIPatch',
+          params: { sessionId, surface: 'web', after },
+        }),
+      ).toMatchObject({ result: { kind: 'patch', patch: { from: after, upto: after } } })
+    } finally {
+      await ep.close()
+      await h.close()
+    }
+  })
+
   it("projectUI stamps the registry generation onto core's CoreUITimeline and preserves upto=0", async () => {
     const h = await openTestHost({ script: [say('hello'), say('again')] })
     const host = h.host

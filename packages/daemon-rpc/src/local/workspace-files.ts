@@ -34,7 +34,7 @@ export function registerWorkspaceFiles(
   ep: LocalEndpoint,
   cx: SessionSource,
   requireOwner: (method: string, sessionId: string, call: CallContext) => void,
-): void {
+) {
   const active = new WeakMap<ConnectionState, Map<string, Map<string, AbortController>>>()
   for (const cancellable of [false, true]) {
     const method = cancellable ? 'session.references.searchCancelable' : 'session.references.search'
@@ -102,7 +102,7 @@ export function registerWorkspaceFiles(
     request?.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     return {}
   })
-  const cancellableRead = registerWorkspaceReadCancellation(ep, cx, requireOwner)
+  const { read: cancellableRead, beginOpening } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
   ep.register(`_agnes/v1/${workspaceChangesMethod}`, async (params, call) => {
     const { sessionId, ...input } = params as SessionWorkspaceChangesParams
     requireOwner(workspaceChangesMethod, sessionId, call)
@@ -139,4 +139,5 @@ export function registerWorkspaceFiles(
         : sessionWorkspaceFiles(session, operation, path, browse)
     })
   }
+  return beginOpening
 }

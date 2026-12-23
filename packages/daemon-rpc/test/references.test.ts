@@ -2,15 +2,19 @@ import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
 import type { JsonRpcRequest } from '@agnes/daemon-foundation/rpc'
 import type { HostSession } from '@agnes/host'
 import { type ContentBlock, META_KEY, rpcError, type SessionWorkspaceChangesParams } from '@agnes/protocol'
-import { expect, it, vi } from 'vitest'
+import { assert, expect, it, vi } from 'vitest'
 import { registerAcp } from '../src/local/methods/acp.js'
 import { type AgnesContext, registerAgnes } from '../src/local/methods/agnes.js'
 import { negotiateReferenceFolders, resolvePromptReferences } from '../src/local/references.js'
+import type { SessionEntry } from '../src/local/sessions.js'
 import { registerWorkspaceFiles } from '../src/local/workspace-files.js'
 import { negotiateWorkspaceReadCancellation } from '../src/local/workspace-read-cancellation.js'
 
 const browseMethod = '_agnes/v1/session.workspace.browse'
 const changesMethod = 'session.workspace.changes'
+const openingMethod = 'session.projectUIOpening'
+const openingRpc = `_agnes/v1/${openingMethod}`
+const resync = { error: { data: { code: 'UI_PROJECTION_RESYNC_REQUIRED' } } }
 const workspaceFileMethods = [
   'session.workspace.browse',
   'session.workspace.list',
@@ -66,7 +70,7 @@ function workspaceReadRpc() {
   >()
   const worker: { binding?: symbol; methods?: readonly string[] } = {}
   const owned = new Map<string, string>()
-  const sessions = new Map<string, { session: HostSession }>()
+  const sessions = new Map<string, Pick<SessionEntry, 'session' | 'generation' | 'ac'>>()
   const remote = (sessionId: string, binding: symbol | undefined, methods = worker.methods) => {
     const respond = (path: string, result: unknown, cancel?: Cancellation) => {
       if (!cancel) return Promise.resolve(result)
@@ -83,7 +87,24 @@ function workspaceReadRpc() {
         work.delete(key)
       })
     }
+    const timeline = { sessionId, upto: 2, opState: null, nodes: [], turns: [] }
+    const opening = { timeline, hasEarlier: false, startIndex: 0, totalNodes: 0 }
     const result = {
+      lastSeq: timeline.upto,
+      projectUI: async () => timeline,
+      projectUIOpening: vi.fn(async (_opts: object, _access?: Cancellation) => opening),
+      projectUIPatch: async (from: number) => ({
+        kind: 'patch',
+        patch: {
+          sessionId,
+          from,
+          upto: timeline.upto,
+          opState: null,
+          changes: [],
+          turnChanges: [],
+          totalNodes: 0,
+        },
+      }),
       sessionReadCancellationBinding: binding,
       sessionReadCancellationMethods: methods,
       workspaceFiles: vi.fn((operation: string, path: string, _browse: boolean, cancel?: Cancellation) =>
@@ -93,12 +114,23 @@ function workspaceReadRpc() {
         respond(input.path ?? '', changes(input.scope), cancel),
       ),
     }
-    sessions.set(sessionId, { session: result as unknown as HostSession })
+    sessions.set(sessionId, {
+      session: result as unknown as HostSession,
+      generation: 1,
+      ac: new AbortController(),
+    })
     return result
   }
   let nextId = 0
+  const request = (method: string, params: object, metadata?: JsonRpcRequest['_meta']): JsonRpcRequest => ({
+    jsonrpc: '2.0',
+    id: ++nextId,
+    method,
+    params,
+    ...(metadata ? { _meta: metadata } : {}),
+  })
   const rpc = (ep: LocalEndpoint, method: string, params: object = {}, metadata?: JsonRpcRequest['_meta']) =>
-    ep.handle({ jsonrpc: '2.0', id: ++nextId, method, params, ...(metadata ? { _meta: metadata } : {}) })
+    ep.handle(request(method, params, metadata))
   const connect = (principalId = 'owner', legacy = false) => {
     const clock = () => 0
     const ep = new LocalEndpoint({ clock, principalId })
@@ -144,6 +176,7 @@ function workspaceReadRpc() {
   return {
     worker,
     owned,
+    sessions,
     remote,
     connect,
     initialize: (ep: LocalEndpoint) =>
@@ -169,6 +202,15 @@ function workspaceReadRpc() {
         { sessionId, path },
         requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
       ),
+    opening: (sessionId: string, requestId?: string, surface = 'web') =>
+      request(
+        openingRpc,
+        { sessionId, surface },
+        requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
+    patch: (ep: LocalEndpoint, sessionId: string, surface = 'web', after = 2) =>
+      rpc(ep, '_agnes/v1/session.projectUIPatch', { sessionId, surface, after }),
+    detach: (ep: LocalEndpoint, sessionId: string) => rpc(ep, '_agnes/v1/session.detach', { sessionId }),
     list: (ep: LocalEndpoint) => rpc(ep, '_agnes/v1/apis.list'),
     cancel: (ep: LocalEndpoint, sessionId: string, requestId: string) =>
       rpc(ep, cancelReadMethod, { sessionId, requestId }),
@@ -181,6 +223,222 @@ function workspaceReadRpc() {
     close: () => Promise.all(connectors.map((ep) => ep.close())),
   }
 }
+
+async function openingRpcFixture() {
+  const fixture = workspaceReadRpc()
+  fixture.owned.set('one', 'owner')
+  fixture.worker.methods = [...workspaceMethods, openingMethod]
+  const binding = Symbol('worker')
+  fixture.worker.binding = binding
+  const worker = fixture.remote('one', binding)
+  const endpoint = fixture.connect()
+  const initialized = await fixture.initialize(endpoint)
+  expect(initialized).toHaveProperty(capability, [...workspaceMethods, openingMethod])
+  return { ...fixture, endpoint, binding, sessionWorker: worker }
+}
+
+it('publishes a verified opening only after handoff, once, and releases the shared read ID', async () => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    const response = await ep.handleForSend(f.opening('one', 'shared'))
+    assert(response)
+    expect(response).toHaveProperty('result.timeline.upto', 2)
+    const [opts, access] = f.sessionWorker.projectUIOpening.mock.calls[0] ?? []
+    expect(opts).toEqual({ surface: 'web', maxNodes: expect.any(Number), maxBytes: expect.any(Number) })
+    expect(access).toEqual({ signal: expect.any(AbortSignal), binding: f.binding })
+    await expect(f.read(ep, 'one', 'src', 'shared')).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+    expect(ep.beforeSend(response)).toBe(response)
+    expect(ep.beforeSend(response)).toBe(response)
+    await expect(f.patch(ep, 'one')).resolves.toMatchObject(resync)
+    ep.finishSend(response, true)
+    ep.finishSend(response, false)
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+    await expect(f.cancel(ep, 'one', 'shared')).resolves.toHaveProperty('result', {})
+    expect(access?.signal.aborted).toBe(false)
+    await expect(ep.handle(f.opening('one', 'shared'))).resolves.toHaveProperty('result.timeline.upto', 2)
+  } finally {
+    await f.close()
+  }
+})
+
+it.each([
+  'cancelled',
+  'owner revoked',
+  'capability lost',
+  'worker replaced',
+  'generation changed',
+  'closed',
+] as const)('refuses a prepared opening when %s before handoff', async (reason) => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    const response = await ep.handleForSend(f.opening('one', 'held'))
+    assert(response)
+    expect(response).toHaveProperty('result.timeline.upto', 2)
+    if (reason === 'cancelled' || reason === 'owner revoked')
+      await expect(f.cancel(ep, 'one', 'held')).resolves.toHaveProperty('result', {})
+    if (reason === 'owner revoked') f.owned.delete('one')
+    if (reason === 'capability lost') f.worker.methods = workspaceMethods
+    if (reason === 'worker replaced') f.worker.binding = Symbol('next worker')
+    if (reason === 'generation changed') {
+      const entry = f.sessions.get('one')
+      assert(entry)
+      entry.generation += 1
+    }
+    if (reason === 'closed') await ep.close()
+    const expected = reason === 'cancelled' ? cancelledRead : deniedRead
+    expect(ep.beforeSend(response)).toMatchObject(expected)
+    expect(ep.beforeSend(response)).toMatchObject(expected)
+    ep.finishSend(response, true)
+    if (reason === 'closed') {
+      const access = f.sessionWorker.projectUIOpening.mock.lastCall?.[1]
+      expect(access?.signal.aborted).toBe(true)
+      return
+    }
+
+    f.owned.set('one', 'owner')
+    f.worker.binding = f.binding
+    f.worker.methods = [...workspaceMethods, openingMethod]
+    await expect(f.patch(ep, 'one')).resolves.toMatchObject(resync)
+    await expect(ep.handle(f.opening('one', 'held'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+it('discards stale handoffs without clearing a newer request or an advanced patch baseline', async () => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    const dropped = await ep.handleForSend(f.opening('one', 'repeat'))
+    assert(dropped)
+    ep.finishSend(dropped, false)
+    const pending = await ep.handleForSend(f.opening('one', 'repeat'))
+    assert(pending)
+    ep.finishSend(dropped, true)
+    await expect(f.read(ep, 'one', 'src', 'repeat')).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+
+    const otherSurface = await ep.handleForSend(f.opening('one', 'other', 'tui'))
+    assert(otherSurface)
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+    expect(ep.beforeSend(pending)).toMatchObject(deniedRead)
+    expect(ep.beforeSend(otherSurface)).toBe(otherSurface)
+    ep.finishSend(otherSurface, true)
+    await expect(f.patch(ep, 'one', 'tui')).resolves.toHaveProperty('result.kind', 'patch')
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+it('isolates A to B to A openings and rejects a duplicate ID already used by browse', async () => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    f.owned.set('two', 'owner')
+    f.remote('two', f.binding)
+    const browse = f.read(ep, 'one', 'src', 'id')
+    await expect(ep.handle(f.opening('one', 'id'))).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+    f.pending('one', 'src').complete()
+    await expect(browse).resolves.toHaveProperty('result.path', 'src')
+
+    const first = await ep.handleForSend(f.opening('one', 'id'))
+    const legacy = await ep.handleForSend(f.opening('one', undefined, 'tui'))
+    const other = await ep.handleForSend(f.opening('two', 'id'))
+    assert(first && legacy && other)
+    await expect(f.cancel(ep, 'one', 'id')).resolves.toHaveProperty('result', {})
+    await expect(f.detach(ep, 'one')).resolves.toHaveProperty('result', {})
+    expect(ep.beforeSend(legacy)).toMatchObject(deniedRead)
+    await expect(ep.handle(f.opening('one', 'return'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    expect(ep.beforeSend(first)).toMatchObject(cancelledRead)
+    expect(ep.beforeSend(other)).toBe(other)
+    ep.finishSend(first, false)
+    ep.finishSend(other, true)
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+    await expect(f.patch(ep, 'two')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+it('keeps the oldest published window usable while an opening on another key is discarded', async () => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    for (let index = 0; index < 32; index += 1) {
+      const id = `session-${index}`
+      f.owned.set(id, 'owner')
+      f.remote(id, f.binding)
+      if (index < 31) {
+        await expect(ep.handle(f.opening(id))).resolves.toHaveProperty('result.timeline.upto', 2)
+      } else {
+        const pending = await ep.handleForSend(f.opening(id, 'dropped'))
+        assert(pending)
+        expect(pending).toHaveProperty('result.timeline.upto', 2)
+        ep.finishSend(pending, false)
+        await expect(f.patch(ep, id)).resolves.toMatchObject(resync)
+      }
+    }
+    await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+it('releases invalid and throwing openings, preserves legacy calls and clears the connection on reconnect', async () => {
+  const f = await openingRpcFixture()
+  const ep = f.endpoint
+  try {
+    const { projectUIOpening } = f.sessionWorker
+    projectUIOpening.mockRejectedValueOnce(rpcError('INTERNAL_ERROR', { code: 'SYNTHETIC' }))
+    await expect(ep.handleForSend(f.opening('one', 'reuse'))).resolves.toHaveProperty(
+      'error.data.code',
+      'SYNTHETIC',
+    )
+    const nominal = await projectUIOpening({})
+    projectUIOpening.mockResolvedValueOnce({ ...nominal, timeline: { ...nominal.timeline, upto: -1 } })
+    await expect(ep.handleForSend(f.opening('one', 'reuse'))).resolves.toHaveProperty(
+      'error.data.code',
+      'RESULT_INVALID',
+    )
+    const first = f.opening('one')
+    await expect(
+      ep.handleForSend({ jsonrpc: '2.0', method: first.method, params: first.params }),
+    ).resolves.toBeUndefined()
+    await expect(f.patch(ep, 'one')).resolves.toMatchObject(resync)
+    await expect(ep.handle(f.opening('one', 'reuse'))).resolves.toHaveProperty('result.timeline.upto', 2)
+
+    await ep.close()
+    f.worker.methods = workspaceMethods
+    const oldWorkerConnection = f.connect()
+    expect(await f.initialize(oldWorkerConnection)).toHaveProperty(capability, workspaceMethods)
+    projectUIOpening.mockClear()
+    await expect(oldWorkerConnection.handle(f.opening('one', 'reuse'))).resolves.toMatchObject(
+      unavailableRead,
+    )
+    expect(projectUIOpening).not.toHaveBeenCalled()
+    await expect(oldWorkerConnection.handle(f.opening('one'))).resolves.toHaveProperty(
+      'result.timeline.upto',
+      2,
+    )
+    expect(projectUIOpening.mock.lastCall).toEqual([
+      { surface: 'web', maxNodes: expect.any(Number), maxBytes: expect.any(Number) },
+    ])
+    await expect(f.patch(oldWorkerConnection, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
 
 it('negotiates browse cancellation on the admitted worker at initialize and preserves ordinary browse', async () => {
   const f = workspaceReadRpc()
