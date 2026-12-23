@@ -7,7 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pendingDecision } from '../../../core-ledger/testkit/decision.js'
 import { ev } from '../../../host/test/adapters/events.js'
 import { assertCaptureComplete, retireConnection } from '../../src/adapters/sqlite-guard.js'
-import { createSqliteStorage, DDL, ownerFile, type SqliteStorage } from '../../src/adapters/storage-sqlite.js'
+import {
+  createSqliteStorage,
+  DDL,
+  daemonArtifactHistoryStamp,
+  ownerFile,
+  type SqliteStorage,
+} from '../../src/adapters/storage-sqlite.js'
 
 describe('storage-sqlite', () => {
   // `now` is reset per test on purpose: as a module-scope `let` mutated by the lease test it made
@@ -44,6 +50,10 @@ describe('storage-sqlite', () => {
   it('recovers the connection after commit and rollback both fail', async () => {
     const claim = { writerRunId: 'owner', ttlMs: 30_000 }
     await s.open('healthy', claim)
+    await s.createChild('healthy', 0, 'child')
+    const originalScan = s.scan
+    const artifactBefore = daemonArtifactHistoryStamp(s, 'child')
+    expect(typeof artifactBefore).toBe('symbol')
     const before = await s.historyReadStamp?.('healthy')
     expect(typeof before).toBe('symbol')
     const table = s.tables('@test/owner').table('local_items')
@@ -63,6 +73,18 @@ describe('storage-sqlite', () => {
       fault.mockRestore()
     }
     await expect(s.historyReadStamp?.('healthy')).resolves.toBeUndefined()
+    const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare')
+    try {
+      expect(daemonArtifactHistoryStamp(s, 'child')).toBeUndefined()
+      expect(prepare).not.toHaveBeenCalled()
+    } finally {
+      prepare.mockRestore()
+    }
+    await expect(originalScan('child', { limit: 1 })).resolves.toEqual([])
+    expect(s.scan).toBe(originalScan)
+    const artifactAfter = daemonArtifactHistoryStamp(s, 'child')
+    expect(typeof artifactAfter).toBe('symbol')
+    expect(artifactAfter).not.toBe(artifactBefore)
     expect(() => table.transaction(() => table.exec('INSERT INTO local_items VALUES (2)'))).toThrowError(
       expect.objectContaining({ code: 'STORAGE_OUTCOME_UNKNOWN' }),
     )
@@ -397,72 +419,91 @@ describe('storage-sqlite', () => {
     },
   )
 
-  it('discards a history read stamp after an in-transaction sample or a failed marker read', async () => {
-    await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
-    await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
-    const db = ledgerConnection()
-    const original = await s.historyReadStamp?.('k')
-    expect(typeof original).toBe('symbol')
-    db.exec('BEGIN')
-    try {
-      db.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
-      await expect(s.historyReadStamp?.('k')).resolves.toBeUndefined()
-    } finally {
-      db.exec('ROLLBACK')
-    }
-    expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 1 })
-    const afterRollback = await s.historyReadStamp?.('k')
-    expect(typeof afterRollback).toBe('symbol')
-    expect(afterRollback).not.toBe(original)
+  it.each(['history', 'artifact'] as const)(
+    'discards a %s stamp on transactional or failed samples',
+    async (kind) => {
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
+      const db = ledgerConnection()
+      const readStamp = () =>
+        kind === 'history' ? s.historyReadStamp?.('k') : daemonArtifactHistoryStamp(s, 'k')
+      const original = await readStamp()
+      expect(typeof original).toBe('symbol')
+      db.exec('BEGIN')
+      try {
+        expect(await readStamp()).toBeUndefined()
+      } finally {
+        db.exec('ROLLBACK')
+      }
+      const afterTransaction = await readStamp()
+      expect(typeof afterTransaction).toBe('symbol')
+      expect(afterTransaction).not.toBe(original)
 
-    const sample = db.prepare('PRAGMA main.data_version')
-    const fault = vi.spyOn(Object.getPrototypeOf(sample), 'get').mockImplementationOnce(() => {
-      throw new Error('injected marker read failure')
-    })
-    try {
-      await expect(s.historyReadStamp?.('k')).resolves.toBeUndefined()
-    } finally {
-      fault.mockRestore()
-    }
-    const afterFailure = await s.historyReadStamp?.('k')
-    expect(typeof afterFailure).toBe('symbol')
-    expect(afterFailure).not.toBe(afterRollback)
-    expect(await s.historyReadStamp?.('k')).toBe(afterFailure)
-  })
+      db.exec('BEGIN')
+      try {
+        db.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
+      } finally {
+        db.exec('ROLLBACK')
+      }
+      expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 1 })
+      const afterRollback = await readStamp()
+      expect(typeof afterRollback).toBe('symbol')
+      expect(afterRollback).not.toBe(afterTransaction)
 
-  it('rejects a history read stamp sampled across a peer commit', async () => {
-    await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
-    await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
-    const original = await s.historyReadStamp?.('k')
-    expect(typeof original).toBe('symbol')
-    const peer = new DatabaseSync(s.file)
-    try {
-      peer.exec('BEGIN IMMEDIATE')
-      peer.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
-      expect(await s.historyReadStamp?.('k')).toBe(original)
-      const statement = peer.prepare('PRAGMA main.data_version')
-      const get = statement.get
-      const intervene = vi.spyOn(Object.getPrototypeOf(statement), 'get').mockImplementation(function (
-        this: StatementSync,
-        ...args: unknown[]
-      ) {
-        const row: unknown = Reflect.apply(get, this, args)
-        if (this.sourceSQL === 'PRAGMA main.data_version' && peer.isTransaction) peer.exec('COMMIT')
-        return row
+      const sample = db.prepare('PRAGMA main.data_version')
+      const fault = vi.spyOn(Object.getPrototypeOf(sample), 'get').mockImplementationOnce(() => {
+        throw new Error('injected marker read failure')
       })
       try {
-        await expect(s.historyReadStamp?.('k')).resolves.toBeUndefined()
+        expect(await readStamp()).toBeUndefined()
       } finally {
-        intervene.mockRestore()
+        fault.mockRestore()
       }
-      expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 2 })
-      const after = await s.historyReadStamp?.('k')
-      expect(typeof after).toBe('symbol')
-      expect(after).not.toBe(original)
-    } finally {
-      peer.close()
-    }
-  })
+      const afterFailure = await readStamp()
+      expect(typeof afterFailure).toBe('symbol')
+      expect(afterFailure).not.toBe(afterRollback)
+      expect(await readStamp()).toBe(afterFailure)
+    },
+  )
+
+  it.each(['history', 'artifact'] as const)(
+    'rejects a %s stamp sampled across a peer commit',
+    async (kind) => {
+      await s.open('k', { writerRunId: 'r1', ttlMs: 1000 })
+      await s.commit('k', { events: [ev('user/message', { n: 1 })], expectedWriterRunId: 'r1' })
+      const stamp = () =>
+        kind === 'history' ? s.historyReadStamp?.('k') : daemonArtifactHistoryStamp(s, 'k')
+      const original = await stamp()
+      expect(typeof original).toBe('symbol')
+      const peer = new DatabaseSync(s.file)
+      try {
+        peer.exec('BEGIN IMMEDIATE')
+        peer.prepare('UPDATE events SET data = ? WHERE session_key = ?').run('{"n":2}', 'k')
+        expect(await stamp()).toBe(original)
+        const statement = peer.prepare('PRAGMA main.data_version')
+        const get = statement.get
+        const intervene = vi.spyOn(Object.getPrototypeOf(statement), 'get').mockImplementation(function (
+          this: StatementSync,
+          ...args: unknown[]
+        ) {
+          const row: unknown = Reflect.apply(get, this, args)
+          if (this.sourceSQL === 'PRAGMA main.data_version' && peer.isTransaction) peer.exec('COMMIT')
+          return row
+        })
+        try {
+          expect(await stamp()).toBeUndefined()
+        } finally {
+          intervene.mockRestore()
+        }
+        expect((await s.scan('k', { limit: 1 }))[0]?.data).toEqual({ n: 2 })
+        const after = await stamp()
+        expect(typeof after).toBe('symbol')
+        expect(after).not.toBe(original)
+      } finally {
+        peer.close()
+      }
+    },
+  )
   it('reads bounded presentation rows without changing originals or admitting a removed tail', async () => {
     const opts = {
       storage: s,
@@ -883,6 +924,80 @@ describe('storage-sqlite', () => {
     expect((await s.scan('c', { fromSeq: 1, limit: 10 })).map((e) => e.seq)).toEqual([1, 2, 3])
     await expect(s.historyReadStamp?.('c')).resolves.toBeUndefined()
     expect(typeof (await s.historyReadStamp?.('p'))).toBe('symbol')
+  })
+
+  it('invalidates an artifact history stamp on a same-head edit to a grandparent prefix', async () => {
+    const claim = { writerRunId: 'writer', ttlMs: 1000 }
+    await s.open('root', claim)
+    await s.commit('root', {
+      events: [1, 2, 3].map((n) => ev('user/message', { n })),
+      expectedWriterRunId: claim.writerRunId,
+    })
+    await s.createChild('root', 2, 'middle')
+    await s.open('middle', claim)
+    await s.commit('middle', {
+      events: [ev('user/message', { n: 30 })],
+      expectedWriterRunId: claim.writerRunId,
+    })
+    await s.createChild('middle', 3, 'leaf')
+    await s.open('leaf', claim)
+    await s.commit('leaf', {
+      events: [ev('user/message', { n: 40 })],
+      expectedWriterRunId: claim.writerRunId,
+    })
+    const stamp = () => daemonArtifactHistoryStamp(s, 'leaf')
+    const read = () => s.scan('leaf', { limit: 10 })
+    const original = stamp()
+    expect(typeof original).toBe('symbol')
+    expect(stamp()).toBe(original)
+    await expect(s.historyReadStamp?.('leaf')).resolves.toBeUndefined()
+    expect(stamp()).toBe(original)
+    const before = await read()
+    expect(before.map((event) => event.data)).toEqual([{ n: 1 }, { n: 2 }, { n: 30 }, { n: 40 }])
+    const peer = new DatabaseSync(s.file)
+    try {
+      peer.prepare('UPDATE events SET data = ? WHERE session_key = ? AND seq = 1').run('{"n":10}', 'root')
+      const after = await read()
+      expect(after[0]?.data).toEqual({ n: 10 })
+      expect(after.at(-1)).toEqual(before.at(-1))
+      const edited = stamp()
+      expect(typeof edited).toBe('symbol')
+      expect(edited).not.toBe(original)
+
+      peer.prepare('UPDATE sessions SET boundary_seq = 1 WHERE session_key = ?').run('middle')
+      peer.exec(`INSERT INTO events (session_key, seq, ts, id, type, actor, origin, trust, data)
+        SELECT 'middle', 2, ts, 'middle-at-2', type, actor, origin, trust, '{"n":20}'
+        FROM events WHERE session_key = 'root' AND seq = 2`)
+      expect((await read()).map((event) => event.data)).toEqual([{ n: 10 }, { n: 20 }, { n: 30 }, { n: 40 }])
+      const cut = stamp()
+      expect(typeof cut).toBe('symbol')
+      expect(cut).not.toBe(edited)
+
+      // A fork may cut inside the parent's inherited prefix. The walk must still validate
+      // every edge, including the root header that supplies the first row.
+      await s.createChild('leaf', 1, 'early')
+      expect((await s.scan('early', { limit: 10 })).map((event) => event.data)).toEqual([{ n: 10 }])
+      expect(typeof daemonArtifactHistoryStamp(s, 'early')).toBe('symbol')
+      const root = peer.prepare('UPDATE sessions SET parent_key = ?, boundary_seq = ? WHERE session_key = ?')
+      for (const [parent, boundary] of [
+        ['missing', 1],
+        ['middle', 1],
+        ['', 1],
+        [null, 1],
+      ] as const) {
+        root.run(parent, boundary, 'root')
+        expect(daemonArtifactHistoryStamp(s, 'early')).toBeUndefined()
+      }
+      root.run('middle', 1, 'root')
+      await expect(read()).rejects.toMatchObject({ code: 'E_LEDGER_INTEGRITY' })
+      root.run(null, null, 'root')
+      root.run('root', 4, 'middle')
+      expect(daemonArtifactHistoryStamp(s, 'early')).toBeUndefined()
+      root.run('root', 1, 'middle')
+      expect(typeof daemonArtifactHistoryStamp(s, 'early')).toBe('symbol')
+    } finally {
+      peer.close()
+    }
   })
   it('compares inherited plan revisions at the fork boundary and honors local tombstones after reopening', async () => {
     const claim = { writerRunId: 'writer', ttlMs: 1000 }

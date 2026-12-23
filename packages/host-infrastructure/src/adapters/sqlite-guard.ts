@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { captureDaemonOwnerFile, observeDaemonOwnership } from './daemon-ownership-stamp.js'
+import { sqliteArtifactHistoryMarker } from './sqlite-artifact-history-stamp.js'
 import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import type { SqliteStorage, TableStore } from './storage-sqlite.js'
 
@@ -265,11 +266,13 @@ export function recoverableLedger(
     retire: (e: unknown) => void,
   ) => { storage: SqliteStorage; readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> },
   closeOwned: () => Promise<void>,
-): SqliteStorage {
+): { storage: SqliteStorage; artifactHistoryStamp(childKey: string): symbol | undefined } {
   let retireCurrent: ((error: unknown) => void) | undefined
   let current: SqliteStorage | undefined
   let readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> | undefined
   let historyStamp: { marker: string; stamp: symbol } | undefined
+  let readArtifactMarker: ReturnType<typeof sqliteArtifactHistoryMarker> | undefined
+  let artifactStamp: { childKey: string; marker: string; stamp: symbol } | undefined
   const path = file === ':memory:' ? file : canonicalFile(file)
   let generation = 0
   let tail = Promise.resolve()
@@ -290,6 +293,8 @@ export function recoverableLedger(
       current = undefined
       readHistoryMarker = undefined
       historyStamp = undefined
+      readArtifactMarker = undefined
+      artifactStamp = undefined
       generation++
       memoryLost = file === ':memory:'
       retirement = retireConnection(db, file, error)
@@ -298,7 +303,10 @@ export function recoverableLedger(
     try {
       const ledger = assemble(db, retire)
       current = ledger.storage
-      if (!closing) readHistoryMarker = ledger.readHistoryMarker
+      if (!closing) {
+        readHistoryMarker = ledger.readHistoryMarker
+        if (file !== ':memory:') readArtifactMarker = sqliteArtifactHistoryMarker(db)
+      }
       return current
     } catch (error) {
       retire(error)
@@ -338,7 +346,7 @@ export function recoverableLedger(
       throw error
     }
   }
-  return {
+  const storage: SqliteStorage = {
     ...methods(first, open, (call) => {
       if (closing) return Promise.reject(new Error('SQLite ledger is closed'))
       const admitted = generation
@@ -397,6 +405,8 @@ export function recoverableLedger(
       closing = true
       readHistoryMarker = undefined
       historyStamp = undefined
+      readArtifactMarker = undefined
+      artifactStamp = undefined
       if (closePromise) return closePromise
       closePromise = Promise.allSettled([
         closeOwned(),
@@ -411,4 +421,23 @@ export function recoverableLedger(
       return closePromise
     },
   }
+  const originalScan = storage.scan
+  function artifactHistoryStamp(childKey: string): symbol | undefined {
+    const readMarker = readArtifactMarker
+    try {
+      if (readMarker && Object.getOwnPropertyDescriptor(storage, 'scan')?.value === originalScan) {
+        assertCaptureComplete(path)
+        const marker = readMarker(childKey)
+        if (marker !== undefined && readMarker === readArtifactMarker) {
+          if (artifactStamp?.childKey !== childKey || artifactStamp.marker !== marker)
+            artifactStamp = { childKey, marker, stamp: Symbol() }
+          return artifactStamp.stamp
+        }
+      }
+    } catch {
+      // Normal operations own errors, recovery and forensic capture.
+    }
+    artifactStamp = undefined
+  }
+  return { storage, artifactHistoryStamp }
 }

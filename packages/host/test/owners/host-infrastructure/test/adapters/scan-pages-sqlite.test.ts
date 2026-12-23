@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PreparedEvent, ScanQuery } from '@agnes/core'
 import { SCAN_PAGE_MAX, scanAll, scanPages } from '@agnes/host'
+import { daemonArtifactHistoryStamp } from '@agnes/host/internal/daemon-artifact-history-stamp'
 import { createSqliteStorage, type SqliteStorage } from '@agnes/host-infrastructure/adapters/storage-sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ev } from '../../../../adapters/events.js'
@@ -63,5 +64,57 @@ describe('scan paging over the SQLite adapter', () => {
       'assistant/output',
     ])
     expect((await scanAll(read, { toSeq: 1100, order: 'desc' })).map((e) => e.seq)).toEqual(range(1100, 1))
+  })
+
+  it('scopes the internal artifact history stamp to one real ledger, scan and key', async () => {
+    await s.open('parent', { writerRunId: 'r1', ttlMs: 60_000 })
+    await seed('parent', 'r1', 1, () => 'user/message')
+    await s.createChild('parent', 1, 'child')
+    await s.createChild('parent', 1, 'sibling')
+    const stamp = () => daemonArtifactHistoryStamp(s, 'child')
+    const first = stamp()
+    expect(typeof first).toBe('symbol')
+    expect(stamp()).toBe(first)
+    expect(daemonArtifactHistoryStamp(new Proxy(s, {}), 'child')).toBeUndefined()
+    expect(daemonArtifactHistoryStamp({ ...s }, 'child')).toBeUndefined()
+    expect(stamp()).toBe(first)
+
+    const originalScan = s.scan
+    try {
+      s.scan = (...args) => originalScan(...args)
+      expect(stamp()).toBeUndefined()
+    } finally {
+      s.scan = originalScan
+    }
+    const restored = stamp()
+    expect(typeof restored).toBe('symbol')
+    expect(restored).not.toBe(first)
+    const sibling = daemonArtifactHistoryStamp(s, 'sibling')
+    expect(typeof sibling).toBe('symbol')
+    expect(sibling).not.toBe(restored)
+    expect(daemonArtifactHistoryStamp(s, 'missing')).toBeUndefined()
+
+    const sameFile = createSqliteStorage({ file: s.file })
+    const other = createSqliteStorage({ file: join(dir, 'other.db'), tablesDir: join(dir, 'other-tables') })
+    const memory = createSqliteStorage({ file: ':memory:', tablesDir: join(dir, 'memory-tables') })
+    try {
+      const second = daemonArtifactHistoryStamp(sameFile, 'child')
+      expect(typeof second).toBe('symbol')
+      expect(second).not.toBe(stamp())
+      expect(daemonArtifactHistoryStamp(other, 'child')).toBeUndefined()
+      await other.open('child', { writerRunId: 'r2', ttlMs: 60_000 })
+      const elsewhere = daemonArtifactHistoryStamp(other, 'child')
+      expect(typeof elsewhere).toBe('symbol')
+      expect(elsewhere).not.toBe(stamp())
+      await memory.open('child', { writerRunId: 'r2', ttlMs: 60_000 })
+      expect(daemonArtifactHistoryStamp(memory, 'child')).toBeUndefined()
+      const closing = s.close()
+      expect(stamp()).toBeUndefined()
+      await closing
+      expect(stamp()).toBeUndefined()
+      expect(typeof daemonArtifactHistoryStamp(sameFile, 'child')).toBe('symbol')
+    } finally {
+      await Promise.all([sameFile.close(), other.close(), memory.close()])
+    }
   })
 })

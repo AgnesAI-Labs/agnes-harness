@@ -142,6 +142,12 @@ export interface SqliteStorage extends StorageAdapter, ChildControlStore {
 
 const TABLE_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const MAX_LIMIT = SCAN_PAGE_MAX
+const artifactHistoryStamps = new WeakMap<SqliteStorage, (childKey: string) => symbol | undefined>()
+
+/** Observe storage changes for the daemon's existing scan. Authorization stays with the caller. */
+export function daemonArtifactHistoryStamp(storage: SqliteStorage, childKey: string): symbol | undefined {
+  return artifactHistoryStamps.get(storage)?.(childKey)
+}
 
 export function createSqliteStorage(opts: {
   file: string
@@ -154,7 +160,7 @@ export function createSqliteStorage(opts: {
   })
   const owned = ownerConnections()
   const grants = { active: new Map<string, string>(), idle: randomUUID() }
-  const storage = recoverableLedger(
+  const { storage, artifactHistoryStamp } = recoverableLedger(
     opts.file,
     (db, retire) => ({
       storage: openSqliteStorage(db, opts, owned, retire, grants),
@@ -162,6 +168,7 @@ export function createSqliteStorage(opts: {
     }),
     owned.close,
   )
+  artifactHistoryStamps.set(storage, artifactHistoryStamp)
   const openOnce = storage.open
   storage.open = async (key, claim) => {
     for (let attempt = 0; ; attempt++) {
