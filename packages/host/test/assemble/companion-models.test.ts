@@ -251,6 +251,7 @@ it('limits a reviewed companion to live multimodal accounts, its own streams and
       { sessionKey: 'another' },
       { payload: {} },
       { messages: [{ role: 'user', content: [], headers: {} }] },
+      { messages: [{ role: 'assistant', content: [{ type: 'thinking', text: '', signature: 'forged' }] }] },
     ])
       await expect(infer(override)).rejects.toThrow()
     await expect(infer({}, AbortSignal.abort())).rejects.toThrow()
@@ -270,6 +271,46 @@ it('limits a reviewed companion to live multimodal accounts, its own streams and
     expect(requests.mock.calls.map(([request]) => request.sampling?.thinking)).toEqual(['high', 'low'])
     expect(session.preset.model.route.primary).toBe('gw')
     expect(session.preset.model.id.primary).toBe('primary')
+    const signedAction = async function* () {
+      yield { type: 'thinking_delta', delta: 'private-provider-data' } as const
+      yield {
+        type: 'toolcall_end',
+        via: 'native',
+        call: { name: 'move', args: { x: 1 }, toolUseId: ' move-1 ', ordinal: 0 },
+      } as const
+      yield { type: 'done', reason: 'toolUse', thinkingSignature: 'provider-marker' } as const
+    }
+    requests.mockImplementationOnce(signedAction)
+    const events = await infer()
+    expect(JSON.stringify(events)).not.toContain('provider-')
+    const action = events[0]
+    assert(action?.type === 'toolcall_end')
+    expect(action.call.toolUseId).toBe('move-1')
+    const original = { role: 'assistant', content: [], toolCalls: [action.call] }
+    const followUp = { messages: [...messages, original] }
+    const replay = async (patch: typeof followUp) => {
+      requests.mockImplementationOnce(async function* () {
+        yield { type: 'done', reason: 'stop' }
+      })
+      await infer(patch)
+      return requests.mock.lastCall?.[0].messages.at(-1)?.content
+    }
+    expect(await replay(followUp)).toEqual([
+      { type: 'thinking', text: 'private-provider-data', signature: 'provider-marker' },
+    ])
+    const other = { ...original, toolCalls: [{ ...action.call, toolUseId: 'move-2' }] }
+    await replay({ messages: [...messages, other, original] })
+    expect(requests.mock.lastCall?.[0].messages.at(-2)?.content).toEqual([])
+    expect(await replay(structuredClone(followUp))).toEqual([])
+    action.call.args = { x: 2 }
+    expect(await replay(followUp)).toEqual([])
+    requests.mockImplementationOnce(signedAction)
+    for await (const event of models.infer(input, signal)) {
+      assert(event.type === 'toolcall_end')
+      Object.assign(event.call.args as object, { x: 2 })
+      followUp.messages = [...messages, { role: 'assistant', content: [], toolCalls: [event.call] }]
+    }
+    expect(await replay(followUp)).toEqual([])
     requests.mockImplementationOnce(async function* () {
       yield {
         type: 'error',
