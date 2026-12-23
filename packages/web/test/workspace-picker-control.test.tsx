@@ -58,6 +58,7 @@ describe('composer workspace picker', () => {
     document.body.append(host)
     const onSelect = vi.fn()
     const onWorkspace = vi.fn()
+    const onRemove = vi.fn()
     cleanups.push(
       mountRegion(
         host,
@@ -74,6 +75,7 @@ describe('composer workspace picker', () => {
           hidden={false}
           onWorkspace={onWorkspace}
           onSelect={onSelect}
+          onRemove={onRemove}
           t={t}
         />,
       ),
@@ -84,26 +86,31 @@ describe('composer workspace picker', () => {
       await vi.waitFor(() => expect(document.querySelector('.workspace-picker-panel')).not.toBeNull())
       return document.querySelector('.workspace-picker-panel') as HTMLElement
     }
-    return { host, onSelect, onWorkspace, trigger, open }
+    return { host, onSelect, onWorkspace, onRemove, trigger, open }
   }
 
-  it.each([zhT, enT])('leaves the workspace with ×, labelled for assistive technology', async (t) => {
-    const { host, onSelect } = render({}, t)
-    const clear = host.querySelector<HTMLButtonElement>('.composer-workspace-clear')
-    expect(clear?.getAttribute('aria-label')).toBe(t('composer.workspace.clear'))
+  it.each([zhT, enT])('leaves the project from inside the picker', async (t) => {
+    const { host, onSelect, open } = render({ path: project.path }, t)
+    expect(host.querySelector('[data-workspace-path]')).toBeNull()
+    expect(host.querySelector('.workspace-picker-leave')).toBeNull()
+    const panel = await open()
+    const clear = panel.querySelector<HTMLButtonElement>('.workspace-picker-leave')
+    expect(clear?.textContent).toBe(t('composer.workspace.clear'))
     flushSync(() => clear?.click())
     expect(onSelect).toHaveBeenCalledWith('chats')
   })
 
-  it('searches, switches on one click and hands 「新建工作区…」 to the full dialog', async () => {
+  it('searches, switches on one click and hands 「新建项目」 to the full dialog', async () => {
     const { onSelect, onWorkspace, trigger, open } = render()
     expect(trigger().getAttribute('aria-expanded')).toBe('false')
     let panel = await open()
     expect(trigger().getAttribute('aria-expanded')).toBe('true')
     const names = () => [...panel.querySelectorAll('.workspace-option-name')].map((node) => node.textContent)
     expect(names()).toEqual(['WorkLLM', 'agnes-harness'])
+    expect(panel.querySelector('.workspace-option[aria-current="true"]')?.textContent).toBe('WorkLLM')
+    expect(panel.querySelector('.workspace-option-path')).toBeNull()
     const search = panel.querySelector('input') as HTMLInputElement
-    expect(search.placeholder).toBe('搜索工作区')
+    expect(search.placeholder).toBe('搜索项目')
     flushSync(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
       setter?.call(search, 'agnes')
@@ -115,15 +122,31 @@ describe('composer workspace picker', () => {
     await vi.waitFor(() => expect(trigger().getAttribute('aria-expanded')).toBe('false'))
     panel = await open()
     const create = panel.querySelector<HTMLButtonElement>('.workspace-picker-create')
-    expect(create?.textContent).toBe('新建工作区…')
+    expect(create?.textContent).toBe('新建项目')
     flushSync(() => create?.click())
     expect(onWorkspace).toHaveBeenCalledOnce()
   })
 
-  it('reads as 「选择工作区」 with no × while the draft is a chat', () => {
-    const { host, trigger } = render({ label: '选择工作区', chats: true, clearable: false })
+  it('still confirms before removing a project that has sessions', async () => {
+    const projectWithSessions = { ...other, sessionCount: 1 }
+    const { open, onRemove } = render({ choices: [project, projectWithSessions] })
+    const panel = await open()
+    flushSync(() => panel.querySelector<HTMLButtonElement>('.workspace-option-remove')?.click())
+    const confirm = panel.querySelector('.workspace-option-confirm')
+    expect(confirm).not.toBeNull()
+    expect(onRemove).not.toHaveBeenCalled()
+    const action = [...(confirm?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent === zhT('workspace.remove.confirm'),
+    )
+    expect(action).toBeDefined()
+    flushSync(() => action?.click())
+    expect(onRemove).toHaveBeenCalledWith(projectWithSessions)
+  })
+
+  it('omits the leave action while the draft is a chat', async () => {
+    const { open, trigger } = render({ label: '选择工作区', chats: true, clearable: false })
     expect(trigger().dataset.chats).toBe('true')
-    expect(host.querySelector('.composer-workspace-clear')).toBeNull()
+    expect((await open()).querySelector('.workspace-picker-leave')).toBeNull()
   })
 })
 

@@ -83,7 +83,8 @@ it('restores focus on Escape, resizes with keys, retires registrations and detac
     const toggle = host.querySelector('[data-edge="right"]') as HTMLButtonElement
     expect(toggle.textContent).toBe('')
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
-    expect(toggle.querySelector('.workbench-toggle-pane')).not.toBeNull()
+    expect(toggle.querySelector('svg')?.getAttribute('width')).toBe('20')
+    expect(toggle.querySelector('svg rect')).not.toBeNull()
     flushSync(() => toggle.click())
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
     const dock = document.getElementById('workbench-right') as HTMLElement

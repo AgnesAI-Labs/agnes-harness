@@ -526,7 +526,9 @@ describe('rendered composer region', () => {
     const { voice } = fakeVoice()
     runtime = await mountRenderedIndex({ voice })
     runtime.composer?.render(readyView)
-    const group = document.querySelector('#send')?.previousElementSibling
+    const group = document.querySelector('.composer-voice')
+    const send = required(document.querySelector('#send'))
+    expect((group?.compareDocumentPosition(send) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(group?.querySelector('[data-testid="voice-mic"]')).toBeTruthy()
     expect(group?.querySelector('[data-testid="voice-wave"]')).toBeTruthy()
     document.querySelector<HTMLButtonElement>('[data-testid="voice-mic"]')?.click()

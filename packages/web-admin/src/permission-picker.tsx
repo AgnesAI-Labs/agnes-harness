@@ -1,5 +1,5 @@
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { Button, Icon, type IconName, Popover } from '@agnes/web-ui'
+import { Button, Icon, type IconName, Popover, Tooltip } from '@agnes/web-ui'
 import { type KeyboardEvent, type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export type PermissionMode = 'view' | 'workspace' | 'full'
@@ -31,8 +31,8 @@ const PERMISSION_OPTION_HINT_KEYS: Record<PermissionMode, string> = {
 /** One glyph per mode; the trigger shows the selected mode's glyph. */
 const PERMISSION_ICONS: Record<PermissionMode, IconName> = {
   view: 'eye',
-  workspace: 'shield-check',
-  full: 'shield-alert',
+  workspace: 'agnes-request-approval',
+  full: 'agnes-full-access',
 }
 
 export function permissionIcon(mode: PermissionMode | null): IconName {
@@ -89,10 +89,12 @@ export type PermissionPickerProps = {
  * list only. A choice is sent at once and the list collapses when the host accepts it.
  */
 /**
- * The chip sits at the composer's left edge on a phone, where a right-aligned panel flips past the
- * window's right edge. Like the model picker, shift it back into view instead.
+ * Follow the chip's leading edge and shift the surface back into view near the viewport edge.
  */
-export const PERMISSION_PANEL_ALIGN = { overflow: { shiftX: true, adjustX: true, adjustY: true } }
+export const PERMISSION_PANEL_ALIGN = {
+  offset: [0, -4],
+  overflow: { shiftX: true, adjustX: true, adjustY: true },
+}
 
 export function PermissionPickerControl({ state, onSelect, onError }: PermissionPickerProps): ReactElement {
   const [open, setOpen] = useState(false)
@@ -120,13 +122,13 @@ export function PermissionPickerControl({ state, onSelect, onError }: Permission
     <Popover
       open={open}
       trigger="click"
-      placement="topRight"
+      placement="topLeft"
       align={PERMISSION_PANEL_ALIGN}
       arrow={false}
       destroyOnHidden={true}
       // Opened many times a day, often from the keyboard: no entrance or exit motion.
       motion={NO_MOTION}
-      rootClassName="permission-picker-surface"
+      rootClassName="permission-picker-surface composer-picker-popover"
       onOpenChange={(next) => {
         if (next && disabled) return
         if (next) setOpen(true)
@@ -136,31 +138,34 @@ export function PermissionPickerControl({ state, onSelect, onError }: Permission
         <PermissionPanel state={state} onSelect={onSelect} onError={onError} close={close} onBusy={setBusy} />
       }
     >
-      <Button
-        ref={trigger}
-        id="composer-permission"
-        className="composer-permission"
-        appearance="ghost"
-        htmlType="button"
-        data-permission={state.selected ?? 'unknown'}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={open ? 'permission-listbox' : undefined}
-        aria-label={tr('settings.picker.aria')}
-        aria-busy={state.pending || busy}
-        title={[label, state.isolationNote].filter(Boolean).join(' · ')}
-        disabled={disabled}
-        onKeyDown={(event) => {
-          if (disabled || open || event.key !== 'ArrowDown') return
-          event.preventDefault()
-          setOpen(true)
-        }}
-      >
-        <Icon name={permissionIcon(state.selected)} />
-        <span data-permission-label={true}>{label}</span>
-        {state.isolationNote && <span data-isolation-note={true}>{state.isolationNote}</span>}
-        <Icon name="chevron-down" className="model-chevron" />
-      </Button>
+      <span className="composer-permission-anchor">
+        <Tooltip title={label} placement="top" rootClassName="composer-permission-tooltip">
+          <Button
+            ref={trigger}
+            id="composer-permission"
+            className="composer-permission composer-picker-trigger"
+            appearance="ghost"
+            htmlType="button"
+            data-permission={state.selected ?? 'unknown'}
+            aria-haspopup="listbox"
+            aria-expanded={open}
+            aria-controls={open ? 'permission-listbox' : undefined}
+            aria-label={tr('settings.picker.aria')}
+            aria-busy={state.pending || busy}
+            disabled={disabled}
+            onKeyDown={(event) => {
+              if (disabled || open || event.key !== 'ArrowDown') return
+              event.preventDefault()
+              setOpen(true)
+            }}
+          >
+            <Icon name={permissionIcon(state.selected)} />
+            <span data-permission-label={true}>{label}</span>
+            {state.isolationNote && <span data-isolation-note={true}>{state.isolationNote}</span>}
+            <Icon name="agnes-picker-chevron" className="workspace-picker-chevron" />
+          </Button>
+        </Tooltip>
+      </span>
     </Popover>
   )
 }
@@ -230,6 +235,7 @@ function PermissionPanel({
       className="permission-picker"
       aria-label={tr('settings.picker.aria')}
     >
+      <div className="permission-picker-title">{tr('session.runtime.policy')}</div>
       <div
         ref={listbox}
         id="permission-listbox"
@@ -241,36 +247,49 @@ function PermissionPanel({
         aria-activedescendant={`permission-picker-option-${active}`}
         onKeyDown={keys}
       >
-        {PERMISSION_OPTIONS.map((option, index) => (
-          // biome-ignore lint/a11y/useKeyWithClickEvents: the listbox owns the keyboard through aria-activedescendant.
-          <div
-            id={`permission-picker-option-${index}`}
-            key={option.id}
-            className="permission-picker-option"
-            role="option"
-            tabIndex={-1}
-            aria-selected={option.id === state.selected}
-            aria-disabled={busy}
-            data-active={index === active}
-            data-permission={option.id}
-            // The full explanation is one hover away; the row itself stays one short line.
-            title={tr(option.description)}
-            onMouseMove={() => setActive(index)}
-            onClick={() => void select(index)}
-          >
-            <Icon name={PERMISSION_ICONS[option.id]} className="permission-picker-icon" />
-            <span className="permission-picker-copy">
-              <span className="permission-picker-label">
-                {tr(option.label)}
-                {option.id === state.defaultMode ? ` ${tr('settings.picker.defaultMark')}` : ''}
+        {PERMISSION_OPTIONS.map((option, index) => {
+          const description = tr(option.description)
+          const row = (
+            // biome-ignore lint/a11y/useKeyWithClickEvents: the listbox owns the keyboard through aria-activedescendant.
+            <div
+              id={`permission-picker-option-${index}`}
+              className="permission-picker-option"
+              role="option"
+              tabIndex={-1}
+              aria-selected={option.id === state.selected}
+              aria-disabled={busy}
+              data-active={index === active}
+              data-permission={option.id}
+              aria-description={description}
+              onMouseMove={() => setActive(index)}
+              onClick={() => void select(index)}
+            >
+              <Icon name={PERMISSION_ICONS[option.id]} className="permission-picker-icon" />
+              <span className="permission-picker-copy">
+                <span className="permission-picker-label">
+                  {tr(option.label)}
+                  {option.id === state.defaultMode ? ` ${tr('settings.picker.defaultMark')}` : ''}
+                </span>
+                <span className="permission-picker-hint visually-hidden">
+                  {tr(PERMISSION_OPTION_HINT_KEYS[option.id])}
+                </span>
               </span>
-              <span className="permission-picker-hint">{tr(PERMISSION_OPTION_HINT_KEYS[option.id])}</span>
-            </span>
-            <span className="permission-picker-check">
-              {option.id === state.selected ? <Icon name="check" /> : null}
-            </span>
-          </div>
-        ))}
+              <span className="permission-picker-check">
+                {option.id === state.selected ? <Icon name="agnes-workspace-check" /> : null}
+              </span>
+            </div>
+          )
+          return (
+            <Tooltip
+              key={option.id}
+              title={description}
+              placement="right"
+              rootClassName="composer-picker-tooltip"
+            >
+              {row}
+            </Tooltip>
+          )
+        })}
       </div>
     </section>
   )

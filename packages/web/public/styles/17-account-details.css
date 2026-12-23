@@ -40,7 +40,7 @@
     gap: 0.625rem;
     background: var(--agnes-bg-canvas);
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-card);
   }
   .account-dialog-body .account-connection-overview {
     display: flex;
@@ -62,7 +62,7 @@
     height: 2.125rem;
     background: var(--agnes-action-soft-bg);
     color: var(--agnes-action-soft-text);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-tile);
   }
   .account-dialog-body #config-provider-name {
     font-size: var(--font-size-body);

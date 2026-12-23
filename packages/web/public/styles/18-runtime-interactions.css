@@ -345,13 +345,6 @@
     font-size: var(--font-size-xs);
   }
   @media (max-width: 767px) {
-    #config:has(.settings-shell) {
-      width: 100%;
-      max-width: none;
-      height: 100dvh;
-      max-height: none;
-      border-radius: 0;
-    }
     #config-form.settings-shell {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);

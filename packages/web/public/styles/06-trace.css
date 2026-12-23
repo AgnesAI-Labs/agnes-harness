@@ -1172,6 +1172,10 @@
   .request-trace-bar .request-trace-copy {
     margin-left: auto;
   }
+  .request-trace-bar > .select-picker-trigger {
+    width: auto;
+    max-width: 100%;
+  }
   .request-trace-note {
     margin: 0;
     color: var(--agnes-text-secondary);

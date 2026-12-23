@@ -499,6 +499,8 @@ it('opens and closes usage without a footer; the bar keeps copy and fork only', 
     button.getAttribute('aria-label'),
   )
   expect(barButtons).toEqual(['复制回答', '分支到新聊天'])
+  expect(required<HTMLButtonElement>('[aria-label="分支到新聊天"] svg[data-agnes-region="icon"]')).toBeTruthy()
+  expect(host.querySelector('[aria-label="分支到新聊天"] img')).toBeNull()
   await act(async () => required<HTMLElement>('.turn-meta').click())
   const usage = required<HTMLElement>('.agh-disclosure.turn-usage')
   expect(usage.dataset.open).toBe('true')

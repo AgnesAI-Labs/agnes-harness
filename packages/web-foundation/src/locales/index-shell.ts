@@ -11,6 +11,7 @@ export const indexShellLocaleCatalog: LocaleCatalog = {
     'index-shell.tabTrace': 'Trace',
     'index-shell.reportProblem': 'Report a problem',
     'index-shell.tracePanel': 'Run trace',
+    'index-shell.aiDisclaimer': 'AI-generated content. Verify important information.',
     'index-shell.rightbarPanel': 'Extension panels',
     'index-shell.pickWorkspaceTitle': 'Choose a workspace',
     'index-shell.pickWorkspaceIntro':
@@ -80,6 +81,7 @@ export const indexShellLocaleCatalog: LocaleCatalog = {
     'index-shell.tabTrace': '轨迹',
     'index-shell.reportProblem': '报告问题',
     'index-shell.tracePanel': '运行轨迹',
+    'index-shell.aiDisclaimer': '内容由AI生成，请核实重要信息',
     'index-shell.rightbarPanel': '扩展面板',
     'index-shell.pickWorkspaceTitle': '选择工作区',
     'index-shell.pickWorkspaceIntro': 'Agnes 在这个目录里读写文件、运行命令。文件不会被移动或复制。',

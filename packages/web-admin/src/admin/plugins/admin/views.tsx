@@ -18,7 +18,6 @@ import {
   SearchBar,
   SettingsDetails,
   SettingsPageHeader,
-  SettingsSelect,
   SettingsTechnicalDetails,
   SourceDialogContent,
   StateSwitch,
@@ -215,6 +214,8 @@ export function renderPluginView(this: PluginAdminViewContext): void {
             actions={
               <Menu
                 label={this.t('ux.add')}
+                tone="neutral"
+                popupClassName="agnes-ui-text-menu"
                 trigger={
                   <Button id="install-source" appearance="primary" icon={<Icon name="plus" />}>
                     {this.t('ux.add')}

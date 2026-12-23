@@ -42,7 +42,7 @@ describe('empty session layout', () => {
     expect(rule('#transcript')).toMatch(/width: 100%/)
     expect(rule('#transcript')).toMatch(/overflow-y: auto/)
     expect(rule('#transcript')).not.toMatch(/padding/)
-    expect(rule('#transcript-content')).toMatch(/width: min\(100%, var\(--chat-content-width\)\)/)
+    expect(rule('#transcript-content')).toMatch(/width: min\(calc\(100% - 2rem\), var\(--chat-content-width\)\)/)
     expect(rule('#transcript-content')).toMatch(/margin-inline: auto/)
   })
 

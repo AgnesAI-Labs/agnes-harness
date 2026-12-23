@@ -1,7 +1,7 @@
 import { FIXTURE_MODEL, startProviderFixture } from '../acceptance/provider-fixture.js'
 import { expect, test } from './fixtures.js'
 import { accessible, translated } from './quality.js'
-import { advanced, chooseWorkspace, fresh, preferences, section, settings, turn } from './ui.js'
+import { advanced, chooseWorkspace, fresh, preferences, section, selectValue, settings, turn } from './ui.js'
 
 test('message feedback drafts a Skill with a scripted local model and publishes only after review', async ({
   page,
@@ -43,11 +43,20 @@ test('message feedback drafts a Skill with a scripted local model and publishes 
     await feedback.getByTestId('feedback-down').click()
     await expect(feedback.getByTestId('feedback-down')).toHaveAttribute('aria-pressed', 'true')
     // The rating popover renders in a portal: its reasons, note and draft request live on the page.
-    await page.getByTestId('feedback-reason-accuracy').click()
+    const surface = page
+      .locator('.ant-popover-container')
+      .filter({ has: page.getByTestId('feedback-popover') })
+    await expect(surface).toHaveCSS('border-top-left-radius', '16px')
+    await expect(surface).toHaveCSS('border-top-width', '1px')
+    await expect(page.locator('.feedback-popover-head')).toHaveCSS('column-gap', '4px')
+    await expect(page.getByTestId('feedback-done')).toHaveCSS('height', '36px')
+    await page.getByRole('radio', { name: 'Inaccurate', exact: true }).check()
+    await expect(page.getByTestId('feedback-reason-accuracy')).toBeChecked()
     await page.getByTestId('feedback-note').fill('Cite observed evidence and state uncertainty.')
     await page.getByTestId('feedback-generate').check()
     await page.getByTestId('feedback-done').click()
     await expect(page.getByTestId('feedback-popover')).toHaveCount(0)
+    await expect(feedback.getByTestId('feedback-down')).toBeFocused()
     await expect(feedback.getByTestId('feedback-status')).toContainText('Suggestion draft ready', {
       timeout: 40_000,
     })
@@ -131,9 +140,9 @@ test('message feedback drafts a Skill with a scripted local model and publishes 
     await expect(page.getByTestId('feedback-admin-item')).toContainText('Cite observed evidence')
     await advanced(page)
     await section(page, 'feedback')
-    await page.getByTestId('feedback-candidate-filter').selectOption('yes')
+    await selectValue(page, 'feedback-candidate-filter', 'yes')
     await expect(page.getByTestId('feedback-counts')).toContainText('1 negative')
-    await page.getByTestId('feedback-rating-filter').selectOption('up')
+    await selectValue(page, 'feedback-rating-filter', 'up')
     await expect(page.getByTestId('feedback-admin-item')).toHaveCount(0)
     await expect(page.getByTestId('feedback-counts')).toContainText('0 negative')
     await preferences(page, 'zh-CN', 'dark')
@@ -147,12 +156,18 @@ test('message feedback drafts a Skill with a scripted local model and publishes 
     await expect(restored.getByTestId('feedback-down')).toHaveAttribute('aria-pressed', 'false')
     await expect(page.getByTestId('feedback-popover')).toHaveCount(0)
     await expect(page.getByTestId('workbench-tab-feedback')).toHaveCount(0)
+    const desktopViewport = page.viewportSize()!
+    await page.setViewportSize({ width: 375, height: 667 })
     await restored.getByTestId('feedback-up').click()
     await expect(restored.getByTestId('feedback-up')).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('feedback-popover')).toContainText('哪里做得好？')
+    await expect(surface).toHaveCSS('width', '343px')
+    await expect(surface).toBeInViewport({ ratio: 0.99 })
     await expect(page.getByTestId('feedback-generate')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(page.getByTestId('feedback-popover')).toHaveCount(0)
+    await expect(restored.getByTestId('feedback-up')).toBeFocused()
+    await page.setViewportSize(desktopViewport)
     await translated(page)
     await accessible(page, info, 'feedback-zh')
   } finally {

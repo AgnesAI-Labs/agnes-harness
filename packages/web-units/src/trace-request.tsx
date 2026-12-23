@@ -14,7 +14,7 @@ import {
   SettingsCheckbox,
   SettingsCode,
   SettingsDetails,
-  SettingsSelect,
+  SettingsPickerSelect,
   SettingsState,
   SettingsToolbar,
 } from '@agnes/web-ui'
@@ -229,7 +229,7 @@ export function RequestContent({ state }: { state: RequestTraceState }) {
           onChange={(value) => setMode(value === 'wire' ? 'wire' : 'logical')}
         />
         {state.calls.length > 1 ? (
-          <SettingsSelect
+          <SettingsPickerSelect
             aria-label={t('callLabel')}
             data-testid="request-trace-call"
             value={state.selectedCall}
@@ -251,7 +251,7 @@ export function RequestContent({ state }: { state: RequestTraceState }) {
                 })}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
         ) : null}
         <CopyButton
           className="request-trace-copy"
@@ -384,7 +384,7 @@ export function RequestUsage({ state }: { state: RequestTraceState }) {
         </time>
       </div>
       {snapshot.attempts.length > 1 ? (
-        <SettingsSelect
+        <SettingsPickerSelect
           aria-label={t('attempt')}
           data-testid="request-trace-attempt"
           value={attemptIndex < 0 ? snapshot.attempts.length - 1 : attemptIndex}
@@ -395,7 +395,7 @@ export function RequestUsage({ state }: { state: RequestTraceState }) {
               {index + 1} · {t(item.status === 'failed' ? 'failedAttempt' : item.status)} · {item.adapter.api}
             </option>
           ))}
-        </SettingsSelect>
+        </SettingsPickerSelect>
       ) : null}
       <SettingsCode label={t('actual')}>{JSON.stringify(actual, null, 2) ?? t('missingTokens')}</SettingsCode>
       <SettingsCode label={t('estimated')}>

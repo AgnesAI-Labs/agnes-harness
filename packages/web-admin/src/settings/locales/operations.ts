@@ -57,7 +57,7 @@ export const operationsCatalog: LocaleCatalog = {
     schedules: '日程',
     schedulesHelp: '定时任务到点后会开始或继续一个会话。电脑没开时错过的重复任务，只补最近一次。',
     schedulesUnavailable: '定时任务暂不可用，请重新连接后重试。',
-    schedulesEmpty: '还没有定时任务。',
+    schedulesEmpty: '还没有定时任务',
     schedulesCreate: '创建定时任务',
     schedulesSave: '保存定时任务',
     schedulesConfirm: '归档定时任务',

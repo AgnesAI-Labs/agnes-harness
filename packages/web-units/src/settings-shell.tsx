@@ -51,6 +51,15 @@ const navigationIcons: Record<string, IconName> = {
   history: 'history',
   general: 'settings',
 }
+const settingsGroupIcons: Readonly<Partial<Record<string, IconName>>> = {
+  general: 'agnes-settings-general',
+  accounts: 'agnes-settings-accounts',
+  'run-configuration': 'agnes-settings-runtime',
+  security: 'agnes-settings-security',
+  'cloud-connection': 'agnes-settings-cloud',
+  application: 'agnes-settings-application',
+  advanced: 'agnes-settings-diagnostics',
+}
 function NavigationIcon({ name }: { name: string }) {
   return <Icon name={navigationIcons[name] ?? (Object.hasOwn(icons, name) ? (name as IconName) : 'plug')} />
 }
@@ -109,7 +118,7 @@ function SettingsRegistryNavigation({
               data-settings-group={key}
               aria-current={isActive ? 'page' : undefined}
             >
-              <NavigationIcon name={entry.icon} />
+              <NavigationIcon name={settingsGroupIcons[key] ?? entry.icon} />
               <span>{t(listed ? entry.titleKey : entry.groupTitleKey)}</span>
             </Button>
           )
@@ -205,10 +214,10 @@ function SettingsSectionTabs({
   // Keep native tab buttons at stable positions: resource controllers bind their IDs once.
   return (
     <>
-      {/* Every tabbed group renders its left-aligned 16/600 title on the exact same baseline as standalone sections. */}
       <h2 id="settings-group-title" className="agnes-settings-group-title" hidden={!activeGroup}>
-        {/* The group is named as the navigation names it: by its first page. */}
-        {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
+        <span className="visually-hidden">
+          {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
+        </span>
       </h2>
       <div
         id="settings-section-tabs"

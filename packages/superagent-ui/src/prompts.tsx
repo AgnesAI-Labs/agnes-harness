@@ -1,5 +1,5 @@
 /** Prompts settings group: section/skill editor, full composed prompt preview with diffing, and revision history. */
-import { Segmented } from '@agnes/web-ui'
+import { Segmented, Tabs } from '@agnes/web-ui'
 import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useState } from 'react'
 import type { ApiResponse, PromptConfig, PromptsView } from './api.js'
 import { Button, Icon, Input, Select } from './controls.js'
@@ -112,52 +112,69 @@ function PromptsEditor({ view, reload }: { view: PromptsView; reload: () => Prom
       .filter(Boolean)
       .join(' · '),
   }
-  const tabs = [
-    { value: 'edit' as const, label: t('promptViewEdit') },
-    { value: 'full' as const, label: t('promptViewFull') },
-    { value: 'history' as const, label: t('promptViewHistory') },
-  ]
   const removed = view.defaultChanged.filter((item) => item.removed).map((item) => item.part)
   return (
     <div className="dt-form">
-      <div className="dt-subtabs" role="tablist" aria-label={t('promptViews')}>
-        {tabs.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            role="tab"
-            className="dt-subtab"
-            aria-selected={tab === item.value}
-            onClick={() => setTab(item.value)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-      {removed.length > 0 && (
-        <Hint>{t('promptRemovedParts', { parts: removed.join(t('listSeparator')) })}</Hint>
-      )}
-      {tab === 'edit' && (
-        <PromptSections
-          config={config}
-          view={view}
-          changed={changed}
-          selected={selected}
-          onSelect={select}
-          onEdit={edit}
-        />
-      )}
-      {tab === 'full' && (
-        <FullPrompt config={config} view={view} dirty={draft.dirty} revision={draft.revision} onEdit={open} />
-      )}
-      {tab === 'history' && (
-        <PromptHistory
-          key={view.revision}
-          view={view}
-          from={draft.meta?.from}
-          onLoad={(next, from) => edit(withOverrides(next, view.parts), { from })}
-        />
-      )}
+      <Tabs
+        id="dt-prompt-views"
+        className="dt-detail-tabs"
+        role="group"
+        aria-label={t('promptViews')}
+        activeKey={tab}
+        destroyOnHidden
+        onChange={(key) => setTab(key as Tab)}
+        items={[
+          {
+            key: 'edit',
+            label: t('promptViewEdit'),
+            children: (
+              <PromptSections
+                config={config}
+                view={view}
+                changed={changed}
+                selected={selected}
+                onSelect={select}
+                onEdit={edit}
+              />
+            ),
+          },
+          {
+            key: 'full',
+            label: t('promptViewFull'),
+            children: (
+              <FullPrompt
+                config={config}
+                view={view}
+                dirty={draft.dirty}
+                revision={draft.revision}
+                onEdit={open}
+              />
+            ),
+          },
+          {
+            key: 'history',
+            label: t('promptViewHistory'),
+            children: (
+              <PromptHistory
+                key={view.revision}
+                view={view}
+                from={draft.meta?.from}
+                onLoad={(next, from) => edit(withOverrides(next, view.parts), { from })}
+              />
+            ),
+          },
+        ].map((item) => ({
+          ...item,
+          children: (
+            <div className="dt-form">
+              {removed.length > 0 && (
+                <Hint>{t('promptRemovedParts', { parts: removed.join(t('listSeparator')) })}</Hint>
+              )}
+              {item.children}
+            </div>
+          ),
+        }))}
+      />
       <SaveBar
         {...draft}
         words={words}
@@ -275,7 +292,7 @@ function PromptSections({
               {t('promptSkillNameInvalid')}
             </p>
           )}
-          <Button variant="ghost" size="sm" type="submit" icon={<Icon name="plus" />}>
+          <Button variant="ghost" type="submit" icon={<Icon name="plus" />}>
             {t('promptAddSkillAction')}
           </Button>
         </form>
@@ -317,7 +334,6 @@ function TeamEditor({
           {isSkill(selected) ? (
             <Button
               variant="outline"
-              size="sm"
               icon={<Icon name="trash" />}
               onClick={() => {
                 onEdit(withoutSkill(config, selected), { selection: 'communication' })
@@ -329,7 +345,6 @@ function TeamEditor({
           ) : (
             <Button
               variant="outline"
-              size="sm"
               icon={<Icon name="refresh" />}
               disabled={fallback === text}
               onClick={() =>
@@ -385,7 +400,6 @@ function BuiltInEditor({
         <span className="dt-actions">
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" />}
             disabled={!config.overrides?.[part.key]}
             onClick={reset}
@@ -416,12 +430,11 @@ function BuiltInEditor({
           <span className="dt-actions">
             <Button
               variant="outline"
-              size="sm"
               onClick={() => onEdit(withOverride(config, part, partText(config, part), true))}
             >
               {t('promptKeepMine')}
             </Button>
-            <Button variant="outline" size="sm" onClick={reset}>
+            <Button variant="outline" onClick={reset}>
               {t('promptTakeDefault')}
             </Button>
           </span>
@@ -545,7 +558,6 @@ function FullPrompt({
         )}
         <Button
           variant="outline"
-          size="sm"
           icon={<Icon name="copy" />}
           onClick={() => {
             void navigator.clipboard
@@ -682,7 +694,6 @@ function PromptHistory({
             <div className="dt-row-actions">
               <Button
                 variant="outline"
-                size="sm"
                 icon={<Icon name="history" />}
                 disabled={
                   load.busy ||
@@ -702,7 +713,6 @@ function PromptHistory({
         {next !== null && (
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="chevron-down" />}
             disabled={more.busy}
             onClick={() => {
@@ -714,7 +724,6 @@ function PromptHistory({
         )}
         <Button
           variant="outline"
-          size="sm"
           icon={<Icon name="refresh" />}
           onClick={() => onLoad(view.defaults, 'defaults')}
         >

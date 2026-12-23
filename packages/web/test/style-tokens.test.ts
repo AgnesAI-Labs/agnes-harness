@@ -435,8 +435,7 @@ describe('style.css token 门禁', () => {
       ['--agnes-input-border-focus', '--agnes-input-surface-focus'],
       ['--agnes-switch-checked-knob', '--agnes-switch-checked-bg'],
       ['--agnes-switch-checked-bg', '--agnes-bg-surface'],
-      ['--agnes-switch-knob', '--agnes-switch-track'],
-      ['--agnes-switch-track', '--agnes-bg-surface'],
+      // The borderless off state uses the specified gray and white fills, asserted below.
       ['--agnes-brand-primary', '--agnes-bg-selected'],
       ['--agnes-menu-active-bg', '--agnes-bg-popover'],
     ]
@@ -451,6 +450,10 @@ describe('style.css token 门禁', () => {
     ]
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
+        expect(resolveColor('--agnes-switch-checked-bg', theme, palette)?.rgb).toEqual([21, 128, 61])
+        expect(resolveColor('--agnes-switch-track', theme, palette)?.rgb).toEqual([177, 177, 177])
+        expect(resolveColor('--agnes-switch-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
+        expect(resolveColor('--agnes-switch-checked-knob', theme, palette)?.rgb).toEqual([255, 255, 255])
         for (const [fg, bg] of focusPairs) {
           const ratio = contrast(fg, bg, theme, 1, '--agnes-bg-popover', palette)
           expect(ratio, `${palette}/${theme}: ${fg} on ${bg}`).not.toBeNull()
@@ -663,7 +666,7 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
 
 it('keeps the three sidebar sections apart in both list containers', () => {
   const css = readWebStyleSource(stylePath)
-  // 标题本身就是一条 30px 的安静分隔，分区之间只再留 10px；两种列表容器保持一致。
-  expect(css).toMatch(/#sessions \{[^}]*gap: 0\.625rem;/)
-  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: 0\.625rem;/)
+  // 标题本身是一条安静分隔，分区之间沿用约定的 20px 功能组间距；两种列表容器保持一致。
+  expect(css).toMatch(/#sessions \{[^}]*gap: var\(--s20\);/)
+  expect(css).toMatch(/\.sidebar-inventory:has\(> \.sidebar-section\) \{\s*gap: var\(--s20\);/)
 })

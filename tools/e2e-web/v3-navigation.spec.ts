@@ -11,6 +11,7 @@ import {
   fresh,
   preferences,
   section,
+  selectValue,
   settings,
   turn,
 } from './ui.js'
@@ -156,7 +157,7 @@ it('v3 home entries, deep links and browser back/forward retain the selected pag
   await expect(address.locator('option')).toHaveText([...gateways])
   await expect(address).toHaveValue(gateways[0])
   for (const baseUrl of gateways.slice(1)) {
-    await address.selectOption(baseUrl)
+    await selectValue(local, 'refinement-endpoint', baseUrl)
     await expect
       .poll(async () => (await client.refinement.get()).settings)
       .toEqual({ baseUrl, enabled: false, mode: 'manual' })
@@ -677,6 +678,18 @@ it('v3 settings exposes five daily entries, consolidated diagnostics and legacy 
   )
   if (markOrigin === undefined || nameOrigin === undefined) throw new Error('Missing brand mark or name')
   expect(markOrigin).toBeCloseTo(nameOrigin, 1)
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+  await local.locator('.empty-state-lockup').hover()
+  await expect(brand.last()).toHaveCSS('animation-name', 'home-brand-flow')
+  await expect(brand.last()).toHaveCSS('animation-name', 'none')
+
+  const prompt = local.locator('#prompt')
+  await prompt.fill('开始输入')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('none')
+  await prompt.fill('')
+  await expect.poll(async () => (await composerFlow())[0]).toBe('home-brand-flow')
+
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await expect(brand.last()).toHaveCSS('animation-name', 'none')
   await expect.poll(async () => (await composerFlow())[0]).toBe('none')

@@ -14,6 +14,7 @@ import {
   SettingsItem,
   SettingsPresetSelect,
   StateSwitch,
+  TextSelect,
   trackPageRequest,
   useAutosave,
   useUiText,
@@ -294,14 +295,13 @@ function ContextSettings({ canSave }: { canSave: boolean }) {
           )}
           <SettingsBlock>
             <SettingsItem label={t('contextChoose')}>
-              <Select<string>
+              <TextSelect<string>
                 id="context-workspace"
                 data-testid="context-workspace"
                 aria-label={t('contextChoose')}
                 disabled={busy || !workspaces.length}
                 value={cwd || null}
                 placeholder={workspaces.length ? t('contextChoose') : t('contextNoWorkspace')}
-                popupMatchSelectWidth={false}
                 onChange={(next) => {
                   setCwd(next)
                   void readRules(next)

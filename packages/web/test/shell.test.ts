@@ -19,6 +19,7 @@ describe('mobile sidebar navigation', () => {
     `
     const narrow = { matches: true, addEventListener: vi.fn() } as unknown as MediaQueryList
     const sidebar = bindSidebar(narrow)
+    expect(document.body.dataset.sidebarLayout).toBe('drawer')
     const transcript = document.getElementById('transcript') as HTMLElement
     const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
     const close = document.getElementById('sidebar-close') as HTMLButtonElement
@@ -42,5 +43,33 @@ describe('mobile sidebar navigation', () => {
     focus.mockClear()
     sidebar.dismiss()
     expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('keeps the macOS sidebar docked below the browser drawer breakpoint', () => {
+    document.documentElement.dataset.aghDesktopChrome = 'mac'
+    document.body.innerHTML = `
+      <button id="sidebar-backdrop"></button>
+      <aside class="sidebar"><button id="sidebar-close"></button></aside>
+      <main><button id="sidebar-toggle"></button></main>
+    `
+    const narrow = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    const sidebar = bindSidebar(narrow as unknown as MediaQueryList)
+    const toggle = document.querySelector<HTMLButtonElement>('#sidebar-toggle')
+    try {
+      expect(document.body.dataset.sidebarLayout).toBe('docked')
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+      expect(document.querySelector('main')?.inert).toBe(false)
+      document.querySelector<HTMLButtonElement>('#sidebar-close')?.click()
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+      expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
+      toggle?.click()
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+      expect(document.body.classList.contains('sidebar-open')).toBe(false)
+      expect(document.querySelector('main')?.inert).toBe(false)
+    } finally {
+      sidebar.dispose()
+      document.body.classList.remove('sidebar-collapsed')
+      delete document.documentElement.dataset.aghDesktopChrome
+    }
   })
 })

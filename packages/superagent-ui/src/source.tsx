@@ -9,7 +9,7 @@ import { type Route, settingsRoute, setupPage } from './route.js'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.js'
 import type { FieldSpec } from './shared.js'
 import { actorName, healthText, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.js'
-import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.js'
+import { Hint, LabelValue, LoadState, SetupMessage, SetupNotice, StatusHead, When } from './widgets.js'
 
 function SourceCard({ source }: { source: SourceView }) {
   const { t, call } = usePanel()
@@ -69,14 +69,7 @@ function SourceCard({ source }: { source: SourceView }) {
             />
           )}
         </div>
-        {problem && (
-          <div className="dt-row-buttons">
-            <p className="dt-error" role="status">
-              <SetupMessage problem={problem} lead />
-            </p>
-            <CheckSetupButton />
-          </div>
-        )}
+        {problem && <SetupNotice problem={problem} />}
         {!source.installed && <Hint>{t('sourceNotInstalledHint')}</Hint>}
         {source.installed && source.fields.filter((spec) => !spec.advanced).map(field)}
         {source.installed && advanced.length > 0 && (
@@ -105,7 +98,7 @@ export function SourceSettings({ focus }: { focus?: string }) {
     if (focus) document.getElementById(`dt-source-${focus}`)?.scrollIntoView?.({ block: 'start' })
   }, [focus])
   return (
-    <div className="dt-form">
+    <div className="dt-form dt-source-settings">
       {sources.map((source) => (
         <SourceCard key={source.id} source={source} />
       ))}

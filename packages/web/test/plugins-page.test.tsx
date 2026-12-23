@@ -45,6 +45,19 @@ import { skillImportDiagnostics } from '../src/pages/plugins/skill-import-diagno
 
 afterEach(() => document.body.replaceChildren())
 
+async function choosePluginOption(control: Element | null | undefined, label: string) {
+  const combo = control?.querySelector<HTMLElement>('[role="combobox"]')
+  if (!combo) throw new Error('Missing plugin selector')
+  await act(async () => combo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+  const list = document.getElementById(combo.getAttribute('aria-controls') ?? '')
+  const option = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find(
+    (entry) => entry.textContent === label,
+  )
+  if (!option) throw new Error(`Missing option: ${label}`)
+  await act(async () => option.click())
+  expect(combo.getAttribute('aria-expanded')).toBe('false')
+}
+
 it('names the refused attachment and the description limit in the import reason', () => {
   const t = (key: string, vars?: Readonly<Record<string, string | number>>) =>
     vars ? `${key} ${JSON.stringify(vars)}` : key
@@ -448,6 +461,8 @@ it('groups marketplace releases and opens or installs the selected release', asy
     integrity: 'sha256-' + 'a'.repeat(64),
     license: 'MIT',
     contributions: [],
+    provides: ['tool'],
+    metadata: { displayName: 'Panel', summary: 'A panel', description: 'A panel' },
     compatibility: 'supported',
     sourceId: 'local',
     retrievedAt: '2026-10-14T00:00:00Z',
@@ -511,13 +526,21 @@ it('groups marketplace releases and opens or installs the selected release', asy
     flushSync(() => root.render(createElement(MarketTab, { view, t: (key) => key })))
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
     expect(host.textContent).not.toContain('Hidden example')
-    const picker = host.querySelector('[data-testid="plugin-version-picker"]')!
-    await act(async () =>
-      picker.querySelector('input')?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+    expect(host.querySelector('[data-testid="market-card"] footer .agh-meta')?.textContent).toBe('Tools:')
+    const combo = host.querySelector(
+      '[data-testid="market-card"] footer [data-testid="plugin-version-picker"] [role="combobox"]',
     )
-    const choices = [...host.querySelectorAll<HTMLElement>('.ant-select-item-option')]
-    expect(choices.map((entry) => entry.textContent)).toEqual(['1.0.0', '2.0.0'])
+    if (!combo) throw new Error('Missing version control in the marketplace card footer')
+    expect(combo.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => combo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    const list = document.getElementById(combo.getAttribute('aria-controls') ?? '')
+    if (!list) throw new Error('Missing marketplace version list')
+    expect(host.contains(list)).toBe(false)
+    const choices = [...list.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(choices.map((entry) => entry.textContent)).toEqual(['Version 1.0.0', 'Version 2.0.0'])
+    expect(choices[0]?.getAttribute('aria-selected')).toBe('true')
     await act(async () => choices[1]?.click())
+    expect(combo.getAttribute('aria-expanded')).toBe('false')
     expect(chosen).toBeUndefined()
     expect(host.querySelector('[data-testid="market-card"]')?.getAttribute('data-plugin-version')).toBe(
       '2.0.0',
@@ -962,6 +985,10 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     flushSync(renderMarket)
     expect(host.querySelectorAll('[data-testid="market-list"]')).toHaveLength(1)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(1)
+    const nativeCard = host.querySelector('[data-testid="market-card"]')!
+    expect(nativeCard.querySelector('footer .plugins-page-card-version')?.textContent).toContain(
+      nativeCard.getAttribute('data-plugin-version'),
+    )
     const firstBatch = 6
     expect(communityCards()).toHaveLength(firstBatch - 1)
     expect(host.querySelector('.plugin-more')).toBeNull()
@@ -976,11 +1003,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     expect(host.querySelectorAll('.community-market-topics a')).toHaveLength(0)
     expect(host.textContent).not.toContain('community.coverage')
     expect(host.textContent).not.toContain('community.updated')
-    const source = host.querySelector<HTMLSelectElement>('.plugin-source-filter select')!
-    await act(async () => {
-      source.value = 'community'
-      source.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await choosePluginOption(host.querySelector('.plugin-source-filter'), 'source.community')
     expect(communityCards()).toHaveLength(firstBatch)
     expect(host.querySelectorAll('[data-testid="market-card"]')).toHaveLength(0)
     expect(host.querySelector('.community-market-card p')?.textContent).toBe('<script>not markup</script>')
@@ -1011,14 +1034,7 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     expect(details()?.textContent).toContain('community.compatibility.undeclared')
     expect(details()?.textContent).toContain('community.notRecorded')
     expect(details()?.querySelector('time')).toBeNull()
-    const picker = details()!.querySelector('[data-testid="community-version-picker"]')!
-    await act(async () => {
-      picker.querySelector('input')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    })
-    const option = [...details()!.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
-      (entry) => entry.textContent === '2.0.0',
-    )!
-    await act(async () => option.click())
+    await choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), '2.0.0')
     expect(details()?.textContent).toContain('community.compatibility.incompatible')
     expect(details()?.textContent).toContain('^9.0.0')
     expect(details()?.textContent).toContain('kind.loop')
@@ -1062,6 +1078,10 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
       'install',
       check,
     )
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[aria-label="community.close"]')?.click(),
+    )
+    await vi.waitFor(() => expect(details()).toBeNull())
     view.state.community = community
     view.state.communityVersion = 3
     flushSync(renderMarket)
@@ -1110,25 +1130,14 @@ it('merges indexed plugins into one gallery and reviews pinned versions without 
     view.kind = 'loop'
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(0)
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="plugin-filter"]')?.click())
-    const capability = () => document.querySelector<HTMLInputElement>('input[aria-label="kind.filter"]')
-    await vi.waitFor(() => expect(capability()).not.toBeNull())
-    const selectCapability = async (label: string) => {
-      await act(async () => capability()?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
-      const option = [...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
-        (entry) => entry.textContent === label,
-      )
-      expect(option).toBeDefined()
-      await act(async () => option?.click())
-    }
-    await selectCapability('community.typeUnknown')
+    await choosePluginOption(host.querySelector('[data-testid="plugin-filter"]'), 'community.typeUnknown')
     expect(communityCards()).toHaveLength(firstBatch)
     expect(communityCards()[0]?.textContent).toContain('author/repo-1')
     view.query = 'repo-0'
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(0)
     view.query = ''
-    await selectCapability('kind.all')
+    await choosePluginOption(host.querySelector('[data-testid="plugin-filter"]'), 'kind.all')
     flushSync(renderMarket)
     expect(communityCards()).toHaveLength(firstBatch)
     await notify(true)
@@ -1266,7 +1275,7 @@ describe('skill detail', () => {
   })
 })
 
-it('keeps all plugins in a single list with the bundled helper enable toggle', () => {
+it('keeps all plugins in a single list with the bundled helper enable toggle', async () => {
   const row = (id: string, category: string, exampleOf?: string) => ({
     id,
     version: '1.0.0',
@@ -1360,31 +1369,18 @@ it('keeps all plugins in a single list with the bundled helper enable toggle', (
         (entry) => entry.getAttribute('data-capability'),
       ),
     ).toEqual(['search', 'computer-use', 'subagents'])
-    const sourceFilter = host.querySelector<HTMLSelectElement>('select[aria-label="source.label"]')
-    if (!sourceFilter) throw new Error('source filter missing')
-    flushSync(() => {
-      sourceFilter.value = 'official'
-      sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const sourceFilter = host.querySelector('.plugin-source-filter')
+    await choosePluginOption(sourceFilter, 'source.official')
     expect(
       [...host.querySelectorAll('[data-plugin-id]')].map((row) => row.getAttribute('data-plugin-id')),
     ).toEqual(['@agnes/plugin-helper'])
     expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
-    flushSync(() => {
-      sourceFilter.value = 'local'
-      sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await choosePluginOption(sourceFilter, 'source.local')
     expect(host.querySelectorAll('[data-plugin-id]')).toHaveLength(2)
     expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
-    flushSync(() => {
-      sourceFilter.value = 'community'
-      sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await choosePluginOption(sourceFilter, 'source.community')
     expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(0)
-    flushSync(() => {
-      sourceFilter.value = ''
-      sourceFilter.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await choosePluginOption(sourceFilter, 'source.all')
     expect(host.querySelectorAll('[data-testid="plugin-capability-row"]')).toHaveLength(3)
 
     const enable = builtin.querySelector<HTMLButtonElement>(
@@ -2792,16 +2788,8 @@ describe('community plugin install and update hints', () => {
       )
       await vi.waitFor(() => expect(details()).toBeNull())
     }
-    const selectDrawerVersion = async (version: string) => {
-      const picker = details()!.querySelector('[data-testid="community-version-picker"]')!
-      await act(async () => {
-        picker.querySelector('input')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-      })
-      const option = [...details()!.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(
-        (entry) => entry.textContent === version,
-      )!
-      await act(async () => option.click())
-    }
+    const selectDrawerVersion = (version: string) =>
+      choosePluginOption(details()?.querySelector('[data-testid="community-version-picker"]'), version)
 
     try {
       vi.stubGlobal(

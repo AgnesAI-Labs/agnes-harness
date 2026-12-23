@@ -11,15 +11,15 @@
   :where(body, #app-root) > main:not([data-home-page]) {
     background: var(--agnes-bg-canvas);
   }
-  /* Desktop floating macOS Sequoia window-in-window content sheet. */
+  /* Desktop content sheet aligns with the shell’s top and bottom edges. */
   @media (min-width: 901px) {
     body[data-agnes-region="app"]:not([data-agh-backend-frame="cloud"]) > :where(#app-root) > main {
-      --agh-workbench-block-margin: calc(2 * var(--s8));
+      --agh-workbench-block-margin: 0px;
       height: calc(100dvh - var(--agh-workbench-block-margin));
-      margin: var(--s8) var(--s8) var(--s8) 0;
-      border: 1px solid var(--agnes-line-subtle);
-      border-radius: 14px;
-      box-shadow: var(--shadow-sheet);
+      margin: 0;
+      border: 0;
+      border-radius: var(--s32);
+      box-shadow: none;
       overflow: hidden;
     }
   }
@@ -36,7 +36,7 @@
   #main-content:focus {
     outline: none;
   }
-  /* One 44px bar: session identity on the left, view and workbench controls on the right. */
+  /* One 56px bar: session identity on the left, view and workbench controls on the right. */
   .topbar-row {
     /* The bar's own width, not the window's, decides what it can show: the sidebar and docks take
      their share first. */
@@ -45,10 +45,39 @@
     display: flex;
     align-items: center;
     gap: var(--s8);
-    min-height: 2.75rem;
+    min-height: 3.5rem;
     padding: 0 var(--s12) 0 var(--s16);
-    border-bottom: var(--hairline) solid var(--agnes-line-hairline);
     background: var(--agnes-bg-canvas);
+  }
+  /* The local macOS conversation header shares the caption's center with the sidebar controls. */
+  html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
+  body[data-agnes-region="app"]:not([data-agh-active-backend="cloud"]):has(
+    > #agh-desktop-chrome:not([hidden])
+  ):has(
+    > #app-root > #main-content:not([data-home-page]) > .workbench-split > #conversation-shell:not(:empty)
+  ):not(:has(#empty-state:not([hidden]))) {
+    & > #app-root > #main-content {
+      border-top-width: 0;
+    }
+    & > #app-root > #main-content > .topbar-row {
+      order: -1;
+      min-height: calc(2 * var(--agh-mac-caption-center));
+      -webkit-app-region: drag;
+    }
+    & .topbar-row :is(button, input, textarea, select, a, [role="button"]) {
+      -webkit-app-region: no-drag;
+    }
+    /* The session header supplies the drag surface on the content side. */
+    &:not(.sidebar-collapsed) > #agh-desktop-chrome::after,
+    &.sidebar-collapsed > #agh-desktop-chrome .agh-desktop-caption {
+      display: none;
+    }
+    &.sidebar-collapsed > #app-root > #main-content > .topbar-row {
+      padding-inline-start: calc(var(--agh-mac-sidebar-toggle-left) + var(--s28) + var(--s16));
+    }
+    &.sidebar-collapsed[data-sidebar-motion] #main-content .agh-tooltip-anchor:has(> #sidebar-toggle) {
+      top: calc(var(--agh-mac-caption-center) - var(--s28) / 2);
+    }
   }
   .topbar {
     min-width: 0;
@@ -148,59 +177,62 @@
   }
   /* The right of the bar: the view switch, then one group of icon buttons. */
   .session-tabs-bar {
+    --topbar-action-gap: var(--s28);
     min-width: 0;
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: var(--s12);
+    /* The 20px artwork sits 4px inside its 28px button. Measure spacing from the artwork. */
+    gap: calc(var(--topbar-action-gap) - var(--s4));
+    padding-inline-end: var(--s12);
+  }
+  .session-view-switch.agh-segmented {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    block-size: var(--s32);
+    background: var(--agnes-bg-fill);
+  }
+  .session-view-switch > :is(.agh-segmented-thumb, .agh-segmented-option) {
+    border-radius: calc(var(--radius-segmented) - var(--s2));
+  }
+  :root:not(.dark) .session-view-switch > .agh-segmented-thumb {
+    background: var(--agnes-bg-canvas);
+  }
+  .session-view-switch.agh-segmented > .agh-segmented-option {
+    min-height: 0;
+    padding-inline: var(--s16);
+    font-family: "PingFang SC", var(--font-sans);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-medium);
+    line-height: 1.5;
+    letter-spacing: 0;
   }
   .topbar-actions {
     display: flex;
     align-items: center;
-    gap: var(--s4);
+    gap: calc(var(--topbar-action-gap) - var(--s8));
+  }
+  .topbar-actions .workbench-controls > span {
+    display: flex;
   }
   /* Reserve the workbench toggle slot width before client mount to eliminate mobile cold-load CLS. */
   #workbench-controls:empty {
-    min-width: 1.75rem;
-    min-height: 1.75rem;
+    min-width: var(--s28);
+    min-height: var(--s28);
   }
   /* Compact actions keep the workbench closest to its panel. */
   .topbar-actions :is(.agh-btn--icon, .workbench-toggle) {
-    min-width: 1.75rem;
-    height: 1.75rem;
-    min-height: 1.75rem;
-    padding-inline: var(--s4);
-    color: var(--agnes-text-secondary);
-  }
-  .topbar-actions .workbench-toggle {
-    gap: var(--s4);
+    width: var(--s28);
+    min-width: var(--s28);
+    height: var(--s28);
+    min-height: var(--s28);
+    padding-inline: 0;
+    color: var(--agnes-icon-secondary);
   }
   .topbar-actions .workbench-toggle[aria-pressed="true"] {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-selected);
-  }
-  .topbar-actions::before {
-    content: "";
-    width: var(--hairline);
-    height: 18px;
-    margin-inline-end: var(--s4);
-    background: var(--agnes-line-primary);
-  }
-  .workbench-toggle-icon {
-    position: relative;
-    display: inline-flex;
-  }
-  .workbench-toggle-pane {
-    position: absolute;
-    inset-block: 3px;
-    inset-inline-end: 3px;
-    width: 3.75px;
-    background: currentColor;
-    opacity: 0;
-    transition: opacity var(--transition);
-  }
-  [aria-pressed="true"] .workbench-toggle-pane {
-    opacity: 0.35;
   }
   .topbar-report:hover .icon {
     animation: topbar-bug-wiggle 500ms ease-in-out 2;
@@ -296,9 +328,6 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .workbench-toggle-pane {
-      transition: none;
-    }
     .session-view-live::after {
       display: none;
     }
@@ -595,9 +624,9 @@
   /* On narrow bars the title is already at zero; let the phase ellipsize further so the
      timer and an in-flow stop button still fit beside the view tabs. */
   @container topbar-row (max-width: 32rem) {
-    .session-tabs button {
-      padding-inline: var(--s8);
-      font-size: var(--font-size-xs);
+    .session-tabs-bar {
+      --topbar-action-gap: var(--s12);
+      padding-inline-end: 0;
     }
     .run-status-phase {
       min-width: 0;

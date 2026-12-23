@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, systemPreferences } from 'electron'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -212,6 +212,7 @@ function installWindowPolicy(window, origin, cloudFrameOrigin) {
 function fail(error) {
   if (shuttingDown) return
   startupFailed = true
+  if (!app.isPackaged) process.stderr.write(`${error.message}\n`)
   const title = app.getLocale().startsWith('zh')
     ? 'Agnes Harness 无法运行'
     : 'Agnes Harness could not continue'
@@ -232,12 +233,12 @@ function focusWorkbench() {
   const window = new BrowserWindow({
     title: APP_NAME,
     width: 1280,
-    height: 850,
-    minWidth: 760,
-    minHeight: 540,
+    height: macOS ? 880 : 850,
+    minWidth: macOS ? 900 : 760,
+    minHeight: macOS ? 600 : 540,
     titleBarStyle: 'hidden',
     ...(macOS
-      ? { trafficLightPosition: { x: 14, y: 11 } }
+      ? { trafficLightPosition: { x: 18, y: 24 } }
       : { titleBarOverlay: captionColors(), autoHideMenuBar: true }),
     icon,
     show: false,
@@ -338,6 +339,26 @@ function installMenu() {
   ipcMain.on(CAPTION_CHANNEL, receiveCaptionAction)
 }
 
+function setMacDockIcon(iconPath) {
+  const icon = nativeImage.createFromPath(iconPath)
+  if (icon.isEmpty()) return
+
+  // The Web favicon fills its canvas. Give the Dock a transparent margin without changing
+  // that asset or the window icon used on Windows.
+  const { width, height } = icon.getSize()
+  const inset = Math.round(Math.max(width, height) / 16)
+  const canvasWidth = width + 2 * inset
+  const canvasHeight = height + 2 * inset
+  const bitmap = icon.toBitmap()
+  const stride = width * 4
+  const padded = Buffer.alloc(canvasWidth * canvasHeight * 4)
+  for (let row = 0; row < height; row++) {
+    const destination = ((row + inset) * canvasWidth + inset) * 4
+    bitmap.copy(padded, destination, row * stride, (row + 1) * stride)
+  }
+  app.dock?.setIcon(nativeImage.createFromBitmap(padded, { width: canvasWidth, height: canvasHeight }))
+}
+
 async function launch() {
   const paths = workbenchPaths({
     appPath: app.getAppPath(),
@@ -350,7 +371,7 @@ async function launch() {
   await prepareWorkbench(paths, port)
   if (shuttingDown) return
 
-  if (macOS) app.dock?.setIcon(paths.icon)
+  if (macOS) setMacDockIcon(paths.icon)
   workbench = startWorkbench(paths, port, app.getLocale().startsWith('zh') ? 'zh-CN' : 'en')
   const { url, cloudFrameOrigin } = await workbench.ready
   if (shuttingDown) return
@@ -358,11 +379,12 @@ async function launch() {
   void workbench.ended.then(({ code, signal }) => {
     fail(new Error(`The local Harness runtime stopped (${code ?? signal ?? 'unknown'})`))
   })
-  const origin = new URL(url).origin
+  const launchUrl = new URL(url)
+  launchUrl.searchParams.set('desktop', '1')
   windowConfig = {
-    url,
-    origin,
-    cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, origin),
+    url: launchUrl.href,
+    origin: launchUrl.origin,
+    cloudFrameOrigin: isolatedCloudOrigin(cloudFrameOrigin, launchUrl.origin),
     icon: paths.icon,
     portFile: paths.portFile,
     port,

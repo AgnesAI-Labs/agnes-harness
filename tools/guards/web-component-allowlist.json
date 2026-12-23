@@ -55,10 +55,6 @@
     "packages/web-ui/src/resource-detail.tsx": {
       "className": 1
     },
-    "packages/web-ui/src/select-picker.ts": {
-      "dom": 9,
-      "intrinsic": 1
-    },
     "packages/web-ui/src/settings-control-templates.ts": {
       "dom": 2,
       "intrinsic": 1,
@@ -67,6 +63,9 @@
     "packages/web-ui/src/settings-layout.tsx": {
       "intrinsic": 3,
       "className": 1
+    },
+    "packages/web-ui/src/ui/select-picker.ts": {
+      "dom": 8
     },
     "packages/web/src/client-modules/reconcile/styles.ts": {
       "dom": 1

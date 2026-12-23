@@ -1,6 +1,7 @@
 import type { UINode, UITurn } from '@agnes/protocol'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Disclosure } from '../../ui/disclosure.js'
+import { Icon } from '../../ui/icon.js'
 import { Bubble } from '../../x/index.js'
 import { interactionToolPresentation } from '../interaction-result.js'
 import { useInteractionSnapshot } from '../markdown-snapshot.js'
@@ -482,9 +483,7 @@ function TurnView({
           variant="borderless"
           header={
             <span className="process-identity">
-              <span className="process-avatar">
-                <span className="agnes-mark process-avatar-mark" aria-hidden="true" />
-              </span>
+              <Icon name="assistant-avatar" className="process-avatar" />
               <span className="process-name">{props.t('brand.harness')}</span>
               {props.renderTurnAttribution?.(turn)}
             </span>

@@ -3,7 +3,6 @@ import { discoverableAgent } from '@agnes/web-admin/agents'
 import {
   ADMIN_LIST_LOCALE_NAMESPACE,
   adminListLocaleCatalog,
-  Badge,
   Button,
   EmptyState,
   Icon,
@@ -13,10 +12,9 @@ import {
   pluginIconName,
   pluginIconTone,
   pluginPresentationCatalog,
-  Select,
-  SettingsDetails,
   SettingsState,
   Tag,
+  TextSelect,
   useUiText,
 } from '@agnes/web-ui'
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -61,13 +59,16 @@ function MarketCard({
   t: Text
 }) {
   const [version, setVersion] = useState<string>()
-  const [versionsMounted, setVersionsMounted] = useState(() => !hasNativeRaf())
   const item = group.find((row) => row.version === version) ?? group[0]!
   const alternatives = group.filter(
     (row, index) => group.findIndex((entry) => entry.version === row.version) === index,
   )
   const { t: listText } = useUiText(ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog)
+  const versionLabel = (value: string) => `${listText('row.version')} ${value}`
   const { t: purposeText, locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
+  const capabilities = item.metadata
+    ? item.provides?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`)).join(' · ')
+    : undefined
   const purpose = resolvePluginMetadata(item.metadata, locale)
   const name = purpose?.displayName ?? item.id
   const installed = view.state.installed.find((row) => row.id === item.id)
@@ -98,11 +99,7 @@ function MarketCard({
               {name}
             </Button>
           </h3>
-          <MetaText>
-            {alternatives.length > 1
-              ? purposeText(`origin.${origin}`)
-              : `${purposeText(`origin.${origin}`)} · v${item.version}`}
-          </MetaText>
+          <MetaText>{purposeText(`origin.${origin}`)}</MetaText>
         </div>
       </header>
       <p data-testid="plugin-summary">{purpose?.summary ?? t('market.noPurpose')}</p>
@@ -110,44 +107,32 @@ function MarketCard({
         <div className="plugins-page-card-footer-meta">
           {item.compatibility === 'unsupported' ? (
             <Tag tone="bad">{view.t('state.unsupported')}</Tag>
-          ) : item.metadata ? (
+          ) : capabilities ? (
             <MetaText>
-              {item.provides
-                ?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`))
-                .join(' · ')}
+              {capabilities}
+              {locale.toLowerCase().startsWith('zh') ? '：' : ':'}
             </MetaText>
           ) : null}
-          {alternatives.length > 1 && (
-            <SettingsDetails
-              compact
+          {alternatives.length > 1 ? (
+            <TextSelect<string>
+              data-testid="plugin-version-picker"
               className="plugins-page-version-chip"
-              title={listText('row.versions', { version: item.version })}
-              data-testid="plugin-other-versions"
-              onOpenChange={(open) => {
-                if (open) setVersionsMounted(true)
-              }}
-            >
-              {versionsMounted && (
-                <label htmlFor={`market-version-${encodeURIComponent(item.id)}`}>
-                  {listText('row.version')}
-                  <Select<string>
-                    id={`market-version-${encodeURIComponent(item.id)}`}
-                    data-testid="plugin-version-picker"
-                    className="plugin-version-picker"
-                    virtual={false}
-                    aria-label={listText('row.version')}
-                    value={item.version}
-                    options={alternatives.map((entry) => ({ value: entry.version, label: entry.version }))}
-                    getPopupContainer={(trigger) => trigger.parentElement ?? trigger}
-                    onChange={setVersion}
-                  />
-                </label>
-              )}
-            </SettingsDetails>
+              variant="borderless"
+              size="small"
+              aria-label={listText('row.version')}
+              value={item.version}
+              options={alternatives.map((entry) => ({
+                value: entry.version,
+                label: versionLabel(entry.version),
+              }))}
+              onChange={setVersion}
+            />
+          ) : (
+            <span className="plugins-page-card-version">{versionLabel(item.version)}</span>
           )}
         </div>
         {installed && installed.version === item.version ? (
-          <Badge tone="ok">{t('market.installed')}</Badge>
+          <span className="plugins-page-installed-label">{t('market.installed')}</span>
         ) : (
           <Button
             size="small"

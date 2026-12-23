@@ -14,6 +14,8 @@ export type ListRowProps = Omit<HTMLAttributes<HTMLElement>, 'title'> & {
   meta?: ReactNode
   status?: ReactNode
   actions?: ReactNode
+  /** Content below the main row, after its trailing actions. */
+  footer?: ReactNode
   onOpen?: () => void
   /** Compact file row using the shared deliverable card tokens and skin hooks. */
   variant?: 'default' | 'file'
@@ -30,6 +32,7 @@ export function ListRow({
   meta,
   status,
   actions,
+  footer,
   onOpen,
   variant = 'default',
   children,
@@ -94,6 +97,7 @@ export function ListRow({
         <NestedSurfaceContext.Provider value={true}>{children}</NestedSurfaceContext.Provider>
       </div>
       {actions && <div className={file ? 'deliverable-actions' : 'agh-list-row-actions'}>{actions}</div>}
+      {footer}
     </article>
   )
 }
