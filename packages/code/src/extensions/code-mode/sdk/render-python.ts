@@ -1,5 +1,6 @@
 import type { RegistrySnapshot } from '@agnes/core'
 import { PY_RESERVED, pythonBinding } from './bindings.js'
+import { RESULT_SHAPE } from './render-typescript.js'
 import { pyString, SchemaRenderer } from './schema.js'
 
 export { PY_RESERVED, pythonBinding } from './bindings.js'
@@ -57,5 +58,6 @@ export function renderPython(
     ...(methods.length ? methods : ['    pass']),
     '',
     '# Use await tools.<name>(...) with keyword arguments only; schema validation stays in the harness.',
+    `# ${RESULT_SHAPE}`,
   ].join('\n')
 }

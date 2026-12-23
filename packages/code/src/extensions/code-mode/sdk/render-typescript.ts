@@ -1,5 +1,9 @@
 import type { ToolDef } from '@agnes/extension-api'
 
+/** What a bridged call resolves to; scripts otherwise guess a shape from `unknown`. */
+export const RESULT_SHAPE =
+  "A call resolves to the tool's structured result when it has one, otherwise its text output as one string: ls, read, grep and find return text, so split or parse it."
+
 /** Render public parameter schemas as TypeScript declarations, retaining required object fields. */
 function annotation(value: unknown, depth = 0): string {
   if (!value || typeof value !== 'object' || depth > 32) return 'unknown'
@@ -47,6 +51,8 @@ export function renderTypeScript(defs: readonly ToolDef[]): string {
       .filter((t) => t.name !== 'run_code' && !t.meta.deferLoading)
       .map((t) => JSON.stringify(t.name) + ': (args: ' + annotation(t.parameters) + ') => Promise<unknown>;')
       .join('\n') +
-    '\n};\n// Await every call. Each cell is a fresh process; top-level await and return are supported.'
+    '\n};\n// Await every call. Each cell is a fresh process; top-level await and return are supported.' +
+    '\n// ' +
+    RESULT_SHAPE
   )
 }

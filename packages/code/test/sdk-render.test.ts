@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import type { ToolDef } from '@agnes/extension-api'
 import { expect, it } from 'vitest'
+import { renderTypeScript } from '../src/extensions/code-mode/sdk/render-typescript.js'
 import { annotate, PY_RESERVED, pythonBinding, renderPython } from '../src/index.js'
 import { snapshot, tool } from './fixtures/sdk.js'
 
@@ -45,6 +46,13 @@ pythonIt('uses actual registry metadata, excludes self/deferred, and reports eve
   expect(text).toContain('async def read() -> Any: ...')
   expect(skipped).toEqual(['class:reserved-word', 'later:deferred', 'run_code:self'])
   expect(text.split('\n')[0]).toContain('every call goes back through the harness')
+})
+it('tells scripts that a call without a structured result resolves to one text string', () => {
+  const defs = snapshot([tool('ls'), tool('read')]).defs
+  for (const text of [renderTypeScript(defs), renderPython(snapshot([tool('ls'), tool('read')]))]) {
+    expect(text).toContain('structured result when it has one, otherwise its text output as one string')
+    expect(text).toContain('ls, read, grep and find return text')
+  }
 })
 pythonIt('produces valid empty SDKs without advertising a nonexistent tool', () => {
   const text = renderPython(snapshot([]))
