@@ -1,9 +1,9 @@
-import { type ValidationError, validateAgainst } from '@agnes/protocol-validation'
 import {
   type SessionWorkspaceChangeSummaryParams,
   SessionWorkspaceChangeSummaryResult,
   SessionWorkspaceChangesResult,
 } from '../gen/ts/agnes-v1.js'
+import { type ValidationError, validateAgainst } from './validate.js'
 
 type Mode = SessionWorkspaceChangeSummaryParams['mode']
 type SummaryCheck =
