@@ -56,6 +56,11 @@ function target(addr: string): { host: string; port: number } {
 }
 
 function bind(socket: WebSocket, endpoint: RpcEndpoint, onClose: () => void): void {
+  const { handleForSend, finishSend } = endpoint
+  const lifecycle =
+    typeof handleForSend === 'function' && typeof finishSend === 'function'
+      ? { handle: handleForSend.bind(endpoint), finish: finishSend.bind(endpoint) }
+      : undefined
   let pending = 0
   let pendingBytes = 0
   let stopped = false
@@ -65,22 +70,32 @@ function bind(socket: WebSocket, endpoint: RpcEndpoint, onClose: () => void): vo
     socket.close(code)
     void endpoint.close().catch(() => undefined)
   }
-  /** Resolves once the frame has been handed to the socket (or the connection has stopped). */
-  const send = (message: JsonRpcMessage): Promise<void> => {
-    if (stopped) return Promise.resolve()
-    const text = JSON.stringify(message)
-    if (socket.bufferedAmount + Buffer.byteLength(text, 'utf8') > MAX_BUFFERED_BYTES) {
-      stop(1013)
-      return Promise.resolve()
-    }
-    const checked = endpoint.beforeSend?.(message) ?? message
-    if (checked !== message) return send(checked)
-    return new Promise((resolve) => {
+  /** The notification pump can wait for the write callback when the socket backs up. */
+  const send = (message: JsonRpcMessage, response = false): Promise<void> => {
+    let sent = false
+    try {
+      if (stopped || socket.readyState !== socket.OPEN) return Promise.resolve()
+      const text = JSON.stringify(message)
+      if (socket.bufferedAmount + Buffer.byteLength(text, 'utf8') > MAX_BUFFERED_BYTES) {
+        stop(1013)
+        return Promise.resolve()
+      }
+      const checked = endpoint.beforeSend?.(message) ?? message
+      if (checked !== message) return send(checked)
+      if (stopped || socket.readyState !== socket.OPEN) return Promise.resolve()
+      let written!: () => void
+      const writing = new Promise<void>((resolve) => {
+        written = resolve
+      })
       socket.send(text, (error) => {
         if (error) stop(1011)
-        resolve()
+        written()
       })
-    })
+      sent = !stopped
+      return writing
+    } finally {
+      if (response) lifecycle?.finish(message, sent)
+    }
   }
   socket.on('message', (data, binary) => {
     const bytes = Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)
@@ -95,10 +110,9 @@ function bind(socket: WebSocket, endpoint: RpcEndpoint, onClose: () => void): vo
     }
     pending++
     pendingBytes += bytes.length
-    void endpoint
-      .handle(message)
+    void (lifecycle?.handle(message) ?? endpoint.handle(message))
       .then((reply) => {
-        if (reply) void send(reply)
+        if (reply) void send(reply, true)
       })
       .catch(() => stop(1011))
       .finally(() => {

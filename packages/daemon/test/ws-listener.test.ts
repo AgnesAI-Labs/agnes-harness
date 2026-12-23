@@ -1,10 +1,13 @@
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { connect as connectTcp } from 'node:net'
-import { describe, expect, it } from 'vitest'
+import { rpcError } from '@agnes/protocol'
+import { describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import type { RpcEndpoint } from '../src/local/endpoint.js'
 import { listenWebSocket, WS_MAX_MESSAGE_BYTES } from '../src/supervisor/ws.js'
+
+type Message = Parameters<RpcEndpoint['handle']>[0]
 
 function tls(): { cert: string; key: string } {
   return {
@@ -115,6 +118,8 @@ describe('daemon WebSocket listener', () => {
 })
 
 it.each(['pending requests', 'oversized reply'])('bounds total bytes for %s', async (mode) => {
+  let oversized: Message | undefined
+  const finished = vi.fn<(message: Message, sent: boolean) => void>()
   let started!: () => void
   const handling = new Promise<void>((resolve) => {
     started = resolve
@@ -129,13 +134,19 @@ it.each(['pending requests', 'oversized reply'])('bounds total bytes for %s', as
     token: 'test-byte-budget',
     endpoint: () => ({
       endpoint: {
-        async handle() {
+        async handle(_message: Message) {
           started()
-          if (mode === 'oversized reply')
-            return { jsonrpc: '2.0', id: 1, result: 'x'.repeat(WS_MAX_MESSAGE_BYTES + 1) }
+          if (mode === 'oversized reply') {
+            oversized = { jsonrpc: '2.0', id: 1, result: 'x'.repeat(WS_MAX_MESSAGE_BYTES + 1) }
+            return oversized
+          }
           await held
           return undefined
         },
+        async handleForSend(message: Message) {
+          return this.handle(message)
+        },
+        finishSend: finished,
         notifications: (async function* () {})(),
         async close() {
           release()
@@ -166,11 +177,84 @@ it.each(['pending requests', 'oversized reply'])('bounds total bytes for %s', as
         }),
       )
     expect((await closed)[0]).toBe(1013)
+    if (mode === 'oversized reply') {
+      expect(finished).toHaveBeenCalledExactlyOnceWith(oversized, false)
+      expect(finished.mock.calls[0]?.[0]).toBe(oversized)
+    } else expect(finished).not.toHaveBeenCalled()
   } finally {
     release()
     await listener.close()
   }
 })
+
+it.each(['accepted', 'revoked', 'disconnected'])(
+  'settles a WebSocket opening response when it is %s',
+  async (mode) => {
+    const original = { jsonrpc: '2.0', id: 1, result: { text: 'synthetic opening' } } as const
+    let prepared!: () => void
+    const preparing = new Promise<void>((resolve) => {
+      prepared = resolve
+    })
+    let allowWrite!: () => void
+    const delay = new Promise<void>((resolve) => {
+      allowWrite = resolve
+    })
+    let markClosed!: () => void
+    const serverClosed = new Promise<void>((resolve) => {
+      markClosed = resolve
+    })
+    let revoked = false
+    const finished = vi.fn<(message: Message, sent: boolean) => void>()
+    const ep = {
+      ...endpoint(),
+      async handle() {
+        prepared()
+        await delay
+        return original
+      },
+      async handleForSend() {
+        return this.handle()
+      },
+      beforeSend(message: Message): Message {
+        if (message === original && revoked)
+          return { jsonrpc: '2.0', id: 1, error: rpcError('CAPABILITY_DENIED') }
+        return message
+      },
+      finishSend: finished,
+    }
+    const token = 'test-opening-response'
+    const listener = await listenWebSocket({
+      addr: '127.0.0.1:0',
+      ...tls(),
+      token,
+      endpoint: () => ({ endpoint: ep, onClose: markClosed }),
+    })
+    try {
+      const client = await connect(listener.url, token)
+      client.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: '_agnes/v1/session.projectUIOpening' }))
+      await within(preparing, 'a prepared opening')
+      if (mode === 'disconnected') {
+        client.terminate()
+        await within(serverClosed, 'the server-side close')
+        allowWrite()
+      } else {
+        const incoming = once(client, 'message')
+        revoked = mode === 'revoked'
+        allowWrite()
+        const response = JSON.parse(String((await within(incoming, 'the opening response'))[0]))
+        if (revoked) expect(response).toMatchObject({ id: 1, error: { code: -32006 } })
+        else expect(response).toEqual(original)
+      }
+      await vi.waitFor(() =>
+        expect(finished.mock.calls.map(([, sent]) => sent)).toEqual([mode === 'accepted']),
+      )
+      expect(finished.mock.calls[0]?.[0]).toBe(original)
+    } finally {
+      allowWrite()
+      await listener.close()
+    }
+  },
+)
 
 it('local Web needs no secret: it admits the page origin and non-browser clients, and refuses cross-site pages and rebinding hosts', async () => {
   let opened = 0

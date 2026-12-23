@@ -41,13 +41,8 @@ type PumpOptions = {
   signal?: AbortSignal
 }
 
-async function write(
-  stream: NodeJS.WritableStream,
-  message: JsonRpcMessage,
-  signal: AbortSignal,
-): Promise<void> {
-  if (stream.write(`${JSON.stringify(message)}\n`)) return
-  await new Promise<void>((resolve, reject) => {
+function waitForDrain(stream: NodeJS.WritableStream, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     // EOF does not mean an in-flight prompt has finished, so the bound belongs to an actual blocked
     // drain rather than to overall shutdown. A slow model may legitimately answer well after EOF.
     const timer = setTimeout(() => failed(new Error('ACP output drain timeout')), 1_000)
@@ -88,6 +83,14 @@ const protocolError = (code: number, message: string): JsonRpcMessage =>
 
 /** Bridges one JSONL stream to one endpoint and closes it after stdin reaches EOF. */
 export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOptions): Promise<void> {
+  const { handleForSend, finishSend } = endpoint as CliRpcEndpoint & {
+    handleForSend?(message: JsonRpcMessage): Promise<JsonRpcMessage | undefined>
+    finishSend?(message: JsonRpcMessage, sent: boolean): void
+  }
+  const lifecycle =
+    typeof handleForSend === 'function' && typeof finishSend === 'function'
+      ? { handle: handleForSend.bind(endpoint), finish: finishSend.bind(endpoint) }
+      : undefined
   const split = splitLines()
   let chain = Promise.resolve()
   let writes = Promise.resolve()
@@ -96,8 +99,31 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
   const asides = new Set<Promise<void>>()
   const closing = new AbortController()
   let stopped = false
-  const send = (message: JsonRpcMessage): Promise<void> => {
-    writes = writes.then(() => write(stdout, endpoint.beforeSend?.(message) ?? message, closing.signal))
+  let endpointClosing = false
+  const send = (message: JsonRpcMessage, response = false): Promise<void> => {
+    const finish = response ? lifecycle?.finish : undefined
+    writes = writes.then(
+      () => {
+        let sent = false
+        try {
+          if (finish && (endpointClosing || closing.signal.aborted)) return
+          const checked = endpoint.beforeSend?.(message) ?? message
+          const line = `${JSON.stringify(checked)}\n`
+          if (finish && closing.signal.aborted) return
+          if (finish && !stdout.writable) throw new Error('ACP output closed')
+          const ready = stdout.write(line)
+          sent = checked === message && !('errored' in stdout && stdout.errored)
+          if (!ready) return waitForDrain(stdout, closing.signal)
+        } finally {
+          // A false write return still hands off the frame. Drain only gates the next write.
+          finish?.(message, sent)
+        }
+      },
+      (error: unknown) => {
+        finish?.(message, false)
+        throw error
+      },
+    )
     return writes
   }
   const forward = (async () => {
@@ -111,8 +137,8 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
 
   const dispatch = (message: JsonRpcMessage): Promise<void> =>
     (async () => {
-      const response = await endpoint.handle(message)
-      if (response) await send(response)
+      const response = await (lifecycle?.handle(message) ?? endpoint.handle(message))
+      if (response) await send(response, true)
     })().catch((error: unknown) => {
       stderr.write(`${(error as Error).message}\n`)
     })
@@ -224,6 +250,7 @@ export async function pump({ endpoint, stdin, stdout, stderr, signal }: PumpOpti
     // pending stdout drain so that endpoint.close() and the ephemeral main() finally can run.
     if (!signal?.aborted) primaryFailure = { reason }
   }
+  endpointClosing = true
   const results = await Promise.allSettled([endpoint.close(), forward, writes])
   if (primaryFailure) throw primaryFailure.reason
   if (!signal?.aborted) for (const result of results) if (result.status === 'rejected') throw result.reason
