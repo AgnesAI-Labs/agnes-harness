@@ -25,6 +25,7 @@ import { persistResolvedProfile } from './storage-adapters.js'
 export async function openSessionServices(
   state: AssemblyBase & StoresState & WorkersState & DispatchState & RuntimeState,
   lifetime: AssemblyLifetime,
+  desktopBoot?: AbortSignal,
 ) {
   const {
     o,
@@ -37,6 +38,7 @@ export async function openSessionServices(
     workspaceCatalog,
     resourceWorkerRoot,
     localResourceStore,
+    resourceAdapters,
     resourceControl,
     activationBarrier,
     notices,
@@ -183,7 +185,16 @@ export async function openSessionServices(
     createWorkerRequests({ ...state, profilePorts, schedules, savedSkills }, lifetime.phase()),
   )
   // The listener is live before restart recovery can acquire a resource-only worker.
-  if (localResourceStore) await resourceControl.service.recover()
+  desktopBoot?.throwIfAborted()
+  if (desktopBoot && resourceAdapters)
+    await resourceAdapters.startMcpBootRecovery((signal) => {
+      signal.throwIfAborted()
+      // Skill and operation recovery can already have used the shared slot. In that case the
+      // adapter finishes synchronous recovery on it. The keeper starts only after this phase.
+      return pool.acquireFreshSharedWorker()
+    })
+  else if (localResourceStore) await resourceControl.service.recover()
+  desktopBoot?.throwIfAborted()
   if (localResourceStore) {
     const watcher = await startSkillWatcher({
       service: resourceControl.service,

@@ -24,9 +24,11 @@ function next(argv: readonly string[], index: number, flag: string): string {
 export function parseDaemonEntryArgs(argv: readonly string[]): {
   args: RunAgnesdArgs
   localWeb?: LocalWeb
+  desktopMcpBoot?: true
 } {
   const args: RunAgnesdArgs = { profile: 'local-dev' }
   let localWeb: LocalWeb | undefined
+  let desktopMcpBoot: true | undefined
   for (let index = 0; index < argv.length; index++) {
     const value = argv[index]
     if (!value || value === 'start') continue
@@ -44,6 +46,8 @@ export function parseDaemonEntryArgs(argv: readonly string[]): {
       localWeb = { addr: localWeb?.addr ?? '127.0.0.1:0', origin: next(argv, index++, value) }
     } else if (value === '--local-web-addr' || value === '--web-addr') {
       localWeb = { addr: next(argv, index++, value), origin: localWeb?.origin ?? '' }
+    } else if (value === '--desktop-mcp-boot') {
+      desktopMcpBoot = true
     } else if (value === '--home') {
       args.home = next(argv, index++, value)
     } else {
@@ -51,7 +55,7 @@ export function parseDaemonEntryArgs(argv: readonly string[]): {
     }
   }
   if (localWeb?.origin === '') throw new Error('--local-web-origin is required with --local-web-addr')
-  return localWeb ? { args, localWeb } : { args }
+  return { args, ...(localWeb ? { localWeb } : {}), ...(desktopMcpBoot ? { desktopMcpBoot } : {}) }
 }
 
 export async function runDaemonEntry(
@@ -95,6 +99,7 @@ export async function runDaemonEntry(
       workerEntry,
       ...(tsxImport ? { workerExecArgv: ['--import', tsxImport] } : {}),
       ...(parsed.localWeb ? { localWeb: parsed.localWeb } : {}),
+      ...(parsed.desktopMcpBoot ? { desktopMcpBoot: true } : {}),
     })
     // The daemon is listening; give back what start-up freed (profile, catalogue, listeners).
     void trimNativeHeap()

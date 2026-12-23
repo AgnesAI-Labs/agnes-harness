@@ -23,7 +23,7 @@ import { listenClients } from './assembly-client-listener.js'
 import { rebuildClientModules } from './assembly-client-modules.js'
 import { openClientServices } from './assembly-client-services.js'
 import { createEndpoints } from './assembly-endpoints.js'
-import { resolveLaunchConfig } from './assembly-launch-config.js'
+import { resolveLaunchConfig, useDesktopMcpBoot } from './assembly-launch-config.js'
 import { AssemblyLifetime } from './assembly-lifetime.js'
 import type { StartSupervisorOptions } from './assembly-options.js'
 import { preparePackageRuntime } from './assembly-packages.js'
@@ -66,9 +66,14 @@ type SupervisorOwnership = {
   [defaultArchiveList]?: boolean
 }
 
-export async function startSupervisor(
+export function startSupervisor(o: StartSupervisorOptions, ownership?: SupervisorOwnership) {
+  return assembleSupervisor(o, ownership)
+}
+
+async function assembleSupervisor(
   o: StartSupervisorOptions,
   ownership?: SupervisorOwnership,
+  desktopBoot?: AbortSignal,
 ): Promise<{
   failed?: Promise<Error>
   close(): Promise<void>
@@ -110,6 +115,7 @@ export async function startSupervisor(
     }
   }
   if (o.config.ws && o.config.localWeb) throw new Error('choose local Web or remote WSS')
+  if (!o.config.localWeb) desktopBoot = undefined
   const clock = o.clock ?? (() => Date.now())
 
   // Single-owner lock first: everything below allocates real resources (sockets, a worker pool), and
@@ -135,6 +141,7 @@ export async function startSupervisor(
     storageLocked: ownership?.storageLocked ?? false,
   }
   try {
+    desktopBoot?.throwIfAborted()
     const { ready: stores } = await lifetime.assemble((owner) => openStores(base, owner))
     if (ownership?.storage && !o.profile.persistence) {
       configureContextQuota(o.config.dataDir, o.profile.limits?.['context.maxConcurrent'])
@@ -149,10 +156,12 @@ export async function startSupervisor(
       )
       if (close) lifetime.own({ dispose: close })
     }
+    desktopBoot?.throwIfAborted()
     const { ready: workers } = await lifetime.assemble((owner) =>
       openWorkers(
         { ...base, ...stores, defaultArchiveList: ownership?.[defaultArchiveList] === true },
         owner,
+        desktopBoot,
       ),
     )
     const { ready: listener } = await lifetime.assemble((owner) =>
@@ -168,7 +177,9 @@ export async function startSupervisor(
     await lifetime.assemble((owner) => rebuildClientModules(ready, owner))
     // Nothing after this point shares boot observations; listeners never inherit the boundary.
     await o.bootVerification?.end()
-    const { ready: sessions } = await lifetime.assemble((owner) => openSessionServices(ready, owner))
+    const { ready: sessions } = await lifetime.assemble((owner) =>
+      openSessionServices(ready, owner, desktopBoot),
+    )
     const { ready: clients } = await lifetime.assemble((owner) =>
       openClientServices(
         { ...ready, ...sessions },
@@ -182,6 +193,7 @@ export async function startSupervisor(
     const { ready: listening } = await lifetime.assemble((owner) =>
       listenClients({ ...ready, ...sessions, ...endpoints }, owner),
     )
+    desktopBoot?.throwIfAborted()
     if (listener.failure.error) throw listener.failure.error
     // Sessions can be opened over the client socket from here on, so a startup sweep may begin.
     clients.idle.started()
@@ -208,6 +220,11 @@ export async function startSupervisor(
 }
 
 type SupervisorHandle = Awaited<ReturnType<typeof startSupervisor>>
+type ProductionOptions = Omit<StartSupervisorOptions, 'jobTables' | 'artifactAuthorityTable'>
+type ProductionDeps = {
+  createStorage?: typeof createSqliteStorage
+  start?: typeof startSupervisor
+}
 
 /**
  * Opens the Host-owned storage used by the real supervisor process and gives jobs an isolated
@@ -218,14 +235,20 @@ type SupervisorHandle = Awaited<ReturnType<typeof startSupervisor>>
  * Package tables remain isolated in `tables('@agnes/daemon')`; crash reclaim receives Host's narrow
  * operation-only port, never a raw core SQLite handle.
  */
-export async function startProductionSupervisor(
-  o: Omit<StartSupervisorOptions, 'jobTables' | 'artifactAuthorityTable'>,
-  deps: {
-    createStorage?: typeof createSqliteStorage
-    start?: typeof startSupervisor
-  } = {},
+export function startProductionSupervisor(
+  o: ProductionOptions,
+  deps: ProductionDeps = {},
+): Promise<SupervisorHandle> {
+  return assembleProductionSupervisor(o, deps)
+}
+
+async function assembleProductionSupervisor(
+  o: ProductionOptions,
+  deps: ProductionDeps,
+  desktopBoot?: AbortController,
 ): Promise<SupervisorHandle> {
   const lifetime = new AssemblyLifetime()
+  let stopWatchingStartup: (() => void) | undefined
   try {
     prepareDaemonSocketPaths(o.config)
     const home = await canonicalPath(o.config.home ?? o.config.dataDir)
@@ -234,6 +257,10 @@ export async function startProductionSupervisor(
       processIdentity: o.processIdentity ?? defaultProcessIdentity,
     })
     lifetime.own({ dispose: () => lock.release() })
+    if (desktopBoot && createPlatform().snapshot().os === 'win32')
+      stopWatchingStartup = watchWindowsStopRequest(home, lock.owner, () =>
+        desktopBoot.abort(new Error('daemon shutdown during startup')),
+      )
     if ((await canonicalPath(o.config.dataDir)) !== home) {
       const guard = acquireDaemonMutationLock(o.config.dataDir)
       lifetime.own({ dispose: () => guard.release() })
@@ -265,22 +292,29 @@ export async function startProductionSupervisor(
     const reads = storageReads(o, storage, defaultLedger?.sessionFactRead)
     const telemetry = o.telemetry ?? (await openProductionTelemetry(o, home, reads.sessionFactRead, storage))
     lifetime.own({ dispose: telemetry.dispose })
-    const supervisor = await (deps.start ?? startSupervisor)(
-      {
-        ...o,
-        observability,
-        jobTables: adaptHostTables(storage.tables('@agnes/daemon')),
-        artifactAuthorityTable: adaptHostTables(
-          storage.tables('@agnes/daemon/artifact-read-authority'),
-        ).table('artifact_read_authority'),
-        detachPersistedChannels: (sessionId) =>
-          detachPersistedSessionChannels(sqliteMetadata(storage.tables), o.profile.name, sessionId),
-        reclaim: storage.crashReclaim,
-        ...reads,
-        telemetry,
-      },
-      { home, lock, storageLocked: true, storage, [defaultArchiveList]: defaultLedger !== undefined },
-    )
+    const options: StartSupervisorOptions = {
+      ...o,
+      observability,
+      jobTables: adaptHostTables(storage.tables('@agnes/daemon')),
+      artifactAuthorityTable: adaptHostTables(storage.tables('@agnes/daemon/artifact-read-authority')).table(
+        'artifact_read_authority',
+      ),
+      detachPersistedChannels: (sessionId) =>
+        detachPersistedSessionChannels(sqliteMetadata(storage.tables), o.profile.name, sessionId),
+      reclaim: storage.crashReclaim,
+      ...reads,
+      telemetry,
+    }
+    const ownership = {
+      home,
+      lock,
+      storageLocked: true,
+      storage,
+      [defaultArchiveList]: defaultLedger !== undefined,
+    }
+    const supervisor = deps.start
+      ? await deps.start(options, ownership)
+      : await assembleSupervisor(options, ownership, defaultLedger ? desktopBoot?.signal : undefined)
     lifetime.own({ dispose: () => supervisor.close() })
     return {
       ...supervisor,
@@ -293,6 +327,8 @@ export async function startProductionSupervisor(
       throw new AggregateError([error, cleanup], 'supervisor startup and resource cleanup failed')
     }
     throw error
+  } finally {
+    stopWatchingStartup?.()
   }
 }
 
@@ -309,6 +345,8 @@ export type RunAgnesdDeps = {
   startProduction?: typeof startProductionSupervisor
   secrets?: { resolve(ref: string): string }
   localWeb?: { addr: string; origin: string }
+  /** One-start scheduling hint for a new local Web daemon. Grants no identity or capabilities. */
+  desktopMcpBoot?: true
   workerExecPath?: string
   workerExecArgv?: string[]
   workerEntry?: string
@@ -365,6 +403,18 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     const { record: audit, close: flushAudit } = openDaemonLogs(scope.dataDir)
     const lifetime = new AssemblyLifetime()
     lifetime.own({ dispose: flushAudit })
+    const desktopBoot =
+      !profile.persistence && useDesktopMcpBoot(args, deps) ? new AbortController() : undefined
+    const interruptStartup = () => desktopBoot?.abort(new Error('daemon shutdown during startup'))
+    const stopWatchingStartup = () => {
+      process.removeListener('SIGTERM', interruptStartup)
+      process.removeListener('SIGINT', interruptStartup)
+    }
+    if (desktopBoot) {
+      process.on('SIGTERM', interruptStartup)
+      process.on('SIGINT', interruptStartup)
+      lifetime.own({ dispose: stopWatchingStartup })
+    }
     const abort = async (error: unknown): Promise<never> => {
       try {
         await lifetime.dispose()
@@ -375,37 +425,45 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     }
     // An injected startProduction must not serve clients before the boundary ends; production
     // startSupervisor ends it after rebuildClientModules, before the client socket listens.
-    const startProduction = bootVerification.bind(deps.startProduction ?? startProductionSupervisor)
-    const sup = await startProduction({
-      ...(deps.runtimeVersion ? { runtimeVersion: deps.runtimeVersion } : {}),
-      bootVerification,
-      audit,
-      config,
-      profile,
-      profileDir: scope.profileDir,
-      profileFile: scope.profileFile,
-      workspaceRoot: scope.workspace,
-      configuration,
-      reloadProfile,
-      inspectProfile: createProfileInspection({
-        profileDir: scope.profileDir,
-        workspace: scope.workspace,
-        configuration,
-        resolve: reloadProfile,
-      }),
-      ...(deps.workerExecPath ? { workerExecPath: deps.workerExecPath } : {}),
-      ...(deps.workerExecArgv ? { workerExecArgv: deps.workerExecArgv } : {}),
-      ...(deps.workerEntry ? { workerEntry: deps.workerEntry } : {}),
-      ...(remoteAuth ? { remoteAuth } : {}),
-      ...(deps.directory ? { ports: { directory: deps.directory } } : {}),
-      ...(packageAdmin ? { packageAdmin } : {}),
-      ...(deps.resources ? { resources: deps.resources } : {}),
-      ...(!deps.packageAdmin
-        ? {
-            packageRuntime,
-          }
-        : {}),
-    }).catch(abort)
+    const startProduction = bootVerification.bind(
+      desktopBoot
+        ? (options: ProductionOptions) => assembleProductionSupervisor(options, {}, desktopBoot)
+        : (deps.startProduction ?? startProductionSupervisor),
+    )
+    const sup = await Promise.resolve()
+      .then(() =>
+        startProduction({
+          ...(deps.runtimeVersion ? { runtimeVersion: deps.runtimeVersion } : {}),
+          bootVerification,
+          audit,
+          config,
+          profile,
+          profileDir: scope.profileDir,
+          profileFile: scope.profileFile,
+          workspaceRoot: scope.workspace,
+          configuration,
+          reloadProfile,
+          inspectProfile: createProfileInspection({
+            profileDir: scope.profileDir,
+            workspace: scope.workspace,
+            configuration,
+            resolve: reloadProfile,
+          }),
+          ...(deps.workerExecPath ? { workerExecPath: deps.workerExecPath } : {}),
+          ...(deps.workerExecArgv ? { workerExecArgv: deps.workerExecArgv } : {}),
+          ...(deps.workerEntry ? { workerEntry: deps.workerEntry } : {}),
+          ...(remoteAuth ? { remoteAuth } : {}),
+          ...(deps.directory ? { ports: { directory: deps.directory } } : {}),
+          ...(packageAdmin ? { packageAdmin } : {}),
+          ...(deps.resources ? { resources: deps.resources } : {}),
+          ...(!deps.packageAdmin
+            ? {
+                packageRuntime,
+              }
+            : {}),
+        }),
+      )
+      .catch(abort)
     lifetime.own({ dispose: () => sup.close() })
     // Remove discovery while the supervisor still owns its generation-bound lock, also on abort.
     lifetime.own({
@@ -422,17 +480,20 @@ export async function runAgnesd(args: RunAgnesdArgs = {}, deps: RunAgnesdDeps = 
     try {
       // An injected starter may leave the boot boundary open.
       await bootVerification.end()
+      desktopBoot?.signal.throwIfAborted()
       await (deps.publishDiscovery ?? publishDaemonDiscovery)(scope, {
         owner: sup.owner,
         socketPath: sup.socketPath,
         profileHash: profile.hash,
         ...(localWeb && sup.ws ? { web: { ...sup.ws, origin: localWeb.origin } } : {}),
       })
+      desktopBoot?.signal.throwIfAborted()
       if (health.error) throw health.error
     } catch (error) {
       return await abort(error)
     }
     const close = (): Promise<void> => lifetime.dispose()
+    if (desktopBoot) stopWatchingStartup()
     lifetime.own({ dispose: installSignals(close) })
     void sup.failed?.then(() => {
       console.error('agnesd local listener failed; shutting down')

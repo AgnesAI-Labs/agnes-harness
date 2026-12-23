@@ -120,6 +120,8 @@ const DEFAULT_READINESS_POLL_MS = 50
 const NOT_READY = 'local daemon did not become ready within the readiness deadline'
 /** Cleanup is best effort after a bounded startup failure; it must not defeat the readiness bound. */
 const CLIENT_CLEANUP_TIMEOUT_MS = 250
+// The daemon's 30-second shutdown ladder also owns cancellation of Desktop MCP startup.
+const DESKTOP_STARTUP_DRAIN_MS = 35_000
 
 /** Status/stop use the existing identity-bound process control, without starting a daemon or
  * requiring its RPC version to match (operators must be able to stop an older daemon). */
@@ -347,6 +349,7 @@ function launchChild(
   options: EnsureLocalBackendOptions,
   requested: LocalWebOptions | undefined,
   diagnosticPath: string,
+  desktopMcpBoot: boolean,
 ): DetachedChild {
   const resources = productionResources(options) as LaunchResources & { runtimeNode?: string }
   const entry = resources.daemonEntry
@@ -364,6 +367,7 @@ function launchChild(
   argv.push(entry, '--profile', scope.profile, '--workspace', workspace, '--data-dir', scope.dataDir)
   if (requested) {
     argv.push('--local-web-addr', requested.addr, '--local-web-origin', requested.origin)
+    if (desktopMcpBoot) argv.push('--desktop-mcp-boot')
   }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -471,6 +475,7 @@ async function discoverOrStart(
   options: EnsureLocalBackendOptions,
   requested: LocalWebOptions | undefined,
   deadlineAt: number,
+  desktopMcpBoot: boolean,
 ): Promise<DiscoveryResult> {
   let discovery = await readReady(scope, requested, deadlineAt, options.signal)
   if (discovery) return { discovery }
@@ -537,7 +542,13 @@ async function discoverOrStart(
           }),
         )
         diagnosticPath = startupDiagnosticPath(scope.daemonDir)
-        child = launchChild(scope, options, requested ?? options.startupWeb, diagnosticPath)
+        child = launchChild(
+          scope,
+          options,
+          requested ?? options.startupWeb,
+          diagnosticPath,
+          requested !== undefined && desktopMcpBoot,
+        )
       } catch (error) {
         throw asBootError('spawn', error)
       }
@@ -568,7 +579,7 @@ async function discoverOrStart(
     }
   } catch (error) {
     try {
-      await stopOwnChild(scope, child, childStartId)
+      await stopOwnChild(scope, child, childStartId, requested !== undefined && desktopMcpBoot)
     } finally {
       releaseDetachedProcess(child)
     }
@@ -600,16 +611,20 @@ async function stopOwnChild(
   scope: DaemonScope,
   child: DetachedChild | undefined,
   childStartId: string | undefined,
+  desktopMcpBoot: boolean,
 ): Promise<void> {
   const ownChild = child
   const pid = ownChild?.pid
   if (ownChild === undefined || pid === undefined || pid === null) return
   if (ownChild.exitCode !== null || ownChild.signalCode !== null) return
+  const drainDeadline = Date.now() + DESKTOP_STARTUP_DRAIN_MS
+  const drainTime = () =>
+    desktopMcpBoot ? Math.max(0, drainDeadline - Date.now()) : CLIENT_CLEANUP_TIMEOUT_MS
   // If the identity probe itself timed out, the ChildProcess handle is still the only safe
   // reference to the process we spawned. Guard its exit state and use that handle directly; a
   // PID-only lookup is never used as a substitute for the handle.
   if (childStartId === undefined) {
-    await terminateChildHandle(ownChild)
+    await terminateChildHandle(ownChild, drainTime())
     return
   }
 
@@ -624,14 +639,15 @@ async function stopOwnChild(
   }
   if (status?.owner?.pid === pid && status.owner.processStartId === childStartId) {
     try {
+      const waitMs = drainTime()
       const result = await withinDeadline(
         () =>
           stopDaemon(scope.home, {
             identityTimeoutMs: 250,
-            waitMs: CLIENT_CLEANUP_TIMEOUT_MS,
+            waitMs,
             pollMs: 25,
           }),
-        Date.now() + CLIENT_CLEANUP_TIMEOUT_MS,
+        Date.now() + waitMs,
       )
       if (result === 'stopped' || ownChild.exitCode !== null || ownChild.signalCode !== null) return
     } catch {
@@ -643,22 +659,23 @@ async function stopOwnChild(
     // A child can time out before it publishes owner.json. Verify the same process identity again
     // before asking Node to terminate the process handle; a reused PID is left untouched.
     const current = await withinDeadline(() => defaultProcessIdentity(pid), Date.now() + 250)
-    if (current.state === 'alive' && current.startId === childStartId) await terminateChildHandle(ownChild)
+    if (current.state === 'alive' && current.startId === childStartId)
+      await terminateChildHandle(ownChild, drainTime())
   } catch {
     // Cleanup is best effort. The daemon control path performs the identity and generation checks;
     // a refusal leaves the owner record for the next bounded bootstrap to diagnose safely.
   }
 }
 
-/** Terminate a process through the handle created by this invocation, with a short escalation bound. */
-async function terminateChildHandle(child: DetachedChild): Promise<void> {
+/** Terminate a process through the handle created by this invocation, with bounded escalation. */
+async function terminateChildHandle(child: DetachedChild, waitMs: number): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return
   try {
     child.kill('SIGTERM')
   } catch {
     return
   }
-  const deadline = Date.now() + CLIENT_CLEANUP_TIMEOUT_MS
+  const deadline = Date.now() + waitMs
   while (child.exitCode === null && child.signalCode === null && Date.now() < deadline)
     await delay(Math.min(25, deadline - Date.now()))
   if (child.exitCode === null && child.signalCode === null) {
@@ -675,7 +692,19 @@ async function terminateChildHandle(child: DetachedChild): Promise<void> {
  * SDK before returning. The daemon remains owned by its own process; this function releases only
  * the launcher lock and, unless `retainClient` hands it to the caller, the readiness client.
  */
-export async function ensureLocalBackend(options: EnsureLocalBackendOptions = {}): Promise<LocalBackend> {
+export function ensureLocalBackend(options: EnsureLocalBackendOptions = {}): Promise<LocalBackend> {
+  return ensureBackend(options, false)
+}
+
+/** Internal entry for the Desktop IPC Web launcher's first ensure. */
+export function ensureDesktopLocalBackend(options: EnsureLocalBackendOptions): Promise<LocalBackend> {
+  return ensureBackend(options, true)
+}
+
+async function ensureBackend(
+  options: EnsureLocalBackendOptions,
+  desktopMcpBoot: boolean,
+): Promise<LocalBackend> {
   const requested = expectedWeb(options)
   if (options.startupWeb) expectedWeb({ localWeb: options.startupWeb })
   const timeout = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS
@@ -719,7 +748,7 @@ export async function ensureLocalBackend(options: EnsureLocalBackendOptions = {}
     } catch (error) {
       throw asBootError('scope resolution', error)
     }
-  started ??= await discoverOrStart(scope, options, requested, deadlineAt)
+  started ??= await discoverOrStart(scope, options, requested, deadlineAt, desktopMcpBoot)
   let client = started.client
   try {
     let discovery = started.discovery
@@ -754,7 +783,7 @@ export async function ensureLocalBackend(options: EnsureLocalBackendOptions = {}
     }
   } catch (error) {
     if (client) await closeClientBounded(client).catch(() => undefined)
-    await stopOwnChild(scope, started.child, started.childStartId)
+    await stopOwnChild(scope, started.child, started.childStartId, requested !== undefined && desktopMcpBoot)
     throw error
   } finally {
     releaseDetachedProcess(started.child)

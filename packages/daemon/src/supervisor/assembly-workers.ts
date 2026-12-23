@@ -122,6 +122,8 @@ function openWorkerResourceAdapters(
   }: AssemblyBase & StoresState,
   pool: WorkerPool,
   registry: WorkerRegistry,
+  lifetime: AssemblyLifetime,
+  desktopBoot: AbortSignal | undefined,
 ) {
   // Resource lifecycle owns a profile-scoped service generation, independent of chat workers.
   if (!localResourceStore) return undefined
@@ -138,6 +140,30 @@ function openWorkerResourceAdapters(
     refreshPackageSkills: () =>
       writePackageSkillInventory(o.profile, o.profileDir, packageSkillSnapshotPath, collectPackageSkillFiles),
   })
+  if (desktopBoot) {
+    let stopped = false
+    let drained: Promise<void> | undefined
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      resourceAdapters.stopMcpBootRecovery()
+    }
+    const drain = () => (drained ??= resourceAdapters.drainMcpBootRecovery())
+    const interruptStartup = () => {
+      stop()
+      pool.stopWorkers()
+    }
+    lifetime.own({
+      stop,
+      drain,
+      dispose: async () => {
+        desktopBoot.removeEventListener('abort', interruptStartup)
+        await drain()
+      },
+    })
+    desktopBoot.addEventListener('abort', interruptStartup, { once: true })
+    if (desktopBoot.aborted) interruptStartup()
+  }
   wireResourceSnapshotNotifications({ localResourceStore, registry, pool, log: console })
   return resourceAdapters
 }
@@ -145,6 +171,7 @@ function openWorkerResourceAdapters(
 export async function openWorkers(
   state: AssemblyBase & StoresState & { defaultArchiveList: boolean },
   lifetime: AssemblyLifetime,
+  desktopBoot?: AbortSignal,
 ) {
   const {
     o,
@@ -291,7 +318,6 @@ export async function openWorkers(
     originOf: (key) => inflightConn.get(key),
     clock,
   })
-  const resourceAdapters = openWorkerResourceAdapters(state, pool, registry)
   const feedbackOwner: WorkerFeedbackOwner = createFeedbackOwner(o.profile.name)
   lifetime.own({ dispose: () => feedbackOwner.close() })
   lifetime.own({
@@ -304,6 +330,7 @@ export async function openWorkers(
       await pool.waitForExitRecovery()
     },
   })
+  const resourceAdapters = openWorkerResourceAdapters(state, pool, registry, lifetime, desktopBoot)
   const supervisorRegistry = new SupervisorRegistry(registry, workspaces)
   const sessionFactRead = o.sessionFactRead
   const sidebarSessions = jobTables

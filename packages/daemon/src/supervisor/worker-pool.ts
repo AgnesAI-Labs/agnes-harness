@@ -131,6 +131,7 @@ export class WorkerPool {
   private readonly bootFailures = new WorkerBootFailures()
   private runtimeTargetDigest: string | undefined
   private stopping = false
+  private sharedAcquired = false
   private nextGeneration = 1
   private activationOperation: string | undefined
   private initializeLink:
@@ -283,6 +284,7 @@ export class WorkerPool {
   }
 
   private acquireWorker(workerKey: string, opts: WorkerAcquireOptions): Promise<WorkerLink> {
+    if (workerKey === '@shared') this.sharedAcquired = true
     const existing = this.acquisitions.get(workerKey)
     if (existing) {
       if (existing.resourceControl !== (opts.resourceControl === true))
@@ -471,6 +473,7 @@ export class WorkerPool {
             )
             return
           }
+          if (startupFinished) return
           const boot =
             workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
               ? this.o.runtimeDelivery?.bootFor(slot.generation)
@@ -502,6 +505,7 @@ export class WorkerPool {
             const desired = this.o.runtimeDelivery.desiredAfterBoot(boot)
             if (desired) link.offerRuntimeTarget(desired)
           }
+          if (startupFinished) return
           releaseWorkerStartGate(spawnedChild)
           slot.link = admitMcpWorker(slot, h, link)
           link.onExit(() => {
@@ -593,6 +597,12 @@ export class WorkerPool {
 
   acquireSharedWorker(): Promise<WorkerLink> {
     return this.acquireWorker('@shared', { kind: 'session' })
+  }
+
+  /** Reserve the first shared acquisition before any asynchronous admission or keeper retry. */
+  async acquireFreshSharedWorker(): Promise<WorkerLink | undefined> {
+    if (this.sharedAcquired) return
+    return this.acquireSharedWorker()
   }
 
   /** The slot publishes its link only after admitting that specific Worker generation. */
@@ -852,15 +862,19 @@ export class WorkerPool {
     }
   }
 
-  async closeAll(graceMs: number): Promise<void> {
+  /** Cancel admission and end in-flight commands when assembly is interrupted. */
+  stopWorkers(): void {
     this.stopping = true
     this.cancelStarting()
-    const live = this.links()
-    for (const { sessionKey, link } of live) {
+    for (const { sessionKey, link } of this.links()) {
       const slot = this.slots.get(sessionKey)
       if (slot) slot.intentionalExit = true
       link.close('shutdown')
     }
+  }
+
+  async closeAll(graceMs: number): Promise<void> {
+    this.stopWorkers()
     const deadline = Date.now() + graceMs
     while (this.hasLiveChildren() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
     if (this.hasLiveChildren()) throw new Error(`workers did not close within ${graceMs} ms`)

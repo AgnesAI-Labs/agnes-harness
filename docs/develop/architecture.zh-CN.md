@@ -95,6 +95,8 @@ AGH 的 App Server 为客户端提供共享的任务运行基础：daemon 管理
 
 daemon 依次取得 home owner lock、建立 stores 与快照、worker pool、私有 worker 监听、runtime adapters、重建客户端模块、结束 boot verification，再开放客户端监听并发布 discovery。各资源 owner 在 [AssemblyLifetime](../../packages/daemon/src/supervisor/assembly-lifetime.ts) 中只登记一份生命周期记录；启动中止与正常停止共用同一逆序列表：停止入口和计时器，在 worker grace 内排空，强制终止超时 worker，再释放资源，并等待退出恢复后释放所有权。仅用于启动的请求与引用端口，在初始化前和关闭后均拒绝调用。
 
+桌面端通过 IPC 启动器新建本地 Web daemon 时，可以传入仅用于这一次启动的 MCP 调度提示。生产 daemon 先恢复 Skills 和未完成的 MCP 操作、发布资源快照并恢复非远端 MCP 条目，再尝试接管新建共享 worker 的观测。复核通过后，即使某个远端 MCP 工具目录仍在连接，daemon 也可以开始服务客户端。首次使用该目录时仍由 worker 按原有规则等待。交接证据不完整或版本不支持时回退到同步恢复，证据矛盾时拒绝启动。关停时取消并排空交接。该提示不代表桌面身份、权限或 MCP 可用。普通 CLI、Web 启动和远端 daemon 使用常规恢复。复用或重连 daemon 时沿用已有启动安排。
+
 ## 可复用场景的范围
 
 FDE 是交付方式。FDE 交付可通过 AGH 已有扩展入口构建企业软件。知识检索、数据库连接器、业务系统与专用界面需要针对具体环境开发与验证。

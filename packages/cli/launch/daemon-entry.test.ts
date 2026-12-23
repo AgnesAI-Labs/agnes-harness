@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { RunAgnesdArgs, RunAgnesdDeps } from '@agnes/daemon'
 import { afterEach, expect, it, vi } from 'vitest'
 
 // runAgnesd would start a real daemon; this only checks what the wrapper leaves in the environment
 // that the daemon and every worker it spawns resolve their home from.
-const runAgnesd = vi.hoisted(() => vi.fn(async () => undefined))
+const runAgnesd = vi.hoisted(() => vi.fn<(args: RunAgnesdArgs, deps: RunAgnesdDeps) => Promise<void>>())
 vi.mock('@agnes/daemon', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@agnes/daemon')>()),
   runAgnesd,
@@ -53,6 +54,26 @@ it('leaves the environment alone without --home', async () => {
   vi.stubEnv('AGH_HOME', '/tmp/agnes-inherited-home')
   await runDaemonEntry(['start'])
   expect(process.env.AGH_HOME).toBe('/tmp/agnes-inherited-home')
+})
+
+it('passes the private child flag only as a boolean startup dependency', async () => {
+  const localWeb = { addr: '127.0.0.1:0', origin: 'http://127.0.0.1:4181' }
+  vi.stubEnv('AGH_DESKTOP_CHILD', '1')
+  vi.stubEnv('AGH_DESKTOP_MCP_BOOT', '1')
+  const web = ['--local-web-addr', localWeb.addr, '--local-web-origin', localWeb.origin]
+  await runDaemonEntry(['--profile', 'local-dev', ...web])
+  await runDaemonEntry(['--profile', 'local-dev', ...web, '--desktop-mcp-boot'])
+  expect(runAgnesd).toHaveBeenNthCalledWith(
+    1,
+    { profile: 'local-dev' },
+    expect.objectContaining({ localWeb }),
+  )
+  expect(runAgnesd.mock.calls[0]?.[1]).not.toHaveProperty('desktopMcpBoot')
+  expect(runAgnesd).toHaveBeenNthCalledWith(
+    2,
+    { profile: 'local-dev' },
+    expect.objectContaining({ localWeb, desktopMcpBoot: true }),
+  )
 })
 
 it('publishes the real startup refusal in a private, write-once launcher receipt', async () => {

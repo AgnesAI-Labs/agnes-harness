@@ -141,8 +141,11 @@ describe('WorkerPool', () => {
       return encodeFrame(frame)
     }
     const boot = async (index: number, generationOffset = 0, badInvitation = false) => {
+      const fresh = index === 0 && mode === 'negotiated' ? pool.acquireFreshSharedWorker() : undefined
+      if (fresh) void fresh.catch(() => undefined)
       const acquiring = pool.acquireSharedWorker()
       void acquiring.catch(() => undefined)
+      await expect(pool.acquireFreshSharedWorker()).resolves.toBeUndefined()
       await vi.waitFor(() => expect(workers).toHaveLength(index + 1))
       const worker = workers[index]
       if (!worker) throw new Error('expected worker connection')
@@ -181,7 +184,7 @@ describe('WorkerPool', () => {
           statusFrame('d', confirmed),
         ]),
       )
-      return { ...worker, acquiring, confirmed }
+      return { ...worker, acquiring, confirmed, fresh }
     }
     const admit = async (worker: Awaited<ReturnType<typeof boot>>) => {
       await vi.waitFor(() => expect(worker.requestIds).toHaveLength(1))
@@ -197,6 +200,8 @@ describe('WorkerPool', () => {
     try {
       const wrongGeneration = await boot(0, 1)
       await expect(wrongGeneration.acquiring).rejects.toThrow('worker generation mismatch')
+      if (wrongGeneration.fresh)
+        await expect(wrongGeneration.fresh).rejects.toThrow('worker generation mismatch')
       expect(updates).toEqual([])
 
       let index = 1
@@ -209,6 +214,7 @@ describe('WorkerPool', () => {
       await vi.waitFor(() => expect(first.requestIds).toHaveLength(1))
       expect(updates).toEqual([])
       const firstLink = await admit(first)
+      await expect(pool.acquireFreshSharedWorker()).resolves.toBeUndefined()
       first.side.write(statusFrame('e', first.confirmed))
       await vi.waitFor(() =>
         expect(updates.map(({ status }) => status.catalogRevision)).toEqual(
@@ -593,40 +599,50 @@ describe('WorkerPool', () => {
       pool.killAll()
     }
   })
-  it('rejects and terminates a worker that is still waiting to hello during shutdown', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-starting-'))
-    const profileFile = join(dir, 'profile.json')
-    writeFileSync(profileFile, JSON.stringify({ name: 'p', hash: 'h1' }))
-    const pool = new WorkerPool({
-      config: {
-        profileName: 'p',
-        dataDir: dir,
-        socketPath: join(dir, 'a.sock'),
-        workersSocketPath: join(dir, 'never-listening.sock'),
-        limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
-      },
-      profile: { name: 'p', hash: 'h1' } as never,
-      profileFile,
-      execPath: process.execPath,
-      workerEntry: fileURLToPath(new URL('./fixtures/hanging-worker.mjs', import.meta.url)),
-      clock: () => 0,
-      onEvent: () => undefined,
-      onRequest: async () => undefined,
-      notices: { emit() {} },
-    })
-    try {
-      const acquiring = acquire(pool, 'agnes:t:a:x:dm:starting')
-      const rejected = expect(acquiring).rejects.toThrow('shut down during startup')
-      await new Promise((resolve) => setTimeout(resolve, 50))
+  it.each([
+    { shutdown: 'closeAll', stopFirst: false },
+    { shutdown: 'stopWorkers then closeAll', stopFirst: true },
+  ])(
+    'rejects and terminates a worker that is still waiting to hello via $shutdown',
+    async ({ stopFirst }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-starting-'))
+      const profileFile = join(dir, 'profile.json')
+      writeFileSync(profileFile, JSON.stringify({ name: 'p', hash: 'h1' }))
+      const pool = new WorkerPool({
+        config: {
+          profileName: 'p',
+          dataDir: dir,
+          socketPath: join(dir, 'a.sock'),
+          workersSocketPath: join(dir, 'never-listening.sock'),
+          limits: { ...DEFAULT_LIMITS, workerStartupMs: 30_000 },
+        },
+        profile: { name: 'p', hash: 'h1' } as never,
+        profileFile,
+        execPath: process.execPath,
+        workerEntry: fileURLToPath(new URL('./fixtures/hanging-worker.mjs', import.meta.url)),
+        clock: () => 0,
+        onEvent: () => undefined,
+        onRequest: async () => undefined,
+        notices: { emit() {} },
+      })
+      try {
+        const acquiring = stopFirst
+          ? pool.acquireFreshSharedWorker()
+          : acquire(pool, 'agnes:t:a:x:dm:starting')
+        void acquiring.catch(() => undefined)
+        await vi.waitFor(() => expect(pool.hasLiveHostProcess('@shared')).toBe(true))
 
-      await pool.closeAll(2_000)
-      await rejected
-      await expect(acquire(pool, 'agnes:t:a:x:dm:later')).rejects.toThrow('shutting down')
-    } finally {
-      pool.killAll()
-      rmSync(dir, { recursive: true, force: true })
-    }
-  }, 10_000)
+        if (stopFirst) pool.stopWorkers()
+        await pool.closeAll(2_000)
+        await expect(acquiring).rejects.toThrow('shut down during startup')
+        await expect(acquire(pool, 'agnes:t:a:x:dm:later')).rejects.toThrow('shutting down')
+      } finally {
+        pool.killAll()
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    10_000,
+  )
 
   it('rejects promptly on a child spawn error and clears the pending token', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'agnes-pool-spawn-error-'))
