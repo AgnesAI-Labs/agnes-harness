@@ -1,6 +1,7 @@
-const { ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
 const channel = 'agh:desktop:caption'
+const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
 const originArgument = '--agh-desktop-origin='
 const trustedOrigin = process.argv
   .find((argument) => argument.startsWith(originArgument))
@@ -48,7 +49,6 @@ function historyIcon(direction) {
 function mountCaption() {
   if (document.getElementById('agh-desktop-chrome')) return
   const root = document.documentElement
-  const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
   const header = document.createElement('header')
   header.id = 'agh-desktop-chrome'
   const caption = document.createElement('div')
@@ -168,6 +168,7 @@ function installMhsReveal() {
 }
 
 if (process.isMainFrame && location.origin === trustedOrigin) {
+  if (mac) contextBridge.exposeInMainWorld('agnesMacDesktop', true)
   installMhsReveal()
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })

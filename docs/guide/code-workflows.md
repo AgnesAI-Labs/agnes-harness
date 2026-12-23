@@ -6,7 +6,10 @@ Select the **ptc** preset when creating a local session, for example
 `agh --preset ptc`. It exposes `run_code` to the model; the tool SDK supplies
 TypeScript parameter declarations for available tools. The preset does not
 choose a permission: the session runs under `workspace-write` unless you pick
-another level, for example `agh --preset ptc --permission read-only`. See
+another level. Under `workspace-write` every cell asks for approval, so an
+unattended `agh -p` run refuses cells; use an interactive client or
+`--permission full-access` there. `read-only` refuses `run_code`, because a cell
+is not a read-only call. See
 [permissions and presets](security.md#permissions-and-presets).
 
 Each cell runs in a fresh Node process owned by the selected sandbox provider.

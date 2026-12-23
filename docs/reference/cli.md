@@ -62,7 +62,7 @@ Find commands by session execution, administration, or extensions. For an end-to
 | `agh --standalone` / `agh --ephemeral` | Embedded / temporary execution |
 | `agh acp` / `agh --mode acp` | ACP protocol entry point |
 
-`--preset` selects the recipe (`standard`, `minimal`, `ptc` or another allowed preset) and `--permission` what the session may do; any allowed pair combines, for example `agh --preset ptc --permission read-only` or just `agh --permission read-only`. Retired permission-as-preset aliases (`read-only`, `workspace-write`, `full-access`) are refused; use an explicit recipe and permission. Omitting permission or choosing `default` follows the deployment default. See [permissions and presets](../guide/security.md#permissions-and-presets).
+`--preset` selects the recipe (`standard`, `minimal`, `ptc` or another allowed preset) and `--permission` what the session may do; any allowed pair combines, for example `agh --preset standard --permission read-only` or just `agh --permission read-only`. Retired permission-as-preset aliases (`read-only`, `workspace-write`, `full-access`) are refused; use an explicit recipe and permission. Omitting permission or choosing `default` follows the deployment default. See [permissions and presets](../guide/security.md#permissions-and-presets).
 
 Choose print output with `--mode text|json|stream-json`. Use `agh -p --session ID "prompt"` for a one-shot turn in a named session. Print mode explicitly refuses unanswered Core approvals even with `limits."approval.park"` enabled. The CLI accepts no plaintext API-key flag. See [CLI usage](../guide/cli.md) for exit codes.
 

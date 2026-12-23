@@ -1,5 +1,13 @@
 import type { FeedbackItem, FeedbackTarget } from '@agnes/protocol/gen/app-server'
-import { Button, Icon, Popover, reportSuccess, SettingsCheckbox, SettingsTextArea } from '@agnes/web-ui'
+import {
+  Button,
+  Icon,
+  Popover,
+  reportSuccess,
+  SettingsCheckbox,
+  SettingsChoice,
+  SettingsTextArea,
+} from '@agnes/web-ui'
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import {
   FeedbackRequestError,
@@ -21,7 +29,7 @@ const draftable = (rating: Rating, category: Category) => rating === 'down' || c
 
 const POPOVER_CLASS = 'agnes-feedback-popover'
 const NO_MOTION = { motionName: '' }
-/** Flip above when there is no room below, and slide sideways to stay inside a narrow window. */
+/** Flip below when there is no room above, and slide sideways to stay inside a narrow window. */
 const OVERFLOW = { adjustX: 1, adjustY: 1, shiftX: true, shiftY: true } as unknown as {
   adjustX: 1
   adjustY: 1
@@ -265,12 +273,12 @@ export function MessageFeedback({
             key={value}
             open={open === value}
             trigger={[]}
-            placement="bottomLeft"
+            placement="topLeft"
             arrow={false}
             destroyOnHidden={true}
             motion={NO_MOTION}
             autoAdjustOverflow={OVERFLOW}
-            rootClassName={POPOVER_CLASS}
+            rootClassName={`composer-picker-popover ${POPOVER_CLASS}`}
             onOpenChange={(next) => {
               if (!next) close(true)
             }}
@@ -388,32 +396,33 @@ function FeedbackPopover({
   onDone(): void
 }) {
   const { t } = useFeedbackText()
-  const first = useRef<HTMLButtonElement>(null)
-  // Keyboard users land on the first reason; Tab walks the rest of the popover in order.
+  const reasons = useRef<HTMLFieldSetElement>(null)
+  // Focus the current reason so arrow keys work immediately.
   useEffect(() => {
     // The popup attaches after this effect; focus once it is in the document.
-    const timer = setTimeout(() => first.current?.focus({ preventScroll: true }))
+    const timer = setTimeout(() =>
+      reasons.current?.querySelector<HTMLInputElement>('input:checked')?.focus({ preventScroll: true }),
+    )
     return () => clearTimeout(timer)
   }, [])
   return (
     <div id={id} className="feedback-popover" data-testid="feedback-popover" data-rating={rating}>
       <div className="feedback-popover-head">
-        <strong>{t(`ask.${rating}`)}</strong>
+        <strong id={`${id}-question`}>{t(`ask.${rating}`)}</strong>
         <span>{t('optional')}</span>
       </div>
-      <fieldset className="feedback-chips" aria-label={t(`ask.${rating}`)}>
-        {feedbackReasons[rating].map((category, index) => (
-          <Button
+      <fieldset ref={reasons} className="feedback-reasons" aria-labelledby={`${id}-question`}>
+        {([...feedbackReasons[rating], ''] as const).map((category) => (
+          <SettingsChoice
             key={category}
-            ref={index === 0 ? first : undefined}
-            size="small"
-            className="feedback-chip"
-            data-testid={`feedback-reason-${category}`}
-            aria-pressed={draft.category === category}
-            onClick={() => onDraft({ ...draft, category: draft.category === category ? '' : category })}
-          >
-            {t(`reason.${rating}.${category}`)}
-          </Button>
+            type="radio"
+            name={`${id}-reason`}
+            value={category}
+            data-testid={`feedback-reason-${category || 'none'}`}
+            checked={draft.category === category}
+            onChange={() => onDraft({ ...draft, category })}
+            label={t(category ? `reason.${rating}.${category}` : 'noReason')}
+          />
         ))}
       </fieldset>
       <SettingsTextArea
@@ -443,7 +452,7 @@ function FeedbackPopover({
       )}
       <div className="feedback-popover-foot">
         <span>{t('localOnly')}</span>
-        <Button size="small" appearance="primary" data-testid="feedback-done" onClick={onDone}>
+        <Button appearance="primary" data-testid="feedback-done" onClick={onDone}>
           {t('done')}
         </Button>
       </div>

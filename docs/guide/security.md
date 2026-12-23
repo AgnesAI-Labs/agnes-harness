@@ -90,7 +90,7 @@ A session makes two independent choices. The **permission** decides what the ses
 | --- | --- |
 | `standard` (the default) | The standard tool set; the model calls tools directly |
 | `minimal` | Shows the model only `read`, `grep`, `find` and `ls`; other tools, including extension and MCP tools, are hidden. This limits what the model sees: the permission still decides what those tools may do |
-| `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`; see [Programmatic tools and workflows](code-workflows.md) |
+| `ptc` | Programmatic tool calling: the model writes code that calls tools through `run_code`. `read-only` refuses `run_code`, so pair `ptc` with another permission; see [Programmatic tools and workflows](code-workflows.md) |
 | `channel` | Deployment recipe for chat channels: replies suited to a chat and approvals that wait as cards in the conversation |
 | `claw` | Deployment recipe for unattended runs: an approval nobody can answer is parked. It requires L1 isolation, so `claw` with `full-access` is refused |
 
