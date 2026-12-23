@@ -1,8 +1,12 @@
 import {
+  type AppServerParams,
+  type AppServerResult,
   type MethodName,
+  type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
+  type UIHistoryPage,
   type UIOpeningResult,
   validateMethod,
 } from '@agnes/protocol'
@@ -11,9 +15,11 @@ import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
 import {
   callCancellableSessionRead,
-  dispatchUIOpening,
+  dispatchProjectionRead,
+  type ProjectionReadMethod,
   type SessionReadBinding,
   supportsSessionReadCancellation,
+  uiHistoryMethod,
   uiOpeningMethod,
 } from './session-read-cancellation.js'
 
@@ -34,11 +40,16 @@ const changesMethod = '_agnes/v1/session.workspace.changes'
 // A legacy opening can still publish a baseline after the client stops waiting. Its slot is
 // shared across handles for the same session on that connection, regardless of opening options.
 const legacyOpenings = new WeakMap<InitializeInfo, Map<string, Promise<void>>>()
-const openingDrains = new WeakMap<Promise<UIOpeningResult>, Promise<void>>()
+const projectionDrains = new WeakMap<Promise<unknown>, Promise<void>>()
 
 /** Keep the projection queue occupied until the original opening RPC settles. */
 export function waitForUIOpeningDrain(opening: Promise<UIOpeningResult>): Promise<void> | undefined {
-  return openingDrains.get(opening)
+  return projectionDrains.get(opening)
+}
+
+/** Keep the projection queue occupied until the original history RPC settles. */
+export function waitForUIHistoryDrain(history: Promise<UIHistoryPage>): Promise<void> | undefined {
+  return projectionDrains.get(history)
 }
 
 /** Observe an already-started promise, leaving its settlement independent of this caller. */
@@ -63,6 +74,13 @@ function waitForRead<T>(pending: Promise<T>, signal?: AbortSignal, onAbort?: () 
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
   })
+}
+
+function settleRead(pending: Promise<unknown>): Promise<void> {
+  return pending.then(
+    () => undefined,
+    () => undefined,
+  )
 }
 
 /** Only concurrent reads share work. Completed values and authorization decisions are never cached. */
@@ -102,27 +120,41 @@ export class SessionReads {
     signal: AbortSignal | undefined,
     check: (result: UIOpeningResult) => void,
   ): Promise<UIOpeningResult> {
-    const validate = (result: UIOpeningResult) => {
-      check(result)
-      return result
-    }
+    return this.projectionRead(uiOpeningMethod, params, signal, check)
+  }
+
+  projectUIHistory(
+    params: SessionProjectUIHistoryParams,
+    signal: AbortSignal | undefined,
+    check: (page: UIHistoryPage) => void,
+  ): Promise<UIHistoryPage> {
+    return this.projectionRead(uiHistoryMethod, params, signal, check)
+  }
+
+  private projectionRead<M extends ProjectionReadMethod>(
+    method: M,
+    params: AppServerParams<M>,
+    signal: AbortSignal | undefined,
+    check: (result: AppServerResult<M>) => void,
+  ): Promise<AppServerResult<M>> {
     const readSignal = signal && AbortSignal.any([signal])
-    const pending = this.openUI(params, readSignal)
-    const result = (readSignal ? waitForRead(pending, readSignal) : pending).then(validate)
-    openingDrains.set(
-      result,
-      pending.then(
-        () => undefined,
-        () => undefined,
-      ),
-    )
+    const pending =
+      method === uiHistoryMethod && !readSignal
+        ? this.client.request(method, params)
+        : this.dispatchProjection(method, params, readSignal)
+    const result = (readSignal ? waitForRead(pending, readSignal) : pending).then((value) => {
+      check(value)
+      return value
+    })
+    projectionDrains.set(result, settleRead(pending))
     return result
   }
 
-  private async openUI(
-    params: SessionProjectUIOpeningParams,
+  private async dispatchProjection<M extends ProjectionReadMethod>(
+    method: M,
+    params: AppServerParams<M>,
     signal?: AbortSignal,
-  ): Promise<UIOpeningResult> {
+  ): Promise<AppServerResult<M>> {
     signal?.throwIfAborted()
     const scope = this.scope
     const { generation, attached } = this.position()
@@ -145,27 +177,25 @@ export class SessionReads {
       const initializing = this.client.initialize()
       const info = await waitForRead(initializing, signal)
       const binding = { initializing, isCurrent }
-      const supported = supportsSessionReadCancellation(info, uiOpeningMethod)
-      let pending: Promise<UIOpeningResult>
-      if (supported) {
-        pending = dispatchUIOpening(this.client, params, binding, signal, true)
-      } else {
+      const supported = supportsSessionReadCancellation(info, method)
+      const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
+      let pending: Promise<AppServerResult<M>>
+      if (method === uiOpeningMethod && !supported) {
         const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
         legacyOpenings.set(info, openings)
         const id = params.sessionId
         for (let previous = openings.get(id); previous; previous = openings.get(id))
           await waitForRead(previous, signal)
         signal?.throwIfAborted()
-        pending = dispatchUIOpening(this.client, params, binding, signal)
-        const drain = pending
-          .then(
-            () => undefined,
-            () => undefined,
-          )
-          .finally(() => {
+        pending = dispatch()
+        openings.set(
+          id,
+          settleRead(pending).finally(() => {
             openings.delete(id)
-          })
-        openings.set(id, drain)
+          }),
+        )
+      } else {
+        pending = dispatch()
       }
       const result = await pending
       if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })

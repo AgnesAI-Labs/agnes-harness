@@ -582,15 +582,20 @@ export class Session {
   }
 
   /** Reads the next older page without moving the live event/projection watermark. */
-  async projectUIHistory(cursor: UIHistoryCursor, opts: UIHistoryOptions = {}): Promise<UIHistoryPage> {
-    const result = await this.client.call<UIHistoryPage>('_agnes/v1/session.projectUIHistory', {
+  projectUIHistory(
+    cursor: UIHistoryCursor,
+    opts: UIHistoryOptions = {},
+    options: { signal?: AbortSignal } = {},
+  ): Promise<UIHistoryPage> {
+    const params = {
       sessionId: this.id,
       cursor,
       ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
       ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
-    })
-    checkHistoryPage(this.id, result, opts.limit, opts.maxBytes)
-    return result
+    }
+    return this.reads.projectUIHistory(params, options.signal, (result) =>
+      checkHistoryPage(this.id, result, params.limit, params.maxBytes),
+    )
   }
 
   /** Tools and authorized resources visible in this session's pinned runtime. */

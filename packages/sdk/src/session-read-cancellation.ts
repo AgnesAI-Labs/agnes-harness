@@ -6,6 +6,8 @@ import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 
 export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
+export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
+export type ProjectionReadMethod = typeof uiOpeningMethod | typeof uiHistoryMethod
 type WorkspaceReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
 
 export type SessionReadBinding = {
@@ -17,7 +19,7 @@ export type SessionReadBinding = {
 const sessionReadCancellation = Symbol('sessionReadCancellation')
 type SessionReadCallOptions = CallOptions & {
   [sessionReadCancellation]?: {
-    method: WorkspaceReadMethod | typeof uiOpeningMethod
+    method: WorkspaceReadMethod | ProjectionReadMethod
     sessionId: string
     binding: SessionReadBinding | undefined
     onDispatch?: () => void
@@ -47,14 +49,15 @@ export function callCancellableSessionRead<M extends WorkspaceReadMethod>(
   return client.call<AppServerResult<M>>(method, params, options)
 }
 
-/** Opening can publish a baseline. Retain its reply even after the caller abandons the wait. */
-export function dispatchUIOpening(
+/** Keep the original projection RPC deadline while the caller can independently stop waiting. */
+export function dispatchProjectionRead<M extends ProjectionReadMethod>(
   client: Client,
-  params: AppServerParams<typeof uiOpeningMethod>,
+  method: M,
+  params: AppServerParams<M>,
   binding: SessionReadBinding,
-  signal?: AbortSignal,
-  supported = false,
-): Promise<AppServerResult<typeof uiOpeningMethod>> {
+  signal: AbortSignal | undefined,
+  supported: boolean,
+): Promise<AppServerResult<M>> {
   const { sessionId } = params
   const requestId = signal && supported ? crypto.randomUUID() : undefined
   let cancellationSent = false
@@ -63,7 +66,7 @@ export function dispatchUIOpening(
     cancellationSent = true
     const options: SessionReadCallOptions = {
       [sessionReadCancellation]: {
-        method: uiOpeningMethod,
+        method,
         sessionId,
         // Release this exact request even if its session handle has detached in the meantime.
         binding: { initializing: binding.initializing, isCurrent: () => true },
@@ -76,7 +79,7 @@ export function dispatchUIOpening(
   const options: SessionReadCallOptions = {
     ...(requestId === undefined ? {} : { metadata: { [META_KEY]: { readRequestId: requestId } } }),
     [sessionReadCancellation]: {
-      method: uiOpeningMethod,
+      method,
       sessionId,
       binding,
       onDispatch() {
@@ -86,7 +89,7 @@ export function dispatchUIOpening(
     },
   }
   return client
-    .request(uiOpeningMethod, params, options)
+    .request(method, params, options)
     .catch((error: unknown) => {
       if (!signal?.aborted && error instanceof RequestTimeout) abort()
       throw error

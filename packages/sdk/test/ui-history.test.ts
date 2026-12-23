@@ -4,13 +4,15 @@ import { localAuth } from '../src/auth.js'
 import { createClient } from '../src/client.js'
 import { ProtocolViolation } from '../src/errors.js'
 import { memoryJournal } from '../src/journal.js'
-import { waitForUIOpeningDrain } from '../src/session-reads.js'
+import { Session } from '../src/session.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain } from '../src/session-reads.js'
 import type { JsonRpcRequest } from '../src/transport/types.js'
 import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
 const openingMethod = '_agnes/v1/session.projectUIOpening'
+const historyMethod = '_agnes/v1/session.projectUIHistory'
 const cancelMethod = '_agnes/v1/session.read.cancel'
 const emptyOpening = (sessionId: string, upto = 0) => ({
   timeline: { sessionId, upto, generation: 2, opState: null, nodes: [], turns: [] },
@@ -29,6 +31,17 @@ const user = (id: string, seq: number, text = '') => ({
   seq,
   content: text ? [{ type: 'text' as const, text }] : [],
 })
+
+const historyPage = {
+  sessionId: 's',
+  generation: 2,
+  cut: 9,
+  nodes: [user('u1', 1)],
+  turns: [],
+  hasEarlier: false as const,
+  startIndex: 0,
+  totalNodes: 9,
+}
 
 function harness(methods: Record<string, Handler>, advertised?: string[], timeoutMs?: number) {
   const f = fakeEndpoint({
@@ -251,55 +264,231 @@ describe('bounded UI opening and history SDK', () => {
   )
 
   it('passes only the opaque history cursor and page budgets', async () => {
-    const page = {
-      sessionId: 's',
-      generation: 2,
-      cut: 9,
-      nodes: [user('u1', 1)],
-      turns: [],
-      hasEarlier: false as const,
-      startIndex: 0,
-      totalNodes: 9,
-    }
-    const { f, session } = harness({ '_agnes/v1/session.projectUIHistory': () => page })
+    const { frames, session } = harness({ [historyMethod]: () => historyPage }, ['session.projectUIHistory'])
 
     await expect(
       (await session()).projectUIHistory('opaque.+/_=', { limit: 25, maxBytes: 65_536 }),
-    ).resolves.toEqual(page)
-    expect(f.calls.at(-1)).toEqual({
-      method: '_agnes/v1/session.projectUIHistory',
+    ).resolves.toEqual(historyPage)
+    expect(frames.at(-1)).toEqual({
+      jsonrpc: '2.0',
+      id: expect.any(Number),
+      method: historyMethod,
       params: { sessionId: 's', cursor: 'opaque.+/_=', limit: 25, maxBytes: 65_536 },
     })
   })
 
-  it('keeps opening available to a read-only scoped session and surfaces refusals without retry', async () => {
-    let refusal: ReturnType<typeof rpcError> | undefined
-    const { client, frames } = harness(
-      {
-        [openingMethod]: () => {
-          if (refusal) throw refusal
-          return emptyOpening('s')
+  it.each([
+    { history: false, opening: false },
+    { history: false, opening: true },
+    { history: true, opening: false },
+    { history: true, opening: true },
+  ])(
+    'cancels exact history frames with history=$history and opening=$opening support',
+    async (capabilities) => {
+      const advertised = ['session.workspace.browse']
+      if (capabilities.history) advertised.push('session.projectUIHistory')
+      if (capabilities.opening) advertised.push('session.projectUIOpening')
+      const replies: ((result: unknown) => void)[] = []
+      const { session, frames } = harness(
+        {
+          [historyMethod]: () => new Promise((resolve) => replies.push(resolve)),
+          [cancelMethod]: () => ({}),
         },
-        'session/load': () => ({}),
-        '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
-      },
-      ['session.workspace.browse', 'session.projectUIOpening'],
-    )
-    const scoped = await client.session.load('s', { permission: 'read-only' })
+        advertised,
+      )
+      const s = await session()
+      const controller = new AbortController()
+      const reason = new Error('view stopped')
+      const cursor = 'opaque.+/_='
+      const opts = { limit: 25, maxBytes: 65_536 }
+      const old = s.projectUIHistory(cursor, opts, { signal: controller.signal })
+      const aborted = old.catch((error: unknown) => error)
+      await flush()
+      const parallel = s.projectUIHistory(cursor, opts)
+      void parallel.catch(() => undefined)
+      await flush()
+
+      const requests = () => frames.filter(({ method }) => method === historyMethod)
+      const frame = {
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: historyMethod,
+        params: { sessionId: 's', cursor, ...opts },
+      }
+      expect(requests()).toEqual([
+        {
+          ...frame,
+          ...(capabilities.history ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } } : {}),
+        },
+        frame,
+      ])
+      const { readRequestId } = (requests()[0]?._meta?.[META_KEY] ?? {}) as { readRequestId?: string }
+      controller.abort(reason)
+      await expect(aborted).resolves.toBe(reason)
+      let drained = false
+      const drain = waitForUIHistoryDrain(old)?.then(() => {
+        drained = true
+      })
+      await flush()
+      expect(frames.filter(({ method }) => method === cancelMethod)).toEqual(
+        capabilities.history
+          ? [
+              {
+                jsonrpc: '2.0',
+                id: expect.any(Number),
+                method: cancelMethod,
+                params: { sessionId: 's', requestId: readRequestId },
+              },
+            ]
+          : [],
+      )
+      replies[1]?.(historyPage)
+      await expect(parallel).resolves.toEqual(historyPage)
+      expect(drained).toBe(false)
+      replies[0]?.(
+        capabilities.history
+          ? Promise.reject(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
+          : historyPage,
+      )
+      await drain
+      expect(drained).toBe(true)
+
+      const reread = s.projectUIHistory(cursor, opts, { signal: new AbortController().signal })
+      void reread.catch(() => undefined)
+      await flush()
+      expect(requests().at(-1)?.params).toEqual(frame.params)
+      const rereadMeta = requests().at(-1)?._meta
+      if (capabilities.history) {
+        expect(rereadMeta).toEqual({ [META_KEY]: { readRequestId: expect.any(String) } })
+        expect(rereadMeta).not.toEqual(requests()[0]?._meta)
+      } else expect(rereadMeta).toBeUndefined()
+      replies[2]?.(historyPage)
+      await expect(reread).resolves.toEqual(historyPage)
+    },
+  )
+
+  it('cancels a history read while initialization is queued and validates the next request', async () => {
+    let initialize!: (result: unknown) => void
+    const { client, frames } = harness({
+      initialize: () =>
+        new Promise((resolve) => {
+          initialize = resolve
+        }),
+      [historyMethod]: () => historyPage,
+    })
+    const s = new Session(client, 's')
+    const reason = new Error('selection changed')
+    await expect(s.projectUIHistory('opaque', {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+    const controller = new AbortController()
+    const read = s.projectUIHistory('opaque', {}, { signal: controller.signal })
+    const aborted = expect(read).rejects.toBe(reason)
+    await flush()
+    controller.abort(reason)
+    await aborted
+    initialize({ protocolVersion: 1, agentCapabilities: {} })
     const options = { signal: new AbortController().signal }
-    await expect(scoped.projectUIOpening({}, options)).resolves.toEqual(emptyOpening('s'))
-
-    refusal = rpcError('CAPABILITY_DENIED')
-    await expect(scoped.projectUIOpening({}, options)).rejects.toMatchObject({
-      data: { code: 'CAPABILITY_DENIED' },
-    })
-
-    refusal = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
-    await expect(scoped.projectUIOpening({}, options)).rejects.toMatchObject({
-      data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' },
-    })
-    expect(frames.filter(({ method }) => method === openingMethod)).toHaveLength(3)
+    await expect(s.projectUIHistory('opaque', { limit: 0 }, options)).rejects.toBeInstanceOf(
+      ProtocolViolation,
+    )
+    expect(frames.filter(({ method }) => [historyMethod, cancelMethod].includes(method))).toEqual([])
+    await expect(s.projectUIHistory('opaque', {}, options)).resolves.toEqual(historyPage)
   })
+
+  it.each([
+    { aborted: false, negotiated: false },
+    { aborted: true, negotiated: false },
+    { aborted: false, negotiated: true },
+    { aborted: true, negotiated: true },
+  ])(
+    'drains unanswered history at the RPC deadline (aborted=$aborted, negotiated=$negotiated)',
+    async ({ aborted, negotiated }) => {
+      let reply!: (result: unknown) => void
+      const { session, frames } = harness(
+        {
+          [historyMethod]: () =>
+            new Promise((resolve) => {
+              reply = resolve
+            }),
+          [cancelMethod]: () => ({}),
+        },
+        negotiated ? ['session.workspace.browse', 'session.projectUIHistory'] : undefined,
+        100,
+      )
+      const s = await session()
+      vi.useFakeTimers()
+      const controller = new AbortController()
+      const reason = new Error('view stopped')
+      const read = s.projectUIHistory('opaque', {}, { signal: controller.signal })
+      const failed = aborted
+        ? expect(read).rejects.toBe(reason)
+        : expect(read).rejects.toMatchObject({ kind: 'request-timeout', method: historyMethod })
+      let drained = false
+      const drain = waitForUIHistoryDrain(read)?.then(() => {
+        drained = true
+      })
+      await flush()
+      await vi.advanceTimersByTimeAsync(40)
+      if (aborted) {
+        controller.abort(reason)
+        await failed
+      }
+      await vi.advanceTimersByTimeAsync(59)
+      expect(drained).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.all([drain, failed])
+      expect(drained).toBe(true)
+      controller.abort(reason)
+      reply(historyPage)
+      await flush()
+      const requests = frames.filter(({ method }) => method === historyMethod)
+      expect(requests.map(({ params }) => params)).toEqual([{ sessionId: 's', cursor: 'opaque' }])
+      const { readRequestId } = (requests[0]?._meta?.[META_KEY] ?? {}) as { readRequestId?: string }
+      expect(frames.filter(({ method }) => method === cancelMethod).map(({ params }) => params)).toEqual(
+        negotiated ? [{ sessionId: 's', requestId: readRequestId }] : [],
+      )
+    },
+  )
+
+  it.each([
+    { method: openingMethod, result: emptyOpening('s') },
+    { method: historyMethod, result: historyPage },
+  ])(
+    'keeps $method available to a read-only scoped session and surfaces refusals without retry',
+    async ({ method, result }) => {
+      let refusal: ReturnType<typeof rpcError> | undefined
+      const { client, frames } = harness(
+        {
+          [method]: () => {
+            if (refusal) throw refusal
+            return result
+          },
+          'session/load': () => ({}),
+          '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
+        },
+        ['session.workspace.browse', method.slice('_agnes/v1/'.length)],
+      )
+      const scoped = await client.session.load('s', { permission: 'read-only' })
+      const options = { signal: new AbortController().signal }
+      const read = () =>
+        method === openingMethod
+          ? scoped.projectUIOpening({}, options)
+          : scoped.projectUIHistory('opaque', {}, options)
+      await expect(read()).resolves.toEqual(result)
+
+      refusal = rpcError('CAPABILITY_DENIED')
+      await expect(read()).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
+
+      refusal = rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+      await expect(read()).rejects.toMatchObject({
+        data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' },
+      })
+      expect(frames.filter((frame) => frame.method === method).map(({ _meta }) => _meta)).toEqual(
+        Array.from({ length: 3 }, () => ({ [META_KEY]: { readRequestId: expect.any(String) } })),
+      )
+    },
+  )
 
   it('rejects out-of-contract input before sending the projection request', async () => {
     const { f, session } = harness({

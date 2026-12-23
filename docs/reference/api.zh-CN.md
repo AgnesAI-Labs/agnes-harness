@@ -178,7 +178,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 ## 取消会话读取
 
-`initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes` 和 `session.projectUIOpening` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
+`initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes`、`session.projectUIOpening` 和 `session.projectUIHistory` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
 
 当前连接的数组包含所调用的方法时，客户端可在 JSON-RPC 请求顶层设置 `_meta['ai.agnes.harness'].readRequestId`。各方法沿用原有 `params` 和结果结构。每次读取都应使用新的请求标识。这些方法在同一连接和会话内共用活动标识，重复使用时返回 `INVALID_PARAMS`。数组中缺少该方法或无需取消时，省略此元数据。普通 RPC 请求即使参数相同，仍各自独立执行。每条带标识的 RPC 可以单独取消。
 
@@ -205,6 +205,12 @@ Web 工作台的文件面板最多并行列出四个目录。未协商取消的�
 向 `Session.projectUIOpening(opts, { signal })` 传入 `AbortSignal`，可以结束对有界 UI 首屏的等待。第一个参数传 `{}` 时使用默认边界。发出前中止会以 `signal.reason` 拒绝，且不会发出首屏请求。发出后中止也会以 `signal.reason` 拒绝。如果当前连接已协商 `session.projectUIOpening`，SDK 还会请求服务端取消。每次首屏调用各发一条请求。省略信号时沿用普通请求帧。
 
 缺少此方法的取消能力时，SDK 同样使用普通请求帧，并保留该连接上同一会话的首屏槽位，直到原请求应答、超时或连接断开。调用方停止等待后，服务端可能继续处理普通请求。应使用成功返回的首屏 cut 作为实时补丁的基线。服务端支持取消此方法时，已取消、已过期或失去授权的首屏不能建立或覆盖基线。
+
+### 在 SDK 中取消 UI 历史页读取
+
+向 `Session.projectUIHistory(cursor, opts, { signal })` 传入 `AbortSignal`，可以结束对更早一页历史的等待。游标取自成功返回的首屏或历史页。`opts` 传 `{}` 时使用默认分页限额。发出前中止会以 `signal.reason` 拒绝，且不会发出历史页请求。发出后中止也会以 `signal.reason` 拒绝。如果当前连接已协商 `session.projectUIHistory`，SDK 还会请求取消该次读取。
+
+省略信号或当前连接缺少此方法的取消能力时，SDK 使用普通请求帧。调用方停止等待后，旧版服务端可能继续处理普通请求。原 RPC 在收到应答、请求超时或连接断开时结算。每次显式调用各发一条请求。取消后，调用方可以用同一游标重新读取。SDK 会直接报告拒绝、超时和游标错误，不会自动重试。
 
 ## 会话书签
 
