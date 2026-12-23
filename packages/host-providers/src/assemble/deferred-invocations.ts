@@ -280,10 +280,7 @@ export type DeferredProducerResolver = (
  */
 export class DeferredInvocationsService {
   private readonly producers = new Map<string, DeferredInvocationProducer>()
-  private readonly sessions = new Map<
-    string,
-    { queue: DeferredDispatcherQueue; isDispatcherIsolated: (() => boolean) | undefined }
-  >()
+  private readonly sessions = new Map<string, DeferredDispatcherQueue>()
   private resolver: DeferredProducerResolver | undefined = undefined
   constructor(
     private readonly ownerContext: Context,
@@ -311,12 +308,7 @@ export class DeferredInvocationsService {
       throw error
     }
   }
-  bind(
-    sessionKey: string,
-    lane: string,
-    ports: DeferredInvocationLedgerPort,
-    isDispatcherIsolated?: () => boolean,
-  ): () => void {
+  bind(sessionKey: string, lane: string, ports: DeferredInvocationLedgerPort): () => void {
     const key = jcs([sessionKey, lane])
     if (this.sessions.has(key)) throw new Error('Deferred invocation session is already bound')
     const queue = createDeferredInvocationQueue(sessionKey, lane, ports, async (source, signal) => {
@@ -324,20 +316,14 @@ export class DeferredInvocationsService {
       if (local) return local
       return this.resolver?.(source, sessionKey, lane, signal)
     })
-    const binding = { queue, isDispatcherIsolated }
-    this.sessions.set(key, binding)
+    this.sessions.set(key, queue)
     return () => {
-      if (this.sessions.get(key) === binding) this.sessions.delete(key)
+      if (this.sessions.get(key) === queue) this.sessions.delete(key)
     }
   }
-  /** Resolve before the loop can read or notify the queue, including after a driver restart. */
-  forDispatcher(sessionKey: string, lane: string): DeferredToolInvocationQueue | undefined {
-    const binding = this.sessions.get(jcs([sessionKey, lane]))
-    return binding?.isDispatcherIsolated?.() ? undefined : binding?.queue
-  }
-  /** The Host and producers retain access while a session is bound. */
+  /** Dispatcher view. A bound session queue remains readable after its producer unloads. */
   forSession(sessionKey: string, lane: string): DeferredDispatcherQueue | undefined {
-    return this.sessions.get(jcs([sessionKey, lane]))?.queue
+    return this.sessions.get(jcs([sessionKey, lane]))
   }
   /** Producer view. Each owner can read and move only the invocations it admitted. */
   ownerFacade(

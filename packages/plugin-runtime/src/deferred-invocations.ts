@@ -1,6 +1,7 @@
 import type {
   BindableKind,
   LoopContext,
+  LoopEffectStatus,
   LoopFactory,
   LoopServiceReader,
   LoopStepOutcome,
@@ -49,19 +50,18 @@ export async function drainDeferredToolInvocations(
   if (call.sessionKey !== ctx.sessionKey || call.lane !== ctx.lane)
     throw new Error('Deferred invocation belongs to another session or lane')
   let continuation = ctx.turn.continuation()
-  // An explicit continuation can settle the tool before the dispatcher sees its receipt.
-  let idleEffect = continuation ? undefined : await ctx.effects.status(call.id)
-  if (!continuation && previous.approvalId && idleEffect?.status !== 'responded') {
-    // Approval rejection can settle the original receipt without reopening a turn.
-    const resumed = await ctx.input.resumeParked()
-    if (resumed === 'waiting' || resumed === false)
-      return { outcome: 'parked', phase: 'deferred-tool-approval', reason: 'parked' }
+  let idleEffect: LoopEffectStatus | undefined
+  if (!continuation) {
+    const resumed = previous.approvalId ? await ctx.input.resumeParked() : undefined
     continuation = ctx.turn.continuation()
-    idleEffect = continuation ? undefined : await ctx.effects.status(call.id)
-  }
-  if (!continuation && idleEffect?.status !== 'responded') {
-    if (receiptPending(previous) && !previous.approvalId) await queue.enqueue(call, signal)
-    return null
+    if (!continuation && resumed !== 'waiting') idleEffect = await ctx.effects.status(call.id)
+    // The ordinary continuation can already have committed a response before queue settlement failed.
+    if (resumed === 'waiting' || (resumed === false && idleEffect?.status !== 'responded'))
+      return { outcome: 'parked', phase: 'deferred-tool-approval', reason: 'parked' }
+    if (!continuation && idleEffect?.status !== 'responded') {
+      if (receiptPending(previous) && !previous.approvalId) await queue.enqueue(call, signal)
+      return null
+    }
   }
   if (ctx.turn.cancelled() || signal.aborted) return null
   if (previous.state === 'queued' && continuation !== 'model' && continuation !== 'failure') return null
