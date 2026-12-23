@@ -190,6 +190,9 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
       if (detail.profile === o.profile.name) notices.emit('decisions_changed', { detail })
     },
     onResourceStatus: (input) => resourceAdapters?.observeMcpStatus(input),
+    ...(localResourceStore
+      ? { mcpObservationBoot: () => localResourceStore.mcp.workerObservations.boot(o.profile.name) }
+      : {}),
     onRuntimeLog: (record) => o.audit?.(record),
     onLog: (input) => o.audit?.({ kind: 'worker.log', ...input }),
     onLifecycle: (phase, id) =>

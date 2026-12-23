@@ -26,12 +26,12 @@ import {
 } from '@agnes/resource-control-worker'
 import { explicitTurnTools, turnCatalogEvidence } from './explicit-turn-tools.js'
 import { sessionFileUpload } from './file-upload.js'
-import type { SessionCommandFrame, WorkerCommandFrame } from './frames.js'
+import type { McpObservationTicket, SessionCommandFrame, WorkerCommandFrame } from './frames.js'
 import { migrateSessionGeneration } from './generation-migration.js'
 import { GRANT_COMMANDS, grantCommand } from './grant-commands.js'
 import { deliverSessionSystemInput } from './handoff-input.js'
 import { projectSessionHistory } from './history-read-access.js'
-import type { McpRowRuntime } from './mcp-row-runtime.js'
+import type { McpRowChange, McpRowRuntime } from './mcp-row-runtime.js'
 import { noticeConnectingMcp } from './mcp-turn-notice.js'
 import { selectSessionModel } from './model-selection.js'
 import { deliverBoundSystemInput, isProfileCommand, profileServiceCommand } from './profile-commands.js'
@@ -86,6 +86,7 @@ export type WorkerResourceSlot = {
   /** The session worker's MCP supply: one Host row per server in the snapshot (stage 2b step 3).
    *  Set once by `runWorker` after Host assembly; absent in workers that host no sessions. */
   mcpRows?: McpRowRuntime
+  mcpChanges?: Map<string, McpRowChange>
   /** One-shot hint for a control-only update; unknown notices and failed reloads use a full scan. */
   skillControlRevision?: string | undefined
   /** Count of `resource.stale` notices received so far. Only `case 'resource.stale':` writes it. */
@@ -149,7 +150,8 @@ async function reloadIfStale(
   if (slot.staleMarks <= slot.reloadedMarks) return
   let flight = slot.reloadInFlight
   if (!flight) {
-    flight = { observed: slot.staleMarks, promise: reloadWorkerResources(o) }
+    const changes = slot.mcpChanges ? new Map(slot.mcpChanges) : undefined
+    flight = { observed: slot.staleMarks, promise: reloadWorkerResources(o, changes) }
     slot.reloadInFlight = flight
   }
   try {
@@ -670,11 +672,10 @@ export async function handleCommand(
  * manager: MCP rows are independent of it. Staleness stays set so every later turn retries — so
  * skipping the close would leak one generation per retried turn.
  */
-async function reloadWorkerResources(o: {
-  host: Host
-  resources?: WorkerResourceSlot
-  workerResourcesInput?: WorkerResourceBootstrapInput
-}): Promise<boolean> {
+async function reloadWorkerResources(
+  o: Pick<CommandOptions, 'host' | 'resources' | 'workerResourcesInput'>,
+  changes?: ReadonlyMap<string, McpRowChange>,
+): Promise<boolean> {
   const slot = o.resources
   if (!slot || !o.workerResourcesInput) return false
   const previous = slot.generation
@@ -690,7 +691,7 @@ async function reloadWorkerResources(o: {
     })
     if (previous && next) next.runtime.skills.shareRuntimeFrom(previous.runtime.skills)
     mcpPending = !!slot.mcpRows
-    await slot.mcpRows?.apply(next?.mcpEntries ?? [])
+    await slot.mcpRows?.apply(next?.mcpEntries ?? [], changes ? { changes } : undefined)
     mcpPending = false
     await refreshSkills(o.host, next?.skillResources)
   } catch (error) {
@@ -746,27 +747,28 @@ export async function applyMcpRowChange(
   o: { host: Host; resources?: WorkerResourceSlot; workerResourcesInput?: WorkerResourceBootstrapInput },
   serverId: string,
   reconnect: boolean,
+  ticket?: McpObservationTicket,
 ): Promise<McpStatus | undefined> {
   const deadline = Date.now() + 20_000
   const slot = o.resources
-  if (reconnect) slot?.mcpRows?.reconnect(serverId)
+  if (reconnect && !ticket) slot?.mcpRows?.reconnect(serverId)
+  const change = ticket ? { ticket, reconnect } : undefined
+  if (slot && change) slot.mcpChanges ??= new Map()
+  if (change) slot?.mcpChanges?.set(serverId, change)
   const mark = slot ? ++slot.staleMarks : 0
   const ac = new AbortController()
   // An admission that finds a reload already claimed joins that batch and leaves any newer mark to
   // the next run. This caller reads a status back, so that status must come from a generation that
   // includes its own mark. An idle preparation is often the batch it joins, so ask again; the
   // bound keeps a reload that keeps failing from holding the caller forever.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const release = await admitResourceRun(
-      {
-        host: o.host,
-        ...(o.resources ? { resources: o.resources } : {}),
-        ...(o.workerResourcesInput ? { workerResourcesInput: o.workerResourcesInput } : {}),
-      },
-      ac.signal,
-    )
-    release?.()
-    if (!slot || slot.reloadedMarks >= mark) break
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const release = await admitResourceRun(o, ac.signal)
+      release?.()
+      if (!slot || slot.reloadedMarks >= mark) break
+    }
+  } finally {
+    if (change && slot?.mcpChanges?.get(serverId) === change) slot.mcpChanges.delete(serverId)
   }
   return slot?.mcpRows?.waitForStatus(serverId, Math.max(0, deadline - Date.now()), ac.signal)
 }

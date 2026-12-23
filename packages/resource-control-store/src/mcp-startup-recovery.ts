@@ -20,7 +20,10 @@ export class McpStartupRecovery {
   private generation = 0
   private readonly batches = new Map<string, Batch>()
 
-  constructor(private readonly journal: McpJournalStore) {}
+  constructor(
+    private readonly journal: McpJournalStore,
+    private readonly replyIsCurrent: (signal: AbortSignal) => boolean,
+  ) {}
 
   nextGeneration(): number {
     return ++this.generation
@@ -116,6 +119,8 @@ export class McpStartupRecovery {
               ? { ...journal, servers: { ...journal.servers, [serverId]: observedRow(row, observed) } }
               : journal,
             result: undefined,
+            canCommit: () =>
+              started.adapter === getAdapter() && this.replyIsCurrent(request.controller.signal),
           }
         })
       } catch {

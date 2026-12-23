@@ -32,16 +32,19 @@ type McpRowObservation = Readonly<{
 
 type Attempt = { ready: Promise<unknown>; deadline: number; cancel(): void; tracked?: boolean }
 type Installation = {
-  mount: McpRowMount
-  plan: RowPlan
+  readonly mount: McpRowMount
+  readonly plan: RowPlan
+  readonly observationId: string | undefined
   first?: McpRowObservation
   latest?: McpRowObservation
   published?: McpRowObservation
   attempt?: Attempt
 }
 type RowPlan = {
-  revision: string
-  epoch: number | undefined
+  readonly revision: string
+  readonly epoch: number | undefined
+  readonly observationId: string | undefined
+  confirmed: boolean
   installations: Set<Installation>
 }
 type Publication = {
@@ -58,7 +61,7 @@ export function createMcpRowInstallations(
   initialCatalogs: McpInitialCatalogs,
   cap: number,
   observe: (mount: McpRowMount, event: ConnectionStatusEvent) => McpRowObservation,
-  report: (serverId: string, observation: McpRowObservation) => void,
+  report: (installation: Installation, observation: McpRowObservation, isCurrent: () => boolean) => void,
   notify: () => void,
 ) {
   let requested = new Map<string, RowPlan>()
@@ -71,10 +74,14 @@ export function createMcpRowInstallations(
   }
   const publish = (installation: Installation, observation: McpRowObservation) => {
     installation.published = observation
-    report(installation.mount.serverId, observation)
+    report(
+      installation,
+      observation,
+      () => !installation.mount.signal.aborted && selected.get(installation.mount.serverId) === installation,
+    )
   }
   const newest = (plan: RowPlan | undefined) => plan && [...plan.installations].at(-1)
-  const sync = (serverId: string) => {
+  const sync = (serverId: string, justConfirmed = false) => {
     const plan = admitted.get(serverId)
     const next = newest(plan)
     const previous = selected.get(serverId)
@@ -83,7 +90,7 @@ export function createMcpRowInstallations(
       const first = next.first
       delete next.first
       if (first && first !== next.latest) publish(next, first)
-      if (previous !== next || next.published !== next.latest) publish(next, next.latest)
+      if (justConfirmed || previous !== next || next.published !== next.latest) publish(next, next.latest)
     } else if (previous) {
       selected.delete(serverId)
       notify()
@@ -100,7 +107,7 @@ export function createMcpRowInstallations(
   function mountObserver(plan: RowPlan): ObserveMcpRowMount {
     return (mount) => {
       const { serverId, signal } = mount
-      const installation: Installation = { mount, plan }
+      const installation: Installation = { mount, plan, observationId: plan.observationId }
       const pending = () => publishing?.plans.get(serverId) === plan
       const eligible = () => !signal.aborted && (pending() || admitted.get(serverId) === plan)
       if (eligible()) {
@@ -161,10 +168,10 @@ export function createMcpRowInstallations(
       const publication: Publication = { plans: new Map(), started: new Set() }
       publishing = publication
       return {
-        row(serverId: string, revision: string, epoch: number | undefined) {
+        row(serverId: string, revision: string, epoch: number | undefined, observationId?: string) {
           const plan = [requested.get(serverId), admitted.get(serverId)].find(
             (item) => item?.revision === revision && item.epoch === epoch,
-          ) ?? { revision, epoch, installations: new Set<Installation>() }
+          ) ?? { revision, epoch, observationId, confirmed: false, installations: new Set<Installation>() }
           publication.plans.set(serverId, plan)
           return { ...(epoch === undefined ? {} : { epoch }), mount: mountObserver(plan) }
         },
@@ -178,10 +185,12 @@ export function createMcpRowInstallations(
             // A rejected publication can leave individual Host containers on the new row.
             // On refusal, keep only a plan with a surviving Host installation.
             const next = ok ? candidate : [candidate, previous].find((plan) => plan?.installations.size)
+            const justConfirmed = !!next && ok && !next.confirmed
+            if (justConfirmed) next.confirmed = true
             if (previous !== next) cancel(previous)
             if (next) admitted.set(serverId, next)
             else admitted.delete(serverId)
-            sync(serverId)
+            sync(serverId, justConfirmed && next.observationId !== undefined)
           }
           return [...publication.started].flatMap(({ mount, plan, attempt }) =>
             admitted.get(mount.serverId) === plan && !mount.signal.aborted && attempt ? [attempt.ready] : [],

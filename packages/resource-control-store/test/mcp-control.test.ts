@@ -755,6 +755,43 @@ describe('MCP durable resource control', () => {
       expect(await get()).toMatchObject({ authorizationStatus: 'pending' })
     })
 
+    it('recovers a legacy sign-out receipt whose authorization was still on disk', async () => {
+      const { store } = await signedInServer()
+      const path = join(directory, `${profile}.mcp.json`)
+      const before = JSON.parse(await readFile(path, 'utf8'))
+      const receipt = (await store.call(
+        '_agnes/v1/mcp.servers.oauth.signOut',
+        { profile, serverId: oauth.serverId, commandId: 'legacy-sign-out' },
+        authority,
+      )) as { operationId: string }
+      const admitted = JSON.parse(await readFile(path, 'utf8'))
+      await writeFile(path, JSON.stringify({ ...admitted, servers: before.servers }))
+      const params = { profile, serverId: oauth.serverId }
+      const resumed = new McpResourceStore(directory, scope, {
+        ...startupAdapter(async ({ serverId }) => ({ status: ready(serverId) })),
+        signOut: async ({ serverId }) => {
+          expect(await resumed.call('_agnes/v1/mcp.servers.oauth.status', params, authority)).toMatchObject({
+            authorizationStatus: 'pending',
+          })
+          return { status: unavailable(serverId) }
+        },
+      })
+      await resumed.recover()
+      expect(
+        await resumed.call(
+          '_agnes/v1/resources.operation.get',
+          {
+            profile,
+            operationId: receipt.operationId,
+          },
+          authority,
+        ),
+      ).toMatchObject({ state: 'succeeded' })
+      expect(await resumed.call('_agnes/v1/mcp.servers.oauth.status', params, authority)).toMatchObject({
+        authorizationStatus: 'pending',
+      })
+    })
+
     it('refuses to sign out a server that does not sign in with OAuth', async () => {
       directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-sign-out-'))
       const store = new McpResourceStore(directory, scope, {

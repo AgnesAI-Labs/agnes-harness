@@ -153,6 +153,7 @@ export type WorkerHello = {
   workspaceReadIfChanged?: true
   sessionWorkspaceChangesCancellation?: true
   workspaceChangeSummary?: true
+  mcpObservation?: string
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
   sessionUIPatchCancellation?: true
@@ -179,6 +180,11 @@ export function parseWorkerHello(value: unknown): WorkerHello {
     throw new Error('invalid worker hello')
   if (hello.workerKind === 'session' && hello.workerKey !== '@shared')
     throw new Error('invalid shared worker key')
+  if (
+    Object.hasOwn(hello, 'mcpObservation') &&
+    (hello.workerKind !== 'session' || !isMcpObservationId(hello.mcpObservation))
+  )
+    throw new Error('invalid MCP observation hello')
   if (
     Object.hasOwn(hello, 'sessionReferenceFolders') &&
     (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)
@@ -239,6 +245,10 @@ export function parseWorkerHello(value: unknown): WorkerHello {
   )
     throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello
+}
+
+export function requireFirstMcpHello(hello: WorkerHello, first: boolean): void {
+  if (hello.mcpObservation !== undefined && !first) throw new Error('duplicate MCP observation hello')
 }
 
 export type SessionOpenResult = {
@@ -309,7 +319,40 @@ export type LogFrame = {
   level: 'debug' | 'info' | 'warn' | 'error'
   message: string
 }
-export type ResourceStatusFrame = { kind: 'resourceStatus'; serverId: string; status: McpStatus }
+export type McpObservationTicket = Readonly<{ id: string; revision: string }>
+export type McpObservation = McpObservationTicket & Readonly<{ sequence: number }>
+export const MCP_OBSERVATION_ARG = '--mcp-observation-v1='
+
+export function isMcpObservationId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+}
+
+export function isMcpObservationTicket(value: unknown): value is McpObservationTicket {
+  const ticket = value as Partial<McpObservationTicket> | undefined
+  return (
+    !!ticket &&
+    isMcpObservationId(ticket.id) &&
+    typeof ticket.revision === 'string' &&
+    /^[a-f0-9]{64}$/.test(ticket.revision)
+  )
+}
+
+export function isMcpObservation(value: unknown): value is McpObservation {
+  const sequence = (value as Partial<McpObservation> | undefined)?.sequence
+  return (
+    isMcpObservationTicket(value) &&
+    typeof sequence === 'number' &&
+    Number.isSafeInteger(sequence) &&
+    sequence > 0
+  )
+}
+
+export type ResourceStatusFrame = {
+  kind: 'resourceStatus'
+  serverId: string
+  status: McpStatus
+  observation?: McpObservation
+}
 export type WorkerReplyFrame = {
   kind: 'reply'
   permissionEvidence?: import('@agnes/protocol').JsonValue[]

@@ -1,9 +1,10 @@
 import type { Duplex } from 'node:stream'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
-import type { DaemonNotice, EventEnvelope, McpStatus, RuntimeTargetArtifact } from '@agnes/protocol'
+import type { DaemonNotice, EventEnvelope, RuntimeTargetArtifact } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
 import type {
   RequestFrame,
+  ResourceStatusFrame,
   SessionCommandFrame,
   SessionMethod,
   SessionOpenResult,
@@ -11,7 +12,7 @@ import type {
   WorkerMethod,
   WorkerToSupervisor,
 } from './frames.js'
-import { parseWorkerHello } from './frames.js'
+import { parseWorkerHello, requireFirstMcpHello } from './frames.js'
 import { encodeFrame, JsonlDecoder } from './framing.js'
 import { managedSessionReplyError } from './managed-session-error.js'
 import { packageManageReplyError } from './package-manage-error.js'
@@ -205,6 +206,7 @@ export class WorkerLink {
   private readonly pending = new Map<string, PendingWorkerRequest>()
   private nextId = 1
   alive = true
+  mcpObservation: { invitation: string; bootIsCurrent: (serverId: string) => boolean } | undefined
   private admittedReferenceFolders: symbol | undefined
   private readonly sessionReads = new WorkerReadCancellation()
   private readonly historyReaders = new WorkerHistoryReaders()
@@ -275,7 +277,7 @@ export class WorkerLink {
       onEvent: (sessionKey: string, event: EventEnvelope) => void | Promise<void>
       onPreview?: (sessionKey: string, update: PreviewUpdate) => void
       onDecisionsChanged?: (detail: Extract<DaemonNotice, { kind: 'decisions_changed' }>['detail']) => void
-      onResourceStatus?: (serverId: string, status: McpStatus) => void
+      onResourceStatus?: (frame: ResourceStatusFrame) => void
       onRequest: (frame: RequestFrame, signal: AbortSignal) => Promise<unknown>
       onLog?: (
         sessionKey: string,
@@ -423,6 +425,7 @@ export class WorkerLink {
   private processFrame(frame: WorkerToSupervisor): void | Promise<void> {
     if (frame.kind === 'hello') {
       const hello = parseWorkerHello(frame)
+      requireFirstMcpHello(hello, this.resolveHello !== undefined)
       this.sessionReads.observe(frame, hello, this.resolveHello !== undefined)
       this.historyReaders.observeHello(frame, hello, this.resolveHello !== undefined)
       if (this.resolveHello) {
@@ -458,10 +461,7 @@ export class WorkerLink {
       })
       return
     }
-    if (frame.kind === 'resourceStatus') {
-      this.options.onResourceStatus?.(frame.serverId, frame.status)
-      return
-    }
+    if (frame.kind === 'resourceStatus') return this.options.onResourceStatus?.(frame)
     if (frame.kind === 'session.interrupted') {
       this.failSession(frame.sessionKey, new Error(frame.reason))
       return

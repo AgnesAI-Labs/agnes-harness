@@ -68,7 +68,6 @@ import { trimNativeHeap } from '@agnes/system-node'
 import { autoTitlePolicy } from './auto-title-policy.js'
 import {
   admitWorkerCommand,
-  applyMcpRowChange,
   handleServiceCommand,
   prepareIdleResources,
   removeWorkspaceSkill,
@@ -95,8 +94,8 @@ import {
   sessionIdleCloseMs,
   sessionScopedKey,
 } from './hosted-sessions.js'
+import { isMcpChange, mcpObservationInvitation, workerMcpChange } from './mcp-observation-wire.js'
 import { createMcpRowRuntime } from './mcp-row-runtime.js'
-import { signOutMcpRow } from './mcp-sign-out.js'
 import { frameFailure, installWorkerProcessGuards, sessionFailure } from './process-guards.js'
 import {
   createRuntimeTargetSlot,
@@ -151,6 +150,7 @@ export async function runWorker(
   io: {
     connect(path: string): Promise<Duplex>
     gate: NodeJS.ReadableStream | null
+    mcpObservation?: string
     /** The worker executable owns its process; embedders and tests keep their own handlers. */
     guardProcess?: boolean
   },
@@ -167,6 +167,7 @@ export async function runWorker(
   if (workerKind !== 'session' && workerKind !== 'service') throw new Error('invalid AGNES_WORKER_KIND')
   if (workerKind === 'session' && workerKey !== '@shared')
     throw new Error('session worker requires AGNES_WORKER_KEY=@shared')
+  const mcpObservation = workerKind === 'session' ? io.mcpObservation : undefined
   if (workerKind === 'service' && env.AGNES_RESOURCE_CONTROL !== '1')
     throw new Error('service workers are reserved for resource-control helpers')
   const resourceLifecycleWorker = workerKind === 'service' && env.AGNES_RESOURCE_CONTROL === '1'
@@ -469,7 +470,7 @@ export async function runWorker(
           })
         })()
   host = await assemble(hostCandidate)
-  const statusFrames = createMcpStatusFrameBuffer(send)
+  const statusFrames = createMcpStatusFrameBuffer(send, !!mcpObservation)
   // Mount the snapshot's MCP servers as rows before anything can open a session. A failed first apply
   // leaves Host without them and is owed exactly like a missed `resource.stale`: the next turn's
   // reload re-derives the rows and applies them again.
@@ -494,7 +495,10 @@ export async function runWorker(
     })
     resourceSlot.mcpRows = mcpRows
     try {
-      await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })
+      await mcpRows.apply(bootResources.mcpEntries, {
+        settleCatalogs: false,
+        ...(mcpObservation ? { bootObservation: mcpObservation } : {}),
+      })
     } catch (error) {
       console.error('agnes worker: MCP rows failed to mount, will retry on the next run:', error)
       resourceSlot.staleMarks++
@@ -572,9 +576,7 @@ export async function runWorker(
   // over the one manager that particular call created), so a stale reload that swaps in a new
   // generation needs this re-armed against the new manager, not just called once at startup.
   const forwardMcpStatus = (generation: WorkerResourceSlot['generation']): void => {
-    generation?.reportMcpStatus((status) =>
-      send({ kind: 'resourceStatus', serverId: status.serverId, status }),
-    )
+    generation?.reportMcpStatus((status) => statusFrames.report(status.serverId, status))
   }
   // What forwardMcpStatus is currently armed against, so a generation swap is re-armed exactly once
   // no matter how many concurrent dispatch() calls observe it. Compared against the slot's LIVE value
@@ -704,21 +706,14 @@ export async function runWorker(
             resourceIds?: unknown
             descriptor?: unknown
             validateOnly?: unknown
+            mcpObservation?: unknown
           }
-          if (command.method === 'resourceMcpApply' || command.method === 'resourceMcpReconnect') {
-            if (typeof p.serverId !== 'string') throw new TypeError('invalid MCP apply/reconnect request')
-            const status = await applyMcpRowChange(
+          if (isMcpChange(command.method))
+            return workerMcpChange(
               { host: requireHost(), resources: resourceSlot, workerResourcesInput },
-              p.serverId,
-              command.method === 'resourceMcpReconnect',
-            )
-            if (!status) throw new Error(`MCP server ${p.serverId} is not part of the current snapshot`)
-            return status
-          }
-          if (command.method === 'resourceMcpSignOut')
-            return signOutMcpRow(
-              { host: requireHost(), resources: resourceSlot, workerResourcesInput },
-              p.serverId,
+              command.method,
+              p,
+              !!mcpObservation,
             )
           if (command.method === 'resourceMcpTools') {
             if (typeof p.serverId !== 'string' || typeof p.expectedRevision !== 'string')
@@ -867,6 +862,7 @@ export async function runWorker(
     workerGeneration,
     profileHash: profile.hash,
     workerKind,
+    ...(mcpObservation ? { mcpObservation } : {}),
     ...(bootResources
       ? {
           resources: {
@@ -906,11 +902,13 @@ export function runWorkerExecutable(deps: WorkerHostDeps = {}): Promise<void> {
   const env = { ...process.env }
   const gateFd = Number(process.env.AGNES_GATE_FD ?? 3)
   const gate = Number.isInteger(gateFd) && gateFd >= 0 ? createReadStream('', { fd: gateFd }) : null
+  const mcpObservation = mcpObservationInvitation(process.argv.slice(2))
   return runWorker(
     env,
     {
       connect: (path) => connectSupervisor(path, env),
       gate,
+      ...(mcpObservation ? { mcpObservation } : {}),
       guardProcess: true,
     },
     deps,

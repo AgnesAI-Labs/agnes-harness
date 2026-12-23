@@ -160,12 +160,14 @@
     "includes": [
       "workerKind === 'session' ? { mcpRows: true }",
       "createMcpRowRuntime({",
-      "await mcpRows.apply(bootResources.mcpEntries, { settleCatalogs: false })"
+      "await mcpRows.apply(bootResources.mcpEntries, {",
+      "settleCatalogs: false",
+      "{ bootObservation: mcpObservation }"
     ]
   },
   {
     "path": "packages/worker-runtime/src/commands.ts",
-    "includes": ["await slot.mcpRows?.apply(next?.mcpEntries ?? [])"]
+    "includes": ["await slot.mcpRows?.apply(next?.mcpEntries ?? [], changes ? { changes } : undefined)"]
   },
   {
     "path": "packages/worker-runtime/src/mcp-row-runtime.ts",

@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type {
-  McpLifecycleAdapter,
-  ResourceControlStore,
-  SkillCatalogAdapter,
+import type { McpStatus, ResourceControlMethodName } from '@agnes/protocol'
+import {
+  createResourceControlStore,
+  type McpLifecycleAdapter,
+  RESOURCE_ALL_PERMISSIONS,
+  type ResourceControlStore,
+  type SkillCatalogAdapter,
 } from '@agnes/resource-control-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ResourceAdapterOptions } from '../src/service-adapters.js'
@@ -19,6 +22,185 @@ afterEach(() => {
 })
 
 const REVISION = 'f'.repeat(64)
+
+it('publishes only confirmed same-revision MCP lifetimes through the shared adapter', async () => {
+  const { home } = snapshotFile()
+  const name = 'local-dev'
+  const profile = { name, hash: REVISION }
+  const store = createResourceControlStore({ directory: home, scope: { allowedProfiles: [name] } })
+  const serverId = 'srv'
+  const definition = {
+    serverId,
+    displayName: 'Server',
+    transport: { kind: 'http' as const, url: 'https://mcp.example.test/api' },
+    secretBinding: { kind: 'oauth' as const },
+  }
+  await store.seedLegacyPreset(name, [definition])
+  const [managed] = await store.mcp.workerManaged(name)
+  if (!managed) throw new Error('MCP server was not seeded')
+  const { revision } = managed
+  const invitation = '0'.repeat(32)
+  const bootIsCurrent = store.mcp.workerObservations.boot(name)
+  const authority = {
+    audience: 'admin' as const,
+    principalId: 'owner',
+    clientId: 'client',
+    permissions: RESOURCE_ALL_PERMISSIONS,
+  }
+  const ready = (catalog: string): McpStatus => ({
+    ...fakeMcpStatus(serverId),
+    observedRevision: revision,
+    catalogRevision: catalog.repeat(64),
+    toolCount: 1,
+  })
+  const lost: McpStatus = {
+    ...fakeMcpStatus(serverId, 'unavailable'),
+    lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT', message: 'Login required' },
+  }
+  const generation = { invitation, bootIsCurrent }
+  const observe = (status: McpStatus, id: string, sequence: number) =>
+    store.mcp.observeWorker(name, [status], () => link.alive, {
+      ...generation,
+      observation: { id, revision, sequence },
+    })
+  type Ticket = { id: string; revision: string }
+  let installed: Ticket = { id: invitation, revision }
+  let currentStatus = ready('a')
+  let refuse = false
+  let duringCommand: ((ticket: Ticket) => Promise<void>) | undefined
+  const link = {
+    hello: Promise.resolve({}),
+    alive: true,
+    close() {},
+    mcpObservation: generation,
+    async command(method: string, { mcpObservation }: { mcpObservation: Ticket }) {
+      expect(mcpObservation.revision).toBe(revision)
+      await duringCommand?.(mcpObservation)
+      if (!refuse) {
+        installed = mcpObservation
+        currentStatus = method === 'resourceMcpSignOut' ? lost : ready('b')
+      }
+      return { status: currentStatus, observation: { ...installed, sequence: refuse ? 8 : 2 } }
+    },
+  }
+  let activeLink: typeof link | undefined = link
+  installResourceServiceAdapters({
+    store,
+    pool: {
+      acquire: vi.fn(),
+      acquireSharedWorker: async () => activeLink ?? link,
+      isCurrentSharedWorker: (candidate: unknown) => candidate === activeLink,
+    },
+    profile,
+    refreshPackageSkills: async () => {},
+  })
+  const operation = async (method: ResourceControlMethodName, commandId: string) =>
+    (
+      (await store.mcp.call(method, { profile: name, serverId, commandId }, authority)) as {
+        operationId: string
+      }
+    ).operationId
+  const status = () => store.mcp.observedStatus(name, serverId)
+  const receipt = (operationId: string) =>
+    store.mcp.call('_agnes/v1/resources.operation.get', { profile: name, operationId }, authority)
+  const authorization = () =>
+    store.mcp.call('_agnes/v1/mcp.servers.oauth.status', { profile: name, serverId }, authority)
+  await observe(ready('a'), invitation, 1)
+  expect(await authorization()).toMatchObject({ authorizationStatus: 'authorized' })
+
+  const logout = await operation('_agnes/v1/mcp.servers.oauth.signOut', 'logout')
+  await observe(ready('d'), invitation, 20)
+  expect(await authorization()).toMatchObject({ authorizationStatus: 'pending' })
+  await store.mcp.driveOperation(name, logout)
+  await observe(ready('d'), installed.id, 3)
+  expect(await status()).toEqual(lost)
+
+  const login = await operation('_agnes/v1/mcp.servers.reconnect', 'login')
+  duringCommand = async (candidate) => {
+    await observe(lost, invitation, 21)
+    expect(await status()).toEqual(lost)
+    await observe(ready('c'), candidate.id, 3)
+    expect(await status()).toEqual(lost)
+  }
+  await store.mcp.driveOperation(name, login)
+  const signedIn = installed.id
+  expect(await status()).toEqual(ready('c'))
+  expect(await authorization()).toMatchObject({ authorizationStatus: 'authorized' })
+  expect(await operation('_agnes/v1/mcp.servers.reconnect', 'login')).toBe(login)
+  await observe(lost, invitation, 22)
+  await observe(ready('e'), signedIn, 4)
+  expect(await status()).toEqual(ready('e'))
+
+  refuse = true
+  currentStatus = ready('e')
+  duringCommand = undefined
+  const refused = await operation('_agnes/v1/mcp.servers.reconnect', 'refused')
+  await store.mcp.driveOperation(name, refused)
+  expect(await receipt(refused)).toMatchObject({ state: 'failed' })
+  expect(await status()).toEqual(ready('e'))
+  expect(await authorization()).toMatchObject({ authorizationStatus: 'authorized' })
+  await observe(ready('f'), signedIn, 9)
+  expect(await status()).toEqual(ready('f'))
+
+  const departing = await operation('_agnes/v1/mcp.servers.reconnect', 'departing')
+  refuse = false
+  duringCommand = async () => {
+    activeLink = undefined
+  }
+  await store.mcp.driveOperation(name, departing)
+  expect(link.alive).toBe(true)
+  expect(await status()).toEqual(ready('f'))
+  expect(await receipt(departing)).toMatchObject({ state: 'failed' })
+
+  const beforeDispatch = await operation('_agnes/v1/mcp.servers.reconnect', 'before-dispatch')
+  const dispatchedToRetiredLink = vi.fn(async () => {})
+  duringCommand = dispatchedToRetiredLink
+  await store.mcp.driveOperation(name, beforeDispatch)
+  expect(dispatchedToRetiredLink).not.toHaveBeenCalled()
+  expect(await receipt(beforeDispatch)).toMatchObject({ state: 'failed' })
+
+  activeLink = {
+    ...link,
+    mcpObservation: {
+      invitation: '1'.repeat(32),
+      bootIsCurrent: store.mcp.workerObservations.boot(name),
+    },
+  }
+  const replacement = await operation('_agnes/v1/mcp.servers.reconnect', 'replacement')
+  duringCommand = undefined
+  await store.mcp.driveOperation(name, replacement)
+  expect(await receipt(replacement)).toMatchObject({ state: 'succeeded' })
+  expect(await status()).toEqual(ready('b'))
+
+  let entered = () => {}
+  let continueReply = () => {}
+  const dispatched = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const wait = new Promise<void>((resolve) => {
+    continueReply = resolve
+  })
+  refuse = false
+  duringCommand = async () => {
+    entered()
+    await wait
+  }
+  const older = await operation('_agnes/v1/mcp.servers.reconnect', 'older')
+  const returning = store.mcp.driveOperation(name, older)
+  try {
+    await dispatched
+    const newer = await operation('_agnes/v1/mcp.servers.oauth.signOut', 'newer')
+    duringCommand = undefined
+    await store.mcp.driveOperation(name, newer)
+    continueReply()
+    await returning
+    expect(await status()).toEqual(lost)
+    expect(await authorization()).toMatchObject({ authorizationStatus: 'pending' })
+  } finally {
+    continueReply()
+    await returning
+  }
+})
 
 it('passes only validated path-free observations from an actual worker scan', async () => {
   const { store, capturedAdapters } = fakeStoreWith()
@@ -276,11 +458,12 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
   it('signOut sends resourceMcpSignOut and returns the status the worker left, with no error', async () => {
     const { store, capturedAdapters } = fakeStoreWith()
     const calls: Array<{ method: string; params: unknown }> = []
+    let reply = fakeMcpStatus('srv', 'unavailable')
     const acquireSharedWorker = vi.fn(async () => ({
       hello: Promise.resolve({}),
       command: async (method: string, params: unknown) => {
         calls.push({ method, params })
-        return fakeMcpStatus('srv', 'unavailable')
+        return reply
       },
       close: () => undefined,
       alive: true,
@@ -294,15 +477,18 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
     const signOut = capturedAdapters().mcp.signOut
     if (!signOut) throw new Error('the shared worker adapter has no signOut')
 
-    const result = await signOut({
+    const input = {
       profile: 'local-dev',
       serverId: 'srv',
       definition: {} as Parameters<McpLifecycleAdapter['reconnect']>[0]['definition'],
       signal: new AbortController().signal,
-    })
+    }
+    const result = await signOut(input)
 
     expect(calls).toEqual([{ method: 'resourceMcpSignOut', params: { serverId: 'srv' } }])
     expect(result).toEqual({ status: fakeMcpStatus('srv', 'unavailable') })
+    reply = fakeMcpStatus('srv')
+    await expect(signOut(input)).rejects.toThrow('MCP sign-out reply did not confirm a stopped connection')
   })
 
   it('tools reads the journal’s own observedRevision and pages the shared worker’s catalog for exactly that revision', async () => {
@@ -310,10 +496,13 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
     const { store, capturedAdapters } = fakeStoreWith({ observedStatus })
     const calls: Array<{ method: string; params: unknown }> = []
     const page = { serverId: 'srv', catalogRevision: 'c'.repeat(64), items: [] }
+    let current = true
+    let retireOnReply = false
     const acquireSharedWorker = vi.fn(async () => ({
       hello: Promise.resolve({}),
       command: async (method: string, params: unknown) => {
         calls.push({ method, params })
+        if (retireOnReply) current = false
         return page
       },
       close: () => undefined,
@@ -321,24 +510,27 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
     }))
     installResourceServiceAdapters({
       store,
-      pool: { acquire: vi.fn(), acquireSharedWorker } as unknown as FakePool,
+      pool: { acquire: vi.fn(), acquireSharedWorker, isCurrentSharedWorker: () => current },
       profile: { name: 'local-dev', hash: 'a'.repeat(64) },
       refreshPackageSkills: async () => undefined,
     })
     const adapters = capturedAdapters()
 
-    const result = await adapters.mcp.tools({
+    const input = {
       profile: 'local-dev',
       serverId: 'srv',
       cursor: '100',
       signal: new AbortController().signal,
-    })
+    }
+    const result = await adapters.mcp.tools(input)
 
     expect(observedStatus).toHaveBeenCalledWith('local-dev', 'srv')
     expect(calls).toEqual([
       { method: 'resourceMcpTools', params: { serverId: 'srv', expectedRevision: REVISION, cursor: '100' } },
     ])
     expect(result).toEqual(page)
+    retireOnReply = true
+    await expect(adapters.mcp.tools(input)).rejects.toThrow('shared session worker is unavailable')
   })
 
   it('tools refuses when the journal has no ready observation for this server, without ever asking the worker', async () => {

@@ -20,12 +20,15 @@ type ResourceLink = Readonly<{
   command(method: string, params: unknown, options: Readonly<{ timeoutMs: number }>): Promise<unknown>
   close(reason: string): void
   alive?: boolean
+  mcpObservation?: { invitation: string; bootIsCurrent: (serverId: string) => boolean } | undefined
 }>
 type ResourcePool = Readonly<{
   acquire(key: string, options: Readonly<Record<string, unknown>>): Promise<ResourceLink>
   /** The one process every enabled MCP server's row now lives in (single-resident-worker design):
    *  `reconcile`/`reconnect`/`tools` are commands to it, not a candidate this file acquires and owns. */
   acquireSharedWorker(): Promise<ResourceLink>
+  /** Checks admitted pool membership synchronously. Older adapters can supply socket liveness alone. */
+  isCurrentSharedWorker?(link: ResourceLink): boolean
 }>
 export type ResourceAdapterOptions = Readonly<{
   store: ResourceControlStore
@@ -46,6 +49,8 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     serverId: string
     status: McpStatus
     isCurrent: () => boolean
+    source?: NonNullable<Parameters<ResourceControlStore['mcp']['observeWorker']>[3]>
+    legacyBootIsCurrent?: (serverId: string) => boolean
   }): void
 } {
   const { store: localResourceStore, pool } = input
@@ -97,6 +102,12 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     if (signal.aborted) throw new DOMException('resource operation aborted', 'AbortError')
     return link
   }
+  const isCurrentSharedWorker = (link: ResourceLink) =>
+    link.alive !== false && (!pool.isCurrentSharedWorker || pool.isCurrentSharedWorker(link))
+  const assertCurrentMcpWorker = (link: ResourceLink, signal: AbortSignal): void => {
+    signal.throwIfAborted()
+    if (!isCurrentSharedWorker(link)) throw new Error('shared session worker is unavailable')
+  }
   /** Forces a server's row to remount and reconnect right now (design §3.3), through the same
    *  run-admission barrier a session turn's own reload uses - a turn in flight is let to finish
    *  before rows are replaced. `resourceMcpReconnect` additionally bumps a worker-local epoch so a
@@ -106,12 +117,47 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     serverId: string,
     method: 'resourceMcpApply' | 'resourceMcpReconnect' | 'resourceMcpSignOut',
     signal: AbortSignal,
-  ): Promise<McpStatus> => {
+  ): Promise<{ status: McpStatus; fallback: boolean }> => {
     const link = await sharedWorker(signal)
-    const raw = await link.command(method, { serverId }, { timeoutMs: 31_000 })
-    if (!validateResourceControlData('McpStatus', raw).ok)
+    assertCurrentMcpWorker(link, signal)
+    const isCurrent = () => isCurrentSharedWorker(link)
+    const invitation = link.mcpObservation
+    const witness = localResourceStore.mcp.workerObservations
+    const ticket = witness?.command(signal, isCurrent, invitation)
+    const raw = await link.command(
+      method,
+      {
+        serverId,
+        ...(invitation ? { mcpObservation: ticket ?? null } : {}),
+      },
+      { timeoutMs: 31_000 },
+    )
+    assertCurrentMcpWorker(link, signal)
+    const reply = invitation ? parseMcpReply(raw) : { status: raw, observation: undefined }
+    if (
+      !validateResourceControlData('McpStatus', reply.status).ok ||
+      (reply.status as McpStatus).serverId !== serverId
+    )
       throw new Error('invalid resource MCP status reply')
-    return raw as McpStatus
+    const status = reply.status as McpStatus
+    if (
+      method === 'resourceMcpSignOut' &&
+      status.connectionState !== 'unavailable' &&
+      status.connectionState !== 'disabled'
+    )
+      throw new Error('MCP sign-out reply did not confirm a stopped connection')
+    if (invitation) {
+      if (
+        !witness ||
+        (!reply.observation && status.connectionState === 'ready') ||
+        (reply.observation &&
+          status.observedRevision !== null &&
+          status.observedRevision !== reply.observation.revision)
+      )
+        throw new Error('MCP reply has no valid observation of the installed row')
+      witness.reply(signal, reply.observation)
+    }
+    return { status, fallback: !!invitation && !!ticket && ticket.id !== reply.observation?.id }
   }
   const observeMcpStatus: ReturnType<typeof installResourceServiceAdapters>['observeMcpStatus'] = (
     update,
@@ -122,7 +168,13 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     if (!validateResourceControlData('McpStatus', update.status).ok) return
     if (update.serverId !== update.status.serverId) return
     void localResourceStore.mcp
-      .observeWorker(o.profile.name, [update.status], update.isCurrent)
+      .observeWorker(
+        o.profile.name,
+        [update.status],
+        update.isCurrent,
+        update.source,
+        update.legacyBootIsCurrent,
+      )
       .catch(() => undefined)
   }
   const removeSkill = async (
@@ -356,7 +408,7 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
         if (profile !== o.profile.name) throw new Error('resource profile mismatch')
         // The daemon's own snapshot write (this profile's write-then-drive sequencing) already
         // landed before this runs; the shared worker re-reads it fresh, no definition to hand it.
-        const status = await applyRow(serverId, 'resourceMcpApply', signal)
+        const { status } = await applyRow(serverId, 'resourceMcpApply', signal)
         if (enabled && status.connectionState !== 'ready')
           return {
             status,
@@ -369,8 +421,8 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
       },
       reconnect: async ({ profile, serverId, signal }) => {
         if (profile !== o.profile.name) throw new Error('resource profile mismatch')
-        const status = await applyRow(serverId, 'resourceMcpReconnect', signal)
-        if (status.connectionState !== 'ready')
+        const { status, fallback } = await applyRow(serverId, 'resourceMcpReconnect', signal)
+        if (fallback || status.connectionState !== 'ready')
           return {
             status,
             error: status.lastSafeError ?? {
@@ -384,7 +436,8 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
       // outcome, not a failure.
       signOut: async ({ profile, serverId, signal }) => {
         if (profile !== o.profile.name) throw new Error('resource profile mismatch')
-        return { status: await applyRow(serverId, 'resourceMcpSignOut', signal) }
+        const { status } = await applyRow(serverId, 'resourceMcpSignOut', signal)
+        return { status }
       },
       test: async ({ profile, serverId, definition, signal }) => {
         if (profile !== o.profile.name) throw new Error('resource profile mismatch')
@@ -422,11 +475,13 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
         if (observed?.connectionState !== 'ready' || !expectedRevision)
           throw new Error('resource MCP catalog has no ready active generation')
         const link = await sharedWorker(signal)
+        assertCurrentMcpWorker(link, signal)
         const raw = await link.command(
           'resourceMcpTools',
           { serverId, expectedRevision, ...(cursor ? { cursor } : {}) },
           { timeoutMs: 31_000 },
         )
+        assertCurrentMcpWorker(link, signal)
         if (!validateResourceControlData('McpToolCatalogPage', raw).ok)
           throw new Error('invalid resource MCP catalog reply')
         return raw as McpToolCatalogPage
@@ -434,4 +489,27 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
     },
   })
   return { observeMcpStatus }
+}
+
+type McpReply = {
+  status?: unknown
+  observation?: { id: string; revision: string; sequence: number } | null
+}
+
+function parseMcpReply(raw: unknown) {
+  const reply = raw as McpReply | undefined
+  if (!reply || !Object.hasOwn(reply, 'observation')) throw new Error('missing MCP observation reply')
+  const { observation } = reply
+  if (
+    observation !== null &&
+    (!observation ||
+      typeof observation.id !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(observation.id) ||
+      typeof observation.revision !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(observation.revision) ||
+      !Number.isSafeInteger(observation.sequence) ||
+      observation.sequence < 1)
+  )
+    throw new Error('invalid MCP observation reply')
+  return { status: reply.status, observation: observation ?? undefined }
 }

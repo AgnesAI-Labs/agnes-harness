@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,7 @@ import { mcpStablePrefix } from '@agnes/base'
 import type { Host } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CommandFrame, ReplyFrame } from '../src/frames.js'
+import type { CommandFrame, ReplyFrame, ResourceStatusFrame } from '../src/frames.js'
 import { encodeFrame, JsonlDecoder } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
 import { approvedMcpDefinition } from './mcp-review-fixture.js'
@@ -584,7 +584,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     expect(removeEvents[0]).toMatch(/^extension\.revoked agnes\/mcp-b-[0-9a-f]{8}$/)
   }, 60_000)
 
-  it('publishes rows and opens a session while an unrelated catalog is still held', async () => {
+  async function checkHeldCatalog(mode: string) {
     const root = await mkdtemp(join(tmpdir(), 'wre2e-held-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     let releaseCatalog = () => {}
@@ -655,6 +655,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     )
     let capturedHost: Host | undefined
     const { link, fromWorker } = fakeLink()
+    const invitation = mode === 'negotiated supervisor' ? 'b'.repeat(32) : undefined
     cleanup.push(async () => {
       link.removeAllListeners()
       link.destroy()
@@ -677,7 +678,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
           localDaemon: true,
         }),
       },
-      { connect: async () => link, gate: null },
+      { connect: async () => link, gate: null, ...(invitation ? { mcpObservation: invitation } : {}) },
       {
         buildHost: async (_profile, _prompter, resources) => {
           const { host } = await createTestHost({
@@ -697,6 +698,25 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
         expect(fromWorker).toContainEqual(expect.objectContaining({ kind: 'hello', workerKey: '@shared' })),
       { timeout: 3_000, interval: 20 },
     )
+    const helloIndex = fromWorker.findIndex((frame) => (frame as { kind: string }).kind === 'hello')
+    const observations = () =>
+      fromWorker.filter(
+        (frame): frame is ResourceStatusFrame => (frame as ResourceStatusFrame).kind === 'resourceStatus',
+      )
+    const first = observations()[0]
+    expect(fromWorker.indexOf(first)).toBeGreaterThan(helloIndex)
+    expect(first?.status).toMatchObject({
+      serverId: 'a',
+      connectionState: 'connecting',
+      observedRevision: null,
+    })
+    if (invitation) {
+      expect(fromWorker[helloIndex]).toHaveProperty('mcpObservation', invitation)
+      expect(first?.observation).toMatchObject({ id: invitation, revision: 'a'.repeat(64) })
+    } else {
+      expect(fromWorker[helloIndex]).not.toHaveProperty('mcpObservation')
+      expect(first).not.toHaveProperty('observation')
+    }
     const canonicalRoot = await realpath(root)
     link.push(
       encodeFrame({
@@ -733,5 +753,51 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       timeout: 10_000,
       interval: 20,
     })
-  }, 20_000)
+    const apply = async (requestId: string, params: unknown) => {
+      link.push(encodeFrame({ kind: 'command', requestId, method: 'resourceMcpApply', params }))
+      return waitForReply(fromWorker, requestId)
+    }
+    const legacy = await apply('mcp:legacy', { serverId: 'a' })
+    if (!invitation) {
+      expect(legacy.error).toBeUndefined()
+      expect(legacy.result).toMatchObject({ connectionState: 'ready', serverId: 'a' })
+      expect(legacy.result).not.toHaveProperty('observation')
+      return
+    }
+    expect(legacy.error).toBeDefined()
+    const revision = 'a'.repeat(64)
+    const original = JSON.parse(await readFile(snapshotPath, 'utf8'))
+    await writeFile(
+      snapshotPath,
+      JSON.stringify({
+        ...original,
+        mcp: [{ ...original.mcp[0], desired: 'disabled' }],
+      }),
+    )
+    const closed = { id: 'c'.repeat(32), revision }
+    const off = await apply('mcp:off', { serverId: 'a', mcpObservation: closed })
+    expect(off.result).toMatchObject({ status: { connectionState: 'disabled' }, observation: closed })
+    expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeUndefined()
+    await writeFile(snapshotPath, JSON.stringify(original))
+    const opened = { id: 'd'.repeat(32), revision }
+    const on = await apply('mcp:on', { serverId: 'a', mcpObservation: opened })
+    expect(on.result).toMatchObject({
+      status: { connectionState: 'ready', observedRevision: revision },
+      observation: opened,
+    })
+    expect(observations()).toContainEqual(
+      expect.objectContaining({
+        status: expect.objectContaining({ connectionState: 'connecting', observedRevision: null }),
+        observation: expect.objectContaining(opened),
+      }),
+    )
+    const reload = await apply('mcp:reload', { serverId: 'a', mcpObservation: null })
+    expect(reload.result).toEqual(on.result)
+  }
+
+  it.each(['legacy supervisor', 'negotiated supervisor'])(
+    'publishes rows and opens a session while the catalog is held with a %s',
+    checkHeldCatalog,
+    20_000,
+  )
 })

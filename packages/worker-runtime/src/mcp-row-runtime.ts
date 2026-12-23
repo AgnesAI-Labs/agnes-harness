@@ -7,6 +7,7 @@ import {
   validateResourceControlData,
 } from '@agnes/protocol'
 import { McpOAuthNeedsReconnectError, mcpConnectionFailure } from '@agnes/resource-control-runtime'
+import type { McpObservationTicket } from './frames.js'
 import { withMcpCatalogReadScope } from './mcp-catalog-scope.js'
 import {
   createMcpInitialCatalogs,
@@ -20,6 +21,7 @@ import {
   type McpServerSnapshotEntry,
   mcpServerRowsFromDefinitions,
 } from './mcp-server-rows.js'
+import type { McpStatusEvidence } from './status-frame-buffer.js'
 
 /** The part of Host this runtime drives. Mounted rows are the catalog fact. */
 export type McpRowHost = Readonly<{
@@ -133,13 +135,18 @@ export type McpRowApplyResult = Readonly<{
 }>
 
 /** Keeps the tree's MCP rows equal to one resource snapshot's MCP entries. */
+export type McpRowChange = Readonly<{ ticket: McpObservationTicket; reconnect: boolean }>
+type McpApplyOptions = {
+  settleCatalogs?: boolean
+  bootObservation?: string
+  changes?: ReadonlyMap<string, McpRowChange>
+}
+
 export type McpRowRuntime = Readonly<{
-  apply(
-    entries: readonly McpServerSnapshotEntry[],
-    options?: { settleCatalogs?: boolean },
-  ): Promise<McpRowApplyResult>
+  apply(entries: readonly McpServerSnapshotEntry[], options?: McpApplyOptions): Promise<McpRowApplyResult>
   /** This server's current installation or snapshot skip status, if one is available. */
   status(serverId: string): McpStatus | undefined
+  evidence?(status: McpStatus): McpStatusEvidence | undefined
   /** Join first attempts still inside their original deadline. Named tools skip unrelated cold servers. */
   prepareTurn?(
     signal?: AbortSignal,
@@ -163,7 +170,7 @@ export type McpRowRuntime = Readonly<{
    *  Its status meanwhile reads as needing sign-in. That status is not passed to `onStatus`: the
    *  daemon records it from the sign-out's own reply, as a sign-out. A no-op for a server apply()
    *  has never seen. */
-  signOut(serverId: string): void
+  signOut(serverId: string, ticket?: McpObservationTicket): void
   /** Servers of the last applied snapshot whose first connection is still in progress: their tools
    *  are not registered yet, so a turn starting now runs without them. */
   connecting?(): readonly Readonly<{ serverId: string; displayName: string }>[]
@@ -201,14 +208,22 @@ export function createMcpRowRuntime(
     /** Every server's live `McpStatus` as it changes, including a skip's synthesized one (design
      *  §3.2) - the daemon's only source of MCP status once management-plane connections are gone.
      *  `apply()`'s own return also carries the settled-by-then value; this is for everything after. */
-    onStatus?(serverId: string, status: McpStatus): void
+    onStatus?(serverId: string, status: McpStatus, evidence?: McpStatusEvidence): void
   }>,
 ): McpRowRuntime {
   let owned: ReadonlySet<string> = new Set()
   const revisions = new Map<string, string>()
   const epochs = new Map<string, number>()
+  const requests = new Map<string, string>()
   const signedOut = new Map<string, ReadonlySet<string>>()
   const staticStatuses = new Map<string, McpStatus>()
+  const evidenceByStatus = new WeakMap<McpStatus, McpStatusEvidence>()
+  let sequence = 0
+  const capture = (status: McpStatus, id: string, revision: string, isCurrent: () => boolean) => {
+    const evidence = { observation: { id, revision, sequence: ++sequence }, isCurrent }
+    evidenceByStatus.set(status, evidence)
+    return evidence
+  }
   const statusChanged = new Set<() => void>()
   const notify = () => {
     for (const changed of statusChanged) changed()
@@ -222,9 +237,13 @@ export function createMcpRowRuntime(
       status: toMcpStatus(mount.serverId, mount.revision, event, mount.bindingKind),
       ...(event.state === 'ready' ? { tools: event.tools } : {}),
     }),
-    (serverId, observation) => {
+    ({ mount: { serverId, revision }, plan, observationId }, observation, isCurrent) => {
       staticStatuses.delete(serverId)
-      deps.onStatus?.(serverId, observation.status)
+      const evidence =
+        plan.confirmed && observationId
+          ? capture(observation.status, observationId, revision, isCurrent)
+          : undefined
+      deps.onStatus?.(serverId, observation.status, evidence)
       notify()
     },
     notify,
@@ -235,13 +254,21 @@ export function createMcpRowRuntime(
     apply: withMcpCatalogReadScope(
       async (
         entries: readonly McpServerSnapshotEntry[],
-        options?: { settleCatalogs?: boolean },
+        options?: McpApplyOptions,
       ): Promise<McpRowApplyResult> => {
         await deps.beforeApply?.(entries)
         const present = new Set<string>()
         for (const { definition, revision } of entries) {
-          present.add(definition.serverId)
-          revisions.set(definition.serverId, revision)
+          const { serverId } = definition
+          present.add(serverId)
+          revisions.set(serverId, revision)
+          const request = options?.changes?.get(serverId)
+          const change = request?.ticket
+          if (change?.revision === revision && requests.get(serverId) !== change.id) {
+            requests.set(serverId, change.id)
+            epochs.set(serverId, (epochs.get(serverId) ?? 0) + 1)
+            if (request?.reconnect) signedOut.delete(serverId)
+          }
         }
         // Disabled and untrusted entries are skipped for their own reason.
         const dropped = new Set(
@@ -261,9 +288,15 @@ export function createMcpRowRuntime(
         let skipped: McpServerRowsResult['skipped']
         try {
           const rowOptions = { startupCatalogWaitMs: cap }
-          mcpRowObservers.set(rowOptions, ({ definition, revision }) =>
-            publication.row(definition.serverId, revision, epochs.get(definition.serverId)),
-          )
+          mcpRowObservers.set(rowOptions, ({ definition: { serverId }, revision }) => {
+            const request = options?.changes?.get(serverId)?.ticket
+            return publication.row(
+              serverId,
+              revision,
+              epochs.get(serverId),
+              request?.revision === revision ? request.id : options?.bootObservation,
+            )
+          })
           const mounting = entries.filter(({ definition }) => !dropped.has(definition.serverId))
           const derived = mcpServerRowsFromDefinitions(mounting, deps.opener, rowOptions)
           skipped = derived.skipped
@@ -283,6 +316,7 @@ export function createMcpRowRuntime(
             if (present.has(serverId)) continue
             revisions.delete(serverId)
             epochs.delete(serverId)
+            requests.delete(serverId)
             signedOut.delete(serverId)
             staticStatuses.delete(serverId)
           }
@@ -297,6 +331,12 @@ export function createMcpRowRuntime(
           for (const { serverId, reason } of skipped)
             staticStatuses.set(serverId, statusForSkip(serverId, reason))
           for (const serverId of dropped) staticStatuses.set(serverId, statusForSignOut(serverId))
+          for (const [serverId, value] of staticStatuses) {
+            const revision = revisions.get(serverId)
+            const change = options?.changes?.get(serverId)?.ticket
+            if (revision && change?.revision === revision)
+              capture(value, change.id, revision, () => staticStatuses.get(serverId) === value)
+          }
           published = true
         } finally {
           started = publication.finish(published)
@@ -322,6 +362,10 @@ export function createMcpRowRuntime(
       await initialCatalogs.settle(signal, explicitTools, evidence)
     },
     status,
+    evidence(observed) {
+      const evidence = evidenceByStatus.get(observed)
+      return evidence?.isCurrent() ? evidence : undefined
+    },
     waitForStatus(serverId, timeoutMs = cap, signal) {
       if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'))
       const installation = installations.current(serverId)
@@ -345,8 +389,8 @@ export function createMcpRowRuntime(
         }
         const abort = () => finish(undefined, true)
         const timer = setTimeout(
-          () =>
-            finish({
+          () => {
+            const timeout: McpStatus = {
               ...observed,
               connectionState: 'unavailable',
               observedAt: observedAt(),
@@ -354,7 +398,11 @@ export function createMcpRowRuntime(
                 code: 'MCP_OBSERVATION_TIMEOUT',
                 message: 'MCP connection did not report its status before the deadline',
               },
-            }),
+            }
+            const evidence = evidenceByStatus.get(observed)
+            if (evidence) evidenceByStatus.set(timeout, evidence)
+            finish(timeout)
+          },
           Math.max(0, timeoutMs),
         )
         statusChanged.add(changed)
@@ -374,14 +422,17 @@ export function createMcpRowRuntime(
       epochs.set(serverId, (epochs.get(serverId) ?? 0) + 1)
       signedOut.delete(serverId)
     },
-    signOut(serverId) {
+    signOut(serverId, ticket) {
       const revision = revisions.get(serverId)
-      if (revision === undefined || signedOut.get(serverId)?.has(revision)) return
+      if (revision === undefined) return
       const mounted = installations.current(serverId)?.mount.revision
       signedOut.set(serverId, new Set(mounted === undefined ? [revision] : [revision, mounted]))
       // The stored sign-in is already gone. A failed unmount cannot make this authorization live.
       installations.revoke(serverId)
-      staticStatuses.set(serverId, statusForSignOut(serverId))
+      const value = statusForSignOut(serverId)
+      staticStatuses.set(serverId, value)
+      if (ticket?.revision === revision)
+        capture(value, ticket.id, revision, () => staticStatuses.get(serverId) === value)
       notify()
     },
     connecting: installations.connecting,

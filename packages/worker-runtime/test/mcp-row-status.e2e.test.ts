@@ -479,11 +479,18 @@ describe('MCP observations follow Host installations', () => {
       const old = mounts[1]
       if (!old) throw new Error('missing retained installation')
       const revision = update === 'same definition' ? 'r1' : 'r2'
-      if (update === 'same definition') runtime.reconnect('alpha')
+      const ticket = { id: '2'.repeat(32), revision }
       const release = blockNext()
       partial = true
-      await expect(runtime.apply([entry('alpha', revision)])).rejects.toThrow('E_COMPOSITION_PUBLICATION')
-      expect(runtime.status('alpha')?.connectionState).toBe('connecting')
+      await expect(
+        runtime.apply([entry('alpha', revision)], {
+          changes: new Map([['alpha', { ticket, reconnect: update === 'same definition' }]]),
+        }),
+      ).rejects.toThrow('E_COMPOSITION_PUBLICATION')
+      const partialStatus = runtime.status('alpha')
+      expect(partialStatus?.connectionState).toBe('connecting')
+      if (!partialStatus) throw new Error('missing partial publication status')
+      expect(runtime.evidence?.(partialStatus)).toBeUndefined()
       let settled = false
       const waiter = runtime.waitForStatus('alpha').then((status) => {
         settled = true
@@ -506,6 +513,9 @@ describe('MCP observations follow Host installations', () => {
       partial = false
       await runtime.apply([entry('alpha', revision)])
       expect(runtime.tools('alpha', revision)?.items.map((item) => item.name)).toEqual(['mount-4'])
+      const published = runtime.status('alpha')
+      if (!published) throw new Error('missing successful publication status')
+      expect(runtime.evidence?.(published)?.observation).toMatchObject(ticket)
     },
   )
 
@@ -622,17 +632,30 @@ describe('MCP observations follow Host installations', () => {
       const reports: McpStatus[] = []
       const runtime = createMcpRowRuntime({ host, opener, onStatus: (_id, status) => reports.push(status) })
       const definition = entry('alpha')
-      await runtime.apply([definition])
+      const boot = '1'.repeat(32)
+      await runtime.apply([definition], { bootObservation: boot })
       expect(runtime.tools('alpha', 'r1')?.items.map(({ name }) => name)).toEqual(['mount-1'])
+      const original = runtime.status('alpha')
+      if (!original) throw new Error('missing boot observation')
+      const evidence = runtime.evidence?.(original)
+      expect(evidence?.observation.id).toBe(boot)
       await runtime.apply(change === 'disable' ? [{ ...definition, desired: 'disabled' }] : [])
       expect(runtime.tools('alpha', 'r1')).toBeUndefined()
+      expect(evidence?.isCurrent()).toBe(false)
       expect(runtime.status('alpha')?.connectionState).toBe(change === 'disable' ? 'disabled' : undefined)
 
       const release = blockNext()
       reports.length = 0
-      await runtime.apply([definition], { settleCatalogs: false })
+      const ticket = { id: '2'.repeat(32), revision: definition.revision }
+      await runtime.apply([definition], {
+        settleCatalogs: false,
+        changes: new Map([['alpha', { ticket, reconnect: false }]]),
+      })
       await runtime.apply([{ ...definition }])
       expect(reports.map(({ connectionState }) => connectionState)).toEqual(['connecting'])
+      const connecting = reports[0]
+      if (!connecting) throw new Error('missing first report')
+      expect(runtime.evidence?.(connecting)?.observation).toMatchObject(ticket)
       const waiter = runtime.waitForStatus('alpha')
       release()
       await expect(waiter).resolves.toMatchObject({ connectionState: 'ready', observedRevision: 'r1' })

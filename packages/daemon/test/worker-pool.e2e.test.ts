@@ -16,6 +16,11 @@ import { LocalEndpoint } from '../src/local/endpoint.js'
 import { NoticeSink } from '../src/local/notice.js'
 import { CompositeTargetStore } from '../src/storage/composite-target-store.js'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
+import {
+  MCP_OBSERVATION_ARG,
+  type McpObservation,
+  type ResourceStatusFrame,
+} from '../src/supervisor/frames.js'
 import { encodeFrame, JsonlDecoder } from '../src/supervisor/framing.js'
 import { mediaCredentialDeleted } from '../src/supervisor/media-credentials.js'
 import { CompositeRuntimeDelivery } from '../src/supervisor/publication/composite-runtime-delivery.js'
@@ -64,13 +69,19 @@ function erroredChild(): FakeChild {
 }
 
 describe('WorkerPool', () => {
-  it('delivers buffered MCP status in order only after the shared link is admitted', async () => {
-    const updates: { status: McpStatus; isCurrent: () => boolean }[] = []
+  async function checkMcpAdmission(mode: string) {
+    let now = 0
+    const updates: {
+      status: McpStatus
+      isCurrent: () => boolean
+      source?: { observation: McpObservation }
+    }[] = []
     const workers: {
       child: FakeChild
       side: ReturnType<typeof duplexPair>[number]
       hello: { token: string | undefined; workerGeneration: number }
       requestIds: string[]
+      invitation: string
     }[] = []
     const pool = new WorkerPool({
       workerEntry: 'unused',
@@ -83,7 +94,7 @@ describe('WorkerPool', () => {
       },
       profile: { name: 'p', hash: 'h1' } as never,
       profileFile: '/unused/profile.json',
-      spawn: ((_command: string, _args: readonly string[], { env }: { env: NodeJS.ProcessEnv }) => {
+      spawn: ((_command: string, args: readonly string[], { env }: { env: NodeJS.ProcessEnv }) => {
         const child = erroredChild()
         const [daemon, side] = duplexPair()
         const decoder = new JsonlDecoder()
@@ -97,21 +108,24 @@ describe('WorkerPool', () => {
           child,
           side,
           requestIds,
+          invitation:
+            args.find((arg) => arg.startsWith(MCP_OBSERVATION_ARG))?.slice(MCP_OBSERVATION_ARG.length) ?? '',
           hello: { token: env.AGNES_WORKER_TOKEN, workerGeneration: Number(env.AGNES_WORKER_GENERATION) },
         })
         return child
       }) as unknown as typeof nodeSpawn,
-      clock: () => 0,
+      clock: () => now,
       onEvent: () => undefined,
       onRequest: async () => undefined,
       onResourceStatus: (update) => updates.push(update),
+      mcpObservationBoot: () => () => true,
       notices: { emit() {} },
     })
     pool.setLinkInitializer(async ({ link }) => {
       await link.command('resourceMcpApply', { serverId: 'fixture' }, { timeoutMs: 1_000 })
     })
-    const statusFrame = (catalog: string) =>
-      encodeFrame({
+    const statusFrame = (catalog: string, invitation?: string) => {
+      const frame: ResourceStatusFrame = {
         kind: 'resourceStatus',
         serverId: 'fixture',
         status: {
@@ -122,16 +136,21 @@ describe('WorkerPool', () => {
           toolCount: 1,
           observedAt: '2026-01-01T00:00:00.000Z',
         },
-      })
-    const boot = async (index: number, generationOffset = 0) => {
+        ...(invitation ? { observation: { id: invitation, revision: 'a'.repeat(64), sequence: 1 } } : {}),
+      }
+      return encodeFrame(frame)
+    }
+    const boot = async (index: number, generationOffset = 0, badInvitation = false) => {
       const acquiring = pool.acquireSharedWorker()
       void acquiring.catch(() => undefined)
       await vi.waitFor(() => expect(workers).toHaveLength(index + 1))
       const worker = workers[index]
       if (!worker) throw new Error('expected worker connection')
+      expect(worker.invitation).toMatch(/^[a-f0-9]{32}$/)
+      const confirmed = mode === 'negotiated' ? worker.invitation : undefined
       worker.side.write(
         Buffer.concat([
-          statusFrame('0'),
+          statusFrame('0', confirmed),
           encodeFrame({
             kind: 'hello',
             ...worker.hello,
@@ -139,48 +158,72 @@ describe('WorkerPool', () => {
             workerKey: '@shared',
             workerKind: 'session',
             profileHash: 'h1',
+            ...(confirmed ? { mcpObservation: badInvitation ? '0'.repeat(32) : confirmed } : {}),
             resources: { snapshotRevision: 'b'.repeat(64), skills: [], mcp: [] },
           }),
-          statusFrame('c'),
-          statusFrame('d'),
+          statusFrame('1', confirmed ? undefined : worker.invitation),
+          statusFrame('c', confirmed),
+          statusFrame('d', confirmed),
         ]),
       )
-      return { ...worker, acquiring }
+      return { ...worker, acquiring, confirmed }
     }
     const admit = async (worker: Awaited<ReturnType<typeof boot>>) => {
       await vi.waitFor(() => expect(worker.requestIds).toHaveLength(1))
       worker.side.write(encodeFrame({ kind: 'reply', requestId: worker.requestIds[0], result: null }))
-      await worker.acquiring
+      const link = await worker.acquiring
+      expect(link.mcpObservation?.invitation).toBe(worker.confirmed)
+      expect(pool.isCurrentSharedWorker(link)).toBe(true)
+      return link
     }
     try {
       const wrongGeneration = await boot(0, 1)
       await expect(wrongGeneration.acquiring).rejects.toThrow('worker generation mismatch')
       expect(updates).toEqual([])
 
-      const first = await boot(1)
+      let index = 1
+      if (mode === 'negotiated') {
+        const mismatch = await boot(index++, 0, true)
+        await expect(mismatch.acquiring).rejects.toThrow('MCP observation handshake mismatch')
+        expect(updates).toEqual([])
+      }
+      const first = await boot(index++)
       await vi.waitFor(() => expect(first.requestIds).toHaveLength(1))
       expect(updates).toEqual([])
-      await admit(first)
-      first.side.write(statusFrame('e'))
+      const firstLink = await admit(first)
+      first.side.write(statusFrame('e', first.confirmed))
       await vi.waitFor(() =>
         expect(updates.map(({ status }) => status.catalogRevision)).toEqual(
           ['c', 'd', 'e'].map((value) => value.repeat(64)),
         ),
       )
       expect(updates.every(({ isCurrent }) => isCurrent())).toBe(true)
+      expect(updates.map((update) => update.source?.observation.id)).toEqual(Array(3).fill(first.confirmed))
 
-      first.side.write(statusFrame('f'))
-      expect(pool.retireSharedWorkerNow()).toBe(true)
+      first.side.write(statusFrame('f', first.confirmed))
       Object.assign(first.child, { exitCode: 0 })
       first.child.emit('exit', 0, null)
-      const next = await boot(2)
-      await admit(next)
+      expect(firstLink.alive).toBe(true)
+      expect(pool.isCurrentSharedWorker(firstLink)).toBe(false)
+      now += 1_000
+      const next = await boot(index)
+      const nextLink = await admit(next)
       expect(updates.map(({ isCurrent }) => isCurrent())).toEqual([false, false, false, true, true])
+      expect(next.invitation).not.toBe(first.invitation)
+      expect(pool.isCurrentSharedWorker(firstLink)).toBe(false)
+      pool.killAll()
+      expect(nextLink.alive).toBe(true)
+      expect(pool.isCurrentSharedWorker(nextLink)).toBe(false)
     } finally {
       pool.killAll()
       for (const { side } of workers) side.destroy()
     }
-  })
+  }
+
+  it.each(['legacy', 'negotiated'])(
+    'admits %s MCP status in order on the current shared link',
+    checkMcpAdmission,
+  )
 
   it('accepts a preview only from the link that carries the session channel', () => {
     const pool = new WorkerPool({
