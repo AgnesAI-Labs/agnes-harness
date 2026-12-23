@@ -48,11 +48,6 @@ import { preparedStatement } from './prepared-statements.js'
 import { assertOwnedSql, confineToOwnFile } from './sql-guard.js'
 import { sqliteContext } from './sqlite-context.js'
 import { syncCheckpointsToMedium } from './sqlite-durability.js'
-import {
-  bindExplicitContinuationReader,
-  readExplicitContinuation,
-  type SnapshotReader,
-} from './sqlite-explicit-continuation.js'
 import { guardedTransaction, ownerConnections, recoverableLedger } from './sqlite-guard.js'
 import { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import { bindSqliteHistoryReader } from './sqlite-history-rows.js'
@@ -165,16 +160,15 @@ export function createSqliteStorage(opts: {
   })
   const owned = ownerConnections()
   const grants = { active: new Map<string, string>(), idle: randomUUID() }
-  const { storage, artifactHistoryStamp, inspectExplicitContinuation } = recoverableLedger(
+  const { storage, artifactHistoryStamp } = recoverableLedger(
     opts.file,
     (db, retire) => ({
-      ...openSqliteStorage(db, opts, owned, retire, grants),
+      storage: openSqliteStorage(db, opts, owned, retire, grants),
       readHistoryMarker: sqliteHistoryReadMarker(db),
     }),
     owned.close,
   )
   artifactHistoryStamps.set(storage, artifactHistoryStamp)
-  bindExplicitContinuationReader(storage, inspectExplicitContinuation)
   const openOnce = storage.open
   storage.open = async (key, claim) => {
     for (let attempt = 0; ; attempt++) {
@@ -196,7 +190,7 @@ function openSqliteStorage(
   owned: ReturnType<typeof ownerConnections>,
   retire: (error: unknown) => void,
   grants: Parameters<typeof writerLeases>[2],
-): { storage: SqliteStorage; readExplicitContinuation: SnapshotReader } {
+): SqliteStorage {
   const tablesDir = opts.tablesDir ?? join(dirname(opts.file), 'tables')
   let closed = false
   const clock = opts.clock ?? (() => Date.now())
@@ -390,7 +384,7 @@ function openSqliteStorage(
   )
   const childControl = sqliteChildControl(db, tx, clock, context)
 
-  const storage: SqliteStorage = {
+  return {
     file: opts.file,
     contextV2: bindSqliteHistoryReader(db, {
       inspect: async (key) => tx(() => context.inspect(key), 'read'),
@@ -734,13 +728,5 @@ function openSqliteStorage(
       if (observeDaemon) owned.bindDaemonStore(db, store)
       return store
     },
-  }
-  return {
-    storage,
-    readExplicitContinuation: (key) =>
-      tx(() => {
-        checkSessionKey?.(key)
-        return readExplicitContinuation(db, key)
-      }, 'read'),
   }
 }
