@@ -280,6 +280,8 @@ export function ResourcesTab({
         createPortal(
           <Menu
             label={actionText('tools')}
+            tone="neutral"
+            popupClassName="agnes-ui-text-menu"
             trigger={
               <Button
                 ref={addControl}

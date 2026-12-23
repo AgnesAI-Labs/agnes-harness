@@ -488,8 +488,9 @@
     background: transparent;
   }
   .agh-menu-popup--neutral .agh-menu-item:hover:not([aria-disabled="true"]),
-  .agh-menu-popup--neutral .agh-menu-item:focus:not([aria-disabled="true"]),
-  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer)
+  .agh-menu-popup--neutral:not(.agnes-ui-text-menu) .agh-menu-item:focus:not([aria-disabled="true"]),
+  .agh-menu-popup--neutral.agnes-ui-text-menu .agh-menu-item:focus-visible:not([aria-disabled="true"]),
+  .agh-menu-popup--neutral:not(.agh-menu-popup--pointer, .agnes-ui-text-menu)
     .agh-menu-item.ant-dropdown-menu-item-active:not([aria-disabled="true"]) {
     color: var(--agnes-text-primary);
     background: var(--agnes-bg-hover);
@@ -615,7 +616,11 @@
     color: var(--agnes-text-disabled);
     cursor: default;
   }
-  :is(.agnes-ui-text-select.ant-select-dropdown, .select-picker-panel.agnes-ui-text-menu) {
+  :is(
+    .agnes-ui-text-select.ant-select-dropdown,
+    .select-picker-panel.agnes-ui-text-menu,
+    .agnes-ui-text-menu .agh-menu
+  ) {
     --agnes-text-select-min-width: min(10.625rem, calc(100dvw - var(--s16)));
     width: max-content;
     min-width: var(--agnes-text-select-min-width);
@@ -623,10 +628,15 @@
     padding: var(--s8);
     border-radius: var(--s16);
     background: var(--agnes-bg-popover);
+    backdrop-filter: none;
     box-shadow: var(--shadow-text-menu);
     font-family: "PingFang SC", var(--font-sans);
   }
-  :is(.agnes-ui-text-select .ant-select-item-option, .select-picker-panel .select-picker-option) {
+  :is(
+    .agnes-ui-text-select .ant-select-item-option,
+    .select-picker-panel .select-picker-option,
+    .agnes-ui-text-menu .agh-menu-item
+  ) {
     min-height: 2.25rem;
     padding: var(--s8);
     align-items: center;
@@ -637,7 +647,8 @@
     letter-spacing: 0;
   }
   .agnes-ui-text-select .ant-select-item-option + .ant-select-item-option,
-  .select-picker-panel .select-picker-option + .select-picker-option {
+  .select-picker-panel .select-picker-option + .select-picker-option,
+  .agnes-ui-text-menu .agh-menu-item + .agh-menu-item {
     margin-top: var(--s2);
   }
   .agnes-ui-text-select .ant-select-item-option:not(.ant-select-item-option-disabled),

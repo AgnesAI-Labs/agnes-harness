@@ -206,6 +206,8 @@ SettingsPage 的 `headingId` / `bodyClassName` 保留原有标题 ID 与正文�
 `dangerFilled` 只用于破坏性确认。用 `disabledReason` 解释不可用动作。
 纯图标动作必带 label 和共享 tooltip。动作菜单用 `role="menu"`，值选择器用 `role="listbox"`。
 原生 `positionSubmenu` 优先放在父面板右/左侧；两侧空间不足时回退到上/下方。
+安装或创建、添加外部工具和新建技能等纯文字操作菜单复用 `TextSelect` 的浮层和行尺寸。
+使用中性 `Menu` 和 `agnes-ui-text-menu` 弹层类，菜单项显示悬停与键盘焦点反馈。
 `Toast` 支持 `tone="success|info|error"`（默认 `success`）；导航提示用 `info`，失败操作用 `error`。
 `duration` 仍以毫秒为单位。
 

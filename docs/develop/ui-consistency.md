@@ -201,6 +201,8 @@ Review each inventory surface in en and zh-CN, light and dark, at desktop and 39
 explain unavailable actions. Icon actions require a label and shared tooltip.
 Menus contain actions (`role="menu"`); value pickers use `role="listbox"`. Native `positionSubmenu`
 prefers the right/left side and falls back above/below the parent when neither side fits.
+Plain-text command menus such as Install or create, Add external tools, and New skill use the same surface and row sizing as `TextSelect`.
+They use `Menu` with neutral tone and the `agnes-ui-text-menu` popup class. Their rows show hover and keyboard focus.
 `Toast` accepts `tone="success|info|error"` (default `success`). Use `info` for navigation
 notices and `error` for failed operations. Its `duration` remains milliseconds.
 
