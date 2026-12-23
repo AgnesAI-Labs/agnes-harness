@@ -169,8 +169,9 @@ export function unwrapShellCommand(words: readonly string[]): readonly string[] 
   return rest
 }
 
-/** Quote-aware lenient split: separators and quotes are honoured, anything else is left alone. */
-export function looseSegments(text: string, honourQuotes: boolean): string[][] {
+/** Optionally record the indexes of segments receiving a pipe. Quoted pipes
+ * and logical OR are not pipelines. This lenient split cannot grant access. */
+export function looseSegments(text: string, honourQuotes: boolean, pipeInputs?: Set<number>): string[][] {
   const segments: string[][] = []
   let words: string[] = []
   let word = ''
@@ -210,8 +211,10 @@ export function looseSegments(text: string, honourQuotes: boolean): string[][] {
       continue
     }
     if (ch === '"' || ch === "'") continue
-    if (';&|\n(){}`'.includes(ch)) endSegment()
-    else if (ch === '$' && text[i + 1] === '(') {
+    if (';&|\n(){}`'.includes(ch)) {
+      endSegment()
+      if (ch === '|' && text[i - 1] !== '|' && text[i + 1] !== '|') pipeInputs?.add(segments.length)
+    } else if (ch === '$' && text[i + 1] === '(') {
       endSegment()
       i++
     } else if (/\s/.test(ch)) endWord()

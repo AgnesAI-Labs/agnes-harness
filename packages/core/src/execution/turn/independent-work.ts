@@ -117,8 +117,27 @@ function sourceRefusal(text: string) {
     if (target && lookup.test(target)) return searchRefusal
 }
 
+// A name in a pattern is relevant only when searching a listing of executables.
+// Keep ordinary file searches and mentions in documentation out of this rule.
+function filtersInstalledEngines(text: string) {
+  if (!text.includes('|') || !/\b(?:[ef]?grep|rg)\b/.test(text)) return false
+  const inputs = new Set<number>()
+  const segments = looseSegments(text, true, inputs)
+  for (const i of inputs) {
+    const [list, ...paths] = unwrapShellCommand(segments[i - 1] ?? [])
+    const [filter, ...args] = unwrapShellCommand(segments[i] ?? [])
+    if (!list || !filter || !['ls', 'find'].includes(program(list))) continue
+    if (!paths.some((path) => /\/(?:s?bin|games)\/?$/.test(path))) continue
+    if (!['grep', 'egrep', 'fgrep', 'rg'].includes(program(filter))) continue
+    const patterns = args.filter((arg) => !arg.startsWith('-'))
+    if (patterns.length === 1 && patterns[0]?.split(/[^\w-]+/).some(isEngine)) return true
+  }
+  return false
+}
+
 function shellRefusal(command: string, localInference: boolean, depth = 0): string | undefined {
   const text = commandText(command)
+  if (filtersInstalledEngines(text)) return engineRefusal
   let embeddedProgram = false
   for (const words of splitShellCommand(text) ?? looseSegments(text, true)) {
     const [exe, ...args] = unwrapShellCommand(words)
