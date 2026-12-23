@@ -11,7 +11,7 @@ import type {
 import type { Client } from './client.js'
 import type { Disposer } from './events.js'
 import type { LedgerEvent, Session, UIOpeningOptions } from './session.js'
-import { waitForUIHistoryDrain, waitForUIOpeningDrain } from './session-reads.js'
+import { waitForUIHistoryDrain, waitForUIOpeningDrain, waitForUIPatchDrain } from './session-reads.js'
 
 export const REPROJECT_DEBOUNCE_MS = 50
 export const OPENING_RETRY_MS = 500
@@ -606,7 +606,7 @@ export class UIProjectionSync {
     this.deferred.clear()
   }
 
-  private async reopen(epoch = this.connectionEpoch): Promise<boolean> {
+  private async reopen(epoch: number): Promise<boolean> {
     if (this.stopped || this.gated || epoch !== this.connectionEpoch) return false
     this.invalidateBaseline()
     const opened = await this.open(epoch)
@@ -621,19 +621,27 @@ export class UIProjectionSync {
       return
     }
     const epoch = this.connectionEpoch
+    const controller = new AbortController()
+    const { signal } = controller
+    this.projectionController = controller
     this.lastProjectAt = Date.now()
     try {
       // Event notifications are only a dirty signal. Pinning `upto` to an early notification while
       // a turn has already committed a later head asks Core for a historical cut and necessarily
       // invalidates the daemon's window baseline.
-      const update = await this.session.projectUIPatch(this.current.upto, undefined, {
-        surface: this.surface,
-      })
-      if (this.stopped || epoch !== this.connectionEpoch) return
+      const pending = this.session.projectUIPatch(
+        this.current.upto,
+        undefined,
+        { surface: this.surface },
+        { signal },
+      )
+      this.projectionDrain = waitForUIPatchDrain(pending)
+      const update = await pending
+      if (signal.aborted) return
       if (update.kind === 'replace') {
         // A windowed client never renders an unbounded replacement. Older daemons can still send
         // one, so treat it exactly like the new stable resync signal and negotiate a fresh opening.
-        await this.reopen()
+        await this.reopen(epoch)
       } else {
         try {
           const applied = applyWindowedUITimelinePatch(this.current, this.window, update.patch)
@@ -655,22 +663,24 @@ export class UIProjectionSync {
           }
           this.install(applied.timeline, 'live')
         } catch {
-          await this.reopen()
+          if (!signal.aborted) await this.reopen(epoch)
         }
       }
     } catch (error) {
-      if (this.stopped || epoch !== this.connectionEpoch) return
+      if (signal.aborted) return
       if ((error as { data?: { code?: unknown } })?.data?.code === 'UI_PROJECTION_RESYNC_REQUIRED')
-        await this.reopen()
+        await this.reopen(epoch)
       else {
         this.sink.error(error)
         // The changes the failed request was for are still unseen; ask again after a pause.
-        if (!this.stopped && epoch === this.connectionEpoch && !this.patchRetry)
+        if (!signal.aborted && !this.patchRetry)
           this.patchRetry = setTimeout(() => {
             this.patchRetry = undefined
             this.refresh()
           }, OPENING_RETRY_MS)
       }
+    } finally {
+      this.projectionController = undefined
     }
   }
 

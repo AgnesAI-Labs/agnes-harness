@@ -248,6 +248,7 @@ function open(upto: number, nodes: UINode[], history?: UIOpeningResult['history'
 
 type OpeningArgs = Parameters<Session['projectUIOpening']>
 type HistoryArgs = Parameters<Session['projectUIHistory']>
+type PatchArgs = Parameters<Session['projectUIPatch']>
 
 const beforeTail: UIOpeningResult['history'] = {
   hasEarlier: true,
@@ -269,10 +270,12 @@ const olderPage: UIHistoryPage = {
 
 function deferRead<T>() {
   let resolve!: (value: T) => void
-  const result = new Promise<T>((done) => {
+  let reject!: (reason: unknown) => void
+  const result = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { result, resolve }
+  return { result, resolve, reject }
 }
 
 function waitForOpeningAbort(...[, request]: OpeningArgs): Promise<UIOpeningResult> {
@@ -298,7 +301,7 @@ function harness(options: UIProjectionSyncOptions = {}, opening: UIOpeningResult
     throw new Error('no history')
   })
   const projectUIPatch = vi.fn(
-    async (after: number, _upto?: number, _opts?: unknown): Promise<Update> => ({
+    async (...[after]: PatchArgs): Promise<Update> => ({
       kind: 'patch',
       patch: patchOf(after, after, 0, []),
     }),
@@ -359,7 +362,14 @@ describe('UIProjectionSync options', () => {
     )
     await h.emit({ seq: 5 })
     await vi.advanceTimersByTimeAsync(50)
-    expect(h.projectUIPatch).toHaveBeenLastCalledWith(4, undefined, { surface: 'web' })
+    expect(h.projectUIPatch).toHaveBeenLastCalledWith(
+      4,
+      undefined,
+      { surface: 'web' },
+      {
+        signal: expect.any(AbortSignal),
+      },
+    )
     void h.sync.loadEarlier()
     await vi.advanceTimersByTimeAsync(0)
     expect(h.projectUIHistory).toHaveBeenCalledWith(
@@ -403,9 +413,10 @@ describe('UIProjectionSync options', () => {
 })
 
 describe('UIProjectionSync single flight', () => {
-  it.each([false, true])(
-    'serializes queued history when the patch replaces its window (%s)',
-    async (replace) => {
+  it.each(['replace', 'aborted patch', 'aborted resync error'])(
+    'keeps queued history consistent with the baseline after %s',
+    async (outcome) => {
+      const replace = outcome === 'replace'
       vi.useFakeTimers()
       const h = harness(
         {},
@@ -426,19 +437,16 @@ describe('UIProjectionSync single flight', () => {
           }) as unknown as UIHistoryPage,
       )
       await h.sync.start()
-      let finish!: (value: Update) => void
-      h.projectUIPatch.mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve
-          }),
-      )
+      const pending = deferRead<Update>()
+      h.projectUIPatch.mockImplementationOnce(() => pending.result)
       await h.emit({ seq: 5 })
       await vi.advanceTimersByTimeAsync(50)
       expect(h.projectUIPatch).toHaveBeenCalledTimes(1)
       const earlier = h.sync.loadEarlier()
       expect(h.sync.loadEarlier()).toBe(earlier)
       const resync = replace ? undefined : h.sync.resync()
+      const patchSignal = h.projectUIPatch.mock.calls[0]?.[3]?.signal
+      expect(patchSignal?.aborted).toBe(!replace)
       await vi.advanceTimersByTimeAsync(0)
       expect(h.projectUIHistory).not.toHaveBeenCalled()
       expect(h.projectUIOpening).toHaveBeenCalledTimes(1)
@@ -446,15 +454,34 @@ describe('UIProjectionSync single flight', () => {
         h.projectUIOpening.mockResolvedValueOnce(
           open(5, [text('a', 4)], { hasEarlier: true, startIndex: 3, totalNodes: 4, cursor: 'new' as never }),
         )
-      finish(
-        replace
-          ? { kind: 'replace', timeline: timeline(5, []) }
-          : { kind: 'patch', patch: patchOf(4, 5, 4, []) },
-      )
+      if (replace) pending.resolve({ kind: 'replace', timeline: timeline(5, []) })
+      else if (outcome === 'aborted patch')
+        pending.resolve({
+          kind: 'patch',
+          patch: patchOf(4, 5, 4, [{ op: 'upsert', index: 2, node: text('z', 2, 'stale overlay') }]),
+        })
+      else
+        pending.reject(
+          Object.assign(new Error('resync'), { data: { code: 'UI_PROJECTION_RESYNC_REQUIRED' } }),
+        )
       expect(await earlier).toBe(!replace)
       await resync
       expect(h.projectUIHistory).toHaveBeenCalledTimes(replace ? 0 : 1)
+      if (!replace) expect(h.sink.timeline.mock.calls[1]?.[0].nodes).toEqual([text('z', 2), text('a', 4)])
       expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
+      expect(h.sink.timeline.mock.calls.map(([value, window]) => [value.upto, window.reason])).toEqual(
+        replace
+          ? [
+              [4, 'opening'],
+              [5, 'opening'],
+            ]
+          : [
+              [4, 'opening'],
+              [4, 'history'],
+              [4, 'opening'],
+            ],
+      )
+      expect(h.sink.error).not.toHaveBeenCalled()
       await h.sync.stop()
     },
   )
@@ -647,6 +674,7 @@ describe('UIProjectionSync connection gate', () => {
     await h.emit({ seq: 1 })
     await vi.advanceTimersByTimeAsync(50)
     conn.drop()
+    expect(h.projectUIPatch.mock.calls[0]?.[3]?.signal?.aborted).toBe(true)
     finish({ kind: 'replace', timeline: timeline(1, [text('unbounded', 1)]) })
     await vi.advanceTimersByTimeAsync(1000)
     expect(h.sink.timeline).toHaveBeenCalledTimes(1)
@@ -678,7 +706,14 @@ describe('UIProjectionSync event bypass', () => {
     await h.sync.start()
     await h.emit({ seq: 2 })
     await h.emit({ seq: 4, type: 'turn/end' })
-    expect(h.projectUIPatch).toHaveBeenCalledWith(3, undefined, { surface: 'tui' })
+    expect(h.projectUIPatch).toHaveBeenCalledWith(
+      3,
+      undefined,
+      { surface: 'tui' },
+      {
+        signal: expect.any(AbortSignal),
+      },
+    )
     await h.emit({ seq: 4, type: 'turn/end' })
     expect(h.sink.event.mock.calls.map(([event]) => (event as LedgerEvent).seq)).toEqual([4])
     await h.sync.stop()
@@ -734,7 +769,14 @@ describe('UIProjectionSync review fixes', () => {
     h.projectUIPatch.mockResolvedValueOnce({ kind: 'patch', patch: patchOf(4, 5, 1, []) })
     await h.emit({ seq: 5, type: 'turn/end' })
     await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
-    expect(h.projectUIPatch).toHaveBeenCalledExactlyOnceWith(4, undefined, { surface: 'tui' })
+    expect(h.projectUIPatch).toHaveBeenCalledExactlyOnceWith(
+      4,
+      undefined,
+      { surface: 'tui' },
+      {
+        signal: expect.any(AbortSignal),
+      },
+    )
     expect(h.projectUIOpening).toHaveBeenCalledTimes(3)
     expect(h.sink.timeline.mock.calls.map(([value]) => value.upto)).toEqual([0, 4, 5])
     expect(h.sink.error).not.toHaveBeenCalled()
@@ -893,7 +935,14 @@ describe('UIProjectionSync review fixes', () => {
         else pending.resolve(olderPage)
         await resync
         await flush()
-        expect(h.projectUIPatch).toHaveBeenCalledExactlyOnceWith(2, undefined, { surface: 'tui' })
+        expect(h.projectUIPatch).toHaveBeenCalledExactlyOnceWith(
+          2,
+          undefined,
+          { surface: 'tui' },
+          {
+            signal: expect.any(AbortSignal),
+          },
+        )
         expect(await h.sync.loadEarlier()).toBe(true)
         // A legacy endpoint can still deliver the abandoned reply after the SDK deadline.
         if (peer === 'legacy') pending.resolve(olderPage)
@@ -916,6 +965,127 @@ describe('UIProjectionSync review fixes', () => {
         expect(h.sink.timeline.mock.lastCall?.[0].nodes[0]).toEqual(updated)
         await h.sync.stop()
       } finally {
+        await client.close()
+      }
+    },
+  )
+
+  it.each(['advertised', 'legacy'])(
+    'drains a canceled patch on the %s endpoint before rebuilding',
+    async (peer) => {
+      vi.useFakeTimers()
+      const stale = deferRead<Update>()
+      const independentPage = deferRead<typeof olderPage>()
+      const updated: UINode = { ...olderNode, content: [{ type: 'text', text: 'updated by the new patch' }] }
+      const project = vi
+        .fn(
+          async (): Promise<Update> => ({
+            kind: 'patch',
+            patch: patchOf(3, 4, 2, [{ op: 'upsert', index: 0, node: updated }]),
+          }),
+        )
+        .mockImplementationOnce(() => stale.result)
+      const cancel = vi.fn(() => ({}))
+      const remote = fakeEndpoint({
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: {
+            _meta: {
+              [META_KEY]: {
+                sessionReadCancellation: [
+                  'session.workspace.browse',
+                  ...(peer === 'advertised' ? ['session.projectUIPatch'] : []),
+                ],
+              },
+            },
+          },
+        }),
+        '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 2, resolvedProfileHash: null }),
+        '_agnes/v1/session.projectUIPatch': project,
+        '_agnes/v1/session.projectUIHistory': vi
+          .fn(async () => ({ ...olderPage, cut: 3 }))
+          .mockImplementationOnce(() => independentPage.result),
+        '_agnes/v1/session.read.cancel': cancel,
+      })
+      const handle = vi.spyOn(remote.endpoint, 'handle')
+      const client = node.createClient({
+        transport: { kind: 'inproc', endpoint: remote.endpoint },
+        journal: node.memoryJournal(),
+        authProviders: { local: () => node.localAuth() },
+        timeouts: { request: 100 },
+      })
+      const h = harness({}, open(2, [text('tail', 2)], beforeTail))
+      try {
+        const session = await client.session.attach('s')
+        h.projectUIPatch.mockImplementation(session.projectUIPatch.bind(session))
+        h.projectUIHistory.mockImplementation(session.projectUIHistory.bind(session))
+        await h.sync.start()
+        h.projectUIOpening.mockResolvedValueOnce(
+          open(3, [text('fresh', 3)], { ...beforeTail, cursor: 'fresh' as never }),
+        )
+        await h.emit({ seq: 3, type: 'turn/end' })
+        await flush()
+        expect(project).toHaveBeenCalledTimes(1)
+        await vi.advanceTimersByTimeAsync(40)
+        const independent = session.projectUIHistory(beforeTail.cursor)
+        const resync = h.sync.resync()
+        await h.emit({ seq: 4, type: 'turn/end' })
+        independentPage.resolve(olderPage)
+        await expect(independent).resolves.toEqual(olderPage)
+        await vi.advanceTimersByTimeAsync(59)
+        const requests = () =>
+          handle.mock.calls.flatMap(([frame]) =>
+            'id' in frame && 'method' in frame && frame.method === '_agnes/v1/session.projectUIPatch'
+              ? [frame]
+              : [],
+          )
+        const readId = (requests()[0]?._meta?.[META_KEY] as { readRequestId?: string } | undefined)
+          ?.readRequestId
+        if (peer === 'advertised') {
+          expect(readId).toEqual(expect.any(String))
+          expect(cancel).toHaveBeenCalledExactlyOnceWith(
+            { sessionId: 's', requestId: readId },
+            expect.anything(),
+          )
+        } else {
+          expect(requests()[0]?._meta).toBeUndefined()
+          expect(cancel).not.toHaveBeenCalled()
+        }
+        expect(h.projectUIOpening).toHaveBeenCalledTimes(1)
+        expect(project).toHaveBeenCalledTimes(1)
+        expect(h.sink.timeline.mock.calls.map(([value]) => value.upto)).toEqual([2])
+        if (peer === 'legacy') await vi.advanceTimersByTimeAsync(1)
+        else
+          stale.reject(
+            Object.assign(new Error('resync'), { data: { code: 'UI_PROJECTION_RESYNC_REQUIRED' } }),
+          )
+        await resync
+        await flush()
+        expect(requests().map(({ params }) => params)).toEqual([
+          { sessionId: 's', after: 2, surface: 'tui' },
+          { sessionId: 's', after: 3, surface: 'tui' },
+        ])
+        expect(h.projectUIPatch.mock.calls.map(([, , , options]) => options?.signal?.aborted)).toEqual([
+          true,
+          false,
+        ])
+        if (peer === 'legacy') stale.resolve({ kind: 'patch', patch: patchOf(2, 99, 2, []) })
+        expect(await h.sync.loadEarlier()).toBe(true)
+        await vi.advanceTimersByTimeAsync(OPENING_RETRY_MS * 2)
+        expect(h.projectUIOpening).toHaveBeenCalledTimes(2)
+        expect(project).toHaveBeenCalledTimes(2)
+        expect(cancel).toHaveBeenCalledTimes(peer === 'advertised' ? 1 : 0)
+        expect(h.sink.timeline.mock.calls.map(([value, window]) => [value.upto, window.reason])).toEqual([
+          [2, 'opening'],
+          [3, 'opening'],
+          [4, 'live'],
+          [4, 'history'],
+        ])
+        expect(h.sink.timeline.mock.lastCall?.[0].nodes).toEqual([updated, text('fresh', 3)])
+        expect(h.sink.error).not.toHaveBeenCalled()
+        expect(remote.inFlight()).toBe(0)
+      } finally {
+        await h.sync.stop()
         await client.close()
       }
     },
@@ -959,7 +1129,14 @@ describe('UIProjectionSync previews', () => {
     finish({ kind: 'patch', patch: patchOf(0, 1, 0, []) })
     await vi.advanceTimersByTimeAsync(0)
     expect(h.projectUIPatch).toHaveBeenCalledTimes(2)
-    expect(h.projectUIPatch).toHaveBeenLastCalledWith(1, undefined, { surface: 'tui' })
+    expect(h.projectUIPatch).toHaveBeenLastCalledWith(
+      1,
+      undefined,
+      { surface: 'tui' },
+      {
+        signal: expect.any(AbortSignal),
+      },
+    )
     await h.sync.stop()
   })
 

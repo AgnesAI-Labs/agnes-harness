@@ -202,11 +202,7 @@ function controlled() {
     throw new Error('no history')
   })
   const projectUIPatch = vi.fn(
-    async (
-      after: number,
-      upto?: number,
-      _opts?: { surface?: 'tui' | 'web' | 'channel' },
-    ): Promise<UIProjectionUpdate> => ({
+    async (...[after, upto]: Parameters<Session['projectUIPatch']>): Promise<UIProjectionUpdate> => ({
       kind: 'patch' as const,
       patch: {
         sessionId: 's',
@@ -250,7 +246,14 @@ it('uses the default 50ms window and coalesces sequence cuts', async () => {
   await vi.advanceTimersByTimeAsync(49)
   expect(c.projectUIPatch).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
-  expect(c.projectUIPatch).toHaveBeenLastCalledWith(0, undefined, { surface: 'tui' })
+  expect(c.projectUIPatch).toHaveBeenLastCalledWith(
+    0,
+    undefined,
+    { surface: 'tui' },
+    {
+      signal: expect.any(AbortSignal),
+    },
+  )
   expect(c.projectUIOpening).toHaveBeenCalledTimes(1)
   await c.projection.stop()
 })
@@ -271,12 +274,16 @@ it('serializes slow projections and suppresses late results after stop', async (
   await c.emit(2)
   await vi.advanceTimersByTimeAsync(500)
   expect(c.projectUIPatch).toHaveBeenCalledTimes(1)
+  const signal = c.projectUIPatch.mock.calls[0]?.[3]?.signal
+  expect(signal?.aborted).toBe(false)
   await c.projection.stop()
+  expect(signal?.aborted).toBe(true)
   finish({ kind: 'replace', timeline: { ...c.timeline, upto: 1 } })
   await vi.advanceTimersByTimeAsync(500)
   expect(c.projectUIPatch).toHaveBeenCalledTimes(1)
   expect(c.projectUIOpening).toHaveBeenCalledTimes(1)
   expect(c.sink.timeline).toHaveBeenCalledTimes(1)
+  expect(c.sink.error).not.toHaveBeenCalled()
   expect(c.iterator.return).toHaveBeenCalledTimes(1)
 })
 
@@ -346,7 +353,14 @@ it('suppresses replayed history during catch-up: no per-event reproject', async 
   // Events past the watermark behave as before and schedule a reproject.
   await c.emit(12)
   await vi.advanceTimersByTimeAsync(50)
-  expect(c.projectUIPatch).toHaveBeenLastCalledWith(10, undefined, { surface: 'tui' })
+  expect(c.projectUIPatch).toHaveBeenLastCalledWith(
+    10,
+    undefined,
+    { surface: 'tui' },
+    {
+      signal: expect.any(AbortSignal),
+    },
+  )
   await c.projection.stop()
 })
 
@@ -356,7 +370,14 @@ it('projects immediately on a user message, without waiting out the debounce', a
   await c.projection.start()
   await c.emit(1)
   await c.emit(2, 'user/message')
-  expect(c.projectUIPatch).toHaveBeenLastCalledWith(0, undefined, { surface: 'tui' })
+  expect(c.projectUIPatch).toHaveBeenLastCalledWith(
+    0,
+    undefined,
+    { surface: 'tui' },
+    {
+      signal: expect.any(AbortSignal),
+    },
+  )
   expect(c.projectUIOpening).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(500)
   expect(c.projectUIPatch).toHaveBeenCalledTimes(1)
