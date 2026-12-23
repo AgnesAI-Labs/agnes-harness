@@ -7,6 +7,7 @@ import { waitForWorkspaceGit } from './workspace-git.js'
 export const sessionReadCapabilities = {
   sessionReadCancellation: ['session.workspace.browse'],
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
+  sessionWorkspaceChangesCancellation: true,
 } as const
 
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
@@ -21,11 +22,13 @@ export class SessionReadCancellation {
   private stopping?: Promise<void>
 
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
-    if (frame.cancellableRead !== true || frame.method !== 'workspaceFiles') return
-    const { operation, browse } = frame.params ?? {}
-    const supported =
-      operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
-    if (!supported) return
+    if (frame.cancellableRead !== true) return
+    if (frame.method === 'workspaceFiles') {
+      const { operation, browse } = frame.params ?? {}
+      const supported =
+        operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
+      if (!supported) return
+    } else if (frame.method !== 'workspaceChanges') return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||

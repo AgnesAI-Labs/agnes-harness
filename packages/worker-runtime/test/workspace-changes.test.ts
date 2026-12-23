@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import type { HostSession } from '@agnes/host'
-import type { EventEnvelope } from '@agnes/protocol'
+import { basename, join, resolve } from 'node:path'
+import { setImmediate } from 'node:timers'
+import { createSqliteStorage, type HostSession } from '@agnes/host'
+import { type EventEnvelope, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it, vi } from 'vitest'
 import { reviewDiff } from '../src/review-diff.js'
 import { readWorkspaceChanges } from '../src/workspace-changes.js'
@@ -118,6 +119,165 @@ function ledger(root: string) {
   return { rows, reader, add, effect }
 }
 const authority = { stat: async () => ({}) }
+const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
+
+it.each([
+  { at: 'page', abortAfterRows: 20, abortDuringBackfill: false },
+  { at: 'backfill', abortAfterRows: 500, abortDuringBackfill: true },
+])(
+  'stops SQLite history after the in-flight $at and rescans on retry',
+  async ({ abortAfterRows, abortDuringBackfill }) => {
+    const root = temp(),
+      fixture = ledger(root)
+    fixture.effect('note', '', 'new\n')
+    writeFileSync(join(root, 'note'), 'new\n')
+    for (let i = 0; i < 498; i++) fixture.add('tool/call', { toolUseId: `unrelated-${i}` })
+    const db = temp()
+    const storage = createSqliteStorage({ file: join(db, 'sessions.db'), tablesDir: join(db, 'tables') })
+    try {
+      await storage.open(fixture.reader.key, { writerRunId: 'fixture', ttlMs: 60_000 })
+      await storage.commit(fixture.reader.key, { events: fixture.rows, expectedWriterRunId: 'fixture' })
+      const controller = new AbortController()
+      const reason = cancelled()
+      let pagingRows = 0,
+        backfillRows = 0,
+        fileChecks = 0,
+        abortOnScan = true
+      fixture.reader.scan = async (query = {}) => {
+        const rows = await storage.scan(fixture.reader.key, query)
+        if (Array.isArray(query?.type)) {
+          pagingRows += rows.length
+          if (abortOnScan && !abortDuringBackfill && pagingRows === abortAfterRows)
+            setImmediate(() => controller.abort(reason))
+        } else if (query && !query.type) {
+          backfillRows += rows.length
+          if (abortOnScan && abortDuringBackfill) setImmediate(() => controller.abort(reason))
+        }
+        return rows
+      }
+      const checkedAuthority = {
+        stat: async (path: string) => {
+          if (basename(path) === 'note') fileChecks++
+        },
+      }
+      const outcome = await readWorkspaceChanges(
+        fixture.reader,
+        root,
+        checkedAuthority,
+        {},
+        controller.signal,
+      ).then(
+        () => 'completed',
+        (error: unknown) => error,
+      )
+      expect({ outcome, pagingRows, backfillRows, fileChecks }).toEqual({
+        outcome: reason,
+        pagingRows: abortAfterRows,
+        backfillRows: Number(abortDuringBackfill),
+        fileChecks: 0,
+      })
+      abortOnScan = false
+      pagingRows = backfillRows = 0
+      await expect(readWorkspaceChanges(fixture.reader, root, checkedAuthority, {})).resolves.toMatchObject({
+        files: [{ path: 'note', freshness: 'current' }],
+        unrecorded: false,
+      })
+      expect({ pagingRows, backfillRows, fileChecks }).toEqual({
+        pagingRows: 500,
+        backfillRows: 1,
+        fileChecks: 3,
+      })
+    } finally {
+      await storage.close()
+    }
+  },
+)
+
+it('discards a cancelled file review and stops even when the active authorization check fails', async () => {
+  const root = temp(),
+    fixture = ledger(root)
+  for (const path of ['untouched', 'blocked', 'ready']) {
+    fixture.effect(path, '', 'new\n')
+    writeFileSync(join(root, path), 'new\n')
+  }
+  const controller = new AbortController()
+  const reason = cancelled()
+  const scan = vi.spyOn(fixture.reader, 'scan')
+  const files: string[] = []
+  let stop = true
+  const checkedAuthority = {
+    async stat(path: string) {
+      const file = basename(path)
+      if (!['ready', 'blocked', 'untouched'].includes(file)) return
+      files.push(file)
+      if (stop && file === 'blocked') {
+        controller.abort(reason)
+        throw rpcError('CAPABILITY_DENIED')
+      }
+    },
+  }
+  const outcome = await readWorkspaceChanges(
+    fixture.reader,
+    root,
+    checkedAuthority,
+    {},
+    controller.signal,
+  ).then(
+    () => 'completed',
+    (error: unknown) => error,
+  )
+  expect({ outcome, files }).toEqual({ outcome: reason, files: ['ready', 'ready', 'ready', 'blocked'] })
+  stop = false
+  scan.mockClear()
+  await expect(readWorkspaceChanges(fixture.reader, root, checkedAuthority, {})).resolves.toMatchObject({
+    unrecorded: false,
+    files: ['ready', 'blocked', 'untouched'].map((path) => ({ path, added: 1 })),
+  })
+  expect(scan.mock.results).toHaveLength(3)
+})
+
+it('keeps the newer watermark cached when a completed older scan returns later', async () => {
+  const root = temp(),
+    fixture = ledger(root)
+  fixture.effect('older', '', 'new\n')
+  writeFileSync(join(root, 'older'), 'new\n')
+  let unblock = () => {}
+  const holding = new Promise<void>((done) => {
+    unblock = done
+  })
+  let oldReadStarted = () => {}
+  const started = new Promise<void>((done) => {
+    oldReadStarted = done
+  })
+  const lastSeq = fixture.reader.lastSeq
+  const scan = fixture.reader.scan
+  const scans = vi.spyOn(fixture.reader, 'scan').mockImplementation(async (query) => {
+    const rows = await scan(query)
+    if (Array.isArray(query?.type) && query.toSeq === lastSeq) {
+      oldReadStarted()
+      await holding
+    }
+    return rows
+  })
+  const older = readWorkspaceChanges(fixture.reader, root, authority, {})
+  try {
+    await started
+    fixture.effect('newer', '', 'new\n')
+    writeFileSync(join(root, 'newer'), 'new\n')
+    await expect(readWorkspaceChanges(fixture.reader, root, authority, {})).resolves.toMatchObject({
+      files: [{ path: 'newer' }, { path: 'older' }],
+    })
+  } finally {
+    unblock()
+    await expect(older).resolves.toMatchObject({ toSeq: lastSeq, files: [{ path: 'older' }] })
+  }
+  scans.mockClear()
+  await expect(readWorkspaceChanges(fixture.reader, root, authority, {})).resolves.toMatchObject({
+    toSeq: fixture.reader.lastSeq,
+    files: [{ path: 'newer' }, { path: 'older' }],
+  })
+  expect(scans).not.toHaveBeenCalled()
+})
 
 it.each(['relative', 'absolute', 'forward'])(
   'reads the same nested file for %s tool arguments',

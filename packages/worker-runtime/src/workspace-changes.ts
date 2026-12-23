@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { relative, resolve, sep } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { type HostSession, scanPages } from '@agnes/host'
 import type { EventEnvelope, ToolCall, ToolResult } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
@@ -48,15 +49,14 @@ export type ReviewEvidence = {
   enforcement: 'full' | 'partial' | 'none'
 }
 type Effect = { receipt: Receipt; evidence: ReviewEvidence }
-type Snapshot = {
-  effects: Effect[]
-  summaries: Map<string, ReviewDiffSummary | undefined>
+type Snapshot = Readonly<{
+  effects: readonly Effect[]
   fromSeq: number
   toSeq: number
   turn: number | null
   truncated: boolean
   unrecorded: boolean
-}
+}>
 export type WorkspaceChange = {
   path: string
   kind: 'added' | 'modified'
@@ -81,7 +81,13 @@ export type WorkspaceChanges = {
   files: WorkspaceChange[]
   selected?: WorkspaceChange & { beforeRevision: string; diff?: string; viewerChanged?: boolean }
 }
-const cached = new WeakMap<Reader, Map<string, Snapshot>>()
+type CachedReview = {
+  key: string
+  history: Snapshot
+  summaries: ReadonlyMap<string, ReviewDiffSummary | undefined>
+}
+const cached = new WeakMap<Reader, CachedReview>()
+type WorkspaceChangesInput = { scope?: 'session' | 'turn'; path?: string; expectedRevision?: string }
 function receipt(row: EventEnvelope, sessionId: string): Receipt | undefined {
   const data = record(row.data)
   if (
@@ -142,15 +148,27 @@ function callFields(row: EventEnvelope) {
   }
 }
 
-async function snapshot(session: Reader, scope: 'session' | 'turn', root: string): Promise<Snapshot> {
-  const key = `${scope}:${session.lastSeq}:${root}`,
-    previous = cached.get(session)?.get(key)
-  if (previous) return previous
-  const upto = session.lastSeq
-  const [start] = await session.scan({ type: 'session/start', order: 'desc', toSeq: upto, limit: 1 })
+async function snapshot(
+  session: Reader,
+  scope: 'session' | 'turn',
+  root: string,
+  upto: number,
+  signal?: AbortSignal,
+): Promise<Snapshot> {
+  const scan = async (query: Parameters<Reader['scan']>[0]) => {
+    signal?.throwIfAborted()
+    const rows = await session.scan(query)
+    if (signal) {
+      // A local ledger page can settle without yielding to the worker link.
+      await setImmediate()
+      signal.throwIfAborted()
+    }
+    return rows
+  }
+  const [start] = await scan({ type: 'session/start', order: 'desc', toSeq: upto, limit: 1 })
   const owned = start && record(start.data)?.key === session.key
   const [turnRow] = owned
-    ? await session.scan({ type: 'turn/start', order: 'desc', fromSeq: start.seq, toSeq: upto, limit: 1 })
+    ? await scan({ type: 'turn/start', order: 'desc', fromSeq: start.seq, toSeq: upto, limit: 1 })
     : []
   const turn = Number(record(turnRow?.data)?.turn) || null
   const floor = owned ? (scope === 'turn' && turnRow ? turnRow.seq : start.seq) : upto + 1
@@ -182,11 +200,11 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
     floor > upto
       ? []
       : scanPages(
-          (q) => session.scan(q),
+          scan,
           { type: [RECEIPT_TYPE, 'tool/call', 'tool/result'], fromSeq: floor, toSeq: upto, order: 'desc' },
           20,
         )
-  scan: for await (const page of pages) {
+  scanHistory: for await (const page of pages) {
     for (const row of page) {
       count++
       fromSeq = row.seq
@@ -232,17 +250,18 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
       }
       if (count >= MAX_ROWS || candidates.length >= MAX_EFFECTS) {
         truncated = fromSeq > floor
-        break scan
+        break scanHistory
       }
     }
   }
   const effects: Effect[] = []
   for (const item of candidates.reverse()) {
+    signal?.throwIfAborted()
     const { callSeq } = item.result
     if (!owned || callSeq < start.seq) continue
     let call = callsBySeq.get(callSeq)
     if (!call) {
-      const [row] = await session.scan({ fromSeq: callSeq, toSeq: callSeq, limit: 1 })
+      const [row] = await scan({ fromSeq: callSeq, toSeq: callSeq, limit: 1 })
       if (row?.type !== 'tool/call') continue
       call = callFields(row)
     }
@@ -297,33 +316,34 @@ async function snapshot(session: Reader, scope: 'session' | 'turn', root: string
       },
     })
   }
-  const value: Snapshot = {
+  return {
     effects,
-    summaries: new Map(),
     fromSeq,
     toSeq: upto,
     turn,
     truncated,
     unrecorded: incomplete || !owned || [...successful].some((id) => calls.has(id) && !recorded.has(id)),
   }
-  const table = cached.get(session) ?? new Map<string, Snapshot>()
-  table.clear()
-  table.set(key, value)
-  cached.set(session, table)
-  return value
 }
 
-export async function readWorkspaceChanges(
+async function prepareWorkspaceChanges(
   session: Reader,
   root: string,
   authority: WorkspaceAuthority,
-  input: { scope?: 'session' | 'turn'; path?: string; expectedRevision?: string },
-): Promise<WorkspaceChanges> {
-  await assertWorkspacePublicRoot(root, authority)
+  input: WorkspaceChangesInput,
+  signal?: AbortSignal,
+): Promise<() => WorkspaceChanges> {
+  await assertWorkspacePublicRoot(root, authority, signal)
+  signal?.throwIfAborted()
   const scope = input.scope ?? 'session',
     path = input.path === undefined ? undefined : normalizeWorkspacePath(input.path)
-  const selectedCurrent = path === undefined ? undefined : await readWorkspace(root, path, authority)
-  const history = await snapshot(session, scope, root),
+  const selectedCurrent = path === undefined ? undefined : await readWorkspace(root, path, authority, signal)
+  const upto = session.lastSeq
+  const key = `${scope}:${upto}:${root}`
+  const previous = cached.get(session)
+  const hit = previous?.key === key ? previous : undefined
+  const history = hit?.history ?? (await snapshot(session, scope, root, upto, signal)),
+    summaries = new Map(hit?.summaries),
     groups = new Map<string, Effect[]>()
   for (const effect of history.effects) {
     const group = groups.get(effect.receipt.path) ?? []
@@ -348,6 +368,7 @@ export async function readWorkspaceChanges(
   )
   if (path !== undefined) entries.sort((a, b) => Number(b[0] === path) - Number(a[0] === path))
   for (const [file, effects] of entries) {
+    signal?.throwIfAborted()
     if (result.files.length >= MAX_FILES) {
       truncated = true
       break
@@ -355,11 +376,15 @@ export async function readWorkspaceChanges(
     let current: WorkspaceRead
     try {
       current =
-        file === path && selectedCurrent ? selectedCurrent : await readWorkspace(root, file, authority)
+        file === path && selectedCurrent
+          ? selectedCurrent
+          : await readWorkspace(root, file, authority, signal)
     } catch {
+      signal?.throwIfAborted()
       unrecorded = true
       continue
     }
+    signal?.throwIfAborted()
     const last = effects.at(-1)!,
       discontinuous = effects.some(
         (effect, index) => index > 0 && effects[index - 1]!.receipt.afterHash !== effect.receipt.beforeHash,
@@ -372,11 +397,11 @@ export async function readWorkspaceChanges(
       file === path && before !== undefined && after !== undefined
         ? reviewDiff(file, before, after)
         : undefined
-    if (before !== undefined && after !== undefined && !history.summaries.has(file)) {
+    if (before !== undefined && after !== undefined && !summaries.has(file)) {
       const counts = file === path ? detail : reviewDiffSummary(file, before, after)
-      history.summaries.set(file, counts && { added: counts.added, removed: counts.removed })
+      summaries.set(file, counts && { added: counts.added, removed: counts.removed })
     }
-    const summary = history.summaries.get(file)
+    const summary = summaries.get(file)
     const status =
       first.receipt.status !== 'available'
         ? first.receipt.status
@@ -417,24 +442,54 @@ export async function readWorkspaceChanges(
     result.truncated = true
   }
   result.revision = hash(JSON.stringify([scope, history.toSeq, result.files]))
-  return result
+  return () => {
+    signal?.throwIfAborted()
+    // Publish the complete review cache only if neither the ledger nor another review superseded it.
+    if (
+      (!hit || summaries.size !== hit.summaries.size) &&
+      session.lastSeq === upto &&
+      cached.get(session) === previous
+    )
+      cached.set(session, { key, history, summaries })
+    return result
+  }
+}
+
+export async function readWorkspaceChanges(
+  session: Reader,
+  root: string,
+  authority: WorkspaceAuthority,
+  input: WorkspaceChangesInput,
+  signal?: AbortSignal,
+): Promise<WorkspaceChanges> {
+  const complete = await prepareWorkspaceChanges(session, root, authority, input, signal)
+  return complete()
 }
 
 /** Historical receipts grant no access. Every response re-enters the current workspace authority. */
 export async function sessionWorkspaceChanges(
   session: HostSession,
-  input: { scope?: 'session' | 'turn'; path?: string; expectedRevision?: string },
+  input: WorkspaceChangesInput,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted()
   const port = session.d.workspaceInvocation
   if (!port) throw rpcError('CAPABILITY_DENIED')
-  const invoke = (view: Parameters<Parameters<typeof port.run>[0]>[0]) =>
-    readWorkspaceChanges(
+  const invoke = (view: Parameters<Parameters<typeof port.run>[0]>[0]) => {
+    signal?.throwIfAborted()
+    return prepareWorkspaceChanges(
       session,
       view.root,
       { stat: view.fs().stat, readScope: view.documentReadScope() },
       input,
+      signal,
     )
-  return session.d.workspacePublication
-    ? session.d.workspacePublication.workspace(() => ({ port, handler: invoke }))
-    : port.run(invoke)
+  }
+  const complete = await (session.d.workspacePublication
+    ? session.d.workspacePublication.workspace(() => {
+        signal?.throwIfAborted()
+        return { port, handler: invoke }
+      })
+    : port.run(invoke))
+  return complete()
 }

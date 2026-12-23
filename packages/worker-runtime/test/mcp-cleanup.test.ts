@@ -387,9 +387,12 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   })
   const writer = gate.withClosed(() => blocked)
   try {
-    const queued = Array.from({ length: 18 }, (_, index) =>
-      readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
-    )
+    const queued = [
+      ...Array.from({ length: 18 }, (_, index) =>
+        readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
+      ),
+      { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
+    ]
     push(f, ...queued.flatMap((request) => [request, cancel(request.requestId), cancel(request.requestId)]))
     await expect
       .poll(() => queued.map(({ requestId }) => replies(f, requestId)))
@@ -475,10 +478,12 @@ it.each(['session', 'service'])(
         'session.workspace.list',
         'session.workspace.read',
       ])
+      expect(hello).toHaveProperty('sessionWorkspaceChangesCancellation', true)
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
+      expect(hello).not.toHaveProperty('sessionWorkspaceChangesCancellation')
     }
   },
 )
@@ -533,6 +538,25 @@ it('rejects browse cancellation capability on service workers', () => {
 })
 
 const browseCapability = { sessionReadCancellation: ['session.workspace.browse'] }
+
+it('accepts the independent changes cancellation flag with only the base browse capability', () => {
+  const hello = { ...sharedHello, ...browseCapability, sessionWorkspaceChangesCancellation: true }
+  expect(parseWorkerHello(hello)).toEqual(hello)
+})
+
+it.each([undefined, false, 1, 'true', null, {}])('rejects an invalid changes flag %j', (flag) => {
+  expect(() =>
+    parseWorkerHello({ ...sharedHello, ...browseCapability, sessionWorkspaceChangesCancellation: flag }),
+  ).toThrow('invalid worker hello')
+})
+
+it.each([
+  sharedHello,
+  { ...sharedHello, workerKind: 'service' },
+  { ...sharedHello, ...browseCapability, workerKey: 'another-worker' },
+])('rejects a changes flag outside an eligible shared worker hello $workerKind $workerKey', (hello) => {
+  expect(() => parseWorkerHello({ ...hello, sessionWorkspaceChangesCancellation: true })).toThrow()
+})
 
 it.each([
   { additional: ['session.workspace.list'] },

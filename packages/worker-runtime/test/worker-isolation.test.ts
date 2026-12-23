@@ -55,7 +55,7 @@ const replyTo = (fromWorker: unknown[], requestId: string) =>
   frameFrom<ReplyFrame>(fromWorker, (frame) => frame.kind === 'reply' && frame.requestId === requestId)
 
 describe('shared worker: one session’s frame error stays with that session', () => {
-  it('isolates list cancellation from peer reads, concurrent turns and pending approvals', async () => {
+  it('isolates workspace read cancellation from peer reads, concurrent turns and pending approvals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wiso-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const profile = join(root, 'profile.json')
@@ -78,6 +78,8 @@ describe('shared worker: one session’s frame error stays with that session', (
     const slowStatStarted = deferred()
     const releaseSlowStats = deferred()
     let heldResult: { ready: () => void; wait: Promise<void> } | undefined
+    let heldHistory: { ready: () => void; wait: Promise<void> } | undefined
+    const historyRows = new Map<string, number>()
     const workspace = await realpath(await mkdtemp(join(tmpdir(), 'wiso-workspace-')))
     cleanup.push(() => rm(workspace, { recursive: true, force: true }))
     for (const dir of ['a-slow', 'a-fast', 'b-fast']) {
@@ -132,7 +134,23 @@ describe('shared worker: one session’s frame error stays with that session', (
             },
           },
         },
-        lastSeq: 0,
+        lastSeq: 502,
+        async scan(query: Parameters<HostSession['scan']>[0]) {
+          if (query?.type === 'session/start') return [{ seq: 1, data: { key } }]
+          if (query?.type === 'turn/start') return [{ seq: 2, data: { turn: 1 } }]
+          const upto = query?.toSeq ?? 502
+          const page = Array.from({ length: Math.min(query?.limit ?? 20, upto - 2) }, (_, index) => ({
+            seq: upto - index,
+            type: 'tool/call',
+            data: { toolUseId: `read-${upto - index}`, name: 'read' },
+          }))
+          historyRows.set(key, (historyRows.get(key) ?? 0) + page.length)
+          if (key === 'a' && heldHistory) {
+            heldHistory.ready()
+            await heldHistory.wait
+          }
+          return page
+        },
         latest: () => undefined,
         preset: { name: 'standard' },
         // Session A's turn asks the supervisor for an approval; B's turn just completes.
@@ -220,6 +238,15 @@ describe('shared worker: one session’s frame error stays with that session', (
       })
     const browse = (requestId: string, sessionKey: string, path: string, optIn = true) =>
       files(requestId, sessionKey, { operation: 'list', browse: true, path }, optIn)
+    const changes = (requestId: string, sessionKey: string, optIn = true, scope?: 'turn') =>
+      encodeFrame({
+        kind: 'command',
+        requestId,
+        sessionKey,
+        method: 'workspaceChanges',
+        ...(optIn ? { cancellableRead: true } : {}),
+        params: scope ? { scope } : {},
+      })
     const cancel = (requestId: string, sessionKey: string) =>
       encodeFrame({ kind: 'session.read.cancel', requestId, sessionKey })
     const expectFullListing = async (requestId: string, path: string) => {
@@ -319,6 +346,76 @@ describe('shared worker: one session’s frame error stays with that session', (
     await expectFullListing('denied', 'a-fast')
     expect(scanned.get('a-slow')).toBe(statsBeforeCancel + size)
 
+    const pageReady = deferred()
+    const releasePage = deferred()
+    heldHistory = { ready: pageReady.resolve, wait: releasePage.promise }
+    try {
+      link.push(changes('changes', 'a'))
+      await pageReady.promise
+      link.push(
+        Buffer.concat([
+          cancel('changes', 'b'),
+          changes('legacy-changes', 'b', false),
+          cancel('legacy-changes', 'b'),
+        ]),
+      )
+      expect(await replyTo(fromWorker, 'legacy-changes')).toMatchObject({
+        result: { toSeq: 502, files: [], unrecorded: false },
+      })
+      expect(historyRows.get('b')).toBe(500)
+      link.push(
+        Buffer.concat([
+          cancel('changes', 'a'),
+          cancel('changes', 'a'),
+          files('changes', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }),
+        ]),
+      )
+      expect(await replyTo(fromWorker, 'changes')).toMatchObject({
+        error: { message: 'Worker operation failed.' },
+      })
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'changes'),
+        1,
+      )
+    } finally {
+      heldHistory = undefined
+      releasePage.resolve()
+    }
+    expect(await replyTo(fromWorker, 'changes')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+    expect(historyRows.get('a')).toBe(20)
+    fromWorker.splice(
+      fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'changes'),
+      1,
+    )
+    link.push(Buffer.concat([cancel('changes', 'a'), changes('changes', 'a')]))
+    expect(await replyTo(fromWorker, 'changes')).toMatchObject({ result: { toSeq: 502, files: [] } })
+    expect(historyRows.get('a')).toBe(520)
+
+    const reviewReady = deferred()
+    const releaseReview = deferred()
+    heldResult = { ready: reviewReady.resolve, wait: releaseReview.promise }
+    try {
+      link.push(changes('changes-ready', 'a', true, 'turn'))
+      await reviewReady.promise
+      link.push(Buffer.concat([cancel('changes-ready', 'a'), changes('peer-changes', 'b')]))
+      expect(await replyTo(fromWorker, 'peer-changes')).toMatchObject({ result: { toSeq: 502, files: [] } })
+      expect(historyRows.get('a')).toBe(1020)
+      expect(historyRows.get('b')).toBe(500)
+    } finally {
+      heldResult = undefined
+      releaseReview.resolve()
+    }
+    expect(await replyTo(fromWorker, 'changes-ready')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+    link.push(changes('retry-turn-changes', 'a', true, 'turn'))
+    expect(await replyTo(fromWorker, 'retry-turn-changes')).toMatchObject({
+      result: { scope: 'turn', toSeq: 502, files: [] },
+    })
+    expect(historyRows.get('a')).toBe(1520)
+
     const resultReady = deferred()
     const releaseResult = deferred()
     heldResult = { ready: resultReady.resolve, wait: releaseResult.promise }
@@ -360,7 +457,7 @@ describe('shared worker: one session’s frame error stays with that session', (
     const afterClose = deferred()
     heldResult = { ready: beforeClose.resolve, wait: afterClose.promise }
     try {
-      link.push(files('close-read', 'a', { operation: 'read', browse: false, path: 'a-fast/file-0' }))
+      link.push(changes('close-read', 'a'))
       await beforeClose.promise
       link.push(encodeFrame({ kind: 'session.close', requestId: 'close-a', sessionKey: 'a', reason: 'test' }))
       expect(await replyTo(fromWorker, 'close-a')).toMatchObject({ result: {} })

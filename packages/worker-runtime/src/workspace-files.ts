@@ -127,8 +127,13 @@ async function resolveInside(
 }
 
 /** Historical review receipts also require current root authority, even for an empty result. */
-export async function assertWorkspacePublicRoot(cwd: string, authority: WorkspaceAuthority): Promise<void> {
-  await resolveInside(await canonicalRoot(cwd), '', authority)
+export async function assertWorkspacePublicRoot(
+  cwd: string,
+  authority: WorkspaceAuthority,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
+  await resolveInside(await canonicalRoot(cwd), '', authority, signal)
 }
 
 function compileLine(line: string): IgnoreRule | undefined {

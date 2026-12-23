@@ -376,7 +376,7 @@ export async function handleCommand(
     case 'references':
       return commandReferences(session, p.operation, p.input, p.runId, o.aborts)
     case 'workspaceChanges':
-      return sessionWorkspaceChanges(session, p as Parameters<typeof sessionWorkspaceChanges>[1])
+      return sessionWorkspaceChanges(session, p, o.readSignal)
     case 'undoPreview':
       return sessionUndoPreview(session, p as Parameters<typeof sessionUndoPreview>[1])
     case 'undo':
