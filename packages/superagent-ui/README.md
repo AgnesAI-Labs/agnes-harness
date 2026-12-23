@@ -24,6 +24,8 @@ The shared 776px column contains the panel navigation and all views. Settings us
 Prompt views and per-source policy views use the same shared tabs as the panel navigation.
 On phones, fields stack and the admission matrix scrolls inside a labeled keyboard-accessible region.
 Text actions use standard AGH buttons, with primary Save and secondary Discard and retry actions.
+Overview problem rows use a danger accent, 14px medium titles and 12px secondary explanations.
+Desktop list filters use the same 32px height as the search field and retain 44px touch targets.
 Source settings use the shared error banner and group independent cards with the page's 28px spacing.
 The descriptor lists the stylesheet under `styles`, and the
 payload build copies it next to `src/client.js`: the page loads a plugin stylesheet as a file in its `app` layer, and its

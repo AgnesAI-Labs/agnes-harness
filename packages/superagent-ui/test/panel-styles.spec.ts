@@ -327,13 +327,29 @@ for (const { name, route, content } of routes)
       for (const width of [1280, 390]) {
         test(`AGH layout / ${name} / ${language} / ${theme} / ${width}`, async ({ page }, info) => {
           await page.setViewportSize({ width, height: 900 })
-          const opened = await openPanel(page, { route, language }, { theme })
+          const opened = await openPanel(
+            page,
+            { route, language, ...(route.page === 'overview' && { setupProblem: 'repositoryUnset' }) },
+            { theme },
+          )
           await expect(page.locator(`.dt-main ${content}`).first()).toBeVisible()
           const title = page.locator('.dt-head h1')
           await expect(title).toHaveCSS('font-size', '20px')
           await expect(title).toHaveCSS('font-weight', '600')
           await expect(page.locator('.dt-column')).toHaveCSS('max-width', '776px')
           await expect(page.locator('.dt-btn.agh-btn--sm:not(.agh-btn--icon)')).toHaveCount(0)
+          if (route.page === 'overview') {
+            const problem = page.locator('.dt-att').first()
+            const list = page.locator('.dt-list').filter({ has: page.locator('.dt-att') })
+            await expect(problem.locator('.dt-att-what')).toHaveCSS('font-size', '14px')
+            await expect(problem.locator('.dt-att-what')).toHaveCSS('font-weight', '500')
+            await expect(problem.locator('.dt-hint').first()).toHaveCSS('font-size', '12px')
+            await expect(problem.getByRole('button', { name: /重新检查|check again/i })).toHaveCSS(
+              'height',
+              '36px',
+            )
+            await expect(list).toHaveCSS('padding-inline', '16px')
+          }
           const overflows = await page
             .locator('#home-page-host, .dt-main')
             .evaluateAll((nodes) => nodes.map((node) => node.scrollWidth - node.clientWidth))

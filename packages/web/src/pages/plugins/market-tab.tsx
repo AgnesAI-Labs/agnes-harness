@@ -66,6 +66,9 @@ function MarketCard({
   const { t: listText } = useUiText(ADMIN_LIST_LOCALE_NAMESPACE, adminListLocaleCatalog)
   const versionLabel = (value: string) => `${listText('row.version')} ${value}`
   const { t: purposeText, locale } = useUiText(PLUGIN_PRESENTATION_NAMESPACE, pluginPresentationCatalog)
+  const capabilities = item.metadata
+    ? item.provides?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`)).join(' · ')
+    : undefined
   const purpose = resolvePluginMetadata(item.metadata, locale)
   const name = purpose?.displayName ?? item.id
   const installed = view.state.installed.find((row) => row.id === item.id)
@@ -104,11 +107,10 @@ function MarketCard({
         <div className="plugins-page-card-footer-meta">
           {item.compatibility === 'unsupported' ? (
             <Tag tone="bad">{view.t('state.unsupported')}</Tag>
-          ) : item.metadata ? (
+          ) : capabilities ? (
             <MetaText>
-              {item.provides
-                ?.map((kind) => purposeText(`provide.${kind === 'skills' ? 'skill' : kind}`))
-                .join(' · ')}
+              {capabilities}
+              {locale.toLowerCase().startsWith('zh') ? '：' : ':'}
             </MetaText>
           ) : null}
           {alternatives.length > 1 ? (

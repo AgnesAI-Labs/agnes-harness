@@ -206,21 +206,27 @@ function AgentList({
   return (
     <>
       {data.catalogError !== undefined && <Banner tone="warning">{t('catalogUnavailable')}</Banner>}
-      <SearchBar label={t('search')} placeholder={t('searchPlaceholder')} value={query} onChange={setQuery} />
+      <SearchBar
+        className="agents-search"
+        label={t('search')}
+        placeholder={t('searchPlaceholder')}
+        value={query}
+        onChange={setQuery}
+      />
       {/* One feed: cards keep their own height and pack into columns instead of sharing row heights;
           when only one card is present, span the full reading column as a calm featured row. */}
       <div className="agent-feed" data-testid="agents-gallery" data-single={singleCard ? 'true' : undefined}>
         {showGeneral && (
-          <article className="agent-card" data-testid="general-agent">
+          <article className="agent-card agent-card-general" data-testid="general-agent">
             <header>
               <span className="agent-tile" data-tint={0} aria-hidden="true">
                 <Icon name="bot" />
               </span>
               <div className="agent-card-heading">
                 <h3>{t('general')}</h3>
+                <p className="agent-card-summary">{t('generalHelp')}</p>
               </div>
             </header>
-            <p className="agent-card-summary">{t('generalHelp')}</p>
             <Disclosure variant="plain" summary={t('otherModes')}>
               <Loadable
                 loading={loops.loading}
@@ -230,7 +236,7 @@ function AgentList({
               >
                 <Field label={t('runningMode')}>
                   <TextSelect
-                    size="large"
+                    className="agent-running-mode-select"
                     value={chosenLoop ? `${chosenLoop.id}@${chosenLoop.version}` : undefined}
                     aria-label={t('runningMode')}
                     onChange={setLoop}

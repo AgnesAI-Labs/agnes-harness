@@ -178,7 +178,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--s4);
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     padding: 0 var(--s12);
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-pill);
@@ -276,7 +276,7 @@
     white-space: nowrap;
   }
   .dt-count {
-    font-size: var(--font-size-body);
+    font-size: var(--font-size-xs);
     color: var(--agnes-text-tertiary);
     font-variant-numeric: tabular-nums;
     font-weight: var(--font-weight-regular);
@@ -415,7 +415,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--s8);
+    gap: var(--s12);
   }
   .dt-row-actions {
     position: relative;
@@ -1288,7 +1288,7 @@
     gap: var(--s4);
     font-size: var(--font-size-body);
     line-height: 1.5;
-    font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-medium);
   }
   .dt-status-text {
     margin-left: auto;
@@ -1379,34 +1379,28 @@
     font-weight: var(--font-weight-medium);
   }
   .dt-att {
-    padding: var(--s12) var(--s12) var(--s12) var(--s16);
-    border: 0;
+    padding: var(--s12) var(--s8) var(--s12) var(--s12);
     border-radius: 0;
-    border-bottom: 0.5px solid var(--agnes-line-primary);
+    border-bottom: 1px solid var(--agnes-line-primary);
   }
   .dt-att::before {
     content: "";
     position: absolute;
-    left: 6px;
-    top: 10px;
-    bottom: 10px;
+    inset-inline-start: 0;
+    inset-block: var(--s12);
     width: 2px;
     border-radius: 1px;
-    background: var(--agnes-status-warning-text);
-    opacity: 0.7;
-  }
-  .dt-att-error::before {
     background: var(--agnes-status-danger-text);
   }
-  .dt-att-what {
-    font-size: var(--font-size-xs);
-    line-height: 1.5;
-    font-weight: var(--font-weight-medium);
-    color: var(--agnes-status-warning-text);
+  .dt-att .dt-row-main {
+    gap: var(--s8);
+    overflow-wrap: anywhere;
   }
-  .dt-att-error .dt-att-what,
-  .dt-att-error .dt-att-what .dt-open {
-    color: var(--agnes-status-danger-text);
+  .dt-att-what {
+    color: var(--agnes-text-primary);
+  }
+  .dt-att .dt-open {
+    line-height: inherit;
   }
   .dt-stats {
     display: flex;
@@ -1448,7 +1442,7 @@
     align-items: center;
     justify-content: flex-start;
     width: 100%;
-    min-height: var(--control-height);
+    min-height: var(--control-height-form);
     padding: var(--s4) var(--s16);
     border: 0;
     border-radius: var(--radius-menu-item);
@@ -1605,7 +1599,7 @@
     z-index: 1;
     display: flex;
     flex-wrap: wrap;
-    gap: var(--s8);
+    gap: var(--s12);
     margin-top: var(--s4);
   }
   /* Pass pointer events through action containers to the row link, keeping only child controls interactive. */
@@ -1839,6 +1833,10 @@
     border: 1px solid var(--agnes-line-primary);
     border-radius: var(--radius-card);
     background: var(--agnes-bg-group);
+    &:has(> .dt-att) {
+      gap: 0;
+      padding-inline: var(--s16);
+    }
   }
   .dt-main .dt-section > .dt-stats {
     padding: var(--s12) var(--s16);
@@ -1855,9 +1853,6 @@
   }
   .dt-banner .dt-md > p:first-child {
     display: inline;
-  }
-  .dt-list > .dt-att {
-    margin: var(--s2) var(--s8);
   }
   @media (max-width: 767px) {
     .dt-page :is(.dt-pill, .dt-nav-item, .dt-disclosure-row, .dt-trigger-link) {

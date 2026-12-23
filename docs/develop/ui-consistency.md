@@ -56,9 +56,9 @@ Within an assistant reply, leave 20px from the identity row to the body and 20px
 
 Marketplace gallery cards use **16px padding on all four sides** and **16px horizontal/vertical grid gaps** (`--s16`). This applies to both native and community gallery cards through the shared card class. Keep the 28px separation between independent page sections distinct from card-grid spacing.
 
-Plugin-page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars; shared search-field semantics and responsive wrapping stay intact.
+Plugin and Agent page search fields use a pill shape with a trailing 16px search icon inset 12px from the edge. Reserve 40px at the input’s trailing side (12px inset, 16px icon and 12px separation), with 12px leading padding, so query text and native clear controls cannot overlap the icon. Scope this presentation to plugin-page toolbars and the Agents page search; shared search-field semantics and responsive wrapping stay intact.
 
-In marketplace card footers, capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
+In marketplace card footers, capability and version labels use 12px text. A localized colon follows the capability label when present. Capability metadata and the version control use 4px spacing, and the version text and disclosure arrow also use 4px. The version control has no extra horizontal padding that would enlarge the metadata gap. Adjacent sidebar home-navigation items retain the 2px gap.
 
 Dialog spacing is a shared component contract. `@agnes/web-ui` defines `--agh-dialog-inset` (20px by default), used by shared Dialog content/close controls and by the native settings shell through `--settings-gutter`. Settings navigation uses 16px horizontal item padding with 2px gaps; shared settings rows and values use 8px icon/text/chevron gaps. Other consumers of these shared components inherit the spacing. Preserve each dialog’s supported size and responsive presentation; the layered settings frame remains 640 × 560px.
 
@@ -125,7 +125,7 @@ Switch tracks share green (`#15803D`) when on and muted gray (`#B1B1B1`) when of
 
 Horizontal page tabs use 54px height, 40px minimum width, 16px padding and an 8px gap on desktop. Text is 14px regular, with medium brand text and a 1px full-width underline on the selected tab. Narrow layouts keep the tab strip scrollable.
 
-Segmented selectors use a neutral track and a filled selection thumb, both with 12px corners and a 2px inset, with 13px regular labels and 13px medium selected labels at desktop size. Inline selectors fit their options, and full-width selectors distribute the available space.
+Segmented selectors use a neutral track and a filled selection thumb, both with 12px corners and a 2px inset, with 13px regular labels and 13px medium selected labels at desktop size. The selected option keeps the same colors on hover. Inline selectors fit their options, and full-width selectors distribute the available space.
 
 Dropdowns and filters use a neutral 1px border at rest. Hover, keyboard focus, and expanded states use a solid 1px brand border without a halo. An applied filter retains the brand border, text, and chevron. Focused text and search fields use the same solid 1px brand border.
 
@@ -181,7 +181,9 @@ Use `--font-sans` for interface copy. macOS uses San Francisco for English and P
 | 10px | Regular (400) | Account plan indicator and smallest badges |
 
 Use this table for desktop UI implementation and review. Choose shared components and typography tokens by text role. Preserve layout spacing and line height when aligning text styles.
-Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography.
+Content pages rendered by the shared home page frame use the same main heading style. Agent and plugin marketplace cards share title and description typography. The Agents page uses 16px card padding and spacing, 24px card corners, and semantic theme colors. The General Assistant groups its title and description with a 4px gap. Its running-mode selector uses the shared 32px desktop form height and 13px regular text.
+
+The RSI page uses 24px between settings groups. Group headings and setting labels use 13px regular text. Row descriptions use 12px text with a 4px gap below the label.
 
 ## Documented native exceptions and acceptance
 
@@ -203,6 +205,8 @@ Review each inventory surface in en and zh-CN, light and dark, at desktop and 39
 explain unavailable actions. Icon actions require a label and shared tooltip.
 Menus contain actions (`role="menu"`); value pickers use `role="listbox"`. Native `positionSubmenu`
 prefers the right/left side and falls back above/below the parent when neither side fits.
+Plain-text command menus such as Install or create, Add external tools, and New skill use the same surface and row sizing as `TextSelect`.
+They use `Menu` with neutral tone and the `agnes-ui-text-menu` popup class. Their rows show hover and keyboard focus.
 `Toast` accepts `tone="success|info|error"` (default `success`). Use `info` for navigation
 notices and `error` for failed operations. Its `duration` remains milliseconds.
 
@@ -260,6 +264,8 @@ The expanded desktop sidebar follows the 288px reference: 16px horizontal gutter
 In the default light theme, sidebar conversation and folder names use `#424656`, and section headings such as Projects use `#888A94`. Conversation names and section headings use 13px regular with 150% line height. Folder names use 13px medium with a 16px line height.
 
 Installed plugin cards share the centered 776px content cap. Cards use 16px insets and gaps, 12px icon/content and action gaps, 8px metadata gaps and 4px between title and description. Search keeps a 12px trailing icon inset. At full desktop width, tabs, filters and search stay at the top of the shared page scrollport over an opaque row on both plugin catalogs. Narrow layouts wrap the existing filters without changing search, switch or menu behavior.
+
+The plugin page reserves the header action height even on tabs without an action. At full desktop width, every tab uses the same gap below the tab strip, including the catalogs with inline filters. Each tab keeps its own scroll position.
 
 Plugin marketplace cards use the same 776px content cap, with three columns at full width and fewer columns as space shrinks. Card insets and both grid gaps are 16px; icon/title gaps are 12px, card section gaps 16px, and capability/version and version/chevron gaps 4px. Existing catalog data, filters, version selection, installation and error actions retain their owners.
 

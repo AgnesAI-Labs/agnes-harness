@@ -284,7 +284,7 @@ test('bundled deliverables survive a cold browser start and repeated reloads', a
   await expect(binary).toBeVisible()
   await expect(page.getByTestId('workbench-right-toggle')).toHaveAttribute('aria-expanded', 'false')
   const downloaded = page.waitForEvent('download')
-  await binary.locator('.agh-list-row-title').click()
+  await binary.getByTestId('deliverable-download').click()
   const download = await downloaded
   expect(download.suggestedFilename()).toBe('attachment.bin')
   const path = await download.path()

@@ -762,7 +762,7 @@
     min-width: 0;
     padding: var(--s8) var(--s12);
   }
-  .deliverable-file[data-placement="inline"]:has(.deliverable-target) .deliverable-row {
+  .deliverable-file[data-placement="inline"] .deliverable-row:has(.deliverable-target) {
     cursor: pointer;
   }
   .deliverable-file .deliverable-target.agh-btn {
@@ -836,11 +836,19 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .deliverable-file[data-placement="inline"] .deliverable-name {
+    font-weight: var(--font-weight-semibold);
+  }
+  .deliverable-file[data-placement="inline"] .deliverable-meta {
+    color: var(--agnes-text-secondary);
+  }
   /* Open, with a chevron beside it that lists the other ways to open: one split control. The frame
      owns the 28px height, the outline and the outer corners; the halves share it and a divider. */
   .deliverable-actions {
     flex: none;
     align-self: center;
+  }
+  .deliverable-actions:where(:has(.deliverable-open-with)) {
     display: inline-flex;
     align-items: stretch;
     height: 1.75rem;
@@ -850,7 +858,7 @@
     overflow: hidden;
   }
   @supports (corner-shape: squircle) {
-    .deliverable-actions {
+    .deliverable-actions:where(:has(.deliverable-open-with)) {
       corner-shape: var(--corner-shape);
       border-radius: calc(var(--radius-control) * var(--corner-scale));
     }
@@ -893,7 +901,7 @@
   }
   /* Narrow screens keep the shell's 32px touch floor: the frame grows to fit, both halves alike. */
   @media (max-width: 900px) {
-    .deliverable-actions {
+    .deliverable-actions:where(:has(.deliverable-open-with)) {
       height: auto;
     }
     .deliverable-file .deliverable-actions .deliverable-open-with.agh-btn {
@@ -941,8 +949,8 @@
     display: grid;
     gap: var(--s4);
     min-width: 0;
-    max-width: 40rem;
-    margin-block: var(--s12) var(--s4);
+    max-width: min(40rem, 100%);
+    margin-block: var(--s8) var(--s4);
   }
   .turn-deliverables-head {
     margin: 0;
@@ -958,8 +966,11 @@
   .turn-deliverables > .turn-deliverables-list {
     overflow: hidden;
     border: 1px solid var(--agnes-line-primary);
-    border-radius: var(--radius-lg);
+    border-radius: var(--s12);
     background: var(--agnes-bg-surface);
+  }
+  .turn-deliverables:has(> ul > li:only-child > .deliverable-file[data-inline-download]) {
+    width: fit-content;
   }
   .turn-deliverables
     > .turn-deliverables-list:has(> li > .deliverable-inline-media):not(
