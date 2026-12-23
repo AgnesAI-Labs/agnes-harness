@@ -570,7 +570,7 @@ export function SchedulesPage({
               className={illustratedEmpty ? 'automation-empty' : undefined}
               icon={
                 illustratedEmpty ? (
-                  <img src="/schedules-empty.png" alt="" width={120} height={120} />
+                  <img src="/schedules-empty.svg" alt="" width={120} height={120} />
                 ) : (
                   <Icon name="clock" size={48} />
                 )
