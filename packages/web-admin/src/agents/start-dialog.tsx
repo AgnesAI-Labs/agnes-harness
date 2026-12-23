@@ -226,7 +226,6 @@ export function useBusinessAgentStart(options: {
   const hide = useCallback((agent: BusinessAgent) => {
     if (navRef.current.stack.at(-1) === agentPageId(agent)) navRef.current.back()
   }, [])
-  const visible = phase.kind !== 'idle' && nav.stack.includes(agentPageId(phase.agent))
   const abort = useRef<AbortController>()
   const latest = useRef(options)
   latest.current = options
