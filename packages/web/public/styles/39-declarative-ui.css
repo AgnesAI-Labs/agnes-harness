@@ -53,21 +53,32 @@
     width: 100%;
   }
   .sidebar-companion {
+    display: flex;
     flex: none;
     position: relative;
   }
-  .sidebar-companion::after {
+  .sidebar-companion button {
+    width: 1.875rem;
+    padding: 0;
+    justify-content: center;
+  }
+  .sidebar-companion img {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+  .sidebar-companion[data-configured="false"] img {
+    filter: grayscale(1);
+    opacity: 0.45;
+  }
+  .sidebar-companion:is([data-running="true"], [data-error="true"])::after {
     content: "";
     position: absolute;
-    inset: var(--s4) var(--s4) auto auto;
+    inset: 0 0 auto auto;
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--agnes-icon-secondary);
-    pointer-events: none;
-  }
-  .sidebar-companion[data-running="true"]::after {
     background: var(--agnes-status-success-text);
+    pointer-events: none;
   }
   .sidebar-companion[data-error="true"]::after {
     background: var(--agnes-status-warning-text);

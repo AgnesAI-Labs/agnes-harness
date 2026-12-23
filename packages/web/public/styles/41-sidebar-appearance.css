@@ -221,6 +221,9 @@
     & .sidebar-footer > .agh-tooltip-anchor:has(#settings) {
       flex: 0 0 auto;
       margin-inline-start: auto;
+      &:has(~ .sidebar-companion) {
+        margin-inline: 0 auto;
+      }
     }
     & .sidebar-footer #settings {
       width: 1.75rem;

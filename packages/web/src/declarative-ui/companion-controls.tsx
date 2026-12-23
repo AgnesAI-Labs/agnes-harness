@@ -1,6 +1,5 @@
 import {
   Button,
-  Icon,
   SettingsBlock,
   SettingsDrill,
   SettingsItem,
@@ -46,7 +45,12 @@ export function CompanionButton() {
   const { name, action, state } = labels(control)
   const label = `${status?.supported === false ? name : action} · ${state}`
   return (
-    <div className="sidebar-companion" data-running={status?.running} data-error={!!error}>
+    <div
+      className="sidebar-companion"
+      data-configured={status?.configured === true}
+      data-running={status?.running}
+      data-error={!!error}
+    >
       <Tooltip title={label}>
         <Button
           appearance="ghost"
@@ -55,7 +59,7 @@ export function CompanionButton() {
           disabled={busy || status?.supported === false}
           onClick={() => run(status ? 'launch' : 'status')}
         >
-          <Icon name="audio-lines" />
+          <img src="/skypilot.png" alt="" draggable={false} />
         </Button>
       </Tooltip>
     </div>

@@ -135,6 +135,8 @@ it('moves only the host-bound card beside Settings and into Specialized models, 
   expect(client.status).not.toHaveBeenCalled()
   await project(companion)
   await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot'))
+  expect(button()?.querySelector('img')?.getAttribute('src')).toBe('/skypilot.png')
+  expect(button()?.closest('.sidebar-companion')?.getAttribute('data-configured')).toBe('true')
   expect([...document.querySelectorAll('.sidebar-footer button')]).toEqual([
     document.getElementById('settings'),
     button(),
@@ -165,6 +167,8 @@ it('opens the same model detail for unconfigured launches and restores the model
   await mount()
   await project(companion)
   await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Configure SkyPilot'))
+  expect(button()?.querySelector('img')?.getAttribute('src')).toBe('/skypilot.png')
+  expect(button()?.closest('.sidebar-companion')?.getAttribute('data-configured')).toBe('false')
   flushSync(() => button()?.click())
   expect(client.launch).not.toHaveBeenCalled()
   expect(location.search).toBe('?settings=model/skypilot-models')
