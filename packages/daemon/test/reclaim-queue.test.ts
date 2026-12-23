@@ -13,22 +13,59 @@ function expired(sessionKey: string): ReturnType<ReclaimStore['listExpired']>[nu
   return { sessionKey, runId: `run-${sessionKey}`, until: 0, generation: 1 }
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 function fixture() {
   vi.useFakeTimers()
   const dataDir = mkdtempSync(join(tmpdir(), 'agh-reclaim-queue-'))
   const lifetime = new AssemblyLifetime()
   const listExpired = vi.fn<ReclaimStore['listExpired']>(() => [])
   const claimForReclaim = vi.fn<ReclaimStore['claimForReclaim']>((key) =>
-    key === 'held' ? { opState: { seq: 3, data: { step: 1 } }, seq: 3 } : { opState: undefined, seq: 1 },
+    key === 'held' || key === 'next'
+      ? { opState: { seq: 3, data: { step: 1 } }, seq: 3 }
+      : { opState: undefined, seq: 1 },
   )
-  const hold = Promise.withResolvers<ResumeReport>()
-  const resume = vi.fn(() => hold.promise)
+  const hold = deferred<ResumeReport>()
+  const bindingGate = deferred<void>()
+  const openGate = deferred<void>()
+  const binding = { canonicalRoot: dataDir }
+  const restoreBinding = vi.fn(async (_key: string) => binding)
+  const resume = vi.fn((key: string) => (key === 'held' ? hold.promise : Promise.resolve(resumed)))
+  const makeEntry = (key: string) => ({
+    ac: new AbortController(),
+    session: { resume: () => resume(key) },
+  })
+  const entries = new Map<string, ReturnType<typeof makeEntry>>()
+  const registerOpen = (key: string) => {
+    const entry = makeEntry(key)
+    entries.set(key, entry)
+    return entry
+  }
+  const openIfAbsent = vi.fn(
+    ({ key }: { key: string }, _runId: string): Promise<ReturnType<typeof makeEntry>> | null =>
+      Promise.resolve(entries.get(key) ?? registerOpen(key)),
+  )
+  const close = vi.fn()
+  const insert = vi.fn<(job: { sessionKey: string; result: { reason: string } }) => void>()
+  const owners = new Map<string, string | undefined>()
+  const resolve = vi.fn((key: string) => {
+    const principalId = owners.has(key) ? owners.get(key) : 'original'
+    return principalId === undefined ? undefined : { active: true, principalId }
+  })
   const emit = vi.fn()
   // Assemble the real session service and lease pass with in-memory ports and no worker process.
   const state = {
-    o: { profile: { name: 'local-dev' }, config: { dataDir }, profileDir: dataDir },
+    o: { profile: { name: 'local-dev' }, config: { dataDir, limits: {} }, profileDir: dataDir },
     ownerHome: dataDir,
     clock: Date.now,
+    lock: { owner: { processStartId: 'synthetic' } },
+    jobsRepo: { insert },
     automationEvents: {},
     host: { profile: { hash: 'reclaim-queue-test' } },
     resourceControl: {},
@@ -38,13 +75,14 @@ function fixture() {
       acquireSharedWorker: async () => ({ onExit: vi.fn() }),
       onBootRetry: () => () => undefined,
     },
-    sessionOwnership: { resolve: () => ({ active: true }) },
+    sessionOwnership: { resolve },
     workspaceCatalog: {
       managedChats: {},
       onBound: () => () => undefined,
-      restoreBinding: async () => ({ canonicalRoot: dataDir }),
+      restoreBinding,
     },
-    supervisorRegistry: { openIfAbsent: async () => ({ session: { resume } }) },
+    registry: { liveFacts: (key: string) => entries.get(key), get: (key: string) => entries.get(key), close },
+    supervisorRegistry: { openIfAbsent, close },
     notices: { emit },
     reclaimStore: { listExpired, claimForReclaim } satisfies ReclaimStore,
   } as unknown as Parameters<typeof openSessionServices>[0]
@@ -53,6 +91,8 @@ function fixture() {
   onTestFinished(async () => {
     try {
       await lifetime.stop()
+      bindingGate.resolve()
+      openGate.resolve()
       hold.resolve(resumed)
       await drain()
       await lifetime.dispose()
@@ -67,8 +107,30 @@ function fixture() {
     drain,
     listExpired,
     claimForReclaim,
+    restoreBinding,
+    openIfAbsent,
+    close,
+    entries,
+    registerOpen,
+    owners,
+    resolve,
     resume,
     emit,
+    insert,
+    holdBinding: () =>
+      restoreBinding.mockImplementationOnce(async () => {
+        await bindingGate.promise
+        return binding
+      }),
+    holdOpen: (afterOpen?: (key: string) => void) =>
+      openIfAbsent.mockImplementationOnce(async ({ key }) => {
+        await openGate.promise
+        const entry = registerOpen(key)
+        afterOpen?.(key)
+        return entry
+      }),
+    releaseBinding: () => bindingGate.resolve(),
+    releaseOpen: () => openGate.resolve(),
     release: () => hold.resolve(resumed),
   }
 }
@@ -95,7 +157,7 @@ it('keeps one trailing periodic recovery while a pass is held and runs a manual 
   await expect(manual).resolves.toEqual([{ sessionKey: 'manual', lastSeq: 1, resumed: false }])
   await vi.advanceTimersByTimeAsync(0)
   expect(f.listExpired).toHaveBeenCalledTimes(4)
-  expect(f.claimForReclaim.mock.calls.map(([key]) => key)).toEqual(['held', 'trailing', 'manual'])
+  expect(f.claimForReclaim.mock.calls.slice(-2).map(([key]) => key)).toEqual(['trailing', 'manual'])
 })
 
 it('keeps startup waiting for the first recovery before installing the interval', async () => {
@@ -166,6 +228,166 @@ it('stops queued periodic and manual recovery and drains a pass already in fligh
   f.release()
   await Promise.all([drain, expect(manual).resolves.toEqual([]), expect(lateManual).resolves.toEqual([])])
   expect(f.listExpired).toHaveBeenCalledTimes(2)
-  expect(f.claimForReclaim.mock.calls.map(([key]) => key)).toEqual(['held'])
+  expect(f.claimForReclaim.mock.calls.map(([key]) => key)).not.toContain('after-held')
   expect(f.emit).not.toHaveBeenCalled()
+  expect(f.insert).not.toHaveBeenCalled()
+})
+
+it('drains a startup pass stopped during binding without opening a session or installing its timer', async () => {
+  const f = fixture()
+  f.listExpired.mockReturnValueOnce([expired('held'), expired('next')])
+  f.holdBinding()
+  const startup = f.start()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.restoreBinding).toHaveBeenCalledWith('held')
+
+  await f.stop()
+  const drained = vi.fn()
+  const drain = f.drain().then(drained)
+  await vi.advanceTimersByTimeAsync(PERIOD_MS)
+  expect(drained).not.toHaveBeenCalled()
+  f.releaseBinding()
+  f.release()
+  const { reclaimNow } = await startup
+  await drain
+  await expect(reclaimNow()).resolves.toEqual([])
+  expect(f.openIfAbsent).not.toHaveBeenCalled()
+  expect(f.claimForReclaim.mock.calls.map(([key]) => key)).toEqual(['held'])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it.each(['withdrawn', 'replaced', 'renewed', 'idle', 'changed', 'lookup error', 'recheck error'] as const)(
+  'skips an opening after %s during binding and continues with the next session',
+  async (change) => {
+    const f = fixture()
+    const { reclaimNow } = await f.start()
+    const row = { ...expired('held'), until: 123 }
+    const now = Date.now()
+    f.listExpired.mockReturnValueOnce([row, expired('next')])
+    f.holdBinding()
+    const pass = reclaimNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.restoreBinding).toHaveBeenCalledWith('held')
+    if (change === 'withdrawn' || change === 'replaced')
+      f.owners.set('held', change === 'withdrawn' ? undefined : 'replacement')
+    else if (change === 'lookup error')
+      f.resolve.mockImplementationOnce(() => {
+        throw new Error('synthetic owner lookup failure')
+      })
+    else if (change === 'recheck error')
+      f.claimForReclaim.mockImplementationOnce(() => {
+        throw new Error('synthetic claim lookup failure')
+      })
+    else {
+      f.claimForReclaim.mockReturnValueOnce(
+        change === 'renewed'
+          ? null
+          : change === 'idle'
+            ? { opState: undefined, seq: 4 }
+            : { opState: { seq: 4, data: { step: 2 } }, seq: 4 },
+      )
+    }
+    await vi.advanceTimersByTimeAsync(500)
+    f.releaseBinding()
+    f.release()
+    const records = await pass
+
+    expect(f.openIfAbsent.mock.calls.map(([{ key }]) => key)).toEqual(['next'])
+    expect(f.resume.mock.calls).toEqual([['next']])
+    expect(records.filter((record) => record.resumed).map((record) => record.sessionKey)).toEqual(['next'])
+    expect(f.emit.mock.calls.map(([, info]) => info.sessionId)).toEqual(['next'])
+    expect(f.insert.mock.calls.map(([job]) => job.sessionKey)).toEqual(['next'])
+    const oldClaimReads = f.claimForReclaim.mock.calls.filter(([key]) => key === 'held')
+    const expectedClaim = [row.sessionKey, row.runId, row.until, now]
+    if (change === 'renewed' || change === 'idle' || change === 'changed' || change === 'recheck error')
+      expect(oldClaimReads).toEqual([expectedClaim, expectedClaim])
+    else expect(oldClaimReads).toEqual([expectedClaim])
+  },
+)
+
+it.each(['stop', 'replace principal', 'replace entry'] as const)(
+  'skips resume when %s happens while a periodic open is in flight',
+  async (change) => {
+    const f = fixture()
+    await f.start()
+    f.listExpired.mockReturnValueOnce([expired('held'), expired('next')])
+    f.holdOpen(
+      change === 'replace entry'
+        ? (key) => {
+            // Model the old open completing after this key has been given a different entry.
+            f.registerOpen(key)
+          }
+        : undefined,
+    )
+    await vi.advanceTimersByTimeAsync(PERIOD_MS)
+    expect(f.openIfAbsent).toHaveBeenCalledWith(expect.objectContaining({ key: 'held' }), 'run-held')
+
+    if (change === 'stop') {
+      await f.stop()
+      const drained = vi.fn()
+      void f.drain().then(drained)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(drained).not.toHaveBeenCalled()
+    }
+    if (change === 'replace principal') f.owners.set('held', 'replacement')
+    f.release()
+    f.releaseOpen()
+    await vi.advanceTimersByTimeAsync(0)
+    if (change === 'stop') await f.drain()
+
+    expect(f.resume.mock.calls).toEqual(change === 'stop' ? [] : [['next']])
+    expect(f.emit.mock.calls.map(([, info]) => info.sessionId)).toEqual(change === 'stop' ? [] : ['next'])
+    expect(f.insert.mock.calls.map(([job]) => job.sessionKey)).toEqual(change === 'stop' ? [] : ['next'])
+    expect(f.entries.has('held')).toBe(true)
+    expect(f.close).not.toHaveBeenCalled()
+  },
+)
+
+it('leaves a preexisting or competing entry alone and resumes the next eligible session', async () => {
+  const f = fixture()
+  const { reclaimNow } = await f.start()
+  const existing = f.registerOpen('held')
+  f.listExpired.mockReturnValueOnce([expired('held'), expired('competing'), expired('next')])
+  // The scoped opener detects an already pending open for the second session.
+  f.claimForReclaim.mockReturnValue({ opState: { seq: 3, data: { step: 1 } }, seq: 3 })
+  f.openIfAbsent.mockImplementationOnce(() => null)
+  f.release()
+  await expect(reclaimNow()).resolves.toEqual([
+    { sessionKey: 'next', lastSeq: 3, resumed: true, lastStep: 1 },
+  ])
+  expect(f.entries.get('held')).toBe(existing)
+  expect(f.close).not.toHaveBeenCalled()
+  expect(f.resume.mock.calls).toEqual([['next']])
+})
+
+it('skips the old owner notification and record when ownership changes during resume', async () => {
+  const f = fixture()
+  const { reclaimNow } = await f.start()
+  f.listExpired.mockReturnValueOnce([expired('held'), expired('next')])
+  const pass = reclaimNow()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.resume.mock.calls).toEqual([['held']])
+  f.owners.set('held', 'replacement')
+  f.release()
+  await expect(pass).resolves.toEqual([{ sessionKey: 'next', lastSeq: 3, resumed: true, lastStep: 1 }])
+  expect(f.emit.mock.calls.map(([, info]) => info.sessionId)).toEqual(['next'])
+  expect(f.insert.mock.calls.map(([job]) => job.sessionKey)).toEqual(['next'])
+})
+
+it('checks the original owner again for delayed accounting and isolates a failed scheduler write', async () => {
+  const f = fixture()
+  const { reclaimNow } = await f.start()
+  f.listExpired.mockReturnValueOnce([expired('first'), expired('held'), expired('next'), expired('last')])
+  f.claimForReclaim.mockReturnValue({ opState: { seq: 3, data: { step: 1 } }, seq: 3 })
+  f.insert.mockImplementationOnce(() => {
+    throw new Error('synthetic scheduler write failure')
+  })
+  const pass = reclaimNow()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.emit.mock.calls.map(([, info]) => info.sessionId)).toEqual(['first'])
+  f.owners.set('first', 'replacement')
+  f.release()
+  const records = await pass
+  expect(records.map((record) => record.sessionKey)).toEqual(['first', 'held', 'next', 'last'])
+  expect(f.insert.mock.calls.map(([job]) => job.sessionKey)).toEqual(['held', 'next', 'last'])
 })

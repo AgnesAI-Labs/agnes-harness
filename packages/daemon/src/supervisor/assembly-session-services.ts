@@ -241,40 +241,61 @@ async function openReclaimer(
   scheduler: Scheduler | undefined,
   lifetime: AssemblyLifetime,
 ) {
-  const { clock, reclaimStore, sessionOwnership, workspaceCatalog, supervisorRegistry, notices } = state
-  let reclaimIntake = true
+  const { clock, reclaimStore, sessionOwnership, workspaceCatalog, registry, supervisorRegistry, notices } =
+    state
   let periodicPending = false
   const reclaimAbort = new AbortController()
+  const signal = reclaimAbort.signal
+  const activePrincipal = (sessionKey: string) => {
+    const owner = sessionOwnership.resolve(sessionKey)
+    return owner?.active ? owner.principalId : undefined
+  }
   let reclaiming = Promise.resolve<ReclaimRecord[]>([])
   const reclaim = async (): Promise<ReclaimRecord[]> => {
     if (!reclaimStore) return []
+    const owners = new Map<string, string>()
     const records = await reclaimExpired({
       store: reclaimStore,
       now: clock(),
-      openForResume: async (sessionKey, runId) => {
-        if (!sessionOwnership.resolve(sessionKey))
-          throw new Error(`session owner unavailable for ${sessionKey}`)
+      openForResume: async (sessionKey, runId, recheck) => {
+        const principalId = activePrincipal(sessionKey)
+        if (principalId === undefined) throw new Error(`session owner unavailable for ${sessionKey}`)
         const binding = await workspaceCatalog.restoreBinding(sessionKey)
+        const stillOwned = () => !signal.aborted && activePrincipal(sessionKey) === principalId
+        if (!stillOwned() || registry.liveFacts(sessionKey) || !recheck()) return null
         const opening = supervisorRegistry.openIfAbsent(
           { key: sessionKey, cwd: binding.canonicalRoot, binding, resume: true },
           runId,
         )
         if (!opening) return null
         const entry = await opening
-        return { session: { resume: () => entry.session.resume() as Promise<ResumeReport> } }
+        if (scheduler) owners.set(sessionKey, principalId)
+        return {
+          session: { resume: () => entry.session.resume() as Promise<ResumeReport> },
+          isCurrent: () =>
+            stillOwned() && !entry.ac.signal.aborted && registry.get(sessionKey)?.ac === entry.ac,
+        }
       },
       notices,
-      signal: reclaimAbort.signal,
+      signal,
     })
-    for (const record of records) {
-      if (!reclaimIntake) break
-      if (record.resumed) scheduler?.recordResume(record.sessionKey)
+    if (scheduler) {
+      for (const { sessionKey, resumed } of records) {
+        if (signal.aborted) break
+        if (!resumed) continue
+        try {
+          const principalId = owners.get(sessionKey)
+          if (principalId !== undefined && activePrincipal(sessionKey) === principalId)
+            scheduler.recordResume(sessionKey)
+        } catch {
+          // A failed ownership read or job-history write must leave the rest of the pass intact.
+        }
+      }
     }
     return records
   }
   lifetime.own({
     stop: () => {
-      reclaimIntake = false
       reclaimAbort.abort(new Error('daemon shutdown'))
     },
     drain: async () => {
@@ -283,12 +304,12 @@ async function openReclaimer(
     dispose: () => undefined,
   })
   const enqueueReclaim = (periodic: boolean): Promise<ReclaimRecord[]> => {
-    if (!reclaimIntake || (periodic && periodicPending)) return Promise.resolve([])
+    if (signal.aborted || (periodic && periodicPending)) return Promise.resolve([])
     if (periodic) periodicPending = true
     const requested = reclaiming.then(() => {
       // Free the pending slot when the pass starts so ticks during it can queue one follow-up.
       if (periodic) periodicPending = false
-      return reclaimIntake ? reclaim() : []
+      return signal.aborted ? [] : reclaim()
     })
     // Keep the serialization tail fulfilled after a failed manual/periodic pass while returning
     // the original rejection to its caller. A later doctor/manual pass must still be able to run.
@@ -297,11 +318,12 @@ async function openReclaimer(
   }
   const reclaimNow = () => enqueueReclaim(false)
   if (reclaimStore) await reclaimNow()
-  const reclaimTimer = reclaimStore
-    ? setInterval(() => {
-        void enqueueReclaim(true).catch(() => undefined)
-      }, 30_000)
-    : undefined
+  const reclaimTimer =
+    reclaimStore && !signal.aborted
+      ? setInterval(() => {
+          void enqueueReclaim(true).catch(() => undefined)
+        }, 30_000)
+      : undefined
   reclaimTimer?.unref()
   if (reclaimTimer) lifetime.own({ stop: () => clearInterval(reclaimTimer), dispose: () => undefined })
 
