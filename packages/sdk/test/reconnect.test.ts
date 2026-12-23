@@ -272,11 +272,12 @@ describe('reconnect', () => {
         name === 'read'
           ? {
               path: 'file',
-              revision: listing.revision,
+              revision: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
               observedAt: listing.observedAt,
               size: 0,
               binary: false,
               truncated: false,
+              text: '',
             }
           : listing
       const f = flakyEndpoint({

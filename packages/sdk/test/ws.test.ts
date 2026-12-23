@@ -34,6 +34,7 @@ async function server() {
 const browseMethod = '_agnes/v1/session.workspace.browse'
 const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
+const conditionalReadMethod = '_agnes/v1/session.workspace.readIfChanged'
 const changesMethod = '_agnes/v1/session.workspace.changes'
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const browseResult = {
@@ -614,37 +615,52 @@ it.each([
 )
 
 it.each([
-  { end: 'deadline', negotiated: false },
-  { end: 'peer disconnect', negotiated: false },
-  { end: 'client close', negotiated: false },
-  { end: 'peer disconnect', negotiated: true },
+  { end: 'deadline', negotiated: false, conditional: false },
+  { end: 'peer disconnect', negotiated: false, conditional: false },
+  { end: 'client close', negotiated: false, conditional: false },
+  { end: 'peer disconnect', negotiated: true, conditional: false },
+  { end: 'deadline', negotiated: false, conditional: true },
+  { end: 'peer disconnect', negotiated: true, conditional: true },
+  { end: 'peer disconnect', negotiated: false, conditional: true },
 ] as const)(
-  'settles the file read on $end with cancellation negotiated: $negotiated',
-  async ({ end, negotiated }) => {
+  'settles the file read on $end with cancellation $negotiated and conditional caller $conditional',
+  async ({ end, negotiated, conditional }) => {
     const s = await server()
     const reads: JsonRpcRequest[] = []
+    const revision = 'a'.repeat(64)
+    const unchanged = { unchanged: true, path: 'A', revision }
     let connections = 0
     let receive!: (socket: WebSocket) => void
     const received = new Promise<WebSocket>((resolve) => {
       receive = resolve
     })
     s.wss.on('connection', (socket) => {
-      const supportsRead = ++connections === 1 && negotiated
+      const first = ++connections === 1
+      const supportsRead = first && negotiated
+      const supportsConditional = conditional && (negotiated ? first : end === 'deadline' || !first)
       socket.on('message', (raw) => {
         const request = JSON.parse(raw.toString()) as JsonRpcRequest
         if (request.method === 'initialize') {
           reply(socket, request.id, {
             result: {
               protocolVersion: 1,
-              agentCapabilities: supportsRead
-                ? { _meta: { [META_KEY]: { sessionReadCancellation: ['session.workspace.read'] } } }
-                : {},
+              agentCapabilities: {
+                _meta: {
+                  [META_KEY]: {
+                    ...(supportsRead ? { sessionReadCancellation: ['session.workspace.read'] } : {}),
+                    ...(supportsConditional ? { workspaceReadIfChanged: true } : {}),
+                  },
+                },
+              },
             },
           })
         } else {
           reads.push(request)
           if (reads.length === 1) receive(socket)
-          else reply(socket, request.id, { result: readResult })
+          else
+            reply(socket, request.id, {
+              result: request.method === conditionalReadMethod ? unchanged : readResult,
+            })
         }
       })
     })
@@ -657,13 +673,17 @@ it.each([
     cleanup.push(() => client.close())
     const session = new Session(client, 's')
     const controller = new AbortController()
-    const result = session
-      .workspaceRead('held', { signal: controller.signal })
-      .catch((error: unknown) => error)
+    const invoke = (path: string, signal: AbortSignal) =>
+      conditional
+        ? session.workspaceReadIfChanged(path, revision, { signal })
+        : session.workspaceRead(path, { signal })
+    const result = invoke('held', controller.signal).catch((error: unknown) => error)
+    const firstMethod = conditional && (negotiated || end === 'deadline') ? conditionalReadMethod : readMethod
+    const nextMethod = conditional && !negotiated ? conditionalReadMethod : readMethod
     const socket = await received
     if (!negotiated) controller.abort(new Error('selection switched'))
     if (end === 'deadline') {
-      expect(await result).toMatchObject({ kind: 'request-timeout', method: readMethod, timeoutMs: 300 })
+      expect(await result).toMatchObject({ kind: 'request-timeout', method: firstMethod, timeoutMs: 300 })
     } else {
       if (end === 'peer disconnect') socket.terminate()
       else await client.close()
@@ -671,16 +691,24 @@ it.each([
     }
     if (negotiated) controller.abort(new Error('selection switched after disconnect'))
     if (end !== 'client close')
-      await expect(session.workspaceRead('A', { signal: new AbortController().signal })).resolves.toEqual(
-        readResult,
+      await expect(invoke('A', new AbortController().signal)).resolves.toEqual(
+        nextMethod === conditionalReadMethod
+          ? unchanged
+          : conditional
+            ? { unchanged: false, file: readResult }
+            : readResult,
       )
     expect(connections).toBe(end === 'peer disconnect' ? 2 : 1)
     expect(reads).toEqual(
       (end === 'client close' ? ['held'] : ['held', 'A']).map((path) => ({
         jsonrpc: '2.0',
         id: expect.any(Number),
-        method: readMethod,
-        params: { sessionId: 's', path },
+        method: path === 'held' ? firstMethod : nextMethod,
+        params: {
+          sessionId: 's',
+          path,
+          ...((path === 'held' ? firstMethod : nextMethod) === conditionalReadMethod ? { revision } : {}),
+        },
         ...(negotiated && path === 'held'
           ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } }
           : {}),

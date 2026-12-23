@@ -883,13 +883,10 @@ export class Client {
   private checkResult(method: string, result: unknown): void {
     const fallback = UNLISTED[method]?.result
     const v = knownMethod(method)
-      ? (METHODS[method] as MethodSpec).result
-        ? validateMethod(method, 'result', result)
-        : null
-      : fallback
-        ? validateAgainst(fallback, result)
-        : null
+      ? (METHODS[method] as MethodSpec).result && validateMethod(method, 'result', result)
+      : fallback && validateAgainst(fallback, result)
     if (v && !v.ok) throw new ProtocolViolation(`${method} result: ${describeValidationErrors(v.errors)}`)
+    reads.checkWorkspaceReadResult(method, result)
   }
 
   async resendPending(sessionId: string): Promise<void> {

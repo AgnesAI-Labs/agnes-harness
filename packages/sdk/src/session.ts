@@ -48,6 +48,7 @@ import {
   type SessionUndoResult,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceListResult,
+  type SessionWorkspaceReadIfChangedResult,
   type SessionWorkspaceReadResult,
   type TurnEndReason,
   toAcpPrompt,
@@ -67,7 +68,7 @@ import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 import { notifyListeners } from './events.js'
 import { SessionEventStream } from './session-event-stream.js'
-import { callCancellableSessionRead } from './session-read-cancellation.js'
+import { callCancellableSessionRead, workspaceReadMethod } from './session-read-cancellation.js'
 import { SessionReads } from './session-reads.js'
 import * as toolRecords from './session-tool-records.js'
 // A handle on one conversation. It owns two things the client cannot own for it:
@@ -387,6 +388,7 @@ export class Session {
     if (this.restoring) return this.restoring
     const cwd = this.workspace
     if (!cwd) return Promise.reject(new Error('session workspace unavailable'))
+    this.reads.invalidate()
     const wasAttached = this.attached
     const epoch = this.stream.epoch
     const restoring = (async () => {
@@ -488,7 +490,16 @@ export class Session {
     { signal }: { signal?: AbortSignal } = {},
   ): Promise<SessionWorkspaceReadResult> {
     const params = { sessionId: this.id, path }
-    return callCancellableSessionRead(this.client, '_agnes/v1/session.workspace.read', params, signal)
+    return callCancellableSessionRead(this.client, workspaceReadMethod, params, signal)
+  }
+
+  /** Revalidate a complete text copy using its returned workspace path and strong revision. */
+  workspaceReadIfChanged(
+    path: string,
+    revision: string,
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceReadIfChangedResult> {
+    return this.reads.workspaceReadIfChanged(path, revision, signal)
   }
 
   setPreset(preset: string): Promise<EffectiveFromResult> {

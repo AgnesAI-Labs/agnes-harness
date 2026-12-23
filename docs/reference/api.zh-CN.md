@@ -182,7 +182,11 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 成功响应有两种形式。文件匹配该强版本时，返回 `{ unchanged: true, path, revision }`，其中版本使用同一摘要格式。否则返回 `{ unchanged: false, file }`，其中 `file` 沿用现有的 `SessionWorkspaceReadResult` 结构和版本规则。两种形式均要求各自的全部字段，且拒绝额外字段。
 
-条件读取与普通读取要求相同的会话归属和工作区访问权限，并且必须在当前连接上通过 `initialize` 单独协商。本版本预留该契约，`initialize` 和 `apis.list` 均不通告该能力。守护进程校验请求并核验会话归属后，返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE`。普通文件读取请调用 `_agnes/v1/session.workspace.read`。
+条件读取与普通读取要求相同的会话归属和工作区访问权限。当前连接的 `initialize` 必须通告 `agentCapabilities._meta['ai.agnes.harness'].workspaceReadIfChanged === true`。取消能力通过 `sessionReadCancellation` 单独协商。若该数组包含 `session.workspace.read`，条件读取可使用下文所述的请求标识元数据和取消方法。
+
+`Session.workspaceReadIfChanged(path, revision, { signal })` 返回 `SessionWorkspaceReadIfChangedResult`。若当前连接的初始能力快照未包含条件读取支持，SDK 将普通文件读取结果封装为 `{ unchanged: false, file }`。SDK 一旦选定条件读取请求，就会直接报告拒绝、协商失效、超时、连接断开或非法结果，不会重发读取。该调用始终绑定原连接和原会话。
+
+只有在同一权限对象下，仍持有上次读取返回的同一工作区相对路径、完整文本和强版本时，才使用条件读取。空字符串也是完整文本。对于二进制文件、截断结果、弱版本或缺少本地完整副本的情况，请使用 `Session.workspaceRead(path)`。文件未发生变化时，此优化仅节省守护进程到客户端的流量。守护进程仍会核验访问权限，并读取文件以验证版本。
 
 ## 取消会话读取
 
@@ -196,7 +200,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 ### 在 SDK 中取消工作区读取
 
-`Session.workspaceList(path, { signal })` 和 `Session.workspaceRead(path, { signal })` 都可在最后一个参数中传入 `AbortController` 提供的 `{ signal }`。`workspaceList` 列出单个目录，并在可用时返回 Git 状态。省略 `path` 或传入 `''` 可列出工作区根目录。`workspaceRead` 接收文件路径。`Session.workspaceBrowse(path, { signal })` 列出单个目录，采用更严格的忽略规则检查，并跳过 Git 状态查询。
+`Session.workspaceList(path, { signal })`、`Session.workspaceRead(path, { signal })` 和 `Session.workspaceReadIfChanged(path, revision, { signal })` 都可在最后一个参数中传入 `AbortController` 提供的 `{ signal }`。`workspaceList` 列出单个目录，并在可用时返回 Git 状态。省略 `path` 或传入 `''` 可列出工作区根目录。`workspaceRead` 接收文件路径。`Session.workspaceBrowse(path, { signal })` 列出单个目录，采用更严格的忽略规则检查，并跳过 Git 状态查询。
 
 使用 `Session.workspaceChanges({}, { signal })` 读取已记录的工作区变更并启用取消。第一个参数可省略，也可传入 `scope`、`path` 和 `expectedRevision`。信号通过第二个参数传入。
 
@@ -204,7 +208,7 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 并发的 SDK `workspaceChanges` 调用在连接、已附加会话、代次、事件水位和合法参数均相同时可共享一次读取。每个调用方收到各自的结果副本。中止一个调用只结束该调用方的等待。最后一个调用方离开时，SDK 才会请求取消带标识的 RPC。仍有调用方未传信号时，共享读取继续处理。若读取发出时使用普通 RPC，之后带信号的调用加入时仍沿用该普通请求。
 
-如果当前连接未为所调用的方法协商取消能力，例如连接了旧版服务端或 Worker，SDK 会发出不带取消元数据的普通 RPC。`workspaceList`、`workspaceRead` 和 `workspaceChanges` 的独立调用发出后，即使信号中止，也会继续等待实际应答、请求超时或连接故障。共享的 `workspaceChanges` 读取也会持续到普通 RPC 结算，即使已有调用方结束自己的等待。`workspaceBrowse` 在信号中止时仍会以 `signal.reason` 结束本地等待，服务端可以继续处理请求。未传信号的独立调用沿用普通 RPC 及其完成行为。
+如果当前连接未为对应方法协商取消能力，例如连接了旧版服务端或 Worker，SDK 会发出选定的 RPC，省略取消元数据。`workspaceList`、`workspaceRead`、`workspaceReadIfChanged` 和 `workspaceChanges` 的独立调用发出后，即使信号中止，也会继续等待实际应答、请求超时或连接故障。共享的 `workspaceChanges` 读取也会持续到 RPC 结算，即使已有调用方结束自己的等待。`workspaceBrowse` 在信号中止时仍会以 `signal.reason` 结束本地等待，服务端可以继续处理请求。未传信号的独立调用与无标识的 RPC 采用相同的完成行为。
 
 Web 工作台的文件面板最多并行列出四个目录。未协商取消的目录列表请求一旦发出，会占用一个并发槽位，直到该 RPC 结束。
 

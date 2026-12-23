@@ -1,15 +1,38 @@
-import { type AppServerParams, type AppServerResult, META_KEY } from '@agnes/protocol'
+import {
+  type AppServerParams,
+  type AppServerResult,
+  META_KEY,
+  type SessionWorkspaceReadIfChangedResult,
+  type SessionWorkspaceReadResult,
+} from '@agnes/protocol'
 import type { Client } from './client.js'
 import type { CallOptions, InitializeInfo, InitializeResponseBody } from './client-types.js'
-import { RequestTimeout, TransportClosed } from './errors.js'
+import { ProtocolViolation, RequestTimeout, TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 
 export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
 export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
 export const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+export const workspaceReadMethod = '_agnes/v1/session.workspace.read'
+export const conditionalWorkspaceReadMethod = '_agnes/v1/session.workspace.readIfChanged'
 export type ProjectionReadMethod = typeof uiOpeningMethod | typeof uiHistoryMethod | typeof uiPatchMethod
 type WorkspaceReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
+
+function checkWorkspaceFileText(method: string, file: SessionWorkspaceReadResult): void {
+  if (!file.binary && !file.truncated && typeof file.text !== 'string')
+    throw new ProtocolViolation(`${method} result omits complete file text`)
+}
+
+/** Check complete text after the RPC result schema has been validated. */
+export function checkWorkspaceReadResult(method: string, result: unknown): void {
+  if (method === workspaceReadMethod) {
+    checkWorkspaceFileText(method, result as SessionWorkspaceReadResult)
+  } else if (method === conditionalWorkspaceReadMethod) {
+    const read = result as SessionWorkspaceReadIfChangedResult
+    if (!read.unchanged) checkWorkspaceFileText(method, read.file)
+  }
+}
 
 export type SessionReadBinding = {
   initializing: Promise<InitializeInfo>
@@ -35,7 +58,9 @@ export type SessionReadRpcOptions = RequestOptions & {
   }
 }
 
-export function callCancellableSessionRead<M extends WorkspaceReadMethod>(
+export function callCancellableSessionRead<
+  M extends WorkspaceReadMethod | typeof conditionalWorkspaceReadMethod,
+>(
   client: Client,
   method: M,
   params: AppServerParams<M>,
@@ -45,7 +70,11 @@ export function callCancellableSessionRead<M extends WorkspaceReadMethod>(
   if (!signal && !binding) return client.call<AppServerResult<M>>(method, params)
   const options: SessionReadCallOptions = {
     ...(signal ? { signal } : {}),
-    [sessionReadCancellation]: { method, sessionId: params.sessionId, binding },
+    [sessionReadCancellation]: {
+      method: method === conditionalWorkspaceReadMethod ? workspaceReadMethod : method,
+      sessionId: params.sessionId,
+      binding,
+    },
   }
   return client.call<AppServerResult<M>>(method, params, options)
 }
@@ -100,6 +129,7 @@ export function dispatchProjectionRead<M extends ProjectionReadMethod>(
 
 // Keep the handshake advertisement independent of InitializeInfo's public fields.
 const cancellableReads = new WeakMap<InitializeInfo, readonly string[]>()
+const conditionalWorkspaceReads = new WeakSet<InitializeInfo>()
 
 export function captureInitializeInfo(result: InitializeResponseBody): InitializeInfo {
   const { agnesVersion, features, platform } = result._meta?.agnes ?? {}
@@ -109,11 +139,19 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
     ...(typeof platform === 'string' ? { platform } : {}),
     capabilities: result.agentCapabilities ?? {},
   }
-  const meta = info.capabilities._meta as { [META_KEY]?: { sessionReadCancellation?: unknown } } | undefined
-  const methods = meta?.[META_KEY]?.sessionReadCancellation
+  const metadata = info.capabilities._meta as
+    | { [META_KEY]?: { sessionReadCancellation?: unknown; workspaceReadIfChanged?: unknown } }
+    | undefined
+  const meta = metadata?.[META_KEY]
+  const methods = meta?.sessionReadCancellation
   if (Array.isArray(methods) && methods.every((method): method is string => typeof method === 'string'))
     cancellableReads.set(info, [...methods])
+  if (meta?.workspaceReadIfChanged === true) conditionalWorkspaceReads.add(info)
   return info
+}
+
+export function supportsConditionalWorkspaceRead(info: InitializeInfo): boolean {
+  return conditionalWorkspaceReads.has(info)
 }
 
 export function readSignalFor(options: CallOptions): AbortSignal | undefined {

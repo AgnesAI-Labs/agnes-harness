@@ -7,6 +7,7 @@ import {
   type SessionProjectUIPatchParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
+  type SessionWorkspaceReadIfChangedResult,
   type UIHistoryPage,
   type UIOpeningResult,
   type UIProjectionUpdate,
@@ -17,13 +18,16 @@ import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
 import {
   callCancellableSessionRead,
+  conditionalWorkspaceReadMethod,
   dispatchProjectionRead,
   type ProjectionReadMethod,
   type SessionReadBinding,
+  supportsConditionalWorkspaceRead,
   supportsSessionReadCancellation,
   uiHistoryMethod,
   uiOpeningMethod,
   uiPatchMethod,
+  workspaceReadMethod,
 } from './session-read-cancellation.js'
 
 type ReadFlight = {
@@ -44,6 +48,11 @@ const changesMethod = '_agnes/v1/session.workspace.changes'
 // shared across handles for the same session on that connection, regardless of opening options.
 const legacyOpenings = new WeakMap<InitializeInfo, Map<string, Promise<void>>>()
 const projectionDrains = new WeakMap<Promise<unknown>, Promise<void>>()
+
+function checkWorkspaceFilePath(method: string, received: string, requested: string): void {
+  if (received !== requested)
+    throw new ProtocolViolation(`${method} result does not match the requested file`)
+}
 
 /** Keep the projection queue occupied until the original opening RPC settles. */
 export function waitForUIOpeningDrain(opening: Promise<UIOpeningResult>): Promise<void> | undefined {
@@ -176,14 +185,39 @@ export class SessionReads {
     return result
   }
 
-  private async dispatchProjection<M extends ProjectionReadMethod>(
+  private dispatchProjection<M extends ProjectionReadMethod>(
     method: M,
     params: AppServerParams<M>,
     signal?: AbortSignal,
   ): Promise<AppServerResult<M>> {
+    return this.withReadBinding(signal, async (info, binding) => {
+      const supported = supportsSessionReadCancellation(info, method)
+      const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
+      if (method !== uiOpeningMethod || supported) return dispatch()
+      const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
+      legacyOpenings.set(info, openings)
+      const id = params.sessionId
+      for (let previous = openings.get(id); previous; previous = openings.get(id))
+        await waitForRead(previous, signal)
+      signal?.throwIfAborted()
+      const pending = dispatch()
+      openings.set(
+        id,
+        settleRead(pending).finally(() => {
+          openings.delete(id)
+        }),
+      )
+      return pending
+    })
+  }
+
+  private async withReadBinding<T>(
+    signal: AbortSignal | undefined,
+    read: (info: InitializeInfo, binding: SessionReadBinding) => Promise<T>,
+  ): Promise<T> {
     signal?.throwIfAborted()
     const scope = this.scope
-    const { generation, attached } = this.position()
+    const { id, generation, attached } = this.position()
     let disconnected = false
     const off = this.client.on('reconnecting', () => {
       disconnected = true
@@ -195,6 +229,7 @@ export class SessionReads {
         !this.client.isClosed &&
         scope === this.scope &&
         !current.closed &&
+        current.id === id &&
         current.generation === generation &&
         (!attached || current.attached)
       )
@@ -202,33 +237,42 @@ export class SessionReads {
     try {
       const initializing = this.client.initialize()
       const info = await waitForRead(initializing, signal)
-      const binding = { initializing, isCurrent }
-      const supported = supportsSessionReadCancellation(info, method)
-      const dispatch = () => dispatchProjectionRead(this.client, method, params, binding, signal, supported)
-      let pending: Promise<AppServerResult<M>>
-      if (method === uiOpeningMethod && !supported) {
-        const openings = legacyOpenings.get(info) ?? new Map<string, Promise<void>>()
-        legacyOpenings.set(info, openings)
-        const id = params.sessionId
-        for (let previous = openings.get(id); previous; previous = openings.get(id))
-          await waitForRead(previous, signal)
-        signal?.throwIfAborted()
-        pending = dispatch()
-        openings.set(
-          id,
-          settleRead(pending).finally(() => {
-            openings.delete(id)
-          }),
-        )
-      } else {
-        pending = dispatch()
-      }
-      const result = await pending
+      const result = await read(info, { initializing, isCurrent })
       if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
       return result
     } finally {
       off()
     }
+  }
+
+  workspaceReadIfChanged(path: string, revision: string, signal?: AbortSignal) {
+    const params = { sessionId: this.position().id, path }
+    return this.withReadBinding<SessionWorkspaceReadIfChangedResult>(signal, async (info, binding) => {
+      if (!supportsConditionalWorkspaceRead(info)) {
+        const file = await callCancellableSessionRead(
+          this.client,
+          workspaceReadMethod,
+          params,
+          signal,
+          binding,
+        )
+        checkWorkspaceFilePath(workspaceReadMethod, file.path, path)
+        return { unchanged: false, file }
+      }
+      const result = await callCancellableSessionRead(
+        this.client,
+        conditionalWorkspaceReadMethod,
+        { ...params, revision },
+        signal,
+        binding,
+      )
+      if (!result.unchanged) checkWorkspaceFilePath(conditionalWorkspaceReadMethod, result.file.path, path)
+      else if (result.path !== path || result.revision !== revision)
+        throw new ProtocolViolation(
+          `${conditionalWorkspaceReadMethod} result does not match the requested file`,
+        )
+      return result
+    })
   }
 
   workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal) {

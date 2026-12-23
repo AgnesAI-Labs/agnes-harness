@@ -196,7 +196,11 @@ To cancel a `session.references.searchCancelable` request, send `_agnes/v1/sessi
 
 A successful response has one of two forms. If the file matches the strong revision, the result is `{ unchanged: true, path, revision }`, with the same digest format. Otherwise, the result is `{ unchanged: false, file }`, where `file` has the existing `SessionWorkspaceReadResult` shape, including its revision rules. Each form requires all its fields and rejects extra fields.
 
-Conditional reads require the same session ownership and workspace access as ordinary reads and must be negotiated separately through `initialize` on the current connection. This release reserves the contract and does not advertise it through `initialize` or `apis.list`. After validating the request and checking ownership, the daemon returns `SEMANTIC_REJECTED` with `data.code` set to `SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE`. Use `_agnes/v1/session.workspace.read` for ordinary file reads.
+Conditional reads require the same session ownership and workspace access as ordinary reads. The current connection must advertise `agentCapabilities._meta['ai.agnes.harness'].workspaceReadIfChanged === true` in `initialize`. Cancellation is negotiated separately through `sessionReadCancellation`. If that array contains `session.workspace.read`, a conditional read can use the same request ID metadata and cancellation method described below.
+
+`Session.workspaceReadIfChanged(path, revision, { signal })` returns `SessionWorkspaceReadIfChangedResult`. The SDK wraps an ordinary file read as `{ unchanged: false, file }` when the connection's initial capability snapshot lacks conditional read support. Once the SDK selects the conditional request, it surfaces refusals, stale negotiation, timeouts, disconnections and invalid results without resending the read. The same call remains bound to its original connection and session.
+
+Make a conditional read only when you still hold complete text from the same permission-bearing session object and the same workspace-relative path returned by the earlier read, with a strong revision. An empty string is complete text. Use `Session.workspaceRead(path)` for binary files, truncated results, weak revisions or when you lack a complete local copy. When a file is unchanged, the optimization saves only daemon-to-client traffic. The daemon still checks access and reads the file for verification.
 
 ## Session read cancellation
 
@@ -210,7 +214,7 @@ A read tagged with `readRequestId` requires the exact method to be supported by 
 
 ### Cancel workspace reads in the SDK
 
-Pass an optional final `{ signal }` from an `AbortController` to `Session.workspaceList(path, { signal })` or `Session.workspaceRead(path, { signal })`. `workspaceList` lists one directory and includes Git status when available. Omit `path` or pass `''` to list the workspace root. `workspaceRead` takes a file path. `Session.workspaceBrowse(path, { signal })` lists one directory with stricter ignore checks and skips Git status.
+Pass an optional final `{ signal }` from an `AbortController` to `Session.workspaceList(path, { signal })`, `Session.workspaceRead(path, { signal })` or `Session.workspaceReadIfChanged(path, revision, { signal })`. `workspaceList` lists one directory and includes Git status when available. Omit `path` or pass `''` to list the workspace root. `workspaceRead` takes a file path. `Session.workspaceBrowse(path, { signal })` lists one directory with stricter ignore checks and skips Git status.
 
 Use `Session.workspaceChanges({}, { signal })` to read recorded workspace changes with cancellation. The first argument is optional and accepts `scope`, `path` and `expectedRevision`. Pass the signal in the second argument.
 
@@ -218,7 +222,7 @@ For these methods, a signal that is already aborted or aborts while waiting for 
 
 Concurrent SDK `workspaceChanges` callers can share a read when the connection, attached session, generation, event watermark and valid input all match. Each caller receives its own result copy. Aborting one caller ends its wait. The SDK requests cancellation of the tagged RPC only when its last caller leaves. A caller without a signal keeps the shared read active. A read originally dispatched as an ordinary RPC stays ordinary if a caller with a signal joins later.
 
-If the current connection did not negotiate cancellation for the exact method, as can happen with an older server or worker, the SDK sends an ordinary RPC without cancellation metadata. Once dispatched, independent calls to `workspaceList`, `workspaceRead` and `workspaceChanges` keep waiting for the actual response, request timeout or connection failure, even if the signal aborts. A shared `workspaceChanges` read also stays in flight until its ordinary RPC settles, even when a caller ends its own wait. For `workspaceBrowse`, abort still ends the local wait with `signal.reason` and the server can continue processing the request. An independent call without a signal uses the ordinary RPC and completion behavior.
+If the current connection did not negotiate cancellation for the corresponding method, as can happen with an older server or worker, the SDK sends the selected RPC without cancellation metadata. Once dispatched, independent calls to `workspaceList`, `workspaceRead`, `workspaceReadIfChanged` and `workspaceChanges` keep waiting for the actual response, request timeout or connection failure, even if the signal aborts. A shared `workspaceChanges` read also stays in flight until its RPC settles, even when a caller ends its own wait. For `workspaceBrowse`, abort still ends the local wait with `signal.reason` and the server can continue processing the request. An independent call without a signal uses the same completion behavior as an untagged RPC.
 
 The Web workbench's Files panel runs at most four directory listings at a time. Each dispatched listing without negotiated cancellation occupies a slot until its RPC settles.
 

@@ -114,6 +114,7 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'workspaceChanges',
     'workspaceList',
     'workspaceRead',
+    'workspaceReadIfChanged',
     'workspaceBrowse',
     'searchReferences',
     'undoPreview',
