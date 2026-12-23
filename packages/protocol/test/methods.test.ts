@@ -8,6 +8,9 @@ import {
   METHODS,
   type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangeSummaryResult,
+  type SessionWorkspaceListBatchParams,
+  type SessionWorkspaceListBatchResult,
+  type SessionWorkspaceListResult,
   toAcpPrompt,
   UI_PROJECTION_MAX_BYTES,
   type ValidationError,
@@ -400,6 +403,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.jobs.read',
         '_agnes/v1/session.jobs.control',
         '_agnes/v1/session.workspace.list',
+        '_agnes/v1/session.workspace.listBatch',
         '_agnes/v1/session.workspace.browse',
         '_agnes/v1/session.read.cancel',
         '_agnes/v1/session.references.search',
@@ -511,6 +515,42 @@ describe('methods (I1 set)', () => {
     for (const result of [count, { ...marks, count: 0, files: [] }, marks])
       expect(validateMethod(summary, 'result', result).ok).toBe(true)
     for (const result of [count, marks]) expect(validateMethod(changes, 'result', result).ok).toBe(false)
+  })
+
+  it('registers the bounded batch as a separate client request and preserves the single-directory contract', () => {
+    const batch = '_agnes/v1/session.workspace.listBatch'
+    const list = '_agnes/v1/session.workspace.list'
+    const params = {
+      sessionId: 's',
+      items: [
+        { path: '', requestId: 'root' },
+        { path: 'src/docs', requestId: 'docs' },
+      ],
+    } satisfies SessionWorkspaceListBatchParams
+    const root = {
+      path: '',
+      gitStatus: 'not-repository',
+      revision: 'r',
+      observedAt: '2026-10-08T00:00:00Z',
+      truncated: false,
+      entries: [],
+    } satisfies SessionWorkspaceListResult
+    const result = {
+      items: [
+        { index: 0, result: root },
+        { index: 1, error: 'SESSION_READ_CANCELLED' },
+      ],
+    } satisfies SessionWorkspaceListBatchResult
+    expect(METHOD_TIERS[batch]).toBe('client')
+    expect(METHODS[batch]).toMatchObject({ kind: 'request', direction: 'c2s' })
+    expect(validateMethod(batch, 'params', params).ok).toBe(true)
+    expect(validateMethod(batch, 'params', { ...params, items: params.items.slice(0, 1) }).ok).toBe(true)
+    expect(validateMethod(batch, 'result', result).ok).toBe(true)
+    expect(validateMethod(batch, 'result', { items: result.items.slice(0, 1) }).ok).toBe(true)
+    expect(validateMethod(list, 'params', { sessionId: 's' }).ok).toBe(true)
+    expect(validateMethod(list, 'params', params).ok).toBe(false)
+    expect(validateMethod(list, 'result', root).ok).toBe(true)
+    expect(validateMethod(list, 'result', result).ok).toBe(false)
   })
 
   it('keeps the conditional result variants exclusive and preserves the ordinary file contract', () => {

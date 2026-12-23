@@ -1060,7 +1060,7 @@ describe('authenticated session ownership RPC guard', () => {
       for (const endpoint of [owner, reconnect, stranger]) {
         const handshake = await endpoint.handle(initialize)
         expect(handshake).toMatchObject({ result: { protocolVersion: 1 } })
-        for (const capability of ['sessionReferenceFolders', 'sessionReadCancellation'])
+        for (const capability of ['sessionReferenceFolders', 'sessionReadCancellation', 'workspaceListBatch'])
           expect(handshake).not.toHaveProperty(['result', 'agentCapabilities', '_meta', META_KEY, capability])
       }
       const created = (await owner.handle({
@@ -1091,6 +1091,44 @@ describe('authenticated session ownership RPC guard', () => {
       await expect.soft(reconnect.handle({ jsonrpc: '2.0', id: 6, ...cancelRead })).resolves.toMatchObject({
         error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } },
       })
+      const batchList = {
+        method: '_agnes/v1/session.workspace.listBatch',
+        params: { sessionId, items: [{ path: '', requestId: 'root-list' }] },
+      }
+      await expect.soft(reconnect.handle({ jsonrpc: '2.0', id: 7, ...batchList })).resolves.toMatchObject({
+        error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' } },
+      })
+      await expect
+        .soft(
+          reconnect.handle({
+            jsonrpc: '2.0',
+            id: 8,
+            ...batchList,
+            _meta: { [META_KEY]: { readRequestId: 'whole-batch' } },
+          }),
+        )
+        .resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+      await expect
+        .soft(
+          reconnect.handle({
+            jsonrpc: '2.0',
+            id: 9,
+            ...batchList,
+            params: { ...batchList.params, items: [] },
+          }),
+        )
+        .resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+      await expect
+        .soft(
+          reconnect.handle({
+            jsonrpc: '2.0',
+            id: 10,
+            ...batchList,
+            method: '_agnes/v1/session.workspace.list',
+            params: { sessionId, path: '' },
+          }),
+        )
+        .resolves.toHaveProperty('result.path', '')
       for (const request of [
         { method: 'session/load', params: { sessionId, cwd: h.dataDir, mcpServers: [] } },
         { method: '_agnes/v1/session.open', params: { sessionId, cwd: h.dataDir, requestId: 'stranger' } },
@@ -1105,6 +1143,7 @@ describe('authenticated session ownership RPC guard', () => {
         { method: '_agnes/v1/session.deliverables', params: { sessionId } },
         { method: '_agnes/v1/session.navigationCards', params: { sessionId } },
         { method: '_agnes/v1/session.workspace.list', params: { sessionId } },
+        batchList,
         { method: '_agnes/v1/session.workspace.browse', params: { sessionId } },
         cancelRead,
         {

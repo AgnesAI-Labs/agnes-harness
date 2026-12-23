@@ -120,6 +120,8 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 `_agnes/v1/session.workspace.changeSummary` reserves a separate `initialize` capability. Current runtimes refuse the method. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
 
+`_agnes/v1/session.workspace.listBatch` reserves the `workspaceListBatch` capability at `initialize`. The current daemon refuses the method. See the [workspace directory batch contract](api.md#workspace-directory-batch-contract).
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -129,6 +131,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 - `_agnes/v1/session.jobs.read`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
 - `_agnes/v1/session.workspace.readIfChanged`

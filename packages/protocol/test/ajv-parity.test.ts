@@ -734,6 +734,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionWorkspaceChangeSummaryParams: AgnesGen.SessionWorkspaceChangeSummaryParams,
   SessionWorkspaceChangeSummaryResult: AgnesGen.SessionWorkspaceChangeSummaryResult,
   SessionWorkspaceEntry: AgnesGen.SessionWorkspaceEntry,
+  SessionWorkspaceListBatchParams: AgnesGen.SessionWorkspaceListBatchParams,
+  SessionWorkspaceListBatchResult: AgnesGen.SessionWorkspaceListBatchResult,
   SessionWorkspaceListResult: AgnesGen.SessionWorkspaceListResult,
   SessionWorkspaceReadParams: AgnesGen.SessionWorkspaceReadParams,
   SessionWorkspaceReadResult: AgnesGen.SessionWorkspaceReadResult,
@@ -2302,6 +2304,35 @@ const CHANGE_MARKS = {
   truncated: true,
   unrecorded: true,
   files: Array.from({ length: 50 }, (_, index) => ({ ...CHANGE_MARK, path: `src/${index}.ts` })),
+}
+const LIST_BATCH_ROOT = { path: '', requestId: 'root' }
+const LIST_BATCH_PARAMS = {
+  sessionId: 's',
+  items: [
+    LIST_BATCH_ROOT,
+    { path: '.hidden/..name', requestId: 'hidden' },
+    { path: rep(4096), requestId: rep(128) },
+    { path: '资料/notes.txt', requestId: 'notes' },
+  ],
+}
+const LIST_BATCH_SUCCESS = {
+  index: 0,
+  result: {
+    gitStatus: 'not-repository',
+    revision: 'synthetic-revision',
+    observedAt: '2026-10-08T00:00:00Z',
+    path: '',
+    truncated: false,
+    entries: [],
+  },
+}
+const LIST_BATCH_RESULTS = {
+  items: [
+    LIST_BATCH_SUCCESS,
+    { index: 1, error: 'WORKSPACE_PATH_DENIED' },
+    { index: 2, error: 'WORKSPACE_PATH_INVALID' },
+    { index: 3, error: 'WORKSPACE_PATH_NOT_FOUND' },
+  ],
 }
 
 const providerRow = {
@@ -4264,6 +4295,62 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { sessionId: 's', path: 'src', extra: true },
     ],
     note: 'relative workspace listing; path is optional and bounded',
+  },
+  SessionWorkspaceListBatchParams: {
+    valid: LIST_BATCH_PARAMS,
+    invalid: [
+      { ...LIST_BATCH_PARAMS, sessionId: '' },
+      { ...LIST_BATCH_PARAMS, sessionId: rep(513) },
+      { sessionId: 's' },
+      { sessionId: 's', items: [] },
+      { ...LIST_BATCH_PARAMS, items: [...LIST_BATCH_PARAMS.items, { path: 'fifth', requestId: '5' }] },
+      { sessionId: 's', items: [LIST_BATCH_ROOT, LIST_BATCH_ROOT] },
+      { ...LIST_BATCH_PARAMS, _meta: { 'ai.agnes.harness': { readRequestId: 'whole-batch' } } },
+      ...[
+        { path: '' },
+        { requestId: 'root' },
+        { ...LIST_BATCH_ROOT, requestId: '' },
+        { ...LIST_BATCH_ROOT, requestId: rep(129) },
+        { ...LIST_BATCH_ROOT, extra: true },
+        ...[
+          '/src',
+          'C:src',
+          'src\\sub',
+          '.',
+          '..',
+          './src',
+          'src/..',
+          'src/./sub',
+          'src//sub',
+          'src/',
+          '\0',
+          rep(4097),
+        ].map((path) => ({ ...LIST_BATCH_ROOT, path })),
+      ].map((item) => ({ sessionId: 's', items: [item] })),
+    ],
+    note: 'one to four closed directory requests with canonical paths and bounded item IDs',
+  },
+  SessionWorkspaceListBatchResult: {
+    valid: LIST_BATCH_RESULTS,
+    invalid: [
+      {},
+      { items: [] },
+      { items: [...LIST_BATCH_RESULTS.items, LIST_BATCH_SUCCESS] },
+      { ...LIST_BATCH_RESULTS, extra: true },
+      ...[
+        { index: 0 },
+        { result: LIST_BATCH_SUCCESS.result },
+        { ...LIST_BATCH_SUCCESS, index: -1 },
+        { ...LIST_BATCH_SUCCESS, index: 4 },
+        { ...LIST_BATCH_SUCCESS, index: 0.5 },
+        { ...LIST_BATCH_SUCCESS, error: 'WORKSPACE_PATH_INVALID' },
+        { ...LIST_BATCH_SUCCESS, extra: true },
+        { ...LIST_BATCH_SUCCESS, result: { ...LIST_BATCH_SUCCESS.result, extra: true } },
+        { index: 0, error: 'CAPABILITY_DENIED' },
+        { index: 0, error: 'WORKSPACE_PATH_DENIED', path: '' },
+      ].map((item) => ({ items: [item] })),
+    ],
+    note: 'one to four closed and exclusive directory result variants',
   },
   SessionWorkspaceEntry: {
     valid: { name: 'a.ts', kind: 'file', git: 'modified' },
@@ -11146,6 +11233,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionWorkspaceListParams',
     result: 'SessionWorkspaceListResult',
   },
+  '_agnes/v1/session.workspace.listBatch': {
+    fileId: AGNES_ID,
+    params: 'SessionWorkspaceListBatchParams',
+    result: 'SessionWorkspaceListBatchResult',
+  },
   '_agnes/v1/session.workspace.browse': {
     fileId: AGNES_ID,
     params: 'SessionWorkspaceListParams',
@@ -12639,6 +12731,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.workspace.changes': AGNES_SAMPLES.SessionWorkspaceChangesParams as Sample,
   '_agnes/v1/session.workspace.changeSummary': AGNES_SAMPLES.SessionWorkspaceChangeSummaryParams as Sample,
   '_agnes/v1/session.workspace.list': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
+  '_agnes/v1/session.workspace.listBatch': AGNES_SAMPLES.SessionWorkspaceListBatchParams as Sample,
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
   '_agnes/v1/session.workspace.read': AGNES_SAMPLES.SessionWorkspaceReadParams as Sample,
   '_agnes/v1/session.workspace.readIfChanged': AGNES_SAMPLES.SessionWorkspaceReadIfChangedParams as Sample,
@@ -13560,6 +13653,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.workspace.changes': AGNES_SAMPLES.SessionWorkspaceChangesResult as Sample,
   '_agnes/v1/session.workspace.changeSummary': AGNES_SAMPLES.SessionWorkspaceChangeSummaryResult as Sample,
   '_agnes/v1/session.workspace.list': AGNES_SAMPLES.SessionWorkspaceListResult as Sample,
+  '_agnes/v1/session.workspace.listBatch': AGNES_SAMPLES.SessionWorkspaceListBatchResult as Sample,
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListResult as Sample,
   '_agnes/v1/session.references.search': AGNES_SAMPLES.SessionReferenceSearchResult as Sample,
   '_agnes/v1/session.references.searchCancelable': AGNES_SAMPLES.SessionReferenceSearchResult as Sample,

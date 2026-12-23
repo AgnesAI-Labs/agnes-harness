@@ -176,6 +176,16 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 要取消 `session.references.searchCancelable` 请求，向 `_agnes/v1/session.references.cancel` 发送 `{ sessionId, requestId }`。守护进程核验取消请求的会话归属，并在同一连接和会话中匹配搜索。每次搜索使用新的 `requestId`。显式取消先于搜索结果时，搜索立即返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`，无需等待 Worker 结束。普通搜索与设置 `includeFolders: true` 的搜索均适用。取消调用本身返回 `{}`，没有匹配的进行中搜索时也一样。迟到的取消保留先前的结果、拒绝或故障。
 
+## 工作区目录批量列表契约
+
+`_agnes/v1/session.workspace.listBatch` 为同一会话中的多个目录预留独立的客户端请求。只有当前连接的 `initialize` 响应声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceListBatch === true` 时，客户端才可使用该方法。当前守护进程在初始化响应中省略该能力，也不在 `apis.list` 中列出该方法。守护进程沿用普通列表的会话归属检查，然后以 `SEMANTIC_REJECTED` 拒绝合法的批量请求，`data.code` 为 `SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE`。普通的 `_agnes/v1/session.workspace.list` 仍可使用。
+
+`SessionWorkspaceListBatchParams` 只接受 `{ sessionId, items }`，会话 ID 长度为 1–512 个字符，`items` 包含一至四项。每项只接受且必须提供 `{ path, requestId }`。`path` 是相对于工作区的规范路径，使用 `/` 分隔，最长 4096 个字符。根目录使用 `''`。绝对路径、盘符前缀、反斜杠、NUL，以及空路径段、`.` 或 `..` 路径段均无效。`requestId` 沿用 `SessionReadCancelParams` 的规则，长度为 1–128 个字符。路径和请求 ID 在批次内分别唯一。JSON-RPC 请求信封带有 `_meta['ai.agnes.harness'].readRequestId` 时，请求无效。`sessionReadCancellation` 的通告列表沿用原有条目。逐项 `session.read.cancel` 和 Git 状态共享需通过运行时集成实现。
+
+`SessionWorkspaceListBatchResult` 只接受 `{ items }`，包含一至四项。每项为 `{ index, result }` 或 `{ index, error }`。`result` 沿用 `SessionWorkspaceListResult`，`error` 为 `WORKSPACE_PATH_DENIED`、`WORKSPACE_PATH_INVALID`、`WORKSPACE_PATH_NOT_FOUND` 或 `SESSION_READ_CANCELLED`。两种结构互斥，均拒绝额外字段。`index` 为 0 至 3 的整数。
+
+运行时须分别核验路径和请求 ID 的唯一性，并沿用普通列表的会话和工作区访问规则。响应须按请求顺序逐项返回，条数必须与请求相同，每项 `index` 必须等于从零开始的位置，每个成功结果的 `path` 必须与请求路径一致。运行时最多同时执行四个目录列表操作，每批响应序列化后的 UTF-8 大小上限为 4 MiB（4,194,304 字节）。会话绑定、Worker 绑定或批次的整体授权发生变化时，运行时须拒绝整批。这些请求与响应之间的关系、权限检查和字节上限，须在实现该能力时由业务层核验。
+
 ## 按版本读取工作区文件
 
 `_agnes/v1/session.workspace.readIfChanged` 只接受 `{ sessionId, path, revision }`。会话 ID 和文件路径沿用 `_agnes/v1/session.workspace.read` 的限制。版本必须是恰好 64 个小写十六进制字符编码的 SHA-256 摘要。

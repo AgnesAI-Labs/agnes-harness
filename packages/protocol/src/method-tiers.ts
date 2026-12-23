@@ -214,6 +214,7 @@ export const METHOD_TIERS: Record<MethodName, MethodTier> = {
   '_agnes/v1/session.jobs.read': 'client',
   '_agnes/v1/session.jobs.control': 'client',
   '_agnes/v1/session.workspace.list': 'client',
+  '_agnes/v1/session.workspace.listBatch': 'client',
   '_agnes/v1/session.workspace.browse': 'client',
   '_agnes/v1/session.read.cancel': 'client',
   '_agnes/v1/session.fileUpload': 'client',

@@ -203,6 +203,7 @@ export interface AppServerMethods {
   "_agnes/v1/session.jobs.read": { params: Static<typeof import("./agnes-v1.js").SessionJobsReadParams>; result: Static<typeof import("./agnes-v1.js").SessionJobsReadResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.jobs.control": { params: Static<typeof import("./agnes-v1.js").SessionJobsControlParams>; result: Static<typeof import("./agnes-v1.js").SessionJobsControlResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.workspace.list": { params: Static<typeof import("./agnes-v1.js").SessionWorkspaceListParams>; result: Static<typeof import("./agnes-v1.js").SessionWorkspaceListResult>; direction: "c2s"; kind: "request" }
+  "_agnes/v1/session.workspace.listBatch": { params: Static<typeof import("./agnes-v1.js").SessionWorkspaceListBatchParams>; result: Static<typeof import("./agnes-v1.js").SessionWorkspaceListBatchResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.workspace.browse": { params: Static<typeof import("./agnes-v1.js").SessionWorkspaceListParams>; result: Static<typeof import("./agnes-v1.js").SessionWorkspaceListResult>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.read.cancel": { params: Static<typeof import("./agnes-v1.js").SessionReadCancelParams>; result: Static<typeof import("./agnes-v1.js").Empty>; direction: "c2s"; kind: "request" }
   "_agnes/v1/session.fileUpload": { params: Static<typeof import("./agnes-v1.js").FileUploadParams>; result: Static<typeof import("./agnes-v1.js").FileUploadResultSchema>; direction: "c2s"; kind: "request" }

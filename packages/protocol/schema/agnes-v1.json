@@ -1828,6 +1828,77 @@
         }
       }
     },
+    "SessionWorkspaceListBatchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "items"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "description": "The runtime must also require paths and request IDs to be separately unique within the batch.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "requestId"],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^(?![A-Za-z]:)(?!(?:[^/]+/)*\\.{1,2}(?:/|$))(?:[^/\\\\\\u0000]+(?:/[^/\\\\\\u0000]+)*)?$",
+                "description": "Canonical slash-separated path relative to the workspace, or the empty string for its root."
+              },
+              "requestId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    "SessionWorkspaceListBatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "The runtime must match the request length and order, check each index and successful result path, and limit the serialized UTF-8 response to 4 MiB.",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "result"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "result": { "$ref": "#/$defs/SessionWorkspaceListResult" }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["index", "error"],
+                "properties": {
+                  "index": { "type": "integer", "minimum": 0, "maximum": 3 },
+                  "error": {
+                    "enum": [
+                      "WORKSPACE_PATH_DENIED",
+                      "WORKSPACE_PATH_INVALID",
+                      "WORKSPACE_PATH_NOT_FOUND",
+                      "SESSION_READ_CANCELLED"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
     "SessionWorkspaceReadParams": {
       "type": "object",
       "additionalProperties": false,

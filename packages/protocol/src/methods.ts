@@ -163,6 +163,7 @@ export type MethodName =
   | '_agnes/v1/session.jobs.read'
   | '_agnes/v1/session.jobs.control'
   | '_agnes/v1/session.workspace.list'
+  | '_agnes/v1/session.workspace.listBatch'
   | '_agnes/v1/session.workspace.browse'
   | '_agnes/v1/session.read.cancel'
   | '_agnes/v1/session.fileUpload'
@@ -434,6 +435,10 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.workspace.list': clientRequest(
     A.SessionWorkspaceListParams,
     A.SessionWorkspaceListResult,
+  ),
+  '_agnes/v1/session.workspace.listBatch': clientRequest(
+    A.SessionWorkspaceListBatchParams,
+    A.SessionWorkspaceListBatchResult,
   ),
   '_agnes/v1/session.workspace.browse': clientRequest(
     A.SessionWorkspaceListParams,

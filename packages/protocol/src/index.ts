@@ -268,6 +268,8 @@ export type {
   SessionWorkspaceChangesResult,
   SessionWorkspaceChangesSelected,
   SessionWorkspaceEntry,
+  SessionWorkspaceListBatchParams,
+  SessionWorkspaceListBatchResult,
   SessionWorkspaceListParams,
   SessionWorkspaceListResult,
   SessionWorkspaceReadIfChangedParams,

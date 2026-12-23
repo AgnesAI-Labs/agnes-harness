@@ -113,6 +113,8 @@
 
 `_agnes/v1/session.workspace.changeSummary` 预留独立的 `initialize` 能力。当前运行时拒绝此方法。参见[工作区变更摘要契约](api.zh-CN.md#工作区变更摘要契约)。
 
+`_agnes/v1/session.workspace.listBatch` 在 `initialize` 中预留 `workspaceListBatch` 能力。当前守护进程拒绝此方法。参见[工作区目录批量列表契约](api.zh-CN.md#工作区目录批量列表契约)。
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -122,6 +124,7 @@
 - `_agnes/v1/session.jobs.read`
 - `_agnes/v1/session.jobs.control`
 - `_agnes/v1/session.workspace.list`
+- `_agnes/v1/session.workspace.listBatch`
 - `_agnes/v1/session.workspace.browse`
 - `_agnes/v1/session.workspace.read`
 - `_agnes/v1/session.workspace.readIfChanged`
