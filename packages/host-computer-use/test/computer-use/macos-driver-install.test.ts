@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setImmediate } from 'node:timers/promises'
 import { afterEach, expect, it, vi } from 'vitest'
 import fixed from '../../src/computer-use/computer-use-driver-lock.json' with { type: 'json' }
 import type { ComputerUseDriverLock } from '../../src/computer-use/driver-lock.js'
+import { installOrUpdateLockedLinuxComputerUseDriver } from '../../src/computer-use/linux-driver-install.js'
 import { downloadLockedMacOSComputerUseDriver } from '../../src/computer-use/macos-driver-download.js'
 import {
   doctorLockedMacOSComputerUseDriver,
@@ -160,6 +162,11 @@ it('installs once, persists a canonical activation record and reuses the healthy
   expect(second).toMatchObject({ installed: false, usedLastKnownGood: false })
   expect(deps.download).toHaveBeenCalledOnce()
   expect(readMacOSComputerUseDriverState(root)).toEqual(second.state)
+  const additionalLink = join(root, 'activation-link.json')
+  linkSync(join(root, 'activation.json'), additionalLink)
+  expect(() => readMacOSComputerUseDriverState(root)).toThrow('Computer Use private state file is unsafe')
+  rmSync(additionalLink)
+  expect(readMacOSComputerUseDriverState(root)).toEqual(second.state)
 })
 
 it('repairs a same-version unhealthy active into a fresh immutable directory', async () => {
@@ -258,6 +265,64 @@ it('refuses a concurrent cross-process install lock', async () => {
       dependencies: dependencies(),
     }),
   ).rejects.toThrow('already in progress')
+})
+
+it('keeps macOS installs queued after failure and lets Linux check the shared process lock', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agnes-mac-install-'))
+  roots.push(root)
+  let releaseFirst: () => void = () => undefined
+  let releaseSecond: () => void = () => undefined
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve
+  })
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve
+  })
+  const deps = dependencies()
+  deps.download
+    .mockImplementationOnce(async () => {
+      await firstGate
+      throw new Error('synthetic download failure')
+    })
+    .mockImplementationOnce(async () => {
+      await secondGate
+      return new Uint8Array([1, 2, 3])
+    })
+  const input = { root, lock: fixed as ComputerUseDriverLock, dependencies: deps }
+  const first = installOrUpdateLockedMacOSComputerUseDriver(input)
+  const second = installOrUpdateLockedMacOSComputerUseDriver(input)
+  const linux = installOrUpdateLockedLinuxComputerUseDriver({
+    root,
+    lock: input.lock,
+    signal: AbortSignal.abort(),
+    dependencies: {},
+  })
+  const settled = Promise.allSettled([first, second, linux])
+  try {
+    // Linux can report the process lock in this turn while macOS is still waiting on firstGate.
+    const linuxResult = linux.catch((error: unknown) => error)
+    expect(await Promise.race([linuxResult, setImmediate()])).toEqual(
+      new Error('Computer Use Linux installation is already in progress'),
+    )
+
+    releaseFirst()
+    await expect(first).rejects.toThrow('synthetic download failure')
+    const third = installOrUpdateLockedMacOSComputerUseDriver(input)
+    releaseSecond()
+    const [installed, reused] = await Promise.allSettled([second, third])
+    expect(installed).toMatchObject({
+      status: 'fulfilled',
+      value: { installed: true, state: { generation: 1 } },
+    })
+    expect(reused).toMatchObject({
+      status: 'fulfilled',
+      value: { installed: false, state: readMacOSComputerUseDriverState(root) },
+    })
+  } finally {
+    releaseFirst()
+    releaseSecond()
+    await settled
+  }
 })
 
 it('recovers only an old lock whose recorded process is confirmed dead', async () => {
