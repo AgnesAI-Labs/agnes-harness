@@ -1,5 +1,5 @@
 import type { PresetView } from '@agnes/core'
-import type { ProviderCatalogEntry, ProviderSelection } from '@agnes/extension-api'
+import type { ProviderCatalogEntry } from '@agnes/extension-api'
 import { SEAM_KINDS, type SeamKind } from '@agnes/extension-api/seams'
 import type { PresetDoc } from '@agnes/host-common/presets/types'
 import {
