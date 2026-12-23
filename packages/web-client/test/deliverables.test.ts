@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises'
 import { Context } from '@agnes/cordis'
 import type { UITimeline, UiSurfaceRecord } from '@agnes/protocol'
 import { type Client, Session } from '@agnes/sdk/browser'
-import { expect, it, vi } from 'vitest'
+import { assert, expect, it, vi } from 'vitest'
 import {
   type DeliverableRecord,
   DeliverablesStore,
@@ -247,7 +247,7 @@ function ledger(id = 's', pageSize = 100) {
         served = structuredClone(head)
         return send('full', head)
       }),
-      projectUIPatch: vi.fn(async (after: number) => {
+      projectUIPatch: vi.fn(async (...[after]: Parameters<Session['projectUIPatch']>) => {
         if (served?.upto !== after || served.generation !== head.generation) {
           served = structuredClone(head)
           return send('full', { kind: 'replace', timeline: head })
@@ -548,8 +548,8 @@ it.each(['reconnected', 'gap', 'generationChanged'] as const)(
     // The event lands while a patch is in flight; that answer must not become the new baseline.
     let release!: () => void
     connection.projectUIPatch.mockImplementationOnce(async (after: number) => {
-      await new Promise<void>((resolve) => {
-        release = resolve
+      await new Promise<void>((resolve, reject) => {
+        release = name === 'reconnected' ? () => reject(new Error('closed')) : resolve
       })
       return {
         kind: 'patch',
@@ -565,10 +565,12 @@ it.each(['reconnected', 'gap', 'generationChanged'] as const)(
       }
     })
     const pending = store.refresh()
+    const signal = connection.projectUIPatch.mock.lastCall?.[3]?.signal
     if (name !== 'reconnected') {
       lifecycle.get(name)?.({ sessionId: 'other' })
       await setImmediate()
       expect(connection.projectUI).toHaveBeenCalledTimes(1)
+      expect(signal?.aborted).toBe(false)
     }
     source.surfaces.push({ open: true, record: surfaceOf('new', 302, 'new.txt') })
     lifecycle.get(name)?.({ sessionId: 's' })
@@ -579,11 +581,69 @@ it.each(['reconnected', 'gap', 'generationChanged'] as const)(
     await pending
     expect(connection.uiRead).toHaveBeenCalledTimes(reads)
     expect(connection.projectUI).toHaveBeenCalledTimes(2)
+    source.commit((timeline) => timeline.nodes.push(present(310, 'next', 311)))
+    source.results.set(`${source.head.generation}:310:311`, {
+      surfaceId: 'next',
+      deliverables: [{ ...file, name: 'next.txt' }],
+    })
     await store.refresh()
     expect(connection.projectUIPatch).toHaveBeenCalledTimes(2)
+    expect(connection.projectUIPatch.mock.lastCall?.[3]?.signal?.aborted).toBe(false)
+    expect(connection.projectUI).toHaveBeenCalledTimes(2)
     expect(store.getSnapshot().files).toEqual(await fullRead(source))
-    expect(connection.readToolDetail).toHaveBeenCalledTimes(name === 'generationChanged' ? 2 : 1)
+    expect(signal?.aborted).toBe(true)
+    expect(connection.readToolDetail).toHaveBeenCalledTimes(name === 'generationChanged' ? 3 : 2)
     store.dispose()
+  },
+)
+
+it.each(['dispose', 'switch'] as const)(
+  'cancels only the retiring patch without requesting a full projection after %s',
+  async (action) => {
+    const source = seeded()
+    const connection = source.connect()
+    const otherSession = ledger('other').connect()
+    const { store, selected } = mount(connection, otherSession)
+    const { store: observer } = mount(connection)
+    await loaded(store)
+    await loaded(observer)
+    const originalPatch = connection.projectUIPatch.getMockImplementation()
+    assert(originalPatch)
+    let rejectPatch!: (error: unknown) => void
+    connection.projectUIPatch.mockImplementationOnce(
+      (_after, _upto, _opts, options) =>
+        new Promise((_, reject) => {
+          rejectPatch = reject
+          options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
+        }),
+    )
+    const pending = store.refresh()
+    const retiring = connection.projectUIPatch.mock.lastCall?.[3]?.signal
+    let release!: () => void
+    connection.projectUIPatch.mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return originalPatch(...args)
+    })
+    const observing = observer.refresh()
+    const active = connection.projectUIPatch.mock.lastCall?.[3]?.signal
+    source.commit((timeline) => timeline.nodes.push(present(310, 'next', 311)))
+    source.results.set('1:310:311', { surfaceId: 'next', deliverables: [{ ...file, name: 'next.txt' }] })
+    if (action === 'dispose') store.dispose()
+    else selected.setSession('other', 'ready')
+    // Settle mocks even if the consumer omitted the signal, so the failure has no lingering work.
+    if (!retiring?.aborted) rejectPatch(new Error('closed'))
+    release()
+    await Promise.all([pending, observing])
+    expect(retiring?.aborted).toBe(true)
+    expect(active?.aborted).toBe(false)
+    expect(connection.projectUI).toHaveBeenCalledTimes(2)
+    expect(observer.getSnapshot().files.map((entry) => entry.name)).toEqual(['report.txt', 'next.txt'])
+    expect(store.getSnapshot().error).toBeUndefined()
+    if (action === 'switch') expect(await loaded(store)).toEqual([])
+    store.dispose()
+    observer.dispose()
   },
 )
 

@@ -287,7 +287,8 @@ export class DeliverablesStore {
     let next: UITimeline | undefined
     if (current)
       try {
-        const update = await session.projectUIPatch(current.upto)
+        const update = await session.projectUIPatch(current.upto, undefined, {}, { signal })
+        signal.throwIfAborted()
         next = update.kind === 'patch' ? applyUITimelinePatch(current, update.patch) : update.timeline
       } catch {
         /* Resync required, cursor mismatch or no patch support: fall back to a full projection. */
