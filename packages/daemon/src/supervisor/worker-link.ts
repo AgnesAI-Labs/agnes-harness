@@ -19,6 +19,11 @@ import { PermissionFence } from './permission-fence.js'
 import { PermissionRequestFailure } from './permission-requests.js'
 import { skillInstallReplyError } from './skill-install-error.js'
 import {
+  dispatchWorkerCommand,
+  type PendingWorkerRequest,
+  type WorkerCommandOptions,
+} from './worker-command.js'
+import {
   dispatchHistoryRead,
   type HistoryCutAccess,
   type HistoryCutParams,
@@ -27,6 +32,7 @@ import {
 import { isMediaRelease } from './worker-media-permits.js'
 import type { SessionOpenParams } from './worker-session-open.js'
 import { dispatchUIOpening, type UIOpeningOptions, WorkerOpeningReads } from './worker-ui-opening-read.js'
+import { type UIPatchReadCommand, WorkerUIPatchReads } from './worker-ui-patch-read.js'
 import {
   type CancellableReadOptions,
   type CancellableWorkspaceRead,
@@ -34,30 +40,14 @@ import {
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
   uiHistoryReadMethod,
+  uiPatchReadMethod,
   WorkerReadCancellation,
   workspaceReadCancellationUnavailable,
   workspaceReadCommand,
 } from './workspace-read-cancellation.js'
 
+export type { WorkerCommandOptions } from './worker-command.js'
 export { type SessionOpenParams, sessionOpenFrame } from './worker-session-open.js'
-
-export type WorkerCommandOptions = {
-  historySignal?: AbortSignal
-  signal?: AbortSignal
-  timeoutMs?: number
-  onHistoryProgress?: (progress: { verifiedSeq: number; lastSeq: number }) => void
-}
-
-type PendingWorkerRequest = {
-  sessionKey?: string
-  resolve: (value: unknown) => void
-  reject: (error: unknown) => void
-  onHistoryProgress?: WorkerCommandOptions['onHistoryProgress']
-  timer?: ReturnType<typeof setTimeout>
-  cancellableRead?: true
-  cancelOnSessionEnd?: (error: unknown) => void
-  cleanup?: () => void
-}
 
 /** Session-scoped view of the shared process connection. */
 export class WorkerSessionChannel {
@@ -68,6 +58,7 @@ export class WorkerSessionChannel {
   private closing: Promise<void> | undefined
   private closed = false
   private opened = false
+  private readonly patchBinding = Symbol()
 
   constructor(
     readonly sessionKey: string,
@@ -142,6 +133,14 @@ export class WorkerSessionChannel {
     return this.worker.commandCancellableHistoryRead(this, params, access)
   }
 
+  get uiPatchCancellationBinding(): symbol | undefined {
+    return this.sessionReadCancellationMethods?.includes(uiPatchReadMethod) ? this.patchBinding : undefined
+  }
+
+  readUIPatch(command: UIPatchReadCommand, access: SessionReadCancellationOptions): Promise<unknown> {
+    return this.worker.commandCancellableUIPatchRead(this, command, access)
+  }
+
   command(
     method: SessionMethod,
     params: Record<string, unknown>,
@@ -149,6 +148,7 @@ export class WorkerSessionChannel {
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('worker session channel closed'))
     if (method === 'projectUIHistory') return this.worker.commandPlainHistoryRead(this, params, options)
+    if (method === 'projectUIPatch') return this.worker.commandPlainUIPatchRead(this, params, options)
     return this.worker.commandForSession(this.sessionKey, method, params, options)
   }
 
@@ -202,6 +202,7 @@ export class WorkerLink {
   private readonly sessionReads = new WorkerReadCancellation()
   private readonly historyReaders = new WorkerHistoryReaders()
   private readonly openingReads = new WorkerOpeningReads()
+  private readonly patchReads = new WorkerUIPatchReads()
   private readonly exitHandlers: Array<() => void> = []
   private readonly frameChains = new Map<string, Promise<void>>()
   private readonly failedSessions = new Set<string>()
@@ -394,6 +395,7 @@ export class WorkerLink {
     this.rejectSessionReads(sessionKey, error)
     this.sessionRequests.get(sessionKey)?.abort('stopped')
     this.sessionRequests.delete(sessionKey)
+    this.patchReads.replace(sessionKey, error)
     try {
       this.options.onSessionFailure?.(sessionKey, error)
     } catch (observerError) {
@@ -550,6 +552,7 @@ export class WorkerLink {
     this.alive = false
     this.openingReads.clear()
     this.historyReaders.clear()
+    this.patchReads.clear()
     this.permissionFence.close()
     this.requestsLifetime.abort('stopped')
     for (const requestId of [...this.pending.keys()])
@@ -572,7 +575,7 @@ export class WorkerLink {
     for (const [requestId, pending] of this.pending) {
       if (pending.sessionKey !== sessionKey) continue
       if (pending.cancelOnSessionEnd) pending.cancelOnSessionEnd(error)
-      else if (!onlyHistory && pending.cancellableRead)
+      else if (!onlyHistory && pending.cancellableRead && !pending.cancelAfterRetirement)
         this.settle(requestId, (request) => request.reject(error))
     }
   }
@@ -614,6 +617,8 @@ export class WorkerLink {
     this.openingReads.replace(sessionKey, replaced, channel)
     if (!channel || this.openingReads.signalFor(channel)) this.rejectSessionReads(sessionKey, replaced, true)
     if (channel && !this.openingReads.signalFor(channel)) return Promise.reject(replaced)
+    if (channel || !this.openingReads.has(sessionKey)) this.patchReads.replace(sessionKey, replaced, channel)
+    if (channel && !this.openingReads.signalFor(channel)) return Promise.reject(replaced)
     this.permissionFence.openSession(sessionKey)
     const requestId = `s${this.nextId++}`
     const signal = options.historySignal
@@ -640,7 +645,10 @@ export class WorkerLink {
     })
     return result
       .catch((error) => {
-        if (channel && this.openingReads.signalFor(channel)) this.openingReads.replace(sessionKey, error)
+        if (channel && this.openingReads.signalFor(channel)) {
+          this.openingReads.replace(sessionKey, error)
+          if (!this.openingReads.has(sessionKey)) this.patchReads.replace(sessionKey, error)
+        }
         throw error
       })
       .finally(() => signal?.removeEventListener('abort', cancel))
@@ -660,6 +668,8 @@ export class WorkerLink {
     const closed = new Error(reason)
     this.openingReads.replace(sessionKey, closed)
     if (!this.openingReads.has(sessionKey)) this.rejectSessionReads(sessionKey, closed)
+    if (this.openingReads.has(sessionKey)) return
+    this.patchReads.replace(sessionKey, closed)
     if (this.openingReads.has(sessionKey)) return
     this.permissionFence.closeSession(sessionKey)
     this.revokeSessionRequests(sessionKey)
@@ -776,9 +786,31 @@ export class WorkerLink {
     )
   }
 
+  commandPlainUIPatchRead(
+    channel: WorkerSessionChannel,
+    params: Record<string, unknown>,
+    options: WorkerCommandOptions,
+  ) {
+    if (!this.alive) return Promise.reject(new Error('worker link closed'))
+    if (!this.isCurrentSessionChannel(channel)) return Promise.reject(new Error('worker session replaced'))
+    return this.patchReads.plain(channel, params, options, (input, options) =>
+      this.commandForSession(channel.sessionKey, 'projectUIPatch', input, options),
+    )
+  }
+
+  commandCancellableUIPatchRead(
+    channel: WorkerSessionChannel,
+    command: UIPatchReadCommand,
+    access: SessionReadCancellationOptions,
+  ) {
+    return this.patchReads.read(channel, command, access, (input, options) =>
+      this.sendCancellableRead(channel.sessionKey, input, options),
+    )
+  }
+
   private async sendCancellableRead(
     sessionKey: string,
-    command: Pick<SessionCommandFrame, 'method' | 'params' | 'historyCutReader'>,
+    command: Pick<SessionCommandFrame, 'method' | 'params' | 'historyCutReader'> | UIPatchReadCommand,
     options: CancellableReadOptions,
     timeoutMs?: number,
   ): Promise<unknown> {
@@ -805,38 +837,12 @@ export class WorkerLink {
     options: WorkerCommandOptions,
   ): Promise<unknown> {
     if (!this.alive) return Promise.reject(new Error('worker link closed'))
-    const requestSignal = options.signal
-    if (requestSignal?.aborted) return Promise.reject(requestSignal.reason)
+    if (options.signal?.aborted) return Promise.reject(options.signal.reason)
     const requestId = `s${this.nextId++}`
-    const signal = options.historySignal
-    const cancel = () => {
-      if (this.alive && sessionKey) this.send({ kind: 'session.open.cancel', requestId, sessionKey })
-    }
-    const cancelCommand = () => {
-      this.settle(requestId, (pending) => pending.reject(requestSignal?.reason))
-    }
-    const result = new Promise<unknown>((resolve, reject) => {
-      const pending: PendingWorkerRequest = {
-        ...(sessionKey ? { sessionKey } : {}),
-        resolve,
-        reject,
-        ...(options.onHistoryProgress ? { onHistoryProgress: options.onHistoryProgress } : {}),
-      }
-      this.pending.set(requestId, pending)
-      if (options.timeoutMs) {
-        pending.timer = setTimeout(() => {
-          this.settle(requestId, (current) => current.reject(new Error(`worker command ${method} timed out`)))
-        }, options.timeoutMs)
-        pending.timer.unref()
-      }
-      requestSignal?.addEventListener('abort', cancelCommand, { once: true })
-      this.send({ kind: 'command', requestId, ...(sessionKey ? { sessionKey } : {}), method, params })
-      signal?.addEventListener('abort', cancel, { once: true })
-      if (signal?.aborted) cancel()
-    })
-    return result.finally(() => {
-      signal?.removeEventListener('abort', cancel)
-      requestSignal?.removeEventListener('abort', cancelCommand)
+    return dispatchWorkerCommand(requestId, sessionKey, method, params, options, {
+      register: (pending) => this.pending.set(requestId, pending),
+      reject: (error) => this.settle(requestId, (pending) => pending.reject(error)),
+      send: (frame) => this.send(frame),
     })
   }
 

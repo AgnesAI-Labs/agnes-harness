@@ -108,6 +108,286 @@ async function setupBrowse(
   return { ...connection, ...session, binding }
 }
 
+describe('WorkerLink UI patch cancellation', () => {
+  const offer = { ...browseWorkerHello, sessionUIPatchCancellation: true } as const
+  const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
+
+  function patchBinding(remote: RemoteSession) {
+    const binding = remote.uiPatchCancellationBinding
+    if (binding === undefined) throw new Error('patch binding unavailable')
+    return binding
+  }
+
+  it.each([false, true])('takes the patch offer only from the admitted first hello (%s)', async (offered) => {
+    const connection = setup()
+    const { link, socket } = connection
+    const { remote } = await openBrowseSession(connection)
+    socket.emit('data', encodeFrame(offered ? offer : browseWorkerHello))
+    const hello = await link.hello
+    link.admit({ ...hello, sessionUIPatchCancellation: true } as typeof hello)
+    expect(remote.uiPatchCancellationBinding).toBeUndefined()
+    link.admit(hello)
+    const binding = remote.uiPatchCancellationBinding
+    expect(typeof binding === 'symbol').toBe(offered)
+    expect(remote.sessionReadCancellationMethods).toEqual([
+      'session.workspace.browse',
+      ...(offered ? ['session.projectUIPatch'] : []),
+    ])
+    socket.emit('data', encodeFrame(offered ? browseWorkerHello : offer))
+    const ping = link.command('ping', {})
+    socket.reply(socket.lastFrame().requestId, { result: true })
+    await ping
+    expect(remote.uiPatchCancellationBinding).toBe(binding)
+  })
+
+  it.each([
+    { ...sessionWorkerHello, sessionUIPatchCancellation: true },
+    { ...offer, sessionUIPatchCancellation: false },
+    { ...offer, workerKey: 'service', workerKind: 'service' },
+    { ...offer, workerKey: 'dedicated' },
+  ])('rejects invalid patch cancellation offers', async (frame) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(frame))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+  })
+
+  it.each([browseWorkerHello, offer])(
+    'keeps old frames for ordinary projection reads (%j)',
+    async (hello) => {
+      const { socket, remote, channel } = await setupBrowse(1, hello)
+      const reads: [string, Record<string, unknown>, () => Promise<unknown>][] = [
+        [
+          'projectUIPatch',
+          { after: 2, upto: 5, surface: 'chat' },
+          () => remote.projectUIPatch(2, 5, { surface: 'chat' }),
+        ],
+        ['projectUI', { upto: 5, surface: 'chat' }, () => remote.projectUI(5, { surface: 'chat' })],
+        [
+          'projectUI',
+          { patchFallback: true, cancellableRead: true },
+          () => channel.command('projectUI', { patchFallback: true, cancellableRead: true }),
+        ],
+      ]
+      for (const [method, params, read] of reads) {
+        const result = read()
+        const { requestId } = socket.lastFrame()
+        expect(socket.lastFrame()).toEqual({
+          kind: 'command',
+          requestId,
+          sessionKey: remote.key,
+          method,
+          params,
+        })
+        socket.reply(requestId, { result: method }, remote.key)
+        await expect(result).resolves.toBe(method)
+      }
+      if (hello === browseWorkerHello) {
+        const count = socket.writes.length
+        const unsupported = remote.projectUIPatch(
+          2,
+          5,
+          {},
+          { signal: new AbortController().signal, binding: Symbol() },
+        )
+        if (socket.writes.length !== count)
+          socket.reply(socket.lastFrame().requestId, { result: 'unexpected' }, remote.key)
+        await expect(unsupported).rejects.toMatchObject(unavailable)
+        expect(socket.writes).toHaveLength(count)
+      }
+    },
+  )
+
+  it.each(['projectUIPatch', 'projectUI'] as const)(
+    'cancels only the admitted %s command and drops its late reply',
+    async (method) => {
+      const { socket, remote, channel } = await setupBrowse(1, offer)
+      const binding = patchBinding(remote)
+      const controller = new AbortController()
+      const params = { upto: 5, surface: 'chat', ...(method === 'projectUIPatch' ? { after: 2 } : {}) }
+      const opts = { surface: 'chat', patchFallback: true, cancellableRead: true, requestId: 'external' }
+      const access = { signal: controller.signal, binding }
+      const run = channel.command('run', { runId: 'turn' })
+      const runId = socket.lastFrame().requestId
+      const plain = remote.projectUI(5, { surface: 'chat' })
+      const plainId = socket.lastFrame().requestId
+      const pending =
+        method === 'projectUIPatch'
+          ? remote.projectUIPatch(2, 5, opts, access)
+          : remote.projectUI(5, opts, access)
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toEqual({
+        kind: 'command',
+        requestId,
+        sessionKey: remote.key,
+        method,
+        params,
+        cancellableRead: true,
+        ...(method === 'projectUI' ? { patchFallback: true } : {}),
+      })
+      const reason = rpcError('CAPABILITY_DENIED')
+      const rejected = expect(pending).rejects.toBe(reason)
+      controller.abort(reason)
+      await rejected
+      expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: remote.key })
+      const next = remote.projectUIPatch(2, 5, {}, { signal: new AbortController().signal, binding })
+      const nextId = socket.lastFrame().requestId
+      socket.reply(requestId, { result: 'late' }, remote.key)
+      socket.reply(plainId, { result: 'plain' }, remote.key)
+      socket.reply(runId, { result: 'run' }, remote.key)
+      socket.reply(nextId, { result: 'next' }, remote.key)
+      await expect(Promise.all([plain, run, next])).resolves.toEqual(['plain', 'run', 'next'])
+    },
+  )
+
+  it.each(['replace', 'close', 'interrupt', 'disconnect'] as const)(
+    'retires private and ordinary patches on %s',
+    async (operation) => {
+      const connection = await setupBrowse(1, offer)
+      const { link, socket, remote, channel } = connection
+      const { key } = remote
+      const access = { signal: new AbortController().signal, binding: patchBinding(remote) }
+      const patch = remote.projectUIPatch(2, 5, {}, access)
+      const patchId = socket.lastFrame().requestId
+      const plain = remote.projectUIPatch(2, 5)
+      const plainId = socket.lastFrame().requestId
+      const reason = {
+        replace: 'worker session replaced',
+        close: 'session closed',
+        interrupt: 'interrupted',
+        disconnect: 'worker link closed',
+      }[operation]
+      const retired = Promise.all([
+        expect(patch).rejects.toThrow(reason),
+        expect(plain).rejects.toThrow(reason),
+      ])
+      let replacement: Awaited<ReturnType<typeof openBrowseSession>> | undefined
+      if (operation === 'replace') replacement = await openBrowseSession(connection, key, 2)
+      else if (operation === 'close') {
+        const closed = channel.closeSession()
+        socket.reply(socket.lastFrame().requestId, { result: null }, key)
+        await closed
+      } else if (operation === 'interrupt') {
+        socket.emit(
+          'data',
+          encodeFrame({ kind: 'session.interrupted', reason: 'interrupted', sessionKey: key }),
+        )
+      } else socket.emit('close')
+      await retired
+      expect(
+        socket.writes
+          .map((frame) => JSON.parse(String(frame)))
+          .filter((frame) => frame.kind === 'session.read.cancel'),
+      ).toEqual(
+        operation === 'disconnect'
+          ? []
+          : [{ kind: 'session.read.cancel', requestId: patchId, sessionKey: key }],
+      )
+      expect(remote.uiPatchCancellationBinding).toBeUndefined()
+      await expect(remote.projectUI(5, {}, access)).rejects.toMatchObject(unavailable)
+      socket.reply(patchId, { result: 'old patch' }, key)
+      socket.reply(plainId, { result: 'old plain patch' }, key)
+      if (replacement) {
+        await expect(replacement.remote.projectUIPatch(2, 5, {}, access)).rejects.toMatchObject(unavailable)
+        const valid = replacement.remote.projectUIPatch(
+          2,
+          5,
+          {},
+          { ...access, binding: patchBinding(replacement.remote) },
+        )
+        socket.reply(socket.lastFrame().requestId, { result: 'new patch' }, key)
+        await expect(valid).resolves.toBe('new patch')
+        expect(link.alive).toBe(true)
+      }
+    },
+  )
+
+  it('preserves a replacement opened while retiring a private full fallback', async () => {
+    const connection = await setupBrowse(1, offer)
+    const { channel, socket, remote } = connection
+    const signal = new AbortController().signal
+    const fallback = remote.projectUI(5, {}, { signal, binding: patchBinding(remote) })
+    const { requestId } = socket.lastFrame()
+    const rejected = expect(fallback).rejects.toThrow('session closed')
+    let replacement: ReturnType<typeof openBrowseSession> | undefined
+    socket.once('write', (chunk: Buffer) => {
+      if (JSON.parse(String(chunk)).kind === 'session.read.cancel')
+        replacement = openBrowseSession(connection, remote.key, 2)
+    })
+    await channel.closeSession()
+    await rejected
+    expect(socket.lastFrame()).toMatchObject({ kind: 'session.open' })
+    if (!replacement) throw new Error('replacement did not open')
+    const { remote: next } = await replacement
+    const result = next.projectUIPatch(2, 5, {}, { signal, binding: patchBinding(next) })
+    const nextId = socket.lastFrame().requestId
+    socket.reply(requestId, { result: 'retired fallback' }, remote.key)
+    socket.reply(nextId, { result: 'replacement patch' }, remote.key)
+    await expect(result).resolves.toBe('replacement patch')
+  })
+
+  it('settles a worker refusal without sending a cancellation or fallback', async () => {
+    const { socket, remote } = await setupBrowse(1, offer)
+    const controller = new AbortController()
+    const access = { signal: controller.signal, binding: patchBinding(remote) }
+    const result = remote.projectUIPatch(2, 5, {}, access)
+    const { requestId } = socket.lastFrame()
+    const count = socket.writes.length
+    const error = { code: 'UI_PROJECTION_RESYNC_REQUIRED', message: 'projection changed' }
+    socket.reply(requestId, { error }, remote.key)
+    await expect(result).rejects.toEqual(error)
+    controller.abort()
+    expect(socket.writes).toHaveLength(count)
+  })
+
+  it('writes the command before cancellation when cancellation reenters the write', async () => {
+    const { socket, remote } = await setupBrowse(1, offer)
+    const controller = new AbortController()
+    const reason = new Error('cancelled during write')
+    socket.once('write', () => controller.abort(reason))
+    await expect(
+      remote.projectUIPatch(2, 5, {}, { signal: controller.signal, binding: patchBinding(remote) }),
+    ).rejects.toBe(reason)
+    const [frame, cancel] = socket.writes.slice(-2).map((chunk) => JSON.parse(String(chunk)))
+    expect(frame).toMatchObject({ kind: 'command', method: 'projectUIPatch', cancellableRead: true })
+    expect(cancel).toEqual({
+      kind: 'session.read.cancel',
+      requestId: frame.requestId,
+      sessionKey: remote.key,
+    })
+  })
+
+  it('rechecks cancellation and channel replacement after reading options', async () => {
+    const connection = await setupBrowse(1, offer)
+    const { socket, remote } = connection
+    const controller = new AbortController()
+    const binding = patchBinding(remote)
+    const before = socket.writes.length
+    const reason = new Error('revoked while preparing')
+    const opts = {
+      get surface() {
+        controller.abort(reason)
+        return 'chat'
+      },
+    }
+    await expect(remote.projectUI(5, opts, { binding, signal: controller.signal })).rejects.toBe(reason)
+    expect(socket.writes).toHaveLength(before)
+
+    let replacement: ReturnType<typeof openBrowseSession> | undefined
+    const replace = {
+      get surface() {
+        replacement = openBrowseSession(connection, remote.key, 2)
+        return 'chat'
+      },
+    }
+    await expect(
+      remote.projectUIPatch(2, 5, replace, { binding, signal: new AbortController().signal }),
+    ).rejects.toMatchObject(unavailable)
+    await replacement
+    expect(socket.writes).toHaveLength(before + 1)
+    expect(socket.lastFrame()).toMatchObject({ kind: 'session.open' })
+  })
+})
+
 describe('WorkerLink UI opening cancellation', () => {
   const method = 'session.projectUIOpening'
   const openingHello = { ...browseWorkerHello, sessionUIOpeningCancellation: true } as const

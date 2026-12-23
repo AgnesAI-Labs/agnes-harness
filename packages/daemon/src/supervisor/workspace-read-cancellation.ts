@@ -12,11 +12,13 @@ export const workspaceReadModes = {
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
+export const uiPatchReadMethod = 'session.projectUIPatch'
 export type SessionReadCancellationMethod =
   | WorkspaceFileReadMethod
   | 'session.workspace.changes'
   | typeof uiOpeningReadMethod
   | typeof uiHistoryReadMethod
+  | typeof uiPatchReadMethod
 
 export type WorkspaceChangesInput = {
   scope?: 'session' | 'turn'
@@ -75,10 +77,11 @@ function workspaceReadCancellationOffer(
   const changes = Object.getOwnPropertyDescriptor(hello, 'sessionWorkspaceChangesCancellation')
   const opening = Object.getOwnPropertyDescriptor(hello, 'sessionUIOpeningCancellation')
   const history = Object.getOwnPropertyDescriptor(hello, 'sessionUIHistoryCancellation')
-  if ([changes, opening, history].some((offer) => offer && offer.value !== true))
+  const patch = Object.getOwnPropertyDescriptor(hello, 'sessionUIPatchCancellation')
+  if ([changes, opening, history, patch].some((offer) => offer && offer.value !== true))
     throw new Error('invalid worker hello')
   if (!hasBrowse) {
-    if (hasAdditional || changes || opening || history) throw new Error('invalid worker hello')
+    if (hasAdditional || changes || opening || history || patch) throw new Error('invalid worker hello')
     return undefined
   }
 
@@ -99,6 +102,7 @@ function workspaceReadCancellationOffer(
   if (changes) methods.push('session.workspace.changes')
   if (opening) methods.push(uiOpeningReadMethod)
   if (history) methods.push(uiHistoryReadMethod)
+  if (patch) methods.push(uiPatchReadMethod)
   return Object.freeze(methods)
 }
 
@@ -129,6 +133,7 @@ export type CancellableReadOptions = {
   signal: AbortSignal
   isAdmitted: () => boolean
   unavailable: () => unknown
+  cancelAfterRetirement?: true
 }
 
 type CancellableReadWaiter = {
@@ -137,6 +142,7 @@ type CancellableReadWaiter = {
   reject: (error: unknown) => void
   timer?: ReturnType<typeof setTimeout>
   cancellableRead: true
+  cancelAfterRetirement?: true
   cancelOnSessionEnd?: (error: unknown) => void
   cleanup: () => void
 }
@@ -144,7 +150,7 @@ type CancellableReadWaiter = {
 /** Registers the wait before writing so synchronous cancellation follows its command. */
 export async function dispatchCancellableRead(
   command: SessionCommandFrame,
-  { signal, isAdmitted, unavailable }: CancellableReadOptions,
+  { signal, isAdmitted, unavailable, cancelAfterRetirement }: CancellableReadOptions,
   port: {
     register: (pending: CancellableReadWaiter) => void
     reject: (error: unknown) => boolean
@@ -160,7 +166,7 @@ export async function dispatchCancellableRead(
     const history = command.method === 'projectUIHistory'
     const sendCancel = () => {
       // A retired session can still cancel its registered request on the same writable link.
-      const retires = history || command.method === 'projectUIOpening'
+      const retires = history || command.method === 'projectUIOpening' || cancelAfterRetirement
       if (retires ? !port.writable() : !isAdmitted()) return
       try {
         port.write(
@@ -185,6 +191,7 @@ export async function dispatchCancellableRead(
       resolve,
       reject,
       cancellableRead: true,
+      ...(cancelAfterRetirement ? { cancelAfterRetirement } : {}),
       ...(history ? { cancelOnSessionEnd: cancel } : {}),
       cleanup: () => listener[Symbol.dispose](),
     }

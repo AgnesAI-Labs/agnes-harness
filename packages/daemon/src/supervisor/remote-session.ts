@@ -25,6 +25,7 @@ import {
 } from './worker-history-read.js'
 import type { WorkerSessionChannel } from './worker-link.js'
 import type { UIOpeningOptions } from './worker-ui-opening-read.js'
+import type { UIPatchReadCommand } from './worker-ui-patch-read.js'
 import {
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
@@ -64,6 +65,7 @@ export class RemoteSession {
   private readonly latestCache = new Map<string, unknown>()
   private historyBinding?: { channel: symbol; session: symbol }
   private historyCancellation?: { channel: symbol; session: symbol }
+  private readonly patchBinding = Symbol()
 
   constructor(
     readonly key: string,
@@ -631,12 +633,38 @@ export class RemoteSession {
     return this.latestCache.get(`${register}/${key ?? ''}`)
   }
 
-  projectUI(upto?: number, o: { surface?: string } = {}): Promise<unknown> {
-    return this.link.command('projectUI', { upto, ...o })
+  get uiPatchCancellationBinding(): symbol | undefined {
+    return this.link.uiPatchCancellationBinding === undefined ? undefined : this.patchBinding
   }
 
-  projectUIPatch(after: number, upto?: number, o: { surface?: string } = {}): Promise<unknown> {
-    return this.link.command('projectUIPatch', { after, upto, ...o })
+  projectUI(
+    upto?: number,
+    o: { surface?: string } = {},
+    access?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    if (access === undefined) return this.link.command('projectUI', { upto, ...o })
+    return this.readUIPatch(
+      { method: 'projectUI', params: { upto, surface: o.surface }, patchFallback: true },
+      access,
+    )
+  }
+
+  projectUIPatch(
+    after: number,
+    upto?: number,
+    o: { surface?: string } = {},
+    access?: SessionReadCancellationOptions,
+  ): Promise<unknown> {
+    const params = { after, upto, surface: o.surface }
+    if (access === undefined) return this.link.command('projectUIPatch', params)
+    return this.readUIPatch({ method: 'projectUIPatch', params }, access)
+  }
+
+  private readUIPatch(command: UIPatchReadCommand, access: SessionReadCancellationOptions): Promise<unknown> {
+    const binding = this.link.uiPatchCancellationBinding
+    if (binding === undefined || access?.binding !== this.patchBinding)
+      return Promise.reject(workspaceReadCancellationUnavailable())
+    return this.link.readUIPatch(command, { binding, signal: access.signal })
   }
 
   projectUIOpening(opts: UIOpeningOptions = {}, access?: SessionReadCancellationOptions): Promise<unknown> {

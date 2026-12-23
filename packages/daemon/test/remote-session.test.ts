@@ -1,6 +1,6 @@
 import type { Host, HostSession } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { encodeFrame } from '../src/supervisor/framing.js'
 import { RemoteSession } from '../src/supervisor/remote-session.js'
 import { handleCommand } from '../src/worker/commands.js'
@@ -139,6 +139,29 @@ it('binds history cancellation to the registry session even when another proxy s
       access: { signal, cancelBinding: channel.historyReadCancellationBinding },
     },
   ])
+})
+
+it('binds patch reads and their private full fallback to the individual registry session', async () => {
+  const readUIPatch = vi.fn(async () => 'projection')
+  const channel = { uiPatchCancellationBinding: Symbol(), readUIPatch }
+  const first = new RemoteSession('session', 'writer', 1, channel as never, '/test')
+  const second = new RemoteSession('session', 'writer', 2, channel as never, '/test')
+  const binding = first.uiPatchCancellationBinding
+  const otherBinding = second.uiPatchCancellationBinding
+  if (binding === undefined || otherBinding === undefined) throw new Error('patch bindings unavailable')
+  expect(binding).not.toBe(channel.uiPatchCancellationBinding)
+  const signal = new AbortController().signal
+  const unavailable = { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } }
+  await expect(second.projectUIPatch(3, 5, {}, { signal, binding })).rejects.toMatchObject(unavailable)
+  await expect(second.projectUI(5, {}, { signal, binding })).rejects.toMatchObject(unavailable)
+  expect(readUIPatch).not.toHaveBeenCalled()
+  await expect(second.projectUI(5, { surface: 'chat' }, { signal, binding: otherBinding })).resolves.toBe(
+    'projection',
+  )
+  expect(readUIPatch).toHaveBeenCalledWith(
+    { method: 'projectUI', params: { upto: 5, surface: 'chat' }, patchFallback: true },
+    { signal, binding: channel.uiPatchCancellationBinding },
+  )
 })
 
 describe('RemoteSession switch result bridge', () => {
