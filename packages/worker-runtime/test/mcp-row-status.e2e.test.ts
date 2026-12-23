@@ -28,20 +28,26 @@ describe('MCP boot registration', () => {
 
   it('reports the original remaining budget for a named first turn and omits expired attempts', async () => {
     const host = await testHost()
+    let release = () => {}
     const opener: McpServerOpener = {
       connect: (_definition, signal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+          release = () => reject(new Error('first transport attempt failed after the deadline'))
         }),
     }
     let now = 1_000
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
-    const runtime = createMcpRowRuntime({ host, opener })
+    const report = vi.fn()
+    const runtime = createMcpRowRuntime({ host, opener, onStatus: report })
     try {
       const result = await runtime.apply([remoteEntry('alpha')], options)
       expect(runtime.status('alpha')?.connectionState).toBe('connecting')
       now += 6_000
-      expect(result.bootRegistration?.()).toMatchObject([{ serverId: 'alpha', remainingMs: 4_000 }])
+      const issued = result.bootRegistration?.() ?? []
+      expect(issued).toMatchObject([{ serverId: 'alpha', remainingMs: 4_000 }])
+      now += 500
+      expect(result.confirmBoot?.(issued)?.rows).toMatchObject([{ serverId: 'alpha', remainingMs: 3_500 }])
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       await runtime.prepareTurn?.(undefined, () => ['unrelated_tool'])
       let settled = false
@@ -50,13 +56,22 @@ describe('MCP boot registration', () => {
         .then(() => {
           settled = true
         })
-      await vi.advanceTimersByTimeAsync(3_999)
+      await vi.advanceTimersByTimeAsync(3_499)
       expect(settled).toBe(false)
-      now += 4_000
+      now += 3_500
       await vi.advanceTimersByTimeAsync(1)
       expect(settled).toBe(true)
       await named
       expect(result.bootRegistration?.()).toBeUndefined()
+      report.mockClear()
+      expect(result.confirmBoot?.(issued)).toBeUndefined()
+      expect(report).not.toHaveBeenCalled()
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(runtime.status('alpha')?.connectionState).toBe('unavailable')
+      report.mockClear()
+      expect(result.confirmBoot?.(issued)).toBeUndefined()
+      expect(report).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
       clock.mockRestore()
@@ -117,7 +132,8 @@ describe('MCP boot registration', () => {
       const host = await testHost()
       const ordinary = host.extensionRows.current()
       const { opener } = countingOpener()
-      const runtime = createMcpRowRuntime({ host, opener })
+      const report = vi.fn()
+      const runtime = createMcpRowRuntime({ host, opener, onStatus: report })
       const alpha = remoteEntry('alpha')
       const targets = [
         alpha,
@@ -127,10 +143,12 @@ describe('MCP boot registration', () => {
       ]
       const result = await runtime.apply(targets, options)
       await runtime.prepareTurn?.()
-      expect(result.bootRegistration?.()).toMatchObject([
+      const issued = result.bootRegistration?.() ?? []
+      expect(issued).toMatchObject([
         { serverId: 'alpha', installation: expect.any(Number), remainingMs: null },
         { serverId: 'beta', installation: expect.any(Number), remainingMs: null },
       ])
+      expect(result.confirmBoot?.(issued)?.rows).toMatchObject(issued)
       if (change === 'disable') await runtime.apply([{ ...alpha, desired: 'disabled' }, ...targets.slice(1)])
       if (change === 'reconnect') runtime.reconnect('alpha')
       if (change === 'sign-out') runtime.signOut('alpha')
@@ -141,6 +159,9 @@ describe('MCP boot registration', () => {
       }
       if (change === 'shutdown') await host.close()
       expect(result.bootRegistration?.()).toBeUndefined()
+      report.mockClear()
+      expect(result.confirmBoot?.(issued)).toBeUndefined()
+      expect(report).not.toHaveBeenCalled()
     },
   )
 })

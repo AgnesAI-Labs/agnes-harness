@@ -10,9 +10,16 @@ import { mcpStablePrefix } from '@agnes/base'
 import type { Host } from '@agnes/host'
 import { createTestHost } from '@agnes/host/testkit'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CommandFrame, ReplyFrame, ResourceStatusFrame } from '../src/frames.js'
+import {
+  type CommandFrame,
+  parseWorkerHello,
+  type ReplyFrame,
+  type ResourceStatusFrame,
+  type WorkerHello,
+} from '../src/frames.js'
 import { encodeFrame, JsonlDecoder } from '../src/framing.js'
 import { runWorker } from '../src/main.js'
+import type { McpBootConfirmReply } from '../src/mcp-boot-registration.js'
 import { approvedMcpDefinition } from './mcp-review-fixture.js'
 
 // End-to-end resource reload integration test. Every earlier task-level test either (a) drives handleCommand directly with a hand-built ctx
@@ -166,13 +173,16 @@ function snapshotDoc(
 
 /** Same fake-Duplex supervisor stand-in as resource-reload-dispatch.test.ts: writes from the worker
  *  decode back into frame objects (to wait for a specific reply), `push` injects frames the other way. */
-function fakeLink(): { link: Duplex; fromWorker: unknown[] } {
+function fakeLink(onFrame?: (frame: unknown) => void): { link: Duplex; fromWorker: unknown[] } {
   const fromWorker: unknown[] = []
   const dec = new JsonlDecoder()
   const link = new Duplex({
     read() {},
     write(chunk, _encoding, callback) {
-      for (const frame of dec.feed(chunk as Buffer)) fromWorker.push(frame)
+      for (const frame of dec.feed(chunk as Buffer)) {
+        fromWorker.push(frame)
+        onFrame?.(frame)
+      }
       callback()
     },
   })
@@ -588,14 +598,23 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     const root = await mkdtemp(join(tmpdir(), 'wre2e-held-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     let releaseCatalog = () => {}
+    let catalogRequested = false
+    let catalogAnswered = false
     const gate = new Promise<void>((resolve) => {
       releaseCatalog = () => resolve()
     })
+    const offline = mode.endsWith('offline')
     const server = createServer((req, res) => {
+      if (req.url === '/offline-b' || req.url === '/offline-c') {
+        req.socket.destroy()
+        return
+      }
       void (async () => {
         const mcp = new Server({ name: 'held-catalog', version: '1' }, { capabilities: { tools: {} } })
         mcp.setRequestHandler(ListToolsRequestSchema, async () => {
+          catalogRequested = true
           await gate
+          catalogAnswered = true
           return {
             tools: [
               {
@@ -626,7 +645,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
           server.close((error) => (error ? reject(error) : resolve()))
         }),
     )
-    const url = `http://127.0.0.1:${address.port}/mcp`
+    const origin = `http://127.0.0.1:${address.port}`
     const snapshotPath = join(root, 'snapshot.json')
     await writeFile(
       snapshotPath,
@@ -634,10 +653,17 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
         snapshotDoc([
           {
             serverId: 'a',
-            url,
+            url: `${origin}/mcp`,
             toolName: 'toolA',
             description: 'held until the ordinary session has opened',
           },
+          ...(offline
+            ? ['b', 'c'].map((serverId) => ({
+                serverId,
+                url: `${origin}/offline-${serverId}`,
+                toolName: `tool-${serverId}`,
+              }))
+            : []),
         ]),
       ),
     )
@@ -654,8 +680,11 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       }),
     )
     let capturedHost: Host | undefined
-    const { link, fromWorker } = fakeLink()
-    const invitation = mode === 'legacy supervisor' ? undefined : 'b'.repeat(32)
+    let disconnectOnReport = false
+    const { link, fromWorker } = fakeLink((frame) => {
+      if (disconnectOnReport && (frame as ResourceStatusFrame).kind === 'resourceStatus') link.destroy()
+    })
+    const invitation = mode.startsWith('legacy') ? undefined : 'b'.repeat(32)
     cleanup.push(async () => {
       link.removeAllListeners()
       link.destroy()
@@ -714,6 +743,13 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       { timeout: 3_000, interval: 20 },
     )
     const helloIndex = fromWorker.findIndex((frame) => (frame as { kind: string }).kind === 'hello')
+    const hello = fromWorker[helloIndex] as WorkerHello
+    const registration = hello.mcpBootRegistration
+    const bootProof = { mcpObservation: invitation, mcpBootRegistration: registration }
+    const confirm = (requestId: string, params: unknown = bootProof) => {
+      link.push(encodeFrame({ kind: 'command', requestId, method: 'resourceMcpConfirmBoot', params }))
+      return waitForReply(fromWorker, requestId)
+    }
     const observations = () =>
       fromWorker.filter(
         (frame): frame is ResourceStatusFrame => (frame as ResourceStatusFrame).kind === 'resourceStatus',
@@ -721,73 +757,202 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
     if (mode === 'partial startup publication') {
       expect(fromWorker[helloIndex]).toHaveProperty('mcpObservation', invitation)
       expect(fromWorker[helloIndex]).not.toHaveProperty('mcpBootRegistration')
+      expect(hello.mcpBootConfirm).toBeUndefined()
+      expect((await confirm('mcp:confirm:unissued')).error).toBeDefined()
       expect(observations()).toEqual([])
       return
     }
-    const first = observations()[0]
+    const first = observations().find(({ serverId }) => serverId === 'a')
     expect(fromWorker.indexOf(first)).toBeGreaterThan(helloIndex)
     expect(first?.status).toMatchObject({
       serverId: 'a',
       connectionState: 'connecting',
       observedRevision: null,
     })
+    if (mode === 'disconnect at confirmation') {
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+      disconnectOnReport = true
+      link.push(
+        encodeFrame({
+          kind: 'command',
+          requestId: 'mcp:disconnect',
+          method: 'resourceMcpConfirmBoot',
+          params: bootProof,
+        }),
+      )
+      await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0))
+      expect(observations().at(-1)?.observation?.sequence).toBeGreaterThan(first?.observation?.sequence ?? 0)
+      expect(fromWorker).not.toContainEqual(
+        expect.objectContaining({ kind: 'reply', requestId: 'mcp:disconnect' }),
+      )
+      return
+    }
+    if (invitation) {
+      const mark = fromWorker.length
+      const confirmed = await confirm('mcp:confirm:connecting')
+      expect(confirmed.error).toBeUndefined()
+      expect(hello.mcpBootConfirm).toBe(true)
+      const confirmedRows = (confirmed.result as McpBootConfirmReply).rows
+      const replay = observations().filter((frame) => {
+        const index = fromWorker.indexOf(frame)
+        return index >= mark && index < fromWorker.indexOf(confirmed)
+      })
+      const reported = replay.find((frame) => frame.observation?.sequence === confirmedRows[0]?.sequence)
+      expect(reported?.status).toEqual(first?.status)
+      expect(reported?.observation?.sequence).toBeGreaterThan(first?.observation?.sequence ?? 0)
+      expect(confirmed.result).toMatchObject({
+        rows: registration?.rows.map(({ serverId, revision, installation }) => ({
+          serverId,
+          revision,
+          installation,
+        })),
+      })
+      for (const row of confirmedRows) {
+        expect(replay).toContainEqual(
+          expect.objectContaining({
+            kind: 'resourceStatus',
+            serverId: row.serverId,
+            observation: { id: invitation, revision: row.revision, sequence: row.sequence },
+          }),
+        )
+      }
+      expect(confirmedRows[0]?.remainingMs).toBeGreaterThan(0)
+    }
     if (invitation) {
       expect(fromWorker[helloIndex]).toHaveProperty('mcpObservation', invitation)
-      expect(fromWorker[helloIndex]).toHaveProperty('mcpBootRegistration', {
+      const { mcpBootConfirm: _confirm, ...priorHello } = hello
+      expect(parseWorkerHello(priorHello)).toEqual(priorHello)
+      expect(registration).toMatchObject({
         snapshotRevision: createHash('sha256')
           .update(await readFile(snapshotPath))
           .digest('hex'),
-        rows: [
-          {
-            serverId: 'a',
-            revision: 'a'.repeat(64),
-            installation: expect.any(Number),
-            remainingMs: expect.any(Number),
-          },
-        ],
+        rows: (offline ? ['a', 'b', 'c'] : ['a']).map((serverId) => ({
+          serverId,
+          revision: 'a'.repeat(64),
+          installation: expect.any(Number),
+        })),
       })
       expect(first?.observation).toMatchObject({ id: invitation, revision: 'a'.repeat(64) })
     } else {
       expect(fromWorker[helloIndex]).not.toHaveProperty('mcpObservation')
       expect(fromWorker[helloIndex]).not.toHaveProperty('mcpBootRegistration')
+      expect(hello.mcpBootConfirm).toBeUndefined()
       expect(first).not.toHaveProperty('observation')
     }
-    const canonicalRoot = await realpath(root)
-    link.push(
-      encodeFrame({
-        kind: 'session.open',
-        requestId: 'open:held',
-        sessionKey: 'session',
-        params: {
-          binding: {
-            version: 1,
-            sessionKey: 'session',
-            workspaceId: createHash('sha256').update(canonicalRoot).digest('hex'),
-            revision: 1,
-            canonicalRoot,
-          },
-        },
-      }),
-    )
-    const reply = await vi.waitFor(
-      () => {
-        const found = fromWorker.find(
-          (frame): frame is ReplyFrame =>
-            (frame as ReplyFrame).kind === 'reply' && (frame as ReplyFrame).requestId === 'open:held',
-        )
-        if (!found) throw new Error('session.open has not replied')
-        return found
-      },
-      { timeout: 3_000, interval: 20 },
-    )
-    expect(reply.error).toBeUndefined()
+    await openSession(link, fromWorker, root)
     expect(performance.now() - startupAt).toBeLessThan(5_000)
     expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeUndefined()
+    const refuse = async (requestId: string, params?: unknown) =>
+      expect((await confirm(requestId, params)).error).toMatchObject({ code: 'E_MCP_BOOT_CONFIRM_REFUSED' })
+    if (mode === 'disable during boot') {
+      if (!capturedHost) throw new Error('missing Host')
+      await vi.waitFor(() => expect(catalogRequested).toBe(true))
+      const original = JSON.parse(await readFile(snapshotPath, 'utf8'))
+      await writeFile(
+        snapshotPath,
+        JSON.stringify({ ...original, mcp: [{ ...original.mcp[0], desired: 'disabled' }] }),
+      )
+      const hostApply = capturedHost.extensionRows.apply.bind(capturedHost.extensionRows)
+      let entered = false
+      let allowApply = () => {}
+      const barrier = new Promise<void>((resolve) => {
+        allowApply = resolve
+      })
+      vi.spyOn(capturedHost.extensionRows, 'apply').mockImplementationOnce(async (rows) => {
+        entered = true
+        await barrier
+        return hostApply(rows)
+      })
+      const ticket = { id: 'c'.repeat(32), revision: 'a'.repeat(64) }
+      link.emit(
+        'data',
+        Buffer.concat([
+          encodeFrame({
+            kind: 'command',
+            requestId: 'mcp:disable-held',
+            method: 'resourceMcpApply',
+            params: { serverId: 'a', mcpObservation: ticket },
+          }),
+          encodeFrame({
+            kind: 'command',
+            requestId: 'mcp:confirm:pending',
+            method: 'resourceMcpConfirmBoot',
+            params: bootProof,
+          }),
+        ]),
+      )
+      try {
+        expect((await waitForReply(fromWorker, 'mcp:confirm:pending')).error).toMatchObject({
+          code: 'E_MCP_BOOT_CONFIRM_REFUSED',
+        })
+        await vi.waitFor(() => expect(entered).toBe(true))
+        await refuse('mcp:confirm:in-flight')
+      } finally {
+        allowApply()
+      }
+      const disabled = await waitForReply(fromWorker, 'mcp:disable-held')
+      expect(disabled.result).toMatchObject({ status: { connectionState: 'disabled' }, observation: ticket })
+      releaseCatalog()
+      await vi.waitFor(() => expect(catalogAnswered).toBe(true))
+      await refuse('mcp:confirm:disabled')
+      expect(observations().filter(({ status }) => status.connectionState === 'ready')).toEqual([])
+      expect(capturedHost.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeUndefined()
+      return
+    }
     releaseCatalog()
     await vi.waitFor(() => expect(capturedHost?.kernel.tools.resolve(`${A_PREFIX}toolA`)).toBeDefined(), {
       timeout: 10_000,
       interval: 20,
     })
+    if (offline) {
+      await vi.waitFor(() => {
+        const states = Object.fromEntries(
+          observations().map(({ serverId, status }) => [serverId, status.connectionState]),
+        )
+        expect(states).toEqual({ a: 'ready', b: 'unavailable', c: 'unavailable' })
+      })
+    }
+    if (invitation) {
+      if (!registration) throw new Error('missing registration')
+      const confirmed = await confirm('mcp:confirm:settled')
+      expect(confirmed.error).toBeUndefined()
+      const rows = (confirmed.result as McpBootConfirmReply).rows
+      const replayed = rows.map(({ serverId, remainingMs, sequence }) => ({
+        serverId,
+        remainingMs,
+        state: observations().find(({ observation }) => observation?.sequence === sequence)?.status
+          .connectionState,
+      }))
+      expect(replayed).toEqual([
+        { serverId: 'a', remainingMs: null, state: 'ready' },
+        ...(offline
+          ? ['b', 'c'].map((serverId) => ({ serverId, remainingMs: null, state: 'unavailable' }))
+          : []),
+      ])
+      const { mcpObservation } = bootProof
+      const { rows: issued } = registration
+      const disputed = issued.map((row, index) =>
+        index === issued.length - 1 ? { ...row, installation: row.installation + 50 } : row,
+      )
+      const beforeRefusals = observations().at(-1)?.observation?.sequence ?? 0
+      await refuse('mcp:confirm:disputed', {
+        mcpObservation,
+        mcpBootRegistration: { ...registration, rows: disputed },
+      })
+      await refuse('mcp:confirm:other-link', { ...bootProof, mcpObservation: 'f'.repeat(32) })
+      await refuse('mcp:confirm:other-snapshot', {
+        mcpObservation,
+        mcpBootRegistration: { ...registration, snapshotRevision: 'f'.repeat(64) },
+      })
+      await refuse('mcp:confirm:partial', {
+        mcpObservation,
+        mcpBootRegistration: { ...registration, rows: issued.slice(0, -1) },
+      })
+      expect(
+        observations().filter((f) => f.serverId === 'a' && (f.observation?.sequence ?? 0) > beforeRefusals),
+      ).toEqual([])
+    } else await refuse('mcp:confirm:legacy')
+    if (offline) return
     const apply = async (requestId: string, params: unknown) => {
       link.push(encodeFrame({ kind: 'command', requestId, method: 'resourceMcpApply', params }))
       return waitForReply(fromWorker, requestId)
@@ -820,6 +985,7 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
       status: { connectionState: 'ready', observedRevision: revision },
       observation: opened,
     })
+    expect((await confirm('mcp:confirm:reinstalled')).error).toBeDefined()
     expect(observations()).toContainEqual(
       expect.objectContaining({
         status: expect.objectContaining({ connectionState: 'connecting', observedRevision: null }),
@@ -837,4 +1003,12 @@ describe('worker-runtime end-to-end: an idle worker prepares a newly enabled MCP
   )
   it('omits proof when startup publication only partially succeeds', () =>
     checkHeldCatalog('partial startup publication'))
+  it('stops confirmation when the link closes between the status frame and reply', () =>
+    checkHeldCatalog('disconnect at confirmation'))
+  it('refuses pending and active reloads and discards a disabled installation’s late catalog', () =>
+    checkHeldCatalog('disable during boot'))
+  it.each(['legacy offline', 'negotiated offline'])(
+    'keeps the Worker operable and converges with two offline endpoints in %s mode',
+    checkHeldCatalog,
+  )
 })

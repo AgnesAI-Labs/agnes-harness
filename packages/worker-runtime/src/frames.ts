@@ -142,6 +142,7 @@ export type WorkerMethod =
   | 'resourceMcpTest'
   | 'resourceMcpTools'
   | 'resourceMcpApply'
+  | 'resourceMcpConfirmBoot'
   | 'resourceMcpReconnect'
   | 'resourceMcpSignOut'
   | 'resource.stale'
@@ -160,6 +161,8 @@ export type WorkerHello = {
   mcpObservation?: string
   /** Historical startup evidence. A consumer must recheck the link, snapshot and installations. */
   mcpBootRegistration?: McpBootRegistration
+  /** This link accepts a private read-only confirmation of its advertised registration. */
+  mcpBootConfirm?: true
   sessionUIOpeningCancellation?: true
   sessionUIHistoryCancellation?: true
   sessionUIPatchCancellation?: true
@@ -200,6 +203,11 @@ export function parseWorkerHello(value: unknown): WorkerHello {
       hello.resources.mcp.length !== 0)
   )
     throw new Error('invalid MCP boot registration hello')
+  if (
+    Object.hasOwn(hello, 'mcpBootConfirm') &&
+    (hello.mcpBootConfirm !== true || !Object.hasOwn(hello, 'mcpBootRegistration'))
+  )
+    throw new Error('invalid MCP boot confirmation capability')
   if (
     Object.hasOwn(hello, 'sessionReferenceFolders') &&
     (hello.workerKind !== 'session' || hello.sessionReferenceFolders !== true)

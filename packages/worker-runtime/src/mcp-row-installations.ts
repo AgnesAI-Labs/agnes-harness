@@ -36,7 +36,7 @@ type Attempt = {
   deadline: number
   cancel(): void
   tracked?: boolean
-  settled?: boolean
+  settledAt?: number
   cancelled?: boolean
 }
 type Installation = {
@@ -83,13 +83,11 @@ export function createMcpRowInstallations(
   const cancel = (plan: RowPlan | undefined) => {
     for (const installation of plan?.installations ?? []) installation.attempt?.cancel()
   }
+  const isSelected = (installation: Installation) =>
+    !installation.mount.signal.aborted && selected.get(installation.mount.serverId) === installation
   const publish = (installation: Installation, observation: McpRowObservation) => {
     installation.published = observation
-    report(
-      installation,
-      observation,
-      () => !installation.mount.signal.aborted && selected.get(installation.mount.serverId) === installation,
-    )
+    report(installation, observation, () => isSelected(installation))
   }
   const newest = (plan: RowPlan | undefined) => plan && [...plan.installations].at(-1)
   const sync = (serverId: string, justConfirmed = false) => {
@@ -176,7 +174,7 @@ export function createMcpRowInstallations(
           }
           installation.attempt = attempt
           const settle = () => {
-            attempt.settled = true
+            attempt.settledAt = performance.now()
           }
           void attempt.ready.then(settle, settle)
           // Host's live restorer can also track this attempt for recovery. The shared tracker
@@ -224,16 +222,15 @@ export function createMcpRowInstallations(
             admitted.get(mount.serverId) === plan && !mount.signal.aborted && attempt ? [attempt.ready] : [],
           )
         },
-        bootRegistration(
-          serverId: string,
-          revision: string,
-          invitation: string,
-        ): McpBootRegistrationRow | undefined {
-          if (!succeeded || publishing || requested !== publication.plans) return undefined
+        bootTarget(serverId: string, revision: string, invitation: string) {
+          const isPublicationCurrent = () => succeeded && !publishing && requested === publication.plans
+          if (!isPublicationCurrent()) return undefined
           const installation = selected.get(serverId)
           const attempt = installation?.attempt
+          const observation = installation?.published
           if (
             !installation ||
+            !observation ||
             installation.replaced ||
             installation.mount.signal.aborted ||
             installation.mount.revision !== revision ||
@@ -244,9 +241,28 @@ export function createMcpRowInstallations(
             attempt.cancelled
           )
             return undefined
-          const remainingMs = attempt.settled ? null : Math.ceil(attempt.deadline - performance.now())
+          const remainingMs =
+            attempt.settledAt !== undefined && attempt.settledAt < attempt.deadline
+              ? null
+              : Math.ceil(attempt.deadline - performance.now())
           if (remainingMs !== null && remainingMs <= 0) return undefined
-          return { serverId, revision, installation: installation.id, remainingMs }
+          const row: McpBootRegistrationRow = {
+            serverId,
+            revision,
+            installation: installation.id,
+            remainingMs,
+          }
+          return {
+            row,
+            status: observation.status,
+            isCurrent: () =>
+              isPublicationCurrent() &&
+              isSelected(installation) &&
+              !installation.replaced &&
+              installation.attempt === attempt &&
+              !attempt.cancelled &&
+              installation.published === observation,
+          }
         },
       }
     },

@@ -93,7 +93,12 @@ import {
 } from './hosted-sessions.js'
 import { isMcpChange, mcpObservationInvitation, workerMcpChange } from './mcp-observation-wire.js'
 import { createMcpRowRuntime, type McpRowApplyResult } from './mcp-row-runtime.js'
-import { encodeMcpWorkerHello, mcpBootAllowlist } from './mcp-worker-startup.js'
+import {
+  createMcpGenerationForwarder,
+  dispatchMcpWorkerBootConfirm,
+  encodeMcpWorkerHello,
+  mcpBootAllowlist,
+} from './mcp-worker-startup.js'
 import { frameFailure, installWorkerProcessGuards, sessionFailure } from './process-guards.js'
 import {
   createRuntimeTargetSlot,
@@ -473,8 +478,12 @@ export async function runWorker(
           })
         })()
   host = await assemble(hostCandidate)
-  const statusFrames = createMcpStatusFrameBuffer(send, !!mcpObservation)
+  const linkLive = () => !resourcesClosed && !link.destroyed && link.writable
+  const statusFrames = createMcpStatusFrameBuffer((frame) => {
+    if (linkLive()) send(frame)
+  }, !!mcpObservation)
   let mountedMcp: McpRowApplyResult | undefined
+  let sentMcpProof: ReturnType<typeof encodeMcpWorkerHello>['proof']
   // Mount the snapshot's MCP servers as rows before anything can open a session. A failed first apply
   // leaves Host without them and is owed exactly like a missed `resource.stale`: the next turn's
   // reload re-derives the rows and applies them again.
@@ -567,16 +576,7 @@ export async function runWorker(
     })
   const frameFailed = frameFailure({ failSession, fatal: () => void shutdown(1) })
 
-  // Live MCP health forwarding is per-generation (bootstrapWorkerResources()'s reportMcpStatus closes
-  // over the one manager that particular call created), so a stale reload that swaps in a new
-  // generation needs this re-armed against the new manager, not just called once at startup.
-  const forwardMcpStatus = (generation: WorkerResourceSlot['generation']): void => {
-    generation?.reportMcpStatus((status) => statusFrames.report(status.serverId, status))
-  }
-  // What forwardMcpStatus is currently armed against, so a generation swap is re-armed exactly once
-  // no matter how many concurrent dispatch() calls observe it. Compared against the slot's LIVE value
-  // rather than any per-command copy - that is the difference between noticing a swap and undoing it.
-  let forwardedGeneration = resourceSlot.generation
+  const forwardMcpStatus = createMcpGenerationForwarder(resourceSlot, statusFrames)
 
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
     if (consumeSessionReadControl(frame, hostedSessions?.readCancellation)) return
@@ -642,6 +642,15 @@ export async function runWorker(
     let releaseClose = frame.kind === 'session.close' ? sessions?.reserveClose(frame.sessionKey) : undefined
     let read: ReturnType<typeof registerSessionRead>
     try {
+      if (frame.kind === 'command' && frame.method === 'resourceMcpConfirmBoot')
+        return await dispatchMcpWorkerBootConfirm(
+          frame,
+          localGate,
+          { live: linkLive, send },
+          resourceSlot,
+          sentMcpProof,
+          mountedMcp,
+        )
       read = registerSessionRead(frame, readCancellation)
       if ((read && shuttingDown) || dispatchStreamInvalidation(host, frame, send)) return
       const scopedKey =
@@ -688,10 +697,7 @@ export async function runWorker(
             .then(async () => {
               if (resourcesClosed || !host) return
               await prepareIdleResources({ host, resources: resourceSlot, workerResourcesInput })
-              if (resourceSlot.generation !== forwardedGeneration) {
-                forwardedGeneration = resourceSlot.generation
-                forwardMcpStatus(forwardedGeneration)
-              }
+              forwardMcpStatus.update()
             })
             .catch((error) => console.error('agnes worker: idle resource preparation failed:', error))
           return { ok: true }
@@ -772,10 +778,7 @@ export async function runWorker(
       const result = await (read && readCancellation
         ? readCancellation.admit(localGate, read.signal, execute)
         : admitWorkerCommand(localGate, execute))
-      if (resourceSlot.generation !== forwardedGeneration) {
-        forwardedGeneration = resourceSlot.generation
-        forwardMcpStatus(forwardedGeneration)
-      }
+      forwardMcpStatus.update()
       read?.signal.throwIfAborted()
       if (read?.finish) checkAdmission()
       send(commandReply(frame, { result: read?.finish ? read.finish() : result }))
@@ -854,7 +857,9 @@ export async function runWorker(
       : {}),
   }
   try {
-    link.write(encodeMcpWorkerHello(hello, mountedMcp))
+    const { frame, proof } = encodeMcpWorkerHello(hello, mountedMcp)
+    link.write(frame)
+    sentMcpProof = proof
   } catch (error) {
     // Destroying the link emits close; mark shutdown first so that callback cannot close twice or
     // convert the startup failure into a successful process exit.
@@ -865,7 +870,7 @@ export async function runWorker(
   // Only now can the daemon attribute a resourceStatus frame to this worker's key; anything a row
   // reported while assembling Host, above, waited right here for it.
   statusFrames.open()
-  forwardMcpStatus(bootResources)
+  forwardMcpStatus.open(bootResources)
 
   // The plugin revision is already active. The gate keeps the worker from accepting requests until
   // the supervisor has authenticated and adopted this exact generation.

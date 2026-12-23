@@ -9,7 +9,11 @@ import {
 import { McpOAuthNeedsReconnectError, mcpConnectionFailure } from '@agnes/resource-control-runtime'
 import type { McpObservationTicket } from './frames.js'
 import { FIRST_ATTEMPT_TIMEOUT_MS } from './mcp-attempt-budget.js'
-import type { McpBootRegistrationRow } from './mcp-boot-registration.js'
+import {
+  type McpBootConfirmReply,
+  type McpBootRegistrationRow,
+  sameMcpBootInstallation,
+} from './mcp-boot-registration.js'
 import { withMcpCatalogReadScope } from './mcp-catalog-scope.js'
 import {
   createMcpInitialCatalogs,
@@ -136,6 +140,8 @@ export type McpRowApplyResult = Readonly<{
   statuses: ReadonlyMap<string, McpStatus>
   /** Read once at hello, after successful boot publication, while these mounts are still selected. */
   bootRegistration?(): readonly McpBootRegistrationRow[] | undefined
+  /** Recheck all rows before publishing any confirmation frames on the existing observation stream. */
+  confirmBoot?(issued: readonly McpBootRegistrationRow[]): McpBootConfirmReply | undefined
 }>
 
 /** Keeps the tree's MCP rows equal to one resource snapshot's MCP entries. */
@@ -358,27 +364,52 @@ export function createMcpRowRuntime(
           if (observed) settled.set(serverId, observed)
         }
         const invitation = options?.bootObservation
-        const bootRegistration =
+        const bootTargets =
           invitation && options?.settleCatalogs === false && !options.changes
             ? () => {
-                const rows: McpBootRegistrationRow[] = []
+                const targets: NonNullable<ReturnType<typeof publication.bootTarget>>[] = []
                 for (const { definition, revision, desired, trust } of entries) {
                   if (desired !== 'enabled' || trust !== 'trusted' || definition.transport.kind === 'stdio')
                     continue
                   const serverId = definition.serverId
                   if (epochs.has(serverId)) return undefined
-                  const row = publication.bootRegistration(serverId, revision, invitation)
-                  if (!row) return undefined
-                  rows.push(row)
+                  const target = publication.bootTarget(serverId, revision, invitation)
+                  if (!target) return undefined
+                  targets.push(target)
                 }
-                return rows.length ? rows : undefined
+                return targets.length ? targets : undefined
               }
             : undefined
         return Object.freeze({
           rowIds,
           skipped,
           statuses: settled,
-          ...(bootRegistration ? { bootRegistration } : {}),
+          ...(bootTargets && invitation
+            ? {
+                bootRegistration: () => bootTargets()?.map(({ row }) => row),
+                confirmBoot(issued: readonly McpBootRegistrationRow[]): McpBootConfirmReply | undefined {
+                  const targets = bootTargets()
+                  const report = deps.onStatus
+                  if (
+                    !report ||
+                    !targets ||
+                    targets.length !== issued.length ||
+                    !targets.every(({ row }, index) => {
+                      const original = issued[index]
+                      return original && sameMcpBootInstallation(row, original)
+                    })
+                  )
+                    return undefined
+                  const rows = targets.map(({ row, status, isCurrent }) => {
+                    // Keep the original status and timestamp. Only its transmission has a new sequence.
+                    const observation = { id: invitation, revision: row.revision, sequence: ++sequence }
+                    report(row.serverId, status, { observation, isCurrent })
+                    return { ...row, sequence: observation.sequence }
+                  })
+                  return { rows }
+                },
+              }
+            : {}),
         })
       },
     ),

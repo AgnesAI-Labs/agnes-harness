@@ -15,6 +15,20 @@ export type McpBootRegistration = Readonly<{
   rows: readonly McpBootRegistrationRow[]
 }>
 
+export type McpBootConfirmRequest = Readonly<{
+  mcpObservation: string
+  mcpBootRegistration: McpBootRegistration
+}>
+
+/** Each sequence identifies a resourceStatus frame written before the reply, on the same link. */
+export type McpBootConfirmReply = Readonly<{
+  rows: readonly (McpBootRegistrationRow & Readonly<{ sequence: number }>)[]
+}>
+
+export function sameMcpBootInstallation(a: McpBootRegistrationRow, b: McpBootRegistrationRow): boolean {
+  return a.serverId === b.serverId && a.revision === b.revision && a.installation === b.installation
+}
+
 function isRevision(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 }
