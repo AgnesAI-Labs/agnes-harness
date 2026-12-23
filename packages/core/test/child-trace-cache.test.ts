@@ -544,6 +544,94 @@ describe('ChildTraceCache', () => {
 describe('SessionImpl.projectUI through the child trace cache', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it.each([
+    ['patch', 'missing'],
+    ['opening', 'missing'],
+    ['older page', 'different parent'],
+    ['full', 'missing'],
+    ['full', 'scan fault'],
+  ] as const)('clears child spans for every subscriber after %s observes %s', async (observer, cause) => {
+    const { storage, k, parent } = await setup(scripted(['unused']))
+    const child = await spawnChild(parent, 'child work')
+    await childTurn(k, child.key, 1)
+    await parent.d.log.append(spawnTurn(1, [child.key]))
+    await parent.d.log.append(spawnTurn(2, [child.key]))
+    const web = { surface: 'web' } as const
+    const opening = await parent.projectUIOpening({ ...web, maxNodes: 20 })
+    expect(subagentSpan(opening.timeline.turns, child.key)?.children).toHaveLength(1)
+    const oldCut = opening.timeline.upto
+    const readOlder = () =>
+      parent.projectUIHistory(oldCut, opening.startIndex + opening.timeline.nodes.length, {
+        ...web,
+        limit: 200,
+      })
+    await parent.d.log.append(
+      Array.from({ length: 100 }, (_, i) =>
+        row('user/message', { content: [{ type: 'text', text: `note ${i}` }] }),
+      ),
+    )
+    await childTurn(k, child.key, 2)
+    let head = parent.lastSeq
+    const readPatch = async (after = head) => {
+      const update = await parent.projectUIPatch(after, undefined, web)
+      if (update.kind !== 'patch') throw new Error('expected a live patch')
+      return update.patch
+    }
+    const upserts = (patch: Awaited<ReturnType<typeof readPatch>>) =>
+      patch.turnChanges.flatMap((change) => (change.op === 'upsert' ? [change.turn] : []))
+    const retained = upserts(await readPatch(oldCut))
+    expect(subagentSpan(retained, child.key)?.children).toHaveLength(2)
+    expect(subagentSpan((await readOlder()).turns, child.key)?.children).toHaveLength(2)
+    if (cause === 'scan fault') {
+      // A successful rebuild after the fault can reuse the original child's change stamp.
+      await parent.d.log.append([row('user/message', { content: [{ type: 'text', text: 'before fault' }] })])
+      const advance = await readPatch()
+      expect(upserts(advance)).toEqual(retained.filter((turn) => turn.id === 'turn:1'))
+      head = advance.upto
+    }
+
+    const lookup = storage.lookupByKey.bind(storage)
+    const scan = storage.scan.bind(storage)
+    let unavailable = true
+    vi.spyOn(storage, 'lookupByKey').mockImplementation(async (key) => {
+      const record = await lookup(key)
+      if (!unavailable || key !== child.key || cause === 'scan fault') return record
+      return cause === 'missing' || !record ? null : { ...record, parentKey: 'other-parent' }
+    })
+    const childScan = vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+      if (unavailable && key === child.key && cause === 'scan fault') throw new Error('synthetic scan fault')
+      return scan(key, query)
+    })
+
+    const read = {
+      patch: async () => upserts(await readPatch()),
+      opening: async () => (await parent.projectUIOpening({ ...web, maxNodes: 200 })).timeline.turns,
+      'older page': async () => (await readOlder()).turns,
+      full: async () => (await parent.projectUI(undefined, web)).turns,
+    }
+    const first = await read[observer]()
+    for (const patch of [await readPatch(), await readPatch()]) {
+      expect(patch).toMatchObject({ from: head, upto: head, changes: [] })
+      const turns = upserts(patch)
+      const clientTurn = turns.find((turn) => turn.id === 'turn:1') ?? retained[0]
+      expect(subagentSpan(clientTurn ? [clientTurn] : [], child.key)?.children).toHaveLength(0)
+      expect(turns.map((turn) => turn.id)).toEqual(['turn:1'])
+      expect(clientTurn?.usage).toEqual(retained[0]?.usage)
+    }
+    expect(subagentSpan(first, child.key)?.children).toEqual([])
+    expect(subagentSpan((await readOlder()).turns, child.key)?.children).toEqual([])
+    if (cause !== 'scan fault') expect(childScan.mock.calls.filter(([key]) => key === child.key)).toEqual([])
+
+    unavailable = false
+    expect(subagentSpan(await read[observer](), child.key)?.children).toHaveLength(2)
+    for (const patch of [await readPatch(), await readPatch()]) {
+      expect(upserts(patch)).toEqual(retained.filter((turn) => turn.id === 'turn:1'))
+    }
+    await parent.d.log.append([row('user/message', { content: [{ type: 'text', text: 'advance' }] })])
+    await readPatch(head)
+    expect(upserts(await readPatch(parent.lastSeq))).toEqual([])
+  })
+
   it('keeps full projections byte-identical for every surface while a child grows and ends', async () => {
     const { storage, parent } = await setup(answerThenHang())
     const done = await spawnChild(parent, 'first')

@@ -37,11 +37,7 @@ import type { InvariantRegistry } from '@agnes/core-ledger/invariants/registry'
 import { scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { AppendOptions, SessionLogImpl, Timers } from '@agnes/core-ledger/log/session-log'
 import { SCAN_PAGE_MAX, type ScanQuery } from '@agnes/core-ledger/log/storage'
-import {
-  type ChildTrace,
-  type ChildTraceCache,
-  embedChildTraces,
-} from '@agnes/core-ledger/project/child-trace-cache'
+import { type ChildTrace, embedChildTraces } from '@agnes/core-ledger/project/child-trace-cache'
 import type { RlafRange } from '@agnes/core-ledger/project/rlaf'
 import type { SurfaceCache, SurfaceNode } from '@agnes/core-ledger/project/surface'
 import {
@@ -183,7 +179,7 @@ import { assertCurrentDomainDecisions } from './domain-decision.js'
 import { sysEvent } from './events.js'
 import { appendExtensionEvent, prepareExtensionEvent } from './ext-events.js'
 import { compactionSettingsFor, contextWindowFor } from './gate.js'
-import { createChildTraceCache, exportVerifiedRlaf } from './history.js'
+import { createChildTraceProjection, exportVerifiedRlaf } from './history.js'
 import { claimFrom, type EnqueueMsg, inboxEvent, inputTainted, TRIGGER } from './inbox.js'
 import { discloseTools, resolveModel, runInference } from './inference.js'
 import {
@@ -717,7 +713,7 @@ export class SessionImpl {
   private readonly executePermits = new ExecutePermitRegistry()
   private readonly executePermitOwner = Object.freeze({})
   private readonly nestedToolScheduler = new NestedToolScheduler()
-  private childTraceCache: ChildTraceCache | undefined
+  private childTraceProjection: ReturnType<typeof createChildTraceProjection>
   private projectionTail: Promise<void> = Promise.resolve()
   /**
    * The grants an approver gave for the whole session rather than for one call. It lives on the
@@ -2375,15 +2371,15 @@ export class SessionImpl {
         return { kind: 'replace', timeline }
       }
       if (!patch) return replace()
-      // A child's rows are not parent events, so its owner turn is sent again to every baseline
-      // that may predate the last change seen, in addition to the turns the journal changed.
+      // Child rows and visibility changes can leave the parent head fixed. Re-send the owner
+      // turn to every baseline that may still hold the previous tree.
       const listed = new Set(
         patch.turnChanges.map((change) => (change.op === 'remove' ? change.id : change.turn.id)),
       )
       const stale = new Set<string>()
-      for (const [key, trace] of traces) {
+      for (const key of traces.keys()) {
         const owner = owners.get(key)
-        if (trace && owner && after <= trace.changedAtParentSeq && !listed.has(owner.turnId))
+        if (owner && !listed.has(owner.turnId) && this.childTraceProjection?.changedSince(key, after))
           stale.add(owner.turnId)
       }
       const removals = patch.turnChanges.filter((change) => change.op === 'remove')
@@ -2671,9 +2667,9 @@ export class SessionImpl {
     return timeline
   }
 
-  private childTraces(): ChildTraceCache | undefined {
-    this.childTraceCache ??= createChildTraceCache(this.key, this.d.log.storage)
-    return this.childTraceCache
+  private childTraces() {
+    this.childTraceProjection ??= createChildTraceProjection(this.key, this.d.log.storage)
+    return this.childTraceProjection
   }
   exportRlaf = (range: RlafRange = {}) => exportVerifiedRlaf(this.d.log, range)
   pendingEffects(): EffectTree {

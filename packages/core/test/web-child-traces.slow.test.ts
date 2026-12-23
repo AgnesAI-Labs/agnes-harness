@@ -402,13 +402,19 @@ describe('web projections bound a huge child trace per turn', () => {
 
 describe('web patches bound what they re-send', () => {
   it('answers a replacement rather than re-sending more child trees than one page holds', async () => {
-    const { k, parent } = await setupWide(scripted(['answer']))
+    const { storage, k, parent } = await setupWide(scripted(['answer']))
     const keys: string[] = []
     for (let i = 0; i < 30; i += 1) keys.push((await bigChild(k, parent, 1, 60, `task ${i}`)).key)
-    for (const [index, key] of keys.entries()) await parent.d.log.append(spawnTurn(index + 1, [key]))
+    for (const [index, key] of keys.entries()) {
+      const turn = index + 1
+      await parent.d.log.append([
+        ...spawnTurn(turn, [key]),
+        ...Array.from({ length: 45 }, (_, i) => titleCost(turn, i)),
+      ])
+    }
     const opening = await parent.projectUIOpening({ surface: 'web', maxNodes: 2, maxBytes: MiB })
     // Every child was first folded at the opening's head, so each owner turn is due once more:
-    // about 30 x 15 KB, more than a default projection page.
+    // together the owner turns exceed a default projection page.
     await parent.d.log.append([note('poke')])
     const first = await parent.projectUIPatch(opening.timeline.upto, undefined, { surface: 'web' })
     expect(first.kind).toBe('replace')
@@ -417,6 +423,23 @@ describe('web patches bound what they re-send', () => {
     await parent.d.log.append([note('again')])
     const next = await parent.projectUIPatch(reopened.timeline.upto, undefined, { surface: 'web' })
     expect(upserted(next)).toEqual([])
+
+    const previous = await parent.projectUI()
+    for (const key of keys) expect(subagentSpan(previous.turns, key)?.children.length).toBeGreaterThan(0)
+    const lookup = storage.lookupByKey.bind(storage)
+    vi.spyOn(storage, 'lookupByKey').mockImplementation((key) =>
+      keys.includes(key) ? Promise.resolve(null) : lookup(key),
+    )
+    const base = uptoOf(next)
+    for (let client = 0; client < 2; client += 1) {
+      const update = await parent.projectUIPatch(base, undefined, { surface: 'web' })
+      if (update.kind !== 'replace') throw new Error('expected replacement for oversized owner clears')
+      expect(update.timeline.upto).toBe(base)
+      expect(update.timeline.turns.map((turn) => turn.usage)).toEqual(
+        previous.turns.map((turn) => turn.usage),
+      )
+      for (const key of keys) expect(subagentSpan(update.timeline.turns, key)?.children).toEqual([])
+    }
   }, 30_000)
 })
 
