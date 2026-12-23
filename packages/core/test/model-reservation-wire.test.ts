@@ -158,6 +158,8 @@ const cases = [
   'unlisted window overflow',
   'unlisted window fits',
   'unlisted window implicit output',
+  'unlisted serialized ASCII fits',
+  'unlisted serialized UTF-8 overflows',
 ] as const
 
 it.each(cases)('funds the physical request across %s', async (mode) => {
@@ -232,6 +234,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     const baseUrl = 'http://127.0.0.1:' + address.port + '/v1'
     const contractId = mode.includes('contract') ? 'model:contract' : null
     const unlisted = mode.startsWith('unlisted')
+    const serializedBound = mode.startsWith('unlisted serialized ')
     const rates = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 }
     const model = fakeModel({
       id: 'm',
@@ -314,6 +317,7 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       : physical
     if (
       !image &&
+      !serializedBound &&
       !mode.startsWith('priced text') &&
       mode !== 'side contract prefix' &&
       mode !== 'unlisted remint headroom'
@@ -344,7 +348,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
     }
     if (unlisted) {
       preset.model.contextWindow = { primary: mode === 'unlisted remint headroom' ? 8192 : 4096 }
-      if (mode === 'unlisted window implicit output' || mode === 'unlisted remint headroom')
+      if (
+        mode === 'unlisted window implicit output' ||
+        mode === 'unlisted remint headroom' ||
+        serializedBound
+      )
         delete preset.model.maxTokens
       else preset.model.maxTokens = mode === 'unlisted window fits' ? 100 : 4096
     }
@@ -366,7 +374,8 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       return session
     }
     let session = await open('first')
-    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text: 'Hello' }] })
+    const text = serializedBound ? (mode.endsWith('overflows') ? '界' : 'a').repeat(1400) : 'Hello'
+    await session.enqueue('next-turn', { actor, content: image ? [png] : [{ type: 'text', text }] })
     await session.acceptInput()
     const held: ReserveRequest[] = []
     const reserve = storage.reserve.bind(storage)
@@ -577,10 +586,12 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       mode.endsWith('responses unbounded') ||
       mode === 'side contract prefix' ||
       mode === 'priced image with contract' ||
-      mode === 'unlisted window overflow'
+      mode === 'unlisted window overflow' ||
+      mode === 'unlisted serialized UTF-8 overflows'
     ) {
       expect(bodies).toHaveLength(0)
       expect(held).toHaveLength(0)
+      if (serializedBound) expect(outcome).toMatchObject({ phase: 'terminal', reason: 'budget' })
     } else {
       expect(bodies).toHaveLength(1)
       if (mode === 'priced text byte limit')
@@ -615,6 +626,11 @@ it.each(cases)('funds the physical request across %s', async (mode) => {
       }
       if (mode === 'unlisted window implicit output')
         expect(bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens).toBe(1096)
+      if (serializedBound) {
+        const cap = bodies[0]?.max_tokens ?? bodies[0]?.max_completion_tokens
+        expect(cap).toBeGreaterThan(0)
+        expect(cap).toBeLessThan(4096 - text.length)
+      }
       if (mode === 'primary dropped response') expect(held).toHaveLength(1)
       if (mode.startsWith('priced image')) expect(JSON.stringify(bodies[0])).toContain(png.data)
     }
