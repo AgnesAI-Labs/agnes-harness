@@ -41,9 +41,12 @@ const run = (session: SessionImpl) => session.run({ until: 'turn-end', signal: n
 const kind = <K extends UINode['kind']>(nodes: UINode[], target: K) =>
   nodes.filter((node): node is Extract<UINode, { kind: K }> => node.kind === target)
 type ReadHistory = (
-  ...args: [...Parameters<SessionImpl['projectUIHistory']>, access: { reader: string; signal?: AbortSignal }]
+  ...args: [
+    ...Parameters<SessionImpl['projectUIHistory']>,
+    access: { reader: string; signal?: AbortSignal } | { reader?: string; signal: AbortSignal },
+  ]
 ) => ReturnType<SessionImpl['projectUIHistory']>
-const readHistory = (session: SessionImpl): ReadHistory => session.projectUIHistory.bind(session)
+const readHistory = (session: SessionImpl) => session.projectUIHistory.bind(session) as ReadHistory
 type ReadOpening = (
   opts: Parameters<SessionImpl['projectUIOpening']>[0],
   signal: AbortSignal,
@@ -252,9 +255,16 @@ it('stops historical opening after the in-flight page and recovers at the same c
   expect(physicalRows).toBe(session.lastSeq * 2)
 })
 
-it.each(['abort', 'revoke', 'error'] as const)(
-  'keeps a blocked opening serialized through guard %s and recovers without filling it',
-  async (cause) => {
+it.each([
+  ['opening', 'abort'],
+  ['opening', 'revoke'],
+  ['opening', 'error'],
+  ['history', 'abort'],
+  ['history', 'revoke'],
+  ['history', 'error'],
+] as const)(
+  'keeps a blocked %s serialized through guard %s and recovers without filling it',
+  async (projection, cause) => {
     let revoke = () => {}
     const { session } = await open({
       provider: fakeProvider([]),
@@ -283,11 +293,15 @@ it.each(['abort', 'revoke', 'error'] as const)(
     }
     const fills = vi.fn<SlotFillRunner>(async () => [])
     const opts = { surface: 'web', fills } as const
-    const first = readOpening(session)(opts, control.signal).catch((error: unknown) => error)
+    const read = (signal: AbortSignal) =>
+      projection === 'opening'
+        ? readOpening(session)(opts, signal)
+        : readHistory(session)(baseline.timeline.upto, 1, opts, { signal })
+    const first = read(control.signal).catch((error: unknown) => error)
     await started
     const queued = new AbortController()
     let queuedError: unknown
-    const ignored = readOpening(session)(opts, queued.signal).catch((error: unknown) => {
+    const ignored = read(queued.signal).catch((error: unknown) => {
       queuedError = error
     })
     let patchReturned = false
@@ -301,8 +315,9 @@ it.each(['abort', 'revoke', 'error'] as const)(
         patchReturned = true
         return result
       })
-      // The queued caller can stop while the first opening still owns the projection lock.
+      // The queued caller can stop while the active read still owns the projection lock.
       await vi.waitFor(() => expect(queuedError).toBe(reason), { timeout: 500 })
+      expect(getEventListeners(queued.signal, 'abort')).toEqual([])
       expect(patchReturned).toBe(false)
     } finally {
       release()
@@ -324,35 +339,49 @@ it.each(['abort', 'revoke', 'error'] as const)(
       timeline: { upto: session.lastSeq },
       totalNodes: 2,
     })
+    if (projection === 'history')
+      await expect(read(new AbortController().signal)).resolves.toMatchObject({
+        cut: baseline.timeline.upto,
+        totalNodes: 1,
+      })
   },
 )
 
-it('stops dispatching dynamic and live fills when the first callback aborts the opening', async () => {
-  const { session } = await open()
-  await input(session)
-  await run(session)
-  await input(session)
-  await run(session)
-  const control = new AbortController()
-  const reason = new Error('fill superseded')
-  const triggers: string[] = []
-  const fills: SlotFillRunner = async (_surface, trigger) => {
-    triggers.push(trigger.kind)
-    control.abort(reason)
-    return []
-  }
-  const liveFills: SlotFillRunner = async (_surface, trigger) => {
-    triggers.push(`live ${trigger.kind}`)
-    return []
-  }
-  const opts = { surface: 'web', fills, liveFills } as const
-  const stopped = await readOpening(session)(opts, control.signal).catch((error: unknown) => error)
-  expect(triggers).toEqual(['turn_end'])
-  expect(stopped).toBe(reason)
-  triggers.length = 0
-  await expect(session.projectUIOpening(opts)).resolves.toMatchObject({ timeline: { upto: session.lastSeq } })
-  expect(triggers).toEqual(['turn_end', 'turn_end', 'tick', 'live tick'])
-})
+it.each(['opening', 'history'] as const)(
+  'stops dispatching dynamic and live fills on %s abort',
+  async (projection) => {
+    const { session } = await open()
+    await input(session)
+    await run(session)
+    await input(session)
+    await run(session)
+    const control = new AbortController()
+    const reason = new Error('fill superseded')
+    const triggers: string[] = []
+    const fills: SlotFillRunner = async (_surface, trigger) => {
+      triggers.push(trigger.kind)
+      control.abort(reason)
+      return []
+    }
+    const liveFills: SlotFillRunner = async (_surface, trigger) => {
+      triggers.push(`live ${trigger.kind}`)
+      return []
+    }
+    const opts = { surface: 'web', fills, liveFills } as const
+    const cut = session.lastSeq
+    if (projection === 'history') await session.append([message('past the cut')])
+    const read = (signal: AbortSignal) =>
+      projection === 'opening'
+        ? readOpening(session)(opts, signal)
+        : readHistory(session)(cut, 1, opts, { signal })
+    const stopped = await read(control.signal).catch((error: unknown) => error)
+    expect(triggers).toEqual(['turn_end'])
+    expect(stopped).toBe(reason)
+    triggers.length = 0
+    await read(new AbortController().signal)
+    expect(triggers).toEqual(['turn_end', 'turn_end', 'tick', 'live tick'])
+  },
+)
 
 it('reuses history only for the explicitly bound reader and cut', async () => {
   let authorizationChanged = () => {}
@@ -529,15 +558,17 @@ it('skips an inherited prefix even when the provider offers a stamp', async () =
   expect(stamp).not.toHaveBeenCalled()
 })
 
-it('honors cancellation before admission, between scan pages and before publishing a hit', async () => {
+it.each(['with reader', 'without reader'] as const)('stops parent scans on cancellation %s', async (mode) => {
   const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
   const history = readHistory(session)
+  const reader = mode === 'with reader' ? access : {}
   const cancelled = new Error('history request cancelled')
 
   const admission = new AbortController()
   admission.abort(cancelled)
-  await expect(history(cut, 2, {}, { ...access, signal: admission.signal })).rejects.toBe(cancelled)
+  await expect(history(cut, 2, {}, { ...reader, signal: admission.signal })).rejects.toBe(cancelled)
   expect(stamp).not.toHaveBeenCalled()
+  expect(scan).not.toHaveBeenCalled()
 
   const paging = new AbortController()
   scan.mockImplementationOnce(async (key, query) => {
@@ -545,22 +576,89 @@ it('honors cancellation before admission, between scan pages and before publishi
     paging.abort(cancelled)
     return rows
   })
-  await expect(history(cut, 2, {}, { ...access, signal: paging.signal })).rejects.toBe(cancelled)
+  await expect(history(cut, 2, {}, { ...reader, signal: paging.signal })).rejects.toBe(cancelled)
   expect(scan).toHaveBeenCalledTimes(1)
-  const base = await history(cut, 2, {}, access)
+  expect(await scan.mock.results[0]?.value).toHaveLength(500)
+  const base = await history(cut, 2, {}, { ...reader, signal: new AbortController().signal })
   expect(scan).toHaveBeenCalledTimes(3)
+  if (mode === 'without reader') expect(stamp).not.toHaveBeenCalled()
+  expect(base).toEqual(await session.projectUIHistory(cut, 2))
+})
 
-  const publishing = new AbortController()
-  const fills: SlotFillRunner = async () => {
-    publishing.abort(cancelled)
+it.each([
+  ['hit', 0, 0],
+  ['different reader', 2, 0],
+  ['signal only', 1, 0],
+  ['stale stamp', 1, 2],
+  ['stamp moves during fill', 1, 2],
+] as const)(
+  'does not commit cancelled cache work on the %s path',
+  async (path, interruptedScans, retryScans) => {
+    const { session, cut, stamp, read, scan, access } = await oldCut(undefined, 550)
+    const history = readHistory(session)
+    const base = await history(cut, 2, {}, access)
+    scan.mockClear()
+    stamp.mockClear()
+    const publishing = new AbortController()
+    const cancelled = new Error('history request cancelled')
+    const fills: SlotFillRunner = async () => {
+      if (path === 'hit' || path === 'different reader') publishing.abort(cancelled)
+      if (path === 'stamp moves during fill') stamp.mockResolvedValue(Symbol())
+      return []
+    }
+    if (path !== 'hit' && path !== 'different reader') {
+      scan.mockImplementationOnce(async (key, query) => {
+        const rows = await read(key, query)
+        publishing.abort(cancelled)
+        return rows
+      })
+      if (path === 'stale stamp') stamp.mockResolvedValue(Symbol())
+    }
+    const { signal } = publishing
+    const readAccess =
+      path === 'signal only'
+        ? { signal }
+        : { reader: path === 'different reader' ? randomUUID() : access.reader, signal }
+    await expect(history(cut, 2, { surface: 'tui', fills }, readAccess)).rejects.toBe(cancelled)
+    expect(scan).toHaveBeenCalledTimes(interruptedScans)
+    if (path === 'signal only') expect(stamp).not.toHaveBeenCalled()
+    scan.mockClear()
+    expect(await history(cut, 2, {}, access)).toEqual(base)
+    expect(scan).toHaveBeenCalledTimes(retryScans)
+  },
+)
+
+it('stops head history inline fills without scanning or sampling the cache', async () => {
+  const { session, scan, stamp } = await oldCut({
+    provider: fakeProvider([
+      toolTurn('read', { path: 'a' }),
+      textTurn('first'),
+      toolTurn('read', { path: 'b' }),
+      textTurn('second'),
+    ]),
+  })
+  await input(session)
+  await run(session)
+  await input(session)
+  await run(session)
+  const cut = session.lastSeq
+  const control = new AbortController()
+  const reason = new Error('head history cancelled')
+  const inlineFills = vi.fn<SlotFillRunner>(async () => {
+    control.abort(reason)
     return []
-  }
+  })
+  scan.mockClear()
+  const baseline = await session.projectUIOpening({ maxNodes: 1 })
+  const before = baseline.totalNodes
+  const opts = { surface: 'web', inlineFills } as const
+  await expect(readHistory(session)(cut, before, opts, { signal: control.signal })).rejects.toBe(reason)
+  expect(inlineFills).toHaveBeenCalledOnce()
+  expect(scan).not.toHaveBeenCalled()
+  expect(stamp).not.toHaveBeenCalled()
   await expect(
-    history(cut, 2, { surface: 'tui', fills }, { ...access, signal: publishing.signal }),
-  ).rejects.toBe(cancelled)
-  expect(scan).toHaveBeenCalledTimes(3)
-  expect(await history(cut, 2, {}, access)).toEqual(base)
-  expect(scan).toHaveBeenCalledTimes(5)
+    readHistory(session)(cut, before, opts, { signal: new AbortController().signal }),
+  ).resolves.toEqual(await session.projectUIHistory(cut, before, opts))
 })
 
 it('releases idle history cuts across sessions and discards a cut during close and reopen', async () => {
@@ -1468,6 +1566,17 @@ it('rejects invalid bounds and unknown events rather than returning a plausible 
   await expect(projectUI([{ type: 'bad', seq: 1 } as Event], { sessionKey: 's' })).rejects.toMatchObject({
     code: 'E_UNKNOWN_EVENT',
   })
+  const { session, cut, scan, stamp } = await oldCut()
+  const history = readHistory(session)
+  const signal = new AbortController().signal
+  const invalid = { code: 'E_ENVELOPE' }
+  await expect(history(session.lastSeq + 1, 0, {}, { signal })).rejects.toMatchObject(invalid)
+  await expect(history(cut, -1, {}, { signal })).rejects.toMatchObject(invalid)
+  const reason = new Error('cancelled before admission')
+  await expect(history(cut, -1, {}, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+  expect(scan).not.toHaveBeenCalled()
+  expect(stamp).not.toHaveBeenCalled()
+  await expect(history(cut, 4, {}, { signal })).rejects.toMatchObject(invalid)
 })
 
 it('fills only supported surface triggers after real results, never pending tool cards', async () => {

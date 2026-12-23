@@ -31,8 +31,8 @@ export async function verifiedToolMeta<T extends { attestsHistory?: boolean }>(
   return meta
 }
 
-/** A queued opening can stop waiting while the session retains ownership of the projection queue. */
-export async function queueProjectionOpening<T>(
+/** A queued read can stop waiting while the session retains ownership of the projection queue. */
+export async function queueProjectionRead<T>(
   signal: AbortSignal,
   check: () => void,
   enqueue: (run: () => Promise<T>) => Promise<T>,

@@ -10,7 +10,9 @@ import {
   type SlotFillRunner,
   turnCharge,
   type UIOptions,
+  type UIProjectionCell,
 } from '@agnes/core-ledger/project/ui'
+import { fillInlinePage } from '@agnes/core-ledger/project/ui-inline-slots'
 import { rpcError, UI_HISTORY_DEFAULT_LIMIT, UI_PROJECTION_DEFAULT_MAX_BYTES } from '@agnes/protocol'
 import { type probeWebChildren, webTurns } from './history.js'
 
@@ -20,8 +22,10 @@ const BATCH_ROWS = 128
 const BATCH_BYTES = 512 * 1024
 const IDLE_MS = 10_000
 
-/** The server binds this opaque reader to the connection, principal, session and Owner grant. */
-export type HistoryReadAccess = { reader: string; signal?: AbortSignal }
+/** The server binds a cache reader to its Owner grant and can admit cancellation independently. */
+export type HistoryReadAccess =
+  | { reader: string; signal?: AbortSignal }
+  | { reader?: string; signal: AbortSignal }
 export type HistoryPageOptions = Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & {
   limit?: number
   maxBytes?: number
@@ -183,6 +187,7 @@ export class HistoryCutCache {
     reader: string,
     check: () => void,
     project: (events: Event[], beforeFill: () => void) => Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const eligible = () =>
       reader.length > 0 &&
@@ -192,6 +197,7 @@ export class HistoryCutCache {
       cut <= MAX_ROWS &&
       log.historyVerified
     const sample = async () => {
+      check()
       let stamp: symbol | undefined
       if (eligible()) {
         try {
@@ -215,51 +221,52 @@ export class HistoryCutCache {
       return result
     }
 
-    check()
-    try {
-      if (this.#entry && (this.#entry.cut !== cut || this.#entry.reader !== reader)) this.clear()
+    let next: CutEntry | undefined
+    const readPage = async () => {
       const stamp = await sample()
-      if (!stamp) {
-        this.clear()
-        return await render(await scan())
-      }
+      if (!stamp) return render(await scan())
 
-      const hit = this.#entry?.stamp === stamp ? this.#entry : undefined
-      if (!hit) this.clear()
+      const entry = this.#entry
+      const hit = entry?.stamp === stamp && entry.cut === cut && entry.reader === reader ? entry : undefined
       let events: Event[] | undefined
       let batches = hit?.batches
       if (!batches) {
         events = await scan()
         batches = snapshot(events, cut)
-        if (!batches) return await render(events)
+        if (!batches) return render(events)
       }
-      if ((await sample()) !== stamp) {
-        this.clear()
-        return await render(await scan())
-      }
+      if ((await sample()) !== stamp) return render(await scan())
 
       // A miss already owns the scanned rows. Its encoded copy is isolated before any fill runs.
       const result = await render(events ?? restore(batches))
       const after = await sample()
-      if (after !== stamp) {
-        this.clear()
-        const fresh = await scan()
-        if (!filled) return await render(fresh)
-        // An append or rollback may invalidate a stamp without changing the requested prefix.
-        // If it did change, refuse the page rather than run already-invoked fill callbacks again.
-        if (!after || !matchesSnapshot(fresh, batches) || (await sample()) !== after)
-          throw new CoreError('E_STORAGE_FAULT', 'history changed while filling the UI page')
+      if (after === stamp) {
+        next = hit ?? { cut, reader, stamp, batches }
         return result
       }
+      const fresh = await scan()
+      if (!filled) return render(fresh)
+      // An append or rollback may invalidate a stamp without changing the requested prefix.
+      // If it did change, refuse the page rather than run already-invoked fill callbacks again.
+      if (!after || !matchesSnapshot(fresh, batches) || (await sample()) !== after)
+        throw new CoreError('E_STORAGE_FAULT', 'history changed while filling the UI page')
+      return result
+    }
 
+    check()
+    try {
+      const result = await readPage()
       check()
       this.clear()
-      this.#entry = { cut, reader, stamp, batches }
-      this.#expiry = setTimeout(() => this.clear(), IDLE_MS)
-      this.#expiry.unref()
+      if (next) {
+        this.#entry = next
+        this.#expiry = setTimeout(() => this.clear(), IDLE_MS)
+        this.#expiry.unref()
+      }
       return result
     } catch (error) {
-      this.clear()
+      // Cancellation leaves the previously admitted cut and its original expiry in place.
+      if (!signal?.aborted) this.clear()
       check()
       throw error
     }
@@ -285,6 +292,30 @@ export function withHistoryFillChecks<T extends Omit<UIOptions, 'sessionKey'>>(
   }
 }
 
+export async function historyHeadPage(
+  ui: UIProjectionCell,
+  cut: Seq,
+  beforeIndex: number,
+  { limit, maxBytes }: { limit: number; maxBytes: number },
+  opts: HistoryPageOptions,
+  children?: Awaited<ReturnType<typeof probeWebChildren>>,
+  check?: () => void,
+): Promise<CoreUIHistoryPage> {
+  const embed = children && webTurns(children)
+  const page = await fillInlinePage(
+    ui.history(cut, beforeIndex, limit, maxBytes, embed?.bytes),
+    opts,
+    limit,
+    maxBytes,
+    embed && turnCharge(ui.turnList, embed.bytes),
+  )
+  if (beforeIndex > page.totalNodes)
+    throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
+  const turns = turnsForNodes(page.turns, page.nodes, false)
+  check?.()
+  return { ...page, turns: embed ? turns.map(embed.take) : turns }
+}
+
 export async function historicalPage(
   full: CoreUITimeline,
   cut: Seq,
@@ -292,10 +323,13 @@ export async function historicalPage(
   limit: number,
   maxBytes: number,
   probe?: () => ReturnType<typeof probeWebChildren>,
+  check?: () => void,
 ): Promise<CoreUIHistoryPage> {
+  check?.()
   if (beforeIndex > full.nodes.length)
     throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
   const embed = probe && webTurns(await probe())
+  check?.()
   const page = boundedTimelinePage(
     full.nodes,
     beforeIndex,

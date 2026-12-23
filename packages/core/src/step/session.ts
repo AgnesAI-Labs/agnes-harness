@@ -52,7 +52,7 @@ import {
   type UIOptions,
   type UIProjectionCell,
 } from '@agnes/core-ledger/project/ui'
-import { fillInlineNodes, fillInlinePage } from '@agnes/core-ledger/project/ui-inline-slots'
+import { fillInlineNodes } from '@agnes/core-ledger/project/ui-inline-slots'
 import { fillLiveSlots } from '@agnes/core-ledger/project/ui-live-slots'
 import { contextTokensAtCut, projectUsage } from '@agnes/core-ledger/project/usage'
 import type { Inbox } from '@agnes/core-ledger/reduce/shapes'
@@ -175,7 +175,7 @@ import {
   embedWebTimeline,
   exportVerifiedRlaf,
   probeWebChildren,
-  queueProjectionOpening,
+  queueProjectionRead,
   webTurns,
 } from './history.js'
 import {
@@ -183,6 +183,7 @@ import {
   type HistoryPageOptions,
   type HistoryReadAccess,
   historicalPage,
+  historyHeadPage,
   historyPageBounds,
   scanHistoryCut,
   withHistoryFillChecks,
@@ -2448,7 +2449,7 @@ export class SessionImpl {
     }
     const opening =
       signal && check
-        ? queueProjectionOpening(signal, check, (next) => this.exclusively(next), run)
+        ? queueProjectionRead(signal, check, (next) => this.exclusively(next), run)
         : this.exclusively(run)
     return opening.then((result) => {
       check?.()
@@ -2461,56 +2462,47 @@ export class SessionImpl {
     beforeIndex: number,
     opts?: Omit<UIOptions, 'sessionKey' | 'upto' | 'lane'> & { limit?: number; maxBytes?: number },
   ): Promise<CoreUIHistoryPage>
-  // Only the server-side Owner read path may pass an already-bound reader and cancellation signal.
+  // Only the server can supply the private reader binding or the admitted cancellation signal.
   projectUIHistory(
     cut: Seq,
     beforeIndex: number,
     opts: HistoryPageOptions = {},
     access?: HistoryReadAccess,
   ): Promise<CoreUIHistoryPage> {
-    if (access?.signal?.aborted) return Promise.reject(access.signal.reason)
-    opts = this.withSlots(opts)
+    const { reader, signal } = access ?? {}
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (!signal) opts = this.withSlots(opts)
     const bounds = historyPageBounds(cut, beforeIndex, this.lastSeq, opts)
     if (!bounds) return Promise.reject(new CoreError('E_ENVELOPE', 'invalid UI history bounds'))
-    const { limit, maxBytes } = bounds
-    const reader = access?.reader
-    const check = access && this.historyCuts.readGuard(() => this.checkProjection(), access.signal)
-    return this.exclusively(async () => {
+    const check = access && this.historyCuts.readGuard(() => this.checkProjection(), signal)
+    const run = async (): Promise<CoreUIHistoryPage> => {
       check?.()
       await this.guardProjection()
       check?.()
+      if (signal) opts = this.withSlots(opts)
       const web = opts.surface === 'web'
       if (this.isProjectionHead(cut)) {
-        const children = web ? await this.probeChildren(this.d.ui.turnList) : undefined
+        const children = web ? await this.probeChildren(this.d.ui.turnList, check) : undefined
         check?.()
         if (this.isProjectionHead(cut)) {
-          const embed = children && webTurns(children)
-          const page = await fillInlinePage(
-            this.d.ui.history(cut, beforeIndex, limit, maxBytes, embed?.bytes),
-            opts,
-            limit,
-            maxBytes,
-            embed && turnCharge(this.d.ui.turnList, embed.bytes),
-          )
-          if (beforeIndex > page.totalNodes)
-            throw new CoreError('E_ENVELOPE', 'UI history cursor is outside the captured timeline')
-          const turns = turnsForNodes(page.turns, page.nodes, false)
-          check?.()
-          return { ...page, turns: embed ? turns.map(embed.take) : turns }
+          const readOpts = check ? withHistoryFillChecks(opts, check) : opts
+          return historyHeadPage(this.d.ui, cut, beforeIndex, bounds, readOpts, children, check)
         }
       }
 
-      const page = async (events?: Event[], beforeFill?: () => void) => {
+      const page = async (events?: Event[], beforeFill = check) => {
         const readOpts = beforeFill ? withHistoryFillChecks(opts, beforeFill) : opts
-        const full = await this.projectHistoricalUI(cut, readOpts, !web, events)
-        check?.()
-        const probe = web ? () => this.probeChildren(full.turns) : undefined
-        return historicalPage(full, cut, beforeIndex, limit, maxBytes, probe)
+        const full = await this.projectHistoricalUI(cut, readOpts, !web, events, check)
+        const probe = web ? () => this.probeChildren(full.turns, check) : undefined
+        return historicalPage(full, cut, beforeIndex, bounds.limit, bounds.maxBytes, probe, check)
       }
       return reader !== undefined && check
-        ? this.historyCuts.read(this.d.log, cut, reader, check, page)
+        ? this.historyCuts.read(this.d.log, cut, reader, check, page, signal)
         : page()
-    })
+    }
+    return signal && check
+      ? queueProjectionRead(signal, check, (next) => this.exclusively(next), run)
+      : this.exclusively(run)
   }
 
   /**

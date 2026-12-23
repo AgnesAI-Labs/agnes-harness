@@ -107,6 +107,77 @@ async function childTurn(k: Kernel, childKey: string, turn: number, calls = 3) {
 }
 
 describe('web projection holds one session-level lock across probe and compute', () => {
+  it.each(['head', 'older cut'] as const)(
+    'cancels child scan pages for history at the %s and drains sibling reads before patch',
+    async (path) => {
+      const { storage, k, parent } = await setup(scripted(['unused']))
+      const first = await spawnChild(parent, 'first')
+      const sibling = await spawnChild(parent, 'sibling')
+      await childTurn(k, first.key, 1, 510)
+      await childTurn(k, sibling.key, 1)
+      await parent.d.log.append(spawnTurn(1, [first.key, sibling.key]))
+      const cut = parent.lastSeq
+      if (path === 'older cut') await parent.d.log.append(spawnTurn(2, []))
+      const control = new AbortController()
+      const reason = new Error('history child probe cancelled')
+      let releaseFirst = () => {}
+      let releaseSibling = () => {}
+      const firstPage = new Promise<void>((resolve) => {
+        releaseFirst = resolve
+      })
+      const siblingPage = new Promise<void>((resolve) => {
+        releaseSibling = resolve
+      })
+      const scan = storage.scan.bind(storage)
+      const pages: string[] = []
+      vi.spyOn(storage, 'scan').mockImplementation(async (key, query) => {
+        if (key === first.key || key === sibling.key) {
+          pages.push(key)
+          await (key === first.key ? firstPage : siblingPage)
+        }
+        return scan(key, query)
+      })
+      const opts = { surface: 'web' } as const
+      const history = parent.projectUIHistory.bind(parent) as (
+        ...args: [...Parameters<typeof parent.projectUIHistory>, { signal: AbortSignal }]
+      ) => ReturnType<typeof parent.projectUIHistory>
+      let settled = false
+      const pending = history(cut, 1, opts, { signal: control.signal }).then(
+        () => {
+          settled = true
+        },
+        (error: unknown) => {
+          settled = true
+          return error
+        },
+      )
+      let patch: ReturnType<typeof parent.projectUIPatch> | undefined
+      try {
+        await vi.waitFor(() => expect(pages.slice().sort()).toEqual([first.key, sibling.key].sort()))
+        control.abort(reason)
+        releaseFirst()
+        patch = parent.projectUIPatch(cut, undefined, opts)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(settled).toBe(false)
+        expect(pages).toHaveLength(2)
+      } finally {
+        releaseFirst()
+        releaseSibling()
+        await Promise.allSettled([pending, patch])
+      }
+      await expect(pending).resolves.toBe(reason)
+      await expect(patch).resolves.toMatchObject({
+        kind: 'patch',
+        patch: { from: cut, upto: parent.lastSeq },
+      })
+      const resumed = await history(cut, 1, opts, { signal: new AbortController().signal })
+      const ordinary = await parent.projectUIHistory(cut, 1, opts)
+      expect(resumed).toEqual(ordinary)
+      expect(subagentSpan(resumed.turns, first.key)?.children).toHaveLength(1)
+      expect(subagentSpan(resumed.turns, sibling.key)?.children).toHaveLength(1)
+    },
+  )
+
   it.each(['opening', 'opening slots', 'history', 'patch', 'patch replacement'] as const)(
     '%s matches its parent cut when a new owner arrives while it waits',
     async (surface) => {

@@ -761,7 +761,7 @@ describe('verified head checkpoint under attack', () => {
     await second.session.close()
   })
 
-  it('every UI projection of a history that failed verification is refused with the integrity code', async () => {
+  it.each(['opening', 'history'] as const)('keeps integrity refusal on %s abort', async (projection) => {
     const storage = new MemoryStorage()
     const first = await openSession({ storage, provider: fakeProvider([textTurn('one')]) })
     await first.session.enqueue('next-turn', { content: [{ type: 'text', text: 'first' }], actor })
@@ -780,7 +780,10 @@ describe('verified head checkpoint under attack', () => {
     // Shown while the verification runs: the opening is what the history looks like so far.
     await expect(second.session.projectUIOpening()).resolves.toBeDefined()
     const history = second.session.projectUIHistory.bind(second.session) as (
-      ...args: [...Parameters<typeof second.session.projectUIHistory>, { reader: string }]
+      ...args: [
+        ...Parameters<typeof second.session.projectUIHistory>,
+        { reader: string } | { signal: AbortSignal },
+      ]
     ) => ReturnType<typeof second.session.projectUIHistory>
     const reader = randomUUID()
     await expect(history(second.log.lastSeq - 1, 0, {}, { reader })).resolves.toBeDefined()
@@ -791,20 +794,20 @@ describe('verified head checkpoint under attack', () => {
     ) => ReturnType<typeof second.session.projectUIOpening>
     const integrity = { code: 'E_LEDGER_INTEGRITY' }
     const control = new AbortController()
+    const opts = {
+      surface: 'web' as const,
+      liveFills: async () => {
+        release()
+        await second.log.fullVerified().catch(() => undefined)
+        control.abort(new Error('superseded while sealing'))
+        return []
+      },
+    }
     try {
       await expect(
-        opening(
-          {
-            surface: 'web',
-            liveFills: async () => {
-              release()
-              await second.log.fullVerified().catch(() => undefined)
-              control.abort(new Error('superseded while sealing'))
-              return []
-            },
-          },
-          control.signal,
-        ),
+        projection === 'opening'
+          ? opening(opts, control.signal)
+          : history(second.log.lastSeq - 1, 0, opts, { signal: control.signal }),
       ).rejects.toMatchObject(integrity)
     } finally {
       release()
