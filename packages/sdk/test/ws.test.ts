@@ -1,4 +1,4 @@
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { createServer } from 'node:http'
 import { MAX_FRAME_BYTES, META_KEY, rpcError } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
@@ -34,6 +34,7 @@ async function server() {
 const browseMethod = '_agnes/v1/session.workspace.browse'
 const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
+const changesMethod = '_agnes/v1/session.workspace.changes'
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const browseResult = {
   path: '',
@@ -56,6 +57,315 @@ const readResult = {
 function reply(socket: WebSocket, id: JsonRpcRequest['id'], body: { result: unknown } | { error: unknown }) {
   socket.send(JSON.stringify({ jsonrpc: '2.0', id, ...body }))
 }
+
+const changesResult = {
+  scope: 'session',
+  revision: 'a'.repeat(64),
+  observedAt: browseResult.observedAt,
+  fromSeq: 0,
+  toSeq: 0,
+  turn: null,
+  truncated: false,
+  unrecorded: false,
+  files: [],
+}
+const changesCapability = ['session.workspace.browse', 'session.workspace.changes']
+const changesDenied = rpcError('CAPABILITY_DENIED', { sessionId: 's' })
+
+async function changesServer(advertised: unknown, reconnected: unknown = advertised) {
+  const { wss, url } = await server()
+  const reads: Array<{
+    connection: number
+    request: JsonRpcRequest
+    answer: (body: { result: unknown } | { error: unknown }) => void
+  }> = []
+  const cancellations: JsonRpcRequest[] = []
+  let connections = 0
+  let active!: WebSocket
+  wss.on('connection', (socket) => {
+    active = socket
+    const connection = ++connections
+    socket.on('message', (raw) => {
+      const request = JSON.parse(raw.toString()) as JsonRpcRequest
+      const answer = (body: { result: unknown } | { error: unknown }) => reply(socket, request.id, body)
+      switch (request.method) {
+        case 'initialize':
+          answer({
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: {
+                _meta: {
+                  [META_KEY]: { sessionReadCancellation: connection === 1 ? advertised : reconnected },
+                },
+              },
+            },
+          })
+          break
+        case '_agnes/v1/session.attach':
+          answer({ result: { generation: connection, lastSeq: 0, resolvedProfileHash: null } })
+          break
+        case changesMethod:
+          reads.push({ connection, request, answer })
+          break
+        case cancelReadMethod:
+          cancellations.push(request)
+          answer({ result: {} })
+          break
+        default:
+          answer({ result: {} })
+      }
+    })
+  })
+  const client = createClient({
+    transport: { kind: 'ws', url },
+    journal: memoryJournal(),
+    reconnect: { baseMs: 1, maxMs: 5, jitter: 0 },
+  })
+  cleanup.push(() => client.close())
+  const session = await client.session.load('s')
+  await session.attach()
+  const barrier = async () => {
+    await client.call('test/barrier', {})
+    await client.call('test/barrier', {})
+  }
+  const advance = (generation = session.generation) => {
+    active.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 's',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'changed' } },
+          _meta: {
+            [META_KEY]: { promptTurnId: '1', eventSequence: 1, generation, lane: 'main', phase: 'event' },
+          },
+        },
+      }),
+    )
+    return barrier()
+  }
+  const drop = () => active.terminate()
+  return { client, session, reads, cancellations, barrier, advance, drop }
+}
+
+function changesReadId(request: JsonRpcRequest | undefined) {
+  return (request?._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
+}
+
+it.each([false, true])(
+  'shares changes with a no-signal caller (signaled first: %s)',
+  async (signaledFirst) => {
+    const { session, reads, cancellations, barrier } = await changesServer(changesCapability)
+    const controller = new AbortController()
+    const input = { path: 'A' }
+    const calls = {
+      signaled: () => session.workspaceChanges(input, { signal: controller.signal }),
+      ordinary: () => session.workspaceChanges(input),
+    }
+    const reason = new Error('selection changed')
+    const order = signaledFirst ? (['signaled', 'ordinary'] as const) : (['ordinary', 'signaled'] as const)
+    const outcomes = Object.fromEntries(
+      order.map((kind) => [kind, calls[kind]().catch((error: unknown) => error)]),
+    )
+    await barrier()
+    expect(reads.map(({ request }) => request)).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: changesMethod,
+        params: { sessionId: 's', path: 'A' },
+        ...(signaledFirst ? { _meta: { [META_KEY]: { readRequestId: expect.any(String) } } } : {}),
+      },
+    ])
+    controller.abort(reason)
+    await expect(outcomes.signaled).resolves.toBe(reason)
+    expect(getEventListeners(controller.signal, 'abort')).toEqual([])
+    reads[0]?.answer({ result: changesResult })
+    await expect(outcomes.ordinary).resolves.toEqual(changesResult)
+    await barrier()
+    expect(cancellations).toEqual([])
+  },
+)
+
+it('cancels only the last changes consumer and allows an immediate A → B → A with a late reply', async () => {
+  const { session, reads, cancellations, barrier } = await changesServer(changesCapability)
+  const first = new AbortController()
+  const second = new AbortController()
+  const selectionA = { path: 'A' }
+  const selectionB = { path: 'B' }
+  const reason = new Error('selection changed')
+  const a1 = session.workspaceChanges(selectionA, { signal: first.signal }).catch((error: unknown) => error)
+  const a2 = session.workspaceChanges(selectionA, { signal: second.signal }).catch((error: unknown) => error)
+  await barrier()
+  expect(reads).toHaveLength(1)
+  await expect(session.workspaceChanges({ path: Object('A') } as never)).rejects.toMatchObject({
+    kind: 'protocol-violation',
+  })
+  first.abort(reason)
+  await expect(a1).resolves.toBe(reason)
+  await barrier()
+  expect(cancellations).toEqual([])
+
+  const b = session.workspaceChanges(selectionB, { signal: new AbortController().signal })
+  second.abort(reason)
+  const a3 = session.workspaceChanges(selectionA, { signal: new AbortController().signal })
+  await expect(a2).resolves.toBe(reason)
+  await barrier()
+  expect(reads.map(({ request }) => request.params)).toEqual([
+    { sessionId: 's', path: 'A' },
+    { sessionId: 's', path: 'B' },
+    { sessionId: 's', path: 'A' },
+  ])
+  const ids = reads.map(({ request }) => changesReadId(request))
+  expect(ids).toEqual([expect.any(String), expect.any(String), expect.any(String)])
+  expect(new Set(ids).size).toBe(3)
+  reads[0]?.answer({ error: changesDenied })
+  await barrier()
+  const a4 = session.workspaceChanges(selectionA)
+  await barrier()
+  expect(reads).toHaveLength(3)
+  reads[1]?.answer({ result: changesResult })
+  reads[2]?.answer({ result: changesResult })
+  const [firstResult, secondResult] = await Promise.all([a3, a4])
+  expect(firstResult).toEqual(changesResult)
+  expect(secondResult).toEqual(firstResult)
+  expect(firstResult.files).not.toBe(secondResult.files)
+  await expect(b).resolves.toEqual(changesResult)
+  expect(cancellations.map(({ params }) => params)).toEqual([{ sessionId: 's', requestId: ids[0] }])
+})
+
+it.each([
+  { advertised: undefined },
+  { advertised: ['session.workspace.browse', 'session.workspace.list', 'session.workspace.read'] },
+  { advertised: [null, ...changesCapability] },
+])(
+  'waits for an actual legacy changes reply even after all old consumers leave ($advertised)',
+  async ({ advertised }) => {
+    const { session, reads, cancellations, barrier, advance } = await changesServer(advertised)
+    const oldController = new AbortController()
+    const queuedController = new AbortController()
+    const reason = new Error('selection changed')
+    const old = session
+      .workspaceChanges({}, { signal: oldController.signal })
+      .catch((error: unknown) => error)
+    await barrier()
+    expect(reads).toHaveLength(1)
+    await advance()
+    const queued = session
+      .workspaceChanges({}, { signal: queuedController.signal })
+      .catch((error: unknown) => error)
+    await barrier()
+    queuedController.abort(reason)
+    oldController.abort(reason)
+    await expect(Promise.all([old, queued])).resolves.toEqual([reason, reason])
+    await barrier()
+    expect(reads).toHaveLength(1)
+
+    const fresh = session.workspaceChanges({}, { signal: new AbortController().signal })
+    await barrier()
+    expect(reads).toHaveLength(1)
+    reads[0]?.answer({ error: changesDenied })
+    await barrier()
+    expect(reads).toHaveLength(2)
+    reads[1]?.answer({ result: { ...changesResult, toSeq: 1 } })
+    await expect(fresh).resolves.toEqual({ ...changesResult, toSeq: 1 })
+    expect(cancellations).toEqual([])
+    expect(reads.map(({ request }) => ({ params: request.params, meta: request._meta }))).toEqual([
+      { params: { sessionId: 's' }, meta: undefined },
+      { params: { sessionId: 's' }, meta: undefined },
+    ])
+  },
+)
+
+it('lets a newer watermark wait without keeping the older changes RPC alive', async () => {
+  const { session, reads, cancellations, barrier, advance } = await changesServer(changesCapability)
+  const oldController = new AbortController()
+  const queuedController = new AbortController()
+  const reason = new Error('selection changed')
+  const old = session.workspaceChanges({}, { signal: oldController.signal }).catch((error: unknown) => error)
+  await barrier()
+  await advance()
+  const queued = session
+    .workspaceChanges({}, { signal: queuedController.signal })
+    .catch((error: unknown) => error)
+  const fresh = session.workspaceChanges()
+  await barrier()
+  queuedController.abort(reason)
+  await expect(queued).resolves.toBe(reason)
+  await barrier()
+  expect(reads).toHaveLength(1)
+  expect(cancellations).toEqual([])
+  oldController.abort(reason)
+  await expect(old).resolves.toBe(reason)
+  await barrier()
+  expect(cancellations.map(({ params }) => params)).toEqual([
+    { sessionId: 's', requestId: changesReadId(reads[0]?.request) },
+  ])
+  expect(reads).toHaveLength(2)
+  expect(reads[1]?.request._meta).toBeUndefined()
+  reads[0]?.answer({ result: changesResult })
+  reads[1]?.answer({ result: { ...changesResult, toSeq: 1 } })
+  await expect(fresh).resolves.toEqual({ ...changesResult, toSeq: 1 })
+})
+
+it.each(['worker generation', 'connection'] as const)(
+  'fences changes waiting on an obsolete %s and preserves later refusals',
+  async (replacement) => {
+    const { client, session, reads, cancellations, barrier, advance, drop } = await changesServer(
+      changesCapability,
+      ['session.workspace.browse'],
+    )
+    const controller = new AbortController()
+    const old = session.workspaceChanges({}, { signal: controller.signal }).catch((error: unknown) => error)
+    await barrier()
+    await advance()
+    const queued = session.workspaceChanges().catch((error: unknown) => error)
+    await barrier()
+    expect(reads).toHaveLength(1)
+    const reason = new Error('old selection')
+    if (replacement === 'connection') {
+      const connected = new Promise((resolve) => client.on('reconnected', resolve))
+      drop()
+      await expect(old).resolves.toMatchObject({ kind: 'transport-closed' })
+      controller.abort(reason)
+      await connected
+      await expect(queued).resolves.toMatchObject({ kind: 'transport-closed' })
+    } else {
+      await advance(2)
+      controller.abort(reason)
+      await expect(old).resolves.toBe(reason)
+      await barrier()
+      reads[0]?.answer({ result: changesResult })
+      await expect(queued).resolves.toMatchObject({ kind: 'protocol-violation' })
+    }
+    await barrier()
+    expect(reads).toHaveLength(1)
+    expect(cancellations).toEqual([])
+
+    const refusedController = new AbortController()
+    const refused = session.workspaceChanges({}, { signal: refusedController.signal })
+    const denied = expect(refused).rejects.toMatchObject({
+      code: changesDenied.code,
+      data: changesDenied.data,
+    })
+    await barrier()
+    expect(reads).toHaveLength(2)
+    expect(reads[1]?.connection).toBe(replacement === 'connection' ? 2 : 1)
+    expect(changesReadId(reads[1]?.request)).toEqual(
+      replacement === 'connection' ? undefined : expect.any(String),
+    )
+    reads[1]?.answer({ error: changesDenied })
+    await denied
+    expect(getEventListeners(refusedController.signal, 'abort')).toEqual([])
+    await barrier()
+    expect(reads).toHaveLength(2)
+    const retried = session.workspaceChanges()
+    await barrier()
+    expect(reads[2]?.request._meta).toBeUndefined()
+    reads[2]?.answer({ result: changesResult })
+    await expect(retried).resolves.toEqual(changesResult)
+  },
+)
 
 it.each([
   { advertised: undefined, signal: true },

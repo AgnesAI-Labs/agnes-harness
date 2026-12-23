@@ -74,7 +74,7 @@ import { requireAdditionalDirectories, requireForkAdditionalDirectories } from '
 import { loadSessionHistory } from './session-history-request.js'
 import { listSessions } from './session-list.js'
 import { newSessionMeta } from './session-new.js'
-import { captureInitializeInfo, readRpcOptions, readSignalFor } from './session-read-cancellation.js'
+import * as reads from './session-read-cancellation.js'
 import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
@@ -816,7 +816,7 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
-      return captureInitializeInfo(r)
+      return reads.captureInitializeInfo(r)
     } finally {
       clearTimeout(timer)
       if (this.initAbort === abort) this.initAbort = undefined
@@ -837,13 +837,13 @@ export class Client {
     // initialize() -> connect() -> a brand new transport, and the client the caller (or
     // the daemon) shut down is quietly alive again on a connection nobody is watching.
     if (this.isClosed) throw new TransportClosed({ reason: 'closed' })
-    const readSignal = readSignalFor(o)
+    const readSignal = reads.readSignalFor(o)
     let info: InitializeInfo | undefined
     let generation: Promise<InitializeInfo> | undefined
     if (!o.skipInit) {
       do {
         readSignal?.throwIfAborted()
-        const initializing = this.initialize()
+        const initializing = reads.initializeForReadCall(o, this.initPromise, () => this.initialize())
         generation = initializing
         info = await (readSignal ? untilAborted(() => initializing, readSignal) : initializing)
       } while (generation !== this.initPromise)
@@ -855,7 +855,7 @@ export class Client {
     const result = await this.conn.request<T>(
       method,
       params,
-      readRpcOptions(info, o, () => generation === this.initPromise && !this.isClosed),
+      reads.readRpcOptions(info, o, () => generation === this.initPromise && !this.isClosed),
     )
     this.checkResult(method, result)
     return result

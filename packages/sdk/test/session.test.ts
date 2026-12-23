@@ -9,6 +9,17 @@ import { fakeEndpoint, flush, type Handler } from './helpers/fake-endpoint.js'
 
 const providers = { local: () => localAuth() }
 const init: Handler = fakeEndpoint({}).initialize
+const workspaceChangesResult = {
+  scope: 'session',
+  revision: 'a'.repeat(64),
+  observedAt: '2026-10-17T00:00:00Z',
+  fromSeq: 0,
+  toSeq: 0,
+  turn: null,
+  truncated: false,
+  unrecorded: false,
+  files: [],
+}
 
 it.each([{}, { includeFolders: true } as const])(
   'sends one scoped reference cancellation and a browse-only workspace listing (%j)',
@@ -430,6 +441,7 @@ it.each([
   ['workspaceBrowse', 'browse'],
   ['workspaceList', 'list'],
   ['workspaceRead', 'read'],
+  ['workspaceChanges', 'changes'],
 ] as const)(
   'cancels %s during initialization and keeps the handshake for the next selection',
   async (invoke, name) => {
@@ -451,17 +463,19 @@ it.each([
     }
     const method = `_agnes/v1/session.workspace.${name}`
     const result =
-      name === 'read'
-        ? {
-            path: 'next',
-            revision: listing.revision,
-            observedAt: listing.observedAt,
-            size: 0,
-            binary: false,
-            truncated: false,
-            text: '',
-          }
-        : listing
+      name === 'changes'
+        ? workspaceChangesResult
+        : name === 'read'
+          ? {
+              path: 'next',
+              revision: listing.revision,
+              observedAt: listing.observedAt,
+              size: 0,
+              binary: false,
+              truncated: false,
+              text: '',
+            }
+          : listing
     const f = fakeEndpoint({
       initialize: () => {
         started()
@@ -476,13 +490,17 @@ it.each([
     })
     try {
       const session = new Session(client, 'workspace')
+      const read = (path: string, signal: AbortSignal) =>
+        invoke === 'workspaceChanges'
+          ? session.workspaceChanges({}, { signal })
+          : session[invoke](path, { signal })
       const reason = new Error('selection switched')
-      await expect(session[invoke]('early', { signal: AbortSignal.abort(reason) })).rejects.toBe(reason)
+      await expect(read('early', AbortSignal.abort(reason))).rejects.toBe(reason)
       expect(f.calls).toEqual([])
       const controller = new AbortController()
-      const interrupted = expect(session[invoke]('old', { signal: controller.signal })).rejects.toBe(reason)
+      const interrupted = expect(read('old', controller.signal)).rejects.toBe(reason)
       await initializing
-      const next = session[invoke]('next', { signal: new AbortController().signal })
+      const next = read('next', new AbortController().signal)
       controller.abort(reason)
       await interrupted
       expect(f.calls.map(({ method }) => method)).toEqual(['initialize'])
@@ -493,63 +511,70 @@ it.each([
         },
       })
       await expect(next).resolves.toEqual(result)
-      expect(f.calls.slice(1)).toEqual([{ method, params: { sessionId: 'workspace', path: 'next' } }])
+      expect(f.calls.slice(1)).toEqual([
+        { method, params: { sessionId: 'workspace', ...(name === 'changes' ? {} : { path: 'next' }) } },
+      ])
     } finally {
       await client.close()
     }
   },
 )
 
-it('handles a failed handshake after a workspace browse is aborted in the same turn', async () => {
-  const listing = {
-    path: 'next',
-    observedAt: '2026-01-01T00:00:00.000Z',
-    revision: 'test',
-    gitStatus: 'unavailable',
-    truncated: false,
-    entries: [],
-  }
-  const f = fakeEndpoint({ initialize: init, '_agnes/v1/session.workspace.browse': () => listing })
-  let handshakes = 0
-  const client = createClient({
-    transport: {
-      kind: 'inproc',
-      endpoint: {
-        ...f.endpoint,
-        async handle(message) {
-          if ('method' in message && message.method === 'initialize' && ++handshakes === 1)
-            throw new Error('synthetic handshake failed')
-          return f.endpoint.handle(message)
+it.each(['browse', 'changes'] as const)(
+  'handles a failed handshake after %s is aborted in the same turn',
+  async (name) => {
+    const listing = {
+      path: 'next',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      revision: 'test',
+      gitStatus: 'unavailable',
+      truncated: false,
+      entries: [],
+    }
+    const method = `_agnes/v1/session.workspace.${name}`
+    const reply = name === 'changes' ? workspaceChangesResult : listing
+    const f = fakeEndpoint({ initialize: init, [method]: () => reply })
+    let handshakes = 0
+    const client = createClient({
+      transport: {
+        kind: 'inproc',
+        endpoint: {
+          ...f.endpoint,
+          async handle(message) {
+            if ('method' in message && message.method === 'initialize' && ++handshakes === 1)
+              throw new Error('synthetic handshake failed')
+            return f.endpoint.handle(message)
+          },
         },
       },
-    },
-    journal: memoryJournal(),
-    authProviders: providers,
-  })
-  try {
-    const session = new Session(client, 'workspace')
-    const controller = new AbortController()
-    const reason = new Error('selection switched')
-    const result = session.workspaceBrowse('old', { signal: controller.signal })
-    controller.abort(reason)
-    await expect(result).rejects.toBe(reason)
-    // Let Node report any unhandled rejection before a second caller starts a handshake.
-    await new Promise<void>((resolve) => setImmediate(resolve))
-    expect(handshakes).toBe(1)
-    expect(client.connectionState).toBe('idle')
-    expect(f.calls).toEqual([])
+      journal: memoryJournal(),
+      authProviders: providers,
+    })
+    try {
+      const session = new Session(client, 'workspace')
+      const read = (path: string, signal: AbortSignal) =>
+        name === 'changes'
+          ? session.workspaceChanges({ path }, { signal })
+          : session.workspaceBrowse(path, { signal })
+      const controller = new AbortController()
+      const reason = new Error('selection switched')
+      const result = read('old', controller.signal)
+      controller.abort(reason)
+      await expect(result).rejects.toBe(reason)
+      // Let Node report any unhandled rejection before a second caller starts a handshake.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(handshakes).toBe(1)
+      expect(client.connectionState).toBe('idle')
+      expect(f.calls).toEqual([])
 
-    await expect(session.workspaceBrowse('next', { signal: new AbortController().signal })).resolves.toEqual(
-      listing,
-    )
-    expect(handshakes).toBe(2)
-    expect(f.calls.slice(1)).toEqual([
-      { method: '_agnes/v1/session.workspace.browse', params: { sessionId: 'workspace', path: 'next' } },
-    ])
-  } finally {
-    await client.close()
-  }
-})
+      await expect(read('next', new AbortController().signal)).resolves.toEqual(reply)
+      expect(handshakes).toBe(2)
+      expect(f.calls.slice(1)).toEqual([{ method, params: { sessionId: 'workspace', path: 'next' } }])
+    } finally {
+      await client.close()
+    }
+  },
+)
 
 it('cancels an opening during a shared handshake without cancelling initialization for the next selection', async () => {
   let finish!: (value: unknown) => void
@@ -652,21 +677,7 @@ describe('Session', () => {
       { sessionId: 's', generation: 1, upto: 0, opState: null, nodes: [], turns: [] },
     ],
     ['uiRead', '_agnes/v1/ui.read', { sessionId: 's', lastSeq: 0, surfaces: [], actions: [] }],
-    [
-      'workspaceChanges',
-      '_agnes/v1/session.workspace.changes',
-      {
-        scope: 'session',
-        revision: 'a'.repeat(64),
-        observedAt: '2026-10-17T00:00:00Z',
-        fromSeq: 0,
-        toSeq: 0,
-        turn: null,
-        truncated: false,
-        unrecorded: false,
-        files: [],
-      },
-    ],
+    ['workspaceChanges', '_agnes/v1/session.workspace.changes', workspaceChangesResult],
   ] as const)(
     'coalesces concurrent %s reads with a fresh follow-up after events',
     async (read, method, result) => {

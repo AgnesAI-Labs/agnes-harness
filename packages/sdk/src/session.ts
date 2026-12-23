@@ -50,7 +50,6 @@ import {
   type SessionUndoPreviewResult,
   type SessionUndoResult,
   type SessionWorkspaceChangesParams,
-  type SessionWorkspaceChangesResult,
   type SessionWorkspaceListResult,
   type SessionWorkspaceReadResult,
   type TurnEndReason,
@@ -572,8 +571,9 @@ export class Session {
 
   workspaceChanges(
     input: Omit<SessionWorkspaceChangesParams, 'sessionId'> = {},
-  ): Promise<SessionWorkspaceChangesResult> {
-    return this.reads.read('_agnes/v1/session.workspace.changes', { ...input, sessionId: this.id })
+    options: { signal?: AbortSignal } = {},
+  ): Promise<import('@agnes/protocol').SessionWorkspaceChangesResult> {
+    return this.reads.workspaceChanges({ ...input, sessionId: this.id }, options.signal)
   }
 
   /** What undoing a turn's file changes would do (the latest file-changing turn when `turn` is omitted). Read-only. */

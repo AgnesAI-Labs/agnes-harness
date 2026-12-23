@@ -5,12 +5,21 @@ import { TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
 
-type CancellableReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read'}`
+type CancellableReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
+
+export type SessionReadBinding = {
+  initializing: Promise<InitializeInfo>
+  isCurrent: () => boolean
+}
 
 // Package-private opt-in. Session methods expose only the signal.
 const sessionReadCancellation = Symbol('sessionReadCancellation')
 type SessionReadCallOptions = CallOptions & {
-  [sessionReadCancellation]?: { capability: string; sessionId: string }
+  [sessionReadCancellation]?: {
+    method: CancellableReadMethod
+    sessionId: string
+    binding: SessionReadBinding | undefined
+  }
 }
 
 export const abortSessionRead = Symbol('abortSessionRead')
@@ -26,11 +35,12 @@ export function callCancellableSessionRead<M extends CancellableReadMethod>(
   method: M,
   params: AppServerParams<M>,
   signal?: AbortSignal,
+  binding?: SessionReadBinding,
 ): Promise<AppServerResult<M>> {
-  if (!signal) return client.call<AppServerResult<M>>(method, params)
+  if (!signal && !binding) return client.call<AppServerResult<M>>(method, params)
   const options: SessionReadCallOptions = {
-    signal,
-    [sessionReadCancellation]: { capability: method.slice('_agnes/v1/'.length), sessionId: params.sessionId },
+    ...(signal ? { signal } : {}),
+    [sessionReadCancellation]: { method, sessionId: params.sessionId, binding },
   }
   return client.call<AppServerResult<M>>(method, params, options)
 }
@@ -57,6 +67,22 @@ export function readSignalFor(options: CallOptions): AbortSignal | undefined {
   return (options as SessionReadCallOptions)[sessionReadCancellation] ? options.signal : undefined
 }
 
+export function initializeForReadCall(
+  options: CallOptions,
+  current: Promise<InitializeInfo> | null,
+  initialize: () => Promise<InitializeInfo>,
+): Promise<InitializeInfo> {
+  const binding = (options as SessionReadCallOptions)[sessionReadCancellation]?.binding
+  if (!binding) return initialize()
+  if (binding.initializing !== current || !binding.isCurrent())
+    throw new TransportClosed({ reason: 'closed' })
+  return binding.initializing
+}
+
+export function supportsSessionReadCancellation(info: InitializeInfo, method: string): boolean {
+  return cancellableReads.get(info)?.includes(method.slice('_agnes/v1/'.length)) === true
+}
+
 export function readRpcOptions(
   info: InitializeInfo | undefined,
   options: CallOptions,
@@ -64,19 +90,21 @@ export function readRpcOptions(
 ): SessionReadRpcOptions {
   const rpcOptions: SessionReadRpcOptions = transportOptions(options)
   const read = (options as SessionReadCallOptions)[sessionReadCancellation]
-  if (!read || !options.signal || !info) return rpcOptions
-  if (!isCurrent()) throw new TransportClosed({ reason: 'closed' })
+  if (!read || !info) return rpcOptions
+  const stillCurrent = () => isCurrent() && (read.binding?.isCurrent() ?? true)
+  if (!stillCurrent()) throw new TransportClosed({ reason: 'closed' })
+  if (!options.signal) return rpcOptions
   options.signal.throwIfAborted()
-  if (!cancellableReads.get(info)?.includes(read.capability)) {
-    // Legacy list/read callers hold the in-flight slot until the RPC really settles.
-    if (read.capability !== 'session.workspace.browse') delete rpcOptions.signal
+  if (!supportsSessionReadCancellation(info, read.method)) {
+    // Legacy list, read and changes RPCs hold the in-flight slot until the RPC really settles.
+    if (read.method !== '_agnes/v1/session.workspace.browse') delete rpcOptions.signal
     return rpcOptions
   }
   const requestId = crypto.randomUUID()
   rpcOptions.metadata = { [META_KEY]: { readRequestId: requestId } }
   rpcOptions[abortSessionRead] = {
     params: { sessionId: read.sessionId, requestId },
-    isValid: isCurrent,
+    isValid: stillCurrent,
   }
   return rpcOptions
 }

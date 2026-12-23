@@ -1,15 +1,63 @@
-import { type MethodName, validateMethod } from '@agnes/protocol'
+import {
+  type MethodName,
+  type SessionWorkspaceChangesParams,
+  type SessionWorkspaceChangesResult,
+  validateMethod,
+} from '@agnes/protocol'
 import type { Client } from './client.js'
+import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
+import {
+  callCancellableSessionRead,
+  type SessionReadBinding,
+  supportsSessionReadCancellation,
+} from './session-read-cancellation.js'
 
-type ReadFlight = { lastSeq: number; watermark: number; promise: Promise<unknown> }
+type ReadFlight = {
+  lastSeq: number
+  watermark: number
+  promise: Promise<unknown>
+  controller: AbortController | undefined
+  consumers: number
+}
+
+type BoundRead<T> = {
+  signal: AbortSignal | undefined
+  call: (binding: SessionReadBinding, signal?: AbortSignal) => Promise<T>
+}
+
+const changesMethod = '_agnes/v1/session.workspace.changes'
+
+/** Observe an already-started promise, leaving its settlement independent of this caller. */
+function waitForRead<T>(pending: Promise<T>, signal?: AbortSignal, onAbort?: () => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal?.removeEventListener('abort', abort)
+    const abort = () => {
+      cleanup()
+      onAbort?.()
+      reject(signal?.reason)
+    }
+    void pending.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
+  })
+}
 
 /** Only concurrent reads share work. Completed values and authorization decisions are never cached. */
 export class SessionReads {
   private scope = 0
   private epoch = 0
   private watermark = 0
-  private readonly pending = new Map<string, ReadFlight>()
+  private pending = new WeakMap<InitializeInfo, Map<string, ReadFlight>>()
 
   changed(): void {
     this.watermark += 1
@@ -22,7 +70,7 @@ export class SessionReads {
 
   private discard(): void {
     this.epoch += 1
-    this.pending.clear()
+    this.pending = new WeakMap()
   }
 
   constructor(
@@ -36,66 +84,123 @@ export class SessionReads {
     },
   ) {}
 
-  async read<T>(method: MethodName, params: Record<string, unknown>): Promise<T> {
+  workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal) {
+    return this.read<SessionWorkspaceChangesResult>(changesMethod, params, {
+      signal,
+      call: (binding, readSignal) =>
+        callCancellableSessionRead(this.client, changesMethod, params, readSignal, binding),
+    })
+  }
+
+  async read<T>(method: MethodName, params: Record<string, unknown>, bound?: BoundRead<T>): Promise<T> {
     const scope = this.scope
-    await this.client.initialize()
+    const generationAtStart = this.position().generation
+    const signal = bound?.signal
+    signal?.throwIfAborted()
+    const initializing = this.client.initialize()
+    // Both kinds of workspace changes caller enter the same queue in call order.
+    const info = await (bound ? waitForRead(initializing, signal) : initializing)
+    signal?.throwIfAborted()
     const { id, generation, lastSeq, closed, attached } = this.position()
-    const requested = { id, generation, lastSeq, closed, attached }
-    if (requested.closed || scope !== this.scope) throw new TransportClosed({ reason: 'closed' })
-    // Without this session's subscription, there is no event watermark fencing a read after a mutation.
-    if (!requested.attached || params.sessionId !== requested.id) return this.client.call<T>(method, params)
+    if (closed || scope !== this.scope) throw new TransportClosed({ reason: 'closed' })
+    if (bound && generationAtStart !== generation)
+      throw new ProtocolViolation('stale session read generation')
     const epoch = this.epoch
     const watermark = this.watermark
-    let key: string
-    try {
-      key = JSON.stringify([requested.generation, method, Object.entries(params).sort()])
-    } catch {
-      return this.client.call<T>(method, params)
-    }
+    const inScope = () => scope === this.scope && epoch === this.epoch
     const current = () => {
       const value = this.position()
-      if (scope !== this.scope || epoch !== this.epoch || value.closed)
+      if (!inScope() || value.closed || (bound && attached && !value.attached))
         throw new TransportClosed({ reason: 'closed' })
-      if (requested.generation !== value.generation)
-        throw new ProtocolViolation('stale session read generation')
+      if (generation !== value.generation) throw new ProtocolViolation('stale session read generation')
       return value
     }
+    const binding: SessionReadBinding = {
+      initializing,
+      isCurrent: () => {
+        const value = this.position()
+        return inScope() && !value.closed && value.generation === generation && (!attached || value.attached)
+      },
+    }
+    const call = (readSignal?: AbortSignal) =>
+      bound ? bound.call(binding, readSignal) : this.client.call<T>(method, params)
+    const independent = async () => {
+      const result = await call(signal)
+      if (bound) current()
+      return result
+    }
+    // Until reconnect recovery completes, attached only records the intent to re-subscribe.
+    if (!attached || params.sessionId !== id || (bound && this.client.connectionState !== 'connected'))
+      return independent()
+    let key: string
+    try {
+      key = JSON.stringify([generation, method, Object.entries(params).sort()])
+    } catch {
+      return independent()
+    }
+    let pending = this.pending.get(info)
+    if (!pending) {
+      pending = new Map()
+      this.pending.set(info, pending)
+    }
     for (;;) {
+      signal?.throwIfAborted()
       const position = current()
-      if (!position.attached) return this.client.call<T>(method, params)
-      let flight = this.pending.get(key)
+      if (!position.attached) return independent()
+      let flight = pending.get(key)
       // A new RPC takes the client's normal validation path. A joining caller must pass it
       // too: serialization can collapse malformed values onto an existing request's key.
-      if (flight && !validateMethod(method, 'params', params).ok) return this.client.call<T>(method, params)
-      if (flight && (flight.lastSeq < requested.lastSeq || flight.watermark < watermark)) {
+      if (flight && !validateMethod(method, 'params', params).ok) return independent()
+      if (flight && (flight.lastSeq < lastSeq || flight.watermark < watermark)) {
         // A later event needs a read started after it. Wait for the old flight, then let all
         // waiting callers share one fresh read at the newest cut. Older callers can still finish
         // from that flight; they do not chase every subsequent event and starve during a stream.
-        await flight.promise.catch(() => undefined)
+        const older = flight.promise.catch(() => undefined)
+        await (signal ? waitForRead(older, signal) : older)
         continue
       }
       if (!flight) {
         const off = this.client.on('connectionStateChanged', () => this.discard())
+        const controller =
+          signal && supportsSessionReadCancellation(info, method) ? new AbortController() : undefined
         const started: ReadFlight = {
           lastSeq: position.lastSeq,
           watermark: this.watermark,
-          promise: this.client
-            .call<T>(method, params)
+          controller,
+          consumers: 0,
+          promise: call(controller?.signal)
             .then((value) => {
               current()
               return value
             })
             .finally(() => {
               off()
-              if (this.pending.get(key) === started) this.pending.delete(key)
+              if (pending.get(key) === started) pending.delete(key)
             }),
         }
-        this.pending.set(key, started)
+        pending.set(key, started)
         flight = started
       }
-      const value = await flight.promise
+      const value = await this.consume(pending, key, flight, signal)
       current()
       return structuredClone(value) as T
     }
+  }
+
+  private consume(
+    pending: Map<string, ReadFlight>,
+    key: string,
+    flight: ReadFlight,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    flight.consumers++
+    if (!signal) return flight.promise
+    return waitForRead(flight.promise, signal, () => {
+      flight.consumers--
+      // A legacy or originally ordinary read still occupies its slot until the RPC settles.
+      if (flight.consumers !== 0 || !flight.controller || pending.get(key) !== flight) return
+      pending.delete(key)
+      flight.controller.abort(signal.reason)
+    })
   }
 }

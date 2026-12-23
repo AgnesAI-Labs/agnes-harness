@@ -94,6 +94,25 @@ function client(f: ReturnType<typeof flakyEndpoint>, opts: Partial<CreateClientO
 }
 
 describe('reconnect', () => {
+  it('does not send workspace changes on a replacement connection when the original drops before send', async () => {
+    const f = flakyEndpoint({
+      initialize: stockInit,
+      'session/load': () => ({}),
+      '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    })
+    const c = client(f)
+    const session = await c.session.load('s')
+    await session.attach()
+    const restored = new Promise((resolve) => c.on('reconnected', resolve))
+    const pending = session.workspaceChanges({}, { signal: new AbortController().signal })
+    const closed = expect(pending).rejects.toMatchObject({ kind: 'transport-closed' })
+    f.drop()
+    await closed
+    await restored
+    expect(f.connects).toBe(2)
+    expect(f.calls.filter(({ method }) => method === '_agnes/v1/session.workspace.changes')).toEqual([])
+  })
+
   it.each([
     ['workspaceBrowse', 'browse', 'list'],
     ['workspaceList', 'list', 'read'],
