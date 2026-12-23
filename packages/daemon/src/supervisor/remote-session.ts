@@ -30,8 +30,10 @@ import {
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
   type WorkspaceChangesInput,
+  type WorkspaceReadCondition,
   workspaceReadCancellationMethod,
   workspaceReadCancellationUnavailable,
+  workspaceReadIfChangedMethod,
 } from './workspace-read-cancellation.js'
 
 /**
@@ -325,6 +327,12 @@ export class RemoteSession {
 
   get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
     return this.link.sessionReadCancellationMethods
+  }
+
+  readonly workspaceReadIfChangedAccess = (binding: symbol) => this.link.workspaceReadIfChangedAccess(binding)
+
+  workspaceReadIfChanged(condition: WorkspaceReadCondition, access: SessionReadCancellationOptions) {
+    return this.link.readWorkspace(workspaceReadIfChangedMethod, condition, access)
   }
 
   workspaceFiles(

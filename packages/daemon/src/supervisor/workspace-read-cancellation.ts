@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events'
-import { rpcError } from '@agnes/protocol'
+import { rpcError, type SessionWorkspaceReadIfChangedParams } from '@agnes/protocol'
 import type { SessionCommandFrame, WorkerHello } from './frames.js'
 import { encodeFrame } from './framing.js'
 
@@ -10,6 +10,7 @@ export const workspaceReadModes = {
 } as const
 
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
+export const workspaceReadIfChangedMethod = 'session.workspace.readIfChanged'
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
 export const uiPatchReadMethod = 'session.projectUIPatch'
@@ -26,9 +27,12 @@ export type WorkspaceChangesInput = {
   expectedRevision?: string
 }
 
+export type WorkspaceReadCondition = Pick<SessionWorkspaceReadIfChangedParams, 'path' | 'revision'>
+
 export type WorkspaceReadRequest =
   | [method: WorkspaceFileReadMethod, path: string]
   | [method: 'session.workspace.changes', input: WorkspaceChangesInput]
+  | [method: typeof workspaceReadIfChangedMethod, input: WorkspaceReadCondition]
 
 export type SessionReadCancellationOptions = Readonly<{ signal: AbortSignal; binding: symbol }>
 export type CancellableWorkspaceRead = [
@@ -37,18 +41,78 @@ export type CancellableWorkspaceRead = [
   timeoutMs?: number,
 ]
 
-export function workspaceReadCommand(
-  ...[method, input, { signal, binding }, timeoutMs]: CancellableWorkspaceRead
-) {
-  const command =
-    method === 'session.workspace.changes'
-      ? { method: 'workspaceChanges' as const, params: input }
-      : { method: 'workspaceFiles' as const, params: { ...workspaceReadModes[method], path: input } }
-  return { method, command, signal, binding, timeoutMs }
+function workspaceReadCommand([method, input]: CancellableWorkspaceRead) {
+  if (method === workspaceReadIfChangedMethod) {
+    if (!input || !Object.hasOwn(input, 'path') || !Object.hasOwn(input, 'revision'))
+      throw rpcError('INVALID_PARAMS')
+    const { path, revision } = input
+    if (
+      typeof path !== 'string' ||
+      path.length === 0 ||
+      path.length > 8192 ||
+      (path.length > 4096 && Array.from(path).length > 4096) ||
+      typeof revision !== 'string' ||
+      revision.length !== 64 ||
+      !/^[0-9a-f]{64}$/.test(revision)
+    )
+      throw rpcError('INVALID_PARAMS')
+    return { method: 'workspaceReadIfChanged' as const, params: { path, revision } }
+  }
+  return method === 'session.workspace.changes'
+    ? { method: 'workspaceChanges' as const, params: input }
+    : { method: 'workspaceFiles' as const, params: { ...workspaceReadModes[method], path: input } }
 }
 
 export const workspaceReadCancellationUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
+export const workspaceReadIfChangedUnavailable = () =>
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
+
+type WorkspaceReadLink = {
+  readonly sessionReadCancellationBinding: symbol | undefined
+  readonly sessionReadCancellationMethods: readonly SessionReadCancellationMethod[] | undefined
+  workspaceReadIfChangedBinding: () => symbol | undefined
+}
+type WorkspaceReadChannel = {
+  readonly sessionReadCancellationBinding: symbol | undefined
+  workspaceReadIfChangedAccess: (workerBinding: symbol) => symbol | undefined
+}
+
+export async function dispatchWorkspaceRead(
+  worker: WorkspaceReadLink,
+  channel: WorkspaceReadChannel,
+  read: CancellableWorkspaceRead,
+  send: (
+    command: Pick<SessionCommandFrame, 'method' | 'params'>,
+    options: CancellableReadOptions,
+    timeoutMs?: number,
+  ) => Promise<unknown>,
+) {
+  const [method, , { binding, signal }, timeoutMs] = read
+  const compact = method === workspaceReadIfChangedMethod
+  const workerMethod = compact ? 'session.workspace.read' : method
+  const unavailable = compact ? workspaceReadIfChangedUnavailable : workspaceReadCancellationUnavailable
+  const isAdmitted = () => {
+    const current = worker.sessionReadCancellationBinding
+    if (
+      typeof binding !== 'symbol' ||
+      current === undefined ||
+      current !== channel.sessionReadCancellationBinding ||
+      worker.sessionReadCancellationMethods?.includes(workerMethod) !== true
+    )
+      return false
+    if (!compact) return current === binding
+    const offer = worker.workspaceReadIfChangedBinding()
+    return offer !== undefined && channel.workspaceReadIfChangedAccess(offer) === binding
+  }
+  if (!isAdmitted()) throw unavailable()
+  signal.throwIfAborted()
+  const command = workspaceReadCommand(read)
+  const result = await send(command, { signal, isAdmitted, unavailable }, timeoutMs)
+  signal.throwIfAborted()
+  if (!isAdmitted()) throw unavailable()
+  return result
+}
 
 export function workspaceReadCancellationMethod(
   operation: 'list' | 'read',
@@ -111,21 +175,33 @@ export class WorkerReadCancellation {
     hello: WorkerHello
     generation: WorkerHello['workerGeneration']
     methods: readonly SessionReadCancellationMethod[]
+    compact: boolean
   }
   binding: symbol | undefined
+  private compactBinding?: symbol
 
   observe(frame: WorkerHello, hello: WorkerHello, first: boolean): void {
     const methods = workspaceReadCancellationOffer(frame)
-    if (first && methods) this.offered = { hello, generation: frame.workerGeneration, methods }
+    const compact = Object.getOwnPropertyDescriptor(frame, 'workspaceReadIfChanged')
+    if (compact && (compact.value !== true || !methods?.includes('session.workspace.read')))
+      throw new Error('invalid worker hello')
+    if (first && methods)
+      this.offered = { hello, generation: frame.workerGeneration, methods, compact: compact !== undefined }
   }
 
   admit(hello: WorkerHello): void {
-    if (this.offered?.hello === hello && this.offered.generation === hello.workerGeneration)
+    if (this.offered?.hello === hello && this.offered.generation === hello.workerGeneration) {
       this.binding ??= Symbol()
+      if (this.offered.compact) this.compactBinding ??= Symbol()
+    }
   }
 
   get methods(): readonly SessionReadCancellationMethod[] | undefined {
     return this.binding === undefined ? undefined : this.offered?.methods
+  }
+
+  get conditionalBinding(): symbol | undefined {
+    return this.binding === undefined ? undefined : this.compactBinding
   }
 }
 

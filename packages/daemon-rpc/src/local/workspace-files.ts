@@ -16,6 +16,7 @@ import { callReferences, requireReferenceFolders } from './references.js'
 import {
   negotiatedConditionalReadBinding,
   registerWorkspaceReadCancellation,
+  type WorkspaceReadCancellation,
   type WorkspaceReadSession,
   type WorkspaceSessionSource,
   workspaceChangesMethod,
@@ -52,10 +53,57 @@ function workspaceFileDispatch(
 
 const ordinaryReadRpc = `_agnes/v1/${workspaceReadMethod}`
 const conditionalReadRpc = `_agnes/v1/${workspaceReadIfChangedMethod}`
+const requiredReadFields = ['path', 'revision', 'observedAt', 'size', 'binary', 'truncated']
 
 function requireWorkspaceReadBody(file: SessionWorkspaceReadResult | undefined, method: string) {
-  if (file?.binary === false && file.truncated === false && file.text === undefined)
+  if (
+    file?.binary === false &&
+    file.truncated === false &&
+    (!Object.hasOwn(file, 'text') || typeof file.text !== 'string')
+  )
     throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method })
+}
+
+type ConditionalReply = { compact: boolean; result: unknown }
+
+function projectConditionalRead(
+  { compact, result }: ConditionalReply,
+  path: string,
+  revision: string,
+): SessionWorkspaceReadIfChangedResult {
+  const validation = validateMethod(compact ? conditionalReadRpc : ordinaryReadRpc, 'result', result)
+  const invalid = () => rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method: conditionalReadRpc })
+  if (!validation.ok)
+    throw rpcError('INTERNAL_ERROR', {
+      code: 'RESULT_INVALID',
+      method: conditionalReadRpc,
+      errors: validation.errors,
+    })
+  const normalizedPath = normalizeWorkspacePath(path)
+  if (!normalizedPath) throw invalid()
+  const conditional = compact ? (result as SessionWorkspaceReadIfChangedResult) : undefined
+  if (conditional && !Object.hasOwn(conditional, 'unchanged')) throw invalid()
+  if (conditional?.unchanged) {
+    if (
+      !Object.hasOwn(conditional, 'path') ||
+      !Object.hasOwn(conditional, 'revision') ||
+      path !== normalizedPath ||
+      conditional.path !== path ||
+      conditional.revision !== revision
+    )
+      throw invalid()
+    return conditional
+  }
+  if (conditional && !Object.hasOwn(conditional, 'file')) throw invalid()
+  const file = conditional ? conditional.file : (result as SessionWorkspaceReadResult)
+  if (file.path !== normalizedPath || !requiredReadFields.every((field) => Object.hasOwn(file, field)))
+    throw invalid()
+  requireWorkspaceReadBody(file, conditionalReadRpc)
+  if (file.path === path && file.revision === revision && !file.binary && !file.truncated) {
+    if (compact) throw invalid()
+    return { unchanged: true, path, revision }
+  }
+  return { unchanged: false, file }
 }
 
 export function registerWorkspaceFiles(
@@ -178,32 +226,29 @@ export function registerWorkspaceFiles(
     const { sessionId, path, revision } = params as SessionWorkspaceReadIfChangedParams
     requireOwner(workspaceReadIfChangedMethod, sessionId, call)
     const requestId = workspaceReadRequestId(sessionId, call)
+    if (revision.length !== 64 || !/^[0-9a-f]{64}$/.test(revision)) throw rpcError('INVALID_PARAMS')
     if (negotiatedConditionalReadBinding(call.conn, cx) === undefined)
       throw workspaceReadIfChangedUnavailable()
     const session: WorkspaceReadSession = cx.registry.require(sessionId).session
-    const result = await cancellableRead(
+    const ordinary = workspaceFileDispatch(session, 'read', path, false)
+    const compact =
+      typeof session.workspaceReadIfChanged === 'function'
+        ? session.workspaceReadIfChanged.bind(session, { path, revision })
+        : undefined
+    const dispatch = (
+      send: ((access: WorkspaceReadCancellation) => Promise<unknown>) | undefined,
+      compact: boolean,
+    ) => send && (async (access: WorkspaceReadCancellation) => ({ compact, result: await send(access) }))
+    const reply = await cancellableRead<ConditionalReply>(
       workspaceReadIfChangedMethod,
       session,
       sessionId,
       requestId,
       call,
-      workspaceFileDispatch(session, 'read', path, false),
+      dispatch(ordinary, false),
+      dispatch(compact, true),
     )
-    const validation = validateMethod(ordinaryReadRpc, 'result', result)
-    if (!validation.ok)
-      throw rpcError('INTERNAL_ERROR', {
-        code: 'RESULT_INVALID',
-        method: conditionalReadRpc,
-        errors: validation.errors,
-      })
-    const file = result as SessionWorkspaceReadResult
-    const normalizedPath = normalizeWorkspacePath(path)
-    if (!normalizedPath || file.path !== normalizedPath)
-      throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method: conditionalReadRpc })
-    requireWorkspaceReadBody(file, conditionalReadRpc)
-    if (file.path === path && file.revision === revision && !file.binary && !file.truncated)
-      return { unchanged: true, path, revision }
-    return { unchanged: false, file }
+    return projectConditionalRead(reply, path, revision)
   })
   return beginProjection
 }

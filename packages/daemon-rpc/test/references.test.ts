@@ -81,8 +81,19 @@ function workspaceReadRpc() {
     string,
     { signal: AbortSignal; complete: () => void; reject: (error: unknown) => void }
   >()
-  const worker: { binding?: symbol; methods?: readonly string[] } = {}
+  const worker: { binding?: symbol; methods?: readonly string[]; compact?: symbol } = {}
+  const workerCapability = {
+    get sessionReadCancellationBinding() {
+      return worker.binding
+    },
+    get sessionReadCancellationMethods() {
+      return worker.methods
+    },
+    workspaceReadIfChangedBinding: () => worker.compact,
+  }
+  let currentWorker = workerCapability
   const fileResults = new Map<string, object>()
+  const compactResults = new Map<string, object>()
   const owned = new Map<string, string>()
   const sessions = new Map<string, Pick<SessionEntry, 'session' | 'generation' | 'ac'>>()
   const remote = (
@@ -91,9 +102,11 @@ function workspaceReadRpc() {
     methods = worker.methods,
     patchBinding?: symbol,
   ) => {
-    const respond = (path: string, result: unknown, cancel?: Cancellation) => {
+    const compactWorker = worker.compact
+    const compactAccess = Symbol()
+    const respond = (path: string, result: unknown, cancel?: Cancellation, expected = binding) => {
       if (!cancel) return Promise.resolve(result)
-      if (cancel.binding !== binding) throw new Error('Read used a different worker binding')
+      if (cancel.binding !== expected) throw new Error('Read used a different binding')
       const key = JSON.stringify([sessionId, path])
       const signal = cancel.signal
       let abort: () => void
@@ -131,6 +144,12 @@ function workspaceReadRpc() {
       sessionReadCancellationMethods: methods,
       workspaceFiles: vi.fn((operation: string, path: string, _browse: boolean, cancel?: Cancellation) =>
         respond(path, operation === 'read' ? (fileResults.get(path) ?? file(path)) : listing(path), cancel),
+      ),
+      workspaceReadIfChangedAccess: vi.fn((offer: symbol): symbol | undefined =>
+        offer === compactWorker ? compactAccess : undefined,
+      ),
+      workspaceReadIfChanged: vi.fn(({ path }: { path: string; revision: string }, access: Cancellation) =>
+        respond(path, compactResults.get(path), access, compactAccess),
       ),
       workspaceChanges: vi.fn((input: ChangesInput, cancel?: Cancellation) =>
         respond(input.path ?? '', changes(input.scope), cancel),
@@ -181,12 +200,7 @@ function workspaceReadRpc() {
       },
       ...(legacy
         ? { sessionReadCancellationBinding: () => worker.binding }
-        : {
-            sessionReadCancellationWorker: () => ({
-              sessionReadCancellationBinding: worker.binding,
-              sessionReadCancellationMethods: worker.methods,
-            }),
-          }),
+        : { sessionReadCancellationWorker: () => currentWorker }),
       agnesVersion: '0.0.0',
     } as unknown as AgnesContext
     const feeds = new Map()
@@ -198,6 +212,12 @@ function workspaceReadRpc() {
   return {
     worker,
     fileResults,
+    compactResults,
+    replaceWorker: (inherited = false) => {
+      currentWorker = inherited
+        ? (Object.create(workerCapability) as typeof currentWorker)
+        : { ...workerCapability }
+    },
     owned,
     sessions,
     remote,
@@ -240,6 +260,14 @@ function workspaceReadRpc() {
         patchRpc,
         { sessionId, surface, after, ...(upto === undefined ? {} : { upto }) },
         requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
+    conditionalRequest: (sessionId: string, path: string, requestId: string) =>
+      request(
+        conditionalMethod,
+        { sessionId, path, revision: requestedRevision },
+        {
+          [META_KEY]: { readRequestId: requestId },
+        },
       ),
     patch: (ep: LocalEndpoint, sessionId: string, surface = 'web', after = 2) =>
       rpc(ep, patchRpc, { sessionId, surface, after }),
@@ -1067,6 +1095,7 @@ it('projects only matching complete text after validating a real ordinary read',
       { ...full, observedAt: 'invalid' },
       { ...full, size: -1 },
       { ...full, extra: true },
+      Object.create({ text: full.text }, Object.getOwnPropertyDescriptors(missingText)),
     ]) {
       f.fileResults.set(path, invalid)
       const read = f.read(ep, 'one', path, undefined, 'readIfChanged')
@@ -1080,6 +1109,144 @@ it('projects only matching complete text after validating a real ordinary read',
     await ep.close()
     expect(work.signal.aborted).toBe(true)
     await expect(disconnect).resolves.toHaveProperty('error')
+  } finally {
+    await f.close()
+  }
+})
+
+it('pins compact conditional reads to the negotiated worker and validates its exact result branch', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  f.worker.binding = Symbol()
+  f.worker.methods = workspaceFileMethods
+  f.worker.compact = Symbol()
+  f.owned.set('one', 'owner')
+  const remote = f.remote('one', f.worker.binding)
+  const path = 'report.md'
+  const hit = { unchanged: true, path, revision: requestedRevision }
+  const miss = { unchanged: false, file: { ...file(path), revision: 'b'.repeat(64), size: 0, text: '' } }
+  const { text: _text, ...bodyless } = miss.file
+  const invalid = { error: { message: 'INTERNAL_ERROR', data: { code: 'RESULT_INVALID' } } }
+  try {
+    expect(await f.initialize(ep)).toHaveProperty(conditionalCapability, true)
+    const results: [received: object, expected: object][] = [
+      [hit, { result: hit }],
+      [miss, { result: miss }],
+      [
+        { ...miss, file: { ...bodyless, binary: true } },
+        { result: { ...miss, file: { ...bodyless, binary: true } } },
+      ],
+      [
+        { ...miss, file: { ...bodyless, revision: 'weak:1:4', truncated: true } },
+        { result: { ...miss, file: { ...bodyless, revision: 'weak:1:4', truncated: true } } },
+      ],
+      [file(path), invalid],
+      [{ ...hit, path: 'other.md' }, invalid],
+      [{ ...hit, revision: 'b'.repeat(64) }, invalid],
+      [{ ...hit, extra: true }, invalid],
+      [Object.create(hit), invalid],
+      [{ ...miss, file: bodyless }, invalid],
+      [{ ...miss, file: Object.create({ text: '' }, Object.getOwnPropertyDescriptors(bodyless)) }, invalid],
+      [{ ...miss, file: { ...miss.file, path: 'other.md' } }, invalid],
+      [{ ...miss, file: { ...miss.file, revision: requestedRevision } }, invalid],
+    ]
+    for (const [received, expected] of results) {
+      f.compactResults.set(path, received)
+      const read = f.read(ep, 'one', path, 'read', 'readIfChanged')
+      const work = f.pending('one', path)
+      work.complete()
+      await expect(read, JSON.stringify(received)).resolves.toMatchObject(expected)
+      expect(remote.workspaceReadIfChanged).toHaveBeenLastCalledWith(
+        { path, revision: requestedRevision },
+        { binding: expect.any(Symbol), signal: work.signal },
+      )
+    }
+    const alias = './report.md'
+    f.compactResults.set(alias, { ...hit, path: alias })
+    const readAlias = f.read(ep, 'one', alias, 'read', 'readIfChanged')
+    f.pending('one', alias).complete()
+    await expect(readAlias).resolves.toMatchObject(invalid)
+    const aliasMiss = { unchanged: false, file: { ...miss.file, revision: requestedRevision } }
+    f.compactResults.set(alias, aliasMiss)
+    const readAliasMiss = f.read(ep, 'one', alias, 'read', 'readIfChanged')
+    f.pending('one', alias).complete()
+    await expect(readAliasMiss).resolves.toHaveProperty('result', aliasMiss)
+    expect(remote.workspaceFiles).not.toHaveBeenCalled()
+
+    f.compactResults.set(path, hit)
+    const prepare = async () => {
+      const pending = ep.handleForSend(f.conditionalRequest('one', path, 'prepared'))
+      f.pending('one', path).complete()
+      const prepared = await pending
+      assert(prepared && 'result' in prepared)
+      return prepared
+    }
+    const ownerCheck = await prepare()
+    f.owned.set('one', 'other')
+    expect(ep.beforeSend(ownerCheck)).toMatchObject(deniedRead)
+    f.owned.set('one', 'owner')
+    const accessCheck = await prepare()
+    remote.workspaceReadIfChangedAccess.mockReturnValueOnce(Symbol())
+    expect(ep.beforeSend(accessCheck)).toMatchObject(deniedRead)
+    const prepared = await prepare()
+    f.replaceWorker()
+    expect(ep.beforeSend(prepared)).toMatchObject(deniedRead)
+    await expect(f.read(ep, 'one', path, 'read', 'readIfChanged')).resolves.toMatchObject(
+      unavailableConditional,
+    )
+  } finally {
+    await f.close()
+  }
+})
+
+it('keeps compact refusal and cancellation scoped to the selected connection and channel', async () => {
+  const f = workspaceReadRpc()
+  const ep = f.connect()
+  const peer = f.connect()
+  const inherited = f.connect()
+  const stranger = f.connect('stranger')
+  f.worker.binding = Symbol()
+  f.worker.methods = workspaceFileMethods
+  f.worker.compact = Symbol()
+  f.owned.set('one', 'owner')
+  const remote = f.remote('one', f.worker.binding)
+  const path = 'report.md'
+  f.compactResults.set(path, { unchanged: true, path, revision: requestedRevision })
+  try {
+    for (const conn of [ep, peer, stranger])
+      expect(await f.initialize(conn)).toHaveProperty(conditionalCapability, true)
+    await expect(f.read(stranger, 'one', path, 'read', 'readIfChanged')).resolves.toMatchObject(deniedRead)
+    const selected = f.read(ep, 'one', path, 'read', 'readIfChanged')
+    const work = f.pending('one', path)
+    await expect(f.cancel(peer, 'one', 'read')).resolves.toHaveProperty('result', {})
+    expect(work.signal.aborted).toBe(false)
+    await expect(f.cancel(ep, 'one', 'read')).resolves.toHaveProperty('result', {})
+    await expect(selected).resolves.toMatchObject(cancelledRead)
+    expect(work.signal.aborted).toBe(true)
+
+    const replaced = f.read(ep, 'one', path, 'read', 'readIfChanged')
+    const oldWork = f.pending('one', path)
+    const replacement = f.remote('one', f.worker.binding)
+    oldWork.complete()
+    await expect(replaced).resolves.toMatchObject(deniedRead)
+    Object.setPrototypeOf(replacement, {
+      workspaceReadIfChangedAccess: replacement.workspaceReadIfChangedAccess,
+    })
+    Reflect.deleteProperty(replacement, 'workspaceReadIfChangedAccess')
+    await expect(f.read(ep, 'one', path, 'read', 'readIfChanged')).resolves.toMatchObject(
+      unavailableConditional,
+    )
+    expect(replacement.workspaceReadIfChanged).not.toHaveBeenCalled()
+    expect(replacement.workspaceFiles).not.toHaveBeenCalled()
+    expect(remote.workspaceFiles).not.toHaveBeenCalled()
+
+    f.replaceWorker(true)
+    const legacy = f.remote('one', f.worker.binding)
+    expect(await f.initialize(inherited)).toHaveProperty(conditionalCapability, true)
+    const read = f.read(inherited, 'one', path, 'read', 'readIfChanged')
+    f.pending('one', path).complete()
+    await expect(read).resolves.toHaveProperty('result', { unchanged: false, file: file(path) })
+    expect(legacy.workspaceReadIfChanged).not.toHaveBeenCalled()
   } finally {
     await f.close()
   }

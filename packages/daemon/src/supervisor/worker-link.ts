@@ -37,13 +37,12 @@ import {
   type CancellableReadOptions,
   type CancellableWorkspaceRead,
   dispatchCancellableRead,
+  dispatchWorkspaceRead,
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
   uiHistoryReadMethod,
   uiPatchReadMethod,
   WorkerReadCancellation,
-  workspaceReadCancellationUnavailable,
-  workspaceReadCommand,
 } from './workspace-read-cancellation.js'
 
 export type { WorkerCommandOptions } from './worker-command.js'
@@ -59,6 +58,7 @@ export class WorkerSessionChannel {
   private closed = false
   private opened = false
   private readonly patchBinding = Symbol()
+  private readonly compactWorkspaceAccess = Symbol()
 
   constructor(
     readonly sessionKey: string,
@@ -115,6 +115,15 @@ export class WorkerSessionChannel {
 
   readWorkspace(...read: CancellableWorkspaceRead): Promise<unknown> {
     return this.worker.commandCancellableWorkspaceRead(this, ...read)
+  }
+
+  workspaceReadIfChangedAccess(binding: symbol): symbol | undefined {
+    if (
+      typeof binding === 'symbol' &&
+      this.sessionReadCancellationBinding !== undefined &&
+      this.worker.workspaceReadIfChangedBinding() === binding
+    )
+      return this.compactWorkspaceAccess
   }
 
   projectUIOpening(opts: UIOpeningOptions, access?: SessionReadCancellationOptions, timeoutMs?: number) {
@@ -227,6 +236,9 @@ export class WorkerLink {
   get sessionReadCancellationBinding(): symbol | undefined {
     return this.writable ? this.sessionReads.binding : undefined
   }
+
+  readonly workspaceReadIfChangedBinding = () =>
+    this.writable ? this.sessionReads.conditionalBinding : undefined
 
   private get writable(): boolean {
     return this.alive && !this.socket.destroyed && !this.socket.writableEnded
@@ -725,15 +737,10 @@ export class WorkerLink {
     return channel
   }
 
-  async commandCancellableWorkspaceRead(channel: WorkerSessionChannel, ...read: CancellableWorkspaceRead) {
-    const { method, command, signal, binding, timeoutMs } = workspaceReadCommand(...read)
-    const isAdmitted = () =>
-      typeof binding === 'symbol' &&
-      binding === this.sessionReadCancellationBinding &&
-      binding === channel.sessionReadCancellationBinding &&
-      this.sessionReadCancellationMethods?.includes(method) === true
-    const options = { signal, isAdmitted, unavailable: workspaceReadCancellationUnavailable }
-    return this.sendCancellableRead(channel.sessionKey, command, options, timeoutMs)
+  commandCancellableWorkspaceRead(channel: WorkerSessionChannel, ...read: CancellableWorkspaceRead) {
+    return dispatchWorkspaceRead(this, channel, read, (command, options, timeoutMs) =>
+      this.sendCancellableRead(channel.sessionKey, command, options, timeoutMs),
+    )
   }
 
   commandCancellableHistoryRead(

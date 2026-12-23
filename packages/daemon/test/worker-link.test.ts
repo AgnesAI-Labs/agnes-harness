@@ -60,6 +60,7 @@ const workspaceReadWorkerHello = {
   ...browseWorkerHello,
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
 }
+const compactWorkspaceWorkerHello = { ...workspaceReadWorkerHello, workspaceReadIfChanged: true } as const
 const workspaceChangesWorkerHello = {
   ...workspaceReadWorkerHello,
   sessionWorkspaceChangesCancellation: true,
@@ -96,6 +97,7 @@ async function setupBrowse(
     sessionReadCancellationAdditional?: string[]
     sessionWorkspaceChangesCancellation?: true
     sessionUIOpeningCancellation?: true
+    workspaceReadIfChanged?: true
   } = browseWorkerHello,
   onActivity?: (sessionKey: string) => void,
 ) {
@@ -1225,6 +1227,7 @@ describe('WorkerLink workspace read cancellation', () => {
     { helloFrame: { ...sessionWorkerHello, workerKind: 'service' }, cancellable: false },
     { helloFrame: browseWorkerHello, cancellable: true },
     { helloFrame: workspaceReadWorkerHello, cancellable: true },
+    { helloFrame: compactWorkspaceWorkerHello, cancellable: true },
     { helloFrame: workspaceChangesWorkerHello, cancellable: true },
   ])(
     'keeps ordinary worker command frames without explicit cancellation',
@@ -1688,6 +1691,145 @@ describe('WorkerLink workspace read cancellation', () => {
         ...(fault === 'command write fails' ? [] : ['command']),
         ...(fault === 'abort during write' ? ['session.read.cancel'] : []),
       ])
+    },
+  )
+})
+
+describe('WorkerLink compact workspace reads', () => {
+  const params = { path: 'note.md', revision: 'a'.repeat(64) }
+  const unavailable = { data: { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' } }
+
+  it.each([false, true])(
+    'takes the compact offer only from the admitted first hello (%s)',
+    async (offered) => {
+      const connection = setup()
+      const { link, socket } = connection
+      const { remote } = await openBrowseSession(connection)
+      socket.emit('data', encodeFrame(offered ? compactWorkspaceWorkerHello : workspaceReadWorkerHello))
+      const hello = await link.hello
+      link.admit({ ...hello, workspaceReadIfChanged: true })
+      expect(link.workspaceReadIfChangedBinding()).toBeUndefined()
+      link.admit(hello)
+      const binding = link.workspaceReadIfChangedBinding()
+      expect(typeof binding === 'symbol').toBe(offered)
+      if (binding) expect(remote.workspaceReadIfChangedAccess(binding)).toEqual(expect.any(Symbol))
+      socket.emit('data', encodeFrame(offered ? workspaceReadWorkerHello : compactWorkspaceWorkerHello))
+      const ping = link.command('ping', {})
+      socket.reply(socket.lastFrame().requestId, { result: true })
+      await ping
+      expect(link.workspaceReadIfChangedBinding()).toBe(binding)
+    },
+  )
+
+  it.each([
+    { ...compactWorkspaceWorkerHello, workspaceReadIfChanged: false },
+    { ...compactWorkspaceWorkerHello, workspaceReadIfChanged: 'true' },
+    { ...browseWorkerHello, workspaceReadIfChanged: true },
+    { ...compactWorkspaceWorkerHello, workerKind: 'plugin' },
+    { ...compactWorkspaceWorkerHello, workerKey: 'dedicated' },
+  ])('rejects a malformed or non-shared compact offer %j', async (hello) => {
+    const { link, socket } = setup()
+    socket.emit('data', encodeFrame(hello))
+    await vi.waitFor(() => expect(link.alive).toBe(false))
+  })
+
+  it('writes the registered compact frame, cancels once and rejects stale access after session replacement', async () => {
+    const {
+      link,
+      socket,
+      channel,
+      remote,
+      binding: ordinaryBinding,
+    } = await setupBrowse(1, compactWorkspaceWorkerHello)
+    const workerBinding = link.workspaceReadIfChangedBinding()
+    if (workerBinding === undefined) throw new Error('compact worker binding unavailable')
+    const binding = remote.workspaceReadIfChangedAccess(workerBinding)
+    if (binding === undefined) throw new Error('compact session binding unavailable')
+    const controller = new AbortController()
+    const access = { binding, signal: controller.signal }
+    const before = socket.writes.length
+    await expect(
+      remote.workspaceReadIfChanged(params, { ...access, binding: ordinaryBinding }),
+    ).rejects.toMatchObject(unavailable)
+    await expect(channel.command('workspaceReadIfChanged', params)).rejects.toMatchObject(unavailable)
+    await expect(link.commandForSession(remote.key, 'workspaceReadIfChanged', params)).rejects.toMatchObject(
+      unavailable,
+    )
+    expect(socket.writes).toHaveLength(before)
+
+    const read = remote.workspaceReadIfChanged(params, access)
+    const { requestId } = socket.lastFrame()
+    expect(socket.lastFrame()).toEqual({
+      kind: 'command',
+      requestId,
+      sessionKey: remote.key,
+      method: 'workspaceReadIfChanged',
+      params,
+      cancellableRead: true,
+    })
+    const reason = new Error('cancel compact read')
+    controller.abort(reason)
+    await expect(read).rejects.toBe(reason)
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: remote.key })
+    expect(socket.writes).toHaveLength(before + 2)
+    socket.reply(requestId, { result: { unchanged: true, ...params } }, remote.key)
+
+    const activeAccess = { binding, signal: new AbortController().signal }
+    const active = remote.workspaceReadIfChanged(params, activeAccess)
+    const closing = channel.closeSession()
+    socket.reply(socket.lastFrame().requestId, { result: undefined }, remote.key)
+    await expect(active).rejects.toThrow('session closed')
+    await closing
+    const replacement = await openBrowseSession({ link, socket }, remote.key, 2)
+    const writes = socket.writes.length
+    await expect(replacement.remote.workspaceReadIfChanged(params, activeAccess)).rejects.toMatchObject(
+      unavailable,
+    )
+    await expect(remote.workspaceReadIfChanged(params, activeAccess)).rejects.toMatchObject(unavailable)
+    expect(socket.writes).toHaveLength(writes)
+    const newBinding = replacement.remote.workspaceReadIfChangedAccess(workerBinding)
+    if (newBinding === undefined) throw new Error('replacement compact access unavailable')
+    const recovered = replacement.remote.workspaceReadIfChanged(params, {
+      ...activeAccess,
+      binding: newBinding,
+    })
+    socket.reply(socket.lastFrame().requestId, { result: { unchanged: true, ...params } }, remote.key)
+    await expect(recovered).resolves.toEqual({ unchanged: true, ...params })
+  })
+
+  it.each(['worker refusal', 'wrong session reply', 'disconnect'] as const)(
+    'settles a compact read once on %s',
+    async (failure) => {
+      const { link, socket, remote } = await setupBrowse(1, compactWorkspaceWorkerHello)
+      const workerBinding = link.workspaceReadIfChangedBinding()
+      if (workerBinding === undefined) throw new Error('compact worker binding unavailable')
+      const binding = remote.workspaceReadIfChangedAccess(workerBinding)
+      if (binding === undefined) throw new Error('compact session binding unavailable')
+      const access = { binding, signal: new AbortController().signal }
+      const before = socket.writes.length
+      await expect(
+        remote.workspaceReadIfChanged({ ...params, revision: `${params.revision}\n` }, access),
+      ).rejects.toMatchObject({ message: 'INVALID_PARAMS' })
+      expect(socket.writes).toHaveLength(before)
+
+      const pending = remote.workspaceReadIfChanged(params, access)
+      const { requestId } = socket.lastFrame()
+      const refusal = { code: 'E_COMMAND', message: 'read refused' }
+      if (failure === 'worker refusal') {
+        socket.reply(requestId, { error: refusal }, remote.key)
+        await expect(pending).rejects.toEqual(refusal)
+      } else if (failure === 'wrong session reply') {
+        socket.reply(requestId, { result: { unchanged: true, ...params } }, 'other-session')
+        await expect(pending).rejects.toThrow('worker reply session mismatch')
+      } else {
+        socket.emit('close')
+        await expect(pending).rejects.toThrow('worker link closed')
+        const next = await setupBrowse(2, compactWorkspaceWorkerHello)
+        const writes = next.socket.writes.length
+        await expect(next.remote.workspaceReadIfChanged(params, access)).rejects.toMatchObject(unavailable)
+        expect(next.socket.writes).toHaveLength(writes)
+      }
+      expect(socket.writes).toHaveLength(before + 1)
     },
   )
 })

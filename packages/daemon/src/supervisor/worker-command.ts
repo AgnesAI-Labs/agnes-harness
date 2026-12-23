@@ -1,4 +1,5 @@
 import type { SessionMethod, WorkerMethod } from './frames.js'
+import { workspaceReadIfChangedUnavailable } from './workspace-read-cancellation.js'
 
 export type WorkerCommandOptions = {
   historySignal?: AbortSignal
@@ -32,6 +33,7 @@ export function dispatchWorkerCommand(
     send: (frame: unknown) => void
   },
 ): Promise<unknown> {
+  if (method === 'workspaceReadIfChanged') return Promise.reject(workspaceReadIfChangedUnavailable())
   const { signal: requestSignal, historySignal, timeoutMs, onHistoryProgress } = options
   const cancel = () => {
     if (sessionKey) port.send({ kind: 'session.open.cancel', requestId, sessionKey })
