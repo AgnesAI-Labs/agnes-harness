@@ -322,12 +322,11 @@
   },
   {
     "path": "packages/package-manager/src/runtime-snapshots-generations.ts",
-    "includes": [
-      "'.runtime-generations'",
-      "publishFileDurablySync(this.pinPath",
-      "'owner.json'",
-      "holder.startId"
-    ]
+    "includes": ["'.runtime-generations'", "publishFileDurablySync(this.pinPath"]
+  },
+  {
+    "path": "packages/package-manager/src/runtime-snapshots-generation-collect.ts",
+    "includes": ["'owner.json'", "holder.startId"]
   },
   {
     "path": "packages/system-node/src/index.ts",
