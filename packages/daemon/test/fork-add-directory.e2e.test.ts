@@ -264,12 +264,18 @@ it('forks a session into one that can read an added directory, leaving the paren
 }, 120_000)
 
 const browseMethod = '_agnes/v1/session.workspace.browse'
+const listMethod = '_agnes/v1/session.workspace.list'
+const readMethod = '_agnes/v1/session.workspace.read'
+const workspaceMethods = [browseMethod, listMethod, readMethod] as const
+type WorkspaceMethod = (typeof workspaceMethods)[number]
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
+const workspaceReadFrames = new Set<string>([...workspaceMethods, cancelReadMethod])
 const cancellationMeta = ['agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation']
+const cancellableMethods = workspaceMethods.map((method) => method.slice('_agnes/v1/'.length))
 const readRefusal = (code: string) => ({ rpc: { message: 'SEMANTIC_REJECTED', data: { code } } })
-const cancelledBrowse = readRefusal('SESSION_READ_CANCELLED')
-const unavailableBrowse = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
-const duplicateBrowse = { rpc: { message: 'INVALID_PARAMS' } }
+const cancelledRead = readRefusal('SESSION_READ_CANCELLED')
+const unavailableRead = readRefusal('SESSION_READ_CANCELLATION_UNAVAILABLE')
+const duplicateRead = { rpc: { message: 'INVALID_PARAMS' } }
 
 function observingClient(path: string, clientId: string, onRequest: (request: JsonRpcRequest) => void) {
   return createClient({
@@ -292,7 +298,7 @@ function observingClient(path: string, clientId: string, onRequest: (request: Js
   })
 }
 
-it('scopes cancellable workspace browses to a local connection and its admitted worker', async () => {
+it('scopes cancellable workspace reads to a local connection, session and admitted worker', async () => {
   const dir = tempDir('agnes-browse-data-')
   const workspace = tempDir('agnes-browse-ws-')
   for (const path of ['A', 'B']) {
@@ -304,37 +310,46 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
   const { sup, storage } = await startFixtureSupervisor(dir, workspace)
   const transport = localSdkTransport(sup.socketPath)
   const oldFrames: JsonRpcRequest[] = []
-  const old = observingClient(sup.socketPath, 'browse-before-worker', (frame) => oldFrames.push(frame))
-  const abort = new AbortController()
-  const reason = new Error('directory selection changed')
-  let reportCancel!: (frame: JsonRpcRequest) => void
-  const sentCancel = new Promise<JsonRpcRequest>((resolve) => {
-    reportCancel = resolve
+  let abortLegacyRead: (() => void) | undefined
+  const old = observingClient(sup.socketPath, 'browse-before-worker', (frame) => {
+    if (workspaceReadFrames.has(frame.method)) oldFrames.push(frame)
+    if (frame.method === listMethod || frame.method === readMethod) abortLegacyRead?.()
   })
   const sdkFrames: JsonRpcRequest[] = []
+  let abortSdkRead: (() => void) | undefined
+  let reportCancel: ((frame: JsonRpcRequest) => void) | undefined
   const sdk = observingClient(sup.socketPath, 'browse-sdk', (frame) => {
-    if (frame.method === browseMethod) {
+    if (frame.method === browseMethod || frame.method === listMethod || frame.method === readMethod) {
       sdkFrames.push(frame)
-      abort.abort(reason)
+      abortSdkRead?.()
     }
-    if (frame.method === cancelReadMethod) reportCancel(frame)
+    if (frame.method === cancelReadMethod) reportCancel?.(frame)
   })
   const openWire = unixTransport(transport)
   const rpcOptions = { requestTimeoutMs: 10_000 }
   const localRpc = () => new RpcConnection(openWire, rpcOptions)
-  let closeOnDuplicate = false
-  const first = new RpcConnection(
-    (handlers) =>
-      openWire({
-        ...handlers,
-        onMessage(message) {
-          handlers.onMessage(message)
-          if (closeOnDuplicate && 'error' in message && message.error?.message === 'INVALID_PARAMS')
-            void first.close()
-        },
-      }),
-    rpcOptions,
-  )
+  const disconnectOnDuplicate = () => {
+    let armed = false
+    const rpc = new RpcConnection(
+      (handlers) =>
+        openWire({
+          ...handlers,
+          onMessage(message) {
+            handlers.onMessage(message)
+            if (armed && 'error' in message && message.error?.message === 'INVALID_PARAMS') void rpc.close()
+          },
+        }),
+      rpcOptions,
+    )
+    return {
+      rpc,
+      arm() {
+        armed = true
+      },
+    }
+  }
+  const firstConnection = disconnectOnDuplicate()
+  const first = firstConnection.rpc
   const second = localRpc()
   const reconnected = localRpc()
   const replacement = localRpc()
@@ -349,10 +364,24 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
     apis.families.find(({ name }) => name === 'session')?.methods
   const listing = (path: string) => ({ path, entries: [{ kind: 'file', name: `${path}.txt` }] })
   const params = (sessionId: string, path: string) => ({ sessionId, path })
-  const browse = (rpc: RpcConnection, sessionId: string, path: string, requestId: string) =>
-    rpc.request(browseMethod, params(sessionId, path), {
+  const readParams = (method: WorkspaceMethod, sessionId: string, dir: string) =>
+    params(sessionId, method === readMethod ? `${dir}/${dir}.txt` : dir)
+  const readResult = (method: WorkspaceMethod, dir: string) => {
+    if (method === readMethod) return { path: `${dir}/${dir}.txt`, text: `file in ${dir}` }
+    return { ...listing(dir), gitStatus: method === listMethod ? 'not-repository' : 'unavailable' }
+  }
+  const workspaceRead = (
+    rpc: RpcConnection,
+    method: WorkspaceMethod,
+    sessionId: string,
+    dir: string,
+    requestId: string,
+  ) =>
+    rpc.request(method, readParams(method, sessionId, dir), {
       metadata: { [META_KEY]: { readRequestId: requestId } },
     })
+  const browse = (rpc: RpcConnection, sessionId: string, path: string, requestId: string) =>
+    workspaceRead(rpc, browseMethod, sessionId, path, requestId)
   const cancel = (rpc: RpcConnection, sessionId: string, requestId: string) =>
     rpc.request(cancelReadMethod, { sessionId, requestId })
 
@@ -363,16 +392,35 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
     await expect(
       legacySession.workspaceBrowse('A', { signal: new AbortController().signal }),
     ).resolves.toMatchObject(listing('A'))
-    expect(oldFrames.filter(({ method }) => method === browseMethod || method === cancelReadMethod)).toEqual([
-      { jsonrpc: '2.0', id: expect.any(Number), method: browseMethod, params: params(id, 'A') },
-    ])
+    for (const [method, call] of [
+      [listMethod, legacySession.workspaceList.bind(legacySession)],
+      [readMethod, legacySession.workspaceRead.bind(legacySession)],
+    ] as const) {
+      const abort = new AbortController()
+      abortLegacyRead = () => abort.abort(new Error('legacy selection changed after send'))
+      await expect(call(readParams(method, id, 'A').path, { signal: abort.signal })).resolves.toMatchObject(
+        readResult(method, 'A'),
+      )
+      expect(abort.signal.aborted).toBe(true)
+    }
+    abortLegacyRead = undefined
     expect(sessionMethods(await old.apis())).not.toContain(cancelReadMethod)
-    await expect(old.call(cancelReadMethod, { sessionId: id, requestId: 'A-first' })).rejects.toMatchObject(
-      unavailableBrowse,
+    expect(oldFrames).toEqual(
+      workspaceMethods.map((method) => ({
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method,
+        params: readParams(method, id, 'A'),
+      })),
     )
+    await expect(old.call(cancelReadMethod, { sessionId: id, requestId: 'A-first' })).rejects.toMatchObject(
+      unavailableRead,
+    )
+    const independent = await old.session.new({ cwd: workspace, sessionKey: 'independent-workspace-read' })
+    expect(independent.id).not.toBe(id)
 
     for (const rpc of [first, second]) {
-      expect(await initialize(rpc)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
+      expect(await initialize(rpc)).toHaveProperty(cancellationMeta, cancellableMethods)
     }
     expect(sessionMethods(await first.request<ApisListResult>('_agnes/v1/apis.list', {}))).toContain(
       cancelReadMethod,
@@ -401,11 +449,12 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
     // Queue these frames before awaiting any reply. Each return to a directory has a fresh ID.
     await Promise.all([
       expect(browse(second, id, 'A', 'A-first')).resolves.toMatchObject(listing('A')),
-      expect(browse(first, id, 'A', 'A-first')).rejects.toMatchObject(cancelledBrowse),
-      expect(browse(first, id, 'B', 'A-first')).rejects.toMatchObject(duplicateBrowse),
-      expect(browse(first, id, 'B', 'B-first')).rejects.toMatchObject(cancelledBrowse),
-      expect(first.request('_agnes/v1/session.workspace.read', params(id, 'B/B.txt'))).resolves.toMatchObject(
-        { path: 'B/B.txt', text: 'file in B' },
+      expect(browse(first, id, 'A', 'A-first')).rejects.toMatchObject(cancelledRead),
+      expect(browse(first, id, 'B', 'A-first')).rejects.toMatchObject(duplicateRead),
+      expect(workspaceRead(first, listMethod, id, 'B', 'A-first')).rejects.toMatchObject(duplicateRead),
+      expect(browse(first, id, 'B', 'B-first')).rejects.toMatchObject(cancelledRead),
+      expect(first.request(readMethod, readParams(readMethod, id, 'B'))).resolves.toMatchObject(
+        readResult(readMethod, 'B'),
       ),
       expect(cancel(first, id, 'A-first')).resolves.toEqual({}),
       expect(browse(first, id, 'A', 'A-return')).resolves.toMatchObject(listing('A')),
@@ -414,17 +463,71 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
     ])
     await expect(cancel(first, id, 'A-first')).resolves.toEqual({})
 
-    await expect(session.workspaceBrowse('B', { signal: abort.signal })).rejects.toBe(reason)
-    const sdkCancel = await sentCancel
-    expect(sdkFrames).toEqual([
-      expect.objectContaining({
-        method: browseMethod,
-        params: params(id, 'B'),
-        _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
-      }),
-    ])
-    const sdkMeta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId: string } | undefined
-    expect(sdkCancel.params).toEqual({ sessionId: id, requestId: sdkMeta?.readRequestId })
+    for (const [method, otherMethod] of [
+      [listMethod, readMethod],
+      [readMethod, browseMethod],
+    ] as const) {
+      const aFirst = `${method}-A-first`
+      const bFirst = `${method}-B-first`
+      const aReturn = `${method}-A-return`
+      // The duplicate uses a different method. The first request keeps this ID and completes.
+      await Promise.all([
+        expect(workspaceRead(first, method, id, 'A', aFirst)).resolves.toMatchObject(readResult(method, 'A')),
+        expect(workspaceRead(first, otherMethod, id, 'B', aFirst)).rejects.toMatchObject(duplicateRead),
+      ])
+      // Reuse the completed ID. Only the addressed connection, session and request lose their reads.
+      await Promise.all([
+        expect(workspaceRead(second, otherMethod, id, 'B', aFirst)).resolves.toMatchObject(
+          readResult(otherMethod, 'B'),
+        ),
+        expect(workspaceRead(first, method, id, 'A', aFirst)).rejects.toMatchObject(cancelledRead),
+        expect(workspaceRead(first, method, id, 'B', bFirst)).rejects.toMatchObject(cancelledRead),
+        expect(workspaceRead(first, otherMethod, independent.id, 'B', aFirst)).resolves.toMatchObject(
+          readResult(otherMethod, 'B'),
+        ),
+        expect(workspaceRead(first, otherMethod, id, 'B', 'unrelated')).resolves.toMatchObject(
+          readResult(otherMethod, 'B'),
+        ),
+        expect(cancel(first, id, aFirst)).resolves.toEqual({}),
+        expect(workspaceRead(first, method, id, 'A', aReturn)).resolves.toMatchObject(
+          readResult(method, 'A'),
+        ),
+        expect(cancel(first, id, bFirst)).resolves.toEqual({}),
+      ])
+      await expect(cancel(first, id, aFirst)).resolves.toEqual({})
+      await expect(workspaceRead(first, method, id, 'missing', aFirst)).rejects.toMatchObject(
+        readRefusal('WORKSPACE_PATH_NOT_FOUND'),
+      )
+    }
+
+    for (const [method, call] of [
+      [browseMethod, session.workspaceBrowse.bind(session)],
+      [listMethod, session.workspaceList.bind(session)],
+      [readMethod, session.workspaceRead.bind(session)],
+    ] as const) {
+      const abort = new AbortController()
+      const reason = new Error('workspace selection changed')
+      const sentCancel = new Promise<JsonRpcRequest>((resolve) => {
+        reportCancel = resolve
+      })
+      abortSdkRead = () => abort.abort(reason)
+      const input = readParams(method, id, 'B')
+      await expect(call(input.path, { signal: abort.signal })).rejects.toBe(reason)
+      const sdkCancel = await sentCancel
+      const sdkMeta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId: string } | undefined
+      expect(sdkFrames.splice(0)).toEqual([
+        expect.objectContaining({
+          method,
+          params: input,
+          _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+        }),
+      ])
+      expect(sdkCancel.params).toEqual({ sessionId: id, requestId: sdkMeta?.readRequestId })
+      reportCancel = undefined
+      abortSdkRead = undefined
+      await expect(call(input.path)).resolves.toMatchObject(readResult(method, 'B'))
+      expect(sdkFrames.splice(0)).toEqual([{ jsonrpc: '2.0', id: expect.any(Number), method, params: input }])
+    }
 
     expect(approvalSignal.aborted).toBe(false)
     allowTurn({ verdict: 'allowed-once' })
@@ -432,31 +535,76 @@ it('scopes cancellable workspace browses to a local connection and its admitted 
     expect(readFileSync(join(dir, 'permission-dispatched'), 'utf8')).toBe('yes')
 
     // The duplicate refusal confirms admission. Close as it arrives, before dispatching any later reply.
-    closeOnDuplicate = true
-    await Promise.all([
-      expect(browse(first, id, 'B', 'disconnect')).rejects.toBeInstanceOf(TransportClosed),
-      expect(browse(first, id, 'B', 'disconnect')).rejects.toMatchObject(duplicateBrowse),
-    ])
-    await first.close()
-    await expect(browse(second, id, 'B', 'disconnect')).resolves.toMatchObject(listing('B'))
-    expect(await initialize(reconnected)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
-    await expect(browse(reconnected, id, 'B', 'disconnect')).resolves.toMatchObject(listing('B'))
+    for (const method of workspaceMethods) {
+      const connection = method === browseMethod ? firstConnection : disconnectOnDuplicate()
+      try {
+        if (connection !== firstConnection)
+          expect(await initialize(connection.rpc)).toHaveProperty(cancellationMeta, cancellableMethods)
+        connection.arm()
+        await Promise.all([
+          expect(workspaceRead(connection.rpc, method, id, 'B', 'disconnect')).rejects.toBeInstanceOf(
+            TransportClosed,
+          ),
+          expect(workspaceRead(connection.rpc, method, id, 'B', 'disconnect')).rejects.toMatchObject(
+            duplicateRead,
+          ),
+        ])
+      } finally {
+        await connection.rpc.close()
+      }
+      await expect(workspaceRead(second, method, id, 'B', 'disconnect')).resolves.toMatchObject(
+        readResult(method, 'B'),
+      )
+    }
+    expect(await initialize(reconnected)).toHaveProperty(cancellationMeta, cancellableMethods)
+    for (const method of workspaceMethods) {
+      await expect(workspaceRead(reconnected, method, id, 'B', 'disconnect')).resolves.toMatchObject(
+        readResult(method, 'B'),
+      )
+    }
 
     expect(sup.retireSharedWorkerNow()).toBe(true)
     // Reopen the same durable session before comparing the old and replacement handshakes.
     await sdk.session.load(id, { cwd: workspace })
-    expect(await initialize(replacement)).toHaveProperty(cancellationMeta, ['session.workspace.browse'])
+    expect(await initialize(replacement)).toHaveProperty(cancellationMeta, cancellableMethods)
     expect(sessionMethods(await second.request<ApisListResult>('_agnes/v1/apis.list', {}))).not.toContain(
       cancelReadMethod,
     )
-    await expect(browse(second, id, 'A', 'old-worker')).rejects.toMatchObject(unavailableBrowse)
-    await expect(cancel(second, id, 'old-worker')).rejects.toMatchObject(unavailableBrowse)
-    await expect(second.request(browseMethod, params(id, 'A'))).resolves.toMatchObject(listing('A'))
-    await Promise.all([
-      expect(browse(replacement, id, 'A', 'old-worker')).rejects.toMatchObject(cancelledBrowse),
-      expect(cancel(replacement, id, 'old-worker')).resolves.toEqual({}),
-      expect(browse(replacement, id, 'B', 'new-worker')).resolves.toMatchObject(listing('B')),
-    ])
+    const { signal } = new AbortController()
+    await expect(session.workspaceList('A', { signal })).rejects.toMatchObject(unavailableRead)
+    await expect(session.workspaceRead('A/A.txt', { signal })).rejects.toMatchObject(unavailableRead)
+    expect(sdkFrames.splice(0)).toEqual(
+      ([listMethod, readMethod] satisfies WorkspaceMethod[]).map((method) =>
+        expect.objectContaining({
+          method,
+          params: readParams(method, id, 'A'),
+          _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+        }),
+      ),
+    )
+    for (const method of workspaceMethods) {
+      await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
+        unavailableRead,
+      )
+      await Promise.all([
+        expect(workspaceRead(replacement, method, id, 'B', 'old-worker')).resolves.toMatchObject(
+          readResult(method, 'B'),
+        ),
+        expect(cancel(second, id, 'old-worker')).rejects.toMatchObject(unavailableRead),
+      ])
+      await expect(second.request(method, readParams(method, id, 'A'))).resolves.toMatchObject(
+        readResult(method, 'A'),
+      )
+      await Promise.all([
+        expect(workspaceRead(replacement, method, id, 'A', 'old-worker')).rejects.toMatchObject(
+          cancelledRead,
+        ),
+        expect(cancel(replacement, id, 'old-worker')).resolves.toEqual({}),
+        expect(workspaceRead(replacement, method, id, 'B', 'new-worker')).resolves.toMatchObject(
+          readResult(method, 'B'),
+        ),
+      ])
+    }
   } finally {
     await Promise.all([
       first.close(),
