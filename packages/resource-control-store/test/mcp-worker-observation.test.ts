@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { jcs, type McpStatus } from '@agnes/protocol'
+import { jcs, type McpServerDefinitionInput, type McpStatus } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import type { McpLifecycleAdapter } from '../src/adapters.js'
 import { McpResourceStore } from '../src/mcp.js'
@@ -271,3 +271,240 @@ it.each(['startup', 'update'])(
     }
   },
 )
+
+const recoveryCases = [
+  { boot: false, transport: 'stdio', outcome: 'ready' },
+  { boot: false, transport: 'stdio', outcome: 'unavailable' },
+  { boot: false, transport: 'http', outcome: 'ready' },
+  { boot: false, transport: 'http', outcome: 'unavailable' },
+  { boot: true, transport: 'stdio', outcome: 'ready' },
+  { boot: true, transport: 'stdio', outcome: 'unavailable' },
+  { boot: true, transport: 'http', outcome: 'ready' },
+  { boot: true, transport: 'http', outcome: 'unavailable' },
+] as const
+
+function recoveryLatch<T>() {
+  let open: (value: T) => void = () => {}
+  const wait = new Promise<T>((resolve) => {
+    open = resolve
+  })
+  return { open, wait }
+}
+
+async function pendingStartup(options: { boot: boolean; server: 'stdio' | 'http' | 'oauth' }) {
+  const directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-pending-recovery-'))
+  const profile = 'local-dev'
+  const serverId = 'example'
+  const identity = { serverId, displayName: 'Example' }
+  const definition: McpServerDefinitionInput =
+    options.server === 'stdio'
+      ? {
+          ...identity,
+          transport: { kind: 'stdio', executable: 'example-mcp', args: [] },
+          secretBinding: { kind: 'none' },
+        }
+      : {
+          ...identity,
+          transport: { kind: 'http', url: 'https://mcp.example.test/api' },
+          secretBinding: { kind: options.server === 'oauth' ? 'oauth' : 'none' },
+        }
+  const connecting: McpStatus = {
+    serverId,
+    connectionState: 'connecting',
+    observedRevision: null,
+    catalogRevision: null,
+    toolCount: 0,
+    observedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const revision = createHash('sha256').update(jcs(definition)).digest('hex')
+  const ready: McpStatus = {
+    ...connecting,
+    connectionState: 'ready',
+    observedRevision: revision,
+    catalogRevision: 'a'.repeat(64),
+    toolCount: 1,
+  }
+  const store = new McpResourceStore(directory, { allowedProfiles: [profile] })
+  store.setDeferredDrive(true)
+  const started = recoveryLatch<AbortSignal>()
+  const reply = recoveryLatch<Awaited<ReturnType<McpLifecycleAdapter['reconcile']>>>()
+  const shutdown = new AbortController()
+  const bootIsCurrent = store.workerObservations.boot(profile)
+  const firstInvitation = 'a'.repeat(32)
+  let currentInvitation = firstInvitation
+  let sequence = 0
+  const observe = (status: McpStatus) => {
+    const invitation = currentInvitation
+    return store.observeWorker(profile, [status], () => currentInvitation === invitation, {
+      invitation,
+      bootIsCurrent,
+      observation: { id: invitation, revision, sequence: ++sequence },
+    })
+  }
+  const reconcile = vi.fn<McpLifecycleAdapter['reconcile']>(({ signal }) => {
+    store.workerObservations.command(signal, () => currentInvitation === firstInvitation)
+    started.open(signal)
+    return reply.wait
+  })
+  const confirm = vi.fn(async () => undefined)
+  let recovering: Promise<void> | undefined
+  const close = async () => {
+    reply.open({ status: ready })
+    await recovering?.catch(() => undefined)
+    await rm(directory, { recursive: true, force: true })
+  }
+  try {
+    store.setAdapter({
+      reconcile,
+      reconnect: async () => ({ status: ready }),
+      test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+      tools: async () => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+    })
+    await store.seedLegacyPreset(profile, [definition])
+    const recovery = store.recover(
+      undefined,
+      options.boot
+        ? {
+            profile,
+            signal: shutdown.signal,
+            publishSnapshot: async () => ({ revision: 'a'.repeat(64), isCurrent: () => true }),
+            confirm,
+          }
+        : undefined,
+    )
+    recovering = recovery
+    const signal = await Promise.race([
+      started.wait,
+      recovery.then(() => {
+        throw new Error('MCP startup finished before dispatching recovery')
+      }),
+    ])
+    return {
+      close,
+      confirm,
+      connecting,
+      observe,
+      observed: () => store.observedStatus(profile, serverId),
+      ready,
+      reconcile,
+      recovery,
+      replaceWorker: () => {
+        currentInvitation = 'b'.repeat(32)
+        sequence = 0
+      },
+      reply,
+      shutdown,
+      signal,
+      store,
+    }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+it.each(recoveryCases)(
+  'publishes a $transport $outcome startup reply after connecting (boot=$boot)',
+  async ({ boot, transport, outcome }) => {
+    const f = await pendingStartup({ boot, server: transport })
+    const error = { code: 'MCP_CONNECT_FAILED', message: 'Synthetic connection failure' }
+    const status: McpStatus =
+      outcome === 'ready'
+        ? f.ready
+        : { ...f.connecting, connectionState: 'unavailable', lastSafeError: error }
+    try {
+      await f.observe(f.connecting)
+      expect(await f.observed()).toEqual(f.connecting)
+      const repeated = { ...f.connecting, observedAt: '2026-01-01T00:00:01.000Z' }
+      await f.observe(repeated)
+      expect(await f.observed()).toEqual(repeated)
+      f.reply.open(outcome === 'ready' ? { status } : { status, error })
+      await f.recovery
+      expect(await f.observed()).toEqual(status)
+      expect(f.signal.aborted).toBe(false)
+      expect(f.reconcile).toHaveBeenCalledTimes(1)
+      expect(f.confirm).toHaveBeenCalledTimes(boot && transport === 'http' ? 1 : 0)
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+it.each([
+  'terminal observation',
+  'replacement Worker',
+  'OAuth sign-in required',
+  'OAuth connection error',
+  'trust revocation',
+  'shutdown',
+] as const)('keeps the current row after %s when the startup reply arrives late', async (change) => {
+  const oauth = change === 'OAuth sign-in required' || change === 'OAuth connection error'
+  const f = await pendingStartup({
+    boot: change === 'shutdown' || oauth,
+    server: oauth ? 'oauth' : 'http',
+  })
+  try {
+    await f.observe(f.connecting)
+    const params = { profile: 'local-dev', serverId: f.ready.serverId }
+    const authority: ResourceAuthority = {
+      audience: 'admin',
+      principalId: 'owner',
+      clientId: 'client',
+      permissions: RESOURCE_ALL_PERMISSIONS,
+    }
+    let current = f.connecting
+    switch (change) {
+      case 'terminal observation':
+        current = { ...f.ready, catalogRevision: 'b'.repeat(64) }
+        await f.observe(current)
+        break
+      case 'replacement Worker':
+        f.replaceWorker()
+        current = { ...f.connecting, observedAt: '2026-01-01T00:00:01.000Z' }
+        await f.observe(current)
+        break
+      case 'OAuth sign-in required':
+        current = {
+          ...f.connecting,
+          lastSafeError: { code: 'MCP_OAUTH_NEEDS_RECONNECT', message: 'MCP server needs sign-in' },
+        }
+        await f.observe(current)
+        break
+      case 'OAuth connection error':
+        current = {
+          ...f.connecting,
+          lastSafeError: { code: 'MCP_CONNECT_FAILED', message: 'Synthetic connection failure' },
+        }
+        await f.observe(current)
+        break
+      case 'trust revocation':
+        await f.store.call(
+          '_agnes/v1/mcp.servers.trust.set',
+          { ...params, trust: 'rejected', commandId: 'revoke' },
+          authority,
+        )
+        await expect(f.store.call('_agnes/v1/mcp.servers.get', params, authority)).resolves.toMatchObject({
+          trust: 'rejected',
+        })
+        break
+      case 'shutdown':
+        f.shutdown.abort()
+        break
+    }
+    expect(await f.observed()).toEqual(current)
+    f.reply.open({ status: f.ready })
+    if (change === 'shutdown') await expect(f.recovery).rejects.toMatchObject({ name: 'AbortError' })
+    else await f.recovery
+    expect(await f.observed()).toEqual(current)
+    expect(f.reconcile).toHaveBeenCalledTimes(1)
+    if (change !== 'replacement Worker') expect(f.signal.aborted).toBe(true)
+    if (oauth)
+      await expect(
+        f.store.call('_agnes/v1/mcp.servers.oauth.status', params, authority),
+      ).resolves.toMatchObject({
+        authorizationStatus: change === 'OAuth sign-in required' ? 'needs-reconnect' : 'pending',
+      })
+  } finally {
+    await f.close()
+  }
+})

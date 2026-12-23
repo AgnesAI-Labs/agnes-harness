@@ -103,11 +103,19 @@ export class McpStartupRecovery {
     const batch = this.batches.get(profile)
     const request = batch?.requests.get(serverId)
     if (!batch || !request) return
-    // The opt-in acquire can receive a live connecting frame before finding out that the
-    // Worker cannot confirm its proof. Keep the synchronous fallback eligible in that case.
-    if (batch.boot && row?.status.connectionState === 'connecting' && isRemote(row)) {
-      request.row = row
-      return
+    // A committed connecting observation can advance the original request's snapshot.
+    // Compare the whole row so changes such as OAuth authorization still retire the request.
+    if (
+      row?.status.connectionState === 'connecting' &&
+      !row.status.lastSafeError &&
+      row.trust === 'trusted' &&
+      row.desired === 'enabled'
+    ) {
+      const updated = { ...request.row, status: row.status }
+      if (jcs(updated) === jcs(row)) {
+        request.row = updated
+        return
+      }
     }
     batch.requests.delete(serverId)
     request.controller.abort()
