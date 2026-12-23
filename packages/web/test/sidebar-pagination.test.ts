@@ -425,7 +425,15 @@ it.each([
     await refresh
     expect(s.ui.rows()).toHaveLength(10)
     expect(s.ui.rows()[0]?.title).toBe('Renamed during metadata refresh')
-    expect(s.ui.snapshot().groups[0]).toMatchObject({ next: '10', revision: 'v1', total: 17 })
+    expect(s.ui.snapshot().groups[0]).toMatchObject({
+      next: '10',
+      revision: 'v1',
+      total: 17,
+      loaded: true,
+      stale: false,
+      loading: false,
+    })
+    expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
     await s.ui.action('a', 'more')
     expect(s.ui.rows()).toHaveLength(15)
     expect(s.ui.snapshot().groups[0]?.next).toBe('15')
@@ -553,22 +561,40 @@ it.each(['first page', 'continuation', 'stale cursor'] as const)(
   },
 )
 
-it('keeps the pages a user had open when a created session rereads the first page', async () => {
-  const s = setup()
-  await s.ui.refresh()
-  await s.ui.action('a', 'more')
-  expect(s.ui.rows()).toHaveLength(10)
-  s.revision('v2')
-  await s.ui.created('a')
-  // The new session refreshes the group's rows; the pages that were already open come back.
-  expect(s.ui.rows()).toHaveLength(10)
-  expect(s.ui.snapshot().groups[0]).toMatchObject({
-    opened: true,
-    stale: false,
-    next: '10',
-    revision: 'v2',
-  })
-})
+it.each([
+  [10, 'keep'],
+  [5, 'toggle'],
+  [15, 'toggle'],
+] as const)(
+  'respects the user choice with %i rows during a created session reread (%s)',
+  async (shown, action) => {
+    const s = setup()
+    await s.ui.refresh()
+    for (let count = 5; count < shown; count += 5) await s.ui.action('a', 'more')
+    expect(s.ui.rows()).toHaveLength(shown)
+    s.revision('v2')
+    if (action === 'toggle') {
+      const late = deferred<PageSessionMeta>()
+      s.list.mockClear().mockImplementationOnce(() => late.promise)
+      const created = s.ui.created('a')
+      await vi.waitFor(() => expect(s.list).toHaveBeenCalledTimes(1))
+      await s.ui.action('a', 'toggle')
+      late.resolve(rereadPage([100, 0, 1, 2, 3], 'first'))
+      await created
+      expect(s.ui.snapshot().groups[0]).toMatchObject({ opened: false, loading: false, items: [] })
+      expect(s.list).toHaveBeenCalledTimes(1)
+      return
+    }
+    await s.ui.created('a')
+    expect(s.ui.rows()).toHaveLength(10)
+    expect(s.ui.snapshot().groups[0]).toMatchObject({
+      opened: true,
+      stale: false,
+      next: '10',
+      revision: 'v2',
+    })
+  },
+)
 
 it('keeps the pages a user had open when a message rereads the group', async () => {
   const s = setup()
@@ -589,16 +615,124 @@ it('keeps the pages a user had open when a message rereads the group', async () 
   })
 })
 
+const staleCursor = { data: { code: 'SESSION_SIDEBAR_CURSOR_STALE' } }
+
 it('recovers from a stale cursor and restores the pages requested by the more action', async () => {
-  const s = setup()
+  const lengths: number[] = []
+  const s = setup(() => lengths.push(s.ui.rows().length))
   await s.ui.refresh()
   await s.ui.action('a', 'more')
-  s.list.mockRejectedValueOnce({ data: { code: 'SESSION_SIDEBAR_CURSOR_STALE' } })
+  lengths.length = 0
+  s.list.mockRejectedValueOnce(staleCursor)
   await s.ui.action('a', 'more')
   expect(s.ui.rows()).toHaveLength(15)
   expect(s.ui.snapshot().groups[0]).toMatchObject({ stale: false, loading: false })
   expect(s.list.mock.calls.slice(-3).map(([input]) => input.cursor)).toEqual([undefined, '5', '10'])
+  expect([...new Set(lengths)]).toEqual([10, 15])
+  expect(lengths.at(-1)).toBe(15)
 })
+
+it.each([
+  ['more', 5, 2],
+  ['more', 15, 4],
+  ['already stale', 15, 4],
+  ['created', 15, 3],
+] as const)(
+  'retains the snapshot on page two failure during %s with %i rows and retries %i pages',
+  async (source, shown, target) => {
+    const renders: PageSessionMeta['items'][] = []
+    const s = setup(() => renders.push(s.ui.rows()))
+    await s.ui.refresh()
+    if (shown === 15) {
+      await s.ui.action('a', 'more')
+      await s.ui.action('a', 'more')
+    }
+    const before = s.ui.rows()
+    renders.length = 0
+    s.revision('v2')
+    if (source === 'more') s.list.mockRejectedValueOnce(staleCursor)
+    else s.ui.invalidateSession('a0')
+    s.list
+      .mockResolvedValueOnce(rereadPage([100, 0, 1, 2, 3], 'first'))
+      .mockRejectedValueOnce(new Error('offline'))
+    if (source === 'created') await s.ui.created('a')
+    else await s.ui.action('a', 'more')
+    expect(s.ui.snapshot().groups[0]).toMatchObject({
+      items: before,
+      total: 17,
+      next: String(shown),
+      revision: 'v1',
+      stale: false,
+      loading: false,
+      error: 'Failed',
+    })
+    const pages = [...rereadPages(), rereadPage([14, 15, 16, 17, 18], 'fourth')].slice(0, target)
+    for (const page of pages) s.list.mockResolvedValueOnce(page)
+    await s.ui.action('a', 'retry')
+    const after = pages.flatMap((page) => page.items)
+    expect(s.ui.rows()).toEqual(after)
+    expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
+    for (const items of renders) expect(items).toEqual(items[0]?.sessionId === 'a100' ? after : before)
+  },
+)
+
+it.each(['collapse', 'patch', 'duplicate'] as const)(
+  'owns the pending stale recovery through a late %s on page two',
+  async (action) => {
+    const busy: boolean[] = []
+    const s = setup(() => busy.push(s.ui.snapshot().groups[0]?.loading === true))
+    await s.ui.refresh()
+    await s.ui.action('a', 'more')
+    await s.ui.action('b', 'toggle')
+    const before = s.ui.rows().slice(0, 10)
+    const late = deferred<PageSessionMeta>()
+    s.ui.invalidateSession('a0')
+    busy.length = 0
+    s.list
+      .mockClear()
+      .mockResolvedValueOnce(rereadPage([100, 0, 1, 2, 3], 'first'))
+      .mockImplementationOnce(() => late.promise)
+    const more = s.ui.action('a', 'more')
+    await vi.waitFor(() => expect(s.list).toHaveBeenCalledTimes(2))
+    expect(busy.at(-1)).toBe(true)
+    expect(s.ui.snapshot().groups.map((group) => group.loading)).toEqual([true, false])
+    const renamed = { ...row(7), title: 'Renamed on page two', titleSource: 'user' as const }
+    let duplicate: Promise<void> | undefined
+    if (action === 'collapse') await s.ui.action('a', 'collapse')
+    else if (action === 'patch') s.ui.patch(renamed)
+    else {
+      duplicate = s.ui.action('a', 'more')
+      s.list.mockResolvedValueOnce(rereadPage([9, 10, 11, 12, 13], 'third'))
+    }
+    late.resolve(rereadPage([4, 5, 6, 7, 8], 'second'))
+    await Promise.all([more, duplicate])
+    if (action === 'collapse') expect(s.ui.snapshot().groups[0]?.items).toHaveLength(5)
+    else if (action === 'patch') {
+      before[7] = renamed
+      expect(s.ui.snapshot().groups[0]).toMatchObject({
+        items: before,
+        next: '10',
+        total: 17,
+        revision: 'v1',
+        loaded: true,
+        stale: false,
+        loading: false,
+      })
+      expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
+      s.list.mockClear().mockRejectedValueOnce(staleCursor)
+      await s.ui.action('a', 'more')
+      expect(s.list.mock.calls.map(([input]) => input.cursor)).toEqual(['10', undefined, '5', '10'])
+      expect(s.ui.snapshot().groups[0]?.items).toHaveLength(15)
+    } else {
+      expect(s.list.mock.calls.map(([input]) => input.cursor)).toEqual([undefined, 'first', 'second'])
+      expect(s.ui.snapshot().groups[0]?.items).toEqual(rereadPages().flatMap((page) => page.items))
+      expect(busy.slice(0, -1).every(Boolean)).toBe(true)
+    }
+    expect(busy.at(-1)).toBe(false)
+    expect(s.ui.snapshot().groups[0]?.loading).toBe(false)
+    expect(s.ui.snapshot().groups[1]?.items).toHaveLength(5)
+  },
+)
 
 it('fences in-flight pages on reconnect and local messages without replacing manual selection', async () => {
   const s = setup()
