@@ -2,7 +2,7 @@ import { PREFIX_OPTION } from '@agnes/core-common/command-table/prefix'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { newOpState, type OpStateObj, type ToolCallState } from '@agnes/core-common/step/op-state'
 import { CoreError, type EventInput, type Seq } from '@agnes/core-common/types'
-import { userWordsNote } from '@agnes/core-effects/effects/approval-answer'
+import { outwardApprover, userWordsNote } from '@agnes/core-effects/effects/approval-answer'
 import { isNestedCall } from '@agnes/core-ledger'
 import { scanAll, scanPages } from '@agnes/core-ledger/log/scan-pages'
 import type { DecisionSnapshot } from '@agnes/extension-api'
@@ -13,6 +13,7 @@ import {
   type ToolCall,
   type TurnStart,
 } from '@agnes/protocol'
+import { persistedDefinitionMatches } from '../../registry/persisted-definition.js'
 import {
   hasAuthenticToolPolicyHash,
   hasCompleteToolPolicyEnvelope,
@@ -29,7 +30,7 @@ import {
 } from '../../step/decision-evidence.js'
 import { inspectToolDecisionAnswer } from '../../step/decisions.js'
 import { domainDecisionEvents, domainDecisionSource } from '../../step/domain-decision.js'
-import type { SessionImpl } from '../../step/session.js'
+import { checkAnsweredParkedOwner, ownsAnsweredParkedRun, type SessionImpl } from '../../step/session.js'
 import { nestedOutcomeNote, nestedParentName } from './nested-note.js'
 import { TOOL_DECISION_OWNER, toolDecisionSource } from './tool-decision.js'
 
@@ -96,7 +97,7 @@ async function refusedRows(
 
 /** Opens the single-call continuation. Multi-call batch policy remains explicitly pending. */
 export async function continueParked(s: SessionImpl): Promise<'opened' | 'waiting' | 'blocked' | false> {
-  if (s.op()) return false
+  if (s.op() || ownsAnsweredParkedRun(s)) return false
   for (const { value } of s.state.registers.decisionStates.values()) {
     if (
       !['core/unknown-outcome', 'core/budget'].includes(value.request.owner) ||
@@ -171,7 +172,7 @@ export async function continueParked(s: SessionImpl): Promise<'opened' | 'waitin
 
 type ParkedCallIndex = NonNullable<ReturnType<SessionImpl['state']['toolCalls']['get']>>
 
-async function readParkedCall(s: SessionImpl, call: ParkedCallIndex, toolUseId: string, through: Seq) {
+async function readParkedTurnStart(s: SessionImpl, call: ParkedCallIndex) {
   const turnStart = (
     await s.d.log.scan({
       fromSeq: 1,
@@ -184,6 +185,11 @@ async function readParkedCall(s: SessionImpl, call: ParkedCallIndex, toolUseId: 
   )[0]
   if (!turnStart || (turnStart.data as { turn: number }).turn !== call.turn)
     throw new CoreError('E_RELATION', 'parked turn missing')
+  return turnStart
+}
+
+async function readParkedCall(s: SessionImpl, call: ParkedCallIndex, toolUseId: string, through: Seq) {
+  const turnStart = await readParkedTurnStart(s, call)
   const step = (
     await s.d.log.scan({
       fromSeq: turnStart.seq,
@@ -232,7 +238,92 @@ async function readParkedCall(s: SessionImpl, call: ParkedCallIndex, toolUseId: 
 
 type ParkedCall = NonNullable<Awaited<ReturnType<typeof readParkedCall>>>
 
-type ParkedAnswerClaim = {
+/** Identify the isolation scope before restoring a driver or settling an interrupted effect. */
+export async function recoverAnsweredParkedDecision(s: SessionImpl) {
+  const open = s.state.openTurn.get(s.lane)
+  if (open?.trigger !== 'approval-resume') return
+  const op = s.op()
+  const seq = open.startSeq
+  if (!op || op.meta.lane !== s.lane || op.meta.triggerSeq !== seq || open.turn !== op.meta.turn)
+    failDecision('PARKED_START_INVALID')
+  const lane = s.lane
+  const [start] = await s.d.log.scan({ type: 'turn/start', lane, fromSeq: seq, toSeq: seq })
+  const data = start?.data as TurnStart | undefined
+  if (data?.trigger !== 'approval-resume' || data.turn !== open.turn) failDecision('PARKED_START_INVALID')
+
+  const sources = start?.sourceEventSeqs ?? []
+  const requestId = data.continues?.requestId
+  const request = requestId ? s.state.registers.decisionStates.get(requestId)?.value.request : undefined
+  // Historical starts can predate lineage entirely. Reconciliation, for example, names its call only.
+  if (
+    sources.length === 0 ||
+    (sources.length === 1 && request?.owner !== TOOL_DECISION_OWNER) ||
+    (sources.length === 2 && request && request.owner !== TOOL_DECISION_OWNER)
+  )
+    return
+
+  const [turnSeq, callSeq, answerSeq] = sources
+  const toolUseId = data.continues?.toolUseId
+  const call = toolUseId ? s.state.toolCalls.get(toolUseId) : undefined
+  if (
+    (sources.length !== 2 && sources.length !== 3) ||
+    !toolUseId ||
+    !requestId ||
+    !call ||
+    call.lane !== lane ||
+    call.turn !== data.continues?.turn ||
+    call.step !== data.continues.step ||
+    turnSeq === undefined ||
+    turnSeq >= call.seq ||
+    callSeq !== call.seq ||
+    callSeq >= seq
+  )
+    failDecision('PARKED_SOURCES_INVALID')
+  if (sources.length === 2) {
+    if ((await readParkedTurnStart(s, call)).seq !== turnSeq) failDecision('PARKED_SOURCES_INVALID')
+    return
+  }
+
+  if (answerSeq === undefined || answerSeq <= callSeq || answerSeq >= seq || !trustedSystemRow(start))
+    failDecision('PARKED_SOURCES_INVALID')
+  await s.d.log.fullVerified()
+  const parked = await readParkedCall(s, call, toolUseId, seq - 1)
+  if (!parked || parked.turnStart.seq !== turnSeq) failDecision('PARKED_SOURCES_INVALID')
+  const [row] = await s.d.log.scan({ type: 'decision/state', lane, fromSeq: answerSeq, toSeq: answerSeq })
+  const value = row?.data as DecisionSnapshot | undefined
+  if (
+    !trustedSystemRow(row) ||
+    row?.register !== 'decision/state' ||
+    !value ||
+    value.handle.id !== requestId ||
+    value.handle.sessionId !== s.key ||
+    value.handle.profileId != null ||
+    value.request.lane !== lane ||
+    value.request.operationId !== toolUseId ||
+    !coreToolPermission(value.request.category === 'permission', value.request, value.request.spec) ||
+    value.answerCommand?.seq !== answerSeq ||
+    value.answerCommand.revision !== value.revision ||
+    value.consumption ||
+    value.invalidation ||
+    value.result?.reason !== 'answered' ||
+    value.result.code === 'full-access' ||
+    value.result.authorization ||
+    !outwardApprover(value.result.answeredBy)
+  )
+    failDecision('PARKED_ANSWER_INVALID')
+
+  const answer = { ...value, result: value.result, answerCommand: value.answerCommand }
+  const subject = checkParkedSubject(s, parked, answer)
+  const def = s.currentTools().resolve(parked.original.name)
+  if (def && persistedDefinitionMatches(def, parked.persistedPolicy.definitionFingerprint))
+    checkParkedSource(parked, subject, def)
+  // Verify the original parking and decision at the cut before the start. A refusal can consume
+  // in the opening batch, and an allowed effect can already have consumed by the time we restart.
+  await proveOriginalPark(s, parked, answer, seq - 1)
+  return { seq, decisionId: requestId }
+}
+
+export type ParkedAnswerClaim = {
   ref: AnsweredDecisionRef
   receipt: DecisionCommandReceipt
   actor: Actor
@@ -240,8 +331,7 @@ type ParkedAnswerClaim = {
 }
 
 function checkParkedSelection(s: SessionImpl, head: Seq, ref: AnsweredDecisionRef) {
-  if (s.isRunning || s.op() || s.state.openTurn.has(s.lane))
-    throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
+  if (s.op() || s.state.openTurn.has(s.lane)) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
   if (s.lastSeq !== head || !s.d.ui.complete || s.d.ui.upto !== head) failDecision('PARKED_EVIDENCE_CHANGED')
   // A patch at the live head uses the UI's own metadata without invoking fills or child readers.
   const selected = s.d.ui.journalPatch(head)?.opState?.parked?.decisionRef
@@ -249,11 +339,11 @@ function checkParkedSelection(s: SessionImpl, head: Seq, ref: AnsweredDecisionRe
     failDecision('PARKED_SELECTION_CHANGED')
 }
 
-/** Core-internal admission. The SessionImpl and actor come from the trusted caller. */
-export async function openAnsweredParkedCall(
+// The explicit runner owns the lane before invoking the prepared commit.
+export async function prepareAnsweredParkedCall(
   s: SessionImpl,
   { ref, receipt, actor, signal }: ParkedAnswerClaim,
-): Promise<Seq> {
+) {
   signal.throwIfAborted()
   const claim = structuredClone({ ref, receipt, actor })
   const abortRevision = s.contextAbortRevision
@@ -268,6 +358,7 @@ export async function openAnsweredParkedCall(
   await s.d.log.fullVerified()
   checkActivity()
   const head = s.lastSeq
+  if (s.isRunning) throw new CoreError('E_LANE_BUSY', 'continuation lane occupied')
   checkParkedSelection(s, head, claim.ref)
   const selected = s.state.registers.decisionStates.get(claim.ref.id)?.value
   if (!selected) failDecision('NOT_FOUND')
@@ -294,12 +385,29 @@ export async function openAnsweredParkedCall(
   }
   const answer = readAnswer()
   checkToolSubject(s, parked, answer, registration)
-  await proveOriginalPark(s, parked, answer, head, signal)
+  await proveOriginalPark(s, parked, answer, head, checkActivity)
   const prepared = await prepareContinuation(s, parked, answer)
-  // The async ledger evidence (including pause state) was read against head. At the writer gate
-  // and again at storage handoff, its cut must still be current and the live authority valid.
-  const [start] = await openContinuation(s, prepared, readAnswer)
-  return start as Seq
+  readAnswer()
+  const admission = {
+    check() {
+      readAnswer()
+    },
+    async open() {
+      // A head change invalidates the evidence scan and pause observation. Recheck the same cut
+      // at both writer gates, together with live cancellation, ownership and decision authority.
+      const [start] = await openContinuation(
+        s,
+        prepared,
+        () => {
+          checkAnsweredParkedOwner(s, admission)
+          readAnswer()
+        },
+        answer.answerCommand.seq,
+      )
+      return start as Seq
+    },
+  }
+  return admission
 }
 
 type ToolDecisionSubject = {
@@ -313,12 +421,7 @@ type ToolDecisionSubject = {
   approval?: { subjectRevision?: string }
 } | null
 
-function checkToolSubject(
-  s: SessionImpl,
-  parked: ParkedCall,
-  answer: ToolDecisionAnswer,
-  def: RegisteredTool | undefined,
-) {
+function checkParkedSubject(s: SessionImpl, parked: ParkedCall, answer: ToolDecisionAnswer) {
   const { call, original, persistedPolicy } = parked
   const subject = answer.request.spec.subject as ToolDecisionSubject
   const scope = subject?.scope
@@ -328,6 +431,7 @@ function checkToolSubject(
     : { contentRef: { sessionId: s.key, seq: call.seq, hash: sha256Hex(canonicalJson(original.args)) } }
   if (
     !binding ||
+    binding.toolUseId !== original.toolUseId ||
     binding.argsSeq !== call.seq ||
     binding.name !== original.name ||
     binding.ordinal !== original.ordinal ||
@@ -356,15 +460,39 @@ function checkToolSubject(
     )
   )
     failDecision('UNOFFERED_ANSWER')
+  if (
+    ![subject.source?.owner, subject.source?.sourcePackage, subject.source?.packageVersion].every(
+      (part) => typeof part === 'string' && part.length > 0,
+    )
+  )
+    failDecision('SOURCE_CHANGED')
+  return subject
+}
+
+function checkParkedSource(
+  parked: ParkedCall,
+  subject: ReturnType<typeof checkParkedSubject>,
+  def: RegisteredTool | undefined,
+) {
   const source = subject.source
   if (
     !def ||
-    def.executionDomain !== persistedPolicy.executionDomain ||
+    def.executionDomain !== parked.persistedPolicy.executionDomain ||
     source?.owner !== def.source.source ||
     source.sourcePackage !== (def.packageIdentity ?? def.source.source) ||
     source.packageVersion !== (def.packageVersion ?? 'unversioned')
   )
     failDecision('SOURCE_CHANGED')
+}
+
+function checkToolSubject(
+  s: SessionImpl,
+  parked: ParkedCall,
+  answer: ToolDecisionAnswer,
+  def: RegisteredTool | undefined,
+) {
+  const subject = checkParkedSubject(s, parked, answer)
+  checkParkedSource(parked, subject, def)
   if (
     [...s.state.registers.decisionStates.values()].some(
       ({ value }) =>
@@ -372,19 +500,23 @@ function checkToolSubject(
         value.request.lane === s.lane &&
         value.request.owner === TOOL_DECISION_OWNER &&
         value.request.sourcePackage === '@agnes/core' &&
-        value.request.operationId === original.toolUseId &&
-        (value.request.spec.subject as { scope?: string } | null)?.scope === scope,
+        value.request.operationId === parked.original.toolUseId &&
+        (value.request.spec.subject as { scope?: string } | null)?.scope === subject.scope,
     )
   )
     failDecision('PARKED_CALL_AMBIGUOUS')
 }
 
+function trustedSystemRow(row: { origin?: string; trust?: string } | undefined): boolean {
+  return row?.origin === 'system' && row.trust === 'trusted'
+}
+
 async function proveOriginalPark(
   s: SessionImpl,
   { call, original, step, turnStart }: ParkedCall,
-  answer: DecisionSnapshot,
+  answer: ToolDecisionAnswer,
   head: Seq,
-  signal: AbortSignal,
+  checkActivity?: () => void,
 ) {
   const lane = s.lane
   const [end] = await s.d.log.scan({ type: 'turn/end', lane, fromSeq: call.seq + 1, toSeq: head, limit: 1 })
@@ -395,18 +527,17 @@ async function proveOriginalPark(
     toSeq: head,
     limit: 1,
   })
-  const trusted = (row: { origin?: string; trust?: string } | undefined) =>
-    row?.origin === 'system' && row.trust === 'trusted'
   if (
-    !trusted(turnStart) ||
-    !trusted(step) ||
+    !trustedSystemRow(turnStart) ||
+    !trustedSystemRow(step) ||
+    (step.data as { turn?: number }).turn !== call.turn ||
     !step.sourceEventSeqs?.includes(turnStart.seq) ||
     !end ||
-    !trusted(end) ||
+    !trustedSystemRow(end) ||
     !end.sourceEventSeqs?.includes(turnStart.seq) ||
     (end.data as { reason?: string }).reason !== 'parked' ||
     !stepEnd ||
-    !trusted(stepEnd) ||
+    !trustedSystemRow(stepEnd) ||
     stepEnd.seq >= end.seq
   )
     failDecision('PARK_UNPROVEN')
@@ -415,6 +546,7 @@ async function proveOriginalPark(
 
   let requested: Seq | undefined
   let delivery: Seq | undefined
+  let latestDecision: Seq | undefined
   const { id } = answer.handle
   const toolUseId = original.toolUseId
   for await (const rows of scanPages((q) => s.d.log.scan(q), {
@@ -429,7 +561,7 @@ async function proveOriginalPark(
       'x/core/decision-delivery',
     ],
   })) {
-    signal.throwIfAborted()
+    checkActivity?.()
     for (const row of rows) {
       const data = row.data as {
         toolUseId?: string
@@ -451,11 +583,11 @@ async function proveOriginalPark(
       if (
         data.handle?.id !== id ||
         data.handle.sessionId !== answer.handle.sessionId ||
-        row.seq <= call.seq ||
-        row.seq >= stepEnd.seq ||
-        !trusted(row)
+        !trustedSystemRow(row)
       )
         continue
+      if (row.type === 'decision/state') latestDecision = row.seq
+      if (row.seq <= call.seq || row.seq >= stepEnd.seq) continue
       if (row.type === 'decision/state') {
         const value = row.data as DecisionSnapshot
         if (
@@ -471,7 +603,12 @@ async function proveOriginalPark(
       }
     }
   }
-  if (requested === undefined || delivery === undefined || requested >= delivery)
+  if (
+    requested === undefined ||
+    delivery === undefined ||
+    requested >= delivery ||
+    latestDecision !== answer.answerCommand.seq
+  )
     failDecision('PARK_UNPROVEN')
 }
 
@@ -522,7 +659,12 @@ async function prepareContinuation(s: SessionImpl, parked: ParkedCall, snapshot:
 
 type Continuation = Awaited<ReturnType<typeof prepareContinuation>>
 
-function openContinuation(s: SessionImpl, prepared: Continuation, check?: () => void): Promise<Seq[]> {
+function openContinuation(
+  s: SessionImpl,
+  prepared: Continuation,
+  check?: () => void,
+  answerSeq?: Seq,
+): Promise<Seq[]> {
   const {
     call,
     turnStart,
@@ -549,7 +691,7 @@ function openContinuation(s: SessionImpl, prepared: Continuation, check?: () => 
             trigger: 'approval-resume',
             continues: { turn: call.turn, step: call.step, toolUseId, requestId },
           },
-          { sourceEventSeqs: [turnStart.seq, call.seq] },
+          { sourceEventSeqs: [turnStart.seq, call.seq, ...(answerSeq === undefined ? [] : [answerSeq])] },
         ),
         s.ev('step/start', { turn, step: 1 }),
         ...refusal,

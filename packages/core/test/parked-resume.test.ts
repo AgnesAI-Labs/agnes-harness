@@ -2,10 +2,10 @@ import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolCall } from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
-import { openAnsweredParkedCall } from '../src/execution/turn/parked.js'
 import { toolDecisionSource } from '../src/execution/turn/tool-decision.js'
 import { resolvedToolPolicyHash } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
+import { runAnsweredParkedCall } from '../src/step/answered-parked-run.js'
 import { inspectToolDecisionAnswer } from '../src/step/decisions.js'
 import { continueParked } from '../src/step/parked.js'
 import { answerToolDecision } from './helpers/decision.js'
@@ -13,6 +13,7 @@ import { fakeProvider, type Script, sent, textTurn, toolTurn, usage } from './he
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } from './helpers/open-session.js'
 
+const dispatch = { async ready() {}, admitted() {} }
 const approver = { ...actor, id: 'approver' }
 async function setup(
   scripts: Script[] = [toolTurn('shell', { command: 'echo ok' }), textTurn('finished')],
@@ -118,9 +119,14 @@ async function parkedDecision(h: Awaited<ReturnType<typeof setup>>) {
 }
 
 describe('single-tool parked continuation', () => {
-  it.each([false, true])(
-    'restores parked approval across unrelated completion (retired review=%s)',
-    async (legacyReview) => {
+  it.each([
+    [false, 'ordinary'],
+    [true, 'ordinary'],
+    [false, 'explicit'],
+    [true, 'explicit'],
+  ] as const)(
+    'restores parked approval across unrelated completion (retired review=%s, %s run)',
+    async (legacyReview, mode) => {
       const h = await setup(undefined, 'notify', false, legacyReview)
       try {
         await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'unrelated' }] })
@@ -158,16 +164,29 @@ describe('single-tool parked continuation', () => {
         expect(await h.log.scan({ limit: 1000 })).toEqual(beforeProbe)
         await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'still queued' }] })
         const queued = (await h.session.projectUI()).pendingInputs
-        await openAnsweredParkedCall(h.session, {
-          ref,
-          receipt,
-          actor: approver,
-          signal: new AbortController().signal,
-        })
+        if (mode === 'explicit') {
+          expect(
+            (
+              await runAnsweredParkedCall(
+                h.session,
+                {
+                  ref,
+                  receipt,
+                  actor: approver,
+                  signal: new AbortController().signal,
+                },
+                dispatch,
+              )
+            ).reason,
+          ).toBe('completed')
+        } else {
+          expect(await continueParked(h.session)).toBe('opened')
+          expect(h.executions()).toBe(0)
+          await checkRestore(legacyReview)
+          expect((await run(h)).reason).toBe('completed')
+        }
         expect((await h.session.projectUI()).pendingInputs).toEqual(queued)
-        expect(h.executions()).toBe(0)
-        await checkRestore(legacyReview)
-        expect((await run(h)).reason).toBe('completed')
+        expect(h.executions()).toBe(1)
         await checkRestore(false)
         const rows = await h.log.scan({ limit: 1000 })
         const resumed = rows.find(
@@ -224,12 +243,16 @@ describe('single-tool parked continuation', () => {
       expect(queue?.map((item) => item.preview)).toEqual(['queued'])
       const before = await h.log.scan({ limit: 1000 })
       await expect(
-        openAnsweredParkedCall(h.session, {
-          ref,
-          receipt,
-          actor: approver,
-          signal: new AbortController().signal,
-        }),
+        runAnsweredParkedCall(
+          h.session,
+          {
+            ref,
+            receipt,
+            actor: approver,
+            signal: new AbortController().signal,
+          },
+          dispatch,
+        ),
       ).rejects.toThrow('DECISION_PARKED_SELECTION_CHANGED')
       expect(await h.log.scan({ limit: 1000 })).toEqual(before)
       h.advance(h.session.preset.approval.pendingTtlMs)
@@ -790,38 +813,66 @@ describe('single-tool parked continuation', () => {
     }
   })
 
-  it('reopens after callback and resumes from persisted records without another ask', async () => {
-    const h = await setup()
-    const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-    const { ref, planned } = await parkedDecision(h)
-    await h.session.close()
-    const provider = fakeProvider([textTurn('finished')])
-    const reopened = await openSession({
-      storage: h.storage,
-      clock: h.clock,
-      registry: h.registry,
-      seams: h.seams,
-      provider,
-    })
-    try {
-      await reopened.log.fullVerified()
-      const source = toolDecisionSource(reopened.session, planned)
-      const seq = reopened.log.lastSeq
-      expect(
-        inspectToolDecisionAnswer(reopened.session.decisions, ref, receipt, approver, source),
-      ).toMatchObject({
-        answerCommand: receipt,
-        consumption: null,
+  it.each(['parked', 'two sources', 'pre-lineage'] as const)(
+    'reopens %s ordinary records after callback without another ask',
+    async (mode) => {
+      const h = await setup()
+      const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
+      const { ref, planned } = await parkedDecision(h)
+      let storage = h.storage
+      if (mode !== 'parked') {
+        expect(await h.session.step()).toEqual({ outcome: 'running', phase: 'tools' })
+        await h.session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'ordinary next turn' }],
+        })
+        const rows = await h.log.scan({ limit: 1000 })
+        const start = rows.find((row) => row.seq === h.session.op()?.meta.triggerSeq)
+        expect(start?.sourceEventSeqs).toHaveLength(2)
+        if (mode === 'pre-lineage' && start) {
+          delete start.sourceEventSeqs
+          storage = MemoryStorage.fromEvents(h.session.key, rows, {
+            opCells: h.log.allRegisters().filter((row) => row.register === 'op.state'),
+          })
+        }
+      }
+      await h.session.close()
+      const provider = fakeProvider([textTurn('finished'), textTurn('next')])
+      const reopened = await openSession({
+        storage,
+        clock: h.clock,
+        registry: h.registry,
+        seams: h.seams,
+        provider,
       })
-      expect(reopened.log.lastSeq).toBe(seq)
-      expect((await run(reopened)).reason).toBe('completed')
-      expect(h.asks()).toBe(1)
-      expect(h.executions()).toBe(1)
-      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('ran:')
-    } finally {
-      await reopened.session.close()
-    }
-  })
+      try {
+        await reopened.log.fullVerified()
+        const source = toolDecisionSource(reopened.session, planned)
+        const seq = reopened.log.lastSeq
+        expect(
+          inspectToolDecisionAnswer(reopened.session.decisions, ref, receipt, approver, source),
+        ).toMatchObject({
+          answerCommand: receipt,
+          consumption: null,
+        })
+        expect(reopened.log.lastSeq).toBe(seq)
+        if (mode === 'parked') expect((await run(reopened)).reason).toBe('completed')
+        else {
+          await reopened.session.resume()
+          expect(
+            (await reopened.session.run({ until: 'idle', signal: new AbortController().signal })).reason,
+          ).toBe('completed')
+          expect(JSON.stringify(provider.requests[1]?.messages)).toContain('ordinary next turn')
+          expect((await reopened.session.projectUI()).pendingInputs ?? []).toEqual([])
+        }
+        expect(h.asks()).toBe(1)
+        expect(h.executions()).toBe(1)
+        expect(JSON.stringify(provider.requests[0]?.messages)).toContain('ran:')
+      } finally {
+        await reopened.session.close()
+      }
+    },
+  )
 })
 
 describe('batch parked continuation', () => {

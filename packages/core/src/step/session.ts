@@ -86,7 +86,7 @@ import type {
   UITurn,
 } from '@agnes/protocol'
 import { UI_OPENING_DEFAULT_MAX_NODES, UI_PROJECTION_DEFAULT_MAX_BYTES } from '@agnes/protocol'
-import { bestEffort, quietly } from '../best-effort.js'
+import { quietly } from '../best-effort.js'
 import { forgetIdleChild, idleChildReady } from '../child/idle-retirement.js'
 import {
   childLifecycle,
@@ -110,12 +110,13 @@ import type { CoreDiagName, SessionOptions } from '../kernel.js'
 import { Listeners } from '../listeners.js'
 import { releaseAbandonedTakeover } from '../loop/background-takeover-hold.js'
 import { LoopChildren } from '../loop/children.js'
-import { SessionControls } from '../loop/controls.js'
+import type { SessionControls } from '../loop/controls.js'
 import { type CoreLoopEventRegistry, LoopEventRegistry } from '../loop/events.js'
 import { scheduleReceiptReplay } from '../loop/late-receipt.js'
-import { drivenOutcome, isAdmissionEnding, publicOutcome, shouldStopLoop } from '../loop/outcome.js'
+import { drivenOutcome, publicOutcome } from '../loop/outcome.js'
 import { bindPrimaryResend } from '../loop/overflow-recovery.js'
 import { createLoopContext, disposeLoopContext } from '../loop/ports.js'
+import { sessionIdentity } from '../loop/scope.js'
 import { settleSideCalls } from '../loop/side-call-receipts.js'
 import { recoverModelReservations } from '../loop/side-reservation.js'
 import { drainMaintenance } from '../maintenance/recovery.js'
@@ -147,6 +148,16 @@ import type {
   RuntimePromptPreload,
   RuntimePromptPreloader,
 } from '../runtime/current.js'
+import {
+  AnsweredParkedControls,
+  answeredParkedScope,
+  busyAnsweredParked,
+  notifyParkedAdmission,
+  type ParkedRunObservers,
+  parkedStoppedEvents,
+  rememberAnsweredParkedScope,
+  waitForParkedDispatch,
+} from './answered-parked-run.js'
 import type { HumanAnswerCommand, HumanAnswerContext } from './approval-callback.js'
 import { restoreSessionGrants } from './approval-grants.js'
 import { runCompaction } from './compaction.js'
@@ -199,7 +210,12 @@ import { LoopScope, stepWithinLoopDeadline } from './loop-deadline.js'
 import { resolvedModelInput, supportsComputerUse, toolNamesForModel, toolsForModel } from './model-tools.js'
 import type { OperationCommon } from './operation-common.js'
 import { operationDecisionPort } from './operation-decisions.js'
-import { continueParked } from './parked.js'
+import {
+  continueParked,
+  type ParkedAnswerClaim,
+  prepareAnsweredParkedCall,
+  recoverAnsweredParkedDecision,
+} from './parked.js'
 import { type PreviewDelta, PreviewHub, type PreviewSnapshot } from './preview.js'
 import {
   type CoreOpName,
@@ -212,12 +228,10 @@ import {
 import { type ResumeMode, type ResumeReport, resumeSession } from './resume.js'
 import { assertRetiredReviewSettled } from './retired-review.js'
 import {
-  abandonTurn,
   FailureReceipts,
   type InferenceFailureSettlement,
   type RunError,
   type RunFailureSink,
-  stepFailure,
 } from './run-failure.js'
 import { openCompactionTurn } from './session-compaction.js'
 import {
@@ -226,6 +240,7 @@ import {
   setSessionYolo,
 } from './session-permission-authority.js'
 import { invalidatePermissionProjection } from './session-permission-projection.js'
+import { driveSessionTurns, type RunOptions } from './session-run.js'
 import { applyTurnCaps, inboxTurnCaps, rehydrateTurnCaps, turnOverrideEvents } from './step-cap.js'
 import * as turnClock from './time-limit.js'
 import { sessionToolCatalog } from './tool-catalog.js'
@@ -458,6 +473,34 @@ export type TurnEndReason =
   | 'interrupted'
 export type TurnOutcome = { reason: TurnEndReason; lastSeq: Seq; error?: RunError }
 
+const answeredParkedRunners = new WeakMap<
+  SessionImpl,
+  (claim: ParkedAnswerClaim, observers: ParkedRunObservers) => Promise<TurnOutcome>
+>()
+const answeredParkedOwners = new WeakMap<object, { proof: object; check: () => void }>()
+export const ownsAnsweredParkedRun = (session: SessionImpl) =>
+  answeredParkedOwners.has(sessionIdentity(session))
+export function checkAnsweredParkedOwner(session: SessionImpl, proof: object): void {
+  const owner = answeredParkedOwners.get(sessionIdentity(session))
+  if (!owner || owner.proof !== proof) throw busyAnsweredParked()
+  owner.check()
+}
+
+/** Internal dispatch. Its promise owns the whole continuation. */
+export async function runAnsweredParkedCall(
+  session: SessionImpl,
+  claim: ParkedAnswerClaim,
+  observers: ParkedRunObservers,
+): Promise<TurnOutcome> {
+  const run = answeredParkedRunners.get(session)
+  if (!run) throw new CoreError('E_CLOSED', 'Session runner unavailable')
+  const { ready, admitted } = observers ?? {}
+  if (typeof ready !== 'function' || typeof admitted !== 'function')
+    throw new CoreError('E_RELATION', 'Answered continuation requires dispatch callbacks')
+  const { ref, receipt, actor, signal } = claim
+  return run({ ...structuredClone({ ref, receipt, actor }), signal }, { ready, admitted })
+}
+
 export interface SessionDeps
   extends ContextPorts,
     Pick<SessionOptions, 'outwardCommandRules' | 'scopedPermission' | 'uiComponentDeclarations'>,
@@ -652,7 +695,7 @@ export class SessionImpl {
   readonly d: SessionDeps
   readonly loop: LoopSelection
   loopEdge = 0
-  readonly controls = new SessionControls(this)
+  readonly controls: SessionControls = new AnsweredParkedControls(this)
   private loopDriver!: LoopDriver
   private loopContext?: LoopContext
   private loopChildren?: LoopChildren
@@ -829,6 +872,7 @@ export class SessionImpl {
   }
 
   constructor(deps: SessionDeps) {
+    answeredParkedRunners.set(this, (claim, observers) => this.#runAnsweredParked(claim, observers))
     if (
       deps.contextPipeline &&
       canonicalJson(deps.contextPipeline) !==
@@ -1168,6 +1212,8 @@ export class SessionImpl {
         throw new Error('Session loop does not match its persisted identity')
       if (!this.initialModelSettingsRestored)
         this.restoreInitialModelSettings(this.state.session.modelSettings)
+      const parked = await recoverAnsweredParkedDecision(this)
+      if (parked) rememberAnsweredParkedScope(this, parked)
       await recoverModelReservations(this)
       scheduleReceiptReplay(this)
       await recoverResultImages(this)
@@ -1425,7 +1471,7 @@ export class SessionImpl {
       if (rows.length === 0) rows.push(opMark(first, state, this.lane, this.d.actor))
       if (state?.control.status === 'cancel_requested' && first?.control.status !== 'cancel_requested') {
         if (this.d.log.contextIdentity && !this.activeAborts) this.revokeRunAuthority()
-        rows.push(...this.decisions.stoppedEvents())
+        rows.push(...parkedStoppedEvents(this))
       }
       if ('contextAuthority' in opts) {
         numberReceiptRefs(this, rows)
@@ -1472,7 +1518,9 @@ export class SessionImpl {
         const inbox = this.latest('inbox') as Inbox | undefined
         // A steer arriving after the final boundary remains pending for the next turn.
         const carry =
-          reason === 'completed' && inbox?.items.some((item) => item.target === 'next-step')
+          reason === 'completed' &&
+          !answeredParkedScope(this) &&
+          inbox?.items.some((item) => item.target === 'next-step')
             ? [
                 inboxEvent(this.lane, this.d.actor, {
                   items: inbox.items.map((item) =>
@@ -1617,10 +1665,10 @@ export class SessionImpl {
    * path cannot read.
    */
   async acceptInput(): Promise<boolean> {
-    if (this.op()) return false
+    if (ownsAnsweredParkedRun(this) || this.op()) return false
     await this.restoreGrants()
     return this.locked(async () => {
-      if (this.op()) return false
+      if (ownsAnsweredParkedRun(this) || this.op()) return false
       const claimed = claimFrom(this.latest('inbox') as Inbox | undefined, 'next-turn')
       if (!claimed) return false
       const { item, rest } = claimed
@@ -1941,6 +1989,11 @@ export class SessionImpl {
 
   /** Dispatches on the phase the ledger says the lane is in, and advances it by exactly one edge. */
   async step(): Promise<LoopStepOutcome> {
+    if (ownsAnsweredParkedRun(this)) throw busyAnsweredParked()
+    return this.stepEdge()
+  }
+
+  private stepEdge(): Promise<LoopStepOutcome> {
     this.d.log.sealCheck()
     return this.active(() =>
       this.d.withModelSnapshot
@@ -2011,6 +2064,10 @@ export class SessionImpl {
    */
   abort(by: Actor = this.d.actor, expectedTurn?: number): Promise<AbortResult> {
     this.revokeRunAuthority()
+    if (ownsAnsweredParkedRun(this) && !this.op()) {
+      this.ac.abort()
+      return Promise.resolve({ seq: null, alreadyTerminal: true })
+    }
     return this.settleAbort(by, expectedTurn)
   }
 
@@ -2028,6 +2085,7 @@ export class SessionImpl {
   }
 
   run(opts: { until: 'turn-end' | 'idle'; signal: AbortSignal }): Promise<TurnOutcome> {
+    if (ownsAnsweredParkedRun(this)) return Promise.reject(busyAnsweredParked())
     const abortRevision = this.abortRevision
     const previous = this.running
     const work = this.active(async () => {
@@ -2044,16 +2102,61 @@ export class SessionImpl {
       }
       if (!opts.signal.aborted && this.abortRevision === abortRevision) {
         renewChildLifecycle(this)
-        await this.d.children.recover?.()
+        // An explicit continuation leaves child recovery to the selected tool's own requests.
+        if (!answeredParkedScope(this)) await this.d.children.recover?.()
       }
       this.availableRoles = (await this.d.childRoles?.list(this).catch(() => [])) ?? []
       return this.runTurns(opts, abortRevision)
     })
+    return this.trackRun(work)
+  }
+
+  async #runAnsweredParked(claim: ParkedAnswerClaim, { ready, admitted }: ParkedRunObservers) {
+    const revision = this.abortRevision
+    const prepared = await prepareAnsweredParkedCall(this, claim)
+    await waitForParkedDispatch(this, claim.signal, revision, ready)
+    prepared.check()
+    const contended = (owned: number) =>
+      this.activeOps !== owned ||
+      this.activeWork.size !== owned ||
+      this.activeAborts > 0 ||
+      this.controls.interrupting
+    if (ownsAnsweredParkedRun(this) || contended(0)) throw busyAnsweredParked()
+    answeredParkedOwners.set(this, {
+      proof: prepared,
+      check: () => {
+        if (contended(1)) throw busyAnsweredParked()
+      },
+    })
+    let committed = false
+    return this.trackRun(
+      this.active(async () => {
+        const seq = await prepared.open()
+        committed = true
+        rememberAnsweredParkedScope(this, { seq, decisionId: claim.ref.id })
+        notifyParkedAdmission(admitted, seq)
+        const op = this.op()
+        if (!op || op.meta.triggerSeq !== seq) throw new CoreError('E_RELATION', 'continuation missing')
+        return this.runTurns({ until: 'turn-end', signal: claim.signal }, revision, async () => {
+          renewChildLifecycle(this)
+          this.availableRoles = (await this.d.childRoles?.list(this).catch(() => [])) ?? []
+          if (!this.closing && !claim.signal.aborted && this.abortRevision === revision)
+            await this.rehydrateTurn(op)
+        })
+      }, false),
+      () => {
+        answeredParkedOwners.delete(this)
+        return committed
+      },
+    )
+  }
+
+  private trackRun(work: Promise<TurnOutcome>, release?: () => boolean): Promise<TurnOutcome> {
     this.running = work
     return work.finally(() => {
       if (this.running === work) {
         this.running = undefined
-        this.listeners.runSettled.emit()
+        if (!release || release()) this.listeners.runSettled.emit()
       }
     })
   }
@@ -2068,12 +2171,9 @@ export class SessionImpl {
 
   private availableRoles: readonly import('@agnes/extension-api').ChildRole[] = []
 
-  private async runTurns(
-    opts: { until: 'turn-end' | 'idle'; signal: AbortSignal },
-    abortRevision: number,
-  ): Promise<TurnOutcome> {
+  private async runTurns(opts: RunOptions, abortRevision: number, restore?: () => Promise<void>) {
     // Fresh work gets a fresh scope, unless the session is closed, in which case there is no work.
-    if (!this.closing) {
+    if (!this.closing && !restore) {
       // A run already overtaken by Stop only drains its cancelled turn; it admits no fresh scope.
       if (this.decisions.scopeRevoked && !opts.signal.aborted && this.abortRevision === abortRevision)
         await this.restartLoopDriver()
@@ -2081,114 +2181,14 @@ export class SessionImpl {
     }
     this.committedTurnReason = undefined
     this.turnEndError = undefined
-    const cancelled = () => opts.signal.aborted || this.abortRevision !== abortRevision
-    const onAbort = () => {
-      if (opts.signal.reason !== 'closed') void this.abort().catch(bestEffort(this.d.logger, 'session-abort'))
-    }
-    opts.signal.addEventListener('abort', onAbort, { once: true })
-    // A phase edge that reports where it went without writing where it went leaves step() reading
-    // the same phase forever. Bound consecutive edges without a committed program-counter change,
-    // independently of the optional step budget. Real tool dispatch and model steps advance the
-    // counter, so long tasks and large tool batches do not consume this livelock allowance.
-    const maxEdges = 64
-    let edges = 0
-    let cursor = this.lastSeq
-    try {
-      // A caller whose signal was already aborted never fires the listener. Claim a queued prompt
-      // before the first step: a fitted deferred queue throws on that signal before it can claim,
-      // and the turn would otherwise come back aborted with the prompt still queued.
-      if (cancelled() && !this.op() && (await this.acceptInput())) {
-        await this.abort()
-        const stopped = await finishAborted(this)
-        return this.turnOutcome(stopped.reason ?? 'aborted')
-      }
-      // Nothing was queued. Pull the signal so the cancelled run does not start work.
-      if (cancelled()) onAbort()
-      for (;;) {
-        const nextCursor = this.lastSeq
-        if (nextCursor !== cursor) edges = 0
-        cursor = nextCursor
-        if (++edges > maxEdges) {
-          // A bound that throws hands the caller an exception off the declared outcome contract and
-          // leaves the turn open with no `turn/end`, which is a state no resume can read. The turn
-          // ends on the ledger instead and the invariant row says why it was ended.
-          const phase = this.op()?.phase.kind ?? null
-          const error = { code: 'E_RELATION', message: `run loop made no progress at phase ${phase}` }
-          await this.diag('invariant', { kind: 'run-no-progress', edges, phase })
-          if (this.op()) await abandonTurn(this, 'run-no-progress', error)
-          return { reason: 'error', lastSeq: this.lastSeq, error }
-        }
-        // A cancel that arrived while no turn was open (a Stop sent right behind a Send) could only
-        // pull the signal: there was no row to mark. The turn exists now, so put the request on the
-        // ledger before anything runs under it; step() ends a marked turn without starting more work.
-        const open = this.op()
-        if (open && this.ac.signal.aborted && !this.closing && open.control.status !== 'cancel_requested')
-          await this.abort()
-        let out: LoopStepOutcome
-        const entered = await turnClock.quietAdmission(this, 'enter')
-        if (!entered)
-          return this.turnOutcome(this.op() ? ((await finishAborted(this)).reason ?? 'aborted') : 'aborted')
-        try {
-          out = await this.step()
-        } catch (err) {
-          if (err instanceof CoreError && err.code === 'E_BUDGET' && !this.op()) {
-            const reason = err.detail?.reason
-            if (isAdmissionEnding(reason)) return this.turnOutcome(reason)
-          }
-          if (!this.op() && (err as { code?: string })?.code === 'PARKED')
-            return { reason: 'parked', lastSeq: this.lastSeq }
-          // `run()` promises an outcome. An exception out of a phase — an extension hook that throws
-          // is the reachable case — would otherwise reject and leave the turn and its step open, a
-          // state only a resume can clear. The turn ends on the ledger with the failure that ended
-          // it, and the diagnostic row keeps the original findable. A direct `step()` call still
-          // throws, so a bug is not hidden from whoever is debugging one.
-          const phase = this.op()?.phase.kind ?? null
-          const error = stepFailure(err)
-          // A fail-closed hook or request stage that the cancel cut off throws like a failure, but
-          // the user asked for the stop. End the turn as the stop it was, with no invariant row for
-          // what the cancel itself caused; if even that cannot be written, the failure path below
-          // still records and closes the turn.
-          const expired = this.loopScope.takeExpired()
-          if (this.ac.signal.aborted && !expired) {
-            try {
-              await this.abort()
-              const stopped = await finishAborted(this)
-              if (stopped.phase === 'terminal') return this.turnOutcome(stopped.reason ?? 'aborted')
-            } catch {
-              /* fall through to the failure close */
-            }
-          }
-          await this.diag('invariant', { kind: 'step-threw', phase, message: error.message })
-          await abandonTurn(this, 'step-threw', error)
-          return { reason: 'error', lastSeq: this.lastSeq, error }
-        } finally {
-          this.d.quiet?.leave(this.d.quietGroup ?? this.key)
-        }
-        if (shouldStopLoop(out, opts.until) && out.outcome !== 'idle')
-          return this.turnOutcome(out.reason ?? 'completed')
-        // Idle means no open turn and nothing queued to open one. Looping on would only spin:
-        // acceptInput answers false every time, and new input arrives by enqueue then run().
-        if (out.outcome === 'idle') return { reason: 'completed', lastSeq: this.lastSeq }
-        const op = this.op()
-        // Reconciliation gets the boundary before a deferred poll or retry backoff can put this run
-        // to sleep. The Host decides whether this point means immediate, step, or turn policy.
-        await turnClock.quietAdmission(this, 'step')
-        if (out.outcome === 'running' && op?.phase.kind === 'deferred') {
-          // A queued/running external job is expected waiting, not an in-process phase livelock.
-          // Do not spend the edge guard while the configured delay is pacing real polls; the run's
-          // AbortSignal remains the bound for a job that never completes.
-          edges--
-          await turnClock.waitWithinTurnClock(this, this.preset.deferred.pollMs)
-        }
-        if (op?.phase.kind === 'inference' && op.phase.gen.status === 'retry_wait') {
-          const wait = Date.parse(op.phase.gen.notBefore) - this.d.clock()
-          if (wait > 0) await turnClock.waitWithinTurnClock(this, wait)
-        }
-      }
-    } finally {
-      opts.signal.removeEventListener('abort', onAbort)
-      await turnClock.quietAdmission(this, 'turn')
-    }
+    return driveSessionTurns(
+      this,
+      opts,
+      abortRevision,
+      restore ? () => this.stepEdge() : () => this.step(),
+      (reason) => this.turnOutcome(reason),
+      restore,
+    )
   }
 
   /**
