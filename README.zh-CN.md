@@ -19,6 +19,12 @@
 <img src="https://img.shields.io/badge/node-%E2%89%A5%2024.10-339933" alt="Node.js 24.10 及以上" />
 <img src="https://img.shields.io/badge/checks-macOS%20%C2%B7%20Linux-3b8fff" alt="持续维护的检查：macOS 与 Linux" />
 
+**桌面端下载（v0.1.0 预览版）**
+
+[Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-windows-x64-setup.exe) · [macOS Apple 芯片 (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-macos-arm64.dmg) · [macOS Intel 芯片 (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-macos-x64.dmg)
+
+[发布说明与校验文件](https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/v0.1.0-desktop-preview.033863d38)
+
 [快速开始](docs/guide/quickstart.zh-CN.md) · [安装指南](docs/guide/install.zh-CN.md) · [架构](#architecture) · [写一个插件](#写一个插件) · [体验示例](docs/guide/demo.zh-CN.md) · [黑客松项目](docs/community/hackathons/README.zh-CN.md) · [完整文档](docs/README.zh-CN.md)
 
 开发者预览（pre-alpha） · [源码构建](#从源码开始) · [Apache-2.0](LICENSE)
@@ -68,7 +74,7 @@ AGH 是面向 Forward Deployed Engineering（FDE）的开源智能体框架：�
 
 为了帮你选对试用方式，先说清楚它不是什么：
 
-- **不是托管服务。** AGH 是开发者预览版，需要从源码构建，在你自己的环境中运行。
+- **不是托管服务。** AGH 是开发者预览版，支持桌面端安装包与源码构建，在你自己的环境中运行。
 - **不是任意插件代码的沙箱。** 普通后端插件作为受信代码在进程内运行；审批与命令沙箱作用于相应的受支持执行路径。详见[安全与信任](docs/guide/security.zh-CN.md)。
 - **不是经过认证的设备驱动。** MHS 是 AGH 自己的设备协议，独立于 MCP。实时控制与物理安全仍由设备控制器负责。
 - **还没有定型。** API、配置与插件接口仍在演进，可能出现破坏兼容性的变更。
@@ -258,14 +264,14 @@ AGH 当前为开发者预览。
 | 命令沙箱与执行约束 | 取决于平台 |
 | 平台 | macOS 与 Linux 有持续维护的检查；Windows 尚未完成端到端验证 |
 
-**接下来：** 接入 MHS 插件、完成 Windows 端到端验证、发布公开安装包。
+**接下来：** 接入 MHS 插件、完成 Windows 端到端验证、发布公开软件包。
 
 恢复不承诺外部副作用恰好执行一次，普通插件 JavaScript 也不被隔离。详见[支持范围与已知限制](docs/reference/limitations.zh-CN.md)、[验证与复现](docs/maintainers/verification.zh-CN.md)与[网络部署](docs/guide/deployment.zh-CN.md)。
 
 ## 常见问题
 
 **能用于生产环境吗？**
-暂时还不能。AGH 是开发者预览版，没有公开的包发布、安装程序或升级承诺。部署、审计与隔离要求需要在你自己的环境中验证。
+暂时还不能。AGH 是开发者预览版，已提供 macOS 与 Windows 桌面端安装包，暂未承诺生产环境支持与升级兼容性。部署、审计与隔离要求需要在你自己的环境中验证。
 
 **旧版的会话和设置能带过来吗？**
 不能。本版本从全新的 home 开始，见[新产品与旧环境](#新产品与旧环境)。

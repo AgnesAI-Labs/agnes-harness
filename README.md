@@ -19,6 +19,12 @@ For deployments with cloud connection support, see the [cloud workbench integrat
 <img src="https://img.shields.io/badge/node-%E2%89%A5%2024.10-339933" alt="Node.js 24.10 or later" />
 <img src="https://img.shields.io/badge/checks-macOS%20%C2%B7%20Linux-3b8fff" alt="Maintained checks: macOS and Linux" />
 
+**Desktop downloads (v0.1.0 preview)**
+
+[Windows x64 (.exe)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-windows-x64-setup.exe) · [macOS Apple silicon (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-macos-arm64.dmg) · [macOS Intel (.dmg)](https://github.com/AgnesAI-Labs/agnes-harness/releases/download/v0.1.0-desktop-preview.033863d38/Agnes-Harness-0.1.0-033863d38-macos-x64.dmg)
+
+[Release notes and checksums](https://github.com/AgnesAI-Labs/agnes-harness/releases/tag/v0.1.0-desktop-preview.033863d38)
+
 [Quickstart](docs/guide/quickstart.md) · [Installation](docs/guide/install.md) · [Architecture](#architecture) · [Write a plugin](#write-a-plugin) · [Try the examples](docs/guide/demo.md) · [Hackathon projects](docs/community/hackathons/README.md) · [Documentation](docs/README.md)
 
 Developer preview (pre-alpha) · [Source build](#run-from-source) · [Apache-2.0](LICENSE)
@@ -68,7 +74,7 @@ AGH is an open-source agent harness built for Forward Deployed Engineering (FDE)
 
 What it is not, so you can choose the right trial:
 
-- **Not a hosted service.** AGH is a developer preview that you build from source and run in your own environment.
+- **Not a hosted service.** AGH is a developer preview that runs in your own environment, with desktop installers and a source build option.
 - **Not a sandbox for arbitrary plugin code.** Ordinary backend plugins run as trusted in-process code; approvals and the command sandbox apply to the supported execution paths. See [security and trust](docs/guide/security.md).
 - **Not a certified device driver.** MHS is AGH's own device protocol, independent of MCP. Device controllers keep real-time control and physical safety.
 - **Not finished.** APIs, configuration and plugin interfaces are evolving and may change.
@@ -265,7 +271,7 @@ External effects are never promised exactly once, and ordinary plugin JavaScript
 ## FAQ
 
 **Can I use AGH in production?**
-Not yet. AGH is a developer preview without a public package release, installer or upgrade commitment. Validate deployment, audit and isolation requirements in your own environment.
+Not yet. AGH is a developer preview with macOS and Windows desktop installers, without a production or upgrade commitment. Validate deployment, audit and isolation requirements in your own environment.
 
 **Will my old sessions and settings carry over?**
 No. This release starts from a fresh home; see [New product and old environments](#new-product-and-old-environments).
