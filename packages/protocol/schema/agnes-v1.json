@@ -2144,6 +2144,56 @@
         }
       }
     },
+    "SessionWorkspaceChangeSummaryParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "mode"],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "mode": { "enum": ["count", "marks"] }
+      }
+    },
+    "SessionWorkspaceChangeSummaryResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded"],
+          "properties": {
+            "mode": { "const": "count" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "count", "truncated", "unrecorded", "files"],
+          "properties": {
+            "mode": { "const": "marks" },
+            "count": { "type": "integer", "minimum": 0, "maximum": 50 },
+            "truncated": { "type": "boolean" },
+            "unrecorded": { "type": "boolean" },
+            "files": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "kind"],
+                "properties": {
+                  "path": { "type": "string", "maxLength": 4096 },
+                  "kind": { "enum": ["added", "modified"] },
+                  "added": { "type": "integer", "minimum": 0 },
+                  "removed": { "type": "integer", "minimum": 0 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "ApprovalGrantListParams": {
       "type": "object",
       "additionalProperties": false,

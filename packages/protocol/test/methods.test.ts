@@ -6,6 +6,8 @@ import {
   fromAcpPrompt,
   METHOD_TIERS,
   METHODS,
+  type SessionWorkspaceChangeSummaryParams,
+  type SessionWorkspaceChangeSummaryResult,
   toAcpPrompt,
   UI_PROJECTION_MAX_BYTES,
   type ValidationError,
@@ -406,6 +408,7 @@ describe('methods (I1 set)', () => {
         '_agnes/v1/session.workspace.read',
         '_agnes/v1/session.workspace.readIfChanged',
         '_agnes/v1/session.workspace.changes',
+        '_agnes/v1/session.workspace.changeSummary',
         '_agnes/v1/session.undo.preview',
         '_agnes/v1/session.undo',
         '_agnes/v1/sessionSelection.defaults.get',
@@ -467,6 +470,11 @@ describe('methods (I1 set)', () => {
       kind: 'request',
       direction: 'c2s',
     })
+    expect(METHOD_TIERS['_agnes/v1/session.workspace.changeSummary']).toBe('client')
+    expect(METHODS['_agnes/v1/session.workspace.changeSummary']).toMatchObject({
+      kind: 'request',
+      direction: 'c2s',
+    })
     expect(METHODS['_agnes/v1/session.integrity']).toMatchObject({ kind: 'request', direction: 'c2s' })
     expect(METHODS['_agnes/v1/session.loading']).toMatchObject({ kind: 'notification', direction: 's2c' })
     expect(METHODS['_agnes/v1/session.loadingCancel']).toMatchObject({
@@ -479,6 +487,30 @@ describe('methods (I1 set)', () => {
 
   it('keeps unknown method names outside the closed method table', () => {
     expect(Object.hasOwn(METHODS, '_agnes/v1/not-a-method')).toBe(false)
+  })
+
+  it('keeps summary variants exclusive and the original workspace changes contract strict', () => {
+    const summary = '_agnes/v1/session.workspace.changeSummary'
+    const changes = '_agnes/v1/session.workspace.changes'
+    const params = { sessionId: 's', mode: 'count' } satisfies SessionWorkspaceChangeSummaryParams
+    const count = {
+      mode: 'count',
+      count: 0,
+      truncated: false,
+      unrecorded: true,
+    } satisfies SessionWorkspaceChangeSummaryResult
+    const marks = {
+      ...count,
+      mode: 'marks',
+      count: 1,
+      files: [{ path: 'report.md', kind: 'modified', added: 0 }],
+    } satisfies SessionWorkspaceChangeSummaryResult
+    expect(validateMethod(changes, 'params', { sessionId: params.sessionId }).ok).toBe(true)
+    expect(validateMethod(changes, 'params', params).ok).toBe(false)
+    expect(validateMethod(summary, 'params', params).ok).toBe(true)
+    for (const result of [count, { ...marks, count: 0, files: [] }, marks])
+      expect(validateMethod(summary, 'result', result).ok).toBe(true)
+    for (const result of [count, marks]) expect(validateMethod(changes, 'result', result).ok).toBe(false)
   })
 
   it('keeps the conditional result variants exclusive and preserves the ordinary file contract', () => {

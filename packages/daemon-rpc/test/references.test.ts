@@ -959,6 +959,49 @@ it.each(['list', 'read'] as const)(
   },
 )
 
+it('refuses workspace summaries before dispatch and keeps ordinary changes available', async () => {
+  const f = workspaceReadRpc()
+  const old = f.connect()
+  const current = f.connect()
+  const method = '_agnes/v1/session.workspace.changeSummary'
+  const summaryCapability = ['result', 'agentCapabilities', '_meta', META_KEY, 'workspaceChangeSummary']
+  const params = { sessionId: 'one', mode: 'marks' }
+  const request = (ep: LocalEndpoint, input: object = params) =>
+    ep.handle({ jsonrpc: '2.0', id: 100, method, params: input })
+  f.owned.set('one', 'owner')
+  try {
+    await expect(request(old)).resolves.toMatchObject({
+      error: { message: 'INVALID_REQUEST', data: { code: 'NOT_INITIALIZED' } },
+    })
+    expect(await f.initialize(old)).not.toHaveProperty(summaryCapability)
+    f.worker.binding = Symbol()
+    f.worker.methods = workspaceMethods
+    const remote = f.remote('one', f.worker.binding)
+    const initialized = await f.initialize(current, {
+      _meta: { [META_KEY]: { workspaceChangeSummary: true } },
+    })
+    expect(initialized).toHaveProperty(capability, workspaceMethods)
+    expect(initialized).toHaveProperty(conditionalCapability, true)
+    expect(initialized).not.toHaveProperty(summaryCapability)
+    for (const ep of [old, current]) {
+      expect(sessionMethods(await f.list(ep))).not.toContain(method)
+      await expect(request(ep)).resolves.toMatchObject({
+        error: {
+          message: 'SEMANTIC_REJECTED',
+          data: { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' },
+        },
+      })
+    }
+    await expect(request(current, { ...params, path: 'report.md' })).resolves.toMatchObject({
+      error: { message: 'INVALID_PARAMS' },
+    })
+    expect(remote.workspaceChanges).not.toHaveBeenCalled()
+    await expect(f.changes(old, 'one', {})).resolves.toHaveProperty('result', changes())
+  } finally {
+    await f.close()
+  }
+})
+
 it('advertises conditional reads only on connections initialized with the current ordinary read worker', async () => {
   const f = workspaceReadRpc()
   const early = f.connect()

@@ -172,6 +172,7 @@ export type MethodName =
   | '_agnes/v1/session.workspace.read'
   | '_agnes/v1/session.workspace.readIfChanged'
   | '_agnes/v1/session.workspace.changes'
+  | '_agnes/v1/session.workspace.changeSummary'
   | '_agnes/v1/session.undo.preview'
   | '_agnes/v1/session.undo'
   | '_agnes/v1/session.readToolDetail'
@@ -460,6 +461,10 @@ export const METHODS: Record<MethodName, MethodSpec> = {
   '_agnes/v1/session.workspace.changes': clientRequest(
     A.SessionWorkspaceChangesParams,
     A.SessionWorkspaceChangesResult,
+  ),
+  '_agnes/v1/session.workspace.changeSummary': clientRequest(
+    A.SessionWorkspaceChangeSummaryParams,
+    A.SessionWorkspaceChangeSummaryResult,
   ),
   '_agnes/v1/session.undo.preview': clientRequest(A.SessionUndoPreviewParams, A.SessionUndoPreviewResult),
   '_agnes/v1/session.undo': clientRequest(A.SessionUndoParams, A.SessionUndoResult),

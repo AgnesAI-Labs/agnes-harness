@@ -1116,6 +1116,7 @@ describe('authenticated session ownership RPC guard', () => {
           params: { sessionId, query: '', includeFolders: true, requestId: 'stranger-reference' },
         },
         { method: '_agnes/v1/session.workspace.changes', params: { sessionId } },
+        { method: '_agnes/v1/session.workspace.changeSummary', params: { sessionId, mode: 'count' } },
         { method: '_agnes/v1/session.workspace.read', params: { sessionId, path: 'report.md' } },
         {
           method: '_agnes/v1/session.workspace.readIfChanged',

@@ -262,6 +262,8 @@ export type {
   SessionVoiceTranscribeResult,
   SessionWorkspaceChange,
   SessionWorkspaceChangeEvidence,
+  SessionWorkspaceChangeSummaryParams,
+  SessionWorkspaceChangeSummaryResult,
   SessionWorkspaceChangesParams,
   SessionWorkspaceChangesResult,
   SessionWorkspaceChangesSelected,

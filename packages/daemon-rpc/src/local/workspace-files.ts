@@ -5,6 +5,7 @@ import {
   type SessionReferenceCancelParams,
   type SessionReferenceSearchCancelableParams,
   type SessionReferenceSearchParams,
+  type SessionWorkspaceChangeSummaryParams,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceReadIfChangedParams,
   type SessionWorkspaceReadIfChangedResult,
@@ -53,6 +54,7 @@ function workspaceFileDispatch(
 
 const ordinaryReadRpc = `_agnes/v1/${workspaceReadMethod}`
 const conditionalReadRpc = `_agnes/v1/${workspaceReadIfChangedMethod}`
+const workspaceChangeSummaryMethod = 'session.workspace.changeSummary'
 const requiredReadFields = ['path', 'revision', 'observedAt', 'size', 'binary', 'truncated']
 
 function requireWorkspaceReadBody(file: SessionWorkspaceReadResult | undefined, method: string) {
@@ -194,6 +196,11 @@ export function registerWorkspaceFiles(
     return session.workspaceChanges
       ? session.workspaceChanges(input)
       : sessionWorkspaceChanges(session, input)
+  })
+  ep.register(`_agnes/v1/${workspaceChangeSummaryMethod}`, (params, call) => {
+    const { sessionId } = params as SessionWorkspaceChangeSummaryParams
+    requireOwner(workspaceChangeSummaryMethod, sessionId, call)
+    throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
   })
   for (const method of workspaceFileReadMethods) {
     const { operation, browse } = workspaceReadModes[method]

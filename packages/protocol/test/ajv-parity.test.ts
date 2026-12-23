@@ -731,6 +731,8 @@ const AGNES_DEFS: Record<string, TSchema> = {
   SessionWorkspaceChange: AgnesGen.SessionWorkspaceChange,
   SessionWorkspaceChangeEvidence: AgnesGen.SessionWorkspaceChangeEvidence,
   SessionWorkspaceChangesSelected: AgnesGen.SessionWorkspaceChangesSelected,
+  SessionWorkspaceChangeSummaryParams: AgnesGen.SessionWorkspaceChangeSummaryParams,
+  SessionWorkspaceChangeSummaryResult: AgnesGen.SessionWorkspaceChangeSummaryResult,
   SessionWorkspaceEntry: AgnesGen.SessionWorkspaceEntry,
   SessionWorkspaceListResult: AgnesGen.SessionWorkspaceListResult,
   SessionWorkspaceReadParams: AgnesGen.SessionWorkspaceReadParams,
@@ -2292,6 +2294,14 @@ const REVIEW_RESULT = {
   unrecorded: false,
   files: [REVIEW_CHANGE],
   selected: REVIEW_SELECTED,
+}
+const CHANGE_MARK = { path: REVIEW_CHANGE.path, kind: REVIEW_CHANGE.kind, removed: 0 }
+const CHANGE_MARKS = {
+  mode: 'marks',
+  count: 50,
+  truncated: true,
+  unrecorded: true,
+  files: Array.from({ length: 50 }, (_, index) => ({ ...CHANGE_MARK, path: `src/${index}.ts` })),
 }
 
 const providerRow = {
@@ -4206,6 +4216,44 @@ const AGNES_SAMPLES: Record<string, Sample> = {
       { ...REVIEW_RESULT, unrecorded: 'false' },
     ],
     note: 'bounded review projection and coverage',
+  },
+  SessionWorkspaceChangeSummaryParams: {
+    valid: { sessionId: 's', mode: 'marks' },
+    invalid: [
+      { sessionId: 's' },
+      { mode: 'marks' },
+      { sessionId: '', mode: 'count' },
+      { sessionId: rep(513), mode: 'count' },
+      { sessionId: 's', mode: 'full' },
+      { sessionId: 's', mode: 'marks', scope: 'session' },
+      { sessionId: 's', mode: 'marks', path: 'src/a.ts' },
+      { sessionId: 's', mode: 'marks', expectedRevision: REVIEW_REVISION },
+    ],
+    note: 'session-wide summary with a required closed mode',
+  },
+  SessionWorkspaceChangeSummaryResult: {
+    valid: CHANGE_MARKS,
+    invalid: [
+      { ...CHANGE_MARKS, mode: 'count' },
+      { mode: 'marks', count: 0, truncated: false, unrecorded: true },
+      { mode: 'count', count: 0, truncated: false },
+      { mode: 'count', count: -1, truncated: false, unrecorded: false },
+      { ...CHANGE_MARKS, count: 51 },
+      { ...CHANGE_MARKS, count: 0.5 },
+      { ...CHANGE_MARKS, unrecorded: null },
+      { ...CHANGE_MARKS, truncated: 'true' },
+      { ...CHANGE_MARKS, selected: REVIEW_SELECTED },
+      { ...CHANGE_MARKS, files: [...CHANGE_MARKS.files, CHANGE_MARK] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, path: rep(4097) }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, kind: 'deleted' }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, added: null }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, removed: -1 }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, removed: 1.5 }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, text: 'body' }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, diff: '+ line' }] },
+      { ...CHANGE_MARKS, count: 1, files: [{ ...CHANGE_MARK, effects: [] }] },
+    ],
+    note: 'bounded and exclusive result variants with closed file marks',
   },
   SessionWorkspaceListParams: {
     valid: { sessionId: 's', path: 'src' },
@@ -11088,6 +11136,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'SessionWorkspaceChangesParams',
     result: 'SessionWorkspaceChangesResult',
   },
+  '_agnes/v1/session.workspace.changeSummary': {
+    fileId: AGNES_ID,
+    params: 'SessionWorkspaceChangeSummaryParams',
+    result: 'SessionWorkspaceChangeSummaryResult',
+  },
   '_agnes/v1/session.workspace.list': {
     fileId: AGNES_ID,
     params: 'SessionWorkspaceListParams',
@@ -12584,6 +12637,7 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/session.undo.preview': AGNES_SAMPLES.SessionUndoPreviewParams as Sample,
   '_agnes/v1/session.undo': AGNES_SAMPLES.SessionUndoParams as Sample,
   '_agnes/v1/session.workspace.changes': AGNES_SAMPLES.SessionWorkspaceChangesParams as Sample,
+  '_agnes/v1/session.workspace.changeSummary': AGNES_SAMPLES.SessionWorkspaceChangeSummaryParams as Sample,
   '_agnes/v1/session.workspace.list': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListParams as Sample,
   '_agnes/v1/session.workspace.read': AGNES_SAMPLES.SessionWorkspaceReadParams as Sample,
@@ -13504,6 +13558,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/session.undo.preview': AGNES_SAMPLES.SessionUndoPreviewResult as Sample,
   '_agnes/v1/session.undo': AGNES_SAMPLES.SessionUndoResult as Sample,
   '_agnes/v1/session.workspace.changes': AGNES_SAMPLES.SessionWorkspaceChangesResult as Sample,
+  '_agnes/v1/session.workspace.changeSummary': AGNES_SAMPLES.SessionWorkspaceChangeSummaryResult as Sample,
   '_agnes/v1/session.workspace.list': AGNES_SAMPLES.SessionWorkspaceListResult as Sample,
   '_agnes/v1/session.workspace.browse': AGNES_SAMPLES.SessionWorkspaceListResult as Sample,
   '_agnes/v1/session.references.search': AGNES_SAMPLES.SessionReferenceSearchResult as Sample,

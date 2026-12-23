@@ -118,6 +118,8 @@ Older servers may refuse this additive action; clients must not emulate it with 
 
 `_agnes/v1/session.workspace.readIfChanged` is reserved for clients that negotiate conditional file reads separately at `initialize`.
 
+`_agnes/v1/session.workspace.changeSummary` reserves a separate `initialize` capability. Current runtimes refuse the method. See the [workspace change summary contract](api.md#workspace-change-summary-contract).
+
 - `_agnes/v1/session.runtime`
 - `_agnes/v1/session.tools`
 - `_agnes/v1/session.integrity`
@@ -131,6 +133,7 @@ Older servers may refuse this additive action; clients must not emulate it with 
 - `_agnes/v1/session.workspace.read`
 - `_agnes/v1/session.workspace.readIfChanged`
 - `_agnes/v1/session.workspace.changes`
+- `_agnes/v1/session.workspace.changeSummary`
 - `_agnes/v1/session.read.cancel`
 - `_agnes/v1/session.undo.preview`
 - `_agnes/v1/session.undo`

@@ -188,6 +188,16 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 只有在同一权限对象下，仍持有上次读取返回的同一工作区相对路径、完整文本和强版本时，才使用条件读取。空字符串也是完整文本。对于二进制文件、截断结果、弱版本或缺少本地完整副本的情况，请使用 `Session.workspaceRead(path)`。版本命中时，守护进程向客户端返回的响应省略文件正文。支持紧凑读取的 Worker 也会在发给守护进程的响应中省略正文，并跳过 UTF-8 解码。新旧 Worker 都会从磁盘完整读取文件并复核访问权限。
 
+## 工作区变更摘要契约
+
+`_agnes/v1/session.workspace.changeSummary` 为整个会话的变更摘要预留了独立的协议契约。只有当前连接的 `initialize` 响应通告 `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true` 时，客户端才能选择该方法。该能力独立于 `sessionReadCancellation`。当前守护进程在 `initialize` 中省略此能力，在 `apis.list` 中也不列出该方法。有权限的调用方若发送合法的摘要请求，当前守护进程会返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE`。
+
+`SessionWorkspaceChangeSummaryParams` 只接受 `{ sessionId, mode }`。`sessionId` 为长度 1–512 个字符的字符串，`mode` 为 `count` 或 `marks`。请求覆盖整个会话，拒绝 `scope`、`path` 和 `expectedRevision`。
+
+`SessionWorkspaceChangeSummaryResult` 有两种封闭结构。`count` 模式返回 `{ mode: 'count', count, truncated, unrecorded }`。`marks` 模式返回相同字段，使用 `mode: 'marks'`，并要求提供最多包含 50 个条目的 `files` 数组。每个条目包含 `SessionWorkspaceChange` 的 `path` 和 `kind`，可选的 `added` 和 `removed` 行数均为非负整数。行数不可得时省略字段，行数为零时保留零值。两种模式均返回 0 到 50 之间的整数 `count` 和布尔值 `truncated`、`unrecorded`。`count` 为零时，`unrecorded` 仍可为 `true`。Schema 校验各自的结构。能力接线后，SDK 和守护进程还须复核响应模式与请求一致，且 `marks` 模式下 `count === files.length`。
+
+摘要以无筛选的 `session` 范围 `_agnes/v1/session.workspace.changes` 读取结果为基准，先按原规则授权、排序和截断，再生成摘要，并保留原有的不可读条目处理和两个覆盖标记。详情请求可将选中路径置顶，选中 diff 也可能使结果截去更多条目，因此详情的文件数不能作为会话摘要的计数。初始协商缺少该能力时，客户端可使用普通的无筛选请求。摘要请求一旦发出，遇到拒绝、取消、超时、协商失效、Worker 换代、连接断开或结果不合法时应直接报告，禁止重发。生成的契约目前可用于校验。SDK 行为和摘要响应需要运行时支持。
+
 ## 取消会话读取
 
 `initialize` 可返回 `agentCapabilities._meta['ai.agnes.harness'].sessionReadCancellation`。数组从 `session.workspace.browse`、`session.workspace.list`、`session.workspace.read`、`session.workspace.changes`、`session.projectUIOpening`、`session.projectUIHistory` 和 `session.projectUIPatch` 中列出当前连接的已准入共享会话 Worker 支持取消的方法。已准入的 Worker 代次仍支持数组中任一方法时，守护进程在 `apis.list` 中列出 `_agnes/v1/session.read.cancel`。
