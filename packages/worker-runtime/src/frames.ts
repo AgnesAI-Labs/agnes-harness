@@ -149,6 +149,7 @@ export type WorkerHello = {
   sessionReadCancellation?: readonly ['session.workspace.browse']
   sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
   sessionWorkspaceChangesCancellation?: true
+  sessionUIOpeningCancellation?: true
   token: string
   workerKey: string
   workerGeneration: WorkerGeneration
@@ -208,6 +209,11 @@ export function parseWorkerHello(value: unknown): WorkerHello {
   if (
     Object.hasOwn(hello, 'sessionWorkspaceChangesCancellation') &&
     (hello.sessionWorkspaceChangesCancellation !== true || !Object.hasOwn(hello, 'sessionReadCancellation'))
+  )
+    throw new Error('invalid worker hello')
+  if (
+    Object.hasOwn(hello, 'sessionUIOpeningCancellation') &&
+    (hello.sessionUIOpeningCancellation !== true || !Object.hasOwn(hello, 'sessionReadCancellation'))
   )
     throw new Error('invalid worker hello')
   return { ...hello, workerGeneration: workerGeneration(hello.workerGeneration) } as WorkerHello

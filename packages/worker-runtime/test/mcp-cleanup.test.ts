@@ -331,6 +331,10 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     throw rpcError('CAPABILITY_DENIED')
   })
   const projectUIHistory = vi.fn(async () => ({ cut: 12 }))
+  const projectUIOpening = vi.fn(async (_opts: { surface: string }, _signal?: AbortSignal) => ({
+    cut: 12,
+    nodes: [],
+  }))
   mocks.createHost.mockResolvedValue({
     close: mocks.hostClose,
     extensionRows: { current: () => [] },
@@ -345,6 +349,7 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       d: { log: {}, workspaceInvocation: { run: runWorkspace } },
       latest: () => null,
       projectUIHistory,
+      projectUIOpening,
     }),
   })
   const push = (target: typeof f, ...frames: unknown[]) =>
@@ -366,6 +371,11 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     method: 'projectUIHistory',
     historyCutReader: '00000000-0000-4000-8000-000000000001',
     params: { cut: 12, beforeIndex: 4 },
+  })
+  const openingCommand = (requestId: string) => ({
+    ...readCommand(requestId),
+    method: 'projectUIOpening',
+    params: { surface: 'web' },
   })
   const cancel = (requestId: string) => ({ kind: 'session.read.cancel', requestId, sessionKey: 'session' })
   const cancelledReply = { sessionKey: 'session', error: { data: { code: 'SESSION_READ_CANCELLED' } } }
@@ -393,14 +403,28 @@ it('cancels reads before gate admission and isolates a replacement worker link',
   const blocked = new Promise<void>((resolve) => {
     releaseWriter = resolve
   })
-  const writer = gate.withClosed(() => blocked)
+  let releaseOpening = () => {}
+  const openingResult = new Promise<void>((resolve) => {
+    releaseOpening = resolve
+  })
+  let writer: Promise<void> | undefined
   try {
+    projectUIOpening.mockImplementationOnce(async () => {
+      await openingResult
+      return { cut: 11, nodes: [] }
+    })
+    push(f, openingCommand('active-opening'))
+    await expect.poll(() => projectUIOpening.mock.lastCall?.[1]).toBeInstanceOf(AbortSignal)
+    const activeSignal = projectUIOpening.mock.lastCall?.[1]
+
+    writer = gate.withClosed(() => blocked)
     const queued = [
       ...Array.from({ length: 18 }, (_, index) =>
         readCommand(`queued-${index}`, index % 3 === 0 ? 'read' : 'list', index % 3 === 1),
       ),
       { ...readCommand('queued-changes'), method: 'workspaceChanges', params: {} },
       historyCommand('queued-history'),
+      openingCommand('queued-opening'),
     ]
     push(f, ...queued.flatMap((request) => [request, cancel(request.requestId), cancel(request.requestId)]))
     await expect
@@ -408,8 +432,9 @@ it('cancels reads before gate admission and isolates a replacement worker link',
       .toMatchObject(queued.map(() => [cancelledReply]))
     expect(runWorkspace).not.toHaveBeenCalled()
     expect(projectUIHistory).not.toHaveBeenCalled()
+    expect(projectUIOpening).toHaveBeenCalledOnce()
     expect(gate.isOpen).toBe(false)
-    push(f, readCommand('disconnect', 'read'))
+    push(f, readCommand('disconnect', 'read'), openingCommand('disconnect-opening'))
 
     const replacement = await fixture()
     await runWorker({ ...replacement.env, AGNES_WORKER_GENERATION: '2' }, replacement.io)
@@ -421,6 +446,12 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     await expect
       .poll(() => replies(replacement, 'disconnect'))
       .toMatchObject([{ error: { message: 'CAPABILITY_DENIED' } }])
+    push(replacement, cancel('disconnect-opening'), openingCommand('disconnect-opening'))
+    await expect
+      .poll(() => replies(replacement, 'disconnect-opening'))
+      .toMatchObject([{ result: { cut: 12, nodes: [] } }])
+    expect(projectUIOpening).toHaveBeenLastCalledWith({ surface: 'web' }, expect.any(AbortSignal))
+    const replacementSignal = projectUIOpening.mock.lastCall?.[1]
 
     const replacementGate = enterRead.mock.instances.at(-1) as LocalGate
     for (const fatal of [false, true]) {
@@ -451,12 +482,17 @@ it('cancels reads before gate admission and isolates a replacement worker link',
     }
     f.link.destroy()
     await expect.poll(() => exit.mock.calls).toEqual([[0]])
+    expect(activeSignal?.aborted).toBe(true)
+    expect(replacementSignal?.aborted).toBe(false)
   } finally {
+    releaseOpening()
     releaseWriter()
     await writer
   }
   expect(runWorkspace).toHaveBeenCalledTimes(3)
   expect(replies(f, 'disconnect')).toEqual([])
+  expect(replies(f, 'disconnect-opening')).toEqual([])
+  expect(replies(f, 'active-opening')).toEqual([])
   expect(mocks.sessionClose).toHaveBeenCalledOnce()
 })
 
@@ -489,12 +525,14 @@ it.each(['session', 'service'])(
         'session.workspace.read',
       ])
       expect(hello).toHaveProperty('sessionWorkspaceChangesCancellation', true)
+      expect(hello).toHaveProperty('sessionUIOpeningCancellation', true)
       expect(hello).toHaveProperty('historyCutReader', true)
     } else {
       expect(hello).not.toHaveProperty('sessionReferenceFolders')
       expect(hello).not.toHaveProperty('sessionReadCancellation')
       expect(hello).not.toHaveProperty('sessionReadCancellationAdditional')
       expect(hello).not.toHaveProperty('sessionWorkspaceChangesCancellation')
+      expect(hello).not.toHaveProperty('sessionUIOpeningCancellation')
       expect(hello).not.toHaveProperty('historyCutReader')
     }
   },
@@ -567,23 +605,25 @@ it('rejects browse cancellation capability on service workers', () => {
 
 const browseCapability = { sessionReadCancellation: ['session.workspace.browse'] }
 
-it('accepts the independent changes cancellation flag with only the base browse capability', () => {
-  const hello = { ...sharedHello, ...browseCapability, sessionWorkspaceChangesCancellation: true }
-  expect(parseWorkerHello(hello)).toEqual(hello)
-})
+it.each(['sessionWorkspaceChangesCancellation', 'sessionUIOpeningCancellation'])(
+  'requires the base browse capability on the shared session worker for %s',
+  (capability) => {
+    const hello = { ...sharedHello, ...browseCapability, [capability]: true }
+    expect(parseWorkerHello(hello)).toEqual(hello)
+    for (const invalid of [
+      { ...sharedHello, [capability]: true },
+      { ...hello, workerKind: 'service' },
+      { ...hello, workerKey: 'another-worker' },
+    ])
+      expect(() => parseWorkerHello(invalid)).toThrow()
+  },
+)
 
-it.each([undefined, false, 1, 'true', null, {}])('rejects an invalid changes flag %j', (flag) => {
-  expect(() =>
-    parseWorkerHello({ ...sharedHello, ...browseCapability, sessionWorkspaceChangesCancellation: flag }),
-  ).toThrow('invalid worker hello')
-})
-
-it.each([
-  sharedHello,
-  { ...sharedHello, workerKind: 'service' },
-  { ...sharedHello, ...browseCapability, workerKey: 'another-worker' },
-])('rejects a changes flag outside an eligible shared worker hello $workerKind $workerKey', (hello) => {
-  expect(() => parseWorkerHello({ ...hello, sessionWorkspaceChangesCancellation: true })).toThrow()
+it.each([undefined, false, 1, 'true', null, {}])('rejects malformed changes and opening flags %j', (flag) => {
+  for (const capability of ['sessionWorkspaceChangesCancellation', 'sessionUIOpeningCancellation'])
+    expect(() => parseWorkerHello({ ...sharedHello, ...browseCapability, [capability]: flag })).toThrow(
+      'invalid worker hello',
+    )
 })
 
 it.each([
@@ -602,6 +642,7 @@ it.each([
   { additional: Array(1) },
   { additional: ['session.workspace.browse'] },
   { additional: ['session.workspace.changes'] },
+  { additional: ['session.projectUIOpening'] },
   { additional: ['session.workspace.list', 'session.workspace.list'] },
 ])('rejects additional cancellation capabilities outside the allowlist $additional', ({ additional }) => {
   expect(() =>

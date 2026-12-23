@@ -78,8 +78,27 @@ it('keeps the three-argument history call without wire registration', async () =
   expect(projectUIHistory).toHaveBeenCalledWith(12, 4, {})
 })
 
+it('keeps the one-argument opening call without wire registration', async () => {
+  const projectUIOpening = vi.fn(async () => ({ cut: 12 }))
+  await expect(
+    handleCommand(
+      { projectUIOpening } as unknown as HostSession,
+      {
+        kind: 'command',
+        method: 'projectUIOpening',
+        sessionKey: 'owned',
+        requestId: 'synthetic',
+        ...historyOptIn,
+        params: { surface: 'web', ...historyOptIn, signal: {}, reader: historyReader },
+      },
+      { host: {} as Host, aborts: new Map(), readSignal: new AbortController().signal },
+    ),
+  ).resolves.toEqual({ cut: 12 })
+  expect(projectUIOpening).toHaveBeenCalledExactlyOnceWith({ surface: 'web' })
+})
+
 describe('shared worker: one session’s frame error stays with that session', () => {
-  it('isolates workspace and history read cancellation from peer reads, turns and approvals', async () => {
+  it('isolates workspace and UI read cancellation from peer reads, turns and approvals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wiso-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     const profile = join(root, 'profile.json')
@@ -110,6 +129,13 @@ describe('shared worker: one session’s frame error stays with that session', (
         await heldProjection.wait
       }
       return { cut: 12, nodes: [] }
+    })
+    const projectOpening = vi.fn(async (key: string, opts: { maxNodes: number }, ..._args: unknown[]) => {
+      if (heldProjection?.key === key && opts.maxNodes === 1) {
+        heldProjection.ready()
+        await heldProjection.wait
+      }
+      return { cut: opts.maxNodes, nodes: [] }
     })
     const historyRows = new Map<string, number>()
     const workspace = await realpath(await mkdtemp(join(tmpdir(), 'wiso-workspace-')))
@@ -185,6 +211,8 @@ describe('shared worker: one session’s frame error stays with that session', (
         },
         latest: () => undefined,
         projectUIHistory: (...args: unknown[]) => projectHistory(key, ...args),
+        projectUIOpening: (...args: [opts: { maxNodes: number }, ...unknown[]]) =>
+          projectOpening(key, ...args),
         preset: { name: 'standard' },
         // Session A's turn asks the supervisor for an approval; B's turn just completes.
         run: async () => {
@@ -581,6 +609,81 @@ describe('shared worker: one session’s frame error stays with that session', (
     link.push(Buffer.concat([cancel('history', 'a'), history('history', 'a', historyOptIn)]))
     expect(await replyTo(fromWorker, 'history')).toMatchObject({ result: { cut: 12, nodes: [] } })
 
+    const opening = (requestId: string, sessionKey: string, maxNodes: number, optIn?: boolean) =>
+      encodeFrame({
+        kind: 'command',
+        requestId,
+        sessionKey,
+        method: 'projectUIOpening',
+        ...(optIn === undefined ? {} : { cancellableRead: optIn }),
+        params: {
+          surface: 'web',
+          maxNodes,
+          maxBytes: 16384,
+          ...historyOptIn,
+          signal: {},
+          reader: historyReader,
+        },
+      })
+    const openingOpts = { surface: 'web', maxNodes: 1, maxBytes: 16384 }
+    for (const optIn of [undefined, false]) {
+      const id = `legacy-opening-${optIn}`
+      link.push(Buffer.concat([opening(id, 'a', 1, optIn), cancel(id, 'a')]))
+      expect(await replyTo(fromWorker, id)).toMatchObject({ result: { cut: 1, nodes: [] } })
+      expect(projectOpening).toHaveBeenLastCalledWith('a', openingOpts)
+    }
+
+    const openingReady = deferred()
+    const releaseOpening = deferred()
+    heldProjection = { key: 'a', ready: openingReady.resolve, wait: releaseOpening.promise }
+    try {
+      link.push(opening('opening', 'a', 1, true))
+      await openingReady.promise
+      expect(projectOpening).toHaveBeenLastCalledWith('a', openingOpts, expect.any(AbortSignal))
+      const signal = projectOpening.mock.lastCall?.[2] as AbortSignal
+      link.push(
+        Buffer.concat([
+          cancel('opening', 'b'),
+          cancel(historyReader, 'a'),
+          opening('peer-opening', 'b', 2, true),
+          opening('new-opening', 'a', 3, true),
+        ]),
+      )
+      expect(await replyTo(fromWorker, 'peer-opening')).toMatchObject({ result: { cut: 2, nodes: [] } })
+      expect(await replyTo(fromWorker, 'new-opening')).toMatchObject({ result: { cut: 3, nodes: [] } })
+      expect(signal.aborted).toBe(false)
+      link.push(
+        Buffer.concat([cancel('opening', 'a'), cancel('opening', 'a'), opening('opening', 'a', 4, true)]),
+      )
+      expect(await replyTo(fromWorker, 'opening')).toMatchObject({
+        error: { message: 'Worker operation failed.' },
+      })
+      expect(signal.aborted).toBe(true)
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === 'opening'),
+        1,
+      )
+    } finally {
+      heldProjection = undefined
+      releaseOpening.resolve()
+    }
+    expect(await replyTo(fromWorker, 'opening')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+    projectOpening.mockRejectedValueOnce(rpcError('CAPABILITY_DENIED'))
+    link.push(opening('denied-opening', 'a', 1, true))
+    expect(await replyTo(fromWorker, 'denied-opening')).toMatchObject({
+      error: { data: { code: 'CAPABILITY_DENIED' } },
+    })
+    for (const id of ['opening', 'denied-opening']) {
+      fromWorker.splice(
+        fromWorker.findIndex((frame) => (frame as ReplyFrame).requestId === id),
+        1,
+      )
+      link.push(Buffer.concat([cancel(id, 'a'), opening(id, 'a', 4, true)]))
+      expect(await replyTo(fromWorker, id)).toMatchObject({ result: { cut: 4, nodes: [] } })
+    }
+
     // A reply for A's request that names session B used to exit the whole worker.
     link.push(encodeFrame({ kind: 'reply', requestId: ask.requestId, sessionKey: 'b', result: 'wrong' }))
     await vi.waitFor(() =>
@@ -597,12 +700,16 @@ describe('shared worker: one session’s frame error stays with that session', (
     const beforeClose = deferred()
     const afterClose = deferred()
     const closeProjection = deferred()
+    const closeOpening = deferred()
     heldResult = { ready: beforeClose.resolve, wait: afterClose.promise }
     heldProjection = { key: 'a', ready: closeProjection.resolve, wait: afterClose.promise }
     try {
       link.push(changes('close-read', 'a'))
       link.push(history('close-history', 'a', historyOptIn))
       await Promise.all([beforeClose.promise, closeProjection.promise])
+      heldProjection = { key: 'a', ready: closeOpening.resolve, wait: afterClose.promise }
+      link.push(opening('close-opening', 'a', 1, true))
+      await closeOpening.promise
       link.push(encodeFrame({ kind: 'session.close', requestId: 'close-a', sessionKey: 'a', reason: 'test' }))
       expect(await replyTo(fromWorker, 'close-a')).toMatchObject({ result: {} })
     } finally {
@@ -614,6 +721,9 @@ describe('shared worker: one session’s frame error stays with that session', (
       error: { data: { code: 'SESSION_READ_CANCELLED' } },
     })
     expect(await replyTo(fromWorker, 'close-history')).toMatchObject({
+      error: { data: { code: 'SESSION_READ_CANCELLED' } },
+    })
+    expect(await replyTo(fromWorker, 'close-opening')).toMatchObject({
       error: { data: { code: 'SESSION_READ_CANCELLED' } },
     })
     expect(exit).not.toHaveBeenCalled()

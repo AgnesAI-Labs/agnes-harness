@@ -42,6 +42,7 @@ import { sessionServiceCommand } from './service-commands.js'
 import { auditSessionHistory } from './session-integrity.js'
 import { SIDE_CALL_COMMANDS, workerSideCall } from './side-question.js'
 import { refreshSkills } from './skills-refresh.js'
+import { projectSessionOpening } from './ui-opening-read-access.js'
 import { sessionWorkspaceChanges } from './workspace-changes.js'
 import { sessionWorkspaceFiles } from './workspace-files.js'
 import { sessionUndo, sessionUndoPreview } from './workspace-undo.js'
@@ -538,11 +539,7 @@ export async function handleCommand(
         (p.surface ? { surface: p.surface } : {}) as never,
       )
     case 'projectUIOpening':
-      return session.projectUIOpening({
-        ...(p.surface ? { surface: p.surface } : {}),
-        ...(p.maxNodes === undefined ? {} : { maxNodes: Number(p.maxNodes) }),
-        ...(p.maxBytes === undefined ? {} : { maxBytes: Number(p.maxBytes) }),
-      } as never)
+      return projectSessionOpening(session, cmd, o.readSignal)
     case 'projectUIHistory':
       return projectSessionHistory(session, cmd, o.readSignal)
     case 'append':

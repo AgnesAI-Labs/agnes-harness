@@ -3,6 +3,7 @@ import { rpcError } from '@agnes/protocol'
 import { admitWorkerCommand } from './commands.js'
 import type { SessionCommandFrame } from './frames.js'
 import { bindHistoryCutReader, parseHistoryCutReader } from './history-read-access.js'
+import { bindUIOpeningRead } from './ui-opening-read-access.js'
 import { waitForWorkspaceGit } from './workspace-git.js'
 
 export const sessionReadCapabilities = {
@@ -10,6 +11,7 @@ export const sessionReadCapabilities = {
   sessionReadCancellation: ['session.workspace.browse'],
   sessionReadCancellationAdditional: ['session.workspace.list', 'session.workspace.read'],
   sessionWorkspaceChangesCancellation: true,
+  sessionUIOpeningCancellation: true,
 } as const
 
 const cancelled = () => rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' })
@@ -26,12 +28,13 @@ export class SessionReadCancellation {
   register(frame: SessionCommandFrame): ReadRegistration | undefined {
     const reader = frame.method === 'projectUIHistory' ? parseHistoryCutReader(frame) : undefined
     if (frame.cancellableRead !== true) return
+    const opening = frame.method === 'projectUIOpening' && Object.hasOwn(frame, 'cancellableRead')
     if (frame.method === 'workspaceFiles') {
       const { operation, browse } = frame.params ?? {}
       const supported =
         operation === 'list' ? typeof browse === 'boolean' : operation === 'read' && browse === false
       if (!supported) return
-    } else if (frame.method !== 'workspaceChanges' && reader === undefined) return
+    } else if (frame.method !== 'workspaceChanges' && reader === undefined && !opening) return
     const { requestId, sessionKey } = frame
     if (
       typeof requestId !== 'string' ||
@@ -44,12 +47,14 @@ export class SessionReadCancellation {
     const entry = { sessionKey, controller: new AbortController() }
     if (this.stopping) entry.controller.abort(cancelled())
     else this.active.set(requestId, entry)
-    const releaseReader =
-      reader === undefined ? undefined : bindHistoryCutReader(frame, reader, entry.controller.signal)
+    const signal = entry.controller.signal
+    let releaseAccess: (() => void) | undefined
+    if (reader !== undefined) releaseAccess = bindHistoryCutReader(frame, reader, signal)
+    else if (opening) releaseAccess = bindUIOpeningRead(frame, signal)
     return {
-      signal: entry.controller.signal,
+      signal,
       release: () => {
-        releaseReader?.()
+        releaseAccess?.()
         if (this.active.get(requestId) === entry) this.active.delete(requestId)
       },
     }
