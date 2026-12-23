@@ -186,15 +186,35 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 要取消 `session.references.searchCancelable` 请求，向 `_agnes/v1/session.references.cancel` 发送 `{ sessionId, requestId }`。守护进程核验取消请求的会话归属，并在同一连接和会话中匹配搜索。每次搜索使用新的 `requestId`。显式取消先于搜索结果时，搜索立即返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_READ_CANCELLED`，无需等待 Worker 结束。普通搜索与设置 `includeFolders: true` 的搜索均适用。取消调用本身返回 `{}`，没有匹配的进行中搜索时也一样。迟到的取消保留先前的结果、拒绝或故障。
 
+## 附加会话时协商工作区读取能力
+
+协议为 `_agnes/v1/session.attach` 定义了这项可选扩展。守护进程通告资格和返回授权，以及 SDK 使用授权，均留待后续实现。使用当前运行时时，仍按下文所述通过普通 `initialize` 协商。
+
+只有同一连接的实际 `initialize` 响应声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceReadOnAttach === true` 时，默认客户端才可在 `SessionAttachParams` 中发送 `workspaceReadOnAttach: true`。服务端仅在初始化时没有已准入的业务 Worker 的情况下声明该标记，为此连接提供一次通过普通附加请求补协商的机会。遇到旧服务端、连接已有 Worker 绑定，或使用自定义及受限权限附加时，客户端省略该字段。附加请求无需等待 Worker 或重新连接，也不改变原握手结果。
+
+成功的 `SessionAttachResult` 仍按普通游标和重放语义返回 `generation`、`lastSeq` 和 `resolvedProfileHash`。客户端未请求补协商或没有可绑定的能力时，服务端省略 `workspaceReadOnAttach`。该字段存在时为非空封闭对象。各字段均可省略，出现时只接受 `true`，表示该次附加获得对应的工作区读取能力及其唯一的取消方法。
+
+| 字段 | 工作区读取 | 取消方法 |
+| --- | --- | --- |
+| `workspaceListBatch` | `_agnes/v1/session.workspace.listBatch` | `session.workspace.list` |
+| `workspaceReadIfChanged` | `_agnes/v1/session.workspace.readIfChanged` | `session.workspace.read` |
+| `workspaceChangeSummary` | `_agnes/v1/session.workspace.changeSummary` | `session.workspace.changes` |
+
+三项能力均通过 `_agnes/v1/session.read.cancel` 取消。该对象拒绝 `null`、`{}`、额外字段和单独的取消方法列表。工作区浏览和 UI 投影不在这项授权范围内。
+
+服务端先暂存授权，在发送响应前同步复核通过后才提交。复核范围包括会话归属、当前会话条目、事件流及订阅选项、会话代次、已准入的 Worker 和原连接。无法授予能力但普通附加可成功时，仍完成订阅。连接固定首个成功协商的 Worker。Worker 换代会撤销授权，若要与替代的 Worker 协商，需建立新连接。每项授权绑定到对应的会话附加，其他会话不能继承。
+
+客户端必须根据记录的 `initialize` 响应，确认对应的请求曾显式选择补协商，且连接、会话及附加均仍有效，才可接受授权。拒绝未经请求、形状非法、超出范围或过期的授权。保留原 `InitializeInfo` 作为连接的初始化记录。并发附加、会话切换、事件流溢出、请求被拒绝或断线时，过期回复和进行中的读取均不得取得其他附加的授权或触发重发。
+
 ## 工作区目录批量列表契约
 
-`_agnes/v1/session.workspace.listBatch` 为同一会话中的多个目录预留独立的客户端请求。只有当前连接的 `initialize` 响应声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceListBatch === true` 时，客户端才可使用该方法。当前守护进程在初始化响应中省略该能力，也不在 `apis.list` 中列出该方法。守护进程沿用普通列表的会话归属检查，然后以 `SEMANTIC_REJECTED` 拒绝合法的批量请求，`data.code` 为 `SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE`。普通的 `_agnes/v1/session.workspace.list` 仍可使用。
+`_agnes/v1/session.workspace.listBatch` 一次列出同一会话中的多个目录。普通 `initialize` 协商时，如果已准入的共享会话 Worker 支持目录批次和 `session.workspace.list` 取消方法，守护进程会声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceListBatch === true`。该绑定仍有效时，守护进程在此连接的 `apis.list` 中列出批量方法。守护进程沿用普通列表的会话归属检查，然后以 `SEMANTIC_REJECTED` 拒绝缺少对应协商的合法批量请求，`data.code` 为 `SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE`。发送前已知缺少该能力时，使用普通 `_agnes/v1/session.workspace.list`。连接协商成功后，Web 工作台在当前有效的 SDK 附加中合并目录请求。
 
-`SessionWorkspaceListBatchParams` 只接受 `{ sessionId, items }`，会话 ID 长度为 1–512 个字符，`items` 包含一至四项。每项只接受且必须提供 `{ path, requestId }`。`path` 是相对于工作区的规范路径，使用 `/` 分隔，最长 4096 个字符。根目录使用 `''`。绝对路径、盘符前缀、反斜杠、NUL，以及空路径段、`.` 或 `..` 路径段均无效。`requestId` 沿用 `SessionReadCancelParams` 的规则，长度为 1–128 个字符。路径和请求 ID 在批次内分别唯一。JSON-RPC 请求信封带有 `_meta['ai.agnes.harness'].readRequestId` 时，请求无效。`sessionReadCancellation` 的通告列表沿用原有条目。逐项 `session.read.cancel` 和 Git 状态共享需通过运行时集成实现。
+`SessionWorkspaceListBatchParams` 只接受 `{ sessionId, items }`，会话 ID 长度为 1–512 个字符，`items` 包含一至四项。每项只接受且必须提供 `{ path, requestId }`。`path` 是相对于工作区的规范路径，使用 `/` 分隔，最长 4096 个字符。根目录使用 `''`。绝对路径、盘符前缀、反斜杠、NUL，以及空路径段、`.` 或 `..` 路径段均无效。`requestId` 沿用 `SessionReadCancelParams` 的规则，长度为 1–128 个字符。路径和请求 ID 在批次内分别唯一。JSON-RPC 请求信封带有 `_meta['ai.agnes.harness'].readRequestId` 时，请求无效。向 `_agnes/v1/session.read.cancel` 发送该项的 `sessionId` 和 `requestId`，可单独取消该项。取消在响应发出前生效时，该项返回 `SESSION_READ_CANCELLED`。需要 Git 状态时，Worker 在整个批次中共用一次 Git 状态读取。
 
 `SessionWorkspaceListBatchResult` 只接受 `{ items }`，包含一至四项。每项为 `{ index, result }` 或 `{ index, error }`。`result` 沿用 `SessionWorkspaceListResult`，`error` 为 `WORKSPACE_PATH_DENIED`、`WORKSPACE_PATH_INVALID`、`WORKSPACE_PATH_NOT_FOUND` 或 `SESSION_READ_CANCELLED`。两种结构互斥，均拒绝额外字段。`index` 为 0 至 3 的整数。
 
-运行时须分别核验路径和请求 ID 的唯一性，并沿用普通列表的会话和工作区访问规则。响应须按请求顺序逐项返回，条数必须与请求相同，每项 `index` 必须等于从零开始的位置，每个成功结果的 `path` 必须与请求路径一致。运行时最多同时执行四个目录列表操作，每批响应序列化后的 UTF-8 大小上限为 4 MiB（4,194,304 字节）。会话绑定、Worker 绑定或批次的整体授权发生变化时，运行时须拒绝整批。这些请求与响应之间的关系、权限检查和字节上限，须在实现该能力时由业务层核验。
+运行时分别核验路径和请求 ID 的唯一性，并沿用普通列表的会话和工作区访问规则。响应按请求顺序逐项返回，条数与请求相同，每项 `index` 等于从零开始的位置，每个成功结果的 `path` 与请求路径一致。运行时最多同时执行四个目录列表操作，每批响应序列化后的 UTF-8 大小上限为 4 MiB（4,194,304 字节）。会话绑定、Worker 绑定或批次的整体授权发生变化时，运行时拒绝整批。批次一旦发出，遇到拒绝、取消或连接失败时，直接向调用方报告，禁止将批次项作为普通读取重发。
 
 ## 按版本读取工作区文件
 

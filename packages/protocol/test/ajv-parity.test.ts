@@ -3851,20 +3851,49 @@ const AGNES_SAMPLES: Record<string, Sample> = {
     note: 'valid reuses .filter from the attach-ok fixture; invalid are hand-written boundary negatives',
   },
   SessionAttachParams: {
-    valid: attachOk,
+    valid: { ...attachOk, workspaceReadOnAttach: true },
     invalid: [
       attachSeams,
       { ...attachOk, sessionId: rep(513) }, // boundary: maxLength:512
+      ...[false, null, 'true', 1, {}, []].map((workspaceReadOnAttach) => ({
+        ...attachOk,
+        workspaceReadOnAttach,
+      })),
+      { ...attachOk, workspaceReadOnAttach: true, workspaceListBatch: true },
     ],
-    note: 'valid and the first invalid reuse fixtures/methods/i1.jsonl (attach-ok / attach-seams)',
+    note: 'the workspace-read opt-in is optional and accepts only literal true',
   },
   SessionAttachResult: {
-    valid: attachResultOk,
+    valid: {
+      ...attachResultOk,
+      workspaceReadOnAttach: {
+        workspaceListBatch: true,
+        workspaceReadIfChanged: true,
+        workspaceChangeSummary: true,
+      },
+    },
     invalid: [
       { generation: 0, lastSeq: 0, resolvedProfileHash: null }, // boundary: minimum:1
       { generation: 1, lastSeq: -1, resolvedProfileHash: null }, // boundary: minimum:0
+      ...[
+        null,
+        true,
+        [],
+        {},
+        { workspaceListBatch: false },
+        { workspaceReadIfChanged: 'true' },
+        { workspaceChangeSummary: null },
+        { workspaceListBatch: true, workspaceReadIfChanged: false },
+        { workspaceListBatch: true, sessionReadCancellation: ['session.workspace.read'] },
+        { workspaceListBatch: true, 'session.workspace.list': true },
+        { workspaceReadIfChanged: true, 'session.workspace.browse': true },
+        { workspaceChangeSummary: true, 'session.projectUIOpening': true },
+        { workspaceChangeSummary: true, 'session.projectUIHistory': true },
+        { workspaceChangeSummary: true, 'session.projectUIPatch': true },
+      ].map((workspaceReadOnAttach) => ({ ...attachResultOk, workspaceReadOnAttach })),
+      { ...attachResultOk, workspaceListBatch: true },
     ],
-    note: 'valid reuses the attach-result-ok fixture; invalid are hand-written boundary negatives',
+    note: 'the optional offer contains a nonempty subset of the three workspace-read flags',
   },
   SessionCompactParams: {
     valid: { sessionId: 's', commandId: 'compact-1', instructions: 'keep decisions', generation: 1 },
@@ -14076,6 +14105,32 @@ describe('METHODS table: validateMethod ↔ ajv parity per method (params + resu
       })
     }
   }
+})
+
+describe('session.attach workspace read opt-in compatibility', () => {
+  const method = '_agnes/v1/session.attach'
+  const checkParams = ajvDef(AGNES_ID, 'SessionAttachParams')
+  const checkResult = ajvDef(AGNES_ID, 'SessionAttachResult')
+
+  it('accepts the legacy request and reply with no workspace read fields', () => {
+    expect(validateMethod(method, 'params', attachOk).ok).toBe(true)
+    expect(checkParams(attachOk)).toBe(true)
+    expect(validateMethod(method, 'result', attachResultOk).ok).toBe(true)
+    expect(checkResult(attachResultOk)).toBe(true)
+  })
+
+  it.each([
+    { workspaceListBatch: true },
+    { workspaceReadIfChanged: true },
+    { workspaceChangeSummary: true },
+    { workspaceListBatch: true, workspaceReadIfChanged: true },
+    { workspaceListBatch: true, workspaceChangeSummary: true },
+    { workspaceReadIfChanged: true, workspaceChangeSummary: true },
+  ])('accepts the workspace read offer %j', (workspaceReadOnAttach) => {
+    const reply = { ...attachResultOk, workspaceReadOnAttach }
+    expect(validateMethod(method, 'result', reply).ok).toBe(true)
+    expect(checkResult(reply)).toBe(true)
+  })
 })
 
 // ---------------------------------------------------------------------------

@@ -565,6 +565,10 @@
         },
         "filter": {
           "$ref": "#/$defs/AttachFilter"
+        },
+        "workspaceReadOnAttach": {
+          "const": true,
+          "description": "Request workspace read negotiation for this attachment only when initialize advertised ai.agnes.harness.workspaceReadOnAttach."
         }
       }
     },
@@ -583,6 +587,41 @@
         },
         "resolvedProfileHash": {
           "type": ["string", "null"]
+        },
+        "workspaceReadOnAttach": {
+          "description": "Workspace read capabilities granted for this attachment. Omitted unless requested and at least one capability is granted. Each flag implies only its corresponding cancellation method (session.workspace.list, session.workspace.read or session.workspace.changes).",
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceListBatch"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceReadIfChanged"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workspaceChangeSummary"],
+              "properties": {
+                "workspaceListBatch": { "const": true },
+                "workspaceReadIfChanged": { "const": true },
+                "workspaceChangeSummary": { "const": true }
+              }
+            }
+          ]
         }
       }
     },

@@ -1053,16 +1053,25 @@ describe('methods (I1 set)', () => {
     ).toBe(false)
   })
 
-  it('validates attach params and rejects seams', () => {
-    expect(
-      validateMethod('_agnes/v1/session.attach', 'params', {
-        sessionId: 's',
-        cursor: { fromSeq: 0, generation: 1 },
-      }).ok,
-    ).toBe(true)
-    const r = validateMethod('_agnes/v1/session.attach', 'params', { sessionId: 's', seams: {} })
-    expect(r.ok).toBe(false)
-    if (!r.ok) expect(r.errors[0]).toMatchObject({ code: 'UNKNOWN_KEY', key: 'seams' })
+  it('accepts the workspace read opt-in without changing cursor or legacy attach diagnostics', () => {
+    const method = '_agnes/v1/session.attach'
+    const params = { sessionId: 's', cursor: { fromSeq: 0, generation: 1 }, filter: { preview: false } }
+    expect(validateMethod(method, 'params', params).ok).toBe(true)
+    const optedIn = { ...params, workspaceReadOnAttach: true }
+    expect(validateMethod(method, 'params', optedIn).ok).toBe(true)
+    for (const request of [params, optedIn]) {
+      expect(errorsOf(validateMethod(method, 'params', { ...request, seams: {} }))[0]).toMatchObject({
+        code: 'UNKNOWN_KEY',
+        key: 'seams',
+        path: '/seams',
+      })
+      const badCursor = { ...request, cursor: { ...request.cursor, generation: 0 } }
+      expect(errorsOf(validateMethod(method, 'params', badCursor))[0]).toMatchObject({
+        code: 'RANGE',
+        key: 'generation',
+        path: '/cursor/generation',
+      })
+    }
   })
 
   it('validates submit Ack', () => {
