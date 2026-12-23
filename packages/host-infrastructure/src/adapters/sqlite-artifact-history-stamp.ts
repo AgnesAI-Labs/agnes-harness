@@ -23,14 +23,14 @@ function checkAncestry(session: StatementSync, key: string): boolean {
   return false
 }
 
-/** Read a change hint for the inherited scan on this physical connection. */
+/** Sample the ledger version even when just this key's ancestry is invalid. */
 export function sqliteArtifactHistoryMarker(db: DatabaseSync) {
   let version: StatementSync | undefined
   let schema: StatementSync | undefined
   let changes: StatementSync | undefined
   let session: StatementSync | undefined
 
-  return (key: string): string | undefined => {
+  return (key: string): { marker: string; ancestryValid: boolean } | undefined => {
     if (db.isOpen !== true || db.isTransaction !== false || !db.location('main')) return
 
     // Prepare on demand so failure to sample never prevents opening the ledger.
@@ -48,7 +48,7 @@ export function sqliteArtifactHistoryMarker(db: DatabaseSync) {
     // data_version covers peer commits, including edits below the head anywhere in the chain.
     // On this connection, total_changes counts even rolled-back row writes; schema_version covers DDL.
     const before = version.get()?.data_version
-    if (!checkAncestry(session, key)) return
+    const ancestryValid = checkAncestry(session, key)
     const count = changes.get()?.count
     const cookie = schema.get()?.schema_version
     const after = version.get()?.data_version
@@ -58,9 +58,10 @@ export function sqliteArtifactHistoryMarker(db: DatabaseSync) {
       typeof count !== 'bigint' ||
       count < 0n ||
       !isSequence(cookie) ||
+      db.isOpen !== true ||
       db.isTransaction !== false
     )
       return
-    return `${before}:${count}:${cookie}`
+    return { marker: `${before}:${count}:${cookie}`, ancestryValid }
   }
 }

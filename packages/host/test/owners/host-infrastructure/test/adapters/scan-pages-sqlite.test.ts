@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import type { PreparedEvent, ScanQuery } from '@agnes/core'
 import { SCAN_PAGE_MAX, scanAll, scanPages } from '@agnes/host'
 import { daemonArtifactHistoryStamp } from '@agnes/host/internal/daemon-artifact-history-stamp'
@@ -74,6 +75,9 @@ describe('scan paging over the SQLite adapter', () => {
     const stamp = () => daemonArtifactHistoryStamp(s, 'child')
     const first = stamp()
     expect(typeof first).toBe('symbol')
+    const firstSibling = daemonArtifactHistoryStamp(s, 'sibling')
+    expect(typeof firstSibling).toBe('symbol')
+    expect(firstSibling).not.toBe(first)
     expect(stamp()).toBe(first)
     expect(daemonArtifactHistoryStamp(new Proxy(s, {}), 'child')).toBeUndefined()
     expect(daemonArtifactHistoryStamp({ ...s }, 'child')).toBeUndefined()
@@ -92,7 +96,11 @@ describe('scan paging over the SQLite adapter', () => {
     const sibling = daemonArtifactHistoryStamp(s, 'sibling')
     expect(typeof sibling).toBe('symbol')
     expect(sibling).not.toBe(restored)
+    expect(sibling).not.toBe(firstSibling)
+    expect(stamp()).toBe(restored)
     expect(daemonArtifactHistoryStamp(s, 'missing')).toBeUndefined()
+    expect(stamp()).toBe(restored)
+    expect(daemonArtifactHistoryStamp(s, 'sibling')).toBe(sibling)
 
     const sameFile = createSqliteStorage({ file: s.file })
     const other = createSqliteStorage({ file: join(dir, 'other.db'), tablesDir: join(dir, 'other-tables') })
@@ -116,5 +124,60 @@ describe('scan paging over the SQLite adapter', () => {
     } finally {
       await Promise.all([sameFile.close(), other.close(), memory.close()])
     }
+  })
+
+  it('keeps valid artifact history stamps across a stable invalid ancestor and renews them after edits', async () => {
+    await s.open('parent', { writerRunId: 'r1', ttlMs: 60_000 })
+    await seed('parent', 'r1', 1, () => 'user/message')
+    await s.createChild('parent', 1, 'sibling')
+    await s.createChild('parent', 1, 'branch')
+    await s.createChild('branch', 1, 'child')
+    const stamp = (key: string) => daemonArtifactHistoryStamp(s, key)
+    const firstChild = stamp('child')
+    const firstSibling = stamp('sibling')
+    expect(typeof firstChild).toBe('symbol')
+    expect(typeof firstSibling).toBe('symbol')
+
+    using peer = new DatabaseSync(s.file)
+    const boundary = peer.prepare("UPDATE sessions SET boundary_seq = ? WHERE session_key = 'branch'")
+    boundary.run(2)
+    expect(stamp('child')).toBeUndefined()
+    const sibling = stamp('sibling')
+    expect(typeof sibling).toBe('symbol')
+    expect(sibling).not.toBe(firstSibling)
+    expect(stamp('child')).toBeUndefined()
+    expect(stamp('sibling')).toBe(sibling)
+
+    boundary.run(1)
+    const restored = stamp('child')
+    expect(typeof restored).toBe('symbol')
+    expect(restored).not.toBe(firstChild)
+    expect(stamp('sibling')).not.toBe(sibling)
+  })
+
+  it.for([
+    { bound: 'count', keys: Array.from({ length: 257 }, (_, index) => `child-${index}`) },
+    { bound: 'bytes', keys: ['a', 'b', 'c'].map((prefix) => prefix + '界'.repeat(10_000)) },
+  ])('keeps admitted artifact history stamps at the $bound limit', async ({ keys }) => {
+    await s.open('parent', { writerRunId: 'r1', ttlMs: 60_000 })
+    await seed('parent', 'r1', 1, () => 'user/message')
+    for (const key of keys) await s.createChild('parent', 1, key)
+
+    const stamp = (key: string) => daemonArtifactHistoryStamp(s, key)
+    const admitted = keys.slice(0, -1)
+    const overflow = keys.at(-1)
+    const first = admitted[0]
+    if (overflow === undefined || first === undefined) throw new Error('missing synthetic child keys')
+    const original = admitted.map(stamp)
+    expect(original.every((value) => typeof value === 'symbol')).toBe(true)
+    expect(new Set(original).size).toBe(admitted.length)
+    expect(stamp(overflow)).toBeUndefined()
+    expect(admitted.map(stamp)).toEqual(original)
+
+    await seed('parent', 'r1', 1, () => 'user/message')
+    expect(typeof stamp(overflow)).toBe('symbol')
+    const renewed = stamp(first)
+    expect(typeof renewed).toBe('symbol')
+    expect(renewed).not.toBe(original[0])
   })
 })

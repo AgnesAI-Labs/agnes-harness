@@ -9,6 +9,9 @@ import { sqliteArtifactHistoryMarker } from './sqlite-artifact-history-stamp.js'
 import type { sqliteHistoryReadMarker } from './sqlite-history-read-stamp.js'
 import type { SqliteStorage, TableStore } from './storage-sqlite.js'
 
+const MAX_ARTIFACT_STAMP_KEYS = 256
+const MAX_ARTIFACT_STAMP_KEY_BYTES = 64 * 1024
+
 function corrupt(error: unknown) {
   const code = (error as { errcode?: number } | null)?.errcode
   return code !== undefined && [11, 26].includes(code & 255)
@@ -272,7 +275,7 @@ export function recoverableLedger(
   let readHistoryMarker: ReturnType<typeof sqliteHistoryReadMarker> | undefined
   let historyStamp: { marker: string; stamp: symbol } | undefined
   let readArtifactMarker: ReturnType<typeof sqliteArtifactHistoryMarker> | undefined
-  let artifactStamp: { childKey: string; marker: string; stamp: symbol } | undefined
+  let artifactStamps: { marker: string; keys: Map<string, symbol>; keyBytes: number } | undefined
   const path = file === ':memory:' ? file : canonicalFile(file)
   let generation = 0
   let tail = Promise.resolve()
@@ -294,7 +297,7 @@ export function recoverableLedger(
       readHistoryMarker = undefined
       historyStamp = undefined
       readArtifactMarker = undefined
-      artifactStamp = undefined
+      artifactStamps = undefined
       generation++
       memoryLost = file === ':memory:'
       retirement = retireConnection(db, file, error)
@@ -406,7 +409,7 @@ export function recoverableLedger(
       readHistoryMarker = undefined
       historyStamp = undefined
       readArtifactMarker = undefined
-      artifactStamp = undefined
+      artifactStamps = undefined
       if (closePromise) return closePromise
       closePromise = Promise.allSettled([
         closeOwned(),
@@ -427,17 +430,33 @@ export function recoverableLedger(
     try {
       if (readMarker && Object.getOwnPropertyDescriptor(storage, 'scan')?.value === originalScan) {
         assertCaptureComplete(path)
-        const marker = readMarker(childKey)
-        if (marker !== undefined && readMarker === readArtifactMarker) {
-          if (artifactStamp?.childKey !== childKey || artifactStamp.marker !== marker)
-            artifactStamp = { childKey, marker, stamp: Symbol() }
-          return artifactStamp.stamp
+        const sample = readMarker(childKey)
+        if (sample && readMarker === readArtifactMarker) {
+          const { marker, ancestryValid } = sample
+          if (artifactStamps?.marker !== marker) artifactStamps = undefined
+          if (!ancestryValid) {
+            if (artifactStamps?.keys.delete(childKey)) artifactStamps.keyBytes -= Buffer.byteLength(childKey)
+            return
+          }
+          artifactStamps ??= { marker, keys: new Map(), keyBytes: 0 }
+          const { keys, keyBytes } = artifactStamps
+          const existing = keys.get(childKey)
+          if (existing !== undefined) return existing
+
+          // Leave admitted stamps valid for in-flight reads when the cache fills.
+          if (keys.size >= MAX_ARTIFACT_STAMP_KEYS) return
+          const bytes = Buffer.byteLength(childKey)
+          if (bytes > MAX_ARTIFACT_STAMP_KEY_BYTES - keyBytes) return
+          const stamp = Symbol()
+          keys.set(childKey, stamp)
+          artifactStamps.keyBytes += bytes
+          return stamp
         }
       }
     } catch {
       // Normal operations own errors, recovery and forensic capture.
     }
-    artifactStamp = undefined
+    artifactStamps = undefined
   }
   return { storage, artifactHistoryStamp }
 }
