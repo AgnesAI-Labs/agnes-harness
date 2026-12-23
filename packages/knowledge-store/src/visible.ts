@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { SearchFilter } from '@agnes/lexical-search'
 import type { ClaimRow } from './claims.js'
 import type { ClaimView, Uncitable } from './types.js'
@@ -65,25 +65,73 @@ export type AnchoredClaim = ClaimRow & {
 const anchoredSql = `SELECT k.*, v.source_id, v.effective_at, v.valid_to AS version_valid_to, v.trust
   FROM kb_claims k JOIN kb_versions v ON v.id = k.version_id JOIN kb_sources s ON s.id = v.source_id
   WHERE (k.principal IS NULL OR k.principal = ?) AND (s.principal IS NULL OR s.principal = ?) AND k.valid_from <= ?`
+const conflictSql = `${anchoredSql} AND k.subject = ?
+  AND (k.valid_to IS NULL OR k.valid_to > ?)
+  AND v.effective_at <= ? AND (v.valid_to IS NULL OR v.valid_to > ?)`
 
-/** Other visible claims on the same subject, citable at `t`, from another source with different text. */
-export function conflictSides(
-  db: DatabaseSync,
-  claim: AnchoredClaim,
-  principal: string,
-  t: number,
-): AnchoredClaim[] {
+const isConflict = (claim: AnchoredClaim, other: AnchoredClaim) =>
+  other.source_id !== claim.source_id && other.text !== claim.text
+
+function hasConflictAt(db: DatabaseSync, claim: AnchoredClaim, principal: string, t: number): boolean {
   return (
     db
-      .prepare(`${anchoredSql} AND k.subject = ? AND k.id <> ? ORDER BY k.id`)
-      .all(principal, principal, t, claim.subject, claim.id) as AnchoredClaim[]
-  ).filter(
-    (other) =>
-      validAt(other.valid_from, other.valid_to, t) &&
-      validAt(other.effective_at, other.version_valid_to, t) &&
-      other.source_id !== claim.source_id &&
-      other.text !== claim.text,
-  )
+      .prepare(`${conflictSql} AND k.id <> ?`)
+      .all(principal, principal, t, claim.subject, t, t, t, claim.id) as AnchoredClaim[]
+  ).some((other) => isConflict(claim, other))
+}
+
+type SubjectClaims = {
+  rows: AnchoredClaim[]
+  texts: Map<string, number>
+  sources: Map<number, { count: number; texts: Map<string, number> }>
+}
+
+type HasConflict = (claim: AnchoredClaim) => boolean
+export type ClaimConflicts = {
+  has: HasConflict
+  sides: (claim: AnchoredClaim) => Iterable<AnchoredClaim>
+}
+
+/** Lazily load each subject within one search snapshot, for its reader and time. */
+export function claimConflicts(db: DatabaseSync, principal: string, t: number): ClaimConflicts {
+  const subjects = new Map<string, SubjectClaims>()
+  let select: StatementSync | undefined
+  const load = (subject: string): SubjectClaims => {
+    const cached = subjects.get(subject)
+    if (cached) return cached
+    select ??= db.prepare(`${conflictSql} ORDER BY k.id`)
+    const rows = select.all(principal, principal, t, subject, t, t, t) as AnchoredClaim[]
+    const texts = new Map<string, number>()
+    const sources: SubjectClaims['sources'] = new Map()
+    for (const row of rows) {
+      texts.set(row.text, (texts.get(row.text) ?? 0) + 1)
+      let source = sources.get(row.source_id)
+      if (!source) {
+        source = { count: 0, texts: new Map() }
+        sources.set(row.source_id, source)
+      }
+      source.count++
+      source.texts.set(row.text, (source.texts.get(row.text) ?? 0) + 1)
+    }
+    const group = { rows, texts, sources }
+    subjects.set(subject, group)
+    return group
+  }
+  const has: HasConflict = (claim) => {
+    const { rows, texts, sources } = load(claim.subject)
+    const source = sources.get(claim.source_id)
+    const sameSource = source?.count ?? 0
+    const sameText = texts.get(claim.text) ?? 0
+    const sameSourceAndText = source?.texts.get(claim.text) ?? 0
+    return rows.length > sameSource + sameText - sameSourceAndText
+  }
+  return {
+    has,
+    *sides(claim) {
+      if (!has(claim)) return
+      for (const other of load(claim.subject).rows) if (isConflict(claim, other)) yield other
+    },
+  }
 }
 
 export function anchoredClaim(
@@ -98,7 +146,13 @@ export function anchoredClaim(
 }
 
 /** The claim as seen at `t`: its status then, whether it is citable, and why not. */
-export function claimView(db: DatabaseSync, row: AnchoredClaim, principal: string, t: number): ClaimView {
+export function claimView(
+  db: DatabaseSync,
+  row: AnchoredClaim,
+  principal: string,
+  t: number,
+  hasConflict?: HasConflict,
+): ClaimView {
   const changed = row.valid_to !== null && row.valid_to <= t
   const status = changed ? row.status : 'current'
   let reason: Uncitable | undefined
@@ -129,7 +183,9 @@ export function claimView(db: DatabaseSync, row: AnchoredClaim, principal: strin
     ...(changed && row.valid_to !== null ? { changedAt: iso(row.valid_to) } : {}),
     ...(from ? { correctedFrom: from.id } : {}),
     ...(changed && row.replaced_by !== null ? { replacedBy: row.replaced_by } : {}),
-    ...(citable && conflictSides(db, row, principal, t).length > 0 ? { conflict: row.subject } : {}),
+    ...(citable && (hasConflict?.(row) ?? hasConflictAt(db, row, principal, t))
+      ? { conflict: row.subject }
+      : {}),
     trust: row.trust,
     lineStart: row.line_start,
     lineEnd: row.line_end,
@@ -140,9 +196,10 @@ export function claimView(db: DatabaseSync, row: AnchoredClaim, principal: strin
 export function claimViews(
   db: DatabaseSync,
   q: { versionId: number; from: number; to: number; principal: string; t: number },
+  hasConflict?: HasConflict,
 ): ClaimView[] {
   const rows = db
     .prepare(`${anchoredSql} AND k.version_id = ? AND k.line_start <= ? AND k.line_end >= ? ORDER BY k.id`)
     .all(q.principal, q.principal, q.t, q.versionId, q.to, q.from) as AnchoredClaim[]
-  return rows.map((row) => claimView(db, row, q.principal, q.t))
+  return rows.map((row) => claimView(db, row, q.principal, q.t, hasConflict))
 }
