@@ -47,6 +47,9 @@ import {
   sessionMissing,
   workerKey,
 } from './sessions.js'
+import { type LedgerEvent, until, WorkerWatches } from './worker-watch.js'
+
+export { until } from './worker-watch.js'
 
 const now = (): string => new Date().toISOString()
 /** Maximum transient retry attempts for a launch or worker turn, and the initial backoff before resuming a turn. */
@@ -65,6 +68,7 @@ export const messageIdOf = (requestId: string): string => key(requestId)
 export interface ExecutorSessions extends SessionAdapter {
   readonly registry: Pick<SessionRegistry, 'ids'>
   handle(sessionId: string): Promise<SessionHandle>
+  currentHandle(sessionId: string): Promise<SessionHandle> | undefined
   /** Forgets a session's handle so the next use loads it again. */
   forget(sessionId: string): void
   jobs(sessionId: string, except?: ReadonlySet<string>): Promise<SessionJob[]>
@@ -136,7 +140,6 @@ export class WorkerSlots {
   }
 }
 
-type LedgerEvent = { type: string; data?: unknown }
 /** A worker waiting out a passing model failure: the ticket cards' `model_retry`. */
 export interface ModelRetry {
   sessionId: string
@@ -156,7 +159,7 @@ export class SuperagentExecutor implements Executor {
   /** Sessions whose turn runs, from their events. */
   private readonly busy = new Set<string>()
   /** The event readers of watched worker sessions. */
-  private readonly watched = new Map<string, { stop(): void }>()
+  private readonly watched: WorkerWatches
   private readonly transient = new Map<string, number>()
   private readonly resuming = new Set<string>()
   /** The looks at the jobs of workers whose turn ended, by ticket, which hold their slots. */
@@ -173,6 +176,12 @@ export class SuperagentExecutor implements Executor {
   private readonly stalls: DeliveryStalls
   constructor(private readonly host: ExecutorHost) {
     this.stalls = new DeliveryStalls(host.deliveries)
+    this.watched = new WorkerWatches(
+      host,
+      (sessionId) => this.busy.add(sessionId),
+      (sessionId, ticketId, event) => this.observe(sessionId, ticketId, event),
+      (work) => this.background(work),
+    )
     this.slots = new WorkerSlots(
       () =>
         host.store.tickets
@@ -308,8 +317,7 @@ export class SuperagentExecutor implements Executor {
       if (!sessionMissing(error) || !directory) throw error
       const sessionId = workerKey(ticket.id)
       this.host.sessions.forget(sessionId)
-      this.watched.get(sessionId)?.stop()
-      this.watched.delete(sessionId)
+      this.watched.forget(sessionId)
       await this.host.sessions.ensureWorker(ticket, directory)
       this.watch(sessionId, ticket.id)
       await work()
@@ -432,7 +440,6 @@ export class SuperagentExecutor implements Executor {
     if (!current() || !directory) return
     const sessionId = await this.host.sessions.ensureWorker(ticket, directory)
     if (!current()) return
-    this.watch(sessionId, ticket.id)
     // The background work of the Assignment this one replaces stops first, so its end does not clear this one's message.
     await this.stopped(ticket.id)
     if (!current()) return
@@ -454,8 +461,10 @@ export class SuperagentExecutor implements Executor {
           )
         })
     this.stalls.settled(ticket.id)
-    const waiting = (await this.host.sessions.state(sessionId)).pending
-    const stale = waiting
+    const handle = this.host.sessions.handle(sessionId)
+    const session = await handle
+    const state = await this.host.sessions.state(sessionId)
+    const stale = state.pending
       .filter((item) => putBack.has(messageOfCommand(item.commandId) ?? ''))
       .map((item) => item.itemId)
     if (stale.length) await this.host.sessions.dropPending(sessionId, stale)
@@ -464,6 +473,9 @@ export class SuperagentExecutor implements Executor {
     const first = `assignment:${ticket.id}`
     const told = later && (await this.holds(sessionId, first))
     if (!current()) return
+    // Use the launch's completed head read to seed the watch before dispatch.
+    if (!this.watched.watchLoaded(sessionId, ticket.id, session, handle, state.running))
+      this.watch(sessionId, ticket.id)
     const retried = ticket.assignments.at(-2)?.endedReason === 'retried' ? { note: RETRIED } : {}
     const {
       text: brief,
@@ -492,34 +504,7 @@ export class SuperagentExecutor implements Executor {
   }
   /** Reads a worker session's events until the executor stops: turn starts and ends and the messages it took. */
   watch(sessionId: string, ticketId: string): void {
-    if (this.watched.has(sessionId) || this.host.closing()) return
-    let iterator: AsyncIterator<LedgerEvent> | undefined
-    let stopped = false
-    const entry = {
-      stop: () => {
-        stopped = true
-        void iterator?.return?.()
-      },
-    }
-    this.watched.set(sessionId, entry)
-    const read = async () => {
-      const session = await this.host.sessions.handle(sessionId)
-      if ((await this.host.sessions.state(sessionId)).running) this.busy.add(sessionId)
-      iterator = (
-        session.events({ types: ['turn/start', 'turn/end', 'user/message'] }) as AsyncIterable<LedgerEvent>
-      )[Symbol.asyncIterator]()
-      if (stopped) await iterator.return?.()
-      for (;;) {
-        const next = await iterator.next()
-        if (next.done || stopped) return
-        this.observe(sessionId, ticketId, next.value)
-      }
-    }
-    void this.background(
-      read().finally(() => {
-        if (this.watched.get(sessionId) === entry) this.watched.delete(sessionId)
-      }),
-    )
+    void this.watched.watch(sessionId, ticketId)
   }
   private observe(sessionId: string, ticketId: string, event: LedgerEvent): void {
     if (this.host.closing()) return
@@ -573,8 +558,7 @@ export class SuperagentExecutor implements Executor {
   /** Stops reading worker events and clears retry timers; sessions, turns and jobs are left as they are. */
   async shutdown(): Promise<void> {
     for (const look of this.settling.values()) look.abort()
-    for (const watch of this.watched.values()) watch.stop()
-    this.watched.clear()
+    this.watched.stop()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
     await Promise.allSettled([...this.stopping.values()])
@@ -592,9 +576,14 @@ export class SuperagentExecutor implements Executor {
       const latest = latestAssignment(ticket)
       if (running) {
         const sessionId = workerKey(ticket.id)
-        const state = await this.host.sessions.state(sessionId).catch(() => undefined)
-        if (state?.running || !interrupt) this.watch(sessionId, ticket.id)
-        else this.host.engine.assignmentInterrupted(ticket.id, running.id)
+        if (!interrupt) {
+          // Lifecycle recovery reads this handle next. Its first subscription can change the read binding.
+          await this.watched.settle(sessionId, ticket.id)
+        } else {
+          const state = await this.host.sessions.state(sessionId).catch(() => undefined)
+          if (state?.running) this.watch(sessionId, ticket.id)
+          else this.host.engine.assignmentInterrupted(ticket.id, running.id)
+        }
       } else if (latest?.state === 'pending' && !waitsForPerson(ticket)) this.start(ticket, latest)
     }
   }
@@ -776,13 +765,3 @@ export class SuperagentExecutor implements Executor {
 }
 
 const sleep = (ms: number) => new Promise<true>((resolve) => setTimeout(() => resolve(true), ms).unref?.())
-/** `work`, or false once `signal` aborts first. */
-export function until<T>(work: Promise<T>, signal?: AbortSignal): Promise<T | false> {
-  if (signal?.aborted) return Promise.resolve(false)
-  let stop!: () => void
-  const stopped = new Promise<false>((resolve) => {
-    stop = () => resolve(false)
-  })
-  signal?.addEventListener('abort', stop, { once: true })
-  return Promise.race([work, stopped]).finally(() => signal?.removeEventListener('abort', stop))
-}

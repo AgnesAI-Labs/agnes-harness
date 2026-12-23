@@ -35,7 +35,8 @@ export type SessionHandle = Pick<
   | 'jobsControl'
   | 'setModel'
   | 'events'
->
+> &
+  Partial<Pick<SdkSession, 'joinEventStream'>>
 /** What Superagent uses of the SDK client: workspaces, sessions and the model configuration. */
 export interface SessionClient {
   readonly workspace: { add(path: string): Promise<unknown> }
