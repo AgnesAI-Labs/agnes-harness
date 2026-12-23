@@ -552,10 +552,10 @@ export function registerAgnes(
   attached: Map<string, AttachedFeed>,
 ): void {
   const requireOwner = requireSessionOwner(cx)
-  const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner)
   registerIntelligentUi(ep, cx, requireOwner)
-  const beginOpeningRead = registerWorkspaceFiles(ep, cx, requireOwner)
-  registerSessionProjections(ep, cx, requireOwner, beginOpeningRead)
+  const beginProjectionRead = registerWorkspaceFiles(ep, cx, requireOwner)
+  const historyReaders = registerSessionHistory(ep, cx, attached, requireOwner, beginProjectionRead)
+  registerSessionProjections(ep, cx, requireOwner, beginProjectionRead)
   registerFileUpload(ep, cx, requireOwner)
   registerSessionJobs(ep, cx.sessionServices, requireOwner)
   registerSessionGrants(ep, cx, requireOwner)

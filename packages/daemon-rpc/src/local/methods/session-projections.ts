@@ -137,7 +137,7 @@ export function registerSessionProjections(
   ep: LocalEndpoint,
   cx: Pick<AgnesContext, 'registry'>,
   requireOwner: (method: string, sessionId: string, call: CallContext) => void,
-  beginOpeningRead: ReturnType<typeof registerWorkspaceFiles>,
+  beginProjectionRead: ReturnType<typeof registerWorkspaceFiles>,
 ) {
   ep.register('_agnes/v1/session.projectUI', async (params, c) => {
     const p = params as SessionProjectUIParams
@@ -197,7 +197,9 @@ export function registerSessionProjections(
         throw rpcError('CAPABILITY_DENIED', { method: uiOpeningReadMethod, sessionId: p.sessionId })
     }
     const cancellation =
-      requestId === undefined ? undefined : beginOpeningRead(session, p.sessionId, requestId, c, authorize)
+      requestId === undefined
+        ? undefined
+        : beginProjectionRead(uiOpeningReadMethod, session, p.sessionId, requestId, c, authorize)
     const projection = beginProjection(c.conn, uiProjectionKey(p.sessionId, p.surface), 'windowed')
     const verifyAccess = () => {
       authorize()

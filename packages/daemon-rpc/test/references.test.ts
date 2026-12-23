@@ -5,6 +5,7 @@ import { type ContentBlock, META_KEY, rpcError, type SessionWorkspaceChangesPara
 import { assert, expect, it, vi } from 'vitest'
 import { registerAcp } from '../src/local/methods/acp.js'
 import { type AgnesContext, registerAgnes } from '../src/local/methods/agnes.js'
+import { encodeUIHistoryCursor } from '../src/local/methods/session-history.js'
 import { negotiateReferenceFolders, resolvePromptReferences } from '../src/local/references.js'
 import type { SessionEntry } from '../src/local/sessions.js'
 import { registerWorkspaceFiles } from '../src/local/workspace-files.js'
@@ -365,6 +366,66 @@ it('isolates A to B to A openings and rejects a duplicate ID already used by bro
     ep.finishSend(other, true)
     await expect(f.patch(ep, 'one')).resolves.toHaveProperty('result.kind', 'patch')
     await expect(f.patch(ep, 'two')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+it('keeps history and workspace browse in the same read ID scope', async () => {
+  const f = workspaceReadRpc()
+  f.owned.set('one', 'owner')
+  f.worker.binding = Symbol()
+  const historyMethod = 'session.projectUIHistory'
+  f.worker.methods = [...workspaceMethods, historyMethod]
+  const remote = f.remote('one', f.worker.binding)
+  Object.assign(remote, {
+    historyReadCancellationBinding: Symbol(),
+    projectUIHistory: async (cut: number) => ({
+      sessionId: 'one',
+      cut,
+      startIndex: 0,
+      totalNodes: 0,
+      nodes: [],
+      turns: [],
+    }),
+  })
+  const ep = f.connect()
+  const history = {
+    jsonrpc: '2.0' as const,
+    id: 'history',
+    method: `_agnes/v1/${historyMethod}`,
+    params: {
+      sessionId: 'one',
+      cursor: encodeUIHistoryCursor({
+        sessionId: 'one',
+        generation: 1,
+        surface: null,
+        cut: 2,
+        beforeIndex: 0,
+        totalNodes: 0,
+      }),
+    },
+    _meta: { [META_KEY]: { readRequestId: 'shared' } },
+  }
+  try {
+    await f.initialize(ep)
+    const browse = f.read(ep, 'one', 'src', 'shared')
+    await expect(ep.handle(history)).resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+    await expect(f.cancel(ep, 'one', 'shared')).resolves.toHaveProperty('result', {})
+    await expect(browse).resolves.toMatchObject(cancelledRead)
+    const ready = await ep.handleForSend(history)
+    assert(ready)
+    expect(ready).toHaveProperty('result.cut', 2)
+    await expect(f.read(ep, 'one', 'src', 'shared')).resolves.toHaveProperty(
+      'error.message',
+      'INVALID_PARAMS',
+    )
+    await expect(f.cancel(ep, 'one', 'shared')).resolves.toHaveProperty('result', {})
+    expect(ep.beforeSend(ready)).toMatchObject(cancelledRead)
+    ep.finishSend(ready, false)
+    const retry = f.read(ep, 'one', 'src', 'shared')
+    f.pending('one', 'src').complete()
+    await expect(retry).resolves.toHaveProperty('result.path', 'src')
   } finally {
     await f.close()
   }

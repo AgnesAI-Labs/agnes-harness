@@ -102,7 +102,7 @@ export function registerWorkspaceFiles(
     request?.abort(rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }))
     return {}
   })
-  const { read: cancellableRead, beginOpening } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
+  const { read: cancellableRead, beginProjection } = registerWorkspaceReadCancellation(ep, cx, requireOwner)
   ep.register(`_agnes/v1/${workspaceChangesMethod}`, async (params, call) => {
     const { sessionId, ...input } = params as SessionWorkspaceChangesParams
     requireOwner(workspaceChangesMethod, sessionId, call)
@@ -139,5 +139,5 @@ export function registerWorkspaceFiles(
         : sessionWorkspaceFiles(session, operation, path, browse)
     })
   }
-  return beginOpening
+  return beginProjection
 }

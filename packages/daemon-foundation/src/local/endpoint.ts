@@ -129,7 +129,7 @@ export type CallContext = {
   clock: () => number
   signal: AbortSignal
   beforeRespond?: (verify: () => void) => void
-  /** Available only to the opening handler. The endpoint owns release after registration. */
+  /** Available only to the opening and history handlers. The endpoint owns release after registration. */
   openingResponse?: (lifecycle: OpeningResponseLifecycle) => void
   metadata?: Record<string, unknown>
 }
@@ -580,7 +580,10 @@ export class LocalEndpoint implements RpcEndpoint {
     const h = this.handlers.get(call.method)
     if (!h) return no(rpcError('METHOD_NOT_FOUND', { method: call.method, code: 'NOT_REGISTERED' }))
     const opening: OpeningResponse | undefined =
-      call.method === '_agnes/v1/session.projectUIOpening' ? {} : undefined
+      call.method === '_agnes/v1/session.projectUIOpening' ||
+      call.method === '_agnes/v1/session.projectUIHistory'
+        ? {}
+        : undefined
     let awaitingHandoff = false
     try {
       let verify: (() => void) | undefined

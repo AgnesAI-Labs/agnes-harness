@@ -8,6 +8,8 @@ import type {
 } from '@agnes/daemon-foundation/local/endpoint'
 import { SCAN_PAGE_MAX } from '@agnes/host'
 import {
+  AGNES_ERRORS,
+  type RpcError,
   rpcError,
   type SessionProjectUIHistoryParams,
   UI_HISTORY_DEFAULT_LIMIT,
@@ -19,6 +21,13 @@ import {
   type UITurn,
 } from '@agnes/protocol'
 import type { SessionEntry } from '../sessions.js'
+import type { registerWorkspaceFiles } from '../workspace-files.js'
+import {
+  negotiatedReadBinding,
+  uiHistoryReadMethod,
+  workspaceReadCancellationUnavailable,
+  workspaceReadRequestId,
+} from '../workspace-read-cancellation.js'
 import type { AgnesContext } from './agnes.js'
 
 const UI_HISTORY_CURSOR_SECRET = randomBytes(32)
@@ -94,9 +103,12 @@ export const boundedProjectionInteger = (
   return Math.min(resolved, maximum)
 }
 
-type HistoryReadAccess = { reader: string; signal: AbortSignal; binding: symbol }
+type HistoryReadAccess =
+  | { signal: AbortSignal; reader: string; binding: symbol; cancelBinding?: symbol }
+  | { signal: AbortSignal; cancelBinding: symbol }
 type HistorySession = Omit<SessionEntry['session'], 'projectUIHistory'> & {
   readonly historyCutReaderBinding?: symbol
+  readonly historyReadCancellationBinding?: symbol
   projectUIHistory(
     cut: number,
     beforeIndex: number,
@@ -112,13 +124,11 @@ type HistoryAttachment = {
   prefs: AttachPrefs
   entry: SessionEntry
   generation: number
-  binding: symbol
+  readerBinding?: symbol
   closed: AbortController
   ownership: AbortController
   reader?: Reader
 }
-
-const historyMethod = 'session.projectUIHistory'
 
 function sameEntry(expected: SessionEntry, current: SessionEntry | undefined, generation: number): boolean {
   return (
@@ -143,13 +153,16 @@ function isLocal(conn: ConnectionState): boolean {
 
 export function registerSessionHistory(
   ep: LocalEndpoint,
-  cx: Pick<AgnesContext, 'registry' | 'readOwnerStamp'>,
+  cx: Pick<
+    AgnesContext,
+    'registry' | 'readOwnerStamp' | 'sessionReadCancellationBinding' | 'sessionReadCancellationWorker'
+  >,
   attached: Map<string, AttachedFeed>,
   requireOwner: (method: string, sessionId: string, call: CallContext) => void,
+  beginProjectionRead: ReturnType<typeof registerWorkspaceFiles>,
 ) {
   const completed = new WeakMap<AttachedFeed, HistoryAttachment>()
-  const liveLocalCall = (call: CallContext) =>
-    call.conn === ep.conn && !call.signal.aborted && isLocal(call.conn)
+  const liveCall = (call: CallContext) => call.conn === ep.conn && !call.signal.aborted
   const readStamp = () => {
     try {
       const stamp = cx.readOwnerStamp?.()
@@ -160,7 +173,7 @@ export function registerSessionHistory(
   }
   const authorize = (sessionId: string, call: CallContext, attachment?: HistoryAttachment) => {
     try {
-      requireOwner(historyMethod, sessionId, call)
+      requireOwner(uiHistoryReadMethod, sessionId, call)
     } catch (error) {
       if (attachment) {
         const revoked = attachment.ownership
@@ -197,19 +210,18 @@ export function registerSessionHistory(
     sessionId: string,
     call: CallContext,
   ) =>
-    liveLocalCall(call) &&
+    liveCall(call) &&
     call.conn === grant.conn &&
     call.conn.principalId === grant.principalId &&
     call.conn.attached.get(sessionId) === grant.prefs &&
     attached.get(sessionId) === feed &&
     !grant.closed.signal.aborted &&
-    sameEntry(grant.entry, entry, grant.generation) &&
-    (entry.session as HistorySession).historyCutReaderBinding === grant.binding
+    sameEntry(grant.entry, entry, grant.generation)
 
-  ep.register('_agnes/v1/session.projectUIHistory', async (params, c) => {
+  ep.register(`_agnes/v1/${uiHistoryReadMethod}`, async (params, c) => {
     const p = params as SessionProjectUIHistoryParams
     const feed = attached.get(p.sessionId)
-    const grant = liveLocalCall(c) && feed ? completed.get(feed) : undefined
+    const grant = liveCall(c) && feed ? completed.get(feed) : undefined
     // Keep Owner errors ahead of cursor and projection errors for every request.
     authorize(p.sessionId, c, grant)
     const decoded = decodeUIHistoryCursor(p.cursor)
@@ -220,7 +232,8 @@ export function registerSessionHistory(
       throw rpcError('GENERATION_STALE', { generation: entry.generation })
     const lastSeq = entry.session.lastSeq
     if (decoded.cut > lastSeq) throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq })
-    const denied = () => rpcError('CAPABILITY_DENIED', { method: historyMethod, sessionId: p.sessionId })
+    const denied = () =>
+      rpcError('CAPABILITY_DENIED', { method: uiHistoryReadMethod, sessionId: p.sessionId })
     if (c.signal.aborted || entry.ac.signal.aborted) throw denied()
     const limit = boundedProjectionInteger(
       p.limit,
@@ -250,52 +263,112 @@ export function registerSessionHistory(
       limit,
       maxBytes: Math.max(1, maxBytes - 4096),
     }
-    const bound = grant && currentAttachment(grant, feed, entry, p.sessionId, c) ? grant : undefined
-    const ownership = bound?.ownership.signal
+    const requestId = workspaceReadRequestId(p.sessionId, c)
+    const session = entry.session as HistorySession
+    const attachment = grant && currentAttachment(grant, feed, entry, p.sessionId, c) ? grant : undefined
+    const attachedReaderBinding = attachment?.readerBinding
+    const readerBinding =
+      attachedReaderBinding !== undefined &&
+      isLocal(c.conn) &&
+      session.historyCutReaderBinding === attachedReaderBinding
+        ? attachedReaderBinding
+        : undefined
+    const bound = readerBinding !== undefined || requestId !== undefined ? attachment : undefined
+    const unattachedOwnership = !bound && requestId !== undefined ? new AbortController() : undefined
+    const ownership = bound?.ownership.signal ?? unattachedOwnership?.signal
     let reader: Reader | undefined
-    let access: HistoryReadAccess | undefined
+    const verifyAuthority = (checkReader = false) => {
+      try {
+        if (checkReader && bound && reader) sampleAuthorizedOwner(p.sessionId, c, bound, reader)
+        else authorize(p.sessionId, c, bound)
+      } catch (error) {
+        unattachedOwnership?.abort()
+        throw error
+      }
+      const current = cx.registry.get(p.sessionId)
+      if (current && current.generation !== decoded.generation)
+        throw rpcError('GENERATION_STALE', { generation: current.generation })
+      if (
+        !liveCall(c) ||
+        ownership?.aborted ||
+        !sameEntry(entry, current, decoded.generation) ||
+        (bound && (!current || !currentAttachment(bound, feed, current, p.sessionId, c))) ||
+        (checkReader &&
+          readerBinding !== undefined &&
+          (!isLocal(c.conn) || session.historyCutReaderBinding !== readerBinding)) ||
+        (requestId !== undefined && current?.fenced)
+      )
+        throw denied()
+    }
+    const registerCancellation = () => {
+      if (requestId === undefined) return
+      const registerResponse = c.openingResponse
+      if (!registerResponse) throw rpcError('INTERNAL_ERROR')
+      verifyAuthority()
+      const binding = session.historyReadCancellationBinding
+      if (typeof binding !== 'symbol') throw workspaceReadCancellationUnavailable()
+      const verifySessionBinding = () => {
+        if (session.historyReadCancellationBinding !== binding) throw workspaceReadCancellationUnavailable()
+      }
+      const read = beginProjectionRead(uiHistoryReadMethod, entry.session, p.sessionId, requestId, c, () => {
+        verifyAuthority()
+        verifySessionBinding()
+      })
+      const verify = () => {
+        verifyAuthority()
+        read.verifyBinding()
+        verifySessionBinding()
+        read.access.signal.throwIfAborted()
+        if (reader) verifyAuthority(true)
+      }
+      registerResponse({ verify, commit: () => {}, release: read.release })
+      return { binding, signal: read.access.signal, verify }
+    }
+    const cancellation = registerCancellation()
+    const verify = cancellation?.verify ?? (() => verifyAuthority(true))
+
     if (
       bound &&
-      ownership &&
+      readerBinding !== undefined &&
       decoded.cut > SCAN_PAGE_MAX &&
       decoded.cut <= HISTORY_READER_MAX_ROWS &&
       decoded.cut < lastSeq
     ) {
       const stamp = sampleAuthorizedOwner(p.sessionId, c, bound, bound.reader)
-      if (stamp !== undefined) {
-        reader = bound.reader ??= { stamp, id: randomUUID() }
+      if (stamp !== undefined) reader = bound.reader ??= { stamp, id: randomUUID() }
+    }
+    let access: HistoryReadAccess | undefined
+    if (cancellation || reader) {
+      const signal = AbortSignal.any([
+        cancellation?.signal ?? c.signal,
+        entry.ac.signal,
+        ...(bound ? [bound.closed.signal] : []),
+        ...(ownership ? [ownership] : []),
+      ])
+      const cancelBinding = cancellation?.binding
+      if (reader && readerBinding !== undefined) {
         access = {
           reader: reader.id,
-          signal: AbortSignal.any([c.signal, entry.ac.signal, bound.closed.signal, ownership]),
-          binding: bound.binding,
+          binding: readerBinding,
+          signal,
+          ...(cancelBinding === undefined ? {} : { cancelBinding }),
         }
+      } else if (cancelBinding !== undefined) {
+        access = { signal, cancelBinding }
       }
-    }
-    const verify = () => {
-      if (bound && reader) sampleAuthorizedOwner(p.sessionId, c, bound, reader)
-      else authorize(p.sessionId, c, bound)
-      const current = cx.registry.get(p.sessionId)
-      if (current && current.generation !== decoded.generation)
-        throw rpcError('GENERATION_STALE', { generation: current.generation })
-      if (
-        c.signal.aborted ||
-        ownership?.aborted ||
-        !sameEntry(entry, current, decoded.generation) ||
-        (bound && (!current || !currentAttachment(bound, feed, current, p.sessionId, c)))
-      )
-        throw denied()
     }
     try {
       core = (await (access
-        ? (entry.session as HistorySession).projectUIHistory(
-            decoded.cut,
-            decoded.beforeIndex,
-            options,
-            access,
-          )
+        ? session.projectUIHistory(decoded.cut, decoded.beforeIndex, options, access)
         : entry.session.projectUIHistory(decoded.cut, decoded.beforeIndex, options))) as typeof core
     } catch (error) {
       verify()
+      const rejection = error as Partial<RpcError> | undefined
+      if (
+        rejection?.code === AGNES_ERRORS.SEMANTIC_REJECTED &&
+        rejection.data?.code === 'SESSION_READ_CANCELLED'
+      )
+        throw denied()
       if ((error as { code?: unknown })?.code === 'E_ENVELOPE')
         throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: entry.session.lastSeq })
       throw error
@@ -334,7 +407,7 @@ export function registerSessionHistory(
         totalNodes: core.totalNodes,
       }
       if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) {
-        c.beforeRespond?.(verify)
+        if (!cancellation) c.beforeRespond?.(verify)
         return result
       }
       if (nodes.length <= 1) throw rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_NODE_TOO_LARGE' })
@@ -352,10 +425,14 @@ export function registerSessionHistory(
       feed: AttachedFeed,
       prefs: AttachPrefs,
     ) {
-      if (!cx.readOwnerStamp || !liveLocalCall(call)) return
-      const binding = (entry.session as HistorySession).historyCutReaderBinding
+      if (!liveCall(call)) return
+      const readerBinding =
+        cx.readOwnerStamp && isLocal(call.conn)
+          ? (entry.session as HistorySession).historyCutReaderBinding
+          : undefined
       if (
-        typeof binding !== 'symbol' ||
+        (typeof readerBinding !== 'symbol' &&
+          negotiatedReadBinding(call.conn, cx, uiHistoryReadMethod) === undefined) ||
         attached.get(sessionId) !== feed ||
         call.conn.attached.get(sessionId) !== prefs ||
         !sameEntry(entry, cx.registry.get(sessionId), generation)
@@ -368,7 +445,7 @@ export function registerSessionHistory(
         prefs,
         entry,
         generation,
-        binding,
+        ...(typeof readerBinding === 'symbol' ? { readerBinding } : {}),
         closed: new AbortController(),
         ownership: new AbortController(),
       })

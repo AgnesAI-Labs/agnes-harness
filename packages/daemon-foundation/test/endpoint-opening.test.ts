@@ -247,6 +247,47 @@ describe('LocalEndpoint opening response lifecycle', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it.each([true, false])(
+    'retains the history registration until handoff (registered=%s)',
+    async (registered) => {
+      const ep = initialized()
+      const method = '_agnes/v1/session.projectUIHistory'
+      const sessionId = opening.params.sessionId
+      const history = {
+        sessionId,
+        generation: 1,
+        cut: 10,
+        nodes: [],
+        turns: [],
+        hasEarlier: false,
+        startIndex: 0,
+        totalNodes: 0,
+      }
+      const version = { ...request, method, params: { sessionId, cursor: 'synthetic' } }
+      let refused = false
+      const release = vi.fn()
+      const commit = vi.fn()
+      const verify = () => {
+        if (refused) throw cancelled
+      }
+      ep.register(method, async (_p, cx) => {
+        if (registered) cx.openingResponse?.({ verify, commit, release })
+        else cx.beforeRespond?.(verify)
+        return history
+      })
+      const response = await ep.handleForSend(version)
+      if (!response) throw new Error('missing history response')
+      expect(response).toHaveProperty('result', history)
+      expect(release).not.toHaveBeenCalled()
+      refused = true
+      expectError(ep.beforeSend(response), registered ? cancelled : denied)
+      ep.finishSend(response, false)
+      expect(commit).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledTimes(registered ? 1 : 0)
+      await ep.close()
+    },
+  )
+
   it('keeps legacy response checks and cancellation mapping for other methods', async () => {
     const ep = initialized()
     const legacy = {

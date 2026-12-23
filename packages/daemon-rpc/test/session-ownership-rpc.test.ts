@@ -9,7 +9,13 @@ import {
 } from '@agnes/daemon-foundation/storage/session-ownership'
 import { withSessionPromptTitles } from '@agnes/daemon-foundation/storage/sidebar-sessions'
 import { sessionKey as canonicalSessionKey, SCAN_PAGE_MAX } from '@agnes/host'
-import { type EventEnvelope, META_KEY, rpcError, type UITimeline } from '@agnes/protocol'
+import {
+  type EventEnvelope,
+  META_KEY,
+  rpcError,
+  UI_PROJECTION_MIN_MAX_BYTES,
+  type UITimeline,
+} from '@agnes/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { sqliteTables } from '../../daemon-foundation/test/sqlite-tables.js'
 import { registerAcp } from '../src/local/methods/acp.js'
@@ -36,7 +42,14 @@ const meta = (sessionId: string): SessionMetaRow => ({
   preset: 'standard',
 })
 
-type HistoryAccess = { reader: string; signal: AbortSignal; binding: symbol }
+const historyMethod = 'session.projectUIHistory'
+const browseMethod = 'session.workspace.browse'
+const openingMethod = 'session.projectUIOpening'
+const cancelledHistory = { error: { message: 'SEMANTIC_REJECTED', data: { code: 'SESSION_READ_CANCELLED' } } }
+const deniedHistory = { error: { message: 'CAPABILITY_DENIED' } }
+const unavailableHistory = { error: { data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' } } }
+
+type HistoryAccess = { reader?: string; signal: AbortSignal; binding?: symbol; cancelBinding?: symbol }
 
 function deferredStep() {
   let release = () => {}
@@ -59,6 +72,8 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
     stamp: Symbol() as symbol | undefined,
     binding: Symbol() as symbol | undefined,
   }
+  const worker = { binding: Symbol(), methods: [] as string[] }
+  const cancellation = { workerBinding: worker.binding, historyBinding: Symbol() as symbol | undefined }
   const node = (index: number): UITimeline['nodes'][number] => ({
     id: `node-${index}`,
     kind: 'user',
@@ -99,6 +114,15 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
       totalNodes: 12,
     }),
     projectUIHistory,
+    get sessionReadCancellationBinding() {
+      return cancellation.workerBinding
+    },
+    get sessionReadCancellationMethods() {
+      return worker.methods
+    },
+    get historyReadCancellationBinding() {
+      return cancellation.historyBinding
+    },
     get historyCutReaderBinding() {
       return state.binding
     },
@@ -129,6 +153,10 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
         previewSnapshot: async () => [],
       },
       sessionOwnership: ownership,
+      sessionReadCancellationWorker: () => ({
+        sessionReadCancellationBinding: worker.binding,
+        sessionReadCancellationMethods: worker.methods,
+      }),
       workspaces: { admitsExtraRoots: false, sessionPath: () => undefined },
       limits: DEFAULT_LIMITS,
       agnesVersion: '0.0.0',
@@ -180,6 +208,8 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
     sessionId,
     page,
     state,
+    worker,
+    cancellation,
     scan,
     projectUIHistory,
     lastAccess: () => projectUIHistory.mock.lastCall?.[3],
@@ -196,6 +226,15 @@ function historyOwnerRpc(lastSeq = SCAN_PAGE_MAX + 1) {
     detach: (ep: LocalEndpoint) => call(ep, 'detach', { sessionId }),
     history: (ep: LocalEndpoint, cursor: string, extra = {}) =>
       call(ep, 'projectUIHistory', { sessionId, cursor, limit: 1, ...extra }),
+    historyRequest: (cursor: string, readRequestId: unknown, extra = {}) => ({
+      jsonrpc: '2.0' as const,
+      id: ++requestId,
+      method: `_agnes/v1/${historyMethod}`,
+      params: { sessionId, cursor, limit: 1, ...extra },
+      _meta: { [META_KEY]: { readRequestId } },
+    }),
+    cancel: (ep: LocalEndpoint, readRequestId: string) =>
+      call(ep, 'read.cancel', { sessionId, requestId: readRequestId }),
   }
 }
 
@@ -266,6 +305,7 @@ describe('private reader for authenticated attached history', () => {
   it('uses the signed ledger cut to choose the worker call and avoids sampling outside the window', async () => {
     const h = historyOwnerRpc(151)
     const { ep, readOwnerStamp } = h.connect()
+    h.worker.methods = [browseMethod, historyMethod]
     try {
       await ep.handle(initialize)
       const cuts = [151, SCAN_PAGE_MAX - 1, SCAN_PAGE_MAX, SCAN_PAGE_MAX + 1, 10_000, 10_001]
@@ -278,6 +318,10 @@ describe('private reader for authenticated attached history', () => {
         if (cut === 10_000) {
           await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.cut', cut)
           expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+          expect(readOwnerStamp).not.toHaveBeenCalled()
+          await expect(ep.handle(h.historyRequest(cursor, 'head'))).resolves.toHaveProperty('result.cut', cut)
+          expect(h.lastAccess()).toMatchObject({ cancelBinding: h.cancellation.historyBinding })
+          expect(h.lastAccess()?.reader).toBeUndefined()
           expect(readOwnerStamp).not.toHaveBeenCalled()
         }
       }
@@ -292,6 +336,12 @@ describe('private reader for authenticated attached history', () => {
           expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
           expect(readOwnerStamp).not.toHaveBeenCalled()
         }
+        const reader = h.lastAccess()?.reader
+        readOwnerStamp.mockClear()
+        await expect(ep.handle(h.historyRequest(cursor, 'paged'))).resolves.toHaveProperty('result.cut', cut)
+        expect(h.lastAccess()).toMatchObject({ cancelBinding: h.cancellation.historyBinding })
+        expect(h.lastAccess()?.reader).toBe(reader)
+        if (reader === undefined) expect(readOwnerStamp).not.toHaveBeenCalled()
       }
 
       h.projectUIHistory.mockClear()
@@ -563,6 +613,288 @@ describe('private reader for authenticated attached history', () => {
       if (cut <= SCAN_PAGE_MAX) expect(readOwnerStamp).not.toHaveBeenCalled()
     } finally {
       workerReturned.release()
+      await h.close()
+    }
+  })
+})
+
+describe('negotiated history cancellation', () => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])('keeps reader=%s and explicit cancellation=%s independent', async (reader, cancellable) => {
+    const h = historyOwnerRpc()
+    const { ep, readOwnerStamp } = h.connect()
+    if (!reader) h.state.binding = undefined
+    h.worker.methods = cancellable ? [browseMethod, historyMethod] : [browseMethod]
+    try {
+      const initialized = await ep.handle(initialize)
+      expect
+        .soft(initialized)
+        .toHaveProperty(
+          ['result', 'agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation'],
+          h.worker.methods,
+        )
+      const cursor = await h.open(ep)
+      h.state.lastSeq++
+      await h.attach(ep)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.nodes')
+      const ordinaryReader = h.lastAccess()?.reader
+      if (reader) expect(ordinaryReader).toEqual(expect.any(String))
+      else expect(h.projectUIHistory.mock.lastCall).toHaveLength(3)
+      readOwnerStamp.mockClear()
+      h.projectUIHistory.mockClear()
+      const request = h.historyRequest(cursor, 'same-page')
+      const ready = await ep.handleForSend(request)
+      if (!cancellable) {
+        expect.soft(ready).toMatchObject(unavailableHistory)
+        expect(h.projectUIHistory).not.toHaveBeenCalled()
+        expect(readOwnerStamp).not.toHaveBeenCalled()
+        return
+      }
+      expect.soft(ready).toHaveProperty('result.nodes')
+      expect.soft(h.lastAccess()?.cancelBinding).toBe(h.cancellation.historyBinding)
+      expect.soft(h.lastAccess()?.reader).toBe(ordinaryReader)
+      if (!reader) expect(readOwnerStamp).not.toHaveBeenCalled()
+      if (!ready) throw new Error('missing history response')
+      await expect(h.cancel(ep, 'same-page')).resolves.toHaveProperty('result', {})
+      expect.soft(ep.beforeSend(ready)).toMatchObject(cancelledHistory)
+      ep.finishSend(ready, false)
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+      expect(h.lastAccess()?.reader).toBe(ordinaryReader)
+      if (reader) {
+        const queued = await ep.handleForSend(request)
+        if (!queued) throw new Error('missing history response')
+        expect(queued).toHaveProperty('result.nodes')
+        h.state.binding = undefined
+        await expect(h.cancel(ep, 'same-page')).resolves.toHaveProperty('result', {})
+        expect(ep.beforeSend(queued)).toMatchObject(cancelledHistory)
+        ep.finishSend(queued, false)
+        await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+        expect(h.lastAccess()?.reader).toBeUndefined()
+      }
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('requires the browse offer at initialize and the same worker and session binding on dispatch', async () => {
+    const h = historyOwnerRpc(151)
+    const { ep: old } = h.connect()
+    const { ep } = h.connect()
+    try {
+      h.worker.methods = [historyMethod]
+      await expect(old.handle(initialize)).resolves.not.toHaveProperty([
+        'result',
+        'agentCapabilities',
+        '_meta',
+        META_KEY,
+        'sessionReadCancellation',
+      ])
+      h.worker.methods = [browseMethod, historyMethod]
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      const request = h.historyRequest(cursor, 'small-head')
+      await expect(old.handle(request)).resolves.toMatchObject(unavailableHistory)
+      await expect(ep.handle(h.historyRequest(cursor, null))).resolves.toHaveProperty(
+        'error.message',
+        'INVALID_PARAMS',
+      )
+      await expect(ep.handle(h.historyRequest('invalid', 'small-head'))).resolves.toHaveProperty(
+        'error.message',
+        'INVALID_PARAMS',
+      )
+      expect(h.projectUIHistory).not.toHaveBeenCalled()
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.cut', 151)
+      expect(h.lastAccess()).toMatchObject({ cancelBinding: h.cancellation.historyBinding })
+      expect(h.lastAccess()?.reader).toBeUndefined()
+      h.projectUIHistory.mockClear()
+      const prepared = await ep.handleForSend(request)
+      if (!prepared) throw new Error('missing history response')
+      const retiredAccess = h.lastAccess()
+      h.projectUIHistory.mockClear()
+      h.cancellation.historyBinding = Symbol('replacement on same worker')
+      await expect(h.cancel(ep, 'small-head')).resolves.toMatchObject(unavailableHistory)
+      expect(retiredAccess?.signal.aborted).toBe(false)
+      expect(ep.beforeSend(prepared)).toMatchObject(deniedHistory)
+      ep.finishSend(prepared, false)
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.cut', 151)
+      expect(h.lastAccess()?.cancelBinding).toBe(h.cancellation.historyBinding)
+      h.projectUIHistory.mockClear()
+      h.cancellation.historyBinding = undefined
+      await expect(ep.handle(request)).resolves.toMatchObject(unavailableHistory)
+      await expect(h.history(ep, cursor)).resolves.toHaveProperty('result.cut', 151)
+      h.projectUIHistory.mockClear()
+      h.cancellation.historyBinding = Symbol('history on current session')
+      h.cancellation.workerBinding = Symbol('wrong process')
+      await expect(ep.handle(request)).resolves.toMatchObject(unavailableHistory)
+      h.cancellation.workerBinding = h.worker.binding
+      h.worker.binding = Symbol('replacement worker')
+      await expect(ep.handle(request)).resolves.toMatchObject(unavailableHistory)
+      expect(h.projectUIHistory).not.toHaveBeenCalled()
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('refuses a prepared reply after replacement by a different session on the same worker', async () => {
+    const h = historyOwnerRpc(151)
+    h.worker.methods = [browseMethod, historyMethod]
+    const { ep } = h.connect()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      const request = h.historyRequest(cursor, 'same-generation')
+      const ready = await ep.handleForSend(request)
+      if (!ready) throw new Error('missing history response')
+      expect(ready).toHaveProperty('result.nodes')
+      const oldAccess = h.lastAccess()
+      // Preserve the worker, public generation and controller to isolate the session identity check.
+      const binding = Symbol('replacement session')
+      h.entry.session = Object.create(h.entry.session, { historyReadCancellationBinding: { value: binding } })
+      await expect(h.cancel(ep, 'same-generation')).resolves.toHaveProperty('result', {})
+      expect(oldAccess?.signal.aborted).toBe(false)
+      expect(ep.beforeSend(ready)).toMatchObject(deniedHistory)
+      ep.finishSend(ready, false)
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+      expect(h.lastAccess()?.cancelBinding).toBe(binding)
+    } finally {
+      await h.close()
+    }
+  })
+
+  it.each([
+    'cancel',
+    'revoke after cancel',
+    'revoke then restore',
+    'reattach',
+    'retire',
+    'disconnect',
+  ] as const)('rechecks a history read still running in the worker on %s', async (event) => {
+    const h = historyOwnerRpc(151)
+    h.state.binding = undefined
+    h.worker.methods = [browseMethod, historyMethod]
+    const { ep } = h.connect()
+    const worker = deferredStep()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      if (event === 'reattach') await h.attach(ep)
+      const request = h.historyRequest(cursor, 'in-flight')
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        await worker.done
+        return h.page(cut, beforeIndex)
+      })
+      const pending = ep.handleForSend(request)
+      const access = h.lastAccess()
+      expect(access?.signal.aborted).toBe(false)
+      if (event === 'cancel' || event === 'revoke after cancel') {
+        await expect(h.cancel(ep, 'in-flight')).resolves.toHaveProperty('result', {})
+        if (event === 'revoke after cancel') h.changeOwner(false)
+      } else if (event === 'revoke then restore') {
+        h.changeOwner(false)
+        await expect(h.cancel(ep, 'in-flight')).resolves.toMatchObject(deniedHistory)
+        h.changeOwner(true)
+      } else if (event === 'reattach') {
+        await h.attach(ep)
+      } else if (event === 'retire') {
+        h.entry.ac.abort()
+        h.entry.ac = new AbortController()
+        h.entry.generation++
+        await expect(h.cancel(ep, 'in-flight')).resolves.toHaveProperty('error.message', 'GENERATION_STALE')
+      } else {
+        await ep.close()
+      }
+      expect.soft(access?.signal.aborted).toBe(true)
+      worker.release()
+      const expected =
+        event === 'cancel'
+          ? cancelledHistory
+          : event === 'retire'
+            ? { error: { message: 'GENERATION_STALE' } }
+            : deniedHistory
+      await expect(pending).resolves.toMatchObject(expected)
+      if (event === 'revoke after cancel') h.changeOwner(true)
+      if (event !== 'disconnect' && event !== 'retire') {
+        await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+      }
+    } finally {
+      worker.release()
+      await h.close()
+    }
+  })
+
+  it('frees the shared ID after an oversized result, read failure or discarded response', async () => {
+    const h = historyOwnerRpc(151)
+    h.worker.methods = [browseMethod, historyMethod]
+    const { ep } = h.connect()
+    try {
+      await ep.handle(initialize)
+      const cursor = await h.open(ep)
+      const request = h.historyRequest(cursor, 'retry', { maxBytes: UI_PROJECTION_MIN_MAX_BYTES })
+      h.projectUIHistory.mockImplementationOnce(async (cut, beforeIndex) => {
+        const page = h.page(cut, beforeIndex)
+        const [node] = page.nodes
+        if (!node) throw new Error('missing fixture node')
+        return {
+          ...page,
+          nodes: [
+            { ...node, content: [{ type: 'text' as const, text: 'x'.repeat(UI_PROJECTION_MIN_MAX_BYTES) }] },
+          ],
+        }
+      })
+      await expect(ep.handleForSend(request)).resolves.toHaveProperty(
+        'error.data.code',
+        'UI_PROJECTION_NODE_TOO_LARGE',
+      )
+      h.projectUIHistory.mockRejectedValueOnce({ code: 'E_ENVELOPE' })
+      await expect(ep.handleForSend(request)).resolves.toHaveProperty('error.message', 'CURSOR_OUT_OF_RANGE')
+      h.projectUIHistory.mockRejectedValueOnce(
+        rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLED' }),
+      )
+      await expect(ep.handleForSend(request)).resolves.toMatchObject(deniedHistory)
+      const ready = await ep.handleForSend(request)
+      if (!ready) throw new Error('missing history response')
+      expect(ready).toHaveProperty('result.nodes')
+      ep.finishSend(ready, false)
+      const { id: _id, ...notification } = request
+      await expect(ep.handleForSend(notification)).resolves.toBeUndefined()
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('shares request IDs with opening until settlement and ignores an older response disposal', async () => {
+    const h = historyOwnerRpc(151)
+    const { ep } = h.connect()
+    const { ep: other } = h.connect()
+    h.worker.methods = [browseMethod, openingMethod, historyMethod]
+    try {
+      await ep.handle(initialize)
+      await other.handle(initialize)
+      const cursor = await h.open(ep)
+      const request = h.historyRequest(cursor, 'shared')
+      const opening = { ...request, method: `_agnes/v1/${openingMethod}`, params: { sessionId: h.sessionId } }
+      const ready = await ep.handleForSend(request)
+      if (!ready) throw new Error('missing history response')
+      expect.soft(ready).toHaveProperty('result.nodes')
+      await expect.soft(ep.handle(opening)).resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+      const sibling = await other.handleForSend(request)
+      if (!sibling) throw new Error('missing sibling response')
+      await expect(h.cancel(ep, 'shared')).resolves.toHaveProperty('result', {})
+      expect.soft(ep.beforeSend(ready)).toMatchObject(cancelledHistory)
+      expect.soft(other.beforeSend(sibling)).toBe(sibling)
+      const next = await ep.handleForSend(opening)
+      if (!next) throw new Error('missing opening response')
+      ep.finishSend(ready, false)
+      await expect.soft(ep.handle(request)).resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+      ep.finishSend(next, false)
+      other.finishSend(sibling, true)
+      await expect(ep.handle(request)).resolves.toHaveProperty('result.nodes')
+    } finally {
       await h.close()
     }
   })
