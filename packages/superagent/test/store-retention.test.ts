@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openStore, type Store } from '../src/app/store.js'
 import { ARCHIVE_AFTER_MS, archiveExpired } from '../src/app/store-retention.js'
 import type { Decision, Thread, Ticket, Trigger } from '../src/core/index.js'
@@ -102,12 +103,28 @@ const left = () => ({
 it('archives the thread, triggers and decisions of a conversation that ended more than 14 days ago', () => {
   expect(ARCHIVE_AFTER_MS).toBe(14 * DAY)
   seedExpired('1')
+  const archivedAt = new Date(NOW).toISOString()
   expect(archiveExpired(store, NOW)).toEqual({ archived: 3 })
   expect(left()).toEqual({ threads: [], triggers: [], decisions: [] })
-  // The rows move to the archive rather than vanishing.
-  expect(store.db.prepare('SELECT COUNT(*) AS n FROM thread_archive').get()?.n).toBe(1)
-  expect(store.db.prepare('SELECT COUNT(*) AS n FROM trigger_archive').get()?.n).toBe(1)
-  expect(store.db.prepare('SELECT COUNT(*) AS n FROM decision_archive').get()?.n).toBe(1)
+  expect(store.db.prepare('SELECT * FROM thread_archive').all()).toEqual([
+    { key: 'github:1', value: JSON.stringify(thread('1', ago(20))), archived_at: archivedAt },
+  ])
+  expect(store.db.prepare('SELECT * FROM trigger_archive').all()).toEqual([
+    {
+      id: 't-1',
+      value: JSON.stringify(trigger('t-1', '1', ago(20))),
+      disposition: JSON.stringify({ fanout: [], at: '' }),
+      archived_at: archivedAt,
+    },
+  ])
+  expect(store.db.prepare('SELECT * FROM decision_archive').all()).toEqual([
+    {
+      id: 'd-1',
+      thread: 'github:1',
+      value: JSON.stringify(decision('d-1', '1', ago(20), { triggerIds: ['t-1'] })),
+      archived_at: archivedAt,
+    },
+  ])
   expect(store.triggers.disposition('t-1')).toBeUndefined()
   // A second run finds nothing more.
   expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
@@ -179,7 +196,7 @@ it('keeps a thread that still has queued triggers or an evaluation running', () 
 
 it('keeps the conversation of a trigger another thread has queued', () => {
   seedExpired('holds')
-  store.threads.save(thread('queues-it', ago(20), { pending: ['t-holds'] }))
+  store.threads.save(thread('queues-it', ago(1), { pending: ['t-holds'] }))
   expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
   expect(left().triggers).toEqual(['t-holds'])
 })
@@ -191,6 +208,13 @@ it('keeps a trigger and decision an open ticket, a pending message or an effect 
   )
   seedExpired('by-decision')
   store.tickets.save(ticket('open-4', 'open', { decisionId: 'd-by-decision' }))
+  seedExpired('by-delivery')
+  store.tickets.save(
+    ticket('delivering', 'ended', {
+      decisionId: 'd-by-delivery',
+      assignments: [{ id: 'running', state: 'running', createdAt: ago(2) }],
+    }),
+  )
   seedExpired('by-outbox')
   store.receipts.add({
     id: 'm1',
@@ -205,9 +229,15 @@ it('keeps a trigger and decision an open ticket, a pending message or an effect 
   seedExpired('free')
   expect(archiveExpired(store, NOW)).toEqual({ archived: 3 })
   expect(left()).toEqual({
-    threads: ['github:by-decision', 'github:by-effect', 'github:by-outbox', 'github:by-ticket'],
-    triggers: ['t-by-decision', 't-by-effect', 't-by-outbox', 't-by-ticket'],
-    decisions: ['d-by-decision', 'd-by-effect', 'd-by-outbox', 'd-by-ticket'],
+    threads: [
+      'github:by-decision',
+      'github:by-delivery',
+      'github:by-effect',
+      'github:by-outbox',
+      'github:by-ticket',
+    ],
+    triggers: ['t-by-decision', 't-by-delivery', 't-by-effect', 't-by-outbox', 't-by-ticket'],
+    decisions: ['d-by-decision', 'd-by-delivery', 'd-by-effect', 'd-by-outbox', 'd-by-ticket'],
   })
 })
 
@@ -245,4 +275,196 @@ it('keeps a thread that a newer trigger reached, even when the thread record car
   store.triggers.save(trigger('old', 'busy', ago(20)))
   store.triggers.save(trigger('new', 'busy', ago(1)))
   expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+})
+
+it('adopts a receipt committed by another connection before the archive transaction starts', () => {
+  seedExpired('racing')
+  const writer = openStore(join(directory, 'orchestrator.sqlite'))
+  const atomic = store.atomic.bind(store)
+  const boundary = vi.spyOn(store, 'atomic').mockImplementationOnce((operation) => {
+    writer.receipts.add({
+      id: 'racing-receipt',
+      channel: { source: 'github', thread: 'racing', address: {} },
+      text: 'reply',
+      kind: 'reply',
+    })
+    return atomic(operation)
+  })
+  try {
+    expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+    expect(left()).toEqual({ threads: ['github:racing'], triggers: ['t-racing'], decisions: ['d-racing'] })
+  } finally {
+    boundary.mockRestore()
+    writer.close()
+  }
+})
+
+it('rolls back a partial move and retries against fresh state on the same connection', () => {
+  seedExpired('retry')
+  store.threads.save(thread('recent', ago(1)))
+  const writer = new DatabaseSync(join(directory, 'orchestrator.sqlite'))
+  store.db.function('check_archive_writer', () => {
+    expect(() => writer.prepare('INSERT INTO disposition VALUES (?, ?)').run('racing', '{}')).toThrow(
+      /locked/,
+    )
+    return 1
+  })
+  store.db.exec(`
+    CREATE TEMP TRIGGER fail_archive BEFORE DELETE ON decision BEGIN
+      SELECT check_archive_writer();
+      SELECT RAISE(ABORT, 'archive failed');
+    END;
+  `)
+  try {
+    expect(() => archiveExpired(store, NOW)).toThrow('archive failed')
+    expect(left()).toEqual({
+      threads: ['github:recent', 'github:retry'],
+      triggers: ['t-retry'],
+      decisions: ['d-retry'],
+    })
+    expect(store.triggers.disposition('t-retry')).toEqual({ fanout: [], at: '' })
+    expect(store.db.prepare('SELECT id FROM trigger_thread').all()).toEqual([{ id: 't-retry' }])
+
+    const message = {
+      id: 'retry-receipt',
+      channel: { source: 'github', thread: 'retry', address: {} },
+      text: 'reply',
+      kind: 'reply' as const,
+    }
+    writer
+      .prepare('INSERT INTO outbox VALUES (?, ?)')
+      .run(message.id, JSON.stringify({ ...message, status: 'pending' }))
+    expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+    store.receipts.settle(message, 'sent')
+    store.db.exec('DROP TRIGGER fail_archive')
+    expect(archiveExpired(store, NOW)).toEqual({ archived: 3 })
+    for (const table of ['thread_archive', 'trigger_archive', 'decision_archive']) {
+      expect(store.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count).toBe(1)
+    }
+  } finally {
+    writer.close()
+  }
+})
+
+it('leaves the conversation intact if a WAL writer commits after the retention snapshot is read', () => {
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+  seedExpired('after-snapshot')
+  const writer = openStore(join(directory, 'orchestrator.sqlite'))
+  store.receipts.add({
+    id: 'existing',
+    channel: { source: 'github', thread: 'unrelated', address: {} },
+    text: 'existing',
+    kind: 'reply',
+  })
+  store.db.function('enqueue_on_read', (value) => {
+    writer.receipts.add({
+      id: 'after-snapshot',
+      channel: { source: 'github', thread: 'after-snapshot', address: {} },
+      text: 'reply',
+      kind: 'reply',
+    })
+    return value
+  })
+  store.db.exec('CREATE TEMP VIEW outbox AS SELECT id, enqueue_on_read(value) AS value FROM main.outbox')
+  try {
+    expect(() => archiveExpired(store, NOW)).toThrow(/locked/)
+    expect(writer.replyStatus('after-snapshot')).toBe('pending')
+    expect(left()).toEqual({
+      threads: ['github:after-snapshot'],
+      triggers: ['t-after-snapshot'],
+      decisions: ['d-after-snapshot'],
+    })
+    store.db.exec('DROP VIEW temp.outbox')
+    expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+  } finally {
+    writer.close()
+  }
+})
+
+it.each([
+  { table: 'thread', key: 'key', id: 'github:recent', field: 'pending', value: null },
+  { table: 'thread', key: 'key', id: 'github:recent', field: 'subscriptions', value: null },
+  { table: 'thread', key: 'key', id: 'github:recent', field: 'evaluating', value: { triggerIds: {} } },
+  { table: 'decision', key: 'id', id: 'd-recent', field: 'triggerIds', value: null },
+])('refuses invalid $field in a $table even with no expired records', ({ table, key, id, field, value }) => {
+  seedExpired('recent', 1)
+  store.db
+    .prepare(`UPDATE ${table} SET value = json_set(value, ?, json(?)) WHERE ${key} = ?`)
+    .run(`$.${field}`, JSON.stringify(value), id)
+  expect(() => archiveExpired(store, NOW)).toThrow()
+  expect(store.triggers.get('t-recent')).toBeDefined()
+})
+
+it('archives isolated records and follows a cyclic group across both kinds of trigger links', () => {
+  seedExpired('a')
+  seedExpired('b')
+  store.triggers.save(trigger('isolated', 'missing', ago(20)))
+  store.decisions.save(decision('isolated', 'also-missing', ago(20)))
+  store.decisions.save(decision('bridge', 'a', ago(20), { triggerIds: ['t-a', 't-b'] }))
+  store.triggers.save({
+    ...trigger('t-b', 'b', ago(20)),
+    threads: ['a', 'b', 'new'].map((id) => ({ source: 'github', id })),
+  })
+  store.threads.save(thread('new', ago(1)))
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 2 })
+  expect(left()).toEqual({
+    threads: ['github:a', 'github:b', 'github:new'],
+    triggers: ['t-a', 't-b'],
+    decisions: ['bridge', 'd-a', 'd-b'],
+  })
+  store.threads.save(thread('new', ago(20)))
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 8 })
+  expect(left()).toEqual({ threads: [], triggers: [], decisions: [] })
+})
+
+it('keeps decisions that share an absent thread and preserves legacy trigger ID coercion', () => {
+  seedExpired('linked')
+  store.triggers.save(trigger('42', 'linked', ago(20)))
+  store.decisions.save(decision('old-at-missing', 'missing', ago(20)))
+  store.db
+    .prepare("UPDATE decision SET value = json_set(value, '$.triggerIds', json('[42]')) WHERE id = ?")
+    .run('old-at-missing')
+  store.decisions.save(decision('new-at-missing', 'missing', ago(1)))
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 0 })
+  expect(left().triggers).toEqual(['42', 't-linked'])
+  store.decisions.save(decision('new-at-missing', 'missing', ago(20)))
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 6 })
+})
+
+it('archives sparse candidates beside a large group with a shared trigger and an evaluating thread', () => {
+  const size = 256
+  const ids = Array.from({ length: size }, (_, index) => `shared-${index}`)
+  store.atomic(() => {
+    for (const id of ids) seedExpired(id, 1)
+    seedExpired('free')
+    seedExpired('shared-old')
+    store.triggers.save({
+      ...trigger('t-shared-old', 'shared-old', ago(20)),
+      threads: [...ids, 'shared-old'].map((id) => ({ source: 'github', id })),
+    })
+    store.threads.save(
+      thread('evaluator', ago(1), {
+        evaluating: {
+          id: 'e',
+          threadKey: 'github:evaluator',
+          triggerIds: ['t-shared-old'],
+          strength: 'explicit',
+          actor: { source: 'github', id: 'alice' },
+          basis: { via: 'followup' },
+          policyVersion: '',
+          startedAt: '',
+          deadline: '',
+        },
+      }),
+    )
+  })
+  expect(archiveExpired(store, NOW)).toEqual({ archived: 3 })
+  expect(left().threads).toHaveLength(size + 2)
+
+  store.atomic(() => {
+    for (const id of ids) seedExpired(id)
+    store.threads.save(thread('evaluator', ago(1)))
+  })
+  expect(archiveExpired(store, NOW)).toEqual({ archived: (size + 1) * 3 })
+  expect(left()).toEqual({ threads: ['github:evaluator'], triggers: [], decisions: [] })
 })
