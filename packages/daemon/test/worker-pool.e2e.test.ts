@@ -6,6 +6,7 @@ import { basename, join } from 'node:path'
 import { duplexPair } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { buildRuntimeTarget, createPluginRow, encodeRuntimeTargetArtifact } from '@agnes/plugin-runtime/host'
+import type { McpStatus } from '@agnes/protocol'
 import { windowsProcessStartTimeSync } from '@agnes/system-node'
 import { NODE_MEMORY_FLAGS } from '@agnes/system-node/node-flags'
 import { describe, expect, it, vi } from 'vitest'
@@ -15,7 +16,7 @@ import { LocalEndpoint } from '../src/local/endpoint.js'
 import { NoticeSink } from '../src/local/notice.js'
 import { CompositeTargetStore } from '../src/storage/composite-target-store.js'
 import { type DaemonConfig, DEFAULT_LIMITS } from '../src/supervisor/config.js'
-import { encodeFrame } from '../src/supervisor/framing.js'
+import { encodeFrame, JsonlDecoder } from '../src/supervisor/framing.js'
 import { mediaCredentialDeleted } from '../src/supervisor/media-credentials.js'
 import { CompositeRuntimeDelivery } from '../src/supervisor/publication/composite-runtime-delivery.js'
 import { listenUnix } from '../src/supervisor/socket.js'
@@ -63,6 +64,124 @@ function erroredChild(): FakeChild {
 }
 
 describe('WorkerPool', () => {
+  it('delivers buffered MCP status in order only after the shared link is admitted', async () => {
+    const updates: { status: McpStatus; isCurrent: () => boolean }[] = []
+    const workers: {
+      child: FakeChild
+      side: ReturnType<typeof duplexPair>[number]
+      hello: { token: string | undefined; workerGeneration: number }
+      requestIds: string[]
+    }[] = []
+    const pool = new WorkerPool({
+      workerEntry: 'unused',
+      config: {
+        profileName: 'p',
+        dataDir: '/unused',
+        socketPath: '/unused/client.sock',
+        workersSocketPath: '/unused/worker.sock',
+        limits: DEFAULT_LIMITS,
+      },
+      profile: { name: 'p', hash: 'h1' } as never,
+      profileFile: '/unused/profile.json',
+      spawn: ((_command: string, _args: readonly string[], { env }: { env: NodeJS.ProcessEnv }) => {
+        const child = erroredChild()
+        const [daemon, side] = duplexPair()
+        const decoder = new JsonlDecoder()
+        const requestIds: string[] = []
+        side.on('data', (chunk: Buffer) => {
+          for (const frame of decoder.feed(chunk) as { kind: string; requestId: string }[])
+            if (frame.kind === 'command') requestIds.push(frame.requestId)
+        })
+        pool.adopt(daemon)
+        workers.push({
+          child,
+          side,
+          requestIds,
+          hello: { token: env.AGNES_WORKER_TOKEN, workerGeneration: Number(env.AGNES_WORKER_GENERATION) },
+        })
+        return child
+      }) as unknown as typeof nodeSpawn,
+      clock: () => 0,
+      onEvent: () => undefined,
+      onRequest: async () => undefined,
+      onResourceStatus: (update) => updates.push(update),
+      notices: { emit() {} },
+    })
+    pool.setLinkInitializer(async ({ link }) => {
+      await link.command('resourceMcpApply', { serverId: 'fixture' }, { timeoutMs: 1_000 })
+    })
+    const statusFrame = (catalog: string) =>
+      encodeFrame({
+        kind: 'resourceStatus',
+        serverId: 'fixture',
+        status: {
+          serverId: 'fixture',
+          connectionState: 'ready',
+          observedRevision: 'a'.repeat(64),
+          catalogRevision: catalog.repeat(64),
+          toolCount: 1,
+          observedAt: '2026-01-01T00:00:00.000Z',
+        },
+      })
+    const boot = async (index: number, generationOffset = 0) => {
+      const acquiring = pool.acquireSharedWorker()
+      void acquiring.catch(() => undefined)
+      await vi.waitFor(() => expect(workers).toHaveLength(index + 1))
+      const worker = workers[index]
+      if (!worker) throw new Error('expected worker connection')
+      worker.side.write(
+        Buffer.concat([
+          statusFrame('0'),
+          encodeFrame({
+            kind: 'hello',
+            ...worker.hello,
+            workerGeneration: worker.hello.workerGeneration + generationOffset,
+            workerKey: '@shared',
+            workerKind: 'session',
+            profileHash: 'h1',
+            resources: { snapshotRevision: 'b'.repeat(64), skills: [], mcp: [] },
+          }),
+          statusFrame('c'),
+          statusFrame('d'),
+        ]),
+      )
+      return { ...worker, acquiring }
+    }
+    const admit = async (worker: Awaited<ReturnType<typeof boot>>) => {
+      await vi.waitFor(() => expect(worker.requestIds).toHaveLength(1))
+      worker.side.write(encodeFrame({ kind: 'reply', requestId: worker.requestIds[0], result: null }))
+      await worker.acquiring
+    }
+    try {
+      const wrongGeneration = await boot(0, 1)
+      await expect(wrongGeneration.acquiring).rejects.toThrow('worker generation mismatch')
+      expect(updates).toEqual([])
+
+      const first = await boot(1)
+      await vi.waitFor(() => expect(first.requestIds).toHaveLength(1))
+      expect(updates).toEqual([])
+      await admit(first)
+      first.side.write(statusFrame('e'))
+      await vi.waitFor(() =>
+        expect(updates.map(({ status }) => status.catalogRevision)).toEqual(
+          ['c', 'd', 'e'].map((value) => value.repeat(64)),
+        ),
+      )
+      expect(updates.every(({ isCurrent }) => isCurrent())).toBe(true)
+
+      first.side.write(statusFrame('f'))
+      expect(pool.retireSharedWorkerNow()).toBe(true)
+      Object.assign(first.child, { exitCode: 0 })
+      first.child.emit('exit', 0, null)
+      const next = await boot(2)
+      await admit(next)
+      expect(updates.map(({ isCurrent }) => isCurrent())).toEqual([false, false, false, true, true])
+    } finally {
+      pool.killAll()
+      for (const { side } of workers) side.destroy()
+    }
+  })
+
   it('accepts a preview only from the link that carries the session channel', () => {
     const pool = new WorkerPool({
       workerEntry: fileURLToPath(new URL('../src/worker/main.js', import.meta.url)),
@@ -959,13 +1078,15 @@ describe('WorkerPool', () => {
         permission: 'read-only',
         resumePermission: 'test-receipt',
       }
-      const worker = pool.businessWorker()!.link
+      const worker = pool.businessWorker()?.link
+      if (!worker) throw new Error('shared worker is unavailable')
       const open = vi.spyOn(worker, 'openSession')
       const reopened = await pool.acquire(key, options)
       expect(open).toHaveBeenCalledWith(
         key,
         expect.objectContaining({ permission: 'read-only', resumePermission: 'test-receipt' }),
         expect.anything(),
+        expect.toSatisfy((channel: unknown) => channel === reopened),
       )
       await expect(acquire(pool, key, { cwd: dir })).rejects.toMatchObject({ code: -32006 })
       await expect(

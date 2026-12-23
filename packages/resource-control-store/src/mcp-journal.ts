@@ -15,7 +15,12 @@ export type McpJournal = Readonly<{
   legacyPresetImported: boolean
 }>
 // In-memory effects run after the durable write, before the next transaction on the profile.
-type JournalUpdate<T> = { next: McpJournal; result: T; onCommit?: () => void }
+type JournalUpdate<T> = {
+  next?: McpJournal
+  result: T
+  canCommit?: () => boolean
+  onCommit?: () => void
+}
 const initial = (): McpJournal => ({
   version: 1,
   servers: Object.create(null),
@@ -124,6 +129,7 @@ export class McpJournalStore {
         admission.assertActive()
       }
       const result = await fn(journal)
+      if (!result.next) return result.result
       const next = decode(result.next)
       await mkdir(this.root, { recursive: true, mode: 0o700 })
       const target = this.path(profile)
@@ -137,7 +143,12 @@ export class McpJournalStore {
           await admission.verify()
           admission.assertActive()
         }
-        if (admission) renameWriteThroughSync(tmp, target)
+        if (result.canCommit && !result.canCommit()) {
+          await rm(tmp, { force: true })
+          return result.result
+        }
+        // A guarded write must replace the file before yielding back to a retiring worker link.
+        if (admission || result.canCommit) renameWriteThroughSync(tmp, target)
         else if (windows) await renameWriteThrough(tmp, target)
         else await rename(tmp, target)
       } catch (error) {

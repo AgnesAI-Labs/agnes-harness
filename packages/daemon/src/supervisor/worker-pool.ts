@@ -11,7 +11,6 @@ import type { ResolvedProfile } from '@agnes/host'
 import {
   type DaemonNotice,
   type EventEnvelope,
-  type McpStatus,
   rpcError,
   type WorkerGeneration,
   workerGeneration,
@@ -46,6 +45,7 @@ import {
   waitForWorkerExit,
   workerSpawnOptions,
 } from './worker-process-exit.js'
+import { type WorkerResourceStatusObserver, workerResourceStatus } from './worker-resource-status.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -155,8 +155,7 @@ export class WorkerPool {
       onDecisionsChanged?: (
         detail: Extract<import('@agnes/protocol').DaemonNotice, { kind: 'decisions_changed' }>['detail'],
       ) => void
-      /** Safe live resource observations are fenced by the resource adapter's active worker key. */
-      onResourceStatus?: (input: { sessionKey: string; serverId: string; status: McpStatus }) => void
+      onResourceStatus?: WorkerResourceStatusObserver
       /** `shared`: the frame came over the claimed, live shared session worker link. */
       onRequest: WorkerRequestHandler
       onLog?: (input: {
@@ -189,6 +188,7 @@ export class WorkerPool {
     let workerKey = ''
     let generation = 0
     let claimed = false
+    const resourceStatus = workerResourceStatus(this.slots, () => this.stopping, this.o.onResourceStatus)
     const sharedLink = () => claimed && link.alive && workerKey === '@shared'
     const link = new WorkerLink(socket, {
       onEvent: (k, e) => this.o.onEvent(k, e),
@@ -196,8 +196,7 @@ export class WorkerPool {
         if (this.hosts(link, k)) this.o.onPreview?.(k, update)
       },
       onDecisionsChanged: (detail) => sharedLink() && this.o.onDecisionsChanged?.(detail),
-      onResourceStatus: (serverId, status) =>
-        this.o.onResourceStatus?.({ sessionKey: workerKey, serverId, status }),
+      onResourceStatus: resourceStatus.receive,
       // A worker can send before its hello is claimed (a service starting with the Host); wait for it.
       onRequest: (f, signal) => admitted.then(() => dispatch(f, signal, sharedLink())),
       onLog: (sessionKey, level, message, correlation) =>
@@ -221,6 +220,7 @@ export class WorkerPool {
         return
       }
       this.pendingByToken.delete(h.token)
+      resourceStatus.identify(h, link)
       if (h.resources) {
         const observation = resourceWorkerObservation(h)
         if (!observation) {

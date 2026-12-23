@@ -41,7 +41,12 @@ export const SKILL_VIEW_READS = 3
 
 /** Owns per-resource candidate generations. A candidate is published only after validation. */
 export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
-  observeMcpStatus(input: { sessionKey: string; serverId: string; status: McpStatus }): void
+  observeMcpStatus(input: {
+    sessionKey: string
+    serverId: string
+    status: McpStatus
+    isCurrent: () => boolean
+  }): void
 } {
   const { store: localResourceStore, pool } = input
   const o = { profile: input.profile, workspaceRoot: input.workspaceRoot }
@@ -108,12 +113,17 @@ export function installResourceServiceAdapters(input: ResourceAdapterOptions): {
       throw new Error('invalid resource MCP status reply')
     return raw as McpStatus
   }
-  const observeMcpStatus = (update: { sessionKey: string; serverId: string; status: McpStatus }): void => {
+  const observeMcpStatus: ReturnType<typeof installResourceServiceAdapters>['observeMcpStatus'] = (
+    update,
+  ) => {
     // Every enabled server's connection lives in exactly one place now, the shared session worker;
     // a report from anywhere else cannot be this server's current status.
-    if (update.sessionKey !== '@shared') return
+    if (update.sessionKey !== '@shared' || !update.isCurrent()) return
     if (!validateResourceControlData('McpStatus', update.status).ok) return
-    void localResourceStore.mcp.observeWorker(o.profile.name, [update.status]).catch(() => undefined)
+    if (update.serverId !== update.status.serverId) return
+    void localResourceStore.mcp
+      .observeWorker(o.profile.name, [update.status], update.isCurrent)
+      .catch(() => undefined)
   }
   const removeSkill = async (
     profile: string,

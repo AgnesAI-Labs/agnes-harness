@@ -80,7 +80,7 @@ function snapshotFile(): { home: string; snapshotPath: string } {
 function fakeStoreWith(
   options: {
     snapshotPath?: string
-    observeWorker?: (profile: string, statuses: readonly unknown[]) => void
+    observeWorker?: (profile: string, statuses: readonly unknown[], isCurrent: () => boolean) => void
     observedStatus?: (profile: string, serverId: string) => unknown
   } = {},
 ): {
@@ -94,8 +94,8 @@ function fakeStoreWith(
       captured = adapters
     },
     mcp: {
-      observeWorker: async (profile: string, statuses: readonly unknown[]) => {
-        options.observeWorker?.(profile, statuses)
+      observeWorker: async (profile: string, statuses: readonly unknown[], isCurrent: () => boolean) => {
+        options.observeWorker?.(profile, statuses, isCurrent)
       },
       observedStatus: async (profile: string, serverId: string) =>
         options.observedStatus?.(profile, serverId),
@@ -368,9 +368,15 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
     }
   })
 
-  it('observeMcpStatus only accepts a report whose sessionKey is the shared worker, and only a valid McpStatus', async () => {
+  it('accepts valid reports for the same server from the current shared worker', () => {
     const observed: unknown[] = []
-    const { store } = fakeStoreWith({ observeWorker: (_profile, statuses) => observed.push(...statuses) })
+    let checkBeforeCommit: (() => boolean) | undefined
+    const { store } = fakeStoreWith({
+      observeWorker: (_profile, statuses, isCurrent) => {
+        observed.push(...statuses)
+        checkBeforeCommit = isCurrent
+      },
+    })
     const { observeMcpStatus } = installResourceServiceAdapters({
       store,
       pool: { acquire: vi.fn(), acquireSharedWorker: vi.fn() } as unknown as FakePool,
@@ -378,18 +384,27 @@ describe('installResourceServiceAdapters — MCP over the shared session worker'
       refreshPackageSkills: async () => undefined,
     })
 
-    observeMcpStatus({ sessionKey: 'not-shared', serverId: 'srv', status: fakeMcpStatus('srv') })
-    expect(observed).toEqual([])
-
-    observeMcpStatus({
+    let current = true
+    const update = {
       sessionKey: '@shared',
       serverId: 'srv',
-      status: { not: 'a valid McpStatus' } as never,
+      status: fakeMcpStatus('srv'),
+      isCurrent: () => current,
+    }
+    observeMcpStatus({ ...update, sessionKey: 'not-shared' })
+    observeMcpStatus({ ...update, serverId: 'other' })
+    observeMcpStatus({ ...update, isCurrent: () => false })
+    observeMcpStatus({ ...update, status: { not: 'a valid McpStatus' } as never })
+    observeMcpStatus({
+      ...update,
+      status: { ...update.status, workerGeneration: 1 } as never,
     })
     expect(observed).toEqual([])
 
-    observeMcpStatus({ sessionKey: '@shared', serverId: 'srv', status: fakeMcpStatus('srv') })
+    observeMcpStatus(update)
     expect(observed).toEqual([fakeMcpStatus('srv')])
+    current = false
+    expect(checkBeforeCommit?.()).toBe(false)
   })
 })
 

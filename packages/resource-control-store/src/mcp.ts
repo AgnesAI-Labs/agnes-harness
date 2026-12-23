@@ -21,7 +21,7 @@ import {
   withToolReviews,
 } from './mcp-definition-row.js'
 import { McpJournalStore } from './mcp-journal.js'
-import { observedRow, status } from './mcp-observation.js'
+import { observedRow, status, workerObservedRow } from './mcp-observation.js'
 import { affectsStartupObservation, McpStartupRecovery } from './mcp-startup-recovery.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
@@ -301,13 +301,28 @@ export class McpResourceStore {
   async observedStatus(profile: string, serverId: string): Promise<McpStatus | undefined> {
     return this.journal.read(profile, (journal) => journal.servers[serverId]?.status)
   }
-  async observeWorker(profile: string, statuses: readonly McpStatus[]): Promise<void> {
+  async observeWorker(
+    profile: string,
+    statuses: readonly McpStatus[],
+    isCurrent?: () => boolean,
+  ): Promise<void> {
     if (!statuses.every((value) => validateResourceControlData('McpStatus', value).ok))
       throw new Error('invalid worker MCP observation')
-    for (const value of statuses) await this.observe(profile, value.serverId, value)
-    // Observations identify a server, not the operation or snapshot that produced them. An old
-    // ready/disabled event must not acknowledge queued work (or another process's running work).
-    // Only the driver commits an operation's result after its lifecycle effect and publication.
+    for (const value of statuses) {
+      const serverId = value.serverId
+      await this.journal.txn(profile, (journal) => {
+        if (isCurrent && !isCurrent()) return { result: undefined }
+        const row = journal.servers[serverId]
+        const updated = row && workerObservedRow(row, value, journal.operations)
+        if (!updated) return { result: undefined }
+        return {
+          next: { ...journal, servers: { ...journal.servers, [serverId]: updated } },
+          result: undefined,
+          ...(isCurrent ? { canCommit: isCurrent } : {}),
+          onCommit: () => this.startup.retire(profile, serverId),
+        }
+      })
+    }
   }
   private async one<T>(params: Record<string, unknown>, map: (row: McpRow) => T): Promise<T> {
     return this.journal.read(params.profile as string, (j) => {

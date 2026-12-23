@@ -706,24 +706,36 @@ describe('MCP durable resource control', () => {
         ) as Promise<unknown>
       expect(await get()).toMatchObject({ actual: 'ready', authorizationStatus: 'authorized' })
       effects.length = 0
-      return { service, command, get, effects }
+      return { store, service, command, get, effects }
     }
 
     it('signOut drops the active generation without a candidate and sets pending', async () => {
-      const { service, command, get, effects } = await signedInServer(async (serverId) => ({
-        status: unavailable(serverId),
-      }))
+      const signingOut = latch<void>()
+      const release = latch<void>()
+      const { store, service, command, get, effects } = await signedInServer(async (serverId) => {
+        signingOut.open()
+        await release.wait
+        return { status: unavailable(serverId) }
+      })
       // A reconnect starts a candidate; one that cannot connect leaves the old generation in place.
       expect(await command('_agnes/v1/mcp.servers.reconnect', 'reconnect-oauth')).toMatchObject({
         state: 'failed',
       })
       expect(await get()).toMatchObject({ actual: 'ready', authorizationStatus: 'authorized' })
 
-      expect(await command('_agnes/v1/mcp.servers.oauth.signOut', 'sign-out-oauth')).toMatchObject({
-        state: 'succeeded',
-      })
+      const done = command('_agnes/v1/mcp.servers.oauth.signOut', 'sign-out-oauth')
+      const delayed = { ...ready(oauth.serverId), observedRevision: revision(oauth) }
+      try {
+        await signingOut.wait
+        await store.observeWorker(profile, [delayed])
+        expect(await get()).toMatchObject({ authorizationStatus: 'pending' })
+      } finally {
+        release.open()
+        expect(await done).toMatchObject({ state: 'succeeded' })
+      }
 
       expect(effects).toEqual(['reconnect', 'signOut'])
+      await store.observeWorker(profile, [delayed])
       expect(await get()).toMatchObject({
         actual: 'unavailable',
         authorizationStatus: 'pending',
@@ -984,6 +996,9 @@ describe('MCP durable resource control', () => {
       const signal = await started.wait
       try {
         await command('disable')
+        await store.observeWorker(profile, [
+          { ...ready(remote.serverId), observedRevision: revision(remote) },
+        ])
         expect(await server()).toMatchObject({ desired: 'disabled', actual: 'disabled' })
         if (change === 'disable and enable') await command('enable')
         if (change === 'disable and remove') await command('remove')
@@ -1131,6 +1146,9 @@ describe('MCP durable resource control', () => {
     try {
       switch (change) {
         case 'worker observation':
+          await store.observeWorker(profile, [ready(remote.serverId)])
+          expect(signal.aborted).toBe(false)
+          expect(await observed()).toMatchObject({ lastSafeError: { code: 'MCP_RESTART_REQUIRED' } })
           await store.observeWorker(profile, [
             {
               ...ready(remote.serverId),
@@ -1157,6 +1175,10 @@ describe('MCP durable resource control', () => {
           await expect(
             service.call('_agnes/v1/mcp.servers.trust.set', { ...effect, trust: 'rejected' }, authority),
           ).resolves.toMatchObject({ state: 'received' })
+          await store.observeWorker(profile, [
+            { ...ready(remote.serverId), observedRevision: revision(remote) },
+          ])
+          expect(await observed()).toMatchObject({ lastSafeError: { code: 'MCP_RESTART_REQUIRED' } })
           break
         case 'OAuth revocation':
           await expect(
