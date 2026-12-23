@@ -170,6 +170,7 @@ export class HostedSessions {
   private readonly sessions = new Map<string, HostedSession>()
   private readonly opening = new Map<string, Promise<HostedSession>>()
   private readonly closing = new Map<string, Promise<void>>()
+  private readonly closeAdmissions = new Map<string, number>()
   private readonly stubs = new Map<string, HibernatedStub>()
   private readonly hibernating = new Map<string, Promise<void>>()
   private readonly waking = new Map<string, Promise<HostedSession>>()
@@ -207,6 +208,11 @@ export class HostedSessions {
 
   keys(): string[] {
     return [...this.sessions.keys()]
+  }
+
+  openSessionInstance(key: string): object | undefined {
+    // Each physical open has its own abort registry. A waiter need not retain the HostSession.
+    return this.sessions.get(key)?.aborts
   }
 
   private readonly singleTurn = new WeakSet<HostSession>()
@@ -462,6 +468,16 @@ export class HostedSessions {
     this.closingAll = true
   }
 
+  /** Seal business admission while the lifecycle close waits for its turn at LocalGate. */
+  reserveClose(key: string): () => void {
+    this.closeAdmissions.set(key, (this.closeAdmissions.get(key) ?? 0) + 1)
+    return () => {
+      const pending = this.closeAdmissions.get(key) ?? 0
+      if (pending > 1) this.closeAdmissions.set(key, pending - 1)
+      else this.closeAdmissions.delete(key)
+    }
+  }
+
   /** Capture the current logical open and recheck it immediately before leaving an admission gate. */
   captureCommand(method: string, sessionKey?: string): () => void {
     this.assertAcceptingCommand(method, sessionKey)
@@ -476,7 +492,10 @@ export class HostedSessions {
   private assertAcceptingCommand(method: string, sessionKey?: string): void {
     // Keep delivering Stop to commands already admitted on this instance while it drains.
     if (method === 'abort') return
-    if (sessionKey !== undefined && (this.closingAll || this.closing.has(sessionKey)))
+    if (
+      sessionKey !== undefined &&
+      (this.closingAll || this.closing.has(sessionKey) || this.closeAdmissions.has(sessionKey))
+    )
       throw new Error(`session ${sessionKey} is not open`)
     if (this.closingAll) throw new Error('shared worker is closing')
   }
@@ -511,7 +530,7 @@ export class HostedSessions {
     const open = this.sessions.get(sessionKey)
     // An open session is entered in the same tick, so commands keep their arrival order.
     if (open) return this.inside(open, method, fn)
-    return this.acquire(sessionKey, {}, readSignal).then((hosted) => {
+    return this.acquire(sessionKey, {}, readSignal, check).then((hosted) => {
       readSignal?.throwIfAborted()
       check()
       if (this.sessions.get(sessionKey) !== hosted) throw new Error(`session ${sessionKey} is not open`)
@@ -628,9 +647,11 @@ export class HostedSessions {
     key: string,
     history: HistoryOpening = {},
     readSignal?: AbortSignal,
+    check?: () => void,
   ): Promise<HostedSession> {
     for (;;) {
       readSignal?.throwIfAborted()
+      check?.()
       const hibernating = this.hibernating.get(key)
       if (hibernating) {
         await hibernating
@@ -820,10 +841,9 @@ export class HostedSessions {
   }
 
   close(sessionKey: string): Promise<void> {
-    this.readCancellation.cancelSession(sessionKey)
     const active = this.closing.get(sessionKey)
     if (active) return active
-    const closing = (async () => {
+    const drain = async () => {
       for (const pending of this.openingAborts.values())
         if (pending.key === sessionKey) pending.controller.abort()
       await this.opening.get(sessionKey)?.catch(() => undefined)
@@ -851,10 +871,12 @@ export class HostedSessions {
         this.options.host.kernel.sessions.delete(sessionKey)
         this.options.channel.releaseSession(sessionKey)
       }
-    })().finally(() => {
-      if (this.closing.get(sessionKey) === closing) this.closing.delete(sessionKey)
-    })
+    }
+    const closing = Promise.resolve()
+      .then(drain)
+      .finally(() => this.closing.delete(sessionKey))
     this.closing.set(sessionKey, closing)
+    this.readCancellation.cancelSession(sessionKey)
     return closing
   }
 

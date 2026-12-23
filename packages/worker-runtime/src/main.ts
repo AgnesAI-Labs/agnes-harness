@@ -66,6 +66,7 @@ import {
 } from '@agnes/protocol'
 import { trimNativeHeap } from '@agnes/system-node'
 import { autoTitlePolicy } from './auto-title-policy.js'
+import { captureWorkerCommand, commandReply } from './command-admission.js'
 import {
   admitWorkerCommand,
   handleServiceCommand,
@@ -77,7 +78,6 @@ import {
   parseWorkerHello,
   type SessionCommandFrame,
   type SessionOpenFrame,
-  type SessionReplyFrame,
   type SupervisorToWorker,
   type WorkerHello,
   type WorkerReplyFrame,
@@ -300,6 +300,7 @@ export async function runWorker(
   const closeResources = async (): Promise<void> => {
     if (resourcesClosed) return
     resourcesClosed = true
+    hostedSessions?.stopAcceptingCommands()
     await Promise.all([idleResourcePreparation, hostedSessions?.readCancellation.stop()])
     await hostedSessions?.closeAll().catch(bestEffort(deps.log ?? sessionLog, 'hosted-sessions-close'))
     sharedChannel.closeAll()
@@ -585,9 +586,11 @@ export async function runWorker(
 
   async function dispatch(frame: SupervisorToWorker): Promise<void> {
     if ('type' in frame) {
+      if (resourcesClosed) return
       if (!runtimeTargetSlot) throw new Error('runtime.stale is unavailable in this worker')
       if (host) invalidateProfileStreamAuthority(host)
       const outcome = await runtimeTargetSlot.offer(frame)
+      if (resourcesClosed) return
       if (outcome.status === 'applied') {
         if (bootSource && !hostedSessions) {
           send({
@@ -643,29 +646,42 @@ export async function runWorker(
       hostedSessions?.readCancellation.cancel(frame.requestId, frame.sessionKey)
       return
     }
-    const readCancellation = hostedSessions?.readCancellation
+    const sessions = hostedSessions
+    const readCancellation = sessions?.readCancellation
+    let releaseClose = frame.kind === 'session.close' ? sessions?.reserveClose(frame.sessionKey) : undefined
     let read: ReturnType<NonNullable<typeof readCancellation>['register']>
     try {
       if (frame.kind === 'command' && 'sessionKey' in frame) read = readCancellation?.register(frame)
       if ((read && shuttingDown) || dispatchStreamInvalidation(host, frame, send)) return
+      const scopedKey =
+        frame.kind === 'command' &&
+        !('sessionKey' in frame) &&
+        SESSION_SCOPED_WORKER_METHODS.includes(frame.method)
+          ? sessionScopedKey(frame.params)
+          : undefined
+      const checkAdmission = captureWorkerCommand(frame, sessions, () => resourcesClosed, scopedKey)
       const execute = async () => {
+        checkAdmission()
         if (frame.kind === 'session.open') {
-          if (!hostedSessions) throw new Error('runtime boot is not ready')
-          return hostedSessions.open(frame as SessionOpenFrame)
+          if (!sessions) throw new Error('runtime boot is not ready')
+          return sessions.open(frame as SessionOpenFrame)
         }
         if (frame.kind === 'session.tail') {
-          if (!hostedSessions) throw new Error('session.tail is unavailable in this worker')
-          await hostedSessions.tail(frame.sessionKey, frame.fromSeq)
+          if (!sessions) throw new Error('session.tail is unavailable in this worker')
+          await sessions.tail(frame.sessionKey, frame.fromSeq)
           return {}
         }
         if (frame.kind === 'session.close') {
-          if (!hostedSessions) throw new Error('session.close is unavailable in this worker')
-          await hostedSessions.close(frame.sessionKey)
+          if (!sessions) throw new Error('session.close is unavailable in this worker')
+          const closing = sessions.close(frame.sessionKey)
+          releaseClose?.()
+          releaseClose = undefined
+          await closing
           return {}
         }
         if ('sessionKey' in frame) {
-          if (!hostedSessions) throw new Error('session command is unavailable in this worker')
-          return hostedSessions.dispatch(frame as SessionCommandFrame, read?.signal)
+          if (!sessions) throw new Error('session command is unavailable in this worker')
+          return sessions.dispatch(frame as SessionCommandFrame, read?.signal)
         }
         const resources = resourceSlot.generation
         const command = frame
@@ -758,14 +774,8 @@ export async function runWorker(
             workerGeneration,
             () => resourceSlot.recoveryRequired === true,
           )
-        const scopedKey = sessionScopedKey(command.params)
         // A command that names a session needs that session open; a hibernated one is woken first.
-        if (
-          hostedSessions &&
-          SESSION_SCOPED_WORKER_METHODS.includes(command.method) &&
-          scopedKey !== undefined
-        )
-          return hostedSessions.withSession(scopedKey, command.method, serve)
+        if (sessions && scopedKey !== undefined) return sessions.withSession(scopedKey, command.method, serve)
         return serve()
       }
       const result = await (read && readCancellation
@@ -775,14 +785,8 @@ export async function runWorker(
         forwardedGeneration = resourceSlot.generation
         forwardMcpStatus(forwardedGeneration)
       }
-      const reply = {
-        kind: 'reply' as const,
-        requestId: frame.requestId,
-        ...('sessionKey' in frame ? { sessionKey: frame.sessionKey } : {}),
-        result,
-      }
       read?.signal.throwIfAborted()
-      send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
+      send(commandReply(frame, { result }))
     } catch (e) {
       if (read && shuttingDown) return
       const err = e as { code?: unknown; message?: string }
@@ -804,38 +808,13 @@ export async function runWorker(
                 _servicePhase: 'pre-dispatch',
               })
             : workerDomainFailure(e)
-      const reply = {
-        kind: 'reply' as const,
-        requestId: frame.requestId,
-        ...('sessionKey' in frame ? { sessionKey: frame.sessionKey } : {}),
-        error,
-      }
-      send(reply satisfies WorkerReplyFrame | SessionReplyFrame)
+      send(commandReply(frame, { error }))
     } finally {
+      releaseClose?.()
       read?.release()
     }
   }
 
-  // A `resource.stale` frame ahead of any other frame in the same batch must take effect before the
-  // next frame in that batch is dispatched. dec.feed() can return more than one frame from a single
-  // chunk (framing.ts; the daemon's own WorkerLink relies on the same multi-frame-per-read possibility
-  // - worker-link.ts), and the daemon can legitimately write a `resource.stale` notification and a
-  // `run` command for the same worker close enough together in time (an unrelated resource-control
-  // mutation racing a client's in-flight turn) that the OS coalesces both writes into one 'data'
-  // event - reproduced directly in worker-runtime/test/resource-reload-dispatch.test.ts's "arrive in
-  // the SAME decoded chunk" case. Since the mark now lands directly on the shared resource slot, the
-  // handler reaches it before its first await and ordering no longer depends on any post-await
-  // sync-back; awaiting the notification here keeps that ordering explicit and independent of whether
-  // the handler ever grows an await of its own. Every other frame kind keeps the original
-  // fire-and-forget dispatch: `abort` in particular must run concurrently with an in-flight `run` in
-  // the same batch to actually interrupt it, so this must not become a blanket "await every frame in
-  // order" loop.
-  const dispatchFrames = async (frames: SupervisorToWorker[]): Promise<void> => {
-    for (const raw of frames) {
-      if (!('type' in raw) && raw.kind === 'command' && raw.method === 'resource.stale') await dispatch(raw)
-      else void dispatch(raw).catch((error: unknown) => frameFailed(raw, error))
-    }
-  }
   link.on('data', (chunk: Buffer) => {
     let frames: unknown[]
     try {
@@ -848,7 +827,16 @@ export async function runWorker(
       void shutdown(1)
       return
     }
-    void dispatchFrames(frames as SupervisorToWorker[]).catch(() => shutdown(1))
+    // Queue each frame at LocalGate as it arrives. The synchronous resource.stale handoff still
+    // marks the slot before the next gated run, and an abort from the next chunk cannot overtake it.
+    for (const raw of frames) {
+      if (!raw || typeof raw !== 'object') {
+        void shutdown(1)
+        return
+      }
+      const frame = raw as SupervisorToWorker
+      void dispatch(frame).catch((error: unknown) => frameFailed(frame, error))
+    }
   })
   observeSupervisorClosure(link, () => sharedChannel.closeAll(), shutdown)
 
