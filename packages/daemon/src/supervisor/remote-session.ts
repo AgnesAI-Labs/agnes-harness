@@ -18,6 +18,11 @@ import type {
   ToolDetailReadResult,
 } from '@agnes/worker-runtime'
 import type { SessionReadCancellationOptions, WorkerSessionChannel } from './worker-link.js'
+import {
+  type SessionReadCancellationMethod,
+  workspaceReadCancellationMethod,
+  workspaceReadCancellationUnavailable,
+} from './workspace-read-cancellation.js'
 
 /**
  * The event types whose register a daemon reader takes from `latest()`: `budget.state` is read by
@@ -304,6 +309,10 @@ export class RemoteSession {
     return this.link.sessionReadCancellationBinding
   }
 
+  get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
+    return this.link.sessionReadCancellationMethods
+  }
+
   workspaceFiles(
     operation: 'list' | 'read',
     path: string,
@@ -311,11 +320,9 @@ export class RemoteSession {
     cancellation?: SessionReadCancellationOptions,
   ): Promise<unknown> {
     if (cancellation !== undefined) {
-      if (operation !== 'list' || browse !== true)
-        return Promise.reject(
-          rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' }),
-        )
-      return this.link.browseWorkspace(path, cancellation)
+      const method = workspaceReadCancellationMethod(operation, browse)
+      if (method === undefined) return Promise.reject(workspaceReadCancellationUnavailable())
+      return this.link.readWorkspace(method, path, cancellation)
     }
     return this.link.command('workspaceFiles', { operation, path, browse })
   }

@@ -26,6 +26,12 @@ import { PermissionFence } from './permission-fence.js'
 import { PermissionRequestFailure } from './permission-requests.js'
 import { skillInstallReplyError } from './skill-install-error.js'
 import { isMediaRelease } from './worker-media-permits.js'
+import {
+  type SessionReadCancellationMethod,
+  workspaceReadCancellationOffer,
+  workspaceReadCancellationUnavailable,
+  workspaceReadModes,
+} from './workspace-read-cancellation.js'
 
 /** What a session open asks the worker for: the params of its `session.open` frame. */
 export type SessionOpenParams = Readonly<{
@@ -132,12 +138,21 @@ export class WorkerSessionChannel {
       : undefined
   }
 
-  browseWorkspace(
+  get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
+    return this.sessionReadCancellationBinding === undefined
+      ? undefined
+      : this.worker.sessionReadCancellationMethods
+  }
+
+  readWorkspace(
+    method: SessionReadCancellationMethod,
     path: string,
     cancellation: SessionReadCancellationOptions,
     timeoutMs?: number,
   ): Promise<unknown> {
-    return this.worker.commandCancellableBrowse(this, path, cancellation, timeoutMs)
+    if (!this.sessionReadCancellationMethods?.includes(method))
+      return Promise.reject(workspaceReadCancellationUnavailable())
+    return this.worker.commandCancellableWorkspaceRead(this, method, path, cancellation, timeoutMs)
   }
 
   command(
@@ -191,12 +206,13 @@ export class WorkerLink {
   private readonly requestsLifetime = new AbortController()
   private readonly sessionRequests = new Map<string, AbortController>()
   readonly hello: Promise<WorkerHello>
-  private resolveHello!: (hello: WorkerHello) => void
+  private resolveHello: ((hello: WorkerHello) => void) | undefined
   private readonly pending = new Map<string, PendingWorkerRequest>()
   private nextId = 1
   alive = true
   private admittedReferenceFolders: symbol | undefined
   private admittedSessionReadCancellation: symbol | undefined
+  private offeredSessionReads?: { hello: WorkerHello; methods: readonly SessionReadCancellationMethod[] }
   private readonly exitHandlers: Array<() => void> = []
   private readonly frameChains = new Map<string, Promise<void>>()
   private readonly failedSessions = new Set<string>()
@@ -209,15 +225,7 @@ export class WorkerLink {
       hello.sessionReferenceFolders === true
     )
       this.admittedReferenceFolders ??= Symbol()
-    const reads = hello.sessionReadCancellation
-    this.admittedSessionReadCancellation =
-      hello.workerKey === '@shared' &&
-      hello.workerKind === 'session' &&
-      Array.isArray(reads) &&
-      reads.length === 1 &&
-      reads[0] === 'session.workspace.browse'
-        ? (this.admittedSessionReadCancellation ?? Symbol())
-        : undefined
+    if (this.offeredSessionReads?.hello === hello) this.admittedSessionReadCancellation ??= Symbol()
     return this
   }
 
@@ -229,6 +237,10 @@ export class WorkerLink {
     return this.alive && !this.socket.destroyed && !this.socket.writableEnded
       ? this.admittedSessionReadCancellation
       : undefined
+  }
+
+  get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
+    return this.sessionReadCancellationBinding === undefined ? undefined : this.offeredSessionReads?.methods
   }
 
   sessionReadCancellationBindingFor(sessionKey: string): symbol | undefined {
@@ -386,7 +398,14 @@ export class WorkerLink {
 
   private processFrame(frame: WorkerToSupervisor): void | Promise<void> {
     if (frame.kind === 'hello') {
-      this.resolveHello(parseWorkerHello(frame))
+      const hello = parseWorkerHello(frame)
+      if (this.resolveHello) {
+        // A link offers a single immutable method set, published only when the pool admits this hello.
+        const methods = workspaceReadCancellationOffer(hello)
+        if (methods) this.offeredSessionReads = { hello, methods }
+        this.resolveHello(hello)
+        this.resolveHello = undefined
+      }
       return
     }
     if (frame.kind === 'event') {
@@ -672,37 +691,36 @@ export class WorkerLink {
     )
   }
 
-  async commandCancellableBrowse(
+  async commandCancellableWorkspaceRead(
     channel: WorkerSessionChannel,
+    method: SessionReadCancellationMethod,
     path: string,
     { signal, binding }: SessionReadCancellationOptions,
     timeoutMs?: number,
   ): Promise<unknown> {
-    const verifyBinding = () => {
-      if (
-        typeof binding !== 'symbol' ||
-        binding !== this.sessionReadCancellationBinding ||
-        binding !== channel.sessionReadCancellationBinding
-      )
-        throw rpcError('SEMANTIC_REJECTED', { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' })
-    }
-    verifyBinding()
+    const isAdmitted = () =>
+      typeof binding === 'symbol' &&
+      binding === this.sessionReadCancellationBinding &&
+      binding === channel.sessionReadCancellationBinding &&
+      this.sessionReadCancellationMethods?.includes(method) === true
+    if (!isAdmitted()) throw workspaceReadCancellationUnavailable()
     signal.throwIfAborted()
     const { sessionKey } = channel
     const requestId = `s${this.nextId++}`
+    const { operation, browse } = workspaceReadModes[method]
     const frame = encodeFrame({
       kind: 'command',
       requestId,
       sessionKey,
       method: 'workspaceFiles',
-      params: { operation: 'list', path, browse: true },
+      params: { operation, path, browse },
       cancellableRead: true,
     })
     return new Promise((resolve, reject) => {
       let sent = false
       let cancelAfterWrite = false
       const sendCancel = () => {
-        if (binding !== channel.sessionReadCancellationBinding) return
+        if (!isAdmitted()) return
         try {
           this.send({ kind: 'session.read.cancel', requestId, sessionKey })
         } catch {
@@ -732,7 +750,7 @@ export class WorkerLink {
         pending.timer.unref()
       }
       try {
-        verifyBinding()
+        if (!isAdmitted()) throw workspaceReadCancellationUnavailable()
         signal.throwIfAborted()
         this.socket.write(frame)
         sent = true
