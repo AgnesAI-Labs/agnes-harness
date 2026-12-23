@@ -13,6 +13,7 @@ export const sessionReadCancelMethod = '_agnes/v1/session.read.cancel'
 export const workspaceChangesMethod = 'session.workspace.changes'
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
+export const uiPatchReadMethod = 'session.projectUIPatch'
 const browseMethod = 'session.workspace.browse'
 export const workspaceReadModes = {
   [browseMethod]: { operation: 'list', browse: true },
@@ -21,13 +22,14 @@ export const workspaceReadModes = {
 } as const
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const workspaceFileReadMethods = Object.keys(workspaceReadModes) as readonly WorkspaceFileReadMethod[]
-type ProjectionReadMethod = typeof uiOpeningReadMethod | typeof uiHistoryReadMethod
+type ProjectionReadMethod = typeof uiOpeningReadMethod | typeof uiHistoryReadMethod | typeof uiPatchReadMethod
 type WorkspaceReadMethod = WorkspaceFileReadMethod | typeof workspaceChangesMethod | ProjectionReadMethod
 const cancellableMethods: WorkspaceReadMethod[] = [
   ...workspaceFileReadMethods,
   workspaceChangesMethod,
   uiOpeningReadMethod,
   uiHistoryReadMethod,
+  uiPatchReadMethod,
 ]
 
 type WorkspaceReadCapability = {
@@ -58,7 +60,10 @@ function currentWorker(cx: WorkspaceReadCancellationSource): WorkspaceReadCapabi
 function offersRead(worker: WorkspaceReadCapability, method: WorkspaceReadMethod): boolean {
   // Each projection is an explicit extension of an admitted browse worker.
   const methods = worker.sessionReadCancellationMethods
-  if ((method === uiOpeningReadMethod || method === uiHistoryReadMethod) && !methods?.includes(browseMethod))
+  if (
+    (method === uiOpeningReadMethod || method === uiHistoryReadMethod || method === uiPatchReadMethod) &&
+    !methods?.includes(browseMethod)
+  )
     return false
   return methods?.includes(method) ?? method === browseMethod
 }
@@ -109,6 +114,7 @@ type WorkspaceReadDispatch = (cancellation: WorkspaceReadCancellation) => Promis
 
 export type WorkspaceReadSession = HostSession &
   WorkspaceReadCapability & {
+    readonly uiPatchCancellationBinding?: symbol | undefined
     workspaceFiles?: (
       operation: 'list' | 'read',
       path: string,
@@ -121,13 +127,15 @@ export type WorkspaceReadSession = HostSession &
     ) => Promise<unknown>
   }
 
-function supportsRead(session: WorkspaceReadSession, binding: symbol, method: WorkspaceReadMethod): boolean {
-  return session.sessionReadCancellationBinding === binding && offersRead(session, method)
+function sessionReadBinding(session: WorkspaceReadSession, binding: symbol, method: WorkspaceReadMethod) {
+  if (session.sessionReadCancellationBinding !== binding || !offersRead(session, method)) return undefined
+  return method === uiPatchReadMethod ? session.uiPatchCancellationBinding : binding
 }
 
 type ActiveRead = {
   session: WorkspaceReadSession
   binding: symbol
+  accessBinding: symbol
   method: WorkspaceReadMethod
   controller: AbortController
   authorize?: () => void
@@ -158,11 +166,11 @@ export function registerWorkspaceReadCancellation(
     try {
       requireOwner('session.read.cancel', sessionId, call)
     } catch (error) {
-      if (request?.method === uiHistoryReadMethod) {
+      if (request?.method === uiHistoryReadMethod || request?.method === uiPatchReadMethod) {
         try {
           request.authorize?.()
         } catch {
-          // The history read records its own Owner refusal. The cancel call keeps its own error.
+          // The projection read records its own Owner refusal. The cancel call keeps its error.
         }
       }
       throw error
@@ -171,7 +179,7 @@ export function registerWorkspaceReadCancellation(
     if (
       request?.binding === binding &&
       cx.registry.get(sessionId)?.session === request.session &&
-      supportsRead(request.session, binding, request.method)
+      sessionReadBinding(request.session, binding, request.method) === request.accessBinding
     ) {
       if (request.authorize) request.authorize()
       else requireOwner(request.method, sessionId, call)
@@ -189,7 +197,8 @@ export function registerWorkspaceReadCancellation(
     binding: symbol,
     authorize?: () => void,
   ) => {
-    if (!supportsRead(session, binding, method)) throw workspaceReadCancellationUnavailable()
+    const accessBinding = sessionReadBinding(session, binding, method)
+    if (typeof accessBinding !== 'symbol') throw workspaceReadCancellationUnavailable()
     call.signal.throwIfAborted()
 
     const sessions = active.get(call.conn) ?? new Map<string, Map<string, ActiveRead>>()
@@ -199,14 +208,25 @@ export function registerWorkspaceReadCancellation(
 
     const controller = new AbortController()
     const signal = AbortSignal.any([call.signal, controller.signal])
-    const request: ActiveRead = { session, binding, method, controller, ...(authorize ? { authorize } : {}) }
+    const request: ActiveRead = {
+      session,
+      binding,
+      accessBinding,
+      method,
+      controller,
+      ...(authorize ? { authorize } : {}),
+    }
     active.set(call.conn, sessions)
     sessions.set(sessionId, requests)
     requests.set(requestId, request)
     return {
-      access: { signal, binding },
+      access: { signal, binding: accessBinding },
       verifyBinding: () => {
-        if (requireBinding(call.conn, method) !== binding || !supportsRead(session, binding, method))
+        if (
+          requireBinding(call.conn, method) !== binding ||
+          sessionReadBinding(session, binding, method) !== accessBinding ||
+          (method === uiPatchReadMethod && requests.get(requestId) !== request)
+        )
           throw workspaceReadCancellationUnavailable()
       },
       release: () => {

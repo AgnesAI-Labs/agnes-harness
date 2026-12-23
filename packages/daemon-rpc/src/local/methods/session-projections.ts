@@ -19,6 +19,7 @@ import {
 import type { registerWorkspaceFiles } from '../workspace-files.js'
 import {
   uiOpeningReadMethod,
+  uiPatchReadMethod,
   type WorkspaceReadCancellation,
   workspaceReadRequestId,
 } from '../workspace-read-cancellation.js'
@@ -288,71 +289,170 @@ export function registerSessionProjections(
       startIndex += 1
     }
   })
-  ep.register('_agnes/v1/session.projectUIPatch', async (params, c): Promise<UIProjectionUpdate> => {
+  ep.register(`_agnes/v1/${uiPatchReadMethod}`, async (params, c): Promise<UIProjectionUpdate> => {
     const p = params as SessionProjectUIPatchParams
-    requireOwner('session.projectUIPatch', p.sessionId, c)
+    requireOwner(uiPatchReadMethod, p.sessionId, c)
     if (
       !Number.isSafeInteger(p.after) ||
       p.after < 0 ||
       (p.upto !== undefined && (!Number.isSafeInteger(p.upto) || p.upto < p.after))
     )
       throw rpcError('INVALID_PARAMS', { reason: 'invalid projection patch bounds' })
+    const registerResponse = c.openingResponse
+    if (!registerResponse) throw rpcError('INTERNAL_ERROR')
+    const requestId = workspaceReadRequestId(p.sessionId, c)
     const entry = cx.registry.require(p.sessionId)
-    const baselines = projectionBaselinesFor(c.conn)
-    const key = uiProjectionKey(p.sessionId, p.surface)
-    const projection = beginProjection(c.conn, key, 'patch')
-    try {
-      const previous = baselines.get(key)
+    const { session, generation, ac } = entry
+    const principalId = c.conn.principalId
+    const denied = () => rpcError('CAPABILITY_DENIED', { method: uiPatchReadMethod, sessionId: p.sessionId })
+    let ownerRevoked = false
+    const authorize = () => {
+      if (ownerRevoked) throw denied()
+      try {
+        requireOwner(uiPatchReadMethod, p.sessionId, c)
+      } catch (error) {
+        ownerRevoked = true
+        throw error
+      }
+      const current = cx.registry.get(p.sessionId)
       if (
-        !previous ||
-        previous.sessionId !== p.sessionId ||
-        previous.generation !== entry.generation ||
-        previous.upto !== p.after
-      ) {
-        if (previous?.mode === 'windowed' || (!previous && boundedProjectionConnections.has(c.conn)))
-          throw projectionResyncRequired()
-        const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-        const current = { ...timeline, generation: entry.generation } as UITimeline
-        projection.publish(current)
-        return { kind: 'replace', timeline: current }
-      }
-      const update = (await entry.session.projectUIPatch(
-        p.after,
-        p.upto,
-        p.surface ? { surface: p.surface } : {},
-      )) as CoreUIProjectionUpdate
-      if (update.kind === 'replace') {
-        if (previous.mode === 'windowed') throw projectionResyncRequired()
-        const current = { ...update.timeline, generation: entry.generation } as UITimeline
-        projection.publish(current)
-        return { kind: 'replace', timeline: current }
-      }
-      const patch = { ...update.patch, generation: entry.generation } as UITimelinePatch
-      const windowCoordinatesValid =
-        previous.mode !== 'windowed' ||
-        (Number.isSafeInteger(patch.totalNodes) &&
-          (patch.totalNodes ?? -1) >= 0 &&
-          patch.changes.every((change) => change.op !== 'upsert' || change.index < (patch.totalNodes ?? 0)))
-      if (
-        patch.sessionId === p.sessionId &&
-        patch.generation === entry.generation &&
-        patch.from === p.after &&
-        patch.upto >= patch.from &&
-        patch.upto <= entry.session.lastSeq &&
-        windowCoordinatesValid
-      ) {
-        projection.publish(patch, previous.mode)
-        return { kind: 'patch', patch }
-      }
-      if (previous.mode === 'windowed') throw projectionResyncRequired()
-      // A corrupt or incompatible optimization result never crosses the client boundary. Rebuild
-      // from Core's authoritative projection and repair this connection's baseline instead.
-      const timeline = await entry.session.projectUI(p.upto, p.surface ? { surface: p.surface } : {})
-      const current = { ...timeline, generation: entry.generation } as UITimeline
-      projection.publish(current)
-      return { kind: 'replace', timeline: current }
-    } finally {
-      projection.release()
+        c.conn !== ep.conn ||
+        c.conn.principalId !== principalId ||
+        c.signal.aborted ||
+        !current ||
+        current.session !== session ||
+        current.generation !== generation ||
+        current.ac !== ac ||
+        current.fenced ||
+        ac.signal.aborted ||
+        !(entry.sameEntry?.(current) ?? entry === current)
+      )
+        throw denied()
     }
+    authorize()
+    const cancellation =
+      requestId === undefined
+        ? undefined
+        : beginProjectionRead(uiPatchReadMethod, session, p.sessionId, requestId, c, authorize)
+    const access = cancellation?.access
+    const key = uiProjectionKey(p.sessionId, p.surface)
+    const baselines = projectionBaselinesFor(c.conn)
+    const previous = baselines.get(key)
+    const projection = beginProjection(c.conn, key, 'patch')
+    const verifyAccess = () => {
+      authorize()
+      cancellation?.verifyBinding()
+      access?.signal.throwIfAborted()
+    }
+    const verify = () => {
+      verifyAccess()
+      if (
+        !projection.isCurrent() ||
+        baselines.get(key) !== previous ||
+        (!previous && boundedProjectionConnections.has(c.conn))
+      )
+        throw projectionResyncRequired()
+    }
+
+    let staged: ProjectionBaseline | undefined
+    registerResponse({
+      verify,
+      commit: () => {
+        try {
+          verify()
+        } catch {
+          // A delayed completion must not overwrite a successor or publish an evicted baseline.
+          return
+        }
+        if (staged) projection.publish(staged, staged.mode)
+      },
+      release: () => {
+        projection.release()
+        cancellation?.release()
+      },
+    })
+
+    const options = p.surface ? { surface: p.surface } : {}
+    const read = async <T>(dispatch: () => Promise<T>) => {
+      verify()
+      let result: T
+      try {
+        result = await dispatch()
+      } catch (error) {
+        verifyAccess()
+        // A worker failure cannot establish a connection's projection baseline mismatch.
+        const rejection = error as Partial<RpcError> | undefined
+        if (rejection?.data?.code === UI_PROJECTION_RESYNC_REQUIRED) throw rpcError('INTERNAL_ERROR')
+        throw error
+      }
+      verify()
+      return result
+    }
+    const replace = (timeline: Omit<UITimeline, 'generation'>): UIProjectionUpdate => {
+      if (timeline.sessionId !== p.sessionId || (p.upto !== undefined && timeline.upto > p.upto))
+        throw rpcError('INTERNAL_ERROR', { code: 'RESULT_INVALID', method: `_agnes/v1/${uiPatchReadMethod}` })
+      const current = { ...timeline, generation }
+      staged = { sessionId: current.sessionId, generation, upto: current.upto, mode: 'full' }
+      return { kind: 'replace', timeline: current }
+    }
+    const rebuild = async () => {
+      const projectWithCancellation = session.projectUI as (
+        upto: number | undefined,
+        input: typeof options,
+        privateAccess: WorkspaceReadCancellation,
+      ) => ReturnType<typeof session.projectUI>
+      const timeline = await read(() =>
+        access
+          ? projectWithCancellation.call(session, p.upto, options, access)
+          : session.projectUI(p.upto, options),
+      )
+      return replace(timeline)
+    }
+
+    verify()
+    if (
+      !previous ||
+      previous.sessionId !== p.sessionId ||
+      previous.generation !== generation ||
+      previous.upto !== p.after
+    ) {
+      if (previous?.mode === 'windowed') throw projectionResyncRequired()
+      return rebuild()
+    }
+    const patchWithCancellation = session.projectUIPatch as (
+      after: number,
+      upto: number | undefined,
+      input: typeof options,
+      privateAccess: WorkspaceReadCancellation,
+    ) => Promise<CoreUIProjectionUpdate>
+    const update: CoreUIProjectionUpdate = await read(() =>
+      access
+        ? patchWithCancellation.call(session, p.after, p.upto, options, access)
+        : session.projectUIPatch(p.after, p.upto, options),
+    )
+    if (update.kind === 'replace') {
+      if (previous.mode === 'windowed') throw projectionResyncRequired()
+      return replace(update.timeline)
+    }
+    const patch = { ...update.patch, generation }
+    const windowCoordinatesValid =
+      previous.mode !== 'windowed' ||
+      (Number.isSafeInteger(patch.totalNodes) &&
+        (patch.totalNodes ?? -1) >= 0 &&
+        patch.changes.every((change) => change.op !== 'upsert' || change.index < (patch.totalNodes ?? 0)))
+    if (
+      patch.sessionId === p.sessionId &&
+      patch.from === p.after &&
+      patch.upto >= patch.from &&
+      patch.upto <= session.lastSeq &&
+      (p.upto === undefined || patch.upto <= p.upto) &&
+      windowCoordinatesValid
+    ) {
+      staged = { sessionId: patch.sessionId, generation, upto: patch.upto, mode: previous.mode }
+      return { kind: 'patch', patch }
+    }
+    if (previous.mode === 'windowed') throw projectionResyncRequired()
+    // Repair an incompatible optimization result using Core's authoritative projection.
+    return rebuild()
   })
 }

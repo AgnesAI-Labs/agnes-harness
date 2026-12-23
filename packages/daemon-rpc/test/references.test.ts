@@ -15,7 +15,9 @@ const browseMethod = '_agnes/v1/session.workspace.browse'
 const changesMethod = 'session.workspace.changes'
 const openingMethod = 'session.projectUIOpening'
 const openingRpc = `_agnes/v1/${openingMethod}`
-const resync = { error: { data: { code: 'UI_PROJECTION_RESYNC_REQUIRED' } } }
+const patchMethod = 'session.projectUIPatch'
+const patchRpc = `_agnes/v1/${patchMethod}`
+const resync = { error: { message: 'INTERNAL_ERROR', data: { code: 'UI_PROJECTION_RESYNC_REQUIRED' } } }
 const workspaceFileMethods = [
   'session.workspace.browse',
   'session.workspace.list',
@@ -72,7 +74,12 @@ function workspaceReadRpc() {
   const worker: { binding?: symbol; methods?: readonly string[] } = {}
   const owned = new Map<string, string>()
   const sessions = new Map<string, Pick<SessionEntry, 'session' | 'generation' | 'ac'>>()
-  const remote = (sessionId: string, binding: symbol | undefined, methods = worker.methods) => {
+  const remote = (
+    sessionId: string,
+    binding: symbol | undefined,
+    methods = worker.methods,
+    patchBinding?: symbol,
+  ) => {
     const respond = (path: string, result: unknown, cancel?: Cancellation) => {
       if (!cancel) return Promise.resolve(result)
       if (cancel.binding !== binding) throw new Error('Read used a different worker binding')
@@ -92,20 +99,23 @@ function workspaceReadRpc() {
     const opening = { timeline, hasEarlier: false, startIndex: 0, totalNodes: 0 }
     const result = {
       lastSeq: timeline.upto,
-      projectUI: async () => timeline,
+      projectUI: vi.fn(async (_upto?: number, _options?: object, _access?: Cancellation) => timeline),
       projectUIOpening: vi.fn(async (_opts: object, _access?: Cancellation) => opening),
-      projectUIPatch: async (from: number) => ({
-        kind: 'patch',
-        patch: {
-          sessionId,
-          from,
-          upto: timeline.upto,
-          opState: null,
-          changes: [],
-          turnChanges: [],
-          totalNodes: 0,
-        },
-      }),
+      projectUIPatch: vi.fn(
+        async (from: number, _upto?: number, _options?: object, _access?: Cancellation) => ({
+          kind: 'patch' as const,
+          patch: {
+            sessionId,
+            from,
+            upto: timeline.upto,
+            opState: null,
+            changes: [],
+            turnChanges: [],
+            totalNodes: 0,
+          },
+        }),
+      ),
+      uiPatchCancellationBinding: patchBinding,
       sessionReadCancellationBinding: binding,
       sessionReadCancellationMethods: methods,
       workspaceFiles: vi.fn((operation: string, path: string, _browse: boolean, cancel?: Cancellation) =>
@@ -209,8 +219,16 @@ function workspaceReadRpc() {
         { sessionId, surface },
         requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
       ),
+    patchRequest: (sessionId: string, requestId?: string, surface = 'web', after = 2, upto?: number) =>
+      request(
+        patchRpc,
+        { sessionId, surface, after, ...(upto === undefined ? {} : { upto }) },
+        requestId === undefined ? undefined : { [META_KEY]: { readRequestId: requestId } },
+      ),
     patch: (ep: LocalEndpoint, sessionId: string, surface = 'web', after = 2) =>
-      rpc(ep, '_agnes/v1/session.projectUIPatch', { sessionId, surface, after }),
+      rpc(ep, patchRpc, { sessionId, surface, after }),
+    full: (ep: LocalEndpoint, sessionId: string, metadata?: JsonRpcRequest['_meta']) =>
+      rpc(ep, '_agnes/v1/session.projectUI', { sessionId, surface: 'web' }, metadata),
     detach: (ep: LocalEndpoint, sessionId: string) => rpc(ep, '_agnes/v1/session.detach', { sessionId }),
     list: (ep: LocalEndpoint) => rpc(ep, '_agnes/v1/apis.list'),
     cancel: (ep: LocalEndpoint, sessionId: string, requestId: string) =>
@@ -496,6 +514,300 @@ it('releases invalid and throwing openings, preserves legacy calls and clears th
       { surface: 'web', maxNodes: expect.any(Number), maxBytes: expect.any(Number) },
     ])
     await expect(f.patch(oldWorkerConnection, 'one')).resolves.toHaveProperty('result.kind', 'patch')
+  } finally {
+    await f.close()
+  }
+})
+
+async function patchRpcFixture() {
+  const f = workspaceReadRpc()
+  const workerBinding = Symbol('worker')
+  const patchBinding = Symbol('session patch')
+  const methods = [...workspaceMethods, openingMethod, patchMethod]
+  f.owned.set('one', 'owner')
+  f.worker.binding = workerBinding
+  f.worker.methods = methods
+  const remote = f.remote('one', workerBinding, methods, patchBinding)
+  const ep = f.connect()
+  const initialized = await f.initialize(ep)
+  return { ...f, ep, workerBinding, remoteSession: remote, patchBinding, methods, initialized }
+}
+
+it('negotiates patch cancellation with browse and preserves the untagged public and legacy calls', async () => {
+  const f = await patchRpcFixture()
+  try {
+    expect(f.initialized).toHaveProperty(capability, f.methods)
+    const forged = { [META_KEY]: { readRequestId: 'same', cancellableRead: true, patchFallback: true } }
+    await expect(f.full(f.ep, 'one', forged)).resolves.toHaveProperty('result.upto', 2)
+    expect(f.remoteSession.projectUI.mock.lastCall).toEqual([undefined, { surface: 'web' }])
+    await expect(f.ep.handle(f.patchRequest('one', 'same'))).resolves.toHaveProperty('result.kind', 'patch')
+    expect(f.remoteSession.projectUIPatch.mock.lastCall).toEqual([
+      2,
+      undefined,
+      { surface: 'web' },
+      { signal: expect.any(AbortSignal), binding: f.patchBinding },
+    ])
+    f.owned.set('unbound', 'owner')
+    const unbound = f.remote('unbound', f.workerBinding)
+    await expect(f.ep.handle(f.patchRequest('unbound', 'same'))).resolves.toMatchObject(unavailableRead)
+    expect(unbound.projectUI).not.toHaveBeenCalled()
+    for (const methods of [[patchMethod], [...workspaceMethods, openingMethod]]) {
+      f.worker.methods = methods
+      const old = f.connect()
+      expect(await f.initialize(old)).not.toHaveProperty(capability, expect.arrayContaining([patchMethod]))
+      await expect(old.handle(f.patchRequest('one', 'same'))).resolves.toMatchObject(unavailableRead)
+      await expect(old.handle(f.patchRequest('one'))).resolves.toHaveProperty('result.kind', 'replace')
+      expect(f.remoteSession.projectUI.mock.lastCall).toEqual([undefined, { surface: 'web' }])
+      await expect(old.handle(f.patchRequest('one'))).resolves.toHaveProperty('result.kind', 'patch')
+      expect(f.remoteSession.projectUIPatch.mock.lastCall).toEqual([2, undefined, { surface: 'web' }])
+    }
+  } finally {
+    await f.close()
+  }
+})
+
+it('holds a patch ID through handoff, discards an unverified or cancelled reply, and advances once on send', async () => {
+  const f = await patchRpcFixture()
+  const { ep, remoteSession: remote } = f
+  try {
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    const unchanged = await remote.projectUIPatch(2)
+    remote.lastSeq = 3
+    const advance = { ...unchanged, patch: { ...unchanged.patch, upto: 3 } }
+    const request = f.patchRequest('one', 'shared')
+    const browse = f.read(ep, 'one', 'src', 'shared')
+    await expect(ep.handle(request)).resolves.toHaveProperty('error.message', 'INVALID_PARAMS')
+    f.pending('one', 'src').complete()
+    await expect(browse).resolves.toHaveProperty('result.path', 'src')
+
+    remote.projectUIPatch.mockResolvedValue(advance)
+    const abandoned = await ep.handleForSend(request)
+    assert(abandoned)
+    expect(abandoned).toHaveProperty('result.patch.upto', 3)
+    ep.finishSend(abandoned, true)
+    const dropped = await ep.handleForSend(request)
+    assert(dropped)
+    expect(ep.beforeSend(dropped)).toBe(dropped)
+    ep.finishSend(dropped, false)
+    const cancelled = await ep.handleForSend(request)
+    assert(cancelled)
+    expect(cancelled).toHaveProperty('result.patch.upto', 3)
+    ep.finishSend(abandoned, false)
+    await expect(f.read(ep, 'one', 'src', 'shared')).resolves.toHaveProperty(
+      'error.message',
+      'INVALID_PARAMS',
+    )
+    await expect(ep.handle(f.opening('one', 'shared'))).resolves.toHaveProperty(
+      'error.message',
+      'INVALID_PARAMS',
+    )
+    const other = f.connect()
+    await f.initialize(other)
+    await expect(f.cancel(other, 'one', 'shared')).resolves.toHaveProperty('result', {})
+    expect(ep.beforeSend(cancelled)).toBe(cancelled)
+    await expect(f.cancel(ep, 'one', 'shared')).resolves.toHaveProperty('result', {})
+    expect(ep.beforeSend(cancelled)).toMatchObject(cancelledRead)
+    ep.finishSend(cancelled, true)
+    await expect(f.patch(ep, 'one', 'web', 3)).resolves.toMatchObject(resync)
+
+    const ready = await ep.handleForSend(request)
+    assert(ready)
+    expect(ep.beforeSend(ready)).toBe(ready)
+    ep.finishSend(ready, true)
+    ep.finishSend(ready, false)
+    await expect(f.patch(ep, 'one')).resolves.toMatchObject(resync)
+    remote.projectUIPatch.mockResolvedValue({ ...advance, patch: { ...advance.patch, from: 3 } })
+    await expect(ep.handle(f.patchRequest('one', 'shared', 'web', 3))).resolves.toHaveProperty(
+      'result.patch.upto',
+      3,
+    )
+    expect(remote.projectUI).not.toHaveBeenCalled()
+  } finally {
+    await f.close()
+  }
+})
+
+it('revalidates a prepared patch against Owner, session instance, channel and worker before handoff', async () => {
+  const f = await patchRpcFixture()
+  const { ep, remoteSession: remote } = f
+  try {
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    const entry = f.sessions.get('one')
+    assert(entry)
+    const otherProxy = { ...remote, uiPatchCancellationBinding: Symbol() } as unknown as HostSession
+    for (const [retire, restore] of [
+      [() => f.owned.delete('one'), () => f.owned.set('one', 'owner')],
+      [() => f.sessions.set('one', { ...entry }), () => f.sessions.set('one', entry)],
+      [() => f.sessions.set('one', { ...entry, session: otherProxy }), () => f.sessions.set('one', entry)],
+      [
+        () => {
+          entry.generation += 1
+        },
+        () => {
+          entry.generation -= 1
+        },
+      ],
+      [
+        () => {
+          remote.uiPatchCancellationBinding = Symbol()
+        },
+        () => {
+          remote.uiPatchCancellationBinding = f.patchBinding
+        },
+      ],
+      [
+        () => {
+          f.worker.binding = Symbol()
+        },
+        () => {
+          f.worker.binding = f.workerBinding
+        },
+      ],
+      [
+        () => {
+          f.worker.methods = workspaceMethods
+        },
+        () => {
+          f.worker.methods = f.methods
+        },
+      ],
+    ] as const) {
+      const response = await ep.handleForSend(f.patchRequest('one', 'reuse'))
+      assert(response)
+      expect(response).toHaveProperty('result.patch.upto', 2)
+      retire()
+      expect(ep.beforeSend(response)).toMatchObject(deniedRead)
+      restore()
+      ep.finishSend(response, true)
+    }
+    await expect(ep.handle(f.patchRequest('one', 'reuse'))).resolves.toHaveProperty('result.kind', 'patch')
+    const pending = await ep.handleForSend(f.patchRequest('one', 'reuse'))
+    assert(pending)
+    expect(pending).toHaveProperty('result.kind', 'patch')
+    const access = remote.projectUIPatch.mock.lastCall?.[3]
+    await ep.close()
+    expect(access?.signal.aborted).toBe(true)
+    expect(ep.beforeSend(pending)).toMatchObject(deniedRead)
+    expect(remote.projectUI).not.toHaveBeenCalled()
+  } finally {
+    await f.close()
+  }
+})
+
+it('resyncs an authorized prepared patch after a newer window, LRU eviction, or a new window intent', async () => {
+  const f = await patchRpcFixture()
+  const { ep, remoteSession: remote } = f
+  try {
+    const fallback = await ep.handleForSend(f.patchRequest('one', 'fallback'))
+    assert(fallback)
+    expect(fallback).toHaveProperty('result.kind', 'replace')
+    const opening = await ep.handleForSend(f.opening('one'))
+    assert(opening)
+    expect(ep.beforeSend(fallback)).toMatchObject(resync)
+    ep.finishSend(fallback, false)
+    expect(ep.beforeSend(opening)).toBe(opening)
+    ep.finishSend(opening, true)
+
+    const prepared = await ep.handleForSend(f.patchRequest('one', 'again'))
+    assert(prepared)
+    expect(prepared).toHaveProperty('result.kind', 'patch')
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    expect(ep.beforeSend(prepared)).toMatchObject(resync)
+    ep.finishSend(prepared, true)
+
+    const evicted = await ep.handleForSend(f.patchRequest('one', 'again'))
+    const delayed = await ep.handleForSend(f.patchRequest('one', 'delayed'))
+    assert(evicted && delayed)
+    expect(evicted).toHaveProperty('result.kind', 'patch')
+    expect(ep.beforeSend(delayed)).toBe(delayed)
+    for (let index = 0; index < 32; index += 1) {
+      const id = `evict-${index}`
+      f.owned.set(id, 'owner')
+      f.remote(id, f.workerBinding)
+      await ep.handle(f.opening(id))
+    }
+    expect(ep.beforeSend(evicted)).toMatchObject(resync)
+    ep.finishSend(evicted, true)
+    ep.finishSend(delayed, true)
+    await expect(f.patch(ep, 'one')).resolves.toMatchObject(resync)
+    await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+    await expect(ep.handle(f.patchRequest('one', 'again'))).resolves.toHaveProperty('result.kind', 'patch')
+    expect(remote.projectUI).toHaveBeenCalledTimes(1)
+  } finally {
+    await f.close()
+  }
+})
+
+it('admits only live patch fallbacks and will not issue a second command for revoked, cancelled or stale reads', async () => {
+  const f = await patchRpcFixture()
+  const { ep, remoteSession: remote } = f
+  try {
+    const noBaseline = f.patchRequest('one', 'fallback', 'web', 0, 2)
+    await expect(ep.handle(noBaseline)).resolves.toHaveProperty('result.kind', 'replace')
+    expect(remote.projectUI.mock.lastCall).toEqual([
+      2,
+      { surface: 'web' },
+      { signal: expect.any(AbortSignal), binding: f.patchBinding },
+    ])
+    await expect(ep.handle(f.patchRequest('one', 'fallback', 'tui', 0, 1))).resolves.toHaveProperty(
+      'error.data.code',
+      'RESULT_INVALID',
+    )
+    await expect(ep.handle(f.patchRequest('one', 'fallback', 'tui', 0, 2))).resolves.toHaveProperty(
+      'result.kind',
+      'replace',
+    )
+    const valid = await remote.projectUIPatch(2)
+    const corrupt = { ...valid, patch: { ...valid.patch, from: 0 } }
+    const taggedPatch = f.patchRequest('one', 'fallback', 'web', 2, 2)
+    remote.projectUIPatch.mockResolvedValueOnce(corrupt)
+    await expect(ep.handle(taggedPatch)).resolves.toHaveProperty('result.kind', 'replace')
+    expect(remote.projectUI.mock.lastCall).toEqual([
+      2,
+      { surface: 'web' },
+      remote.projectUIPatch.mock.lastCall?.[3],
+    ])
+
+    remote.projectUI.mockClear()
+    remote.projectUIPatch.mockImplementationOnce(async () => {
+      f.owned.delete('one')
+      return corrupt
+    })
+    await expect(ep.handle(taggedPatch)).resolves.toMatchObject(deniedRead)
+    f.owned.set('one', 'owner')
+    remote.projectUIPatch.mockImplementationOnce(async () => {
+      f.owned.delete('one')
+      await expect(f.cancel(ep, 'one', 'fallback')).resolves.toMatchObject(deniedRead)
+      f.owned.set('one', 'owner')
+      return corrupt
+    })
+    await expect(ep.handle(taggedPatch)).resolves.toMatchObject(deniedRead)
+    remote.projectUIPatch.mockImplementationOnce(async (_after, _upto, _opts, access) => {
+      await expect(f.cancel(ep, 'one', 'fallback')).resolves.toHaveProperty('result', {})
+      expect(access?.signal.aborted).toBe(true)
+      return corrupt
+    })
+    await expect(ep.handle(taggedPatch)).resolves.toMatchObject(cancelledRead)
+    const retired = remote.uiPatchCancellationBinding
+    remote.projectUIPatch.mockImplementationOnce(async () => {
+      remote.uiPatchCancellationBinding = undefined
+      return corrupt
+    })
+    await expect(ep.handle(taggedPatch)).resolves.toMatchObject(unavailableRead)
+    remote.uiPatchCancellationBinding = retired
+    remote.projectUIPatch.mockRejectedValueOnce(
+      rpcError('INTERNAL_ERROR', { code: 'UI_PROJECTION_RESYNC_REQUIRED' }),
+    )
+    const workerError = await ep.handle(taggedPatch)
+    expect(workerError).toHaveProperty('error.message', 'INTERNAL_ERROR')
+    expect(workerError).not.toMatchObject(resync)
+    remote.projectUIPatch.mockImplementationOnce(async () => {
+      await expect(ep.handle(f.opening('one'))).resolves.toHaveProperty('result.timeline.upto', 2)
+      return corrupt
+    })
+    await expect(ep.handle(taggedPatch)).resolves.toMatchObject(resync)
+    expect(remote.projectUI).not.toHaveBeenCalled()
+    await expect(ep.handle(taggedPatch)).resolves.toHaveProperty('result.kind', 'patch')
   } finally {
     await f.close()
   }
