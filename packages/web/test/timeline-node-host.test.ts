@@ -4,35 +4,38 @@ import { Context } from '@agnes/cordis'
 import type { UINode, UITurn } from '@agnes/protocol'
 import { applicationIdentity, conversationCards, SlotRegistry } from '@agnes/web-client'
 import { costDetails } from '@agnes/web-conversation/usage'
+import { unmountApplication } from '@agnes/web-ui'
 import { act, createElement, type ReactNode, useEffect, useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest'
 import { mountTranscriptRegion } from '../src/region-slots.js'
 import { zhLocaleService, zhT } from './helpers/locale.js'
+import { withReactActEnvironment } from './helpers/react-act.js'
 
 const contexts: Context[] = []
 const mounts: Array<ReturnType<typeof mountTranscriptRegion>> = []
 
-async function setup(options: { onFork?: (turn: UITurn) => Promise<void> } = {}) {
-  const ctx = new Context()
-  contexts.push(ctx)
-  await ctx.plugin(SlotRegistry)
-  const registry = (ctx as unknown as { slots: SlotRegistry }).slots
-  registry.setSession('session-a')
-  const transcript = document.createElement('section')
-  transcript.id = 'transcript'
-  transcript.tabIndex = -1
-  const button = document.createElement('button')
-  document.body.append(transcript, button)
-  const locale = zhLocaleService(ctx)
-  const mount = mountTranscriptRegion(registry, transcript, {
-    newContentButton: button,
-    claim: (entry, extId) => entry.owner === extId,
-    locale,
-    ...(options.onFork ? { onFork: options.onFork } : {}),
+const setup = (options: { onFork?: (turn: UITurn) => Promise<void> } = {}) =>
+  act(async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SlotRegistry)
+    const registry = (ctx as unknown as { slots: SlotRegistry }).slots
+    registry.setSession('session-a')
+    const transcript = document.createElement('section')
+    transcript.id = 'transcript'
+    transcript.tabIndex = -1
+    const button = document.createElement('button')
+    document.body.append(transcript, button)
+    const locale = zhLocaleService(ctx)
+    const mount = mountTranscriptRegion(registry, transcript, {
+      newContentButton: button,
+      claim: (entry, extId) => entry.owner === extId,
+      locale,
+      ...(options.onFork ? { onFork: options.onFork } : {}),
+    })
+    mounts.push(mount)
+    return { registry, transcript, button, mount, locale }
   })
-  mounts.push(mount)
-  return { registry, transcript, button, mount, locale }
-}
 
 function measureTranscript(transcript: HTMLElement) {
   let top = 0
@@ -102,11 +105,15 @@ const turn = (changes: Partial<UITurn> = {}): UITurn => ({
   ...changes,
 })
 
+aroundEach(withReactActEnvironment)
 afterEach(async () => {
-  while (mounts.length) mounts.pop()?.dispose()
-  while (contexts.length) await contexts.pop()?.fiber.dispose()
-  document.body.replaceChildren()
-  applicationIdentity.set(undefined)
+  await act(async () => {
+    while (mounts.length) mounts.pop()?.dispose()
+    unmountApplication(document)
+    while (contexts.length) await contexts.pop()?.fiber.dispose()
+    document.body.replaceChildren()
+    applicationIdentity.set(undefined)
+  })
 })
 
 describe('W4a opt-in transcript node host', () => {
@@ -152,17 +159,15 @@ describe('W4a opt-in transcript node host', () => {
     await act(async () => mount.render([slot(1)]))
     const host = item(transcript, 'slot')?.querySelector<HTMLElement>('[data-agnes-region="slot-card"]')
     expect(host?.textContent).toContain('此卡片的插件未就绪')
-    const wrongOwner = registry.register('tool.card.inline', Card as never, {
-      owner: 'plugin-b',
-      id: 'wrong-owner',
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
+    const wrongOwner = await act(async () =>
+      registry.register('tool.card.inline', Card as never, { owner: 'plugin-b', id: 'wrong-owner' }),
+    )
     expect(host?.textContent).toContain('此卡片的插件未就绪')
-    wrongOwner()
-    const off = registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' })
-    await vi.waitFor(() => expect(host?.querySelector('button')?.textContent).toBe('1:0'))
+    const off = await act(async () => {
+      wrongOwner()
+      return registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' })
+    })
+    expect(host?.querySelector('button')?.textContent).toBe('1:0')
     const button = host?.querySelector('button')
     await act(async () => button?.click())
     await act(async () => mount.render([user, slot(2)]))
@@ -174,8 +179,14 @@ describe('W4a opt-in transcript node host', () => {
     expect(lifecycle).toEqual(['mount', 'unmount'])
     await act(async () => mount.render([user]))
     expect(item(transcript, 'slot')).toBeNull()
-    const offAgain = registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'again' })
-    await act(async () => mount.render([slot(3)]))
+    const offAgain = await act(async () => {
+      const unregister = registry.register('tool.card.inline', Card as never, {
+        owner: 'plugin-a',
+        id: 'again',
+      })
+      mount.render([slot(3)])
+      return unregister
+    })
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount'])
     await act(async () => mount.reset())
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount', 'unmount'])
@@ -183,7 +194,7 @@ describe('W4a opt-in transcript node host', () => {
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount', 'unmount', 'mount'])
     await act(async () => mount.dispose())
     expect(lifecycle).toEqual(['mount', 'unmount', 'mount', 'unmount', 'mount', 'unmount'])
-    offAgain()
+    await act(async () => offAgain())
   })
 
   it('exposes native, parent and child DSH datasets and restores native fallback', async () => {
@@ -193,32 +204,38 @@ describe('W4a opt-in transcript node host', () => {
     expect(article?.querySelector('[data-agnes-timeline-native]')).toBeTruthy()
     expect(article?.querySelector('[data-agnes-dsh-slot="tool.call.toolview"]')).toBeTruthy()
     expect(article?.querySelector('[data-agnes-dsh-children="tool.call.toolview"]')).toBeTruthy()
-    const off = registry.register(
-      { name: 'tool.call.toolview', key: 'bash', id: 'view' },
-      ({ owner }: { owner: { block: { status: string } } }) =>
-        createElement('div', { id: 'view' }, owner.block.status),
+    const off = await act(async () =>
+      registry.register(
+        { name: 'tool.call.toolview', key: 'bash', id: 'view' },
+        ({ owner }: { owner: { block: { status: string } } }) =>
+          createElement('div', { id: 'view' }, owner.block.status),
+      ),
     )
-    await vi.waitFor(() => expect(article?.querySelector('#view')?.textContent).toBe('running'))
+    expect(article?.querySelector('#view')?.textContent).toBe('running')
     await act(async () => mount.render([tool('failed')]))
     expect(article?.querySelector('#view')?.textContent).toBe('failed')
     await act(async () => off())
     expect(article?.querySelector('#view')).toBeNull()
     expect(article?.querySelector<HTMLElement>('[data-agnes-timeline-native]')?.hidden).toBe(false)
-    const offChild = registry.register({ name: 'tool.view.cordis', key: 'bash', id: 'child' }, () =>
-      createElement('div', { id: 'child' }, 'child'),
+    const offChild = await act(async () =>
+      registry.register({ name: 'tool.view.cordis', key: 'bash', id: 'child' }, () =>
+        createElement('div', { id: 'child' }, 'child'),
+      ),
     )
-    await vi.waitFor(() => expect(article?.querySelector('#child')?.textContent).toBe('child'))
-    offChild()
-    await vi.waitFor(() => expect(article?.querySelector('#child')).toBeNull())
+    expect(article?.querySelector('#child')?.textContent).toBe('child')
+    await act(async () => offChild())
+    expect(article?.querySelector('#child')).toBeNull()
     await act(async () => mount.render([{ kind: 'assistant', id: 'assistant', seq: 4, text: 'answer' }]))
     const assistant = item(transcript, 'assistant')
     expect(assistant?.querySelector('[data-agnes-dsh-slot="conversation.chat.node"]')).toBeTruthy()
     expect(assistant?.querySelector('[data-agnes-dsh-children="conversation.chat.node"]')).toBeTruthy()
-    const offActions = registry.register({ name: 'conversation.chat.assistant-actions', id: 'actions' }, () =>
-      createElement('button', { id: 'actions', type: 'button' }, 'action'),
+    const offActions = await act(async () =>
+      registry.register({ name: 'conversation.chat.assistant-actions', id: 'actions' }, () =>
+        createElement('button', { id: 'actions', type: 'button' }, 'action'),
+      ),
     )
-    await vi.waitFor(() => expect(assistant?.querySelector('#actions')?.textContent).toBe('action'))
-    offActions()
+    expect(assistant?.querySelector('#actions')?.textContent).toBe('action')
+    await act(async () => offActions())
   })
 
   it('projects turn status, process, attention, final answer and orphan order', async () => {
@@ -335,9 +352,11 @@ describe('W4a opt-in transcript node host', () => {
     expect(details?.dataset.open).toBe('false')
     const range = document.createRange()
     range.selectNodeContents(paragraph?.firstChild ?? transcript)
-    document.getSelection()?.removeAllRanges()
-    document.getSelection()?.addRange(range)
-    summary?.focus()
+    await act(async () => {
+      document.getSelection()?.removeAllRanges()
+      document.getSelection()?.addRange(range)
+      summary?.focus()
+    })
     await act(async () =>
       mount.render(
         [user, { ...assistant, streaming: false }],
@@ -383,8 +402,10 @@ describe('W4a opt-in transcript node host', () => {
     const selection = document.getSelection()
     const range = document.createRange()
     range.selectNodeContents(thought?.firstChild ?? transcript)
-    selection?.removeAllRanges()
-    selection?.addRange(range)
+    await act(async () => {
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    })
     await act(async () =>
       mount.render(
         [user, { ...thinking, text: '最终回答', streaming: false }],
@@ -397,14 +418,16 @@ describe('W4a opt-in transcript node host', () => {
     expect(selection?.toString()).toBe('分析中')
     expect(toggle?.getAttribute('aria-expanded')).toBe('true')
     expect(toggle?.dataset.state).toBeUndefined()
-    selection?.removeAllRanges()
-    await act(async () => document.dispatchEvent(new Event('selectionchange')))
+    await act(async () => {
+      selection?.removeAllRanges()
+      document.dispatchEvent(new Event('selectionchange'))
+    })
     expect(transcript.querySelectorAll('.thinking')).toHaveLength(1)
     expect(article?.querySelector('.thinking-content')).toBeNull()
     expect(article?.textContent).toContain('最终回答')
   })
 
-  it('reuses Web message actions for settled copy and fork availability', async () => {
+  it('reuses Web message actions for settled copy and fork availability', async ({ onTestFinished }) => {
     let finishFork: (() => void) | undefined
     const onFork = vi.fn(
       () =>
@@ -413,7 +436,12 @@ describe('W4a opt-in transcript node host', () => {
         }),
     )
     const writeText = vi.fn(async () => undefined)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    onTestFinished(() => {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    })
     const { transcript, mount } = await setup({ onFork })
     const assistant: UINode = { kind: 'assistant', id: 'assistant', seq: 2, text: '复制这段' }
     const running = turn({ finalAssistantId: 'assistant', forkable: true })
@@ -550,32 +578,36 @@ describe('W4a opt-in transcript node host', () => {
   it('refreshes global turn-tail contributions while an unrelated historical turn stays mounted', async () => {
     const { registry, transcript, mount } = await setup()
     let historyRenders = 0
-    const removeProbe = conversationCards.register({
-      id: 'history-render-probe',
-      order: -1,
-      matches: (card) => card.kind === 'conversation.node' && (card.data as UINode).id === 'old',
-      component: ({ context }) => {
-        historyRenders++
-        return context.data as ReactNode
-      },
-    })
-    const remove = registry.register(
-      {
-        name: 'conversation.chat.turnTail',
-        id: 'global-history',
-        select: (owner) => owner,
-      },
-      ({ selected }: { selected: unknown }) => {
-        const view = selected as { turn: UITurn; nodes: readonly UINode[] }
-        return createElement(
-          'output',
-          { 'data-history-tail': view.turn.id },
-          view.nodes
-            .filter((node) => node.kind === 'assistant')
-            .map((node) => node.text)
-            .join('|'),
-        )
-      },
+    const removeProbe = await act(async () =>
+      conversationCards.register({
+        id: 'history-render-probe',
+        order: -1,
+        matches: (card) => card.kind === 'conversation.node' && (card.data as UINode).id === 'old',
+        component: ({ context }) => {
+          historyRenders++
+          return context.data as ReactNode
+        },
+      }),
+    )
+    const remove = await act(async () =>
+      registry.register(
+        {
+          name: 'conversation.chat.turnTail',
+          id: 'global-history',
+          select: (owner) => owner,
+        },
+        ({ selected }: { selected: unknown }) => {
+          const view = selected as { turn: UITurn; nodes: readonly UINode[] }
+          return createElement(
+            'output',
+            { 'data-history-tail': view.turn.id },
+            view.nodes
+              .filter((node) => node.kind === 'assistant')
+              .map((node) => node.text)
+              .join('|'),
+          )
+        },
+      ),
     )
     try {
       const history = turn({ status: 'completed', nodeIds: ['user', 'old'], finalAssistantId: 'old' })
@@ -628,8 +660,10 @@ describe('W4a opt-in transcript node host', () => {
       expect(transcript.querySelector('.process-name')?.textContent).toBe('Updated Harness')
       await act(async () => applicationIdentity.set(undefined))
     } finally {
-      remove()
-      removeProbe()
+      await act(async () => {
+        remove()
+        removeProbe()
+      })
     }
   })
 
@@ -646,7 +680,9 @@ describe('W4a opt-in transcript node host', () => {
       }, [])
       return createElement('button', { type: 'button', onClick: () => setCount(count + 1) }, `${count}`)
     }
-    const off = registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' })
+    const off = await act(async () =>
+      registry.register('tool.card.inline', Card as never, { owner: 'plugin-a', id: 'card' }),
+    )
     const assistant: UINode = {
       kind: 'assistant',
       id: 'assistant',
@@ -678,7 +714,7 @@ describe('W4a opt-in transcript node host', () => {
     expect(lifecycle).toEqual(['mount'])
     await act(async () => mount.reset())
     expect(lifecycle).toEqual(['mount', 'unmount'])
-    off()
+    await act(async () => off())
   })
 
   it('renders a node claimed by two turn records only once in the last owning turn', async () => {
@@ -712,13 +748,13 @@ describe('W4a opt-in transcript node host', () => {
     await act(async () => mount.render(tail))
     expect(transcript.scrollTop).toBe(100)
     transcript.scrollTop = 60
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     const history = [say('a', 1), ...tail]
     await act(async () => mount.render(history))
     expect(transcript.scrollTop).toBe(200)
     expect(button.hidden).toBe(true)
     transcript.scrollTop = 20
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     expect(button.hidden).toBe(false)
     const live: UINode = { kind: 'assistant', id: 'd', seq: 4, text: 'one', streaming: true }
     await act(async () => mount.render([...history, live]))
@@ -726,17 +762,17 @@ describe('W4a opt-in transcript node host', () => {
     await act(async () => mount.render([...history, { ...live, text: 'one two' }]))
     expect(transcript.scrollTop).toBe(20)
     expect(button.hidden).toBe(false)
-    button.click()
+    await act(async () => button.click())
     expect(transcript.scrollTop).toBe(300)
     expect(button.hidden).toBe(true)
     expect(document.activeElement).toBe(transcript)
     await act(async () => mount.render([say('a', 1), say('b', 2), say('c', 3), say('d', 4), say('e', 5)]))
     expect(transcript.scrollTop).toBe(400)
     transcript.scrollTop = 250
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     expect(button.hidden).toBe(false)
     transcript.scrollTop = 400
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     expect(button.hidden).toBe(true)
     await act(async () =>
       mount.render([say('a', 1), say('b', 2), say('c', 3), say('d', 4), say('e', 5), say('f', 6)]),
@@ -750,7 +786,7 @@ describe('W4a opt-in transcript node host', () => {
     await act(async () => mount.render([say('a', 1), say('b', 2), say('c', 3)]))
     expect(transcript.scrollTop).toBe(200)
     measured.resize(50)
-    mount.pinToBottom()
+    await act(async () => mount.pinToBottom())
     expect(transcript.scrollTop).toBe(250)
     await act(async () => mount.render([say('a', 1), say('b', 2), say('c', 3), say('d', 4)]))
     expect(transcript.scrollTop).toBe(350)
@@ -772,11 +808,13 @@ describe('W4a opt-in transcript node host', () => {
     const loadButton = earlier?.querySelector<HTMLButtonElement>('button')
     expect(earlier?.hidden).toBe(false)
     transcript.scrollTop = 20
-    transcript.dispatchEvent(new Event('scroll'))
-    loadButton?.click()
-    loadButton?.click()
+    await act(async () => {
+      transcript.dispatchEvent(new Event('scroll'))
+      loadButton?.click()
+      loadButton?.click()
+    })
     await act(async () => mount.render(tail, [], { hasEarlier: true, loadEarlier }))
-    loadButton?.click()
+    await act(async () => loadButton?.click())
     expect(loadEarlier).toHaveBeenCalledTimes(1)
     await act(async () => finishLoad?.())
     const old = item(transcript, 'c')
@@ -812,7 +850,7 @@ describe('W4a opt-in transcript node host', () => {
     const tail = [say('c', 3), say('d', 4), say('e', 5)]
     await act(async () => mount.render(tail, [], { hasEarlier: true, loadEarlier: vi.fn() }))
     transcript.scrollTop = 20
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     writes.length = 0
     await act(async () => mount.render([say('a', 1), say('b', 2), ...tail], [], { hasEarlier: false }))
     expect(writes).toEqual([{ top: 220, behavior: 'auto' }])
@@ -836,18 +874,18 @@ describe('W4a opt-in transcript node host', () => {
         }),
     )
     await act(async () => mount.render([say('old', 1)], [], { hasEarlier: true, loadEarlier: oldLoad }))
-    transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')?.click()
+    await act(async () => transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')?.click())
     expect(oldLoad).toHaveBeenCalledTimes(1)
     await act(async () => mount.reset())
     await act(async () => mount.render([say('new', 1)], [], { hasEarlier: true, loadEarlier: newLoad }))
     const button = transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')
-    button?.click()
+    await act(async () => button?.click())
     expect(newLoad).toHaveBeenCalledTimes(1)
     await act(async () => finishOld?.())
-    button?.click()
+    await act(async () => button?.click())
     expect(newLoad).toHaveBeenCalledTimes(1)
     await act(async () => finishNew?.())
-    button?.click()
+    await act(async () => button?.click())
     expect(newLoad).toHaveBeenCalledTimes(2)
     await act(async () => finishNew?.())
   })
@@ -858,12 +896,11 @@ describe('W4a opt-in transcript node host', () => {
     const nodes = [say('c', 3)]
     await act(async () => mount.render(nodes, [], { hasEarlier: true, loadEarlier }))
     const button = transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')
-    button?.click()
-    await act(async () => Promise.resolve())
-    button?.click()
+    await act(async () => button?.click())
+    await act(async () => button?.click())
     expect(loadEarlier).toHaveBeenCalledTimes(1)
     await act(async () => mount.render(nodes, [], { hasEarlier: true, loadEarlier }))
-    button?.click()
+    await act(async () => button?.click())
     expect(loadEarlier).toHaveBeenCalledTimes(2)
   })
 
@@ -889,15 +926,18 @@ describe('W4a opt-in transcript node host', () => {
         .mockResolvedValueOnce(undefined)
       await act(async () => mount.render([say('a', 1)], [], { hasEarlier: true, loadEarlier }))
       // The history sentinel is one of the observers; the others ignore a foreign entry.
-      for (const observer of observed) observer.notify()
-      await act(async () => Promise.resolve())
-      transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')?.click()
+      await act(async () => {
+        for (const observer of observed) observer.notify()
+      })
+      await act(async () =>
+        transcript.querySelector<HTMLButtonElement>('.transcript-earlier button')?.click(),
+      )
       expect(loadEarlier).toHaveBeenCalledTimes(2)
       await act(async () => mount.dispose())
       expect(observed.length).toBeGreaterThan(0)
       for (const observer of observed) expect(observer.disconnect).toHaveBeenCalledTimes(1)
       const focus = vi.spyOn(transcript, 'focus')
-      button.click()
+      await act(async () => button.click())
       expect(focus).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
@@ -915,10 +955,12 @@ describe('W4a opt-in transcript node host', () => {
     )
     const previous = item(transcript, 'same')
     transcript.scrollTop = 20
-    transcript.dispatchEvent(new Event('scroll'))
+    await act(async () => transcript.dispatchEvent(new Event('scroll')))
     expect(button.hidden).toBe(false)
-    registry.setSession('session-b')
-    await act(async () => mount.reset())
+    await act(async () => {
+      registry.setSession('session-b')
+      mount.reset()
+    })
     await act(async () => mount.render([say('same', 1, 'new')], [], { hasEarlier: false }))
     expect(item(transcript, 'same')).not.toBe(previous)
     expect(item(transcript, 'same')?.textContent).toContain('new')
@@ -1004,7 +1046,7 @@ it('preserves complete React cost details, focus and order through the opt-in ti
   await act(async () => summary.click())
   expect(summary.getAttribute('aria-expanded')).toBe('true')
   expect(details.querySelector('.usage-grid')).toBeTruthy()
-  summary.focus()
+  await act(async () => summary.focus())
   const gateway = {
     ...call,
     creditSource: 'gateway' as const,
