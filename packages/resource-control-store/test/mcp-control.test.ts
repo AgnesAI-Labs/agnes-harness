@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   createResourceControlService,
   createResourceControlStore,
+  type McpLifecycleAdapter,
   McpResourceStore,
   RESOURCE_ALL_PERMISSIONS,
   type ResourceAuthority,
@@ -46,6 +47,23 @@ const ready = (serverId: string) => ({
   toolCount: 1,
   observedAt: new Date().toISOString(),
 })
+function latch<T>() {
+  let open: (value: T) => void = () => {}
+  const wait = new Promise<T>((resolve) => {
+    open = resolve
+  })
+  return { open, wait }
+}
+function startupAdapter(reconcile: McpLifecycleAdapter['reconcile']): McpLifecycleAdapter {
+  return {
+    reconcile,
+    reconnect: async ({ serverId, definition: current }) => ({
+      status: { ...ready(serverId), observedRevision: revision(current), catalogRevision: 'b'.repeat(64) },
+    }),
+    test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+    tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+  }
+}
 // These tests own the lifecycle driver. Await its public completion rather than
 // racing durable journal writes with a fixed count of 2 ms reads on a loaded runner.
 const drivers = new WeakMap<TestService, (operationId: string) => Promise<void>>()
@@ -912,6 +930,355 @@ describe('MCP durable resource control', () => {
       expect.objectContaining({ profile, serverId: definition.serverId, enabled: false }),
     )
   })
+
+  it.each(['disable', 'disable and enable', 'disable and remove'] as const)(
+    'keeps the current server after %s when an older startup recovery returns ready',
+    async (change) => {
+      directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recover-disable-'))
+      const remote = {
+        ...definition,
+        transport: { kind: 'http' as const, url: 'https://mcp.example.test/api' },
+      }
+      const started = latch<AbortSignal>()
+      const release = latch<void>()
+      let startup = true
+      const store = new McpResourceStore(directory, scope, {
+        reconcile: async ({ serverId, enabled, signal }) => {
+          const recovering = startup
+          startup = false
+          if (recovering) {
+            started.open(signal)
+            await release.wait // The old adapter reply can arrive even after cancellation.
+          }
+          return {
+            status: {
+              ...ready(serverId),
+              observedRevision: enabled ? revision(remote) : null,
+              catalogRevision: enabled ? (recovering ? 'a' : 'b').repeat(64) : null,
+              connectionState: enabled ? ('ready' as const) : ('disabled' as const),
+            },
+          }
+        },
+        reconnect: async ({ serverId }) => ({ status: ready(serverId) }),
+        test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+        tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+      })
+      await store.seedLegacyPreset(profile, [remote])
+      const service = drivenService(store)
+      const params = { profile, serverId: remote.serverId }
+      const server = () => service.call('_agnes/v1/mcp.servers.get', params, authority)
+      const command = async (kind: 'disable' | 'enable' | 'remove') => {
+        const receipt = await service.call(
+          `_agnes/v1/mcp.servers.${kind}`,
+          {
+            ...params,
+            expectedRevision: revision(remote),
+            clientId: 'client',
+            commandId: `${kind}-during-recovery`,
+          },
+          authority,
+        )
+        expect(await settled(service, receipt.operationId)).toMatchObject({ state: 'succeeded' })
+      }
+      const recovering = store.recover()
+      const signal = await started.wait
+      try {
+        await command('disable')
+        expect(await server()).toMatchObject({ desired: 'disabled', actual: 'disabled' })
+        if (change === 'disable and enable') await command('enable')
+        if (change === 'disable and remove') await command('remove')
+      } finally {
+        release.open()
+        await recovering
+      }
+      if (change === 'disable and remove')
+        await expect(server()).rejects.toMatchObject({ data: { code: 'MCP_NOT_FOUND' } })
+      else if (change === 'disable and enable') {
+        expect(await server()).toMatchObject({
+          desired: 'enabled',
+          actual: 'ready',
+          revision: revision(remote),
+        })
+        expect(await store.observedStatus(profile, remote.serverId)).toMatchObject({
+          catalogRevision: 'b'.repeat(64),
+        })
+      } else expect(await server()).toMatchObject({ desired: 'disabled', actual: 'disabled' })
+      expect(signal.aborted).toBe(true)
+    },
+  )
+
+  it('skips a replaced server queued behind startup reconciliation and isolates other servers and profiles', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-queued-'))
+    const otherProfile = 'other-profile'
+    const queued = { ...definition, serverId: 'queued' }
+    const independent = { ...definition, serverId: 'independent' }
+    const replacement = { ...queued, transport: { ...queued.transport, executable: 'updated-example' } }
+    const started = latch<AbortSignal>()
+    const release = latch<void>()
+    const enabledServers: string[] = []
+    const store = new McpResourceStore(
+      directory,
+      { allowedProfiles: [profile, otherProfile] },
+      {
+        reconcile: async ({ serverId, enabled, signal, definition: current }) => {
+          if (enabled) enabledServers.push(serverId)
+          if (enabled && serverId === definition.serverId) {
+            started.open(signal)
+            await release.wait
+          }
+          return {
+            status: {
+              ...ready(serverId),
+              observedRevision: enabled ? revision(current) : null,
+              connectionState: enabled ? ('ready' as const) : ('disabled' as const),
+            },
+          }
+        },
+        reconnect: async ({ serverId }) => ({ status: ready(serverId) }),
+        test: async () => ({ toolCount: 1, catalogRevision: 'a'.repeat(64) }),
+        tools: async ({ serverId }) => ({ serverId, catalogRevision: 'a'.repeat(64), items: [] }),
+      },
+    )
+    await store.seedLegacyPreset(profile, [definition, queued, independent])
+    const service = drivenService(store)
+    const recovering = store.recover()
+    const signal = await started.wait
+    try {
+      const updated = await service.call(
+        '_agnes/v1/mcp.servers.update',
+        {
+          profile,
+          serverId: queued.serverId,
+          definition: replacement,
+          expectedRevision: revision(queued),
+          clientId: 'client',
+          commandId: 'replace-queued-server',
+        },
+        authority,
+      )
+      expect(await settled(service, updated.operationId)).toMatchObject({ state: 'succeeded' })
+      await store.seedLegacyPreset(otherProfile, [definition])
+      await store.observeWorker(otherProfile, [ready(definition.serverId)])
+      expect(signal.aborted).toBe(false)
+    } finally {
+      release.open()
+      await recovering
+    }
+    expect(enabledServers).toEqual([definition.serverId, independent.serverId])
+    expect(await store.observedStatus(profile, definition.serverId)).toMatchObject({
+      connectionState: 'ready',
+    })
+    expect(await store.observedStatus(profile, independent.serverId)).toMatchObject({
+      connectionState: 'ready',
+    })
+    await expect(
+      service.call('_agnes/v1/mcp.servers.get', { profile, serverId: queued.serverId }, authority),
+    ).resolves.toMatchObject({ revision: revision(replacement), desired: 'disabled', actual: 'disabled' })
+    expect(await store.observedStatus(otherProfile, definition.serverId)).toMatchObject({
+      connectionState: 'ready',
+    })
+  })
+
+  it.each([
+    'worker observation',
+    'equivalent worker observation',
+    'reconnect',
+    'trust revocation',
+    'OAuth revocation',
+    'new restart',
+  ] as const)('keeps a newer %s when the old startup request returns', async (change) => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-observation-'))
+    const remote = {
+      ...definition,
+      transport: { kind: 'http' as const, url: 'https://mcp.example.test/api' },
+      secretBinding: { kind: 'oauth' as const },
+    }
+    const started = latch<AbortSignal>()
+    const release = latch<void>()
+    let restart = false
+    const store = new McpResourceStore(
+      directory,
+      scope,
+      startupAdapter(async ({ serverId, signal }) => {
+        if (restart)
+          return {
+            status: {
+              ...ready(serverId),
+              observedRevision: revision(remote),
+              catalogRevision: 'b'.repeat(64),
+            },
+          }
+        started.open(signal)
+        await release.wait
+        return { status: { ...ready(serverId), observedRevision: revision(remote) } }
+      }),
+    )
+    await store.seedLegacyPreset(profile, [remote])
+    const service = drivenService(store)
+    const params = { profile, serverId: remote.serverId }
+    const effect = {
+      ...params,
+      expectedRevision: revision(remote),
+      clientId: 'client',
+      commandId: 'supersede',
+    }
+    const server = () => service.call('_agnes/v1/mcp.servers.get', params, authority)
+    const observed = () => store.observedStatus(profile, remote.serverId)
+    const recovering = store.recover()
+    const signal = await started.wait
+    let newerObservation: Awaited<ReturnType<typeof observed>>
+    let newerServer: Awaited<ReturnType<typeof server>>
+    try {
+      switch (change) {
+        case 'worker observation':
+          await store.observeWorker(profile, [
+            {
+              ...ready(remote.serverId),
+              connectionState: 'unavailable',
+              observedRevision: null,
+              catalogRevision: null,
+              toolCount: 0,
+              lastSafeError: { code: 'MCP_CONNECTION_LOST', message: 'Worker transport disconnected' },
+            },
+          ])
+          break
+        case 'equivalent worker observation': {
+          const current = await observed()
+          if (!current) throw new Error('MCP restart observation was not persisted')
+          await store.observeWorker(profile, [current])
+          break
+        }
+        case 'reconnect': {
+          const receipt = await service.call('_agnes/v1/mcp.servers.reconnect', effect, authority)
+          expect(await settled(service, receipt.operationId)).toMatchObject({ state: 'succeeded' })
+          break
+        }
+        case 'trust revocation':
+          await expect(
+            service.call('_agnes/v1/mcp.servers.trust.set', { ...effect, trust: 'rejected' }, authority),
+          ).resolves.toMatchObject({ state: 'received' })
+          break
+        case 'OAuth revocation':
+          await expect(
+            service.call(
+              '_agnes/v1/mcp.servers.oauth.status.set',
+              { ...params, status: 'needs-reconnect' },
+              authority,
+            ),
+          ).resolves.toMatchObject({ authorizationStatus: 'needs-reconnect' })
+          break
+        case 'new restart':
+          restart = true
+          await store.recover()
+          break
+      }
+      newerObservation = await observed()
+      newerServer = await server()
+    } finally {
+      release.open()
+      await recovering
+    }
+    expect(signal.aborted).toBe(true)
+    expect(await observed()).toEqual(newerObservation)
+    expect(await server()).toEqual(newerServer)
+  })
+
+  it('keeps an eligible startup request when a disable is refused at commit', async () => {
+    directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-refusal-'))
+    const started = latch<AbortSignal>()
+    const release = latch<void>()
+    const store = new McpResourceStore(
+      directory,
+      scope,
+      startupAdapter(async ({ serverId, signal }) => {
+        started.open(signal)
+        await release.wait
+        return { status: ready(serverId) }
+      }),
+    )
+    await store.seedLegacyPreset(profile, [definition])
+    const service = drivenService(store)
+    const recovering = store.recover()
+    const signal = await started.wait
+    try {
+      let checked = false
+      const admission = {
+        verify: async () => {
+          if (checked) throw new Error('effect permission expired before commit')
+          checked = true
+        },
+        assertActive: () => {},
+      }
+      await expect(
+        service.call(
+          '_agnes/v1/mcp.servers.disable',
+          {
+            profile,
+            serverId: definition.serverId,
+            expectedRevision: revision(definition),
+            clientId: 'client',
+            commandId: 'expired-disable',
+          },
+          { ...authority, admission },
+        ),
+      ).rejects.toThrow('effect permission expired before commit')
+    } finally {
+      release.open()
+      await recovering
+    }
+    expect(signal.aborted).toBe(false)
+    await expect(
+      service.call('_agnes/v1/mcp.servers.get', { profile, serverId: definition.serverId }, authority),
+    ).resolves.toMatchObject({ desired: 'enabled', actual: 'ready' })
+  })
+
+  it.each(['wrong server', 'wrong revision', 'ready with failure', 'unsupported', 'no reply'] as const)(
+    'keeps startup unavailable for %s',
+    async (reply) => {
+      directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-recovery-invalid-'))
+      const unsupported = {
+        code: 'MANAGED_DEFINITION_REQUIRED',
+        message: 'MCP managed definition is unavailable',
+      }
+      const store = new McpResourceStore(
+        directory,
+        scope,
+        startupAdapter(async ({ serverId }) => {
+          const status = ready(serverId)
+          switch (reply) {
+            case 'wrong server':
+              return { status: { ...status, serverId: 'other-server' } }
+            case 'wrong revision':
+              return { status: { ...status, observedRevision: 'f'.repeat(64) } }
+            case 'ready with failure':
+              return { status, error: unsupported }
+            case 'unsupported':
+              return {
+                status: {
+                  ...status,
+                  connectionState: 'unavailable',
+                  observedRevision: null,
+                  catalogRevision: null,
+                  toolCount: 0,
+                  lastSafeError: unsupported,
+                },
+                error: unsupported,
+              }
+            case 'no reply':
+              throw new Error('transport closed during restart')
+          }
+        }),
+      )
+      await store.seedLegacyPreset(profile, [definition])
+      await store.recover()
+      await expect(store.observedStatus(profile, definition.serverId)).resolves.toMatchObject({
+        serverId: definition.serverId,
+        connectionState: 'unavailable',
+        catalogRevision: null,
+        lastSafeError: { code: reply === 'unsupported' ? unsupported.code : 'MCP_RESTART_REQUIRED' },
+      })
+    },
+  )
 
   it.each([false, true])('fences edits during MCP removal (cancel=%s)', async (cancel) => {
     directory = await mkdtemp(join(tmpdir(), 'agnes-mcp-remove-snapshot-'))

@@ -8,13 +8,15 @@ import type { ResourceEffectAdmission } from './permissions.js'
 import { assertResourceProfile, type ResourceProfileScope } from './profile-scope.js'
 
 const windows = process.platform === 'win32' // guards-allow-platform: Windows journal replacement and read handle lifetime.
-type Journal = Readonly<{
+export type McpJournal = Readonly<{
   version: 1
   servers: Record<string, McpRow>
   operations: readonly McpOperation[]
   legacyPresetImported: boolean
 }>
-const initial = (): Journal => ({
+// In-memory effects run after the durable write, before the next transaction on the profile.
+type JournalUpdate<T> = { next: McpJournal; result: T; onCommit?: () => void }
+const initial = (): McpJournal => ({
   version: 1,
   servers: Object.create(null),
   operations: [],
@@ -25,7 +27,7 @@ const bad = (): never => {
 }
 const plain = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
-function decode(value: unknown): Journal {
+function decode(value: unknown): McpJournal {
   if (
     !plain(value) ||
     value.version !== 1 ||
@@ -83,7 +85,7 @@ function decode(value: unknown): Journal {
     )
       bad()
   return {
-    ...(journal as Omit<Journal, 'legacyPresetImported'>),
+    ...(journal as Omit<McpJournal, 'legacyPresetImported'>),
     legacyPresetImported: journal.legacyPresetImported === true,
   }
 }
@@ -100,7 +102,7 @@ export class McpJournalStore {
     assertResourceProfile(this.scope, profile)
     return join(this.root, `${profile}.mcp.json`)
   }
-  private async load(profile: string): Promise<Journal> {
+  private async load(profile: string): Promise<McpJournal> {
     const path = this.path(profile)
     try {
       return decode(JSON.parse(await readFile(path, 'utf8')))
@@ -112,7 +114,7 @@ export class McpJournalStore {
   }
   async txn<T>(
     profile: string,
-    fn: (value: Journal) => Promise<{ next: Journal; result: T }> | { next: Journal; result: T },
+    fn: (value: McpJournal) => Promise<JournalUpdate<T>> | JournalUpdate<T>,
     admission?: ResourceEffectAdmission,
   ): Promise<T> {
     return this.serialize(profile, async () => {
@@ -143,6 +145,7 @@ export class McpJournalStore {
         await rm(tmp, { force: true }).catch(() => undefined)
         throw error
       }
+      result.onCommit?.()
       return result.result
     })
   }
@@ -156,11 +159,15 @@ export class McpJournalStore {
       if (this.tails.get(profile) === run) this.tails.delete(profile)
     }
   }
-  async read<T>(profile: string, fn: (value: Journal) => T | Promise<T>): Promise<T> {
+  async read<T>(profile: string, fn: (value: McpJournal) => T | Promise<T>): Promise<T> {
     const journal = windows
       ? await this.serialize(profile, () => this.load(profile))
       : await this.load(profile)
     return fn(journal)
+  }
+  /** Make a decision from the current journal in the same order as committed writes. */
+  async inspect<T>(profile: string, fn: (value: McpJournal) => T): Promise<T> {
+    return this.serialize(profile, async () => fn(await this.load(profile)))
   }
   async profiles(): Promise<string[]> {
     try {

@@ -21,6 +21,8 @@ import {
   withToolReviews,
 } from './mcp-definition-row.js'
 import { McpJournalStore } from './mcp-journal.js'
+import { observedRow, status } from './mcp-observation.js'
+import { affectsStartupObservation, McpStartupRecovery } from './mcp-startup-recovery.js'
 import type { ResourceAuthority, ResourceEffectAdmission } from './permissions.js'
 import type { ResourceProfileScope } from './profile-scope.js'
 
@@ -96,21 +98,6 @@ function descriptor(row: McpRow): McpServerDescriptor {
   }
 }
 
-/** The authorization an observed connection implies for an oauth-bound row: a status that carries
- * MCP_OAUTH_NEEDS_RECONNECT means the stored sign-in no longer works, a ready connection means it
- * does. Any other observation says nothing about it. Written in the same journal transaction as the
- * status itself, so the two never disagree. */
-function authorizationFrom(
-  row: McpRow,
-  observed: McpStatus,
-): { authorizationStatus?: McpAuthorizationStatus } {
-  if (row.definition.secretBinding.kind !== 'oauth') return {}
-  if (observed.lastSafeError?.code === 'MCP_OAUTH_NEEDS_RECONNECT')
-    return { authorizationStatus: 'needs-reconnect' }
-  if (observed.connectionState === 'ready') return { authorizationStatus: 'authorized' }
-  return {}
-}
-
 /** Shared projection for both the mcp.servers.oauth.status read and the .status.set write's own
  * result (the write returns the value it just committed, so a caller can trust its own response
  * instead of always issuing a second read): reuses McpStatus.lastSafeError verbatim rather than
@@ -131,23 +118,10 @@ function authorizationStatusResult(row: McpRow): {
     ...(row.status.lastSafeError ? { lastSafeError: row.status.lastSafeError } : {}),
   }
 }
-const status = (
-  serverId: string,
-  state: McpStatus['connectionState'] = 'unavailable',
-  error?: SafeError,
-): McpStatus => ({
-  serverId,
-  connectionState: state,
-  observedRevision: null,
-  catalogRevision: null,
-  toolCount: 0,
-  observedAt: new Date().toISOString(),
-  ...(error ? { lastSafeError: error } : {}),
-})
-
 /** Durable MCP control plane. It passes definitions/SecretRefs unchanged to the Host lifecycle adapter. */
 export class McpResourceStore {
   private readonly journal: McpJournalStore
+  private readonly startup: McpStartupRecovery
   private readonly active = new Map<string, AbortController>()
   private deferDrive = false
   constructor(
@@ -156,6 +130,7 @@ export class McpResourceStore {
     private adapter?: McpLifecycleAdapter,
   ) {
     this.journal = new McpJournalStore(directory, scope)
+    this.startup = new McpStartupRecovery(this.journal)
   }
   setAdapter(adapter: McpLifecycleAdapter): void {
     this.adapter = adapter
@@ -224,14 +199,16 @@ export class McpResourceStore {
     return this.effect(method, params, authority)
   }
   async recover(beforeTerminal?: (profile: string) => Promise<void>): Promise<void> {
+    const generation = this.startup.nextGeneration()
     for (const profile of await this.journal.profiles()) {
-      // A journal records the last Host observation, never a live connection. A new daemon has no
-      // active generation yet, so it must not surface the departed process's ready catalog while it
-      // restores the current Host. Disabled rows are safe without a connection; every other live
-      // observation is demoted before any client can inspect it.
-      await this.invalidateDepartedObservations(profile)
-      await this.recoverProfile(profile, beforeTerminal)
-      await this.restoreCurrentObservations(profile)
+      const batch = await this.startup.begin(profile, generation)
+      if (!batch) continue
+      try {
+        await this.recoverProfile(profile, beforeTerminal)
+        if (this.adapter) await this.startup.restore(profile, batch, () => this.adapter)
+      } finally {
+        this.startup.finish(batch)
+      }
     }
   }
   async recoverProfile(profile: string, beforeTerminal?: (profile: string) => Promise<void>): Promise<void> {
@@ -244,56 +221,6 @@ export class McpResourceStore {
         operation.operation.operationId,
         () => beforeTerminal?.(profile) ?? Promise.resolve(),
       )
-  }
-  /** Demote observations made by a departed Host; durable definitions and operations remain intact. */
-  private async invalidateDepartedObservations(profile: string): Promise<void> {
-    await this.journal.txn(profile, (journal) => {
-      let changed = false
-      const servers = Object.fromEntries(
-        Object.entries(journal.servers).map(([serverId, row]) => {
-          if (row.status.connectionState === 'disabled') return [serverId, row]
-          changed = true
-          return [
-            serverId,
-            {
-              ...row,
-              status: status(
-                serverId,
-                'unavailable',
-                fail('MCP_RESTART_REQUIRED', 'MCP connection awaits current Host observation'),
-              ),
-            },
-          ]
-        }),
-      ) as Record<string, McpRow>
-      return { next: changed ? { ...journal, servers } : journal, result: undefined }
-    })
-  }
-  /** Restore only trusted enabled definitions, and publish only the current worker's observation. */
-  private async restoreCurrentObservations(profile: string): Promise<void> {
-    if (!this.adapter) return
-    const servers = await this.journal.read(profile, (journal) =>
-      Object.values(journal.servers)
-        .filter((row) => row.trust === 'trusted' && row.desired === 'enabled')
-        .map(copy),
-    )
-    for (const row of servers) {
-      const serverId = row.definition.serverId
-      try {
-        const result = await this.adapter.reconcile({
-          profile,
-          serverId,
-          definition: row.definition,
-          enabled: true,
-          signal: new AbortController().signal,
-        })
-        await this.observe(profile, serverId, result.status)
-        // The adapter's safe candidate status is retained even when it did not publish a current
-        // generation. This keeps descriptor/status honest and catalog reads stably unavailable.
-      } catch {
-        // Without a Host reply, keep the pending restart status or a newer worker observation.
-      }
-    }
   }
   /** Daemon-only: called after approval bound to this exact definition, never exposed as RPC. */
   async approveLocalStart(
@@ -398,15 +325,17 @@ export class McpResourceStore {
   private async setAuthorizationStatus(
     params: Record<string, unknown>,
   ): Promise<{ authorizationStatus: McpAuthorizationStatus | 'pending' | null; lastSafeError?: SafeError }> {
+    const profile = params.profile as string
     const serverId = params.serverId as string
     const nextStatus = params.status as McpAuthorizationStatus
-    return this.journal.txn(params.profile as string, (journal) => {
+    return this.journal.txn(profile, (journal) => {
       const row = journal.servers[serverId]
       if (!row) throw rpcError('SEMANTIC_REJECTED', { code: 'MCP_NOT_FOUND' })
       const updated: McpRow = { ...row, authorizationStatus: nextStatus }
       return {
         next: { ...journal, servers: { ...journal.servers, [serverId]: updated } },
         result: authorizationStatusResult(updated),
+        onCommit: () => this.startup.retire(profile, serverId),
       }
     })
   }
@@ -585,6 +514,9 @@ export class McpResourceStore {
           return {
             next: { ...journal, servers, operations },
             result: { operationId: operation.operationId, state: 'succeeded' },
+            ...(affectsStartupObservation(target.operation.kind)
+              ? { onCommit: () => this.startup.retire(profile, serverId) }
+              : {}),
           }
         }
         const pending = journal.operations.filter((entry) => !terminal.has(entry.operation.state))
@@ -597,6 +529,9 @@ export class McpResourceStore {
         return {
           next: { ...journal, servers, operations: [...pending, ...finished, op] },
           result: { operationId: operation.operationId, state: 'received' },
+          ...(affectsStartupObservation(method)
+            ? { onCommit: () => this.startup.retire(profile, serverId) }
+            : {}),
         }
       },
       authority.admission,
@@ -634,6 +569,9 @@ export class McpResourceStore {
           ),
         },
         result: copy(row),
+        ...(affectsStartupObservation(row.operation.kind)
+          ? { onCommit: () => this.startup.retire(profile, row.operation.target.slice(4)) }
+          : {}),
       }
     })
     const op = await claim.catch((error) => {
@@ -758,26 +696,16 @@ export class McpResourceStore {
       const row = j.servers[serverId]
       // A ready catalog from a superseded review revision must not replace the pending observation.
       if (
-        row?.definition.toolReviews !== undefined &&
-        observed.connectionState === 'ready' &&
-        observed.observedRevision !== row.revision
+        !row ||
+        (row.definition.toolReviews !== undefined &&
+          observed.connectionState === 'ready' &&
+          observed.observedRevision !== row.revision)
       )
         return { next: j, result: undefined }
       return {
-        next: row
-          ? {
-              ...j,
-              servers: {
-                ...j.servers,
-                [serverId]: {
-                  ...row,
-                  ...(signedOut ? {} : authorizationFrom(row, observed)),
-                  status: copy(observed),
-                },
-              },
-            }
-          : j,
+        next: { ...j, servers: { ...j.servers, [serverId]: observedRow(row, observed, signedOut) } },
         result: undefined,
+        onCommit: () => this.startup.retire(profile, serverId),
       }
     })
   }
@@ -787,7 +715,11 @@ export class McpResourceStore {
       const row = j.servers[serverId]
       if (!row) return { next: j, result: undefined }
       const { authorizationStatus: _signedOut, ...pending } = row
-      return { next: { ...j, servers: { ...j.servers, [serverId]: pending } }, result: undefined }
+      return {
+        next: { ...j, servers: { ...j.servers, [serverId]: pending } },
+        result: undefined,
+        onCommit: () => this.startup.retire(profile, serverId),
+      }
     })
   }
   private async restorePrevious(profile: string, op: McpOperation): Promise<void> {
@@ -811,6 +743,7 @@ export class McpResourceStore {
       return {
         next: { ...j, servers: { ...j.servers, [serverId]: copy(previous as McpRow) } },
         result: undefined,
+        onCommit: () => this.startup.retire(profile, serverId),
       }
     })
   }
