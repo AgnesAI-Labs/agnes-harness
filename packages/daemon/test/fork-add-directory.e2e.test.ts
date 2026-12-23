@@ -17,6 +17,7 @@ import {
   memoryJournal,
   type PermissionOutcome,
   RpcConnection,
+  type Session,
   TransportClosed,
   unixTransport,
 } from '@agnes/sdk'
@@ -266,7 +267,8 @@ it('forks a session into one that can read an added directory, leaving the paren
 const browseMethod = '_agnes/v1/session.workspace.browse'
 const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
-const workspaceMethods = [browseMethod, listMethod, readMethod] as const
+const changesMethod = '_agnes/v1/session.workspace.changes'
+const workspaceMethods = [browseMethod, listMethod, readMethod, changesMethod] as const
 type WorkspaceMethod = (typeof workspaceMethods)[number]
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const workspaceReadFrames = new Set<string>([...workspaceMethods, cancelReadMethod])
@@ -317,13 +319,12 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
   })
   const sdkFrames: JsonRpcRequest[] = []
   let abortSdkRead: (() => void) | undefined
-  let reportCancel: ((frame: JsonRpcRequest) => void) | undefined
+  let reportCancel: (() => void) | undefined
   const sdk = observingClient(sup.socketPath, 'browse-sdk', (frame) => {
-    if (frame.method === browseMethod || frame.method === listMethod || frame.method === readMethod) {
-      sdkFrames.push(frame)
-      abortSdkRead?.()
-    }
-    if (frame.method === cancelReadMethod) reportCancel?.(frame)
+    if (!workspaceReadFrames.has(frame.method)) return
+    sdkFrames.push(frame)
+    if (frame.method === cancelReadMethod) reportCancel?.()
+    else abortSdkRead?.()
   })
   const openWire = unixTransport(transport)
   const rpcOptions = { requestTimeoutMs: 10_000 }
@@ -363,13 +364,34 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
   const sessionMethods = (apis: ApisListResult) =>
     apis.families.find(({ name }) => name === 'session')?.methods
   const listing = (path: string) => ({ path, entries: [{ kind: 'file', name: `${path}.txt` }] })
-  const params = (sessionId: string, path: string) => ({ sessionId, path })
-  const readParams = (method: WorkspaceMethod, sessionId: string, dir: string) =>
-    params(sessionId, method === readMethod ? `${dir}/${dir}.txt` : dir)
+  const filePath = (dir: string) => `${dir}/${dir}.txt`
+  const changesInput = (dir: string) => ({ scope: 'session' as const, path: filePath(dir) })
+  const readParams = (method: WorkspaceMethod, sessionId: string, dir: string) => ({
+    sessionId,
+    ...(method === changesMethod ? changesInput(dir) : { path: method === readMethod ? filePath(dir) : dir }),
+  })
   const readResult = (method: WorkspaceMethod, dir: string) => {
-    if (method === readMethod) return { path: `${dir}/${dir}.txt`, text: `file in ${dir}` }
+    if (method === changesMethod) return { scope: 'session', files: [], revision: expect.any(String) }
+    if (method === readMethod) return { path: filePath(dir), text: `file in ${dir}` }
     return { ...listing(dir), gitStatus: method === listMethod ? 'not-repository' : 'unavailable' }
   }
+  const sdkRead = (session: Session, method: WorkspaceMethod, dir: string, signal?: AbortSignal) => {
+    const options = signal ? { signal } : undefined
+    if (method === changesMethod) return session.workspaceChanges(changesInput(dir), options)
+    if (method === readMethod) return session.workspaceRead(filePath(dir), options)
+    if (method === listMethod) return session.workspaceList(dir, options)
+    return session.workspaceBrowse(dir, options)
+  }
+  const ordinaryFrame = (method: WorkspaceMethod, sessionId: string, dir: string) => ({
+    jsonrpc: '2.0',
+    id: expect.any(Number),
+    method,
+    params: readParams(method, sessionId, dir),
+  })
+  const optedInFrame = (method: WorkspaceMethod, sessionId: string, dir: string) => ({
+    ...ordinaryFrame(method, sessionId, dir),
+    _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
+  })
   const workspaceRead = (
     rpc: RpcConnection,
     method: WorkspaceMethod,
@@ -392,27 +414,20 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     await expect(
       legacySession.workspaceBrowse('A', { signal: new AbortController().signal }),
     ).resolves.toMatchObject(listing('A'))
-    for (const [method, call] of [
-      [listMethod, legacySession.workspaceList.bind(legacySession)],
-      [readMethod, legacySession.workspaceRead.bind(legacySession)],
-    ] as const) {
+    for (const method of [listMethod, readMethod] as const) {
       const abort = new AbortController()
       abortLegacyRead = () => abort.abort(new Error('legacy selection changed after send'))
-      await expect(call(readParams(method, id, 'A').path, { signal: abort.signal })).resolves.toMatchObject(
+      await expect(sdkRead(legacySession, method, 'A', abort.signal)).resolves.toMatchObject(
         readResult(method, 'A'),
       )
       expect(abort.signal.aborted).toBe(true)
     }
     abortLegacyRead = undefined
+    await expect(
+      sdkRead(legacySession, changesMethod, 'A', new AbortController().signal),
+    ).resolves.toMatchObject(readResult(changesMethod, 'A'))
     expect(sessionMethods(await old.apis())).not.toContain(cancelReadMethod)
-    expect(oldFrames).toEqual(
-      workspaceMethods.map((method) => ({
-        jsonrpc: '2.0',
-        id: expect.any(Number),
-        method,
-        params: readParams(method, id, 'A'),
-      })),
-    )
+    expect(oldFrames).toEqual(workspaceMethods.map((method) => ordinaryFrame(method, id, 'A')))
     await expect(old.call(cancelReadMethod, { sessionId: id, requestId: 'A-first' })).rejects.toMatchObject(
       unavailableRead,
     )
@@ -452,6 +467,7 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
       expect(browse(first, id, 'A', 'A-first')).rejects.toMatchObject(cancelledRead),
       expect(browse(first, id, 'B', 'A-first')).rejects.toMatchObject(duplicateRead),
       expect(workspaceRead(first, listMethod, id, 'B', 'A-first')).rejects.toMatchObject(duplicateRead),
+      expect(workspaceRead(first, changesMethod, id, 'B', 'A-first')).rejects.toMatchObject(duplicateRead),
       expect(browse(first, id, 'B', 'B-first')).rejects.toMatchObject(cancelledRead),
       expect(first.request(readMethod, readParams(readMethod, id, 'B'))).resolves.toMatchObject(
         readResult(readMethod, 'B'),
@@ -466,10 +482,12 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
     for (const [method, otherMethod] of [
       [listMethod, readMethod],
       [readMethod, browseMethod],
+      [changesMethod, browseMethod],
     ] as const) {
       const aFirst = `${method}-A-first`
       const bFirst = `${method}-B-first`
       const aReturn = `${method}-A-return`
+      const peerMethod = method === changesMethod ? changesMethod : otherMethod
       // The duplicate uses a different method. The first request keeps this ID and completes.
       await Promise.all([
         expect(workspaceRead(first, method, id, 'A', aFirst)).resolves.toMatchObject(readResult(method, 'A')),
@@ -477,16 +495,16 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
       ])
       // Reuse the completed ID. Only the addressed connection, session and request lose their reads.
       await Promise.all([
-        expect(workspaceRead(second, otherMethod, id, 'B', aFirst)).resolves.toMatchObject(
-          readResult(otherMethod, 'B'),
+        expect(workspaceRead(second, peerMethod, id, 'B', aFirst)).resolves.toMatchObject(
+          readResult(peerMethod, 'B'),
         ),
         expect(workspaceRead(first, method, id, 'A', aFirst)).rejects.toMatchObject(cancelledRead),
         expect(workspaceRead(first, method, id, 'B', bFirst)).rejects.toMatchObject(cancelledRead),
-        expect(workspaceRead(first, otherMethod, independent.id, 'B', aFirst)).resolves.toMatchObject(
-          readResult(otherMethod, 'B'),
+        expect(workspaceRead(first, peerMethod, independent.id, 'B', aFirst)).resolves.toMatchObject(
+          readResult(peerMethod, 'B'),
         ),
-        expect(workspaceRead(first, otherMethod, id, 'B', 'unrelated')).resolves.toMatchObject(
-          readResult(otherMethod, 'B'),
+        expect(workspaceRead(first, peerMethod, id, 'B', 'unrelated')).resolves.toMatchObject(
+          readResult(peerMethod, 'B'),
         ),
         expect(cancel(first, id, aFirst)).resolves.toEqual({}),
         expect(workspaceRead(first, method, id, 'A', aReturn)).resolves.toMatchObject(
@@ -500,34 +518,34 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
       )
     }
 
-    for (const [method, call] of [
-      [browseMethod, session.workspaceBrowse.bind(session)],
-      [listMethod, session.workspaceList.bind(session)],
-      [readMethod, session.workspaceRead.bind(session)],
-    ] as const) {
+    for (const method of workspaceMethods) {
       const abort = new AbortController()
       const reason = new Error('workspace selection changed')
-      const sentCancel = new Promise<JsonRpcRequest>((resolve) => {
+      const sentCancel = new Promise<void>((resolve) => {
         reportCancel = resolve
       })
       abortSdkRead = () => abort.abort(reason)
-      const input = readParams(method, id, 'B')
-      await expect(call(input.path, { signal: abort.signal })).rejects.toBe(reason)
-      const sdkCancel = await sentCancel
+      await expect(sdkRead(session, method, 'B', abort.signal)).rejects.toBe(reason)
+      await sentCancel
       const sdkMeta = sdkFrames[0]?._meta?.[META_KEY] as { readRequestId: string } | undefined
       expect(sdkFrames.splice(0)).toEqual([
-        expect.objectContaining({
-          method,
-          params: input,
-          _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
-        }),
+        optedInFrame(method, id, 'B'),
+        {
+          jsonrpc: '2.0',
+          id: expect.any(Number),
+          method: cancelReadMethod,
+          params: { sessionId: id, requestId: sdkMeta?.readRequestId },
+        },
       ])
-      expect(sdkCancel.params).toEqual({ sessionId: id, requestId: sdkMeta?.readRequestId })
       reportCancel = undefined
       abortSdkRead = undefined
-      await expect(call(input.path)).resolves.toMatchObject(readResult(method, 'B'))
-      expect(sdkFrames.splice(0)).toEqual([{ jsonrpc: '2.0', id: expect.any(Number), method, params: input }])
+      await expect(sdkRead(session, method, 'B')).resolves.toMatchObject(readResult(method, 'B'))
+      expect(sdkFrames.splice(0)).toEqual([ordinaryFrame(method, id, 'B')])
     }
+    await expect(
+      sdkRead(session, changesMethod, 'missing', new AbortController().signal),
+    ).rejects.toMatchObject(readRefusal('WORKSPACE_PATH_NOT_FOUND'))
+    expect(sdkFrames.splice(0)).toEqual([optedInFrame(changesMethod, id, 'missing')])
 
     expect(approvalSignal.aborted).toBe(false)
     allowTurn({ verdict: 'allowed-once' })
@@ -571,17 +589,10 @@ it('scopes cancellable workspace reads to a local connection, session and admitt
       cancelReadMethod,
     )
     const { signal } = new AbortController()
-    await expect(session.workspaceList('A', { signal })).rejects.toMatchObject(unavailableRead)
-    await expect(session.workspaceRead('A/A.txt', { signal })).rejects.toMatchObject(unavailableRead)
-    expect(sdkFrames.splice(0)).toEqual(
-      ([listMethod, readMethod] satisfies WorkspaceMethod[]).map((method) =>
-        expect.objectContaining({
-          method,
-          params: readParams(method, id, 'A'),
-          _meta: { [META_KEY]: { readRequestId: expect.any(String) } },
-        }),
-      ),
-    )
+    const staleMethods = [listMethod, readMethod, changesMethod] as const
+    for (const method of staleMethods)
+      await expect(sdkRead(session, method, 'A', signal)).rejects.toMatchObject(unavailableRead)
+    expect(sdkFrames.splice(0)).toEqual(staleMethods.map((method) => optedInFrame(method, id, 'A')))
     for (const method of workspaceMethods) {
       await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
         unavailableRead,
