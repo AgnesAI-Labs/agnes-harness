@@ -101,6 +101,37 @@ function handleWorkerLifecycle(
     })
 }
 
+function openWorkerResourceAdapters(
+  {
+    o,
+    localResourceStore,
+    resourceWorkerRoot,
+    resourceWorkerWorkspaceId,
+    workspaceCatalog,
+    packageSkillSnapshotPath,
+  }: AssemblyBase & StoresState,
+  pool: WorkerPool,
+  registry: WorkerRegistry,
+) {
+  // Resource lifecycle owns a profile-scoped service generation, independent of chat workers.
+  if (!localResourceStore) return undefined
+  const resourceAdapters = installResourceServiceAdapters({
+    store: localResourceStore,
+    pool,
+    profile: o.profile,
+    workspaceRoot: resourceWorkerRoot,
+    resolveWorkspace: (workspaceId) => {
+      if (!o.workspaceRoot && (!workspaceId || workspaceId === resourceWorkerWorkspaceId))
+        return Promise.resolve({ workspaceId: resourceWorkerWorkspaceId, path: resourceWorkerRoot })
+      return workspaceCatalog.bind(workspaceId, resourceWorkerRoot)
+    },
+    refreshPackageSkills: () =>
+      writePackageSkillInventory(o.profile, o.profileDir, packageSkillSnapshotPath, collectPackageSkillFiles),
+  })
+  wireResourceSnapshotNotifications({ localResourceStore, registry, pool, log: console })
+  return resourceAdapters
+}
+
 export async function openWorkers(state: AssemblyBase & StoresState, lifetime: AssemblyLifetime) {
   const {
     o,
@@ -113,8 +144,6 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     sessionOwnership,
     managedSessionRecords,
     workspaceCatalog,
-    resourceWorkerRoot,
-    resourceWorkerWorkspaceId,
     localResourceStore,
     packageSkillSnapshotPath,
     resourceSkillLkgDirectory,
@@ -249,29 +278,7 @@ export async function openWorkers(state: AssemblyBase & StoresState, lifetime: A
     originOf: (key) => inflightConn.get(key),
     clock,
   })
-  // Resource lifecycle owns a profile-scoped service generation, independent of chat workers.
-  const resourceAdapters = localResourceStore
-    ? installResourceServiceAdapters({
-        store: localResourceStore,
-        pool,
-        profile: o.profile,
-        workspaceRoot: resourceWorkerRoot,
-        resolveWorkspace: (workspaceId) => {
-          if (!o.workspaceRoot && (!workspaceId || workspaceId === resourceWorkerWorkspaceId))
-            return Promise.resolve({ workspaceId: resourceWorkerWorkspaceId, path: resourceWorkerRoot })
-          return workspaceCatalog.bind(workspaceId, resourceWorkerRoot)
-        },
-        refreshPackageSkills: () =>
-          writePackageSkillInventory(
-            o.profile,
-            o.profileDir,
-            packageSkillSnapshotPath,
-            collectPackageSkillFiles,
-          ),
-      })
-    : undefined
-  if (localResourceStore)
-    wireResourceSnapshotNotifications({ localResourceStore, registry, pool, log: console })
+  const resourceAdapters = openWorkerResourceAdapters(state, pool, registry)
   const feedbackOwner: WorkerFeedbackOwner = createFeedbackOwner(o.profile.name)
   lifetime.own({ dispose: () => feedbackOwner.close() })
   lifetime.own({

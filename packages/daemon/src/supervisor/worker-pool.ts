@@ -1,6 +1,6 @@
-import { type ChildProcess, spawn as nodeSpawn } from 'node:child_process'
+import type { ChildProcess, spawn as nodeSpawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import type { Duplex, Writable } from 'node:stream'
+import type { Duplex } from 'node:stream'
 import { bundledAppKeyMessage } from '@agnes/daemon-foundation/local/bundled-app'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
 import {
@@ -15,12 +15,10 @@ import {
   type WorkerGeneration,
   workerGeneration,
 } from '@agnes/protocol'
-import {
-  type ResourceWorkerAcquireOptions,
-  type ResourceWorkerBootstrapConfiguration,
-  resourceWorkerEnvironment,
+import type {
+  ResourceWorkerAcquireOptions,
+  ResourceWorkerBootstrapConfiguration,
 } from '@agnes/resource-control-daemon'
-import { windowsProcessStartTimeSync, withNodeMemoryFlags } from '@agnes/system-node'
 import { bestEffort } from './best-effort.js'
 import type { DaemonConfig } from './config.js'
 import type {
@@ -41,18 +39,17 @@ import {
   fenceWorker,
   isWorkerChildAlive,
   waitForWorkerExit,
-  workerSpawnOptions,
 } from './worker-process-exit.js'
 import {
   admitMcpWorker,
   inviteMcpWorker,
   type McpWorkerSlot,
-  mcpWorkerArgs,
   observeWorkerBootstrap,
   type WorkerBootstrapObserver,
   type WorkerResourceStatusObserver,
   workerResourceStatus,
 } from './worker-resource-status.js'
+import { releaseWorkerStartGate, spawnWorkerProcess } from './worker-start-process.js'
 
 /**
  * The narrow shape this pool needs from daemon's notice sink. The real `NoticeSink` is
@@ -371,7 +368,18 @@ export class WorkerPool {
       lastUsed: this.o.clock(),
       ...inviteMcpWorker(workerKey === '@shared' && !opts.resourceControl, this.o),
     }
-    slot.starting = new Promise<WorkerLink>((resolve, reject) => {
+    slot.starting = this.launchWorker(slot, selected, opts).finally(() => {
+      slot.starting = undefined
+      slot.failStarting = undefined
+      slot.startupTimer = undefined
+    })
+    this.slots.set(workerKey, slot)
+    return slot.starting
+  }
+
+  private launchWorker(slot: Slot, selected: WorkerProfile, opts: WorkerAcquireOptions): Promise<WorkerLink> {
+    const { sessionKey: workerKey, token, generation } = slot
+    return new Promise<WorkerLink>((resolve, reject) => {
       let child: ChildProcess | undefined
       let startupFinished = false
       let helloReceived = false
@@ -494,17 +502,7 @@ export class WorkerPool {
             const desired = this.o.runtimeDelivery.desiredAfterBoot(boot)
             if (desired) link.offerRuntimeTarget(desired)
           }
-          // `.end()` right after the write, not left open: worker/main.ts's gate is an
-          // `fs.createReadStream` on this pipe's other end, and a raw-fd read stream keeps a read
-          // pending until it sees EOF - as long as this side stays open, that pending read outlives
-          // `.once('data', ...)`'s listener removal and blocks the worker's own `process.exit()` from
-          // ever completing (reverse-verified with a standalone probe: an unclosed gate pipe hangs a
-          // real child process's exit indefinitely; closing this end after the write lets it exit
-          // immediately). One write is this gate's whole contract, so there is nothing else to send.
-          const gate = spawnedChild.stdio[3] as Writable | null | undefined
-          // A worker that exits before reading the gate resets the pipe on Linux (ECONNRESET). Its
-          // exit is handled on its own; unheard, the stream error would crash the daemon.
-          gate?.on('error', () => undefined).end('start\n')
+          releaseWorkerStartGate(spawnedChild)
           slot.link = admitMcpWorker(slot, h, link)
           link.onExit(() => {
             this.o.runtimeDelivery?.workerExited(slot.generation)
@@ -523,37 +521,7 @@ export class WorkerPool {
         })
       })
       try {
-        const supervisorStartId = this.o.config.workersSocketPath.startsWith('\\\\.\\pipe\\')
-          ? windowsProcessStartTimeSync(process.pid)
-          : undefined
-        if (supervisorStartId === null) throw new Error('Supervisor process identity unavailable')
-        child = (this.o.spawn ?? nodeSpawn)(
-          this.o.execPath ?? process.execPath,
-          [...withNodeMemoryFlags(this.o.execArgv), ...mcpWorkerArgs(this.o.workerEntry, slot)],
-          workerSpawnOptions(this.o, {
-            ...process.env,
-            ...(this.o.config.home !== undefined ? { AGH_HOME: this.o.config.home } : {}),
-            AGNES_WORKER_TOKEN: token,
-            AGNES_SUPERVISOR_SOCKET: this.o.config.workersSocketPath,
-            AGNES_SUPERVISOR_PID: supervisorStartId ? String(process.pid) : undefined,
-            AGNES_SUPERVISOR_START_ID: supervisorStartId,
-            AGNES_WORKER_KEY: workerKey,
-            AGNES_WORKER_KIND: opts.kind ?? 'session',
-            ...(workerKey === '@shared' && (opts.kind ?? 'session') === 'session'
-              ? (() => {
-                  const boot = this.o.runtimeDelivery?.bootFor(generation)
-                  return boot ? { AGNES_RUNTIME_BOOT_SOURCE: boot.source } : {}
-                })()
-              : {}),
-            ...resourceWorkerEnvironment(opts, this.o.resourceBootstrap),
-            AGNES_WORKER_GENERATION: String(generation),
-            AGNES_GATE_FD: '3',
-            AGNES_PROFILE_FILE: selected.profileFile,
-            // The shared business worker multiplexes unrelated workspaces. Explicitly clear an
-            // inherited value so its process-wide Host cannot be pinned to the first session cwd.
-            AGNES_WORKER_ROOT: opts.kind === 'service' && opts.cwd ? opts.cwd : undefined,
-          }),
-        )
+        child = spawnWorkerProcess(this.o, { slot, opts, profileFile: selected.profileFile })
       } catch (error) {
         failStarting(
           new Error(
@@ -620,13 +588,7 @@ export class WorkerPool {
           ),
         )
       })
-    }).finally(() => {
-      slot.starting = undefined
-      slot.failStarting = undefined
-      slot.startupTimer = undefined
     })
-    this.slots.set(workerKey, slot)
-    return slot.starting
   }
 
   acquireSharedWorker(): Promise<WorkerLink> {
