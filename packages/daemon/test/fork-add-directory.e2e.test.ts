@@ -291,11 +291,13 @@ const readMethod = '_agnes/v1/session.workspace.read'
 const changesMethod = '_agnes/v1/session.workspace.changes'
 const openingMethod = '_agnes/v1/session.projectUIOpening'
 const historyMethod = '_agnes/v1/session.projectUIHistory'
+const patchMethod = '_agnes/v1/session.projectUIPatch'
+const fullProjectionMethod = '_agnes/v1/session.projectUI'
 const workspaceMethods = [browseMethod, listMethod, readMethod, changesMethod] as const
 type WorkspaceMethod = (typeof workspaceMethods)[number]
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
-const cancellableWireMethods = [...workspaceMethods, openingMethod, historyMethod]
-const observedReadMethods = new Set([...cancellableWireMethods, cancelReadMethod])
+const cancellableWireMethods = [...workspaceMethods, openingMethod, historyMethod, patchMethod]
+const observedReadMethods = new Set([...cancellableWireMethods, cancelReadMethod, fullProjectionMethod])
 const cancellationMeta = ['agentCapabilities', '_meta', META_KEY, 'sessionReadCancellation']
 const cancellableMethods = cancellableWireMethods.map((method) => method.slice('_agnes/v1/'.length))
 const readRefusal = (code: string) => ({ rpc: { message: 'SEMANTIC_REJECTED', data: { code } } })
@@ -610,6 +612,11 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
     await expect(turn).resolves.toMatchObject({ reason: 'completed' })
     expect(readFileSync(join(dir, 'permission-dispatched'), 'utf8')).toBe('yes')
 
+    oldFrames.length = 0
+    const { timeline: legacyTimeline } = await legacySession.projectUIOpening(openingOptions)
+    const legacyAfter = legacyTimeline.upto
+    expect(oldFrames.splice(0)).toEqual([openingFrame])
+
     const worker = adopt.mock.lastCall?.[0]
     if (!worker) throw new Error('expected a connected session worker')
     const writes = vi.spyOn(worker, 'write')
@@ -656,8 +663,19 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
     const historyOptions = { limit: 1 }
     const historyFrame = (cursor: string) =>
       frameFor(historyMethod, { sessionId: id, cursor, ...historyOptions })
+    const patchFrame = (after: number) => frameFor(patchMethod, { sessionId: id, after, surface: 'web' })
+    const patchCommand = (after: number) => projectionCommand('projectUIPatch', { after, surface: 'web' })
     const bounded = { timeline: { sessionId: id }, history: { hasEarlier: true, cursor: expect.any(String) } }
     try {
+      const fallback = {
+        ...projectionCommand('projectUI', { surface: 'web' }),
+        cancellableRead: true,
+        patchFallback: true,
+      }
+      await cancelProjection(patchFrame(0), fallback, (signal) =>
+        session.projectUIPatch(0, undefined, openingOptions, { signal }),
+      )
+
       const initial = await session.projectUIOpening(openingOptions)
       expect(initial).toMatchObject(bounded)
       expect(initial.timeline.nodes).toHaveLength(1)
@@ -674,11 +692,31 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
         session.projectUIOpening(openingOptions, { signal }),
       )
 
-      const patch = await session.projectUIPatch(initial.timeline.upto, undefined, openingOptions)
-      expect(patch).toMatchObject({ kind: 'patch', patch: { from: initial.timeline.upto, sessionId: id } })
+      const after = initial.timeline.upto
+      const plainPatch = patchCommand(after)
+      const cancellablePatch = { ...plainPatch, cancellableRead: true }
+      await cancelProjection(patchFrame(after), cancellablePatch, (signal) =>
+        session.projectUIPatch(after, undefined, openingOptions, { signal }),
+      )
+      const patch = await session.projectUIPatch(after, undefined, openingOptions)
+      expect(patch).toMatchObject({ kind: 'patch', patch: { from: after, sessionId: id } })
       if (patch.kind !== 'patch') throw new Error('expected an incremental patch')
-      expect(patch.patch.upto).toBeGreaterThan(initial.timeline.upto)
+      expect(patch.patch.upto).toBeGreaterThan(after)
       expect(patch.patch.changes.length).toBeGreaterThan(0)
+      expect(sdkFrames.splice(0)).toEqual([patchFrame(after)])
+      await expect(
+        legacySession.projectUIPatch(legacyAfter, undefined, openingOptions, {
+          signal: new AbortController().signal,
+        }),
+      ).resolves.toMatchObject({ kind: 'patch', patch: { from: legacyAfter, upto: patch.patch.upto } })
+      expect(oldFrames.splice(0)).toEqual([patchFrame(legacyAfter)])
+      expect(projectionCommands('projectUIPatch')).toEqual([
+        cancellablePatch,
+        plainPatch,
+        patchCommand(legacyAfter),
+      ])
+      expect(projectionCommands('projectUI')).toEqual([fallback])
+
       const next = await session.projectUIOpening(openingOptions, { signal: new AbortController().signal })
       expect(next).toMatchObject({ ...bounded, timeline: { sessionId: id, upto: patch.patch.upto } })
       expect(next.timeline.nodes).toHaveLength(1)
@@ -689,6 +727,7 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
         kind: 'patch',
         patch: { from: next.timeline.upto, upto: next.timeline.upto },
       })
+      expect(sdkFrames.splice(0)).toEqual([patchFrame(next.timeline.upto)])
 
       for (const historical of [false, true]) {
         let opening = next
@@ -798,6 +837,19 @@ it('scopes cancellable workspace and UI projection reads to a local connection, 
     expect(workerFrames(replacementWrites)).not.toContainEqual(
       expect.objectContaining({ method: 'projectUIHistory' }),
     )
+    const after = reopened.timeline.upto
+    const frame = patchFrame(after)
+    await expect(session.projectUIPatch(after, undefined, openingOptions, { signal })).rejects.toMatchObject(
+      unavailableRead,
+    )
+    expect(sdkFrames.splice(0)).toEqual([withReadId(frame)])
+    expect(workerFrames(replacementWrites)).toEqual([])
+    await expect(
+      replacement.request(patchMethod, frame.params, {
+        metadata: { [META_KEY]: { readRequestId: 'new-worker-patch' } },
+      }),
+    ).resolves.toMatchObject({ kind: 'patch', patch: { from: after, upto: after, sessionId: id } })
+    expect(workerFrames(replacementWrites)).toEqual([{ ...patchCommand(after), cancellableRead: true }])
     for (const method of workspaceMethods) {
       await expect(workspaceRead(second, method, id, 'A', 'old-worker')).rejects.toMatchObject(
         unavailableRead,
