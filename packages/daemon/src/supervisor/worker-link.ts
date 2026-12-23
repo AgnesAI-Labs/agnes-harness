@@ -5,7 +5,6 @@ import { rpcError } from '@agnes/protocol'
 import type {
   RequestFrame,
   ResourceStatusFrame,
-  SessionCommandFrame,
   SessionMethod,
   SessionOpenResult,
   WorkerHello,
@@ -23,6 +22,7 @@ import {
   dispatchWorkerCommand,
   type PendingWorkerRequest,
   type WorkerCommandOptions,
+  WorkerCommandRequests,
 } from './worker-command.js'
 import {
   dispatchHistoryRead,
@@ -35,10 +35,13 @@ import type { SessionOpenParams } from './worker-session-open.js'
 import { dispatchUIOpening, type UIOpeningOptions, WorkerOpeningReads } from './worker-ui-opening-read.js'
 import { type UIPatchReadCommand, WorkerUIPatchReads } from './worker-ui-patch-read.js'
 import {
-  type CancellableReadOptions,
+  dispatchWorkspaceListBatch,
+  type WorkspaceListBatchAccess,
+  type WorkspaceListBatchInput,
+} from './worker-workspace-list-batch.js'
+import {
   type CancellableWorkspaceRead,
   createWorkspaceProjectionAccess,
-  dispatchCancellableRead,
   dispatchWorkspaceRead,
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
@@ -47,6 +50,7 @@ import {
   WorkerReadCancellation,
   type WorkspaceProjectionMethod,
   workspaceChangeSummaryMethod,
+  workspaceListBatchMethod,
   workspaceReadIfChangedMethod,
 } from './workspace-read-cancellation.js'
 
@@ -124,6 +128,10 @@ export class WorkerSessionChannel {
 
   readonly readWorkspace = (...read: CancellableWorkspaceRead): Promise<unknown> =>
     this.worker.commandCancellableWorkspaceRead(this, ...read)
+
+  readWorkspaceListBatch(input: WorkspaceListBatchInput, access: WorkspaceListBatchAccess) {
+    return this.worker.commandWorkspaceListBatch(this, input, access)
+  }
 
   projectUIOpening(opts: UIOpeningOptions, access?: SessionReadCancellationOptions, timeoutMs?: number) {
     return this.worker.commandUIOpening(this, opts, access, timeoutMs)
@@ -203,8 +211,10 @@ export class WorkerLink {
   private readonly sessionRequests = new Map<string, AbortController>()
   readonly hello: Promise<WorkerHello>
   private resolveHello: ((hello: WorkerHello) => void) | undefined
-  private readonly pending = new Map<string, PendingWorkerRequest>()
-  private nextId = 1
+  private readonly commandRequests = new WorkerCommandRequests(
+    (frame) => this.socket.write(frame),
+    () => this.writable,
+  )
   alive = true
   mcpObservation: { invitation: string; bootIsCurrent: (serverId: string) => boolean } | undefined
   private admittedReferenceFolders: symbol | undefined
@@ -239,6 +249,7 @@ export class WorkerLink {
 
   readonly workspaceReadIfChangedBinding = () => this.workspaceProjectionBinding(workspaceReadIfChangedMethod)
   readonly workspaceChangeSummaryBinding = () => this.workspaceProjectionBinding(workspaceChangeSummaryMethod)
+  readonly workspaceListBatchBinding = () => this.workspaceProjectionBinding(workspaceListBatchMethod)
 
   readonly workspaceProjectionBinding = (method: WorkspaceProjectionMethod): symbol | undefined =>
     this.writable ? this.sessionReads.projectionBinding(method) : undefined
@@ -467,7 +478,7 @@ export class WorkerLink {
       return
     }
     if (frame.kind === 'session.loading') {
-      const pending = this.pending.get(frame.requestId)
+      const pending = this.commandRequests.get(frame.requestId)
       if (
         pending?.sessionKey === frame.sessionKey &&
         Number.isSafeInteger(frame.verifiedSeq) &&
@@ -495,10 +506,11 @@ export class WorkerLink {
     }
     if (frame.kind === 'reply') {
       const replySessionKey = 'sessionKey' in frame ? frame.sessionKey : undefined
-      this.settle(frame.requestId, (pending) => {
+      this.commandRequests.settle(frame.requestId, (pending) => {
         if (pending.sessionKey !== replySessionKey)
           return pending.reject(new Error('worker reply session mismatch'))
-        if (frame.error) pending.reject(frame.error)
+        if (pending.receiveReply) pending.receiveReply(frame)
+        else if (frame.error) pending.reject(frame.error)
         else pending.resolve(frame.result)
         if (replySessionKey) this.options.onActivity?.(replySessionKey)
       })
@@ -568,29 +580,13 @@ export class WorkerLink {
     this.patchReads.clear()
     this.permissionFence.close()
     this.requestsLifetime.abort('stopped')
-    for (const requestId of [...this.pending.keys()])
-      this.settle(requestId, (pending) => pending.reject(new Error('worker link closed')))
+    this.commandRequests.close()
     for (const handler of this.exitHandlers) handler()
-  }
-
-  private settle(requestId: string, complete: (pending: PendingWorkerRequest) => void): boolean {
-    const pending = this.pending.get(requestId)
-    if (!pending) return false
-    this.pending.delete(requestId)
-    if (pending.timer !== undefined) clearTimeout(pending.timer)
-    pending.cleanup?.()
-    complete(pending)
-    return true
   }
 
   private rejectSessionReads(sessionKey: string, error: unknown, onlyHistory = false): void {
     if (!this.historyReaders.retire(sessionKey) && onlyHistory) return
-    for (const [requestId, pending] of this.pending) {
-      if (pending.sessionKey !== sessionKey) continue
-      if (pending.cancelOnSessionEnd) pending.cancelOnSessionEnd(error)
-      else if (!onlyHistory && pending.cancellableRead && !pending.cancelAfterRetirement)
-        this.settle(requestId, (request) => request.reject(error))
-    }
+    this.commandRequests.retireSession(sessionKey, error, onlyHistory)
   }
 
   private send(frame: unknown): void {
@@ -633,7 +629,8 @@ export class WorkerLink {
     if (channel || !this.openingReads.has(sessionKey)) this.patchReads.replace(sessionKey, replaced, channel)
     if (channel && !this.openingReads.signalFor(channel)) return Promise.reject(replaced)
     this.permissionFence.openSession(sessionKey)
-    const requestId = `s${this.nextId++}`
+    const port = this.commandRequests.port()
+    const { requestId } = port
     const signal = options.historySignal
     const cancel = () => {
       if (this.alive) this.send({ kind: 'session.open.cancel', requestId, sessionKey })
@@ -645,10 +642,10 @@ export class WorkerLink {
         reject,
         ...(options.onHistoryProgress ? { onHistoryProgress: options.onHistoryProgress } : {}),
       }
-      this.pending.set(requestId, pending)
+      port.register(pending)
       if (options.timeoutMs) {
         pending.timer = setTimeout(() => {
-          this.settle(requestId, (current) => current.reject(new Error('worker session.open timed out')))
+          port.reject(new Error('worker session.open timed out'))
         }, options.timeoutMs)
         pending.timer.unref()
       }
@@ -703,13 +700,14 @@ export class WorkerLink {
     options: WorkerCommandOptions,
   ): Promise<unknown> {
     if (!this.alive) return Promise.reject(new Error('worker link closed'))
-    const requestId = `s${this.nextId++}`
+    const port = this.commandRequests.port()
+    const { requestId } = port
     return new Promise((resolve, reject) => {
       const pending: PendingWorkerRequest = { sessionKey, resolve, reject }
-      this.pending.set(requestId, pending)
+      port.register(pending)
       if (options.timeoutMs) {
         pending.timer = setTimeout(() => {
-          this.settle(requestId, (current) => current.reject(new Error(`worker ${kind} timed out`)))
+          port.reject(new Error(`worker ${kind} timed out`))
         }, options.timeoutMs)
         pending.timer.unref()
       }
@@ -739,8 +737,23 @@ export class WorkerLink {
   }
 
   commandCancellableWorkspaceRead(channel: WorkerSessionChannel, ...read: CancellableWorkspaceRead) {
-    const send = this.sendCancellableRead.bind(this, channel.sessionKey)
+    const send = this.commandRequests.read.bind(this.commandRequests, channel.sessionKey)
     return dispatchWorkspaceRead(this, channel, read, this.openingReads.signalFor(channel), send)
+  }
+
+  commandWorkspaceListBatch(
+    channel: WorkerSessionChannel,
+    input: WorkspaceListBatchInput,
+    access: WorkspaceListBatchAccess,
+  ) {
+    return dispatchWorkspaceListBatch(
+      channel,
+      this.openingReads.signalFor(channel),
+      this.workspaceListBatchBinding,
+      input,
+      access,
+      this.commandRequests.port(),
+    )
   }
 
   commandCancellableHistoryRead(
@@ -753,7 +766,7 @@ export class WorkerLink {
       params,
       access,
       () => this.writable && this.isCurrentSessionChannel(channel),
-      (command, options) => this.sendCancellableRead(channel.sessionKey, command, options),
+      (command, options) => this.commandRequests.read(channel.sessionKey, command, options),
     )
   }
 
@@ -788,7 +801,7 @@ export class WorkerLink {
       access,
       {
         plain: ({ method, params }, signal) => this.commandForSession(sessionKey, method, params, { signal }),
-        cancellable: (command, options) => this.sendCancellableRead(sessionKey, command, options, timeoutMs),
+        cancellable: (command, options) => this.commandRequests.read(sessionKey, command, options, timeoutMs),
       },
     )
   }
@@ -811,29 +824,7 @@ export class WorkerLink {
     access: SessionReadCancellationOptions,
   ) {
     return this.patchReads.read(channel, command, access, (input, options) =>
-      this.sendCancellableRead(channel.sessionKey, input, options),
-    )
-  }
-
-  private async sendCancellableRead(
-    sessionKey: string,
-    command: Pick<SessionCommandFrame, 'method' | 'params' | 'historyCutReader'> | UIPatchReadCommand,
-    options: CancellableReadOptions,
-    timeoutMs?: number,
-  ): Promise<unknown> {
-    if (!options.isAdmitted()) throw options.unavailable()
-    options.signal.throwIfAborted()
-    const requestId = `s${this.nextId++}`
-    return dispatchCancellableRead(
-      { kind: 'command', requestId, sessionKey, ...command, cancellableRead: true },
-      options,
-      {
-        register: (pending) => this.pending.set(requestId, pending),
-        reject: (error) => this.settle(requestId, (request) => request.reject(error)),
-        write: (frame) => this.socket.write(frame),
-        writable: () => this.writable,
-      },
-      timeoutMs,
+      this.commandRequests.read(channel.sessionKey, input, options),
     )
   }
 
@@ -845,12 +836,9 @@ export class WorkerLink {
   ): Promise<unknown> {
     if (!this.alive) return Promise.reject(new Error('worker link closed'))
     if (options.signal?.aborted) return Promise.reject(options.signal.reason)
-    const requestId = `s${this.nextId++}`
-    return dispatchWorkerCommand(requestId, sessionKey, method, params, options, {
-      register: (pending) => this.pending.set(requestId, pending),
-      reject: (error) => this.settle(requestId, (pending) => pending.reject(error)),
-      send: (frame) => this.send(frame),
-    })
+    return dispatchWorkerCommand(sessionKey, method, params, options, this.commandRequests.port(), (frame) =>
+      this.send(frame),
+    )
   }
 
   close(reason: string): void {

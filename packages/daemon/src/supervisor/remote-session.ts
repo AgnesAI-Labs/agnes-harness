@@ -26,6 +26,7 @@ import {
 import type { WorkerSessionChannel } from './worker-link.js'
 import type { UIOpeningOptions } from './worker-ui-opening-read.js'
 import type { UIPatchReadCommand } from './worker-ui-patch-read.js'
+import type { WorkspaceListBatchAccess, WorkspaceListBatchInput } from './worker-workspace-list-batch.js'
 import {
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
@@ -33,6 +34,7 @@ import {
   type WorkspaceChangesInput,
   type WorkspaceReadCondition,
   workspaceChangeSummaryMethod,
+  workspaceListBatchMethod,
   workspaceReadCancellationMethod,
   workspaceReadCancellationUnavailable,
   workspaceReadIfChangedMethod,
@@ -286,6 +288,13 @@ export class RemoteSession {
 
   workspaceChangeSummary(input: WorkspaceChangeSummaryInput, access: SessionReadCancellationOptions) {
     return this.link.readWorkspace(workspaceChangeSummaryMethod, input, access)
+  }
+
+  readonly workspaceListBatchAccess = (binding: symbol) =>
+    this.link.workspaceProjectionAccess(binding, workspaceListBatchMethod)
+
+  workspaceListBatch(input: WorkspaceListBatchInput, access: WorkspaceListBatchAccess) {
+    return this.link.readWorkspaceListBatch(input, access)
   }
 
   undoPreview(input: { turn?: number }): Promise<unknown> {

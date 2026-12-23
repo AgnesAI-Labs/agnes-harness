@@ -949,6 +949,25 @@ it.each([
   expect(parseWorkerHello(hello)).toEqual(hello)
 })
 
+it('requires cancellable workspace list before accepting a workspace batch offer', () => {
+  const old = {
+    ...sharedHello,
+    ...browseCapability,
+    sessionReadCancellationAdditional: ['session.workspace.list'],
+  }
+  expect(parseWorkerHello(old)).toEqual(old)
+  const offered = { ...old, workspaceListBatch: true }
+  expect(parseWorkerHello(offered)).toEqual(offered)
+  for (const invalid of [
+    { ...sharedHello, workspaceListBatch: true },
+    { ...offered, sessionReadCancellationAdditional: ['session.workspace.read'] },
+    { ...offered, workerKind: 'service' },
+    ...[false, 'true', 1, undefined, null].map((workspaceListBatch) => ({ ...old, workspaceListBatch })),
+  ]) {
+    expect(() => parseWorkerHello(invalid)).toThrow('invalid worker hello')
+  }
+})
+
 it.each([
   { additional: undefined },
   { additional: 'session.workspace.list' },

@@ -66,6 +66,7 @@ const workspaceChangesWorkerHello = {
   sessionWorkspaceChangesCancellation: true,
 } as const
 const workspaceSummaryWorkerHello = { ...workspaceChangesWorkerHello, workspaceChangeSummary: true } as const
+const workspaceBatchWorkerHello = { ...workspaceReadWorkerHello, workspaceListBatch: true } as const
 
 async function openBrowseSession(
   { link, socket }: ReturnType<typeof setup>,
@@ -100,6 +101,7 @@ async function setupBrowse(
     sessionUIOpeningCancellation?: true
     workspaceReadIfChanged?: true
     workspaceChangeSummary?: true
+    workspaceListBatch?: true
   } = browseWorkerHello,
   onActivity?: (sessionKey: string) => void,
 ) {
@@ -111,6 +113,364 @@ async function setupBrowse(
   if (binding === undefined) throw new Error('browse worker did not publish its binding')
   return { ...connection, ...session, binding }
 }
+
+describe('WorkerLink workspace list batches', () => {
+  const input = {
+    items: [
+      { path: '', requestId: 'root' },
+      { path: 'slow', requestId: 'slow' },
+    ],
+  }
+  const cancelled = 'SESSION_READ_CANCELLED'
+  const unavailable = { data: { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' } }
+  const invalid = { data: { code: 'RESULT_INVALID' } }
+  const directory = (path: string, index: number) => ({
+    index,
+    result: {
+      path,
+      observedAt: '2025-01-01T00:00:00Z',
+      revision: 'rev',
+      truncated: false,
+      gitStatus: 'not-repository',
+      entries: [{ name: 'synthetic.txt', kind: 'file' }],
+    },
+  })
+  const reply = { items: [directory('', 0), directory('slow', 1)] }
+
+  async function batchFixture(onActivity?: (sessionKey: string) => void) {
+    const fixture = await setupBrowse(1, workspaceBatchWorkerHello, onActivity)
+    const worker = fixture.link.workspaceListBatchBinding()
+    const binding = worker && fixture.remote.workspaceListBatchAccess(worker)
+    if (!binding) throw new Error('list batch access unavailable')
+    const lifetime = new AbortController()
+    const items = input.items.map(() => new AbortController())
+    const access = { binding, signal: lifetime.signal, itemSignals: items.map(({ signal }) => signal) }
+    return { ...fixture, worker, access, lifetime, items }
+  }
+
+  it('neither admits a copied or late offer nor changes ordinary list on a mixed-version link', async () => {
+    for (const offered of [false, true]) {
+      const { link, socket } = setup()
+      socket.emit('data', encodeFrame(offered ? workspaceBatchWorkerHello : workspaceReadWorkerHello))
+      const hello = await link.hello
+      link.admit({ ...hello, workspaceListBatch: true })
+      expect(link.workspaceListBatchBinding()).toBeUndefined()
+      link.admit(hello)
+      const { remote } = await openBrowseSession({ link, socket })
+      const worker = link.workspaceListBatchBinding()
+      expect(typeof worker === 'symbol').toBe(offered)
+      socket.emit('data', encodeFrame(offered ? workspaceReadWorkerHello : workspaceBatchWorkerHello))
+      const ping = link.command('ping', {})
+      socket.reply(socket.lastFrame().requestId, { result: true })
+      await ping
+      expect(link.workspaceListBatchBinding()).toBe(worker)
+      expect(remote.sessionReadCancellationMethods).toEqual([
+        'session.workspace.browse',
+        'session.workspace.list',
+        'session.workspace.read',
+      ])
+      const binding = remote.sessionReadCancellationBinding
+      if (!binding) throw new Error('ordinary list binding unavailable')
+      const signal = new AbortController().signal
+      await expect(
+        remote.workspaceListBatch(input, { binding, signal, itemSignals: [] }),
+      ).rejects.toMatchObject(unavailable)
+      const read = remote.workspaceFiles('list', '', false, { binding, signal })
+      const { requestId } = socket.lastFrame()
+      expect(socket.lastFrame()).toMatchObject({ method: 'workspaceFiles', cancellableRead: true })
+      socket.reply(requestId, { result: 'ordinary' }, remote.key)
+      await expect(read).resolves.toBe('ordinary')
+    }
+  })
+
+  it('compacts pre-cancelled indices before writing and reconstructs the original order', async () => {
+    const { link, channel, socket, remote, access, items } = await batchFixture()
+    await expect(channel.command('workspaceListBatch', input)).rejects.toMatchObject(unavailable)
+    await expect(link.commandForSession(remote.key, 'workspaceListBatch', input)).rejects.toMatchObject(
+      unavailable,
+    )
+    items[0]?.abort()
+    const read = remote.workspaceListBatch(input, access)
+    const { requestId } = socket.lastFrame()
+    expect(socket.lastFrame()).toEqual({
+      kind: 'command',
+      requestId,
+      sessionKey: remote.key,
+      method: 'workspaceListBatch',
+      cancellableRead: true,
+      params: { sessionId: remote.key, items: [input.items[1]] },
+    })
+    socket.reply(requestId, { result: { items: [directory('slow', 0)] } }, remote.key)
+    await expect(read).resolves.toEqual({ items: [{ index: 0, error: cancelled }, directory('slow', 1)] })
+    items[1]?.abort()
+    const before = socket.writes.length
+    await expect(remote.workspaceListBatch(input, access)).resolves.toEqual({
+      items: [
+        { index: 0, error: cancelled },
+        { index: 1, error: cancelled },
+      ],
+    })
+    expect(socket.writes).toHaveLength(before)
+  })
+
+  it('cancels a finished directory waiting behind a slow sibling without affecting ordinary reads', async () => {
+    const { socket, remote, access, items, binding } = await batchFixture()
+    const read = remote.workspaceListBatch(input, access)
+    const { requestId } = socket.lastFrame()
+    const sibling = remote.workspaceFiles('list', 'another', false, {
+      binding,
+      signal: new AbortController().signal,
+    })
+    const ordinaryId = socket.lastFrame().requestId
+    items[0]?.abort()
+    expect(socket.lastFrame()).toEqual({
+      kind: 'session.read.cancelItem',
+      requestId,
+      sessionKey: remote.key,
+      index: 0,
+    })
+    socket.reply(ordinaryId, { result: 'another' }, remote.key)
+    await expect(sibling).resolves.toBe('another')
+    socket.reply(requestId, { result: reply }, remote.key)
+    await expect(read).resolves.toEqual({ items: [{ index: 0, error: cancelled }, directory('slow', 1)] })
+    const before = socket.writes.length
+    items[1]?.abort()
+    expect(socket.writes).toHaveLength(before)
+    for (const signal of access.itemSignals) expect(getEventListeners(signal, 'abort')).toEqual([])
+  })
+
+  it('rechecks a cancellation during input preparation and addresses remaining items by wire index', async () => {
+    const { socket, remote, access } = await batchFixture()
+    const controllers = Array.from({ length: 4 }, () => new AbortController())
+    const [pre, first, second, last] = controllers
+    const request = {
+      items: [
+        {
+          get path() {
+            pre?.abort()
+            return ''
+          },
+          requestId: 'root',
+        },
+        { path: 'one', requestId: 'one' },
+        { path: 'two', requestId: 'two' },
+        { path: 'three', requestId: 'three' },
+      ],
+    }
+    const before = socket.writes.length
+    socket.once('write', () => second?.abort())
+    const read = remote.workspaceListBatch(request, {
+      ...access,
+      itemSignals: controllers.map(({ signal }) => signal),
+    })
+    const frames = socket.writes.slice(before).map((frame) => JSON.parse(String(frame)))
+    const [command] = frames
+    const { requestId } = command
+    expect(frames).toEqual([
+      expect.objectContaining({
+        kind: 'command',
+        params: { sessionId: remote.key, items: request.items.slice(1) },
+      }),
+      { kind: 'session.read.cancelItem', requestId, sessionKey: remote.key, index: 1 },
+    ])
+    socket.reply(
+      requestId,
+      {
+        result: {
+          items: [directory('one', 0), directory('two', 1), { index: 2, error: 'WORKSPACE_PATH_NOT_FOUND' }],
+        },
+      },
+      remote.key,
+    )
+    await expect(read).resolves.toEqual({
+      items: [
+        { index: 0, error: cancelled },
+        directory('one', 1),
+        { index: 2, error: cancelled },
+        { index: 3, error: 'WORKSPACE_PATH_NOT_FOUND' },
+      ],
+    })
+    first?.abort()
+    last?.abort()
+    expect(socket.writes).toHaveLength(before + 2)
+  })
+
+  it('redacts cancellation after the reply arrives and before the result is handed off', async () => {
+    let abortAfterReply = () => {}
+    const { socket, remote, access, items } = await batchFixture(() => abortAfterReply())
+    const read = remote.workspaceListBatch(input, access)
+    const { requestId } = socket.lastFrame()
+    const before = socket.writes.length
+    abortAfterReply = () => items[0]?.abort()
+    socket.reply(requestId, { result: reply }, remote.key)
+    await expect(read).resolves.toEqual({ items: [{ index: 0, error: cancelled }, directory('slow', 1)] })
+    expect(socket.writes).toHaveLength(before)
+  })
+
+  it('settles all item cancellations with a whole-command cancellation and ignores the late reply', async () => {
+    const { socket, remote, access, items } = await batchFixture()
+    const read = remote.workspaceListBatch(input, access)
+    const { requestId } = socket.lastFrame()
+    for (const item of items) item.abort()
+    expect(socket.lastFrame()).toEqual({ kind: 'session.read.cancel', requestId, sessionKey: remote.key })
+    await expect(read).resolves.toEqual({
+      items: [
+        { index: 0, error: cancelled },
+        { index: 1, error: cancelled },
+      ],
+    })
+    socket.reply(requestId, { result: reply }, remote.key)
+    const next = remote.workspaceListBatch(input, {
+      ...access,
+      itemSignals: input.items.map(() => new AbortController().signal),
+    })
+    expect(socket.lastFrame().requestId).not.toBe(requestId)
+    socket.reply(socket.lastFrame().requestId, { result: reply }, remote.key)
+    await expect(next).resolves.toEqual(reply)
+  })
+
+  it.each(['caller', 'timeout', 'replacement', 'session close', 'worker close', 'write failure'] as const)(
+    'settles and removes item listeners on %s',
+    async (stop) => {
+      vi.useFakeTimers()
+      const { socket, link, channel, worker, remote, access, items, lifetime } = await batchFixture()
+      const failure = new Error('cancelled batch fixture')
+      if (stop === 'write failure')
+        socket.once('write', () => {
+          throw failure
+        })
+      const start = socket.writes.length
+      const handled = remote.workspaceListBatch(input, access).catch((error: unknown) => error)
+      const command = JSON.parse(String(socket.writes[start]))
+      const { requestId } = command
+      if (stop === 'caller') lifetime.abort(failure)
+      if (stop === 'timeout') await vi.advanceTimersByTimeAsync(30_000)
+      if (stop === 'replacement') {
+        const next = await openBrowseSession({ link, socket }, remote.key, 2)
+        expect(worker && remote.workspaceListBatchAccess(worker)).toBeUndefined()
+        await expect(next.remote.workspaceListBatch(input, access)).rejects.toMatchObject(unavailable)
+      }
+      if (stop === 'session close') {
+        const close = channel.closeSession('closed fixture')
+        socket.reply(socket.lastFrame().requestId, { result: {} }, remote.key)
+        await close
+      }
+      if (stop === 'worker close') link.close('stop fixture')
+      const expected = {
+        caller: failure,
+        timeout: { data: { code: cancelled } },
+        replacement: new Error('worker session replaced'),
+        'session close': new Error('closed fixture'),
+        'worker close': new Error('worker link closed'),
+        'write failure': failure,
+      }[stop]
+      await expect(handled).resolves.toMatchObject(expected)
+      expect(JSON.parse(String(socket.writes[start + 1]))).toEqual(
+        stop === 'worker close'
+          ? { kind: 'close', reason: 'stop fixture' }
+          : { kind: 'session.read.cancel', requestId, sessionKey: remote.key },
+      )
+      const before = socket.writes.length
+      for (const item of items) {
+        expect(getEventListeners(item.signal, 'abort')).toEqual([])
+        item.abort()
+      }
+      socket.reply(requestId, { result: reply }, remote.key)
+      expect(socket.writes).toHaveLength(before)
+    },
+  )
+
+  it('rejects invalid paths, duplicate IDs, outer read IDs and pre-aborted batches before writing', async () => {
+    const { socket, remote, access, lifetime } = await batchFixture()
+    const before = socket.writes.length
+    for (const invalidInput of [
+      { items: [] },
+      { items: [...input.items, ...input.items, ...input.items] },
+      {
+        items: [
+          { path: '', requestId: 'one' },
+          { path: '', requestId: 'two' },
+        ],
+      },
+      {
+        items: [
+          { path: '', requestId: 'one' },
+          { path: 'slow', requestId: 'one' },
+        ],
+      },
+      {
+        items: [
+          { path: 'a/./b', requestId: 'one' },
+          { path: 'slow', requestId: 'slow' },
+        ],
+      },
+      { ...input, readRequestId: 'outer' },
+    ]) {
+      await expect(remote.workspaceListBatch(invalidInput, access)).rejects.toMatchObject({
+        message: 'INVALID_PARAMS',
+      })
+    }
+    await expect(
+      remote.workspaceListBatch(input, { ...access, itemSignals: [access.signal, access.signal] }),
+    ).rejects.toMatchObject({
+      message: 'INVALID_PARAMS',
+    })
+    const reason = new Error('already cancelled')
+    lifetime.abort(reason)
+    await expect(remote.workspaceListBatch(input, access)).rejects.toBe(reason)
+    expect(socket.writes).toHaveLength(before)
+  })
+
+  it('rejects malformed envelopes, scopes the reply to its session and propagates command refusal without retry', async () => {
+    const { socket, remote, access } = await batchFixture()
+    const refusal = { code: 'E_COMMAND', message: 'unsupported command' }
+    for (const [value, key, expected] of [
+      [{ result: reply, error: refusal }, remote.key, invalid],
+      [{ result: reply }, 'other-session', new Error('worker reply session mismatch')],
+      [{ error: refusal }, remote.key, refusal],
+    ] as const) {
+      const before = socket.writes.length
+      const read = remote.workspaceListBatch(input, access)
+      socket.reply(socket.lastFrame().requestId, value, key)
+      await expect(read).rejects.toMatchObject(expected)
+      expect(socket.writes).toHaveLength(before + 1)
+    }
+  })
+
+  it('applies the 4 MiB ceiling to serialized UTF-8 bytes before validating contents', async () => {
+    const { socket, remote, access } = await batchFixture()
+    const result = { ...reply, padding: '' }
+    const remaining = 4 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(result), 'utf8')
+    result.padding = 'é'.repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2)
+    const exactly = remote.workspaceListBatch(input, access)
+    socket.reply(socket.lastFrame().requestId, { result }, remote.key)
+    await expect(exactly).rejects.toMatchObject(invalid)
+    const over = remote.workspaceListBatch(input, access)
+    socket.reply(
+      socket.lastFrame().requestId,
+      { result: { ...result, padding: `${result.padding}x` } },
+      remote.key,
+    )
+    await expect(over).rejects.toMatchObject({ data: { code: 'RESULT_TOO_LARGE' } })
+  })
+
+  it.each([
+    { label: 'wrong order', response: { items: [directory('slow', 1), directory('', 0)] } },
+    { label: 'wrong cancelled path', response: { items: [directory('wrong', 0), directory('slow', 1)] } },
+    { label: 'short reply', response: { items: [directory('', 0)] } },
+    {
+      label: 'unexpected error on success',
+      response: { items: [{ ...directory('', 0), error: cancelled }, directory('slow', 1)] },
+    },
+  ])('rejects $label even when the first item is cancelled', async ({ response }) => {
+    const { socket, remote, access, items } = await batchFixture()
+    const read = remote.workspaceListBatch(input, access)
+    const { requestId } = socket.lastFrame()
+    items[0]?.abort()
+    socket.reply(requestId, { result: response }, remote.key)
+    await expect(read).rejects.toMatchObject(invalid)
+  })
+})
 
 describe('WorkerLink UI patch cancellation', () => {
   const offer = { ...browseWorkerHello, sessionUIPatchCancellation: true } as const

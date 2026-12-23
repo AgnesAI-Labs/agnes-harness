@@ -16,9 +16,13 @@ export const workspaceReadModes = {
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const workspaceReadIfChangedMethod = 'session.workspace.readIfChanged'
 export const workspaceChangeSummaryMethod = 'session.workspace.changeSummary'
-export type WorkspaceProjectionMethod =
-  | typeof workspaceReadIfChangedMethod
-  | typeof workspaceChangeSummaryMethod
+export const workspaceListBatchMethod = 'session.workspace.listBatch'
+const workspaceProjectionOffers = [
+  [workspaceReadIfChangedMethod, 'workspaceReadIfChanged', 'session.workspace.read'],
+  [workspaceChangeSummaryMethod, 'workspaceChangeSummary', 'session.workspace.changes'],
+  [workspaceListBatchMethod, 'workspaceListBatch', 'session.workspace.list'],
+] as const
+export type WorkspaceProjectionMethod = (typeof workspaceProjectionOffers)[number][0]
 export const uiOpeningReadMethod = 'session.projectUIOpening'
 export const uiHistoryReadMethod = 'session.projectUIHistory'
 export const uiPatchReadMethod = 'session.projectUIPatch'
@@ -90,16 +94,16 @@ export const workspaceReadIfChangedUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_READ_IF_CHANGED_UNAVAILABLE' })
 export const workspaceChangeSummaryUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE' })
+export const workspaceListBatchUnavailable = () =>
+  rpcError('SEMANTIC_REJECTED', { code: 'SESSION_WORKSPACE_LIST_BATCH_UNAVAILABLE' })
 
 /** Translate a Worker offer to a token unique to this channel and projection. */
 export function createWorkspaceProjectionAccess(
   offer: (method: WorkspaceProjectionMethod) => symbol | undefined,
 ) {
-  const conditional = Symbol()
-  const summary = Symbol()
+  const bindings = new Map(workspaceProjectionOffers.map(([method]) => [method, Symbol()]))
   return (binding: symbol, method: WorkspaceProjectionMethod): symbol | undefined => {
-    if (typeof binding === 'symbol' && offer(method) === binding)
-      return method === workspaceChangeSummaryMethod ? summary : conditional
+    if (typeof binding === 'symbol' && offer(method) === binding) return bindings.get(method)
   }
 }
 
@@ -222,36 +226,34 @@ export class WorkerReadCancellation {
     hello: WorkerHello
     generation: WorkerHello['workerGeneration']
     methods: readonly SessionReadCancellationMethod[]
-    compact: boolean
-    summary: boolean
+    projections: readonly WorkspaceProjectionMethod[]
   }
   binding: symbol | undefined
-  private compactBinding?: symbol
-  private summaryBinding?: symbol
+  private readonly projections = new Map<WorkspaceProjectionMethod, symbol>()
 
   observe(frame: WorkerHello, hello: WorkerHello, first: boolean): void {
     const methods = workspaceReadCancellationOffer(frame)
-    const compact = Object.getOwnPropertyDescriptor(frame, 'workspaceReadIfChanged')
-    if (compact && (compact.value !== true || !methods?.includes('session.workspace.read')))
-      throw new Error('invalid worker hello')
-    const summary = Object.getOwnPropertyDescriptor(frame, 'workspaceChangeSummary')
-    if (summary && (summary.value !== true || !methods?.includes('session.workspace.changes')))
-      throw new Error('invalid worker hello')
+    const projections: WorkspaceProjectionMethod[] = []
+    for (const [method, flag, required] of workspaceProjectionOffers) {
+      const offer = Object.getOwnPropertyDescriptor(frame, flag)
+      if (!offer) continue
+      if (offer.value !== true || !methods?.includes(required)) throw new Error('invalid worker hello')
+      projections.push(method)
+    }
     if (first && methods)
       this.offered = {
         hello,
         generation: frame.workerGeneration,
         methods,
-        compact: !!compact,
-        summary: !!summary,
+        projections,
       }
   }
 
   admit(hello: WorkerHello): void {
     if (this.offered?.hello === hello && this.offered.generation === hello.workerGeneration) {
       this.binding ??= Symbol()
-      if (this.offered.compact) this.compactBinding ??= Symbol()
-      if (this.offered.summary) this.summaryBinding ??= Symbol()
+      for (const method of this.offered.projections)
+        if (!this.projections.has(method)) this.projections.set(method, Symbol())
     }
   }
 
@@ -260,8 +262,7 @@ export class WorkerReadCancellation {
   }
 
   projectionBinding(method: WorkspaceProjectionMethod): symbol | undefined {
-    if (this.binding !== undefined)
-      return method === workspaceChangeSummaryMethod ? this.summaryBinding : this.compactBinding
+    if (this.binding !== undefined) return this.projections.get(method)
   }
 }
 

@@ -5,6 +5,7 @@ import type {
   McpStatus,
   RpcError,
   RuntimeStaleFrame,
+  SessionWorkspaceListBatchParams,
   SkillDescriptor,
   WorkerGeneration,
 } from '@agnes/protocol'
@@ -52,6 +53,7 @@ export type SessionMethod =
   | 'ui.refresh'
   | 'references'
   | 'workspaceFiles'
+  | 'workspaceListBatch'
   | 'workspaceReadIfChanged'
   | 'fileUpload'
   | 'workspaceChanges'
@@ -150,6 +152,7 @@ export type WorkerHello = {
   historyCutReader?: true
   sessionReadCancellation?: readonly ['session.workspace.browse']
   sessionReadCancellationAdditional?: readonly ('session.workspace.list' | 'session.workspace.read')[]
+  workspaceListBatch?: true
   workspaceReadIfChanged?: true
   sessionWorkspaceChangesCancellation?: true
   workspaceChangeSummary?: true
@@ -218,6 +221,13 @@ export function parseWorkerHello(value: unknown): WorkerHello {
       if (method !== 'session.workspace.list' && method !== 'session.workspace.read')
         throw new Error('invalid worker hello')
   }
+  if (
+    Object.hasOwn(hello, 'workspaceListBatch') &&
+    (hello.workspaceListBatch !== true ||
+      !Object.hasOwn(hello, 'sessionReadCancellationAdditional') ||
+      !hello.sessionReadCancellationAdditional?.includes('session.workspace.list'))
+  )
+    throw new Error('invalid worker hello')
   if (
     Object.hasOwn(hello, 'workspaceReadIfChanged') &&
     (hello.workspaceReadIfChanged !== true ||
@@ -433,6 +443,20 @@ export type SessionCommandFrame = {
   /** Private to a cancellable projectUI fallback issued for an admitted patch read. */
   patchFallback?: true
   params: Record<string, unknown>
+}
+
+/** Indices in the command's compacted item array and corresponding reply. */
+export type WorkspaceListBatchIndex = 0 | 1 | 2 | 3
+export type WorkspaceListBatchCommandFrame = SessionCommandFrame & {
+  method: 'workspaceListBatch'
+  cancellableRead: true
+  params: SessionWorkspaceListBatchParams
+}
+export type SessionReadCancelItemFrame = {
+  kind: 'session.read.cancelItem'
+  requestId: string
+  sessionKey: string
+  index: WorkspaceListBatchIndex
 }
 export type SessionTailFrame = {
   kind: 'session.tail'
