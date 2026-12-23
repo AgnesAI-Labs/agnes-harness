@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import type { ConfigAccount, ConfigSnapshot, ConfigTestResult } from '@agnes/protocol'
+import type { ConfigAccount, ConfigSnapshot, ConfigTestResult, ModelSlotsSnapshot } from '@agnes/protocol'
 import { settingsSections } from '@agnes/web-client'
 import { SettingsModelPane, SettingsPage } from '@agnes/web-ui'
 import { act, createElement } from 'react'
@@ -52,6 +52,7 @@ async function waitUntil(check: () => void, timeoutMs = 2000): Promise<void> {
 describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', () => {
   afterEach(async () => {
     for (const root of roots.splice(0)) await act(async () => root.unmount())
+    setMediaSettingsBinding(undefined)
     document.body.replaceChildren()
     vi.restoreAllMocks()
     document.documentElement.lang = 'zh-CN'
@@ -60,22 +61,39 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
 
   it('unifies auxiliary, decision, voice, image and video models inside SettingsModelPane under 专项模型 without adding a separate media tab', async () => {
     document.documentElement.lang = 'zh-CN'
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => Response.json({ revision: 1, slots: {}, canSave: true })),
-    )
+    const requests = new Set<string>()
+    const pendingSlots = Promise.withResolvers<void>()
+    const pendingSignals: AbortSignal[] = []
+    const fast = { route: 'account-chat', model: 'synthetic-fast' }
+    const verifier = { route: 'account-chat', model: 'synthetic-verifier' }
+    let slots: ModelSlotsSnapshot['slots'] = { fast }
+    let holdSlots = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const path = String(input)
+      requests.add(path)
+      if (path === '/admin/plugins/api/context') {
+        return Response.json({
+          profile: 'local-dev',
+          clientId: 'web-client',
+          permissions: ['packages.read'],
+          readOnly: false,
+          authScope: 'auth.test-scope',
+          features: [],
+        })
+      }
+      if (path !== '/admin/api/model-slots') throw new Error(`Unexpected request: ${path}`)
+      if (holdSlots) {
+        if (init?.signal) pendingSignals.push(init.signal)
+        await pendingSlots.promise
+      }
+      return Response.json({ revision: 1, slots, canSave: false })
+    })
     const client: SideModelsClient = {
       get: vi.fn(async () => snapshot()),
       save: vi.fn(async () => snapshot()),
       test: vi.fn(async () => ({ models: [], verified: true })),
       account: vi.fn(async () => snapshot()),
     }
-    setMediaSettingsBinding({
-      client,
-      configuration: snapshot(),
-      canSave: true,
-      onSaved: vi.fn(),
-    })
     const disposeVoice = registerVoiceSettingsSection(
       {
         read: vi.fn(async () => ({
@@ -111,6 +129,24 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
 
     const group = host.querySelector('[data-testid="specialized-models-group"]')
     expect(group?.textContent).toContain('辅助模型')
+    const auxiliary = host.querySelector('[data-testid="specialized-drill-auxiliary"]')
+    expect(auxiliary?.getAttribute('aria-expanded')).toBe('false')
+    expect([...requests]).toEqual([])
+
+    const binding = { client, configuration: undefined, canSave: false, onSaved: vi.fn() }
+    await act(async () => setMediaSettingsBinding(binding))
+    expect(auxiliary?.textContent).toContain('快速：synthetic-fast · 验证：未设置')
+
+    slots = { verifier }
+    await act(async () => window.dispatchEvent(new Event('agnes:model-slots-changed')))
+    expect(auxiliary?.textContent).toContain('快速：未设置 · 验证：synthetic-verifier')
+
+    slots = { fast, verifier }
+    await act(async () => {
+      setMediaSettingsBinding({ ...binding, configuration: { ...snapshot(), revision: 2 } })
+    })
+    expect(auxiliary?.textContent).toContain('快速：synthetic-fast · 验证：synthetic-verifier')
+
     expect(group?.textContent).toContain('决策模型')
     expect(group?.textContent).toContain('语音模型')
     expect(group?.textContent).toContain('图像模型')
@@ -123,8 +159,24 @@ describe('MediaModelsPanel 3-level hierarchy & top-level media settings tab', ()
     expect(host.querySelector('[data-testid="voice-settings"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="voice-models"]')).not.toBeNull()
 
-    disposeVoice()
-    setMediaSettingsBinding(undefined)
+    holdSlots = true
+    await act(async () => window.dispatchEvent(new Event('agnes:model-slots-changed')))
+    expect(pendingSignals).not.toEqual([])
+    expect(pendingSignals.every((signal) => !signal.aborted)).toBe(true)
+    await act(async () => setMediaSettingsBinding(undefined))
+    expect(pendingSignals.every((signal) => signal.aborted)).toBe(true)
+
+    requests.clear()
+    slots = { fast }
+    await act(async () => {
+      pendingSlots.resolve()
+      window.dispatchEvent(new Event('agnes:model-slots-changed'))
+    })
+    expect([...requests]).toEqual([])
+    expect(auxiliary?.textContent).toContain('自动')
+    expect(auxiliary?.textContent).not.toContain('synthetic-')
+
+    await act(async () => disposeVoice())
   })
 
   it('drills through 图像与视频 > 图像模型/视频模型 > 添加与账户详情 with auto-fetch and separate saves', async () => {
