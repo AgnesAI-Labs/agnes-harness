@@ -1,12 +1,6 @@
 import type { Duplex } from 'node:stream'
 import type { PreviewUpdate } from '@agnes/daemon-foundation/registry'
-import type {
-  DaemonNotice,
-  EventEnvelope,
-  LoopSelection,
-  McpStatus,
-  RuntimeTargetArtifact,
-} from '@agnes/protocol'
+import type { DaemonNotice, EventEnvelope, McpStatus, RuntimeTargetArtifact } from '@agnes/protocol'
 import { rpcError } from '@agnes/protocol'
 import type {
   RequestFrame,
@@ -16,7 +10,6 @@ import type {
   WorkerHello,
   WorkerMethod,
   WorkerToSupervisor,
-  WorkspaceBindingFrame,
 } from './frames.js'
 import { parseWorkerHello } from './frames.js'
 import { encodeFrame, JsonlDecoder } from './framing.js'
@@ -26,13 +19,13 @@ import { PermissionFence } from './permission-fence.js'
 import { PermissionRequestFailure } from './permission-requests.js'
 import { skillInstallReplyError } from './skill-install-error.js'
 import {
+  dispatchHistoryRead,
   type HistoryCutAccess,
   type HistoryCutParams,
-  historyCutCommand,
-  historyCutReaderUnavailable,
   WorkerHistoryReaders,
 } from './worker-history-read.js'
 import { isMediaRelease } from './worker-media-permits.js'
+import type { SessionOpenParams } from './worker-session-open.js'
 import { dispatchUIOpening, type UIOpeningOptions, WorkerOpeningReads } from './worker-ui-opening-read.js'
 import {
   type CancellableReadOptions,
@@ -40,42 +33,13 @@ import {
   dispatchCancellableRead,
   type SessionReadCancellationMethod,
   type SessionReadCancellationOptions,
+  uiHistoryReadMethod,
   WorkerReadCancellation,
   workspaceReadCancellationUnavailable,
   workspaceReadCommand,
 } from './workspace-read-cancellation.js'
 
-/** What a session open asks the worker for: the params of its `session.open` frame. */
-export type SessionOpenParams = Readonly<{
-  binding: WorkspaceBindingFrame
-  preset?: string
-  permission?: string
-  resumePermission?: string
-  agent?: string
-  agentDigest?: string
-  bundles?: readonly string[]
-  systemPromptAppend?: string
-  loop?: LoopSelection
-  resume?: boolean
-  parent?: { key: string; boundarySeq: number }
-  outwardCommandRules?: true
-}>
-
-/** Select only wire fields from the pool acquisition, which also carries process-local controls. */
-export const sessionOpenFrame = (opts: SessionOpenParams): SessionOpenParams => ({
-  binding: opts.binding,
-  ...(opts.preset ? { preset: opts.preset } : {}),
-  ...(opts.permission ? { permission: opts.permission } : {}),
-  ...(opts.resumePermission ? { resumePermission: opts.resumePermission } : {}),
-  ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
-  ...(opts.agentDigest !== undefined ? { agentDigest: opts.agentDigest } : {}),
-  ...(opts.bundles !== undefined ? { bundles: opts.bundles } : {}),
-  ...(opts.systemPromptAppend !== undefined ? { systemPromptAppend: opts.systemPromptAppend } : {}),
-  ...(opts.loop ? { loop: opts.loop } : {}),
-  ...(opts.resume ? { resume: true } : {}),
-  ...(opts.parent ? { parent: opts.parent } : {}),
-  ...(opts.outwardCommandRules ? { outwardCommandRules: true as const } : {}),
-})
+export { type SessionOpenParams, sessionOpenFrame } from './worker-session-open.js'
 
 export type WorkerCommandOptions = {
   historySignal?: AbortSignal
@@ -170,6 +134,10 @@ export class WorkerSessionChannel {
     return this.opened && !this.closed ? this.worker.historyCutReaderBindingFor(this) : undefined
   }
 
+  get historyReadCancellationBinding(): symbol | undefined {
+    return this.opened && !this.closed ? this.worker.historyReadCancellationBindingFor(this) : undefined
+  }
+
   readHistory(params: HistoryCutParams, access: HistoryCutAccess): Promise<unknown> {
     return this.worker.commandCancellableHistoryRead(this, params, access)
   }
@@ -180,6 +148,7 @@ export class WorkerSessionChannel {
     options: WorkerCommandOptions = {},
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('worker session channel closed'))
+    if (method === 'projectUIHistory') return this.worker.commandPlainHistoryRead(this, params, options)
     return this.worker.commandForSession(this.sessionKey, method, params, options)
   }
 
@@ -263,7 +232,15 @@ export class WorkerLink {
   }
 
   historyCutReaderBindingFor(channel: WorkerSessionChannel): symbol | undefined {
-    return this.writable ? this.historyReaders.bindingFor(channel) : undefined
+    return this.writable && this.isCurrentSessionChannel(channel)
+      ? this.historyReaders.bindingFor(channel)
+      : undefined
+  }
+
+  historyReadCancellationBindingFor(channel: WorkerSessionChannel): symbol | undefined {
+    if (this.sessionReadCancellationBindingFor(channel) === undefined) return
+    if (this.sessionReadCancellationMethods?.includes(uiHistoryReadMethod))
+      return this.historyReaders.cancellationBindingFor(channel)
   }
 
   get sessionReadCancellationMethods(): readonly SessionReadCancellationMethod[] | undefined {
@@ -271,8 +248,11 @@ export class WorkerLink {
   }
 
   sessionReadCancellationBindingFor(channel: WorkerSessionChannel): symbol | undefined {
-    if (!this.openingReads.signalFor(channel) || this.failedSessions.has(channel.sessionKey)) return undefined
-    return this.sessionReadCancellationBinding
+    return this.isCurrentSessionChannel(channel) ? this.sessionReadCancellationBinding : undefined
+  }
+
+  private isCurrentSessionChannel(channel: WorkerSessionChannel): boolean {
+    return !!this.openingReads.signalFor(channel) && !this.failedSessions.has(channel.sessionKey)
   }
 
   constructor(
@@ -746,19 +726,35 @@ export class WorkerLink {
     return this.sendCancellableRead(channel.sessionKey, command, options, timeoutMs)
   }
 
-  async commandCancellableHistoryRead(
+  commandCancellableHistoryRead(
     channel: WorkerSessionChannel,
     params: HistoryCutParams,
     access: HistoryCutAccess,
   ): Promise<unknown> {
-    const { binding, signal, command } = historyCutCommand(params, access)
-    const isAdmitted = () =>
-      binding === channel.historyCutReaderBinding && binding === this.historyCutReaderBindingFor(channel)
-    return this.sendCancellableRead(channel.sessionKey, command, {
+    return dispatchHistoryRead(
+      channel,
+      params,
+      access,
+      () => this.writable && this.isCurrentSessionChannel(channel),
+      (command, options) => this.sendCancellableRead(channel.sessionKey, command, options),
+    )
+  }
+
+  async commandPlainHistoryRead(
+    channel: WorkerSessionChannel,
+    params: Record<string, unknown>,
+    options: WorkerCommandOptions,
+  ): Promise<unknown> {
+    if (!this.alive) throw new Error('worker link closed')
+    const lifetime = this.openingReads.signalFor(channel)
+    if (!lifetime || this.failedSessions.has(channel.sessionKey)) throw new Error('worker session replaced')
+    const signal = options.signal ? AbortSignal.any([options.signal, lifetime]) : lifetime
+    const result = await this.commandForSession(channel.sessionKey, 'projectUIHistory', params, {
+      ...options,
       signal,
-      isAdmitted,
-      unavailable: historyCutReaderUnavailable,
     })
+    signal.throwIfAborted()
+    return result
   }
 
   commandUIOpening(

@@ -1,10 +1,19 @@
 import { rpcError } from '@agnes/protocol'
 import type { WorkerHello } from './frames.js'
 import type { WorkerSessionChannel } from './worker-link.js'
+import {
+  type CancellableReadOptions,
+  workspaceReadCancellationUnavailable,
+} from './workspace-read-cancellation.js'
 
 export type HistoryCutOptions = { surface?: string; limit?: number; maxBytes?: number }
 export type HistoryCutParams = HistoryCutOptions & { cut: number; beforeIndex: number }
-export type HistoryCutAccess = Readonly<{ reader: string; signal: AbortSignal; binding: symbol }>
+export type HistoryCutAccess = Readonly<
+  { signal: AbortSignal } & (
+    | { reader: string; binding: symbol; cancelBinding?: symbol }
+    | { reader?: never; binding?: never; cancelBinding: symbol }
+  )
+>
 
 export const historyCutReaderUnavailable = () =>
   rpcError('SEMANTIC_REJECTED', { code: 'HISTORY_CUT_READER_UNAVAILABLE' })
@@ -25,26 +34,57 @@ export function historyCutParams(
   }
 }
 
-export function historyCutCommand(params: HistoryCutParams, access: HistoryCutAccess) {
-  if (!access) throw historyCutReaderUnavailable()
-  const { binding, reader, signal } = access
-  const input = historyCutParams(params.cut, params.beforeIndex, params)
-  if (typeof binding !== 'symbol' || !validHistoryCutReader(reader, signal, input))
-    throw historyCutReaderUnavailable()
-  return {
-    binding,
-    signal,
-    command: { method: 'projectUIHistory' as const, params: input, historyCutReader: reader },
-  }
+type HistoryCommand = {
+  method: 'projectUIHistory'
+  params: HistoryCutParams
+  historyCutReader?: string
 }
 
-function validHistoryCutReader(reader: string, signal: AbortSignal, params: HistoryCutParams): boolean {
+export async function dispatchHistoryRead(
+  channel: WorkerSessionChannel,
+  params: HistoryCutParams,
+  access: HistoryCutAccess,
+  isCurrent: () => boolean,
+  send: (command: HistoryCommand, options: CancellableReadOptions) => Promise<unknown>,
+): Promise<unknown> {
+  if (!access || typeof access !== 'object') throw historyCutReaderUnavailable()
+  const { binding, cancelBinding, reader, signal } = access
+  const wantsReader = 'reader' in access || 'binding' in access
+  if (
+    wantsReader &&
+    (typeof binding !== 'symbol' ||
+      typeof reader !== 'string' ||
+      reader.length !== 36 ||
+      !uuidV4.test(reader))
+  )
+    throw historyCutReaderUnavailable()
+  if ((!wantsReader || cancelBinding !== undefined) && typeof cancelBinding !== 'symbol')
+    throw workspaceReadCancellationUnavailable()
+  const unavailable =
+    wantsReader && cancelBinding === undefined
+      ? historyCutReaderUnavailable
+      : workspaceReadCancellationUnavailable
+  const isAdmitted = () => {
+    if (!isCurrent()) return false
+    if (wantsReader && binding !== channel.historyCutReaderBinding) return false
+    return cancelBinding === undefined || cancelBinding === channel.historyReadCancellationBinding
+  }
+  const input = historyCutParams(params.cut, params.beforeIndex, params)
+  if (!(signal instanceof AbortSignal) || !validHistoryCutParams(input)) throw unavailable()
+  const command: HistoryCommand = {
+    method: 'projectUIHistory',
+    params: input,
+    ...(wantsReader && reader !== undefined ? { historyCutReader: reader } : {}),
+  }
+  const result = await send(command, { signal, isAdmitted, unavailable })
+  signal.throwIfAborted()
+  if (!isAdmitted()) throw unavailable()
+  return result
+}
+
+function validHistoryCutParams(params: HistoryCutParams): boolean {
   const { cut, beforeIndex, surface, limit, maxBytes } = params
   return (
-    typeof reader === 'string' &&
-    reader.length === 36 &&
-    uuidV4.test(reader) &&
-    signal instanceof AbortSignal &&
     Number.isSafeInteger(cut) &&
     Number.isSafeInteger(beforeIndex) &&
     (surface === undefined || typeof surface === 'string') &&
@@ -57,7 +97,10 @@ function validHistoryCutReader(reader: string, signal: AbortSignal, params: Hist
 export class WorkerHistoryReaders {
   private offered: WorkerHello | undefined
   private admitted = false
-  private readonly sessions = new Map<string, { channel: WorkerSessionChannel; binding?: symbol }>()
+  private readonly sessions = new Map<
+    string,
+    { channel: WorkerSessionChannel; binding?: symbol; cancelBinding?: symbol }
+  >()
 
   observeHello(frame: WorkerHello, parsed: WorkerHello, first: boolean): void {
     if (!Object.hasOwn(frame, 'historyCutReader')) return
@@ -86,6 +129,13 @@ export class WorkerHistoryReaders {
     if (!this.admitted || current?.channel !== channel) return
     current.binding ??= Symbol()
     return current.binding
+  }
+
+  cancellationBindingFor(channel: WorkerSessionChannel): symbol | undefined {
+    const current = this.sessions.get(channel.sessionKey)
+    if (current?.channel !== channel) return
+    current.cancelBinding ??= Symbol()
+    return current.cancelBinding
   }
 
   clear(): void {

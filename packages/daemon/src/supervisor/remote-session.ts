@@ -63,6 +63,7 @@ export class RemoteSession {
   private queuedInputReservation = 0
   private readonly latestCache = new Map<string, unknown>()
   private historyBinding?: { channel: symbol; session: symbol }
+  private historyCancellation?: { channel: symbol; session: symbol }
 
   constructor(
     readonly key: string,
@@ -650,6 +651,14 @@ export class RemoteSession {
     return this.historyBinding.session
   }
 
+  get historyReadCancellationBinding(): symbol | undefined {
+    const channel = this.link.historyReadCancellationBinding
+    if (channel === undefined) return undefined
+    if (this.historyCancellation?.channel !== channel)
+      this.historyCancellation = { channel, session: Symbol() }
+    return this.historyCancellation.session
+  }
+
   projectUIHistory(
     cut: number,
     beforeIndex: number,
@@ -658,14 +667,31 @@ export class RemoteSession {
   ): Promise<unknown> {
     const params = historyCutParams(cut, beforeIndex, opts)
     if (access === undefined) return this.link.command('projectUIHistory', params)
-    const binding = this.historyCutReaderBinding
-    if (binding === undefined || access?.binding !== binding || !this.historyBinding)
-      return Promise.reject(historyCutReaderUnavailable())
-    return this.link.readHistory(params, {
-      reader: access.reader,
-      signal: access.signal,
-      binding: this.historyBinding.channel,
-    })
+    if (!access || typeof access !== 'object') return Promise.reject(historyCutReaderUnavailable())
+    const { signal, reader, binding, cancelBinding } = access
+    let channelCancellation: symbol | undefined
+    if (cancelBinding !== undefined) {
+      if (cancelBinding !== this.historyReadCancellationBinding)
+        return Promise.reject(workspaceReadCancellationUnavailable())
+      channelCancellation = this.historyCancellation?.channel
+    }
+    if ('reader' in access || 'binding' in access) {
+      if (
+        reader === undefined ||
+        binding === undefined ||
+        binding !== this.historyCutReaderBinding ||
+        !this.historyBinding
+      )
+        return Promise.reject(historyCutReaderUnavailable())
+      return this.link.readHistory(params, {
+        reader,
+        binding: this.historyBinding.channel,
+        signal,
+        ...(channelCancellation === undefined ? {} : { cancelBinding: channelCancellation }),
+      })
+    }
+    if (channelCancellation === undefined) return Promise.reject(workspaceReadCancellationUnavailable())
+    return this.link.readHistory(params, { signal, cancelBinding: channelCancellation })
   }
 
   append(tx: unknown[]): Promise<{ seqs: number[] }> {

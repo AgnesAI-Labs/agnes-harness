@@ -11,10 +11,12 @@ export const workspaceReadModes = {
 
 type WorkspaceFileReadMethod = keyof typeof workspaceReadModes
 export const uiOpeningReadMethod = 'session.projectUIOpening'
+export const uiHistoryReadMethod = 'session.projectUIHistory'
 export type SessionReadCancellationMethod =
   | WorkspaceFileReadMethod
   | 'session.workspace.changes'
   | typeof uiOpeningReadMethod
+  | typeof uiHistoryReadMethod
 
 export type WorkspaceChangesInput = {
   scope?: 'session' | 'turn'
@@ -72,10 +74,11 @@ function workspaceReadCancellationOffer(
   const hasAdditional = Object.hasOwn(hello, 'sessionReadCancellationAdditional')
   const changes = Object.getOwnPropertyDescriptor(hello, 'sessionWorkspaceChangesCancellation')
   const opening = Object.getOwnPropertyDescriptor(hello, 'sessionUIOpeningCancellation')
-  if ((changes && changes.value !== true) || (opening && opening.value !== true))
+  const history = Object.getOwnPropertyDescriptor(hello, 'sessionUIHistoryCancellation')
+  if ([changes, opening, history].some((offer) => offer && offer.value !== true))
     throw new Error('invalid worker hello')
   if (!hasBrowse) {
-    if (hasAdditional || changes || opening) throw new Error('invalid worker hello')
+    if (hasAdditional || changes || opening || history) throw new Error('invalid worker hello')
     return undefined
   }
 
@@ -95,6 +98,7 @@ function workspaceReadCancellationOffer(
   }
   if (changes) methods.push('session.workspace.changes')
   if (opening) methods.push(uiOpeningReadMethod)
+  if (history) methods.push(uiHistoryReadMethod)
   return Object.freeze(methods)
 }
 
@@ -153,9 +157,10 @@ export async function dispatchCancellableRead(
   return new Promise((resolve, reject) => {
     let sent = false
     let cancelAfterWrite = false
+    const history = command.method === 'projectUIHistory'
     const sendCancel = () => {
-      // Retiring an opening or private history binding still permits cancelling its own request.
-      const retires = command.historyCutReader || command.method === 'projectUIOpening'
+      // A retired session can still cancel its registered request on the same writable link.
+      const retires = history || command.method === 'projectUIOpening'
       if (retires ? !port.writable() : !isAdmitted()) return
       try {
         port.write(
@@ -180,7 +185,7 @@ export async function dispatchCancellableRead(
       resolve,
       reject,
       cancellableRead: true,
-      ...(command.historyCutReader ? { cancelOnSessionEnd: cancel } : {}),
+      ...(history ? { cancelOnSessionEnd: cancel } : {}),
       cleanup: () => listener[Symbol.dispose](),
     }
     port.register(pending)

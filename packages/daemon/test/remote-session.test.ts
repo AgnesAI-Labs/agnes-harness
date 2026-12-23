@@ -95,6 +95,52 @@ it.each(['asc', 'desc'] as const)(
   },
 )
 
+it('binds history cancellation to the registry session even when another proxy shares its worker channel', async () => {
+  const reader = '70f91029-d373-4c6e-9a98-6f109d459bf7'
+  const calls: unknown[] = []
+  const channel = {
+    historyCutReaderBinding: Symbol(),
+    historyReadCancellationBinding: Symbol(),
+    async readHistory(params: unknown, access: unknown) {
+      calls.push({ params, access })
+      return 'page'
+    },
+  }
+  const first = new RemoteSession('session', 'writer', 1, channel as never, '/test')
+  const second = new RemoteSession('session', 'writer', 2, channel as never, '/test')
+  const cancelBinding = first.historyReadCancellationBinding
+  const otherCancelBinding = second.historyReadCancellationBinding
+  if (cancelBinding === undefined || otherCancelBinding === undefined)
+    throw new Error('history cancellation bindings are unavailable')
+  const signal = new AbortController().signal
+  await expect(second.projectUIHistory(5, 2, {}, { signal, cancelBinding })).rejects.toMatchObject({
+    data: { code: 'SESSION_READ_CANCELLATION_UNAVAILABLE' },
+  })
+  await expect(
+    second.projectUIHistory(
+      5,
+      2,
+      {},
+      {
+        signal,
+        cancelBinding: otherCancelBinding,
+        binding: otherCancelBinding,
+        reader,
+      },
+    ),
+  ).rejects.toMatchObject({ data: { code: 'HISTORY_CUT_READER_UNAVAILABLE' } })
+  const opts = { surface: 'chat', reader, binding: channel.historyCutReaderBinding }
+  await expect(
+    second.projectUIHistory(5, 2, opts, { signal, cancelBinding: otherCancelBinding }),
+  ).resolves.toBe('page')
+  expect(calls).toEqual([
+    {
+      params: { cut: 5, beforeIndex: 2, surface: 'chat' },
+      access: { signal, cancelBinding: channel.historyReadCancellationBinding },
+    },
+  ])
+})
+
 describe('RemoteSession switch result bridge', () => {
   it('unwraps worker command envelopes to the HostSession sequence contract', async () => {
     const calls: unknown[] = []
