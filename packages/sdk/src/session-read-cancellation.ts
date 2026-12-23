@@ -12,6 +12,7 @@ import type { CallOptions, InitializeInfo, InitializeResponseBody } from './clie
 import { ProtocolViolation, RequestTimeout, TransportClosed } from './errors.js'
 import { transportOptions } from './initialize-wait.js'
 import type { RequestOptions } from './rpc.js'
+import { recordWorkspaceAttachOffer, type WorkspaceAttachGrant } from './workspace-read-attach.js'
 
 export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
 export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
@@ -52,6 +53,7 @@ export function checkWorkspaceReadResult(method: string, result: unknown): void 
 
 export type SessionReadBinding = {
   initializing: Promise<InitializeInfo>
+  workspaceAttachment?: WorkspaceAttachGrant
   isCurrent: () => boolean
 }
 
@@ -90,7 +92,12 @@ export function callCancellableSessionRead<M extends WorkspaceReadRequest>(
       binding,
     },
   }
-  return client.call<AppServerResult<M>>(method, params, options)
+  const pending = client.call<AppServerResult<M>>(method, params, options)
+  if (!binding?.workspaceAttachment) return pending
+  return pending.then((result) => {
+    if (!binding.isCurrent()) throw new TransportClosed({ reason: 'closed' })
+    return result
+  })
 }
 
 /** Keep the original projection RPC deadline while the caller can independently stop waiting. */
@@ -176,7 +183,7 @@ const conditionalWorkspaceReads = new WeakSet<InitializeInfo>()
 const workspaceChangeSummaries = new WeakSet<InitializeInfo>()
 const workspaceListBatches = new WeakSet<InitializeInfo>()
 
-export function captureInitializeInfo(result: InitializeResponseBody): InitializeInfo {
+export function captureInitializeInfo(result: InitializeResponseBody, local: boolean): InitializeInfo {
   const { agnesVersion, features, platform } = result._meta?.agnes ?? {}
   const info: InitializeInfo = {
     agnesVersion: agnesVersion ?? 'unknown',
@@ -191,6 +198,7 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
           workspaceReadIfChanged?: unknown
           workspaceChangeSummary?: unknown
           workspaceListBatch?: unknown
+          workspaceReadOnAttach?: unknown
         }
       }
     | undefined
@@ -201,19 +209,37 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
   if (meta?.workspaceReadIfChanged === true) conditionalWorkspaceReads.add(info)
   if (meta?.workspaceChangeSummary === true) workspaceChangeSummaries.add(info)
   if (meta?.workspaceListBatch === true) workspaceListBatches.add(info)
+  if (
+    local &&
+    meta?.workspaceReadOnAttach === true &&
+    !conditionalWorkspaceReads.has(info) &&
+    !workspaceChangeSummaries.has(info) &&
+    !workspaceListBatches.has(info) &&
+    !cancellableReads.get(info)?.length
+  )
+    recordWorkspaceAttachOffer(info)
   return info
 }
 
-export function supportsConditionalWorkspaceRead(info: InitializeInfo): boolean {
-  return conditionalWorkspaceReads.has(info)
+export function supportsConditionalWorkspaceRead(
+  info: InitializeInfo,
+  attachment?: WorkspaceAttachGrant,
+): boolean {
+  return conditionalWorkspaceReads.has(info) || attachment?.offer.workspaceReadIfChanged === true
 }
 
-export function supportsWorkspaceChangeSummary(info: InitializeInfo): boolean {
-  return workspaceChangeSummaries.has(info)
+export function supportsWorkspaceChangeSummary(
+  info: InitializeInfo,
+  attachment?: WorkspaceAttachGrant,
+): boolean {
+  return workspaceChangeSummaries.has(info) || attachment?.offer.workspaceChangeSummary === true
 }
 
-export function supportsWorkspaceListBatch(info: InitializeInfo): boolean {
-  return workspaceListBatches.has(info) && supportsSessionReadCancellation(info, workspaceListMethod)
+export function supportsWorkspaceListBatch(info: InitializeInfo, attachment?: WorkspaceAttachGrant): boolean {
+  return (
+    (workspaceListBatches.has(info) && supportsSessionReadCancellation(info, workspaceListMethod)) ||
+    attachment?.offer.workspaceListBatch === true
+  )
 }
 
 export function readSignalFor(options: CallOptions): AbortSignal | undefined {
@@ -232,8 +258,18 @@ export function initializeForReadCall(
   return binding.initializing
 }
 
-export function supportsSessionReadCancellation(info: InitializeInfo, method: string): boolean {
-  return cancellableReads.get(info)?.includes(method.slice('_agnes/v1/'.length)) === true
+export function supportsSessionReadCancellation(
+  info: InitializeInfo,
+  method: string,
+  attachment?: WorkspaceAttachGrant,
+): boolean {
+  if (cancellableReads.get(info)?.includes(method.slice('_agnes/v1/'.length))) return true
+  const offer = attachment?.offer
+  return (
+    (method === workspaceListMethod && offer?.workspaceListBatch === true) ||
+    (method === workspaceReadMethod && offer?.workspaceReadIfChanged === true) ||
+    (method === workspaceChangesMethod && offer?.workspaceChangeSummary === true)
+  )
 }
 
 export function readRpcOptions(
@@ -250,7 +286,7 @@ export function readRpcOptions(
   if (!options.signal) return rpcOptions
   options.signal.throwIfAborted()
   if (!read.method) return rpcOptions
-  if (!supportsSessionReadCancellation(info, read.method)) {
+  if (!supportsSessionReadCancellation(info, read.method, read.binding?.workspaceAttachment)) {
     // Legacy list, read and changes RPCs hold the in-flight slot until the RPC really settles.
     if (read.method !== '_agnes/v1/session.workspace.browse') delete rpcOptions.signal
     return rpcOptions

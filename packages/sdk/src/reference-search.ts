@@ -8,24 +8,26 @@ import type { Client } from './client.js'
 import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed, Unsupported } from './errors.js'
 import { untilAborted } from './initialize-wait.js'
+import type { Session } from './session.js'
 import { callCancellableSessionRead } from './session-read-cancellation.js'
+import { attachedWorkspaceReadBinding } from './workspace-read-scope-state.js'
 
 export type ReferenceSearchOptions = { signal?: AbortSignal; includeFolders?: true }
 
 /** Browse opts into strict ignore checks and skips Git status on a single directory. */
 export function listSessionWorkspace(
-  client: Client,
-  sessionId: string,
+  session: Session,
   path: string,
   browse: boolean,
   signal?: AbortSignal,
 ): Promise<SessionWorkspaceListResult> {
-  const params = { sessionId, ...(path ? { path } : {}) }
+  const params = { sessionId: session.id, ...(path ? { path } : {}) }
   return callCancellableSessionRead(
-    client,
+    session.client,
     browse ? '_agnes/v1/session.workspace.browse' : '_agnes/v1/session.workspace.list',
     params,
     signal,
+    browse ? undefined : attachedWorkspaceReadBinding(session),
   )
 }
 

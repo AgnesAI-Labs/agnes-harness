@@ -100,7 +100,7 @@ function setup(
     },
     options,
   )
-  return { client, frames }
+  return { client, frames, calls: endpoint.calls }
 }
 
 const input = (path: string, signal = new AbortController().signal) => ({ path, signal })
@@ -124,6 +124,277 @@ it.each([
   expect(frames).toEqual([])
   await expect(session.workspaceList('src')).resolves.toEqual(listing('src'))
   expect(frames.map(({ method }) => method)).toEqual([list])
+})
+
+const ordinaryAttach = { generation: 1, lastSeq: 0, resolvedProfileHash: null }
+const lateOffer = { workspaceListBatch: true }
+
+function lateHandshake(workspaceReadOnAttach: unknown = true) {
+  return { protocolVersion: 1, agentCapabilities: { _meta: { [META_KEY]: { workspaceReadOnAttach } } } }
+}
+
+it('negotiates during the ordinary first attach and uses that grant only on its owning handle', async () => {
+  const handshake = lateHandshake()
+  const { client, frames, calls } = setup({
+    initialize: () => handshake,
+    [attach]: (params) => ({
+      ...ordinaryAttach,
+      ...((params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach && {
+        workspaceReadOnAttach: lateOffer,
+      }),
+    }),
+  })
+  const info = await client.initialize()
+  handshake.agentCapabilities._meta[META_KEY].workspaceReadOnAttach = false
+  const session = await client.session.attach('s')
+  const other = await client.session.attach('other')
+  await expect(workspaceListBatch(session, workspaceReadScope(session), [input('src')])).resolves.toEqual({
+    supported: true,
+    items: [{ index: 0, result: listing('src') }],
+  })
+  await expect(workspaceListBatch(other, workspaceReadScope(other), [input('src')])).resolves.toEqual({
+    supported: false,
+  })
+  expect(await client.initialize()).toBe(info)
+  expect(info.capabilities._meta).toEqual({ [META_KEY]: { workspaceReadOnAttach: false } })
+  expect(calls.filter(({ method }) => method === 'initialize' || method === attach)).toEqual([
+    { method: 'initialize', params: expect.anything() },
+    {
+      method: attach,
+      params: { sessionId: 's', filter: { acpUpdates: false }, workspaceReadOnAttach: true },
+    },
+    { method: attach, params: { sessionId: 'other', filter: { acpUpdates: false } } },
+  ])
+  expect(frames.map(({ method }) => method)).toEqual([method])
+})
+
+it.each([
+  ['unsolicited', false, lateOffer],
+  ['nonboolean marker', 'true', lateOffer],
+  ['invalid subset', true, { ...lateOffer, projectUIPatch: true }],
+  ['invalid field', true, { workspaceListBatch: false }],
+  ['empty subset', true, {}],
+])('refuses an %s attach grant', async (_name, marker, grant) => {
+  const handshake = lateHandshake(marker)
+  const { client, frames } = setup({
+    initialize: () => handshake,
+    [attach]: () => ({ ...ordinaryAttach, workspaceReadOnAttach: grant }),
+  })
+  await client.initialize()
+  handshake.agentCapabilities._meta[META_KEY].workspaceReadOnAttach = true
+  await expect(client.session.attach('s')).rejects.toBeInstanceOf(ProtocolViolation)
+  expect(workspaceReadScope(new Session(client, 's'))).toBeUndefined()
+  expect(frames).toEqual([])
+})
+
+it.each([false, true])(
+  'preserves ordinary fallback after a cold attach without a grant (refused=%s)',
+  async (refused) => {
+    const { client, calls, frames } = setup({
+      initialize: () => lateHandshake(),
+      [attach]: (params) => {
+        if (refused && (params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach)
+          throw rpcError('CURSOR_OUT_OF_RANGE', { earliestSeq: 0, lastSeq: 0 })
+        return ordinaryAttach
+      },
+    })
+    if (refused)
+      await expect(
+        client.session.attach('s', { cursor: { fromSeq: 1, generation: 1 } }),
+      ).rejects.toMatchObject({
+        data: { code: 'CURSOR_OUT_OF_RANGE' },
+      })
+    else {
+      const first = await client.session.attach('s')
+      await expect(workspaceListBatch(first, workspaceReadScope(first), [input('src')])).resolves.toEqual({
+        supported: false,
+      })
+    }
+    const next = await client.session.attach('next')
+    await expect(workspaceListBatch(next, workspaceReadScope(next), [input('src')])).resolves.toEqual({
+      supported: false,
+    })
+    await expect(next.workspaceList('src')).resolves.toEqual(listing('src'))
+    expect(calls.filter(({ method }) => method === attach).map(({ params }) => params)).toEqual([
+      {
+        sessionId: 's',
+        filter: { acpUpdates: false },
+        workspaceReadOnAttach: true,
+        ...(refused && { cursor: { fromSeq: 1, generation: 1 } }),
+      },
+      { sessionId: 'next', filter: { acpUpdates: false } },
+    ])
+    expect(frames.map(({ method }) => method)).toEqual([list])
+  },
+)
+
+it('omits late negotiation for a permission facade and a custom handle', async () => {
+  const { client, calls } = setup({
+    initialize: () => lateHandshake(),
+    '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
+    '_agnes/v1/session.promptWithPermission': () => ({ stopReason: 'end_turn' }),
+  })
+  const facade = await client.session.open('scoped', { permission: 'read-only' })
+  await facade.prompt('allowed turn')
+  await facade.joinEventStream()
+  await new Session(client, 'custom').attach()
+  await client.session.attach('ordinary')
+  expect(calls.filter(({ method }) => method === attach).map(({ params }) => params)).toEqual([
+    { sessionId: 'scoped', filter: { acpUpdates: false } },
+    { sessionId: 'custom', filter: { acpUpdates: false } },
+    { sessionId: 'ordinary', filter: { acpUpdates: false }, workspaceReadOnAttach: true },
+  ])
+})
+
+it.each(['filter', 'other handle', 'detach'] as const)(
+  'discards a late attach response superseded by %s without removing the ordinary subscription',
+  async (superseded) => {
+    const requested = deferred<void>()
+    const answer = deferred<unknown>()
+    const { client, frames } = setup({
+      initialize: () => lateHandshake(),
+      [attach]: (params) => {
+        if (!(params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach) return ordinaryAttach
+        requested.resolve()
+        return answer.promise
+      },
+    })
+    const initial = client.session.attach('s').catch((error: unknown) => error)
+    const session = client.sessions.get('s')
+    if (!session) throw new Error('Expected canonical session')
+    await requested.promise
+    const replacement =
+      superseded === 'filter'
+        ? session.attach({ filter: { preview: true } })
+        : superseded === 'other handle'
+          ? new Session(client, 's').attach()
+          : session.detach()
+    if (superseded !== 'filter') await replacement
+    answer.resolve({ ...ordinaryAttach, workspaceReadOnAttach: lateOffer })
+    const result = await initial
+    await replacement
+    if (superseded === 'detach') {
+      expect(result).toBeInstanceOf(TransportClosed)
+      expect(session.attached).toBe(false)
+      await session.attach()
+    } else expect(result === session).toBe(true)
+    await expect(workspaceListBatch(session, workspaceReadScope(session), [input('src')])).resolves.toEqual({
+      supported: false,
+    })
+    expect(frames).toEqual([])
+  },
+)
+
+it('fences off a pending late batch when another handle replaces the same feed', async () => {
+  const sent = deferred<SessionWorkspaceListBatchParams>()
+  const reply = deferred<unknown>()
+  const { client, frames } = setup({
+    initialize: () => lateHandshake(),
+    [attach]: (params) => ({
+      ...ordinaryAttach,
+      ...((params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach && {
+        workspaceReadOnAttach: lateOffer,
+      }),
+    }),
+    [method]: (params) => {
+      sent.resolve(params as SessionWorkspaceListBatchParams)
+      return reply.promise
+    },
+  })
+  const session = await client.session.attach('s', { cursor: { fromSeq: 0, generation: 0 } })
+  const scope = workspaceReadScope(session)
+  const controller = new AbortController()
+  const read = workspaceListBatch(session, scope, [input('src', controller.signal)])
+  const stale = expect(read).rejects.toBeInstanceOf(TransportClosed)
+  const params = await sent.promise
+  const other = new Session(client, 's')
+  await other.attach({ filter: { preview: true } })
+  await stale
+  controller.abort()
+  reply.resolve(batchReply(params))
+  await expect(workspaceListBatch(other, workspaceReadScope(other), [input('src')])).resolves.toEqual({
+    supported: false,
+  })
+  await expect(workspaceListBatch(session, scope, [input('src')])).rejects.toBeInstanceOf(TransportClosed)
+  expect(frames.map(({ method }) => method)).toEqual([method])
+})
+
+it.each(['generation', 'overflow'])(
+  'invalidates a late batch on %s and accepts no late read body',
+  async (state) => {
+    const sent = deferred<SessionWorkspaceListBatchParams>()
+    const reply = deferred<unknown>()
+    const { client, frames } = setup({
+      initialize: () => lateHandshake(),
+      [attach]: () => ({ ...ordinaryAttach, workspaceReadOnAttach: lateOffer }),
+      [method]: (params) => {
+        sent.resolve(params as SessionWorkspaceListBatchParams)
+        return reply.promise
+      },
+    })
+    const session = await client.session.attach('s')
+    const scope = workspaceReadScope(session)
+    const read = workspaceListBatch(session, scope, [input('src')])
+    const stale = expect(read).rejects.toBeInstanceOf(TransportClosed)
+    const params = await sent.promise
+    if (state === 'overflow') session.onStreamOverloaded()
+    else
+      session.onNotification('session/update', {
+        sessionId: 's',
+        _meta: {
+          [META_KEY]: { promptTurnId: 'turn', eventSequence: 1, generation: 2, lane: 'main', phase: 'event' },
+        },
+      })
+    await stale
+    reply.resolve(batchReply(params))
+    if (state === 'generation') {
+      expect(session.generation).toBe(2)
+      await expect(workspaceListBatch(session, workspaceReadScope(session), [input('src')])).resolves.toEqual(
+        {
+          supported: false,
+        },
+      )
+    } else expect(workspaceReadScope(session)).toBeUndefined()
+    expect(frames.map(({ method }) => method)).toEqual([method])
+  },
+)
+
+it('keeps a legacy listing dispatched during attach in its original cancellation scope', async () => {
+  const attachSent = deferred<void>()
+  const attachReply = deferred<unknown>()
+  const listSent = deferred<void>()
+  const listReply = deferred<SessionWorkspaceListResult>()
+  const { client, frames } = setup({
+    initialize: () => lateHandshake(),
+    [attach]: () => {
+      attachSent.resolve()
+      return attachReply.promise
+    },
+    [list]: () => {
+      listSent.resolve()
+      return listReply.promise
+    },
+  })
+  const attaching = client.session.attach('s')
+  const session = client.sessions.get('s')
+  if (!session) throw new Error('Expected canonical session')
+  await attachSent.promise
+  const controller = new AbortController()
+  const originalList = session.workspaceList('src', { signal: controller.signal })
+  await listSent.promise
+  attachReply.resolve({ ...ordinaryAttach, workspaceReadOnAttach: lateOffer })
+  await attaching
+  controller.abort()
+  listReply.resolve(listing('src'))
+  await expect(originalList).resolves.toEqual(listing('src'))
+  await expect(workspaceListBatch(session, workspaceReadScope(session), [input('src')])).resolves.toEqual({
+    supported: true,
+    items: [{ index: 0, result: listing('src') }],
+  })
+  expect(frames.map(({ method, _meta }) => [method, _meta])).toEqual([
+    [list, undefined],
+    [method, undefined],
+  ])
 })
 
 it('sends one batch from the initialize snapshot and omits per-batch read metadata', async () => {
@@ -501,12 +772,19 @@ it('cancels each pending request after the batch deadline and preserves the time
   }
 })
 
-it('renegotiates after reconnect and never cancels on behalf of the old generation', async () => {
+it.each(['warm', 'late'])('retires a %s batch on reconnect', async (negotiation) => {
   const sent = deferred<SessionWorkspaceListBatchParams>()
   const pending = deferred<unknown>()
   const endpoint = flakyEndpoint({
-    initialize: () => offer(endpoint.connects === 1),
-    [attach]: () => ({ generation: endpoint.connects, lastSeq: 0, resolvedProfileHash: null }),
+    initialize: () =>
+      endpoint.connects === 1 && negotiation === 'late' ? lateHandshake() : offer(endpoint.connects === 1),
+    [attach]: (params) => ({
+      ...ordinaryAttach,
+      generation: endpoint.connects,
+      ...((params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach && {
+        workspaceReadOnAttach: lateOffer,
+      }),
+    }),
     [method]: (params) => {
       sent.resolve(params as SessionWorkspaceListBatchParams)
       return pending.promise

@@ -4,6 +4,7 @@ import { MAX_FRAME_BYTES, META_KEY, rpcError, type SessionWorkspaceChangesResult
 import { afterEach, expect, it } from 'vitest'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { ProtocolViolation, TransportClosed } from '../src/errors.js'
+import { createClient as createBrowserClient } from '../src/index.browser.js'
 import { createClient } from '../src/index.node.js'
 import { memoryJournal } from '../src/journal.js'
 import { RpcConnection } from '../src/rpc.js'
@@ -1179,6 +1180,133 @@ it.each([
     )
   },
 )
+
+it('binds conditional preview and summary cancellation to the first attach over the browser socket', async () => {
+  const s = await server()
+  const frames: JsonRpcRequest[] = []
+  const attach = '_agnes/v1/session.attach'
+  const summary = { mode: 'count', count: 0, truncated: false, unrecorded: false }
+  const revision = 'a'.repeat(64)
+  let receiveRead!: () => void
+  const gotReads = new Promise<void>((resolve) => {
+    receiveRead = resolve
+  })
+  let receiveCancel!: () => void
+  const gotCancels = new Promise<void>((resolve) => {
+    receiveCancel = resolve
+  })
+  s.wss.on('connection', (socket) =>
+    socket.on('message', (raw) => {
+      const request = JSON.parse(raw.toString()) as JsonRpcRequest
+      frames.push(request)
+      switch (request.method) {
+        case 'initialize':
+          reply(socket, request.id, {
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { _meta: { [META_KEY]: { workspaceReadOnAttach: true } } },
+            },
+          })
+          break
+        case attach:
+          reply(socket, request.id, {
+            result: {
+              generation: 1,
+              lastSeq: 0,
+              resolvedProfileHash: null,
+              ...((request.params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach && {
+                workspaceReadOnAttach: { workspaceReadIfChanged: true, workspaceChangeSummary: true },
+              }),
+            },
+          })
+          break
+        case conditionalReadMethod:
+        case summaryMethod:
+          if (
+            frames.filter(({ method }) => method === conditionalReadMethod || method === summaryMethod)
+              .length === 2
+          )
+            receiveRead()
+          break
+        case cancelReadMethod:
+          reply(socket, request.id, { result: { cancelled: true } })
+          if (frames.filter(({ method }) => method === cancelReadMethod).length === 2) receiveCancel()
+          break
+        case readMethod:
+          reply(socket, request.id, { result: readResult })
+          break
+        case changesMethod:
+          reply(socket, request.id, { result: changesResult })
+          break
+        case browseMethod:
+        case listMethod:
+          reply(socket, request.id, { result: browseResult })
+          break
+      }
+    }),
+  )
+  const client = createBrowserClient({
+    transport: { kind: 'ws', url: s.url },
+    journal: memoryJournal(),
+  })
+  cleanup.push(() => client.close())
+
+  const session = await client.session.attach('s')
+  const controller = new AbortController()
+  const conditional = session.workspaceReadIfChanged('A', revision, { signal: controller.signal })
+  const changes = session.workspaceChangeSummary('count', { signal: controller.signal })
+  const aborted = [conditional, changes].map((read) =>
+    expect(read).rejects.toMatchObject({ name: 'AbortError' }),
+  )
+  await gotReads
+  controller.abort()
+  await Promise.all(aborted)
+  await gotCancels
+
+  const other = await client.session.attach('other')
+  await expect(
+    other.workspaceReadIfChanged('A', revision, { signal: new AbortController().signal }),
+  ).resolves.toEqual({
+    unchanged: false,
+    file: readResult,
+  })
+  await expect(
+    other.workspaceChangeSummary('count', { signal: new AbortController().signal }),
+  ).resolves.toEqual(summary)
+  await expect(session.workspaceBrowse('', { signal: new AbortController().signal })).resolves.toEqual(
+    browseResult,
+  )
+  await expect(session.workspaceList('', { signal: new AbortController().signal })).resolves.toEqual(
+    browseResult,
+  )
+  const reads = frames.filter(({ method }) => method === conditionalReadMethod || method === summaryMethod)
+  expect(frames.map(({ method }) => method)).toEqual([
+    'initialize',
+    attach,
+    conditionalReadMethod,
+    summaryMethod,
+    cancelReadMethod,
+    cancelReadMethod,
+    attach,
+    readMethod,
+    changesMethod,
+    browseMethod,
+    listMethod,
+  ])
+  expect(reads.map(({ params }) => params)).toEqual([
+    { sessionId: 's', path: 'A', revision },
+    { sessionId: 's', mode: 'count' },
+  ])
+  const ids = reads.map(
+    ({ _meta }) => (_meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId,
+  )
+  expect(ids).toEqual([expect.any(String), expect.any(String)])
+  expect(ids[0]).not.toBe(ids[1])
+  expect(frames.filter(({ method }) => method === cancelReadMethod).map(({ params }) => params)).toEqual(
+    expect.arrayContaining(ids.map((requestId) => ({ sessionId: 's', requestId }))),
+  )
+  expect(frames.slice(-4).map(({ _meta }) => _meta)).toEqual([undefined, undefined, undefined, undefined])
+})
 
 it('round-trips text JSON and rejects pending RPC on actual peer termination', async () => {
   const s = await server()

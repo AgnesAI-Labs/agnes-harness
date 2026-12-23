@@ -1164,7 +1164,12 @@ describe('conditional file previews', () => {
     return { promise, resolve, reject }
   }
 
-  async function setup({ conditional = true, cancellable = true, changeSummary = false } = {}) {
+  async function setup({
+    conditional = true,
+    cancellable = true,
+    changeSummary = false,
+    onAttach = false,
+  } = {}) {
     const full = vi.fn<
       (_params: unknown) => SessionWorkspaceReadResult | Promise<SessionWorkspaceReadResult>
     >(() => file)
@@ -1175,18 +1180,30 @@ describe('conditional file previews', () => {
       protocolVersion: 1,
       agentCapabilities: {
         _meta: {
-          [META_KEY]: {
-            workspaceReadIfChanged: conditional,
-            workspaceChangeSummary: changeSummary,
-            sessionReadCancellation: cancellable
-              ? ['session.workspace.read', 'session.workspace.changes']
-              : [],
-          },
+          [META_KEY]: onAttach
+            ? { workspaceReadOnAttach: true }
+            : {
+                workspaceReadIfChanged: conditional,
+                workspaceChangeSummary: changeSummary,
+                sessionReadCancellation: cancellable
+                  ? ['session.workspace.read', 'session.workspace.changes']
+                  : [],
+              },
         },
       },
     }))
     const load = vi.fn<() => unknown>(() => ({}))
-    const attach = vi.fn<() => unknown>(() => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }))
+    const attach = vi.fn<(_params: unknown) => unknown>((params) => ({
+      generation: 1,
+      lastSeq: 0,
+      resolvedProfileHash: null,
+      ...((params as { workspaceReadOnAttach?: true }).workspaceReadOnAttach && {
+        workspaceReadOnAttach: {
+          ...(conditional && { workspaceReadIfChanged: true }),
+          ...(changeSummary && { workspaceChangeSummary: true }),
+        },
+      }),
+    }))
     const prompt = vi.fn<() => unknown>(() => ({ stopReason: 'end_turn' }))
     const handlers = new Map<string, (params: unknown) => unknown>([
       ['initialize', initialize],
@@ -1285,6 +1302,25 @@ describe('conditional file previews', () => {
     await vi.waitFor(() => expect(q(`[data-path="${filePath}"]`)).not.toBeNull())
     await act(async () => click(`[data-path="${filePath}"]`))
   }
+
+  it('renders file marks from the first attach grant', async () => {
+    const { client, session, handlers } = await setup({ onAttach: true, changeSummary: true })
+    const marks = vi.fn(() => ({
+      mode: 'marks',
+      count: 1,
+      truncated: false,
+      unrecorded: false,
+      files: [{ path, kind: 'modified' }],
+    }))
+    handlers.set('_agnes/v1/session.workspace.changeSummary', marks)
+    try {
+      await show(workbenchSessionView(session))(1)
+      expect(q('[data-testid="file-change-badge"]')?.textContent).toContain('M')
+      expect(marks).toHaveBeenCalledExactlyOnceWith({ sessionId: 's', mode: 'marks' })
+    } finally {
+      await client.close()
+    }
+  })
 
   it('uses SDK flights for count, marks and unfiltered detail across Web panel transitions', async () => {
     const { client, session, handlers, cancel, drop, initialize, makeSession } = await setup({
@@ -1571,8 +1607,8 @@ describe('conditional file previews', () => {
     }
   })
 
-  it('revalidates empty text on refresh and uses the complete changed result for an equal-length edit', async () => {
-    const { client, session, full, verify, initialize } = await setup()
+  it.each([false, true])('revalidates empty and equal-length edits (on attach=%s)', async (onAttach) => {
+    const { client, session, full, verify, initialize } = await setup({ onAttach })
     const headerId = 'conditional-preview-header'
     host.id = headerId
     try {

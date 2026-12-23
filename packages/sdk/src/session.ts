@@ -69,7 +69,6 @@ import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
 import { notifyListeners } from './events.js'
 import { SessionEventStream } from './session-event-stream.js'
-import { callCancellableSessionRead, workspaceReadMethod } from './session-read-cancellation.js'
 import { SessionReads } from './session-reads.js'
 import * as toolRecords from './session-tool-records.js'
 // A handle on one conversation. It owns two things the client cannot own for it:
@@ -225,8 +224,9 @@ export class Session {
   ) {
     this.#workspaceReadScope = new WorkspaceReadScope(this, () => this.restoring !== null)
     this.reads = new SessionReads(client, () => this, this.#workspaceReadScope)
-    this.stream = new SessionEventStream(client, id, (attached) => {
-      if (attached) this.#workspaceReadScope.confirmAttachment(this.restoring?.epoch !== this.stream.epoch)
+    this.stream = new SessionEventStream(client, id, this.#workspaceReadScope, (attached, grant) => {
+      if (attached)
+        this.#workspaceReadScope.confirmAttachment(this.restoring?.epoch !== this.stream.epoch, grant)
       else this.#workspaceReadScope.update()
     })
     this.workspace = cwd || null
@@ -496,11 +496,11 @@ export class Session {
   }
 
   workspaceList(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this.client, this.id, path, false, options.signal)
+    return listSessionWorkspace(this, path, false, options.signal)
   }
 
   workspaceBrowse(path = '', options: { signal?: AbortSignal } = {}): Promise<SessionWorkspaceListResult> {
-    return listSessionWorkspace(this.client, this.id, path, true, options.signal)
+    return listSessionWorkspace(this, path, true, options.signal)
   }
 
   searchReferences(
@@ -514,8 +514,7 @@ export class Session {
     path: string,
     { signal }: { signal?: AbortSignal } = {},
   ): Promise<SessionWorkspaceReadResult> {
-    const params = { sessionId: this.id, path }
-    return callCancellableSessionRead(this.client, workspaceReadMethod, params, signal)
+    return this.reads.workspaceRead(path, signal)
   }
 
   /** Revalidate a complete text copy using its returned workspace path and strong revision. */

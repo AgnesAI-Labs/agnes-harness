@@ -19,7 +19,7 @@ export const listMethod = '_agnes/v1/session.workspace.list'
 const cancelMethod = '_agnes/v1/session.read.cancel'
 export type Item = SessionWorkspaceListBatchParams['items'][number]
 type ListingCall = { method: string; items: Item[] }
-type Offer = { batch?: boolean; listCancellation?: boolean }
+type Offer = { batch?: boolean; listCancellation?: boolean; onAttach?: boolean }
 
 const t = createCatalogTranslator(workbenchLocaleCatalog, 'en')
 export const refresh = '[aria-label="Refresh workspace files"]'
@@ -74,8 +74,8 @@ export function createDirectoryBatchFixture() {
 
   async function endpoint(opening: Offer = { batch: true, listCancellation: true }) {
     let offer = opening
-    let generation = 0
     const calls: ListingCall[] = []
+    const attaches: { sessionId: string; workspaceReadOnAttach?: true }[] = []
     const cancellations: { sessionId: string; requestId: string }[] = []
     let lists = (path: string) =>
       path === ''
@@ -89,6 +89,7 @@ export function createDirectoryBatchFixture() {
         _meta: {
           [META_KEY]: {
             workspaceListBatch: offer.batch,
+            ...(offer.onAttach && { workspaceReadOnAttach: true }),
             sessionReadCancellation: offer.listCancellation ? ['session.workspace.list'] : [],
           },
         },
@@ -124,8 +125,19 @@ export function createDirectoryBatchFixture() {
               switch (method) {
                 case 'initialize':
                   return respond(initialize())
-                case '_agnes/v1/session.attach':
-                  return respond({ generation: ++generation, lastSeq: 0, resolvedProfileHash: null })
+                case '_agnes/v1/session.attach': {
+                  const attach = params as (typeof attaches)[number]
+                  attaches.push(attach)
+                  return respond({
+                    generation: 1,
+                    lastSeq: 0,
+                    resolvedProfileHash: null,
+                    ...(offer.onAttach &&
+                      attach.workspaceReadOnAttach && {
+                        workspaceReadOnAttach: { workspaceListBatch: true },
+                      }),
+                  })
+                }
                 case 'session/load':
                 case '_agnes/v1/session.detach':
                   return respond({})
@@ -169,10 +181,12 @@ export function createDirectoryBatchFixture() {
       journal: memoryJournal(),
     })
     clients.push(client)
-    const session = await client.session.attach('s')
+    const session = await client.session.open('s')
+    await session.joinEventStream()
     return {
       session,
       calls,
+      attaches,
       cancellations,
       wireOrder,
       peak: () => peak,

@@ -11,7 +11,11 @@ import {
   workspaceListBatchMethod as method,
   supportsWorkspaceListBatch,
 } from './session-read-cancellation.js'
-import { subscribeWorkspaceReadScope, workspaceReadScope } from './workspace-read-scope-state.js'
+import {
+  attachedWorkspaceReadBinding,
+  subscribeWorkspaceReadScope,
+  workspaceReadScope,
+} from './workspace-read-scope-state.js'
 
 type ListItem = Readonly<{ path: string; signal: AbortSignal }>
 type WireItem = SessionWorkspaceListBatchParams['items'][number]
@@ -81,7 +85,8 @@ export async function workspaceListBatch(
   const items = snapshotItems(sessionId, input)
   checkCurrent()
   const initializing = client.initialize()
-  const binding = { initializing, isCurrent }
+  const attachment = attachedWorkspaceReadBinding(session)
+  const binding = { ...attachment, initializing, isCurrent }
   const params: SessionWorkspaceListBatchParams = { sessionId, items: items.map((item) => item.wire) }
   let dispatched: BatchItem[] = []
   const sentCancellations = new Set<BatchItem>()
@@ -107,7 +112,7 @@ export async function workspaceListBatch(
     checkCurrent()
     const info = await initializing
     checkCurrent()
-    if (!supportsWorkspaceListBatch(info)) return { supported: false }
+    if (!supportsWorkspaceListBatch(info, binding.workspaceAttachment)) return { supported: false }
 
     const reply = await dispatchWorkspaceListBatch(client, params, binding, stop.signal, () => {
       checkCurrent()

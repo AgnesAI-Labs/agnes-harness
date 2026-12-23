@@ -36,6 +36,19 @@ it.each([
   ])
 })
 
+it('uses the first ordinary attach grant on the initial workbench tree and expansions', async () => {
+  const { session, calls, attaches } = await endpoint({ onAttach: true })
+  await show(workbenchSessionView(session))
+  expect(query(row('src'))).not.toBeNull()
+  await click(row('src'))
+  expect(query(row('src/visible.ts'))).not.toBeNull()
+  expect(attaches).toEqual([{ sessionId: 's', filter: { acpUpdates: false }, workspaceReadOnAttach: true }])
+  expect(calls.map(({ method, items }) => [method, items.map(({ path }) => path)])).toEqual([
+    [batchMethod, ['']],
+    [batchMethod, ['src']],
+  ])
+})
+
 it('uses only the bound workbench view and sends a lone expansion immediately', async () => {
   const { session, calls } = await endpoint()
   const pluginView = pluginSession(session)
@@ -125,10 +138,17 @@ it('discards a late legacy descendant when a truncated parent omits its name', a
   expect(query(row('src/nested/secret.ts'))).toBeNull()
 })
 
-it.each([false, true])(
-  'renegotiates on the same workbench view after reconnect to batch=%s',
-  async (batch) => {
-    const source = await endpoint({ batch: !batch, listCancellation: !batch })
+it.each([
+  { before: 'warm', after: 'legacy' },
+  { before: 'legacy', after: 'warm' },
+  { before: 'cold', after: 'legacy' },
+  { before: 'legacy', after: 'cold' },
+] as const)(
+  'renegotiates on the same workbench view after reconnect from $before to $after',
+  async ({ before, after }) => {
+    const offer = (kind: 'warm' | 'cold' | 'legacy') =>
+      kind === 'cold' ? { onAttach: true } : kind === 'warm' ? { batch: true, listCancellation: true } : {}
+    const source = await endpoint(offer(before))
     const { session, calls, cancellations } = source
     const view = workbenchSessionView(session)
     await show(view)
@@ -142,7 +162,7 @@ it.each([false, true])(
     const oldRoot = calls[oldCalls - 2]?.items ?? []
     expect(query(row('src'))).toBeNull()
 
-    source.setOffer({ batch, listCancellation: batch })
+    source.setOffer(offer(after))
     source.setListReply(async (path) => listing(path, [directory('new-root'), directory('src')]))
     source.setBatchReply(async (items) =>
       response(items, (path) => listing(path, [directory('new-root'), directory('src')])),
@@ -154,10 +174,14 @@ it.each([false, true])(
       await restored.promise
     })
     off()
-    expect(session.generation).toBe(2)
+    expect(session.generation).toBe(1)
+    expect(source.attaches.map((attach) => attach.workspaceReadOnAttach)).toEqual([
+      before === 'cold' ? true : undefined,
+      after === 'cold' ? true : undefined,
+    ])
     expect(query(row('new-root'))).not.toBeNull()
     expect(calls.slice(oldCalls).map(({ method }) => method)).toEqual(
-      batch ? [batchMethod, batchMethod] : [listMethod, listMethod],
+      after === 'legacy' ? [listMethod, listMethod] : [batchMethod, batchMethod],
     )
     await act(async () => {
       delay.resolve(response(oldRoot, (path) => listing(path, [directory('retired')])))

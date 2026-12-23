@@ -1,9 +1,33 @@
 import type { Client } from './client.js'
+import type { InitializeInfo } from './client-types.js'
 import { type Disposer, notifyListeners } from './events.js'
 import type { Session } from './session.js'
+import type { SessionReadBinding } from './session-read-cancellation.js'
+import { beginWorkspaceAttachConnection, type WorkspaceAttachGrant } from './workspace-read-attach.js'
 
 const connections = new WeakMap<Client, symbol>()
 const scopes = new WeakMap<Session, WorkspaceReadScope>()
+const ordinaryReads = new WeakSet<Session>()
+
+export function withOrdinaryWorkspaceReads<T>(session: Session, run: () => T): T {
+  if (ordinaryReads.has(session)) return run()
+  ordinaryReads.add(session)
+  try {
+    return run()
+  } finally {
+    ordinaryReads.delete(session)
+  }
+}
+
+export function trackPermissionWorkspaceReads(session: Session, active: () => boolean): void {
+  const scope = scopes.get(session)
+  if (scope) scope.permissionActive = active
+}
+
+export function attachedWorkspaceReadBinding(session: Session): SessionReadBinding | undefined {
+  const attachment = scopes.get(session)?.attachment()
+  if (attachment) return { ...attachment, initializing: session.client.initialize() }
+}
 
 /** Snapshot for reuse of an already-read workspace file within the current SDK binding. */
 export function workspaceReadScope(session: Session): symbol | undefined {
@@ -15,8 +39,9 @@ export function subscribeWorkspaceReadScope(session: Session, listener: () => vo
   return scopes.get(session)?.subscribe(listener) ?? (() => {})
 }
 
-export function beginWorkspaceReadConnection(client: Client): void {
+export function beginWorkspaceReadConnection(client: Client, info: InitializeInfo): void {
   connections.set(client, Symbol())
+  beginWorkspaceAttachConnection(client, info)
 }
 
 export function beginWorkspaceReadOpen(session: Session): (opened: boolean) => void {
@@ -31,6 +56,8 @@ export class WorkspaceReadScope {
   private suspended = false
   private invalidations = 0
   private opening = 0
+  private grant: { generation: number; value: WorkspaceAttachGrant } | undefined
+  permissionActive?: () => boolean
   private readonly listeners = new Set<() => void>()
   private offConnection: Disposer | undefined
 
@@ -41,9 +68,40 @@ export class WorkspaceReadScope {
     scopes.set(session, this)
   }
 
+  owns(session: Session | undefined): boolean {
+    return this.session === session
+  }
+
+  attachmentEligibility(): () => boolean {
+    const allowed = !ordinaryReads.has(this.session)
+    const invalidations = this.invalidations
+    return () =>
+      allowed && this.invalidations === invalidations && this.opening === 0 && !this.permissionActive?.()
+  }
+
+  attachment(): Omit<SessionReadBinding, 'initializing'> | undefined {
+    if (ordinaryReads.has(this.session) || this.permissionActive?.()) return
+    const scope = this.snapshot()
+    const workspaceAttachment = this.grant?.value
+    if (scope && workspaceAttachment)
+      return { workspaceAttachment, isCurrent: () => this.snapshot() === scope }
+  }
+
+  retireGrant(): boolean {
+    if (!this.grant) return false
+    this.grant = undefined
+    this.binding = undefined
+    return true
+  }
+
   snapshot(): symbol | undefined {
     const { client, closed, attached, cwd, generation } = this.session
     const connection = connections.get(client)
+    if (this.grant) {
+      const valid = this.grant.value.isValid()
+      if (!valid) this.attachedConnection = undefined
+      if (!valid || !attached || this.grant.generation !== generation) this.retireGrant()
+    }
     if (
       !connection ||
       this.attachedConnection !== connection ||
@@ -74,6 +132,7 @@ export class WorkspaceReadScope {
 
   private invalidate(): void {
     this.invalidations++
+    this.retireGrant()
     this.suspended = true
     this.update()
   }
@@ -93,7 +152,12 @@ export class WorkspaceReadScope {
     }
   }
 
-  confirmAttachment(rebound: boolean): void {
+  confirmAttachment(rebound: boolean, grant?: WorkspaceAttachGrant): void {
+    this.retireGrant()
+    if (grant?.isValid()) {
+      this.binding = undefined
+      this.grant = { generation: this.session.generation, value: grant }
+    }
     this.attachedConnection = connections.get(this.session.client)
     this.update(rebound)
   }

@@ -79,6 +79,7 @@ import { resendPending, submitForkCommand } from './submit.js'
 import { textFor } from './text.js'
 import { inprocTransport, type RpcEndpoint } from './transport/inproc.js'
 import type { CloseInfo, TransportFactory } from './transport/types.js'
+import { beginWorkspaceAttach } from './workspace-read-attach.js'
 import { beginWorkspaceReadConnection, beginWorkspaceReadOpen } from './workspace-read-scope-state.js'
 
 export type {
@@ -764,7 +765,7 @@ export class Client {
       if (this.state === 'idle') this.setConnectionState('connecting')
       this.initPromise = this.doInitialize().then(
         (info) => {
-          beginWorkspaceReadConnection(this)
+          beginWorkspaceReadConnection(this, info)
           if (this.state === 'connecting') this.setConnectionState('connected')
           return info
         },
@@ -815,7 +816,7 @@ export class Client {
         abort.signal,
       )
       if (r.protocolVersion !== 1) throw new ProtocolViolation('unsupported negotiated protocol version')
-      return reads.captureInitializeInfo(r)
+      return reads.captureInitializeInfo(r, auth?.kind === 'local')
     } finally {
       clearTimeout(timer)
       if (this.initAbort === abort) this.initAbort = undefined
@@ -851,12 +852,12 @@ export class Client {
     this.checkParams(method, params)
     if (o.timeoutMs === undefined && APPLICATION_REVIEW_METHODS.has(method))
       o = { ...o, timeoutMs: Math.max(this.timeouts.request, APPLICATION_REVIEW_MS) }
-    const result = await this.conn.request<T>(
-      method,
-      params,
-      reads.readRpcOptions(info, o, () => generation === this.initPromise && !this.isClosed),
-    )
+    const current = () => generation === this.initPromise && !this.isClosed
+    const attach = beginWorkspaceAttach(this, method, params, o, info, current)
+    const rpc = this.conn.request<T>(method, attach?.params ?? params, reads.readRpcOptions(info, o, current))
+    const result = await (attach ? rpc.finally(attach.finish) : rpc)
     this.checkResult(method, result)
+    attach?.complete(result)
     return result
   }
 

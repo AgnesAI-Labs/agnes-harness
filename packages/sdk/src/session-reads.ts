@@ -10,6 +10,7 @@ import {
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
   type SessionWorkspaceReadIfChangedResult,
+  type SessionWorkspaceReadResult,
   type UIHistoryPage,
   type UIOpeningResult,
   type UIProjectionUpdate,
@@ -43,7 +44,7 @@ import {
   isUnfilteredChanges,
   projectChangeSummary,
 } from './session-workspace-change-summary.js'
-import type { WorkspaceReadScope } from './workspace-read-scope-state.js'
+import { attachedWorkspaceReadBinding, type WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type ReadFlight = {
   lastSeq: number
@@ -328,13 +329,26 @@ export class SessionReads {
     }
   }
 
+  workspaceRead(path: string, signal?: AbortSignal): Promise<SessionWorkspaceReadResult> {
+    const session = this.position()
+    return callCancellableSessionRead(
+      this.client,
+      workspaceReadMethod,
+      { sessionId: session.id, path },
+      signal,
+      attachedWorkspaceReadBinding(session),
+    )
+  }
+
   workspaceReadIfChanged(path: string, revision: string, signal?: AbortSignal) {
     const params = { sessionId: this.position().id, path }
     const scope = this.workspaceScope.snapshot()
+    const attachment = this.workspaceScope.attachment()
     return this.withReadBinding<SessionWorkspaceReadIfChangedResult>(
       signal,
-      async (info, binding) => {
-        if (!supportsConditionalWorkspaceRead(info)) {
+      async (info, position) => {
+        const binding = { ...attachment, ...position }
+        if (!supportsConditionalWorkspaceRead(info, binding.workspaceAttachment)) {
           const file = await callCancellableSessionRead(
             this.client,
             workspaceReadMethod,
@@ -382,7 +396,7 @@ export class SessionReads {
     if (!validateMethod(workspaceChangeSummaryMethod, 'params', params).ok)
       throw new ProtocolViolation(`${workspaceChangeSummaryMethod} params are invalid`)
     const call = async (info: InitializeInfo, binding: SessionReadBinding, readSignal?: AbortSignal) => {
-      if (!supportsWorkspaceChangeSummary(info))
+      if (!supportsWorkspaceChangeSummary(info, binding.workspaceAttachment))
         return callCancellableSessionRead(
           this.client,
           workspaceChangesMethod,
@@ -420,10 +434,9 @@ export class SessionReads {
     signal?.throwIfAborted()
     const workspaceBinding = bound?.changeKind ? this.workspaceScope.snapshot() : undefined
     // Keep earlier consumers in their original sharing group, including through initialization.
-    const changesOpening =
-      method === workspaceChangesMethod || method === workspaceChangeSummaryMethod
-        ? this.changesOpening
-        : undefined
+    const isWorkspaceChanges = method === workspaceChangesMethod || method === workspaceChangeSummaryMethod
+    const changesOpening = isWorkspaceChanges ? this.changesOpening : undefined
+    const attachment = isWorkspaceChanges ? this.workspaceScope.attachment() : undefined
     const initializing = this.client.initialize()
     // Both kinds of workspace changes caller enter the same queue in call order.
     const info = await (bound ? waitForRead(initializing, signal) : initializing)
@@ -438,7 +451,8 @@ export class SessionReads {
     const inScope = () =>
       !disconnected && !this.client.isClosed && scope === this.scope && epoch === this.epoch
     const workspaceCurrent = () =>
-      workspaceBinding === undefined || this.workspaceScope.snapshot() === workspaceBinding
+      (attachment?.isCurrent() ?? true) &&
+      (workspaceBinding === undefined || this.workspaceScope.snapshot() === workspaceBinding)
     const current = () => {
       const value = this.position()
       if (!inScope() || value.closed || (bound && (value.id !== id || (attached && !value.attached))))
@@ -448,6 +462,7 @@ export class SessionReads {
       return value
     }
     const binding: SessionReadBinding = {
+      ...attachment,
       initializing,
       isCurrent: () => {
         const value = this.position()
@@ -487,7 +502,9 @@ export class SessionReads {
     )
       return independent()
     const requestedKind = bound?.changeKind
-    const changeKind = requestedKind && (supportsWorkspaceChangeSummary(info) ? requestedKind : 'full')
+    const changeKind =
+      requestedKind &&
+      (supportsWorkspaceChangeSummary(info, binding.workspaceAttachment) ? requestedKind : 'full')
     if (bound && !changeKind && !validateMethod(method, 'params', params).ok) return independent()
     const changeKey = (kind: ChangeReadKind) => `workspace-change:${generation}:${changesOpening}:${kind}`
     let key: string
@@ -553,7 +570,12 @@ export class SessionReads {
       if (!flight) {
         const off = this.client.on('connectionStateChanged', () => this.discard())
         const controller =
-          signal && supportsSessionReadCancellation(info, changeKind ? workspaceChangesMethod : method)
+          signal &&
+          supportsSessionReadCancellation(
+            info,
+            isWorkspaceChanges ? workspaceChangesMethod : method,
+            binding.workspaceAttachment,
+          )
             ? new AbortController()
             : undefined
         const started: ReadFlight = {

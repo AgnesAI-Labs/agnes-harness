@@ -9,9 +9,16 @@ import {
 import { sameFilter } from './attach-filter.js'
 import type { Client } from './client.js'
 import { JsonRpcError, ProtocolViolation, TransportClosed } from './errors.js'
+import { type WorkspaceAttachGrant, workspaceAttachOptions } from './workspace-read-attach.js'
+import type { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type AttachIntent = { filter: AttachFilter; cursor?: Cursor; resume?: boolean }
-type AttachAttempt = { intent?: AttachIntent; sentCursor?: Cursor; promise: Promise<void> }
+type AttachAttempt = {
+  intent?: AttachIntent
+  sentCursor?: Cursor
+  promise: Promise<void>
+  mayGrant: () => boolean
+}
 type InitialAttachment = {
   attempt: AttachAttempt
   lifetime: AbortController
@@ -66,7 +73,8 @@ export class SessionEventStream {
   constructor(
     private readonly client: Client,
     private readonly id: string,
-    private readonly onReadBindingChanged: (attached?: boolean) => void,
+    private readonly readScope: WorkspaceReadScope,
+    private readonly onReadBindingChanged: (attached?: boolean, grant?: WorkspaceAttachGrant) => void,
   ) {}
 
   get filter(): AttachFilter {
@@ -104,6 +112,7 @@ export class SessionEventStream {
   }
 
   loseAttachment(): void {
+    this.retireWorkspaceGrant()
     this.retireInitialAttachment()
     this.attached = false
     this.onReadBindingChanged()
@@ -185,6 +194,7 @@ export class SessionEventStream {
     this.retireInitialAttachment()
     const attempt: AttachAttempt = {
       ...(intent ? { intent } : {}),
+      mayGrant: this.readScope.attachmentEligibility(),
       promise: Promise.resolve()
         .then(async () => {
           if (previous) await previous.promise.catch(() => undefined)
@@ -229,9 +239,16 @@ export class SessionEventStream {
     }
     checkCursor()
     if (params.cursor) attempt.sentCursor = params.cursor
-    const result = await this.client.call<SessionAttachResult>('_agnes/v1/session.attach', params, {
-      checkCapabilities: checkCursor,
-    })
+    const workspace = workspaceAttachOptions(
+      this.readScope,
+      () => this.isCurrent(epoch) && this.pending === attempt && !this.overflowed && attempt.mayGrant(),
+      checkCursor,
+    )
+    const result = await this.client.call<SessionAttachResult>(
+      '_agnes/v1/session.attach',
+      params,
+      workspace.options,
+    )
     this.requireCurrent(epoch)
     // Replay may already have observed this generation before the attach answers.
     if (result.generation < this.generation)
@@ -247,7 +264,9 @@ export class SessionEventStream {
       this.lastApplied = Math.max(this.lastApplied, fromSeq)
     }
     this.attached = !this.overflowed
-    this.onReadBindingChanged(this.attached)
+    const grant =
+      !params.cursor || result.generation === params.cursor.generation ? workspace.grant() : undefined
+    this.onReadBindingChanged(workspace.connectionCurrent() ? this.attached : undefined, grant)
   }
 
   detach(flushCursor: () => Promise<void>): Promise<void> {
@@ -276,6 +295,11 @@ export class SessionEventStream {
     this.recoveryTimer = null
   }
 
+  private retireWorkspaceGrant(): void {
+    if (this.pending) this.pending.mayGrant = () => false
+    if (this.readScope.retireGrant()) this.readScope.invalidateAttachment()
+  }
+
   onOverloaded(recover: () => Promise<void>): void {
     if (
       (!this.attached && !this.pending) ||
@@ -285,6 +309,7 @@ export class SessionEventStream {
       this.recoveryTimer
     )
       return
+    this.retireWorkspaceGrant()
     if (++this.recoveryAttempts > 3) {
       this.loseAttachment()
       this.client.notice({ kind: 'stream-recovery-failed', sessionId: this.id })
