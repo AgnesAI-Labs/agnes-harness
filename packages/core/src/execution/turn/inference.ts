@@ -100,7 +100,7 @@ import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
-import { deliveryChecks, modelWorkGuidance } from './delivery-checks.js'
+import { deliveryChecks, taskGuidance } from './delivery-checks.js'
 import {
   beforePrimaryStep,
   builtinBudgetPreflight,
@@ -323,7 +323,7 @@ export async function assembleRequestPrefix(
           text: unattendedNote(
             language,
             hasClarificationCallback(t),
-            modelWorkGuidance(s, triggerSeq, ctx.disclosed),
+            taskGuidance(s, triggerSeq, ctx.disclosed),
           ),
           delivery: 'live-note',
         },

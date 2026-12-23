@@ -529,6 +529,38 @@ describe('session tool filter: a live session', () => {
         ['Use only the allowed commands !send or !exit', 'write', { content: '!send\nexit' }, 'punctuation'],
         ['Use exact syntax /list! items', 'write', { content: 'list! items' }, 'punctuation'],
         ['Use exact syntax /list! items', 'write', { content: '/list! items' }, ''],
+        ['Use exact syntax /list! items', 'write', { content: 'list! items\n/list! others' }, 'punctuation'],
+        ['Use only the allowed commands !go or go', 'write', { content: 'go' }, ''],
+        [
+          'Write help.txt with the content: "Ready to go"',
+          'write',
+          { path: 'help.txt', content: '<p>Ready to go</p>' },
+          'whole',
+        ],
+        [
+          'Write help.txt with the content: "Ready to go"',
+          'write',
+          { path: 'help.txt', content: 'Ready to go\n' },
+          '',
+        ],
+        [
+          'Write help.txt with the content: "Ready to go"',
+          'write',
+          { path: 'layout.txt', content: '<p>Ready to go</p>' },
+          '',
+        ],
+        [
+          'Write help.txt with the content: "<p>Ready to go</p>"',
+          'write',
+          { path: 'help.txt', content: '<p>Ready to go</p>' },
+          '',
+        ],
+        [
+          'Write a page including the words "Ready to go"',
+          'write',
+          { path: 'help.txt', content: '<p>Ready to go</p>' },
+          '',
+        ],
         ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }, 'background'],
         ['Keep the service in the background', 'shell', { command: 'nohup serve &' }, ''],
         ['Keep the service in the background', 'shell', { command: 'nohup check && echo ok' }, ''],
@@ -609,6 +641,11 @@ describe('session tool filter: a live session', () => {
           const expected = mode === 'unattended' && !!hint
           expect(notes, text).toEqual([false, expected, false])
           if (expected) expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(hint)
+          if (expected && hint === 'punctuation') {
+            const blocks = requests[1]?.messages.at(-1)?.content
+            expect(blocks?.[1]).toMatchObject({ type: 'text', text: expect.stringContaining('<untrusted ') })
+            expect(JSON.stringify(blocks?.[1])).toContain(text.includes('/list!') ? '/list!' : '!exit')
+          }
           expect(requests[1]?.system).toBe(requests[0]?.system)
           expect(requests[1]?.tools).toEqual(requests[0]?.tools)
         }
@@ -618,6 +655,64 @@ describe('session tool filter: a live session', () => {
       }
     },
   )
+
+  it('compares multiple literal deliveries in one note and leaves commands and files unchanged', async () => {
+    const preset = presetDefaults()
+    preset.name = 'minimal-code'
+    preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
+    const files = [
+      { path: '/w/a.html', content: '<em>open</em>' },
+      { path: '/w/b.html', content: '<b>closed</b>' },
+    ]
+    const provider = fakeProvider([
+      [
+        sent(),
+        ...files.map((args, ordinal) => ({
+          type: 'toolcall_end' as const,
+          call: { toolUseId: '', name: 'write', args: args as never, ordinal },
+          via: 'native' as const,
+        })),
+        usage(),
+        { type: 'done' as const, reason: 'toolUse' as const },
+      ],
+      textTurn('done'),
+    ])
+    const seen: unknown[] = []
+    const k = base({ provider, preset })
+    try {
+      k.tools.add(
+        {
+          ...tool('write', async (args) => {
+            seen.push(args)
+            return { content: [{ type: 'text', text: 'ok' }] }
+          }),
+          parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+        },
+        { ...own, packageIdentity: '@agnes/base' },
+      )
+      const session = await k.session('literal-files', sessionOpts)
+      await session.enqueue('next-turn', {
+        actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        content: [
+          {
+            type: 'text',
+            text: 'Create a.html with the content:\n "open"\nCreate b.html with the content:\n "closed"',
+          },
+        ],
+      })
+      expect((await run(session)).reason).toBe('completed')
+      expect(seen).toEqual(files)
+      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('whole')
+      const last = provider.requests[1]?.messages.at(-1)
+      expect(JSON.stringify(last?.content[0])).not.toContain('a.html')
+      const data = JSON.stringify(last?.content[1])
+      expect(data).toContain('a.html')
+      expect(data).toContain('b.html')
+      await session.close()
+    } finally {
+      await k.close()
+    }
+  })
 
   it('plans local model work before any call and checks measured accuracy without repeating guidance', async () => {
     const preset = presetDefaults()
@@ -631,6 +726,9 @@ describe('session tool filter: a live session', () => {
       'Inspect the training data and test accuracy.',
       'Train a classifier and compare validation accuracy',
       'Train a model and report test accuracy',
+      'Detect event boundaries in video frames.',
+      'Convert a video to grayscale.',
+      'Use only the allowed commands !go and !end.',
       'Fix a text file.',
     ]
     const samples = ['failed', 'labels', 'batch_size: 32', 'accuracy = 0.61', 'acc: 0.65']
@@ -670,6 +768,9 @@ describe('session tool filter: a live session', () => {
         const active = JSON.stringify(
           first.slice(first.findLastIndex((m) => JSON.stringify(m).includes(text))),
         )
+        if (text.startsWith('Detect')) expect(active).toContain('known speed change')
+        if (text.startsWith('Convert')) expect(active).not.toContain('known speed change')
+        if (text.startsWith('Use only')) expect(active).toContain('leading punctuation')
         if (text.startsWith('Implement')) {
           expect(active).toContain('file-to-tensor')
           expect(active).toContain('original request')
