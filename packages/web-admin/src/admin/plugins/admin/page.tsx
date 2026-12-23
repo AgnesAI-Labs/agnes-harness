@@ -61,7 +61,7 @@ import {
   confirmSimple,
   offeredActions,
 } from './confirms.js'
-import { blockedDependents, startDependentReview } from './dependent-update.js'
+import { startDependentReview } from './dependent-update.js'
 import { adminErrorKey, element, markSettingsPage, type PendingConfirm, setDialog } from './dom.js'
 import { manageExample } from './example-parent.js'
 import {

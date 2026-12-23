@@ -5,7 +5,6 @@
  * start and end, the messages it took) report back to the engine. A worker's jobs, shell jobs and subagents alike, keep its
  * slot after its turn ends until they end.
  */
-import { stat } from 'node:fs/promises'
 import { type Effects, Later } from '../app/effects.js'
 import type { Variable } from '../app/execution-environment.js'
 import { ASSIGNMENT_CHARS, batchLine, capped, inputResource, triggerMessage } from '../app/messages.js'
