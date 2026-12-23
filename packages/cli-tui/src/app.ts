@@ -35,7 +35,7 @@ import { NotifyPreference } from './notify.js'
 import { PackageController } from './package-controller.js'
 import { PagerOverlay } from './pager-overlay.js'
 import { PermissionModal } from './permission-modal.js'
-import { TuiProjection, type TuiProjectionWindow } from './projection.js'
+import { TuiProjection } from './projection.js'
 import { type PromptArea, routeClick } from './prompt-click.js'
 import { PromptHistory } from './prompt-history.js'
 import { RawView } from './raw-view.js'
@@ -341,9 +341,8 @@ export class TuiApp {
       ansi,
       busy: () => this.busy,
       history: new PromptHistory(o.historyPath),
-      onSubmit: (text, raw, chips) => {
-        void this.runInput(text, raw, chips)
-      },
+      beforeSubmit: (text, raw) => isBangLine(raw) || isSlashCommandLine(text) || !this.surfaces.blocks(text),
+      onSubmit: (text, raw, chips) => void this.runInput(text, raw, chips),
       onPasteText: (text) => attachDroppedImages(this, text),
       onPasteImage: () => void pasteClipboardImage(this).catch((error) => this.showError(error)),
       onExternalEdit: () => {
@@ -634,7 +633,7 @@ export class TuiApp {
     let opening = true
     return new TuiProjection(session, {
       timeline: (value, window) => {
-        this.apply(value, { opening: opening || window.reason === 'opening', window })
+        this.apply(value, { opening: opening || window.reason === 'opening', hasEarlier: window.hasEarlier })
         opening = false
       },
       preview: (p) => {
@@ -664,6 +663,7 @@ export class TuiApp {
     this.offClientEvents = [
       client.on('notice', (payload) => this.handleNotice(payload)),
       client.on('reconnecting', () => {
+        this.surfaces.invalidate()
         this.statusBar.setLink('reconnecting')
         this.renderer.requestRender()
       }),
@@ -697,6 +697,7 @@ export class TuiApp {
   // the whole current picture rather than trusting whatever partial state the last incremental
   // tick before the drop left behind.
   private async resync(): Promise<void> {
+    this.surfaces.invalidate()
     try {
       await this.projection.resync()
     } catch (error) {
@@ -733,15 +734,17 @@ export class TuiApp {
 
   /** Every path that would call the daemon after 'closed' routes through here instead. */
   refuseClosed(): boolean {
-    if (this.closedNotice === undefined) return false
-    this.statusBar.setNotice(this.closedNotice)
+    if (this.closedNotice === undefined && !this.session.closed) return false
+    this.statusBar.setNotice(
+      this.closedNotice ?? t('notice.closed', this.locale, { id: escapeControl(this.session.id) }),
+    )
     if (!this.stopped) this.renderer.requestRender()
     return true
   }
 
-  private apply(value: UITimeline, options: { opening?: boolean; window?: TuiProjectionWindow } = {}): void {
-    void this.surfaces.sync()
-    this.o.onTimeline?.(value, options.window?.hasEarlier)
+  private apply(value: UITimeline, options: { opening?: boolean; hasEarlier?: boolean } = {}): void {
+    void this.surfaces.sync(value)
+    this.o.onTimeline?.(value, options.hasEarlier)
     this.cards.sync(value)
     this.planPanel.apply(value)
     this.windowTitle.tick(value)
@@ -750,10 +753,7 @@ export class TuiApp {
     const approvalIds = new Set(approvals.map((node) => node.id))
     for (const id of this.approvalCards.keys()) if (!approvalIds.has(id)) this.approvalCards.delete(id)
     this.latestApproval = approvals.findLast((node) => node.state === 'pending' && node.decisionRef)?.id
-    this.timeline.apply(value, {
-      ...(options.opening ? { opening: true } : {}),
-      ...(options.window ? { hasEarlier: options.window.hasEarlier } : {}),
-    })
+    this.timeline.apply(value, options)
     // Keep the existing tail-relative offset when older rows are prepended. That moves the
     // viewport into the newly loaded page without a second PageUp jump over it.
     // A node that stopped streaming carries its final text; its preview is finished with.
@@ -827,7 +827,7 @@ export class TuiApp {
    * with alike: routes `/…` to `command()`, everything else to `submit()`, and reports either one's
    * failure on the status bar instead of throwing, so a recoverable turn error keeps the session. */
   async runInput(text: string, raw = text, chips = false): Promise<void> {
-    if (this.closedNotice !== undefined) {
+    if (this.closedNotice !== undefined || this.session.closed) {
       // Decide and act on the same normalized text: a padded ' /quit' must not reach submit().
       if (text.trim() !== '/quit' && text.trim() !== '/exit') return void this.refuseClosed()
       text = '/quit'
@@ -879,11 +879,12 @@ export class TuiApp {
 
   async submit(text: string): Promise<void> {
     if (this.stopped) throw new Error('TUI stopped')
-    if (!text.trim()) return
+    if (this.refuseClosed() || !text.trim()) return
     const skillCommand = /^\/skill\s+invoke\s+\S+/.test(text)
     if (isSlashCommandLine(text) && !skillCommand) throw new Error('Command unavailable')
-    this.statusBar.setNotice(undefined)
-    if (this.surfaces.pending && !skillCommand) return this.surfaces.answer(text)
+    if (!skillCommand && this.surfaces.blocks(text)) return
+    this.statusBar.setNotice()
+    if (!skillCommand && this.surfaces.pending) return this.surfaces.answer(text)
     const kept = this.busyInput.takeKept(text)
     await this.submitBlocks([...attachmentsFrom(text, this.cwd, this.o.remote), ...kept], text)
   }
