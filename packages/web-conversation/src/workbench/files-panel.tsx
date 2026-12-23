@@ -1,5 +1,6 @@
 import type { SessionWorkspaceReadResult } from '@agnes/protocol'
-import { fileViewerActions, type UiExtensionContext } from '@agnes/web-client'
+import type { Session } from '@agnes/sdk/browser'
+import { fileViewerActions, type SessionReadiness, type UiExtensionContext } from '@agnes/web-client'
 import {
   appServerErrorMessage,
   Button,
@@ -10,9 +11,18 @@ import {
   SearchBar,
   SettingsState,
 } from '@agnes/web-ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { panelContext } from './context.js'
+import { fileReadScope } from './file-read-scope.js'
 import { FilePreview, type FileViewMode } from './files-preview.js'
 import { FileTabs } from './files-tabs.js'
 import { countVisible, FileTree, type SessionChange } from './files-tree.js'
@@ -30,8 +40,33 @@ export const WRAP_KEY = 'agnes.workbench.files.wrap'
 export const FILE_TABS_KEY = (sessionId: string) => `agnes.workbench.files.tabs.${sessionId}`
 export const MAX_FILE_TABS = 20
 
-/** The last read of each tab stays cached so switching back shows it while the reread runs. */
-type FileRecord = { file: SessionWorkspaceReadResult | undefined; error: string }
+type PreviewPosition = {
+  session: Session | undefined
+  root: string | undefined
+}
+type PreviewAuthority = { position: PreviewPosition; readiness: SessionReadiness | undefined }
+type FileRecord = { authority: PreviewAuthority; scope: symbol | undefined } & (
+  | { file: SessionWorkspaceReadResult }
+  | { error: string }
+)
+const noSubscription = () => () => {}
+const noSnapshot = () => undefined
+
+function completeRevision(path: string, file: SessionWorkspaceReadResult): string | undefined {
+  if (
+    file.path === path &&
+    !path.includes('\\') &&
+    !path.includes('\0') &&
+    !/^[A-Za-z]:/u.test(path) &&
+    path.split('/').every((part) => part && part !== '.' && part !== '..') &&
+    file.binary === false &&
+    file.truncated === false &&
+    typeof file.text === 'string' &&
+    file.revision.length === 64 &&
+    /^[0-9a-f]+$/u.test(file.revision)
+  )
+    return file.revision
+}
 
 type StoredTabs = {
   tabs: string[]
@@ -155,9 +190,15 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   useSyncExternalStore(fileViewerActions.subscribe, fileViewerActions.getSnapshot)
   const readsVisible = useWorkspaceReadVisibility(panelVisible)
   const authority = useMemo(() => ({ session, root: workspace?.path }), [session, workspace?.path])
+  const readinessStore = context.session?.readiness
+  const readiness = useSyncExternalStore(
+    readinessStore?.subscribe ?? noSubscription,
+    readinessStore?.getSnapshot ?? noSnapshot,
+  )
+  const previewAuthority = useMemo(() => ({ position: authority, readiness }), [authority, readiness])
   const [tabs, setTabs] = useState<string[]>([])
   const [active, setActive] = useState('')
-  const [records, setRecords] = useState<Record<string, FileRecord>>({})
+  const [records, setRecords] = useState<ReadonlyMap<string, FileRecord>>(() => new Map())
   const [modes, setModes] = useState<Record<string, FileViewMode>>({})
   // Session id whose saved tabs were loaded: persistence must not write the pre-restore empty list.
   const [restoredFor, setRestoredFor] = useState('')
@@ -180,7 +221,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const shownWidth = Math.min(Math.max(treeWidth, TREE_MIN), maxTree)
   // Scroll offsets stay in memory only: a page reload changes the text height they would point into.
   const scroll = useRef<Record<string, number>>({})
-  const previousAuthority = useRef<typeof authority>()
   // A tab click or close moves focus once its DOM update has committed; the tree is the fallback.
   const focusAfter = useRef<string | 'tree' | null>(null)
   useLayoutEffect(() => {
@@ -206,17 +246,10 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setTabs(saved?.tabs ?? [])
     setActive(saved?.active ?? '')
     setModes(saved?.modes ?? {})
-    setRecords({})
     setLimit(false)
     scroll.current = {}
     setRestoredFor(session.id)
   }, [session?.id])
-  // Keep the tabs on a same-id authority change and clear the bytes read under the previous authority.
-  useLayoutEffect(() => {
-    const previous = previousAuthority.current
-    previousAuthority.current = authority
-    if (previous?.session && previous.session.id === authority.session?.id) setRecords({})
-  }, [authority])
   // Only the tab list, the active tab and the view modes are stored; reads and errors are not.
   useEffect(() => {
     if (!session || restoredFor !== session.id) return
@@ -267,55 +300,138 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   }, [authority, refresh, version, readsVisible, restored])
   // Only the active tab re-reads on refresh, retry and ledger changes; the others re-read when activated.
   const read = useMemo(
-    () => ({ authority, path: active, refresh, reread, version, t }),
-    [authority, active, refresh, reread, version, t],
+    () => ({ authority: previewAuthority, path: active, refresh, reread, version, t }),
+    [previewAuthority, active, refresh, reread, version, t],
   )
-  const finishedRead = useRef<typeof read>()
+  const attempt = useRef<{
+    read: typeof read
+    controller: AbortController
+    scope: symbol | null | undefined
+    finished: boolean
+  }>()
+  const [retryFor, setRetryFor] = useState<PreviewAuthority>()
+  const scopeSource = useMemo(() => fileReadScope(session), [session])
+  const hasTabs = tabs.length > 0
+  const subscribeScope = useCallback(
+    (changed: () => void) => {
+      if (!session || !hasTabs) return noSubscription()
+      return scopeSource.subscribe(() => {
+        const next = scopeSource.snapshot()
+        const previous = attempt.current
+        if (
+          previous?.read.authority.position.session === session &&
+          previous.scope !== next &&
+          !previous.finished
+        )
+          previous.controller.abort()
+        changed()
+      })
+    },
+    [session, hasTabs, scopeSource],
+  )
+  const scope = useSyncExternalStore(subscribeScope, scopeSource.snapshot, noSnapshot)
+  const savedRecord = records.get(active)
+  const record =
+    savedRecord?.authority === previewAuthority && savedRecord.scope === scope ? savedRecord : undefined
+
+  // Scope publication retires every copy before paint, including those on inactive tabs.
   useLayoutEffect(() => {
-    const {
-      path,
-      t,
-      authority: { session },
-    } = read
-    if (finishedRead.current === read) return
-    finishedRead.current = undefined
-    if (!session || !path || !readsVisible || !restored) return
+    const previous = attempt.current
+    if (previous?.read.authority === previewAuthority && previous.scope !== scope) {
+      if (!previous.finished) previous.controller.abort()
+      setRetryFor(previewAuthority)
+    }
+    setRecords((previous) => {
+      const current = [...previous].filter(
+        ([, value]) => value.authority === previewAuthority && value.scope === scope,
+      )
+      return current.length === previous.size ? previous : new Map(current)
+    })
+  }, [previewAuthority, scope])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sample the cached file at dispatch; a read result or scope publication is never a read trigger.
+  useLayoutEffect(() => {
+    const { path, t, authority } = read
+    const { session, root } = authority.position
+    const { readiness } = authority
+    if (!session || !path || !readsVisible || !restored || session.closed) return
+    const startingScope = scopeSource.snapshot()
+    const previous = attempt.current
+    if (previous?.read === read && (previous.finished || previous.scope !== startingScope)) return
+    if (readiness && (readiness.status !== 'ready' || readiness.sessionId !== session.id)) return
     const controller = new AbortController()
     const { signal } = controller
-    // The previous text stays on screen during a reread; an error is stale the moment the read starts.
-    setRecords((previous) => ({ ...previous, [path]: { file: previous[path]?.file, error: '' } }))
-    void session
-      .workspaceRead(path, { signal })
-      .then((value) => {
-        if (signal.aborted) return
-        finishedRead.current = read
-        setRecords((previous) => {
-          const current = previous[path]?.file
-          const same =
-            current?.revision === value.revision &&
-            current.text === value.text &&
-            current.binary === value.binary &&
-            current.truncated === value.truncated &&
-            current.size === value.size
-          return { ...previous, [path]: { file: same ? current : value, error: '' } }
-        })
-      })
-      .catch((cause) => {
-        // A failed read cannot establish continuing visibility (including deletion/revocation).
-        if (signal.aborted) return
-        finishedRead.current = read
-        setRecords((previous) => ({
-          ...previous,
-          [path]: {
-            file: undefined,
-            error: appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error'),
-          },
-        }))
-      })
-    return () => {
-      if (finishedRead.current !== read) controller.abort()
+    const current = { read, controller, scope: startingScope, finished: false }
+    attempt.current = current
+    if (startingScope === null) {
+      current.finished = true
+      setRetryFor(authority)
+      return
     }
-  }, [read, readsVisible, restored])
+    setRetryFor(undefined)
+    const revision =
+      startingScope !== undefined &&
+      (root || session.cwd) &&
+      record &&
+      'file' in record &&
+      record.scope === startingScope
+        ? completeRevision(path, record.file)
+        : undefined
+    const isCurrent = () =>
+      attempt.current === current &&
+      !signal.aborted &&
+      !session.closed &&
+      scopeSource.snapshot() === startingScope &&
+      readinessStore?.getSnapshot() === readiness
+    if (record && 'error' in record)
+      setRecords((previous) => {
+        const next = new Map(previous)
+        next.delete(path)
+        return next
+      })
+
+    void (async () => {
+      try {
+        const pending =
+          revision && typeof session.workspaceReadIfChanged === 'function'
+            ? session.workspaceReadIfChanged(path, revision, { signal })
+            : session.workspaceRead(path, { signal }).then((file) => ({ unchanged: false as const, file }))
+        const result = await pending
+        if (!isCurrent()) return
+        if (result.unchanged && (!revision || result.path !== path || result.revision !== revision))
+          throw new Error('Workspace revalidation result does not match the file read')
+        current.finished = true
+        setRecords((previous) => {
+          if (!isCurrent()) return previous
+          if (!result.unchanged)
+            return new Map(previous).set(path, {
+              authority,
+              scope: startingScope,
+              file: result.file,
+            })
+          const retained = previous.get(path)
+          if (
+            retained?.authority === authority &&
+            retained.scope === startingScope &&
+            'file' in retained &&
+            retained.file.revision === revision
+          )
+            return previous
+          return new Map(previous).set(path, { authority, scope: startingScope, error: t('workbench.error') })
+        })
+      } catch (cause) {
+        // A failed read cannot establish continuing visibility (including deletion/revocation).
+        if (!isCurrent()) return
+        current.finished = true
+        const error = appServerErrorMessage(cause, document.documentElement.lang) ?? t('workbench.error')
+        setRecords((previous) =>
+          isCurrent() ? new Map(previous).set(path, { authority, scope: startingScope, error }) : previous,
+        )
+      }
+    })()
+    return () => {
+      if (!current.finished) controller.abort()
+    }
+  }, [read, readinessStore, readsVisible, restored, scopeSource])
   // The closed tab's neighbour takes focus; closing the last tab returns focus to the file tree.
   useLayoutEffect(() => {
     const target = focusAfter.current
@@ -358,8 +474,8 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
     setLimit(false)
     setTabs(remaining)
     setRecords((previous) => {
-      const next = { ...previous }
-      delete next[path]
+      const next = new Map(previous)
+      next.delete(path)
       return next
     })
     setModes((previous) => {
@@ -391,7 +507,6 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
   const root = directories['']
   const visible = countVisible(directories, expanded, query)
   const names = tabNames(tabs)
-  const record = records[active]
   return (
     <section
       ref={ref}
@@ -570,8 +685,14 @@ export function FilesPanel({ context, headerId }: { context: UiExtensionContext;
               <FilePreview
                 context={context}
                 path={active}
-                file={record?.file}
-                error={record?.error ?? ''}
+                file={record && 'file' in record ? record.file : undefined}
+                error={
+                  record && 'error' in record
+                    ? record.error
+                    : !record && retryFor === previewAuthority
+                      ? t('workbench.error')
+                      : ''
+                }
                 retry={rereadActive}
                 change={changes.get(active)}
                 workspace={workspace?.name}

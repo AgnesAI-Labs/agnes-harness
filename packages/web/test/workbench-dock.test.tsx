@@ -1,10 +1,21 @@
 /** @vitest-environment happy-dom */
 import { resolve } from 'node:path'
-import { workbenchNavigation, workbenchPanels } from '@agnes/web-client'
-import type { WorkbenchContext } from '@agnes/web-conversation/workbench'
+import { Context } from '@agnes/cordis'
+import { META_KEY, rpcError, type SessionWorkspaceReadResult } from '@agnes/protocol'
+import { createClient, memoryJournal, Session } from '@agnes/sdk'
+import { workspaceReadScope } from '@agnes/sdk/workspace-read-scope'
+import {
+  fileViewerActions,
+  pluginSession,
+  SessionService,
+  type UiExtensionContext,
+  workbenchNavigation,
+  workbenchPanels,
+} from '@agnes/web-client'
+import { type WorkbenchContext, workbenchLocaleCatalog } from '@agnes/web-conversation/workbench'
 import { renderRegion, unmountRegion } from '@agnes/web-ui'
 import { flushSync } from 'react-dom'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, type MockInstance, vi } from 'vitest'
 import { readWebStyleSource } from '../../../tools/web-style-source.mjs'
 import * as frameContext from '../src/backends/frame-context.js'
 import { registerJobsClientContribution } from '../src/client-modules/jobs.js'
@@ -35,6 +46,19 @@ it.each([
 const layoutKey = 'agnes.workbench.layout.v1'
 const selectionKey = 'agnes.workbench.selection.v1'
 const savedLayout = () => JSON.parse(localStorage.getItem(layoutKey) ?? '{}')
+
+// Tests with synthetic panels start with just their own registrations.
+const registeredPanels = workbenchPanels.entries.bind(workbenchPanels)
+const builtInPanels = new Set(registeredPanels())
+let isolatePanels: MockInstance
+beforeEach(() => {
+  isolatePanels = vi
+    .spyOn(workbenchPanels, 'entries')
+    .mockImplementation(() => registeredPanels().filter((panel) => !builtInPanels.has(panel)))
+})
+afterEach(() => {
+  isolatePanels.mockRestore()
+})
 
 function trackDockWrites() {
   // Let happy-dom bind the storage method before spying on the instance.
@@ -425,7 +449,7 @@ it('skips the saved browser panel in the cloud and keeps it available locally', 
     component: browser,
   })
   const removeFiles = workbenchPanels.register({
-    id: 'files',
+    id: 'test.files',
     edge: 'right',
     order: 1,
     titleKey: 'Files',
@@ -591,6 +615,298 @@ it('a plugin workbench panel cannot decide through its session client', async ()
     unmountWorkbench(host)
     remove()
     vi.unstubAllGlobals()
+    localStorage.clear()
+    document.body.replaceChildren()
+  }
+})
+
+it('uses the live SDK binding through Dock while keeping file actions and review restricted', async () => {
+  isolatePanels.mockRestore()
+  localStorage.clear()
+  document.body.innerHTML =
+    '<div class="workbench-split"><div id="controls"></div><aside id="workbench-right" hidden><div id="workbench-right-content"></div></aside></div>'
+  const host = document.getElementById('controls')
+  const getAction = fileViewerActions.get.bind(fileViewerActions)
+  const review = getAction('review')
+  if (!host || !review) throw new Error('Missing the dock host or built-in review action')
+  const id = 'dock-files'
+  const path = 'first.txt'
+  const other = 'second.txt'
+  const revision = 'a'.repeat(64)
+  const contents = (path: string, text: string): SessionWorkspaceReadResult => ({
+    path,
+    text,
+    revision,
+    observedAt: '2026-10-14T00:00:00Z',
+    size: text.length,
+    binary: false,
+    truncated: false,
+  })
+  const full = vi.fn(({ path }: { path: string }) => contents(path, `Original ${path}`))
+  const conditional = vi.fn<(_params: unknown) => unknown>(() => ({ unchanged: true, path, revision }))
+  const cancel = vi.fn(() => ({}))
+  const load = vi.fn<() => unknown>(() => ({}))
+  const ownerCall = vi.fn(() => ({}))
+  let stopNotifications: () => void = () => {}
+  const handlers = {
+    initialize: () => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        _meta: {
+          [META_KEY]: { workspaceReadIfChanged: true, sessionReadCancellation: ['session.workspace.read'] },
+        },
+      },
+    }),
+    'session/new': () => ({ sessionId: id }),
+    'session/load': load,
+    '_agnes/v1/session.attach': () => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }),
+    '_agnes/v1/session.workspace.read': full,
+    '_agnes/v1/session.workspace.readIfChanged': conditional,
+    '_agnes/v1/session.read.cancel': cancel,
+    '_agnes/v1/managedInput.decide': ownerCall,
+  }
+  const client = createClient({
+    journal: memoryJournal(),
+    transport: {
+      kind: 'inproc',
+      endpoint: {
+        async handle(request) {
+          if (!('method' in request) || !('id' in request)) return
+          const { id, method, params } = request
+          const handler = handlers[method as keyof typeof handlers]
+          if (!handler) return { jsonrpc: '2.0', id, error: rpcError('METHOD_NOT_FOUND') }
+          return { jsonrpc: '2.0', id, result: await handler(params as { path: string }) }
+        },
+        notifications: {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              stopNotifications = resolve
+            })
+          },
+        },
+        async close() {
+          stopNotifications()
+        },
+      },
+    },
+  })
+  const views = new Map<string, Session>()
+  const inspect = (kind: string, context: UiExtensionContext) => {
+    const view = (context.data as WorkbenchContext).session
+    if (view) views.set(kind, view)
+  }
+  const removeAction = fileViewerActions.register({
+    id: 'test.scope',
+    order: 1,
+    component: ({ context }) => {
+      inspect('action', context)
+      return null
+    },
+  })
+  const Review = review.component
+  const observedReview: typeof review = {
+    ...review,
+    component: (props) => {
+      inspect('review', props.context)
+      return <Review {...props} />
+    },
+  }
+  const reviewView = vi
+    .spyOn(fileViewerActions, 'get')
+    .mockImplementation((id) => (id === 'review' ? observedReview : getAction(id)))
+  const preview = () => document.querySelector('[data-testid="file-preview"]')
+  const expectText = (text: string) => vi.waitFor(() => expect(preview()?.textContent).toBe(text))
+  const open = (selector: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector)
+    if (!button) throw new Error(`Missing dock button ${selector}`)
+    flushSync(() => button.click())
+  }
+  const select = (path: string) =>
+    open(`[data-testid="file-tab"][data-path="${path}"] [data-testid="file-tab-select"]`)
+  const addFiles = (session: Session) => {
+    vi.spyOn(session, 'workspaceList').mockResolvedValue({
+      path: '',
+      truncated: false,
+      gitStatus: 'available',
+      revision,
+      observedAt: '2026-10-14T00:00:00Z',
+      entries: [path, other].map((name) => ({ name, kind: 'file' })),
+    })
+    vi.spyOn(session, 'workspaceChanges').mockResolvedValue({
+      scope: 'session',
+      files: [
+        {
+          path,
+          kind: 'modified',
+          basis: 'session',
+          added: 1,
+          removed: 0,
+          diffStatus: 'available',
+          freshness: 'current',
+          afterRevision: revision,
+          currentRevision: revision,
+          effects: [],
+        },
+      ],
+      revision,
+      observedAt: '2026-10-14T00:00:00Z',
+      fromSeq: 0,
+      toSeq: 0,
+      turn: null,
+      truncated: false,
+      unrecorded: false,
+    })
+  }
+  let finishLoad: (value: object) => void = () => {}
+  let finishRead: (value: unknown) => void = () => {}
+  let reopening: Promise<Session> | undefined
+  let replacement: MockInstance | undefined
+  try {
+    const session = await client.session.new({ cwd: '/workspace' })
+    await session.attach()
+    addFiles(session)
+    const verify = vi.spyOn(session, 'workspaceReadIfChanged')
+    const service = new SessionService(new Context(), id)
+    service.setReadiness('ready', id)
+    const t = (key: string) => workbenchLocaleCatalog.en[key] ?? key
+    const render = (upto: number, selected = session) =>
+      renderWorkbench(host, {
+        t,
+        session: service,
+        data: { session: selected, timeline: { upto }, workspace: { name: 'Test', path: '/workspace' } },
+      })
+    const openFiles = (path?: string) =>
+      flushSync(() => expect(workbenchNavigation.open('files', path && { path })).toBe(true))
+    const assertRestricted = async (kind: string) => {
+      const view = views.get(kind)
+      if (!view) throw new Error(`Missing ${kind} Session`)
+      expect(view).toBe(pluginSession(session))
+      expect(view.client).not.toBe(client)
+      expect(Reflect.get(view.client, 'conn')).toBeNull()
+      expect(workspaceReadScope(view)).toBeUndefined()
+      await expect(view.client.call('_agnes/v1/managedInput.decide', {})).rejects.toMatchObject({
+        data: { code: 'CAPABILITY_DENIED' },
+      })
+      expect(ownerCall).not.toHaveBeenCalled()
+    }
+
+    render(0)
+    openFiles(path)
+    await expectText(`Original ${path}`)
+    expect(full).toHaveBeenCalledWith({ sessionId: id, path })
+    expect(conditional).not.toHaveBeenCalled()
+    await assertRestricted('action')
+    await vi.waitFor(() => expect(views.has('review')).toBe(true))
+    await assertRestricted('review')
+    expect(document.querySelector('[data-testid="file-review"]')).not.toBeNull()
+
+    const original = preview()
+    render(1)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledWith({ sessionId: id, path, revision }))
+    expect(full).toHaveBeenCalledTimes(1)
+    expect(preview()).toBe(original)
+    openFiles(other)
+    await expectText(`Original ${other}`)
+    conditional.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRead = resolve
+      }),
+    )
+    render(2)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledTimes(2))
+    const retiringSignal = verify.mock.lastCall?.[2]?.signal
+    expect(retiringSignal?.aborted).toBe(false)
+
+    load.mockReturnValueOnce(
+      new Promise<object>((resolve) => {
+        finishLoad = resolve
+      }),
+    )
+    reopening = client.session.load(id, { cwd: '/workspace' })
+    void reopening.catch(() => {})
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(preview()).toBeNull())
+    expect(retiringSignal?.aborted).toBe(true)
+    expect(document.querySelectorAll('[data-testid="file-tab"]')).toHaveLength(2)
+    select(path)
+    expect(preview()).toBeNull()
+    unmountWorkbench(host)
+    render(3)
+    openFiles()
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="file-tab"]')).toHaveLength(2))
+    expect(preview()).toBeNull()
+    expect(full).toHaveBeenCalledTimes(2)
+
+    finishLoad({})
+    expect(await reopening).toBe(session)
+    expect(preview()).toBeNull()
+    full.mockReturnValueOnce(contents(path, 'Recovered text'))
+    render(4)
+    await expectText('Recovered text')
+    expect(full).toHaveBeenLastCalledWith({ sessionId: id, path })
+    expect(conditional).toHaveBeenCalledTimes(2)
+    finishRead({ unchanged: false, file: contents(other, 'Late text') })
+
+    full.mockReturnValueOnce(contents(path, 'New readiness epoch'))
+    flushSync(() => {
+      service.setReadiness('no-session')
+      service.setReadiness('ready', id)
+    })
+    await expectText('New readiness epoch')
+    expect(full).toHaveBeenCalledTimes(4)
+    expect(conditional).toHaveBeenCalledTimes(2)
+
+    conditional.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishRead = resolve
+      }),
+    )
+    render(5)
+    await vi.waitFor(() => expect(conditional).toHaveBeenCalledTimes(3))
+    const switchingSignal = verify.mock.lastCall?.[2]?.signal
+    expect(switchingSignal?.aborted).toBe(false)
+    const replacementSession = new Session(client, id, '/workspace')
+    addFiles(replacementSession)
+    await replacementSession.attach()
+    full.mockReturnValueOnce(contents(path, 'Different session object'))
+    render(6, replacementSession)
+    await expectText('Different session object')
+    expect(switchingSignal?.aborted).toBe(true)
+    await vi.waitFor(() =>
+      expect(cancel).toHaveBeenCalledWith({ sessionId: id, requestId: expect.any(String) }),
+    )
+    expect(full).toHaveBeenCalledTimes(5)
+    expect(conditional).toHaveBeenCalledTimes(3)
+    finishRead({ unchanged: false, file: contents(path, 'Late from previous object') })
+    expect(preview()?.textContent).toBe('Different session object')
+
+    const entries = workbenchPanels.entries()
+    replacement = vi.spyOn(workbenchPanels, 'entries').mockReturnValue(
+      entries.map((entry) =>
+        entry.id === 'files'
+          ? {
+              ...entry,
+              component: ({ context }) => {
+                inspect('replacement', context)
+                return <p>Replacement panel</p>
+              },
+            }
+          : entry,
+      ),
+    )
+    unmountWorkbench(host)
+    render(7)
+    openFiles()
+    await vi.waitFor(() => expect(views.has('replacement')).toBe(true))
+    await assertRestricted('replacement')
+  } finally {
+    finishLoad({})
+    finishRead({ unchanged: true, path: other, revision })
+    unmountWorkbench(host)
+    replacement?.mockRestore()
+    reviewView.mockRestore()
+    removeAction()
+    await client.close()
     localStorage.clear()
     document.body.replaceChildren()
   }

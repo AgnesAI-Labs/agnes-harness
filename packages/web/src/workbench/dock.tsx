@@ -1,10 +1,5 @@
-import {
-  pluginSession,
-  type UiExtensionContext,
-  workbenchNavigation,
-  workbenchPanels,
-} from '@agnes/web-client'
-import type { WorkbenchContext } from '@agnes/web-conversation/workbench'
+import { type UiExtensionContext, workbenchNavigation, workbenchPanels } from '@agnes/web-client'
+import { type WorkbenchContext, workbenchSessionView } from '@agnes/web-conversation/workbench'
 import {
   Button,
   createRegionRenderer,
@@ -714,7 +709,9 @@ function SessionDock({
  */
 function panelContext(context: UiExtensionContext): UiExtensionContext {
   const data = context.data as WorkbenchContext | undefined
-  return data?.session ? { ...context, data: { ...data, session: pluginSession(data.session) } } : context
+  return data?.session
+    ? { ...context, data: { ...data, session: workbenchSessionView(data.session) } }
+    : context
 }
 const workbenchRenderers = new WeakMap<HTMLElement, RegionRenderer>()
 const pendingUnmounts = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>()

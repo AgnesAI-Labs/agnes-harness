@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { access, copyFile, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
@@ -6,10 +7,22 @@ import { WORKSPACE_SECRET_DIRS } from '@agnes/protocol'
 import type { Page, TestInfo } from '@playwright/test'
 import { expect, test } from './fixtures.js'
 import { accessible, screen, settled, translated } from './quality.js'
+import type { Runtime } from './runtime.js'
 import { toolResult } from './sdk.js'
 import { verifyOffPageStartup } from './startup-session.js'
 import { sandboxedSession } from './test/sandbox.js'
 import { chooseWorkspace, fresh, openGoal, turn, workbenchTab } from './ui.js'
+
+async function openWorkbench(page: Page, runtime: Runtime) {
+  await page.addInitScript(() => {
+    if (location.protocol !== 'http:') return
+    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
+    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
+  })
+  await page.goto(runtime.url)
+  await chooseWorkspace(page, runtime)
+  await fresh(page)
+}
 
 // Every gate validates the locale/theme/viewport matrix; the private report is an optional copy.
 async function workbenchScreen(page: Page, info: TestInfo, name: string, folder?: string) {
@@ -40,14 +53,7 @@ test('workspace dock previews and mentions a file that the agent reads', async (
         (error) => (error ? reject(error) : done()),
       )
     })
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
+  await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for workspace review')
   await composer.press('Enter')
@@ -195,18 +201,14 @@ test('workspace dock previews and mentions a file that the agent reads', async (
 
 test('file tabs open, switch, survive a reload and close to their neighbour', async ({ page, runtime }) => {
   test.setTimeout(180_000)
-  // The extra files are written directly: the transcript of the screenshot test above stays unchanged.
-  await writeFile(join(runtime.workspace, 'notes.md'), 'Second tab\n')
+  const notes = 'notes.md'
+  const notesPath = join(runtime.workspace, notes)
+  const original = 'Second tab\n'
+  const edited = 'Edited tab\n' // Same byte length as the original.
+  await writeFile(notesPath, original)
   for (const name of ['alpha.md', 'beta.md', 'gamma.md'])
     await writeFile(join(runtime.workspace, name), `Content of ${name}\n`)
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
+  await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for file tabs')
   await composer.press('Enter')
@@ -217,31 +219,84 @@ test('file tabs open, switch, survive a reload and close to their neighbour', as
   await page.getByTestId('workbench-right-toggle').click()
   await workbenchTab(page, 'files')
   const files = page.getByTestId('files-panel')
-  // The tree row and the tab both carry data-path, so the row is named by its own test id.
+  const preview = page.getByTestId('file-preview')
   const row = (path: string) => files.locator(`[data-testid="workspace-file"][data-path="${path}"]`)
+  const tab = (path: string) => files.locator(`[data-testid="file-tab"][data-path="${path}"]`)
   await row('report.md').click()
-  await expect(page.getByTestId('file-preview')).toContainText('Synthetic delivery')
-  await row('notes.md').click()
+  await expect(preview).toContainText('Synthetic delivery')
+  await row(notes).click()
   await expect(page.getByTestId('file-tab')).toHaveCount(2)
-  await expect(page.getByTestId('file-preview')).toContainText('Second tab')
+  await expect(preview).toContainText(original.trim())
   // The tree highlight follows the active tab, not the last click.
-  await expect(row('notes.md')).toHaveAttribute('aria-pressed', 'true')
+  await expect(row(notes)).toHaveAttribute('aria-pressed', 'true')
   await expect(row('report.md')).toHaveAttribute('aria-pressed', 'false')
-  await files
-    .locator('[data-testid="file-tab"][data-path="report.md"] [data-testid="file-tab-select"]')
-    .click()
-  await expect(page.getByTestId('file-preview')).toContainText('Synthetic delivery')
-  // The open list is per session and survives a reload; the file content is not stored.
+  await tab('report.md').getByTestId('file-tab-select').click()
+  await expect(preview).toContainText('Synthetic delivery')
+  await tab(notes).getByTestId('file-tab-select').click()
+  await expect(preview).toContainText(original.trim())
+
+  const sessionId = new URL(page.url()).searchParams.get('session')
+  if (!sessionId) throw new Error('The session URL must identify the workspace session')
+  const read = '_agnes/v1/session.workspace.read'
+  const conditional = `${read}IfChanged`
+  const reads: { method: string; revision: string | undefined; result?: unknown }[] = []
+  page.on('websocket', (socket) => {
+    const pending = new Map<number | string, (typeof reads)[number]>()
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const { id, method, params } = JSON.parse(payload) as {
+        id?: number | string
+        method?: string
+        params?: { path?: string; sessionId?: string; revision?: string }
+      }
+      if (id === undefined || (method !== read && method !== conditional)) return
+      if (params?.path !== notes || params.sessionId !== sessionId) return
+      const request = { method, revision: params.revision }
+      reads.push(request)
+      pending.set(id, request)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string') return
+      const { id, result } = JSON.parse(payload) as { id?: number | string; result?: unknown }
+      if (id === undefined) return
+      const request = pending.get(id)
+      if (!request) return
+      pending.delete(id)
+      request.result = result
+    })
+  })
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+  const expectedFile = (text: string) => ({
+    path: notes,
+    text,
+    binary: false,
+    truncated: false,
+    revision: sha256(text),
+  })
+  const { revision } = expectedFile(original)
+  // Reload with a live worker so initialize can negotiate conditional reads on the new connection.
   await page.reload()
   await expect(page.getByTestId('file-tab')).toHaveCount(2)
-  await expect(page.getByTestId('file-preview')).toContainText('Synthetic delivery')
+  await expect.poll(() => reads[0]).toMatchObject({ method: read, result: expectedFile(original) })
+  await expect(preview).toContainText(original.trim())
+  const refresh = page.getByRole('button', { name: 'Refresh workspace files', exact: true })
+  for (const unchanged of [true, false]) {
+    if (!unchanged) await writeFile(notesPath, edited)
+    const index = reads.length
+    await refresh.click()
+    const result = unchanged
+      ? { unchanged, path: notes, revision }
+      : { unchanged, file: expect.objectContaining(expectedFile(edited)) }
+    await expect.poll(() => reads[index]).toEqual({ method: conditional, revision, result })
+    await expect(preview.filter({ hasText: (unchanged ? original : edited).trim() })).toBeVisible()
+  }
   // Closing the active tab activates its right neighbour.
-  await files
-    .locator('[data-testid="file-tab"][data-path="report.md"] [data-testid="file-tab-close"]')
-    .click()
+  await tab('report.md').getByTestId('file-tab-select').click()
+  await expect(preview).toContainText('Synthetic delivery')
+  await tab('report.md').getByTestId('file-tab-close').click()
   await expect(page.getByTestId('file-tab')).toHaveCount(1)
-  await expect(page.getByTestId('file-preview')).toContainText('Second tab')
-  await files.locator('[data-testid="file-tab"][data-path="notes.md"] [data-testid="file-tab-close"]').click()
+  await expect(preview).toContainText(edited.trim())
+  await tab(notes).getByTestId('file-tab-close').click()
   await expect(page.getByTestId('file-tab')).toHaveCount(0)
   await expect(page.getByTestId('file-pane')).toHaveCount(0)
   // At phone width the strip scrolls inside the dock; the page itself never scrolls sideways.
@@ -278,14 +333,7 @@ test('session terminal survives UI detachment, follows agent output and honors p
     join(runtime.workspace, '.git', 'wb1-synthetic-metadata'),
     ...WORKSPACE_SECRET_DIRS.map((path) => join(runtime.workspace, path, 'wb1-synthetic-secret')),
   ]
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
+  await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for terminal review')
   await composer.press('Enter')
@@ -547,14 +595,7 @@ test('goal panel follows durable progress and shares authorized human controls',
   runtime,
 }, info) => {
   test.setTimeout(300_000)
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
+  await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for goal review')
   await composer.press('Enter')
@@ -647,14 +688,7 @@ test('changed files review follows confirmed agent effects and preserves current
   runtime,
 }, info) => {
   test.setTimeout(300_000)
-  await page.addInitScript(() => {
-    if (location.protocol !== 'http:') return
-    if (!localStorage.getItem('agnes-locale')) localStorage.setItem('agnes-locale', 'en')
-    if (!localStorage.getItem('agnes-theme')) localStorage.setItem('agnes-theme', 'light')
-  })
-  await page.goto(runtime.url)
-  await chooseWorkspace(page, runtime)
-  await fresh(page)
+  await openWorkbench(page, runtime)
   const composer = page.getByRole('textbox', { name: 'Task content', exact: true })
   await composer.fill('Create a session for confirmed file review')
   await composer.press('Enter')

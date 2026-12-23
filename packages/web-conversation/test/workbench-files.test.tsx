@@ -1,7 +1,12 @@
 /** @vitest-environment happy-dom */
 import { readFileSync } from 'node:fs'
 import { URL as NodeURL } from 'node:url'
-import type { SessionWorkspaceEntry as Entry } from '@agnes/protocol'
+import {
+  type SessionWorkspaceEntry as Entry,
+  META_KEY,
+  rpcError,
+  type SessionWorkspaceReadResult,
+} from '@agnes/protocol'
 import {
   createClient,
   memoryJournal,
@@ -17,6 +22,7 @@ import type { Window as HappyWindow } from 'happy-dom'
 import { flushSync } from 'react-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReviewFileAction } from '../src/workbench/changes-panel.js'
+import { workbenchSessionView } from '../src/workbench/file-read-scope.js'
 import { fileType, formatSize, renderedKind } from '../src/workbench/file-types.js'
 import {
   FILE_TABS_KEY,
@@ -1106,6 +1112,634 @@ it.each(['source', 'preview'] as const)(
     else expect(q(selector)?.textContent).toContain('Changed')
   },
 )
+
+describe('conditional file previews', () => {
+  const readMethod = '_agnes/v1/session.workspace.read'
+  const conditionalMethod = '_agnes/v1/session.workspace.readIfChanged'
+  const cancelMethod = '_agnes/v1/session.read.cancel'
+  const path = 'story.md'
+  const revision = 'a'.repeat(64)
+  const fileInfo = {
+    path,
+    revision,
+    observedAt: '2026-10-14T09:05:00Z',
+    size: 0,
+    binary: false,
+    truncated: false,
+  }
+  const file: SessionWorkspaceReadResult = { ...fileInfo, text: '' }
+  const unchanged = { unchanged: true, path, revision }
+  const meta = () => q('[data-testid="file-meta"] time')
+  const preview = () => q('[data-testid="file-preview"]')
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: unknown) => void
+    const promise = new Promise<T>((onResolve, onReject) => {
+      resolve = onResolve
+      reject = onReject
+    })
+    return { promise, resolve, reject }
+  }
+
+  async function setup({ conditional = true, cancellable = true } = {}) {
+    const full = vi.fn<
+      (_params: unknown) => SessionWorkspaceReadResult | Promise<SessionWorkspaceReadResult>
+    >(() => file)
+    const verify = vi.fn<(_params: unknown) => unknown>(() => unchanged)
+    const cancel = vi.fn((_params: unknown) => ({}))
+    let disconnect = () => {}
+    const initialize = vi.fn(() => ({
+      protocolVersion: 1,
+      agentCapabilities: {
+        _meta: {
+          [META_KEY]: {
+            workspaceReadIfChanged: conditional,
+            sessionReadCancellation: cancellable ? ['session.workspace.read'] : [],
+          },
+        },
+      },
+    }))
+    const load = vi.fn<() => unknown>(() => ({}))
+    const attach = vi.fn<() => unknown>(() => ({ generation: 1, lastSeq: 0, resolvedProfileHash: null }))
+    const prompt = vi.fn<() => unknown>(() => ({ stopReason: 'end_turn' }))
+    const handlers = new Map<string, (params: unknown) => unknown>([
+      ['initialize', initialize],
+      ['session/new', () => ({ sessionId: 's' })],
+      ['session/load', load],
+      ['session/prompt', prompt],
+      ['_agnes/v1/session.attach', attach],
+      ['_agnes/v1/session.detach', () => ({})],
+      [readMethod, full],
+      [conditionalMethod, verify],
+      [cancelMethod, cancel],
+      ['_agnes/v1/session.resumePermission', () => ({ receipt: '00000000-0000-4000-8000-000000000000' })],
+    ])
+    const client = createClient({
+      journal: memoryJournal(),
+      reconnect: { baseMs: 1, maxMs: 1, jitter: 0 },
+      transport: {
+        kind: 'inproc',
+        endpoint: {
+          async handle(request) {
+            if (!('method' in request) || !('id' in request)) return
+            const { id, method, params } = request
+            try {
+              const handler = handlers.get(method)
+              if (!handler) throw rpcError('METHOD_NOT_FOUND')
+              const result = await handler(params)
+              return { jsonrpc: '2.0', id, result }
+            } catch (error) {
+              return { jsonrpc: '2.0', id, error: error as ReturnType<typeof rpcError> }
+            }
+          },
+          notifications: {
+            async *[Symbol.asyncIterator]() {
+              await new Promise<void>((resolve) => {
+                disconnect = resolve
+              })
+              yield* []
+            },
+          },
+          async close() {
+            disconnect()
+          },
+        },
+      },
+    })
+    const folderSession = fakeSession()
+    function makeSession(session = new Session(client, 's', '/w')) {
+      vi.spyOn(session, 'workspaceList').mockImplementation(folderSession.workspaceList)
+      vi.spyOn(session, 'workspaceChanges').mockImplementation(folderSession.workspaceChanges)
+      const read = vi.spyOn(session, 'workspaceRead')
+      const readIfChanged = vi.spyOn(session, 'workspaceReadIfChanged')
+      return { session, read, readIfChanged }
+    }
+    const session = await client.session.new({ cwd: '/w' })
+    await session.attach()
+    return {
+      client,
+      full,
+      verify,
+      cancel,
+      initialize,
+      load,
+      attach,
+      prompt,
+      drop: () => disconnect(),
+      makeSession,
+      ...makeSession(session),
+    }
+  }
+
+  function show(session: Session, headerId = '') {
+    const context = mount(session, {}, headerId)
+    return (upto: number, next = session, root = '/w') =>
+      act(async () =>
+        renderRegion(
+          host,
+          <FilesPanel
+            headerId={headerId}
+            context={{
+              ...context,
+              data: {
+                ...context.data,
+                session: next,
+                timeline: { upto },
+                workspace: { name: 'Work', path: root },
+              },
+            }}
+          />,
+        ),
+      )
+  }
+
+  async function select(filePath = path) {
+    await vi.waitFor(() => expect(q(`[data-path="${filePath}"]`)).not.toBeNull())
+    await act(async () => click(`[data-path="${filePath}"]`))
+  }
+
+  it('revalidates empty text on refresh and uses the complete changed result for an equal-length edit', async () => {
+    const { client, session, full, verify, initialize } = await setup()
+    const headerId = 'conditional-preview-header'
+    host.id = headerId
+    try {
+      const update = show(session, headerId)
+      await select()
+      const original = preview()
+      expect(original?.textContent).toBe('')
+      await act(async () => click('[aria-label="Refresh workspace files"]'))
+      expect(verify).toHaveBeenLastCalledWith({ sessionId: 's', path, revision })
+      expect(full).toHaveBeenCalledTimes(1)
+      expect(preview()).toBe(original)
+
+      const before = { ...file, text: 'one', size: 3, revision: 'b'.repeat(64) }
+      const after = { ...before, text: 'two', revision: 'c'.repeat(64), observedAt: '2026-10-14T09:06:00Z' }
+      verify.mockReturnValueOnce({ unchanged: false, file: before })
+      await update(1)
+      expect(preview()?.textContent).toBe('one')
+      verify.mockReturnValueOnce({ unchanged: false, file: after })
+      await update(2)
+      expect(verify).toHaveBeenLastCalledWith({ sessionId: 's', path, revision: before.revision })
+      expect(preview()?.textContent).toBe('two')
+      expect(meta()?.getAttribute('datetime')).toBe(after.observedAt)
+      expect(initialize).toHaveBeenCalledTimes(1)
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('uses the SDK legacy full result and waits for a dispatched read to drain after tab change', async () => {
+    const { client, session, full, verify, readIfChanged, cancel } = await setup({
+      conditional: false,
+      cancellable: false,
+    })
+    try {
+      const update = show(session)
+      await select()
+      let release!: () => void
+      const response = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      await full.withImplementation(
+        (params) =>
+          (params as { path: string }).path === path
+            ? response.then(() => file)
+            : {
+                ...file,
+                path: 'main.ts',
+                text: 'Other',
+                size: 5,
+              },
+        async () => {
+          await update(1)
+          const [, , options] = readIfChanged.mock.lastCall ?? []
+          const request = readIfChanged.mock.results[0]?.value
+          expect(options?.signal?.aborted).toBe(false)
+          expect(verify).not.toHaveBeenCalled()
+          const settled = vi.fn()
+          void request?.then(settled)
+          await select('main.ts')
+          expect(options?.signal?.aborted).toBe(true)
+          expect(settled).not.toHaveBeenCalled()
+          expect(cancel).not.toHaveBeenCalled()
+          release()
+          await act(async () => {
+            await request
+          })
+          expect(settled).toHaveBeenCalledWith({ unchanged: false, file })
+          expect(preview()?.textContent).toBe('Other')
+        },
+      )
+    } finally {
+      await client.close()
+    }
+  })
+
+  it.each([
+    { label: 'weak revision', file: { ...file, revision: 'weak:0:0' } },
+    { label: 'uppercase digest', file: { ...file, revision: 'A'.repeat(64) } },
+    { label: 'truncated text', file: { ...file, truncated: true } },
+    { label: 'binary file', file: { ...file, binary: true } },
+    { label: 'a different path', file: { ...file, path: `src/${path}` } },
+    { label: 'a missing body', file: fileInfo },
+  ] satisfies { label: string; file: SessionWorkspaceReadResult }[])(
+    'uses a full read with $label',
+    async ({ file: initial }) => {
+      const { client, session, full, readIfChanged } = await setup()
+      try {
+        full.mockReturnValueOnce(initial)
+        const update = show(session)
+        await select()
+        if (!('text' in initial)) expect(q('[data-testid="file-read-error"]')).not.toBeNull()
+        else expect(meta()).not.toBeNull()
+        full.mockReturnValueOnce({ ...file, text: 'Full', size: 4 })
+        await update(1)
+        expect(readIfChanged).not.toHaveBeenCalled()
+        expect(preview()?.textContent).toBe('Full')
+      } finally {
+        await client.close()
+      }
+    },
+  )
+
+  it.each([
+    'from an older SDK',
+    'from the permission facade',
+    'from the plugin adapter',
+    'from a rewrapped proxy',
+  ])('reads full text %s', async (mode) => {
+    const { client, session, makeSession, full, verify } = await setup()
+    try {
+      let selected = session
+      if (mode === 'from the permission facade') {
+        selected = await client.session.load('s', { cwd: '/w', permission: 'read-only' })
+        const subscription = client.sessions.get('s')
+        if (!subscription) throw new Error('Missing SDK subscription for the permission facade')
+        makeSession(subscription)
+        expect(selected.client).toBeUndefined()
+      } else if (mode === 'from an older SDK') {
+        Object.defineProperty(session, 'workspaceReadIfChanged', { value: undefined })
+      }
+      const view =
+        mode === 'from the plugin adapter'
+          ? pluginSession(selected)
+          : mode === 'from a rewrapped proxy'
+            ? workbenchSessionView(workbenchSessionView(selected))
+            : workbenchSessionView(selected)
+      const update = show(view)
+      await select()
+      full.mockReturnValueOnce({ ...file, text: 'Full', size: 4 })
+      await update(1)
+      expect(verify).not.toHaveBeenCalled()
+      expect(preview()?.textContent).toBe('Full')
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('observes the first SDK binding through a Dock view created before attach', async () => {
+    const { client, makeSession, full, verify } = await setup()
+    const { session } = makeSession()
+    try {
+      const update = show(workbenchSessionView(session))
+      full.mockReturnValueOnce({ ...file, text: 'Before attach', size: 13 })
+      await select()
+      expect(preview()?.textContent).toBe('Before attach')
+
+      await act(async () => session.attach())
+      expect(preview()).toBeNull()
+      expect(full).toHaveBeenCalledTimes(1)
+      full.mockReturnValueOnce({ ...file, text: 'After attach', size: 12 })
+      await update(1)
+      expect(preview()?.textContent).toBe('After attach')
+      expect(full).toHaveBeenCalledTimes(2)
+      expect(verify).not.toHaveBeenCalled()
+      await update(2)
+      expect(verify).toHaveBeenCalledWith({ sessionId: 's', path, revision })
+      expect(preview()?.textContent).toBe('After attach')
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('does not initialize through a lookalike with a connected client and a strong revision', async () => {
+    const facade = fakeSession({ read: () => ({ revision }) })
+    const initialize = vi.fn(async () => ({}))
+    const conditional = vi.fn(async () => unchanged)
+    Object.assign(facade, {
+      client: { connectionState: 'connected', initialize },
+      workspaceReadIfChanged: conditional,
+    })
+    const update = show(workbenchSessionView(facade))
+    await select()
+    await update(1)
+    expect(preview()?.textContent).toBe(TEXT[path])
+    expect(facade.workspaceRead).toHaveBeenCalledTimes(2)
+    expect(conditional).not.toHaveBeenCalled()
+    expect(initialize).not.toHaveBeenCalled()
+  })
+
+  it.each(['revoked access', 'a mismatched revision'])(
+    'clears text after %s and ignores a late cancelled verification',
+    async (failure) => {
+      const { client, session, full, verify, cancel, readIfChanged } = await setup()
+      try {
+        full.mockReturnValueOnce({ ...file, text: 'Previous', size: 8 })
+        const update = show(session)
+        await select()
+        let finish!: (value: unknown) => void
+        verify.mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+        )
+        await update(1)
+        const signal = readIfChanged.mock.lastCall?.[2]?.signal
+        expect(preview()?.textContent).toBe('Previous')
+        if (failure === 'revoked access')
+          verify.mockImplementationOnce(() => {
+            throw rpcError('CAPABILITY_DENIED')
+          })
+        else verify.mockReturnValueOnce({ ...unchanged, revision: 'b'.repeat(64) })
+        await update(2)
+        expect(signal?.aborted).toBe(true)
+        expect(cancel).toHaveBeenCalledWith({ sessionId: 's', requestId: expect.any(String) })
+        expect(preview()).toBeNull()
+        expect(q('[data-testid="file-read-error"]')).not.toBeNull()
+        expect(full).toHaveBeenCalledTimes(1)
+        await act(async () => finish(unchanged))
+        expect(preview()).toBeNull()
+        full.mockReturnValueOnce({ ...file, text: 'Restored', size: 8 })
+        await act(async () => click('[data-testid="file-read-retry"]'))
+        expect(preview()?.textContent).toBe('Restored')
+      } finally {
+        await client.close()
+      }
+    },
+  )
+
+  it.each(['settled', 'pending'])(
+    'waits for an explicit trigger after replacing the connection of a %s read',
+    async (state) => {
+      const { client, session, full, verify, initialize, drop } = await setup()
+      try {
+        const update = show(session)
+        full.mockReturnValueOnce({ ...file, text: 'Old connection', size: 14 })
+        await select()
+        expect(preview()?.textContent).toBe('Old connection')
+        let finish = () => {}
+        if (state === 'pending') {
+          verify.mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = () => resolve(unchanged)
+            }),
+          )
+          await update(1)
+          expect(verify).toHaveBeenCalledTimes(1)
+        }
+        expect(initialize).toHaveBeenCalledTimes(1)
+        const disconnected = new Promise<void>((resolve) => client.on('reconnecting', () => resolve()))
+        const recovered = new Promise<void>((resolve) => client.on('reconnected', () => resolve()))
+        await act(async () => {
+          drop()
+          await disconnected
+        })
+        expect(preview()).toBeNull()
+        expect(q('[data-testid="file-read-retry"]')).not.toBeNull()
+        await act(async () => {
+          await recovered
+          finish()
+        })
+        expect(preview()).toBeNull()
+        expect(full).toHaveBeenCalledTimes(1)
+        expect(initialize).toHaveBeenCalledTimes(2)
+        full.mockReturnValueOnce({ ...file, text: 'New connection', size: 14 })
+        if (state === 'pending') await update(2)
+        else await act(async () => click('[data-testid="file-read-retry"]'))
+        expect(full).toHaveBeenCalledTimes(2)
+        expect(preview()?.textContent).toBe('New connection')
+        expect(initialize).toHaveBeenCalledTimes(2)
+      } finally {
+        await client.close()
+      }
+    },
+  )
+
+  it.each(['late success', 'late failure', 'failed restore'])(
+    'clears both tabs during same-object reclaim with %s',
+    async (outcome) => {
+      const { client, session, full, verify, readIfChanged, load, attach, prompt } = await setup()
+      const loading = deferred<object>()
+      const attaching = deferred<object>()
+      const retired = deferred<unknown>()
+      try {
+        const position = { cwd: session.cwd, generation: session.generation, attached: session.attached }
+        const update = show(session)
+        full.mockReturnValueOnce({ ...file, text: 'Old story', size: 9 })
+        await select()
+        full.mockReturnValueOnce({ ...file, path: 'main.ts', text: 'Old main', size: 8 })
+        await select('main.ts')
+        verify.mockReturnValueOnce(retired.promise)
+        await update(1)
+        const signal = readIfChanged.mock.lastCall?.[2]?.signal
+        expect(preview()?.textContent).toBe('Old main')
+        expect(signal?.aborted).toBe(false)
+
+        prompt.mockImplementationOnce(() => {
+          throw rpcError('SESSION_NOT_FOUND', { sessionId: 's' })
+        })
+        let cancelledBeforeLoad = false
+        load.mockImplementationOnce(() => {
+          cancelledBeforeLoad = signal?.aborted === true
+          return loading.promise
+        })
+        attach.mockReturnValueOnce(attaching.promise)
+        const recovering = session.prompt('After reclaim').catch((error: unknown) => error)
+        await act(async () => vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1)))
+        expect(session).toMatchObject(position)
+        expect(cancelledBeforeLoad).toBe(true)
+        expect(preview()).toBeNull()
+        expect(qa('[data-testid="file-tab"]')).toHaveLength(2)
+        await update(2)
+        expect(full).toHaveBeenCalledTimes(2)
+        expect(verify).toHaveBeenCalledTimes(1)
+
+        if (outcome === 'failed restore') {
+          await act(async () => {
+            loading.reject(rpcError('CAPABILITY_DENIED'))
+            expect(await recovering).toBeInstanceOf(Error)
+          })
+          await act(async () => click('[data-testid="file-read-retry"]'))
+          expect(full).toHaveBeenCalledTimes(2)
+        } else {
+          await act(async () => {
+            loading.resolve({})
+            await vi.waitFor(() => expect(attach).toHaveBeenCalledTimes(2))
+          })
+          await update(3)
+          expect(full).toHaveBeenCalledTimes(2)
+          await act(async () => {
+            attaching.resolve({ generation: position.generation, lastSeq: 0, resolvedProfileHash: null })
+            expect(await recovering).toMatchObject({ stopReason: 'end_turn' })
+          })
+          expect(client.sessions.get('s')).toBe(session)
+          expect(session).toMatchObject(position)
+          expect(preview()).toBeNull()
+          expect(full).toHaveBeenCalledTimes(2)
+          full.mockReturnValueOnce({ ...file, text: 'New story', size: 9 })
+          await act(async () =>
+            click(`[data-testid="file-tab"][data-path="${path}"] [data-testid="file-tab-select"]`),
+          )
+          expect(full).toHaveBeenLastCalledWith({ sessionId: 's', path })
+          expect(preview()?.textContent).toBe('New story')
+        }
+        await act(async () => {
+          if (outcome === 'late success')
+            retired.resolve({
+              unchanged: false,
+              file: { ...file, path: 'main.ts', text: 'Late main', size: 9 },
+            })
+          else retired.reject(rpcError('CAPABILITY_DENIED'))
+        })
+        expect(preview()?.textContent).toBe(outcome === 'failed restore' ? undefined : 'New story')
+        expect(verify).toHaveBeenCalledTimes(1)
+      } finally {
+        loading.resolve({})
+        attaching.resolve({ generation: 1, lastSeq: 0, resolvedProfileHash: null })
+        retired.resolve(unchanged)
+        await client.close()
+      }
+    },
+  )
+
+  it('clears previews on detach and close without refreshing on reattach', async () => {
+    const { client, session, full, verify } = await setup()
+    try {
+      const update = show(session)
+      full.mockReturnValueOnce({ ...file, text: 'Before detach', size: 13 })
+      await select()
+      await act(async () => session.detach())
+      expect(preview()).toBeNull()
+      await update(1)
+      expect(full).toHaveBeenCalledTimes(1)
+      await act(async () => session.attach())
+      expect(preview()).toBeNull()
+      expect(full).toHaveBeenCalledTimes(1)
+      full.mockReturnValueOnce({ ...file, text: 'After attach', size: 12 })
+      await update(2)
+      expect(preview()?.textContent).toBe('After attach')
+      await act(async () => session.onClosed())
+      expect(preview()).toBeNull()
+      await update(3)
+      expect(preview()).toBeNull()
+      expect(full).toHaveBeenCalledTimes(2)
+      expect(verify).not.toHaveBeenCalled()
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('keeps the remaining panel subscribed when another panel releases its copy', async () => {
+    const { client, session, full, verify } = await setup()
+    const context = {
+      t: createCatalogTranslator(workbenchLocaleCatalog, 'en'),
+      data: { session, disabled: false, mention: vi.fn(), workspace: { name: 'Work', path: '/w' } },
+    }
+    const render = (alsoShowSecond: boolean, upto = 0) =>
+      act(async () =>
+        renderRegion(
+          host,
+          <>
+            <FilesPanel context={{ ...context, data: { ...context.data, timeline: { upto } } }} />
+            {alsoShowSecond && <FilesPanel context={context} />}
+          </>,
+        ),
+      )
+    localStorage.setItem(FILE_TABS_KEY(session.id), JSON.stringify({ tabs: [path], active: path }))
+    try {
+      full.mockReturnValue({ ...file, text: 'Before reopen', size: 13 })
+      await render(true)
+      expect(qa('[data-testid="file-preview"]').map((element) => element.textContent)).toEqual([
+        'Before reopen',
+        'Before reopen',
+      ])
+      await render(false)
+      const callsBeforeReopen = full.mock.calls.length
+      await act(async () => expect(await client.session.load(session.id, { cwd: '/w' })).toBe(session))
+      expect(preview()).toBeNull()
+      expect(qa('[data-testid="file-tab"]')).toHaveLength(1)
+      expect(full).toHaveBeenCalledTimes(callsBeforeReopen)
+      expect(verify).not.toHaveBeenCalled()
+      full.mockReturnValueOnce({ ...file, text: 'After reopen', size: 12 })
+      await render(false, 1)
+      expect(preview()?.textContent).toBe('After reopen')
+      expect(full).toHaveBeenCalledTimes(callsBeforeReopen + 1)
+      expect(verify).not.toHaveBeenCalled()
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('only revalidates the active tab and reads a closed tab from scratch when reopened', async () => {
+    const { client, session, full, verify } = await setup()
+    try {
+      const update = show(session)
+      await select()
+      const other = { ...file, path: 'main.ts', revision: 'b'.repeat(64), text: 'Other', size: 5 }
+      full.mockReturnValueOnce(other)
+      verify.mockReturnValueOnce({ unchanged: true, path: other.path, revision: other.revision })
+      await select(other.path)
+      await update(1)
+      expect(verify.mock.calls).toEqual([[{ sessionId: 's', path: other.path, revision: other.revision }]])
+      await act(async () =>
+        click(`[data-testid="file-tab"][data-path="${path}"] [data-testid="file-tab-select"]`),
+      )
+      expect(verify).toHaveBeenLastCalledWith({ sessionId: 's', path, revision })
+      expect(preview()?.textContent).toBe('')
+      verify.mockReturnValueOnce({ unchanged: true, path: other.path, revision: other.revision })
+      await act(async () =>
+        click(`[data-testid="file-tab"][data-path="${path}"] [data-testid="file-tab-close"]`),
+      )
+      expect(preview()?.textContent).toBe('Other')
+      full.mockReturnValueOnce({ ...file, text: 'Reopened', size: 8 })
+      await select()
+      expect(full).toHaveBeenLastCalledWith({ sessionId: 's', path })
+      expect(preview()?.textContent).toBe('Reopened')
+    } finally {
+      await client.close()
+    }
+  })
+
+  it.each(['workspace', 'generation', 'session object'])(
+    'starts with a full read after changing the %s',
+    async (boundary) => {
+      const { client, session, verify, full, makeSession, attach } = await setup()
+      try {
+        const update = show(session)
+        full.mockReturnValueOnce({ ...file, text: 'Old authority', size: 13 })
+        await select()
+        full.mockReturnValueOnce({ ...file, text: 'New authority', size: 13 })
+        if (boundary === 'generation') {
+          attach.mockReturnValueOnce({ generation: 2, lastSeq: 0, resolvedProfileHash: null })
+          await act(async () => session.attach())
+          expect(session.generation).toBe(2)
+          expect(preview()).toBeNull()
+        }
+        await update(
+          1,
+          boundary === 'session object' ? makeSession().session : session,
+          boundary === 'workspace' ? '/other' : '/w',
+        )
+        expect(verify).not.toHaveBeenCalled()
+        expect(full).toHaveBeenCalledTimes(2)
+        expect(preview()?.textContent).toBe('New authority')
+      } finally {
+        await client.close()
+      }
+    },
+  )
+})
 
 it.each(['success', 'failure'])('clears unreadable files and ignores late read %s', async (outcome) => {
   const session = fakeSession()
