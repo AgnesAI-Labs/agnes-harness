@@ -2,6 +2,8 @@ import {
   type AppServerParams,
   type AppServerResult,
   META_KEY,
+  type SessionWorkspaceListBatchParams,
+  type SessionWorkspaceListBatchResult,
   type SessionWorkspaceReadIfChangedResult,
   type SessionWorkspaceReadResult,
 } from '@agnes/protocol'
@@ -14,6 +16,8 @@ import type { RequestOptions } from './rpc.js'
 export const uiOpeningMethod = '_agnes/v1/session.projectUIOpening'
 export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
 export const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
+const workspaceListMethod = '_agnes/v1/session.workspace.list'
+export const workspaceListBatchMethod = '_agnes/v1/session.workspace.listBatch'
 export const workspaceReadMethod = '_agnes/v1/session.workspace.read'
 export const conditionalWorkspaceReadMethod = '_agnes/v1/session.workspace.readIfChanged'
 export const workspaceChangesMethod = '_agnes/v1/session.workspace.changes'
@@ -55,7 +59,7 @@ export type SessionReadBinding = {
 const sessionReadCancellation = Symbol('sessionReadCancellation')
 type SessionReadCallOptions = CallOptions & {
   [sessionReadCancellation]?: {
-    method: WorkspaceReadMethod | ProjectionReadMethod
+    method: WorkspaceReadMethod | ProjectionReadMethod | undefined
     sessionId: string
     binding: SessionReadBinding | undefined
     onDispatch?: () => void
@@ -137,10 +141,40 @@ export function dispatchProjectionRead<M extends ProjectionReadMethod>(
     .finally(() => signal?.removeEventListener('abort', abort))
 }
 
+export function dispatchWorkspaceListBatch(
+  client: Client,
+  params: SessionWorkspaceListBatchParams,
+  binding: SessionReadBinding,
+  signal: AbortSignal,
+  onDispatch: () => void,
+): Promise<SessionWorkspaceListBatchResult> {
+  const options: SessionReadCallOptions = {
+    signal,
+    // The wire request carries each item's ID in params.
+    [sessionReadCancellation]: { method: undefined, sessionId: params.sessionId, binding, onDispatch },
+  }
+  return client.request(workspaceListBatchMethod, params, options)
+}
+
+export function cancelWorkspaceListItem(
+  client: Client,
+  binding: SessionReadBinding,
+  sessionId: string,
+  requestId: string,
+): void {
+  const options: SessionReadCallOptions = {
+    [sessionReadCancellation]: { method: workspaceListMethod, sessionId, binding },
+  }
+  void client
+    .request('_agnes/v1/session.read.cancel', { sessionId, requestId }, options)
+    .catch(() => undefined)
+}
+
 // Keep the handshake advertisement independent of InitializeInfo's public fields.
 const cancellableReads = new WeakMap<InitializeInfo, readonly string[]>()
 const conditionalWorkspaceReads = new WeakSet<InitializeInfo>()
 const workspaceChangeSummaries = new WeakSet<InitializeInfo>()
+const workspaceListBatches = new WeakSet<InitializeInfo>()
 
 export function captureInitializeInfo(result: InitializeResponseBody): InitializeInfo {
   const { agnesVersion, features, platform } = result._meta?.agnes ?? {}
@@ -156,6 +190,7 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
           sessionReadCancellation?: unknown
           workspaceReadIfChanged?: unknown
           workspaceChangeSummary?: unknown
+          workspaceListBatch?: unknown
         }
       }
     | undefined
@@ -165,6 +200,7 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
     cancellableReads.set(info, [...methods])
   if (meta?.workspaceReadIfChanged === true) conditionalWorkspaceReads.add(info)
   if (meta?.workspaceChangeSummary === true) workspaceChangeSummaries.add(info)
+  if (meta?.workspaceListBatch === true) workspaceListBatches.add(info)
   return info
 }
 
@@ -174,6 +210,10 @@ export function supportsConditionalWorkspaceRead(info: InitializeInfo): boolean 
 
 export function supportsWorkspaceChangeSummary(info: InitializeInfo): boolean {
   return workspaceChangeSummaries.has(info)
+}
+
+export function supportsWorkspaceListBatch(info: InitializeInfo): boolean {
+  return workspaceListBatches.has(info) && supportsSessionReadCancellation(info, workspaceListMethod)
 }
 
 export function readSignalFor(options: CallOptions): AbortSignal | undefined {
@@ -209,6 +249,7 @@ export function readRpcOptions(
   read.onDispatch?.()
   if (!options.signal) return rpcOptions
   options.signal.throwIfAborted()
+  if (!read.method) return rpcOptions
   if (!supportsSessionReadCancellation(info, read.method)) {
     // Legacy list, read and changes RPCs hold the in-flight slot until the RPC really settles.
     if (read.method !== '_agnes/v1/session.workspace.browse') delete rpcOptions.signal

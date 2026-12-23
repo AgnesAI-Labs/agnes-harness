@@ -132,9 +132,10 @@ describe('export surface snapshot (规格 §20.5, SDK Task 23)', () => {
     expect(parseComposerSelection({ permission: 'full' })).toEqual({ permission: 'full' })
   })
 
-  it('exposes only a workspace read snapshot and a subscription from the internal subpath', async () => {
+  it('exposes the reviewed workspace read helpers from the internal subpath', async () => {
     expect(Object.keys(await import('@agnes/sdk/workspace-read-scope')).sort()).toEqual([
       'subscribeWorkspaceReadScope',
+      'workspaceListBatch',
       'workspaceReadScope',
     ])
   })
