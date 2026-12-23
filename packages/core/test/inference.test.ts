@@ -1580,6 +1580,144 @@ describe('Inference segment', () => {
   })
 
   it.each([
+    { code: 'RATE_LIMIT', hint: 2499, backoff: 1000, wait: 2499 },
+    { code: 'RATE_LIMIT', hint: 2500, backoff: 1000, wait: 2500 },
+    { code: 'RATE_LIMIT', hint: 2501, backoff: 1000, wait: null },
+    { code: 'RATE_LIMIT', hint: 1000, backoff: 2500, wait: 2500 },
+    { code: 'RATE_LIMIT', hint: 1000, backoff: 2501, wait: null },
+    { code: 'RATE_LIMIT', hint: undefined, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 0, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: -1, backoff: 2501, wait: 2501 },
+    { code: 'RATE_LIMIT', hint: 1000.5, backoff: 2501, wait: 2501 },
+    { code: 'TRANSPORT', hint: 2501, backoff: 1000, wait: 2501 },
+  ] as const)(
+    'settles $code with hint $hint ms and backoff $backoff ms against a 2500 ms model limit',
+    async ({ code, hint, backoff, wait }) => {
+      let now = 1_757_203_200_000
+      const provider = fakeProvider([
+        [
+          sent(),
+          usage(),
+          {
+            type: 'error',
+            reason: 'error',
+            code,
+            message: 'busy',
+            retryable: true,
+            ...(hint === undefined ? {} : { retryAfterMs: hint }),
+          },
+        ],
+        textTurn('retried'),
+      ])
+      const preset = presetDefaults()
+      preset.model.timeoutMs = 2500
+      preset.model.retry.baseDelayMs = backoff
+      const { session, log } = await openSession({ provider, preset, clock: () => now })
+      const signal = new AbortController().signal
+      try {
+        await session.enqueue('next-turn', {
+          actor,
+          content: [{ type: 'text', text: 'go' }],
+          ...(wait === null || wait <= 2500 ? { timeLimitMs: 2501 } : {}),
+        })
+        await session.acceptInput()
+        if (wait === null) {
+          expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
+          expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+            reason: 'error',
+            error: { code: 'RATE_LIMIT', message: 'busy. Retry wait 2501 ms exceeds model timeout 2500 ms' },
+          })
+          expect(provider.calls).toBe(1)
+          expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(1)
+        } else {
+          expect(await session.runInference()).toEqual({ phase: 'inference' })
+          const notBefore = now + wait
+          expect(session.op()?.phase).toMatchObject({
+            kind: 'inference',
+            gen: { status: 'retry_wait', attempt: 1, notBefore: new Date(notBefore).toISOString() },
+          })
+          now = notBefore - 1
+          await session.runInference()
+          expect(provider.calls).toBe(1)
+          now = notBefore
+          await session.runInference()
+          expect(provider.calls).toBe(2)
+          expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(2)
+        }
+        expect(session.pendingEffects()).toEqual([])
+      } finally {
+        await session.close()
+      }
+    },
+  )
+
+  it.each(['resume', 'cancel'] as const)(
+    'can %s a persisted rate-limit wait after reopening',
+    async (mode) => {
+      let now = 1_757_203_200_000
+      const clock = () => now
+      const billed = vi.fn(async () => undefined)
+      const seams = fakeSeams({ billing: { record: billed } })
+      const first = await openSession({
+        provider: fakeProvider([
+          [
+            sent(),
+            usage(),
+            {
+              type: 'error',
+              reason: 'error',
+              code: 'RATE_LIMIT',
+              message: 'busy',
+              retryable: true,
+              retryAfterMs: 2500,
+            },
+          ],
+        ]),
+        clock,
+        seams,
+      })
+      first.session.preset.model.timeoutMs = 2500
+      try {
+        await first.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+        await first.session.acceptInput()
+        expect(await first.session.runInference()).toEqual({ phase: 'inference' })
+      } finally {
+        await first.session.close()
+      }
+
+      const provider = fakeProvider([textTurn('retried')])
+      const { session, log } = await openSession({
+        provider,
+        storage: first.storage,
+        writerRunId: 'replacement',
+        clock,
+        seams,
+      })
+      try {
+        session.preset.model.timeoutMs = 1000
+        await session.resume()
+        now += 2499
+        await session.step()
+        expect(provider.calls).toBe(0)
+        if (mode === 'cancel') await session.abort(actor)
+        now += 1
+        const signal = new AbortController().signal
+        expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+          reason: mode === 'resume' ? 'completed' : 'aborted',
+        })
+        const count = mode === 'resume' ? 1 : 0
+        expect(provider.calls).toBe(count)
+        expect(billed).toHaveBeenCalledTimes(count + 1)
+        expect(await log.scan({ type: 'cost/ledger', limit: 5 })).toHaveLength(count + 1)
+        expect(await log.scan({ type: 'effect/settled', limit: 5 })).toHaveLength(count + 1)
+        expect(session.pendingEffects()).toEqual([])
+      } finally {
+        await session.close()
+      }
+    },
+  )
+
+  it.each([
     ['TIMEOUT', false],
     ['TIMEOUT', true],
     ['TRANSPORT', false],
@@ -2765,31 +2903,34 @@ it('exhausts the empty-output retry budget without claiming completion', async (
   expect((await log.scan({ type: 'cost/ledger', limit: 10 })).length).toBe(2)
 })
 
-it('retains the provider error for a retry delay outside the representable timer horizon', async () => {
-  const provider = fakeProvider([
-    [
-      {
-        type: 'error',
+it.each([Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648, Number.MAX_VALUE])(
+  'retains the provider error for an invalid or unrepresentable retry delay (%s)',
+  async (retryAfterMs) => {
+    const provider = fakeProvider([
+      [
+        {
+          type: 'error',
+          reason: 'error',
+          code: 'RATE_LIMIT',
+          message: 'capacity exhausted',
+          retryable: true,
+          retryAfterMs,
+        },
+      ],
+    ])
+    const { session } = await openSession({ provider })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
         reason: 'error',
-        code: 'RATE_LIMIT',
-        message: 'capacity exhausted',
-        retryable: true,
-        retryAfterMs: Number.MAX_VALUE,
-      },
-    ],
-  ])
-  const { session } = await openSession({ provider })
-  try {
-    await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
-    expect(await session.run({ until: 'turn-end', signal: new AbortController().signal })).toMatchObject({
-      reason: 'error',
-      error: { code: 'RATE_LIMIT' },
-    })
-    expect(provider.calls).toBe(1)
-  } finally {
-    await session.close()
-  }
-})
+        error: { code: 'RATE_LIMIT', message: 'capacity exhausted; retries exhausted after 1 attempts' },
+      })
+      expect(provider.calls).toBe(1)
+    } finally {
+      await session.close()
+    }
+  },
+)
 
 it.each(['primary', 'custom'])(
   'keeps %s context tokens independent of PNG compression and its financial upper bound',

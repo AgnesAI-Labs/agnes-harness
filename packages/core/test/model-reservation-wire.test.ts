@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createProvider, getApiKeyProvider, NullContractStore, PARSER_VERSION, PiAdapter } from '@agnes/ai'
+import {
+  createProvider,
+  getApiKeyProvider,
+  memoryRetryLedger,
+  NullContractStore,
+  PARSER_VERSION,
+  PiAdapter,
+} from '@agnes/ai'
 import { fakeModel } from '@agnes/ai/testkit'
 import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
@@ -18,7 +25,82 @@ import { createSideCallEffectPort } from '../src/orchestrator/side-call-effect-p
 import { executeSideCall } from '../src/orchestrator/side-call-executor.js'
 import { CompactionRunner } from '../src/step/compaction-runner.js'
 import { fixture as structuredSession } from './helpers/context-pipeline.js'
+import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession } from './helpers/open-session.js'
+
+it('settles a primary rate-limit wait beyond the model timeout while preserving the Pi cooldown', async () => {
+  const requests: string[] = []
+  const server = createServer((req, res) => {
+    req.resume()
+    requests.push(req.url ?? '')
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '20' })
+    res.end(JSON.stringify({ error: { message: 'Rate limit exceeded', type: 'rate_limit_exceeded' } }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no loopback listener')
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`
+    const ledger = memoryRetryLedger()
+    const physical = createProvider({
+      adapters: [
+        new PiAdapter({
+          manualRoutes: [
+            {
+              route: 'default',
+              api: 'openai-completions',
+              baseUrl,
+              credentialRef: 'secret://fixture/model',
+              models: [fakeModel({ id: 'm', route: 'default', baseUrl })],
+            },
+          ],
+          ledger,
+          // Leave the retry decision to Core while keeping the HTTP adapter's cooldown.
+          maxRetries: 0,
+        }),
+      ],
+      routes: { primary: { route: 'default', model: 'm' } },
+      contract: new NullContractStore(),
+      secrets: () => 'fixture',
+      clock: Date.now,
+    })
+    const preset = presetDefaults()
+    preset.model.timeoutMs = 5000
+    const billed = vi.fn(async () => undefined)
+    const { session, log } = await openSession({
+      provider: physical,
+      preset,
+      contract: { contract_id: null, parser_version: PARSER_VERSION },
+      seams: fakeSeams({ billing: { record: billed } }),
+    })
+    try {
+      await session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'go' }] })
+      await session.acceptInput()
+      const started = Date.now()
+      expect(await session.runInference()).toEqual({ phase: 'failure_drain' })
+      const signal = new AbortController().signal
+      expect(await session.run({ until: 'turn-end', signal })).toMatchObject({
+        reason: 'error',
+        error: { code: 'RATE_LIMIT', message: expect.stringContaining('exceeds model timeout 5000 ms') },
+      })
+      expect(requests).toEqual(['/v1/chat/completions'])
+      expect(ledger.read(`${session.key}\0default\0m`)?.resumeAt).toBeGreaterThanOrEqual(started + 20_000)
+      expect(billed).toHaveBeenCalledTimes(1)
+      const costs = await log.scan({ type: 'cost/ledger', limit: 5 })
+      expect(costs).toHaveLength(1)
+      expect(costs[0]?.data).toMatchObject({
+        interrupted: true,
+        response: { status: 429, headers: { 'retry-after': '20' } },
+      })
+      expect(await log.scan({ type: 'effect/settled', limit: 5 })).toHaveLength(1)
+      expect(session.pendingEffects()).toEqual([])
+    } finally {
+      await session.close()
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
 
 const png = {
   type: 'image' as const,
