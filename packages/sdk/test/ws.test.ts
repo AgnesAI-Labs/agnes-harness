@@ -1,6 +1,6 @@
 import { getEventListeners, once } from 'node:events'
 import { createServer } from 'node:http'
-import { MAX_FRAME_BYTES, META_KEY, rpcError } from '@agnes/protocol'
+import { MAX_FRAME_BYTES, META_KEY, rpcError, type SessionWorkspaceChangesResult } from '@agnes/protocol'
 import { afterEach, expect, it } from 'vitest'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { ProtocolViolation, TransportClosed } from '../src/errors.js'
@@ -36,6 +36,7 @@ const listMethod = '_agnes/v1/session.workspace.list'
 const readMethod = '_agnes/v1/session.workspace.read'
 const conditionalReadMethod = '_agnes/v1/session.workspace.readIfChanged'
 const changesMethod = '_agnes/v1/session.workspace.changes'
+const summaryMethod = '_agnes/v1/session.workspace.changeSummary'
 const cancelReadMethod = '_agnes/v1/session.read.cancel'
 const browseResult = {
   path: '',
@@ -73,7 +74,11 @@ const changesResult = {
 const changesCapability = ['session.workspace.browse', 'session.workspace.changes']
 const changesDenied = rpcError('CAPABILITY_DENIED', { sessionId: 's' })
 
-async function changesServer(advertised: unknown, reconnected: unknown = advertised) {
+async function changesServer(
+  advertised: unknown,
+  reconnected: unknown = advertised,
+  summaryOffer?: { initial: unknown; reconnected?: unknown; holdReattach?: boolean },
+) {
   const { wss, url } = await server()
   const reads: Array<{
     connection: number
@@ -83,6 +88,10 @@ async function changesServer(advertised: unknown, reconnected: unknown = adverti
   const cancellations: JsonRpcRequest[] = []
   let connections = 0
   let active!: WebSocket
+  let resumeAttach!: () => void
+  const pausedAttach = new Promise<void>((resolve) => {
+    resumeAttach = resolve
+  })
   wss.on('connection', (socket) => {
     active = socket
     const connection = ++connections
@@ -96,16 +105,25 @@ async function changesServer(advertised: unknown, reconnected: unknown = adverti
               protocolVersion: 1,
               agentCapabilities: {
                 _meta: {
-                  [META_KEY]: { sessionReadCancellation: connection === 1 ? advertised : reconnected },
+                  [META_KEY]: {
+                    sessionReadCancellation: connection === 1 ? advertised : reconnected,
+                    workspaceChangeSummary:
+                      connection === 1 ? summaryOffer?.initial : summaryOffer?.reconnected,
+                  },
                 },
               },
             },
           })
           break
         case '_agnes/v1/session.attach':
-          answer({ result: { generation: connection, lastSeq: 0, resolvedProfileHash: null } })
+          if (connection > 1 && summaryOffer?.holdReattach)
+            void pausedAttach.then(() =>
+              answer({ result: { generation: 1, lastSeq: 0, resolvedProfileHash: null } }),
+            )
+          else answer({ result: { generation: connection, lastSeq: 0, resolvedProfileHash: null } })
           break
         case changesMethod:
+        case summaryMethod:
           reads.push({ connection, request, answer })
           break
         case cancelReadMethod:
@@ -146,12 +164,434 @@ async function changesServer(advertised: unknown, reconnected: unknown = adverti
     return barrier()
   }
   const drop = () => active.terminate()
-  return { client, session, reads, cancellations, barrier, advance, drop }
+  return { client, session, reads, cancellations, barrier, advance, drop, resumeAttach }
 }
 
 function changesReadId(request: JsonRpcRequest | undefined) {
   return (request?._meta?.[META_KEY] as { readRequestId?: string } | undefined)?.readRequestId
 }
+
+const emptyCount = { mode: 'count', count: 0, truncated: false, unrecorded: true }
+const emptyMarks = { ...emptyCount, mode: 'marks', files: [] }
+const fullChanges = {
+  ...changesResult,
+  scope: 'session',
+  fromSeq: 1,
+  toSeq: 4,
+  truncated: true,
+  files: [
+    {
+      path: 'A',
+      kind: 'modified',
+      basis: 'session',
+      added: 0,
+      removed: 0,
+      diffStatus: 'available',
+      freshness: 'current',
+      afterRevision: changesResult.revision,
+      currentRevision: changesResult.revision,
+      effects: [
+        {
+          callSeq: 2,
+          receiptSeq: 3,
+          resultSeq: 4,
+          toolUseId: 'write-a',
+          tool: 'write',
+          turn: 1,
+          observedAt: changesResult.observedAt,
+          decisionId: 'decision-a',
+          enforcement: 'full',
+        },
+      ],
+    },
+  ],
+} satisfies SessionWorkspaceChangesResult
+const fullMarks = {
+  mode: 'marks',
+  count: 1,
+  truncated: true,
+  unrecorded: false,
+  files: [{ path: 'A', kind: 'modified', added: 0, removed: 0 }],
+}
+
+it.each([
+  { offer: undefined, cancellation: changesCapability, compact: false, tagged: true },
+  { offer: 'true', cancellation: changesCapability, compact: false, tagged: true },
+  { offer: true, cancellation: [summaryMethod.slice('_agnes/v1/'.length)], compact: true, tagged: false },
+  { offer: true, cancellation: changesCapability, compact: true, tagged: true },
+])('selects workspace summary and cancellation independently ($offer, $cancellation)', async (config) => {
+  const { client, session, reads, barrier } = await changesServer(config.cancellation, undefined, {
+    initial: config.offer,
+  })
+  const info = await client.initialize()
+  const metadata = info.capabilities._meta as { [META_KEY]: Record<string, unknown> }
+  metadata[META_KEY].workspaceChangeSummary = !config.compact
+  metadata[META_KEY].sessionReadCancellation = config.tagged ? [] : changesCapability
+  const result = session.workspaceChangeSummary('marks', { signal: new AbortController().signal })
+  await barrier()
+  expect(reads.map(({ request }) => [request.method, request.params, changesReadId(request)])).toEqual([
+    config.compact
+      ? [summaryMethod, { sessionId: 's', mode: 'marks' }, config.tagged ? expect.any(String) : undefined]
+      : [changesMethod, { sessionId: 's', scope: 'session' }, config.tagged ? expect.any(String) : undefined],
+  ])
+  reads[0]?.answer({
+    result: config.compact ? emptyMarks : { ...changesResult, fromSeq: 1, unrecorded: true },
+  })
+  await expect(result).resolves.toEqual(emptyMarks)
+})
+
+it('shares unfiltered full results while keeping filtered detail and projections separate', async () => {
+  const { client, session, reads, barrier } = await changesServer(changesCapability, undefined, {
+    initial: true,
+  })
+  const details = [session.workspaceChanges({ path: 'A' }), session.workspaceChanges({ scope: 'turn' })]
+  details.push(session.workspaceChanges({ expectedRevision: 'r' }))
+  await barrier()
+  const full = session.workspaceChanges({ scope: 'session' })
+  const equivalent = session.workspaceChanges()
+  const marks = session.workspaceChangeSummary('marks')
+  const otherMarks = session.workspaceChangeSummary('marks')
+  const count = session.workspaceChangeSummary('count')
+  const toJSON = () => {
+    throw new Error('invalid input serialized')
+  }
+  await expect(session.workspaceChanges({ path: { toJSON } } as never)).rejects.toBeInstanceOf(
+    ProtocolViolation,
+  )
+  await expect(session.workspaceChangeSummary('wrong' as never)).rejects.toBeInstanceOf(ProtocolViolation)
+  await barrier()
+  expect(reads.map(({ request }) => [request.method, request.params])).toEqual([
+    [changesMethod, { sessionId: 's', path: 'A' }],
+    [changesMethod, { sessionId: 's', scope: 'turn' }],
+    [changesMethod, { sessionId: 's', expectedRevision: 'r' }],
+    [changesMethod, { sessionId: 's', scope: 'session' }],
+  ])
+  const selected = {
+    ...fullChanges,
+    selected: { ...fullChanges.files[0], beforeRevision: changesResult.revision, diff: '+updated\n' },
+  }
+  reads[0]?.answer({ result: selected })
+  for (const read of reads.slice(1)) read.answer({ result: fullChanges })
+  const [list, twin, projected, projectedTwin] = await Promise.all([full, equivalent, marks, otherMarks])
+  expect(list).toEqual(fullChanges)
+  expect(twin.files).not.toBe(list.files)
+  expect(projected).toEqual(fullMarks)
+  expect(projectedTwin).not.toBe(projected)
+  if (projected.mode === 'marks') projected.files.splice(0)
+  expect(projectedTwin).toEqual(fullMarks)
+  expect(list).toEqual(fullChanges)
+  await expect(count).resolves.toEqual({ ...emptyCount, count: 1, truncated: true, unrecorded: false })
+  await expect(Promise.all(details)).resolves.toEqual([selected, fullChanges, fullChanges])
+  const otherHandle = new Session(client, session.id)
+  await otherHandle.attach()
+  const next = session.workspaceChangeSummary('marks')
+  const independent = otherHandle.workspaceChangeSummary('count')
+  await barrier()
+  expect(reads.slice(4).map(({ request }) => [request.method, request.params])).toEqual([
+    [summaryMethod, { sessionId: 's', mode: 'marks' }],
+    [summaryMethod, { sessionId: 's', mode: 'count' }],
+  ])
+  reads[4]?.answer({ result: fullMarks })
+  reads[5]?.answer({ result: emptyCount })
+  await expect(next).resolves.toEqual(fullMarks)
+  await expect(independent).resolves.toEqual(emptyCount)
+})
+
+it('keeps one newer marks flight for both modes when the older count drains', async () => {
+  const { session, reads, cancellations, barrier, advance } = await changesServer(undefined, undefined, {
+    initial: true,
+  })
+  const controller = new AbortController()
+  const reason = new Error('selection changed')
+  const old = expect(session.workspaceChangeSummary('count', { signal: controller.signal })).rejects.toBe(
+    reason,
+  )
+  await barrier()
+  await advance()
+  const count = session.workspaceChangeSummary('count')
+  const marks = session.workspaceChangeSummary('marks')
+  controller.abort(reason)
+  await old
+  await barrier()
+  expect(reads.map(({ request }) => request.params)).toEqual([{ sessionId: 's', mode: 'count' }])
+  reads[0]?.answer({ result: emptyCount })
+  await barrier()
+  expect(reads.map(({ request }) => request.params)).toEqual([
+    { sessionId: 's', mode: 'count' },
+    { sessionId: 's', mode: 'marks' },
+  ])
+  reads[1]?.answer({ result: fullMarks })
+  await expect(marks).resolves.toEqual(fullMarks)
+  await expect(count).resolves.toEqual({ ...emptyCount, count: 1, truncated: true, unrecorded: false })
+  expect(cancellations).toEqual([])
+})
+
+it('keeps reads independent until reattachment and accepts their same-connection replies', async () => {
+  const { client, session, reads, barrier, drop, resumeAttach } = await changesServer(undefined, undefined, {
+    initial: true,
+    reconnected: true,
+    holdReattach: true,
+  })
+  const disconnected = new Promise((resolve) => client.on('reconnecting', resolve))
+  const reattached = new Promise((resolve) => client.on('reconnected', resolve))
+  drop()
+  await disconnected
+  await client.initialize()
+  const result = expect(
+    Promise.all([session.workspaceChangeSummary('count'), session.workspaceChangeSummary('marks')]),
+  ).resolves.toEqual([emptyCount, emptyMarks])
+  await barrier()
+  expect(reads.map(({ connection, request }) => [connection, request.params])).toEqual([
+    [2, { sessionId: 's', mode: 'count' }],
+    [2, { sessionId: 's', mode: 'marks' }],
+  ])
+  resumeAttach()
+  await reattached
+  reads[0]?.answer({ result: emptyCount })
+  reads[1]?.answer({ result: emptyMarks })
+  await result
+})
+
+it.each([
+  { offer: true, result: emptyCount },
+  { offer: true, result: { ...emptyMarks, count: 1 } },
+  { offer: true, result: { ...emptyMarks, files: [{ path: 'A', kind: 'added', diff: 'extra' }] } },
+  { offer: true, result: { ...emptyMarks, files: undefined } },
+  { offer: true, result: { ...fullMarks, files: [{ path: 'nested/../A', kind: 'added' }] } },
+  { offer: true, result: { ...fullMarks, count: 2, files: [...fullMarks.files, ...fullMarks.files] } },
+  { offer: false, result: { ...fullChanges, scope: 'turn' } },
+  {
+    offer: false,
+    result: { ...fullChanges, selected: { ...fullChanges.files[0], beforeRevision: changesResult.revision } },
+  },
+  { offer: false, result: { ...fullChanges, files: [{ ...fullChanges.files[0], effects: undefined }] } },
+  { offer: false, result: { ...fullChanges, files: [{ ...fullChanges.files[0], effects: [] }] } },
+  { offer: false, result: { ...fullChanges, files: [{ ...fullChanges.files[0], path: '../A' }] } },
+])(
+  'rejects malformed workspace summaries and legacy sources (negotiated $offer, $#)',
+  async ({ offer, result }) => {
+    const { session, reads, barrier } = await changesServer(undefined, undefined, { initial: offer })
+    const failed = expect(session.workspaceChangeSummary('marks')).rejects.toBeInstanceOf(ProtocolViolation)
+    await barrier()
+    reads[0]?.answer({ result })
+    await failed
+    await barrier()
+    expect(reads.map(({ request }) => request.method)).toEqual([offer ? summaryMethod : changesMethod])
+  },
+)
+
+it.each([false, true])(
+  'validates the same UTF-16 path limit for workspace marks (negotiated %s)',
+  async (offer) => {
+    const { session, reads, barrier } = await changesServer(undefined, undefined, { initial: offer })
+    const marksWithPath = (path: string) => ({
+      ...fullMarks,
+      files: [{ ...fullMarks.files[0], path }],
+    })
+    const response = (path: string) =>
+      offer ? marksWithPath(path) : { ...fullChanges, files: [{ ...fullChanges.files[0], path }] }
+    const path = '📄'.repeat(2048)
+    const allowed = session.workspaceChangeSummary('marks')
+    await barrier()
+    reads[0]?.answer({ result: response(path) })
+    await expect(allowed).resolves.toEqual(marksWithPath(path))
+
+    const denied = expect(session.workspaceChangeSummary('marks')).rejects.toBeInstanceOf(ProtocolViolation)
+    await barrier()
+    reads[1]?.answer({ result: response(`${path}a`) })
+    await denied
+    await barrier()
+    expect(reads).toHaveLength(2)
+  },
+)
+
+it('preserves omitted line counts and coverage when projecting a legacy response', async () => {
+  const { session, reads, barrier } = await changesServer(undefined)
+  const [sample] = fullChanges.files
+  if (!sample) throw new Error('missing workspace change fixture')
+  const { added: _added, removed: _removed, ...file } = sample
+  const result = session.workspaceChangeSummary('marks')
+  await barrier()
+  reads[0]?.answer({
+    result: { ...fullChanges, unrecorded: true, files: [{ ...file, diffStatus: 'binary' }] },
+  })
+  await expect(result).resolves.toEqual({
+    ...fullMarks,
+    unrecorded: true,
+    files: [{ path: 'A', kind: 'modified' }],
+  })
+})
+
+it('uses the Worker byte budget before the full-list revision is filled in', async () => {
+  const { session, reads, barrier } = await changesServer(undefined)
+  const [sample] = fullChanges.files
+  const effect = sample?.effects[0]
+  if (!sample || !effect) throw new Error('missing workspace change fixture')
+  const payload = {
+    ...fullChanges,
+    files: Array.from({ length: 50 }, (_, i) => ({
+      ...sample,
+      path: `reports/${i}.md`,
+      effects: Array.from({ length: 55 }, () => ({ ...effect, decisionId: '' })),
+    })),
+  }
+  const budget = 750 * 1024 - 128
+  const bytesWithoutRevision = () => Buffer.byteLength(JSON.stringify({ ...payload, revision: '' }))
+  let remaining = budget - bytesWithoutRevision()
+  for (const file of payload.files) {
+    for (const evidence of file.effects) {
+      const bytes = Math.min(128, remaining)
+      evidence.decisionId = 'd'.repeat(bytes)
+      remaining -= bytes
+    }
+  }
+  expect(bytesWithoutRevision()).toBe(budget)
+  const allowed = session.workspaceChangeSummary('count')
+  await barrier()
+  reads[0]?.answer({ result: payload })
+  await expect(allowed).resolves.toEqual({
+    mode: 'count',
+    count: 50,
+    truncated: true,
+    unrecorded: false,
+  })
+  const denied = expect(session.workspaceChangeSummary('count')).rejects.toBeInstanceOf(ProtocolViolation)
+  await barrier()
+  const [first] = payload.files
+  if (!first) throw new Error('missing fixture file')
+  first.path += 'x'
+  expect(bytesWithoutRevision()).toBe(budget + 1)
+  reads[1]?.answer({ result: payload })
+  await denied
+})
+
+it('sends smaller loopback WebSocket responses for count and combined marks', async () => {
+  const [sample] = fullChanges.files
+  const effect = sample?.effects[0]
+  if (!sample || !effect) throw new Error('missing workspace change fixture')
+  const payload = {
+    ...fullChanges,
+    files: Array.from({ length: 50 }, (_, i) => ({
+      ...sample,
+      path: `reports/记录-${i}.md`,
+      effects: Array.from({ length: 5 }, (_, j) => ({
+        ...effect,
+        toolUseId: `write-${i}-${j}`,
+        callSeq: 3 * (i * 5 + j) + 1,
+        receiptSeq: 3 * (i * 5 + j) + 2,
+        resultSeq: 3 * (i * 5 + j) + 3,
+      })),
+    })).reverse(),
+    toSeq: 750,
+  }
+  const count = { ...emptyCount, count: payload.files.length, truncated: true, unrecorded: false }
+  const marks = {
+    ...count,
+    mode: 'marks',
+    files: payload.files.map(({ path, kind, added, removed }) => ({ path, kind, added, removed })),
+  }
+  const variants = [
+    {
+      advertised: false,
+      method: changesMethod,
+      invoke: (s: Session) => s.workspaceChanges(),
+    },
+    {
+      advertised: false,
+      method: changesMethod,
+      invoke: (s: Session) => s.workspaceChangeSummary('count'),
+    },
+    {
+      advertised: false,
+      method: changesMethod,
+      invoke: (s: Session) =>
+        Promise.all([s.workspaceChangeSummary('count'), s.workspaceChangeSummary('marks')]),
+    },
+    {
+      advertised: true,
+      method: summaryMethod,
+      invoke: (s: Session) => s.workspaceChangeSummary('count'),
+    },
+    {
+      advertised: true,
+      method: summaryMethod,
+      invoke: (s: Session) =>
+        Promise.all([s.workspaceChangeSummary('count'), s.workspaceChangeSummary('marks')]),
+    },
+  ]
+  const responseSizes: number[] = []
+  for (const variant of variants) {
+    const { wss, url } = await server()
+    const frames: Array<{ method: string; responseBytes: number }> = []
+    const initialize = {
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { [META_KEY]: { workspaceChangeSummary: variant.advertised } } },
+    }
+    wss.on('connection', (socket) => {
+      socket.on('message', (raw) => {
+        const request = JSON.parse(raw.toString()) as JsonRpcRequest
+        const { id, method } = request
+        const responses: Record<string, unknown> = {
+          initialize,
+          '_agnes/v1/session.attach': { generation: 1, lastSeq: 0, resolvedProfileHash: null },
+          [changesMethod]: payload,
+          [summaryMethod]:
+            (request.params as { mode?: string } | undefined)?.mode === 'count' ? count : marks,
+        }
+        const response = JSON.stringify({ jsonrpc: '2.0', id, result: responses[method] ?? {} })
+        socket.send(response)
+        if (method === changesMethod || method === summaryMethod)
+          frames.push({ method, responseBytes: Buffer.byteLength(response) })
+      })
+    })
+    const client = createClient({ transport: { kind: 'ws', url }, journal: memoryJournal() })
+    cleanup.push(() => client.close())
+    const session = await client.session.load('s')
+    await session.attach()
+    await variant.invoke(session)
+    expect(frames.map(({ method }) => method)).toEqual([variant.method])
+    responseSizes.push(frames.reduce((sum, frame) => sum + frame.responseBytes, 0))
+  }
+  const [ordinary, legacy, legacyPair, compactCount, compactMarks] = responseSizes
+  expect(legacy).toBe(ordinary)
+  expect(legacyPair).toBe(ordinary)
+  expect(compactMarks).toBeLessThan(legacy ?? 0)
+  expect(compactCount).toBeLessThan(compactMarks ?? 0)
+})
+
+it('merges same-batch count and marks and cancels only after the last consumer leaves', async () => {
+  const { session, reads, cancellations, barrier } = await changesServer(changesCapability, undefined, {
+    initial: true,
+  })
+  const first = new AbortController()
+  const second = new AbortController()
+  const reason = new Error('selection changed')
+  const count = expect(session.workspaceChangeSummary('count', { signal: first.signal })).rejects.toBe(reason)
+  const marks = expect(session.workspaceChangeSummary('marks', { signal: second.signal })).rejects.toBe(
+    reason,
+  )
+  await barrier()
+  expect(reads.map(({ request }) => request.params)).toEqual([{ sessionId: 's', mode: 'marks' }])
+  first.abort(reason)
+  await count
+  await barrier()
+  expect(cancellations).toEqual([])
+  second.abort(reason)
+  await marks
+  await barrier()
+  expect(cancellations.map(({ params }) => params)).toEqual([
+    { sessionId: 's', requestId: changesReadId(reads[0]?.request) },
+  ])
+  const next = session.workspaceChangeSummary('count')
+  await barrier()
+  expect(reads.map(({ request }) => request.params)).toEqual([
+    { sessionId: 's', mode: 'marks' },
+    { sessionId: 's', mode: 'count' },
+  ])
+  reads[0]?.answer({ result: emptyMarks })
+  reads[1]?.answer({ result: emptyCount })
+  await expect(next).resolves.toEqual(emptyCount)
+})
 
 it.each([false, true])(
   'shares changes with a no-signal caller (signaled first: %s)',
@@ -236,25 +676,27 @@ it('cancels only the last changes consumer and allows an immediate A → B → A
 })
 
 it.each([
-  { advertised: undefined },
-  { advertised: ['session.workspace.browse', 'session.workspace.list', 'session.workspace.read'] },
-  { advertised: [null, ...changesCapability] },
+  { advertised: undefined, summary: false },
+  { advertised: undefined, summary: true },
+  {
+    advertised: ['session.workspace.browse', 'session.workspace.list', 'session.workspace.read'],
+    summary: false,
+  },
+  { advertised: [null, ...changesCapability], summary: false },
 ])(
   'waits for an actual legacy changes reply even after all old consumers leave ($advertised)',
-  async ({ advertised }) => {
+  async ({ advertised, summary }) => {
     const { session, reads, cancellations, barrier, advance } = await changesServer(advertised)
+    const invoke = (signal: AbortSignal) =>
+      summary ? session.workspaceChangeSummary('marks', { signal }) : session.workspaceChanges({}, { signal })
     const oldController = new AbortController()
     const queuedController = new AbortController()
     const reason = new Error('selection changed')
-    const old = session
-      .workspaceChanges({}, { signal: oldController.signal })
-      .catch((error: unknown) => error)
+    const old = invoke(oldController.signal).catch((error: unknown) => error)
     await barrier()
     expect(reads).toHaveLength(1)
     await advance()
-    const queued = session
-      .workspaceChanges({}, { signal: queuedController.signal })
-      .catch((error: unknown) => error)
+    const queued = invoke(queuedController.signal).catch((error: unknown) => error)
     await barrier()
     queuedController.abort(reason)
     oldController.abort(reason)
@@ -262,18 +704,23 @@ it.each([
     await barrier()
     expect(reads).toHaveLength(1)
 
-    const fresh = session.workspaceChanges({}, { signal: new AbortController().signal })
+    const fresh = invoke(new AbortController().signal)
     await barrier()
     expect(reads).toHaveLength(1)
     reads[0]?.answer({ error: changesDenied })
     await barrier()
     expect(reads).toHaveLength(2)
     reads[1]?.answer({ result: { ...changesResult, toSeq: 1 } })
-    await expect(fresh).resolves.toEqual({ ...changesResult, toSeq: 1 })
+    await expect(fresh).resolves.toEqual(
+      summary ? { ...emptyMarks, unrecorded: false } : { ...changesResult, toSeq: 1 },
+    )
     expect(cancellations).toEqual([])
-    expect(reads.map(({ request }) => ({ params: request.params, meta: request._meta }))).toEqual([
-      { params: { sessionId: 's' }, meta: undefined },
-      { params: { sessionId: 's' }, meta: undefined },
+    const params = summary ? { sessionId: 's', scope: 'session' } : { sessionId: 's' }
+    expect(
+      reads.map(({ request }) => ({ method: request.method, params: request.params, meta: request._meta })),
+    ).toEqual([
+      { method: changesMethod, params, meta: undefined },
+      { method: changesMethod, params, meta: undefined },
     ])
   },
 )
@@ -309,18 +756,31 @@ it('lets a newer watermark wait without keeping the older changes RPC alive', as
   await expect(fresh).resolves.toEqual({ ...changesResult, toSeq: 1 })
 })
 
-it.each(['worker generation', 'connection'] as const)(
-  'fences changes waiting on an obsolete %s and preserves later refusals',
-  async (replacement) => {
+it.each([
+  ['worker generation', false],
+  ['connection', false],
+  ['connection', true],
+  ['worker generation', true],
+] as const)(
+  'fences changes waiting on an obsolete %s (summary: %s) and preserves later refusals',
+  async (replacement, summary) => {
     const { client, session, reads, cancellations, barrier, advance, drop } = await changesServer(
       changesCapability,
       ['session.workspace.browse'],
+      { initial: summary, reconnected: false },
     )
+    const invoke = (signal?: AbortSignal) => {
+      const options = signal ? { signal } : undefined
+      return summary
+        ? session.workspaceChangeSummary('marks', options)
+        : session.workspaceChanges({}, options)
+    }
+    const offeredMethod = summary ? summaryMethod : changesMethod
     const controller = new AbortController()
-    const old = session.workspaceChanges({}, { signal: controller.signal }).catch((error: unknown) => error)
+    const old = invoke(controller.signal).catch((error: unknown) => error)
     await barrier()
     await advance()
-    const queued = session.workspaceChanges().catch((error: unknown) => error)
+    const queued = invoke().catch((error: unknown) => error)
     await barrier()
     expect(reads).toHaveLength(1)
     const reason = new Error('old selection')
@@ -336,15 +796,15 @@ it.each(['worker generation', 'connection'] as const)(
       controller.abort(reason)
       await expect(old).resolves.toBe(reason)
       await barrier()
-      reads[0]?.answer({ result: changesResult })
+      reads[0]?.answer({ result: summary ? emptyMarks : changesResult })
       await expect(queued).resolves.toMatchObject({ kind: 'protocol-violation' })
     }
     await barrier()
-    expect(reads).toHaveLength(1)
+    expect(reads.map(({ request }) => request.method)).toEqual([offeredMethod])
     expect(cancellations).toEqual([])
 
     const refusedController = new AbortController()
-    const refused = session.workspaceChanges({}, { signal: refusedController.signal })
+    const refused = invoke(refusedController.signal)
     const denied = expect(refused).rejects.toMatchObject({
       code: changesDenied.code,
       data: changesDenied.data,
@@ -352,6 +812,8 @@ it.each(['worker generation', 'connection'] as const)(
     await barrier()
     expect(reads).toHaveLength(2)
     expect(reads[1]?.connection).toBe(replacement === 'connection' ? 2 : 1)
+    const newMethod = replacement === 'connection' ? changesMethod : offeredMethod
+    expect(reads[1]?.request.method).toBe(newMethod)
     expect(changesReadId(reads[1]?.request)).toEqual(
       replacement === 'connection' ? undefined : expect.any(String),
     )
@@ -360,11 +822,12 @@ it.each(['worker generation', 'connection'] as const)(
     expect(getEventListeners(refusedController.signal, 'abort')).toEqual([])
     await barrier()
     expect(reads).toHaveLength(2)
-    const retried = session.workspaceChanges()
+    const retried = invoke()
     await barrier()
     expect(reads[2]?.request._meta).toBeUndefined()
-    reads[2]?.answer({ result: changesResult })
-    await expect(retried).resolves.toEqual(changesResult)
+    const marks = { ...emptyMarks, unrecorded: false }
+    reads[2]?.answer({ result: newMethod === summaryMethod ? marks : changesResult })
+    await expect(retried).resolves.toEqual(summary ? marks : changesResult)
   },
 )
 

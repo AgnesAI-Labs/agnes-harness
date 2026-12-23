@@ -190,13 +190,17 @@ Node SDK 与服务端提供以下管理接口；调用者必须持有对应控�
 
 ## 工作区变更摘要契约
 
-`_agnes/v1/session.workspace.changeSummary` 为整个会话的变更摘要预留了独立的协议契约。只有当前连接的 `initialize` 响应通告 `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true` 时，客户端才能选择该方法。该能力独立于 `sessionReadCancellation`。当前守护进程在 `initialize` 中省略此能力，在 `apis.list` 中也不列出该方法。有权限的调用方若发送合法的摘要请求，当前守护进程会返回 `SEMANTIC_REJECTED`，`data.code` 为 `SESSION_WORKSPACE_CHANGE_SUMMARY_UNAVAILABLE`。
+`_agnes/v1/session.workspace.changeSummary` 读取整个会话的变更摘要。只有当前连接的 `initialize` 响应声明 `agentCapabilities._meta['ai.agnes.harness'].workspaceChangeSummary === true` 时，客户端才可选择该方法。取消摘要读取要求同一连接在 `sessionReadCancellation` 中独立声明 `session.workspace.changes`。摘要沿用该条目和同一个 `session.read.cancel` RPC。
 
 `SessionWorkspaceChangeSummaryParams` 只接受 `{ sessionId, mode }`。`sessionId` 为长度 1–512 个字符的字符串，`mode` 为 `count` 或 `marks`。请求覆盖整个会话，拒绝 `scope`、`path` 和 `expectedRevision`。
 
-`SessionWorkspaceChangeSummaryResult` 有两种封闭结构。`count` 模式返回 `{ mode: 'count', count, truncated, unrecorded }`。`marks` 模式返回相同字段，使用 `mode: 'marks'`，并要求提供最多包含 50 个条目的 `files` 数组。每个条目包含 `SessionWorkspaceChange` 的 `path` 和 `kind`，可选的 `added` 和 `removed` 行数均为非负整数。行数不可得时省略字段，行数为零时保留零值。两种模式均返回 0 到 50 之间的整数 `count` 和布尔值 `truncated`、`unrecorded`。`count` 为零时，`unrecorded` 仍可为 `true`。Schema 校验各自的结构。能力接线后，SDK 和守护进程还须复核响应模式与请求一致，且 `marks` 模式下 `count === files.length`。
+`SessionWorkspaceChangeSummaryResult` 有两种封闭结构。`count` 模式返回 `{ mode: 'count', count, truncated, unrecorded }`。`marks` 模式返回相同字段，使用 `mode: 'marks'`，并要求提供最多包含 50 个条目的 `files` 数组。每个条目包含 `SessionWorkspaceChange` 的 `path` 和 `kind`，可选的 `added` 和 `removed` 行数均为非负整数。行数不可得时省略字段，行数为零时保留零值。两种模式均返回 0 到 50 之间的整数 `count` 和布尔值 `truncated`、`unrecorded`。`count` 为零时，`unrecorded` 仍可为 `true`。SDK 还会复核响应模式与请求一致，且 `marks` 模式下 `count === files.length`。
 
-摘要以无筛选的 `session` 范围 `_agnes/v1/session.workspace.changes` 读取结果为基准，先按原规则授权、排序和截断，再生成摘要，并保留原有的不可读条目处理和两个覆盖标记。详情请求可将选中路径置顶，选中 diff 也可能使结果截去更多条目，因此详情的文件数不能作为会话摘要的计数。初始协商缺少该能力时，客户端可使用普通的无筛选请求。摘要请求一旦发出，遇到拒绝、取消、超时、协商失效、Worker 换代、连接断开或结果不合法时应直接报告，禁止重发。生成的契约目前可用于校验。SDK 行为和摘要响应需要运行时支持。
+摘要以无筛选的 `session` 范围 `_agnes/v1/session.workspace.changes` 读取结果为基准，先按原规则授权、排序和截断，再生成摘要，并保留原有的不可读条目处理和两个覆盖标记。详情请求可将选中路径置顶，选中 diff 也可能使结果截去更多条目。请使用无筛选读取取得会话范围的计数。连接兼容的守护进程时，摘要可缩减守护进程发给客户端的响应。Worker 仍会计算完整列表并发送给守护进程。
+
+仅显示计数时调用 `Session.workspaceChangeSummary('count', { signal })`。同时需要文件标记时调用 `Session.workspaceChangeSummary('marks', { signal })`。SDK 使用初始化时记录的能力。缺少摘要能力时，SDK 发送普通的 `{ sessionId, scope: 'session' }` 请求，校验完整响应后再生成摘要。协商后的摘要请求一旦发出，遇到拒绝、取消、超时、协商失效、Worker 换代、连接断开或结果不合法时，SDK 会直接报告失败。
+
+在同一个已附加的 Session 对象、连接、权限绑定、代次和事件水位下，计数可共用正在执行的标记请求，两种摘要也都可共用正在执行的无筛选全量请求。中止共享读取中的一个调用只会结束该调用的等待。最后一个调用方离开时，SDK 才会请求取消带标识的 RPC。无标识的共享 RPC 会持续到结算。无标识的独立 RPC 一旦发出，会继续等待实际响应、超时或连接故障。
 
 ## 取消会话读取
 

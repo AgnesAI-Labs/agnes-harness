@@ -46,6 +46,7 @@ import {
   type SessionToolFilterRequest,
   type SessionUndoPreviewResult,
   type SessionUndoResult,
+  type SessionWorkspaceChangeSummaryResult,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceListResult,
   type SessionWorkspaceReadIfChangedResult,
@@ -464,6 +465,14 @@ export class Session {
     options: { signal?: AbortSignal } = {},
   ): Promise<import('@agnes/protocol').SessionWorkspaceChangesResult> {
     return this.reads.workspaceChanges({ ...input, sessionId: this.id }, options.signal)
+  }
+
+  /** Read the count or file marks from the unfiltered session-wide change list. */
+  workspaceChangeSummary(
+    mode: 'count' | 'marks',
+    { signal }: { signal?: AbortSignal } = {},
+  ): Promise<SessionWorkspaceChangeSummaryResult> {
+    return this.reads.workspaceChangeSummary(mode, signal)
   }
 
   /** What undoing a turn's file changes would do (the latest file-changing turn when `turn` is omitted). Read-only. */

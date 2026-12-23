@@ -5,6 +5,8 @@ import {
   type SessionProjectUIHistoryParams,
   type SessionProjectUIOpeningParams,
   type SessionProjectUIPatchParams,
+  type SessionWorkspaceChangeSummaryParams,
+  type SessionWorkspaceChangeSummaryResult,
   type SessionWorkspaceChangesParams,
   type SessionWorkspaceChangesResult,
   type SessionWorkspaceReadIfChangedResult,
@@ -16,6 +18,7 @@ import {
 import type { Client } from './client.js'
 import type { InitializeInfo } from './client-types.js'
 import { ProtocolViolation, TransportClosed } from './errors.js'
+import type { Session } from './session.js'
 import {
   callCancellableSessionRead,
   conditionalWorkspaceReadMethod,
@@ -24,11 +27,21 @@ import {
   type SessionReadBinding,
   supportsConditionalWorkspaceRead,
   supportsSessionReadCancellation,
+  supportsWorkspaceChangeSummary,
   uiHistoryMethod,
   uiOpeningMethod,
   uiPatchMethod,
+  workspaceChangeSummaryMethod,
+  workspaceChangesMethod,
   workspaceReadMethod,
 } from './session-read-cancellation.js'
+import {
+  type ChangeReadKind,
+  checkChangeSummary,
+  compatibleChangeReads,
+  isUnfilteredChanges,
+  projectChangeSummary,
+} from './session-workspace-change-summary.js'
 import type { WorkspaceReadScope } from './workspace-read-scope-state.js'
 
 type ReadFlight = {
@@ -37,18 +50,35 @@ type ReadFlight = {
   promise: Promise<unknown>
   controller: AbortController | undefined
   consumers: number
+  workspaceBinding?: symbol
 }
 
 type BoundRead<T> = {
   signal: AbortSignal | undefined
-  call: (binding: SessionReadBinding, signal?: AbortSignal) => Promise<T>
+  call: (info: InitializeInfo, binding: SessionReadBinding, signal?: AbortSignal) => Promise<unknown>
+  changeKind?: ChangeReadKind
+  unshared?: boolean
+  project?: (value: unknown) => T
 }
 
-const changesMethod = '_agnes/v1/session.workspace.changes'
 // A legacy opening can still publish a baseline after the client stops waiting. Its slot is
 // shared across handles for the same session on that connection, regardless of opening options.
 const legacyOpenings = new WeakMap<InitializeInfo, Map<string, Promise<void>>>()
 const projectionDrains = new WeakMap<Promise<unknown>, Promise<void>>()
+const readsBySession = new WeakMap<Session, SessionReads>()
+
+/** A permission facade uses the attachment's fences without borrowing its in-flight results. */
+export function scopedWorkspaceChanges(
+  subscription: Session,
+): Pick<Session, 'workspaceChanges' | 'workspaceChangeSummary'> {
+  const reads = readsBySession.get(subscription)
+  if (!reads) throw new TransportClosed({ reason: 'closed' })
+  return {
+    workspaceChanges: (input = {}, options = {}) =>
+      reads.workspaceChanges({ ...input, sessionId: subscription.id }, options.signal, false),
+    workspaceChangeSummary: (mode, { signal } = {}) => reads.workspaceChangeSummary(mode, signal, false),
+  }
+}
 
 function checkWorkspaceFilePath(method: string, received: string, requested: string): void {
   if (received !== requested)
@@ -125,15 +155,11 @@ export class SessionReads {
 
   constructor(
     private readonly client: Client,
-    private readonly position: () => {
-      id: string
-      generation: number
-      lastSeq: number
-      closed: boolean
-      attached: boolean
-    },
+    private readonly position: () => Session,
     private readonly workspaceScope: WorkspaceReadScope,
-  ) {}
+  ) {
+    readsBySession.set(position(), this)
+  }
 
   projectUIOpening(
     params: SessionProjectUIOpeningParams,
@@ -289,11 +315,53 @@ export class SessionReads {
     )
   }
 
-  workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal) {
-    return this.read<SessionWorkspaceChangesResult>(changesMethod, params, {
+  workspaceChanges(params: SessionWorkspaceChangesParams, signal?: AbortSignal, share = true) {
+    return this.read<SessionWorkspaceChangesResult>(workspaceChangesMethod, params, {
       signal,
-      call: (binding, readSignal) =>
-        callCancellableSessionRead(this.client, changesMethod, params, readSignal, binding),
+      ...(isUnfilteredChanges(params) ? { changeKind: 'full', unshared: !share } : {}),
+      call: (_info, binding, readSignal) =>
+        callCancellableSessionRead(this.client, workspaceChangesMethod, params, readSignal, binding),
+    })
+  }
+
+  async workspaceChangeSummary(
+    mode: SessionWorkspaceChangeSummaryParams['mode'],
+    signal?: AbortSignal,
+    share = true,
+  ): Promise<SessionWorkspaceChangeSummaryResult> {
+    signal?.throwIfAborted()
+    const params = { sessionId: this.position().id, mode }
+    if (!validateMethod(workspaceChangeSummaryMethod, 'params', params).ok)
+      throw new ProtocolViolation(`${workspaceChangeSummaryMethod} params are invalid`)
+    const call = async (info: InitializeInfo, binding: SessionReadBinding, readSignal?: AbortSignal) => {
+      if (!supportsWorkspaceChangeSummary(info))
+        return callCancellableSessionRead(
+          this.client,
+          workspaceChangesMethod,
+          { sessionId: params.sessionId, scope: 'session' },
+          readSignal,
+          binding,
+        )
+      const result = await callCancellableSessionRead(
+        this.client,
+        workspaceChangeSummaryMethod,
+        params,
+        readSignal,
+        binding,
+      )
+      checkChangeSummary(result, mode)
+      return result
+    }
+    return this.read(workspaceChangeSummaryMethod, params, {
+      signal,
+      changeKind: mode,
+      unshared: !share,
+      project: (value) =>
+        projectChangeSummary(
+          value as SessionWorkspaceChangesResult | SessionWorkspaceChangeSummaryResult,
+          mode,
+        ),
+      call,
     })
   }
 
@@ -302,6 +370,7 @@ export class SessionReads {
     const generationAtStart = this.position().generation
     const signal = bound?.signal
     signal?.throwIfAborted()
+    const workspaceBinding = bound?.changeKind ? this.workspaceScope.snapshot() : undefined
     const initializing = this.client.initialize()
     // Both kinds of workspace changes caller enter the same queue in call order.
     const info = await (bound ? waitForRead(initializing, signal) : initializing)
@@ -312,34 +381,67 @@ export class SessionReads {
       throw new ProtocolViolation('stale session read generation')
     const epoch = this.epoch
     const watermark = this.watermark
-    const inScope = () => scope === this.scope && epoch === this.epoch
+    let disconnected = false
+    const inScope = () =>
+      !disconnected && !this.client.isClosed && scope === this.scope && epoch === this.epoch
+    const workspaceCurrent = () =>
+      workspaceBinding === undefined || this.workspaceScope.snapshot() === workspaceBinding
     const current = () => {
       const value = this.position()
-      if (!inScope() || value.closed || (bound && attached && !value.attached))
+      if (!inScope() || value.closed || (bound && (value.id !== id || (attached && !value.attached))))
         throw new TransportClosed({ reason: 'closed' })
       if (generation !== value.generation) throw new ProtocolViolation('stale session read generation')
+      if (!workspaceCurrent()) throw new TransportClosed({ reason: 'closed' })
       return value
     }
     const binding: SessionReadBinding = {
       initializing,
       isCurrent: () => {
         const value = this.position()
-        return inScope() && !value.closed && value.generation === generation && (!attached || value.attached)
+        return (
+          inScope() &&
+          !value.closed &&
+          value.id === id &&
+          value.generation === generation &&
+          (!attached || value.attached) &&
+          workspaceCurrent()
+        )
       },
     }
     const call = (readSignal?: AbortSignal) =>
-      bound ? bound.call(binding, readSignal) : this.client.call<T>(method, params)
+      bound ? bound.call(info, binding, readSignal) : this.client.call<T>(method, params)
     const independent = async () => {
-      const result = await call(signal)
-      if (bound) current()
-      return result
+      const off = bound
+        ? this.client.on('reconnecting', () => {
+            disconnected = true
+          })
+        : undefined
+      try {
+        const result = await call(signal)
+        if (bound) current()
+        return bound?.project ? bound.project(result) : (result as T)
+      } finally {
+        off?.()
+      }
     }
     // Until reconnect recovery completes, attached only records the intent to re-subscribe.
-    if (!attached || params.sessionId !== id || (bound && this.client.connectionState !== 'connected'))
+    if (
+      !attached ||
+      params.sessionId !== id ||
+      bound?.unshared ||
+      (bound && this.client.connectionState !== 'connected') ||
+      (bound?.changeKind && workspaceBinding === undefined)
+    )
       return independent()
+    const requestedKind = bound?.changeKind
+    const changeKind = requestedKind && (supportsWorkspaceChangeSummary(info) ? requestedKind : 'full')
+    if (bound && !changeKind && !validateMethod(method, 'params', params).ok) return independent()
+    const changeKey = (kind: ChangeReadKind) => `workspace-change:${generation}:${kind}`
     let key: string
     try {
-      key = JSON.stringify([generation, method, Object.entries(params).sort()])
+      key = changeKind
+        ? changeKey(changeKind)
+        : JSON.stringify([generation, method, Object.entries(params).sort()])
     } catch {
       return independent()
     }
@@ -348,31 +450,65 @@ export class SessionReads {
       pending = new Map()
       this.pending.set(info, pending)
     }
+    const keys = changeKind ? compatibleChangeReads[changeKind].map(changeKey) : [key]
+    const findFlight = (flightKey: string) => {
+      const candidate = pending.get(flightKey)
+      return candidate?.workspaceBinding === workspaceBinding ? candidate : undefined
+    }
+    const isFresh = (flight: ReadFlight) => flight.lastSeq >= lastSeq && flight.watermark >= watermark
+    let giveMarksPriority = changeKind === 'count'
     for (;;) {
       signal?.throwIfAborted()
       const position = current()
       if (!position.attached) return independent()
-      let flight = pending.get(key)
-      // A new RPC takes the client's normal validation path. A joining caller must pass it
-      // too: serialization can collapse malformed values onto an existing request's key.
-      if (flight && !validateMethod(method, 'params', params).ok) return independent()
-      if (flight && (flight.lastSeq < lastSeq || flight.watermark < watermark)) {
+      let flight: ReadFlight | undefined
+      let flightKey = key
+      let older: ReadFlight | undefined
+      for (const candidateKey of keys) {
+        const candidate = findFlight(candidateKey)
+        if (!candidate) continue
+        if (isFresh(candidate)) {
+          flight = candidate
+          flightKey = candidateKey
+          break
+        }
+        older ??= candidate
+      }
+      if (!flight && !older && changeKind === 'marks') {
+        // A newer marks caller can queue behind an obsolete count so the modes
+        // start one catch-up request. A count result can never supply marks.
+        const count = findFlight(changeKey('count'))
+        if (count && !isFresh(count)) older = count
+      }
+      // Unbound callers with exact keys still need validation before joining.
+      if (!bound && (flight || older) && !validateMethod(method, 'params', params).ok) return independent()
+      if (!flight && older) {
         // A later event needs a read started after it. Wait for the old flight, then let all
         // waiting callers share one fresh read at the newest cut. Older callers can still finish
         // from that flight; they do not chase every subsequent event and starve during a stream.
-        const older = flight.promise.catch(() => undefined)
-        await (signal ? waitForRead(older, signal) : older)
+        const settled = settleRead(older.promise)
+        await (signal ? waitForRead(settled, signal) : settled)
+        giveMarksPriority = changeKind === 'count'
+        continue
+      }
+      // Let a marks request from the same batch claim the slot before dispatching a count.
+      if (!flight && giveMarksPriority) {
+        giveMarksPriority = false
+        await Promise.resolve()
         continue
       }
       if (!flight) {
         const off = this.client.on('connectionStateChanged', () => this.discard())
         const controller =
-          signal && supportsSessionReadCancellation(info, method) ? new AbortController() : undefined
+          signal && supportsSessionReadCancellation(info, changeKind ? workspaceChangesMethod : method)
+            ? new AbortController()
+            : undefined
         const started: ReadFlight = {
           lastSeq: position.lastSeq,
           watermark: this.watermark,
           controller,
           consumers: 0,
+          ...(workspaceBinding === undefined ? {} : { workspaceBinding }),
           promise: call(controller?.signal)
             .then((value) => {
               current()
@@ -386,9 +522,9 @@ export class SessionReads {
         pending.set(key, started)
         flight = started
       }
-      const value = await this.consume(pending, key, flight, signal)
+      const value = await this.consume(pending, flightKey, flight, signal)
       current()
-      return structuredClone(value) as T
+      return bound?.project ? bound.project(value) : (structuredClone(value) as T)
     }
   }
 

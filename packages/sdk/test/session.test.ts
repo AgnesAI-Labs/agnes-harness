@@ -32,6 +32,7 @@ const workspaceChangesResult = {
 
 const fileReadMethod = '_agnes/v1/session.workspace.read'
 const conditionalReadMethod = '_agnes/v1/session.workspace.readIfChanged'
+const changeSummaryMethod = '_agnes/v1/session.workspace.changeSummary'
 const readCancelMethod = '_agnes/v1/session.read.cancel'
 const fileRevision = 'a'.repeat(64)
 const fileResult = {
@@ -1512,9 +1513,22 @@ describe('Session', () => {
   )
 
   it('keeps an unused permission-bound handle denied after an ordinary load', async () => {
+    const finishSummary: Array<(value: unknown) => void> = []
+    let finishList!: (value: unknown) => void
+    const summary = { mode: 'count', count: 0, truncated: false, unrecorded: false }
     const f = fakeEndpoint({
-      initialize: () => conditionalReadOffer,
+      initialize: () => ({
+        ...conditionalReadOffer,
+        agentCapabilities: {
+          _meta: { [META_KEY]: { workspaceReadIfChanged: true, workspaceChangeSummary: true } },
+        },
+      }),
       [conditionalReadMethod]: () => unchangedFile,
+      [changeSummaryMethod]: () => new Promise((resolve) => finishSummary.push(resolve)),
+      '_agnes/v1/session.workspace.changes': () =>
+        new Promise((resolve) => {
+          finishList = resolve
+        }),
       '_agnes/v1/session.resumePermission': () => ({ receipt: '00000000-0000-4000-8000-000000000001' }),
       '_agnes/v1/session.attach': () => ({ lastSeq: 0, generation: 1, resolvedProfileHash: null }),
       '_agnes/v1/session.detach': () => ({}),
@@ -1546,11 +1560,28 @@ describe('Session', () => {
       await expect(scoped.workspaceReadIfChanged(fileResult.path, fileRevision)).resolves.toEqual(
         unchangedFile,
       )
+      const scopedList = scoped.workspaceChanges()
+      await vi.waitFor(() => expect(finishList).toBeTypeOf('function'))
+      const ownerSummary = attached.workspaceChangeSummary('count')
+      const facadeSummary = scoped.workspaceChangeSummary('count')
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(2))
+      for (const finish of finishSummary.splice(0)) finish(summary)
+      finishList(workspaceChangesResult)
+      await expect(scopedList).resolves.toEqual(workspaceChangesResult)
+      await expect(Promise.all([ownerSummary, facadeSummary])).resolves.toEqual([summary, summary])
+      const retired = expect(attached.workspaceChangeSummary('count')).rejects.toBeInstanceOf(TransportClosed)
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(1))
       expect(f.calls.filter((call) => call.method === '_agnes/v1/session.attach')).toHaveLength(1)
       expect(Object.getOwnPropertyDescriptor(scoped, 'client')).toBeUndefined()
       expect(Reflect.set(scoped, 'id', 'other-session')).toBe(false)
       const ordinary = await c.session.load('s1')
       expect(ordinary).toBe(attached)
+      const freshSummary = ordinary.workspaceChangeSummary('count')
+      await vi.waitFor(() => expect(finishSummary).toHaveLength(2))
+      finishSummary[1]?.({ ...summary, unrecorded: true })
+      await expect(freshSummary).resolves.toEqual({ ...summary, unrecorded: true })
+      finishSummary[0]?.(summary)
+      await retired
       await expect(scoped.followUp('stale')).rejects.toMatchObject({ code: -32006 })
       await expect(scoped.jobsRun('pwd')).rejects.toMatchObject({ code: -32006 })
       expect(await c.journal.pending('s1')).toEqual([])

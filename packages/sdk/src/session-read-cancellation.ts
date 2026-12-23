@@ -16,8 +16,20 @@ export const uiHistoryMethod = '_agnes/v1/session.projectUIHistory'
 export const uiPatchMethod = '_agnes/v1/session.projectUIPatch'
 export const workspaceReadMethod = '_agnes/v1/session.workspace.read'
 export const conditionalWorkspaceReadMethod = '_agnes/v1/session.workspace.readIfChanged'
+export const workspaceChangesMethod = '_agnes/v1/session.workspace.changes'
+export const workspaceChangeSummaryMethod = '_agnes/v1/session.workspace.changeSummary'
 export type ProjectionReadMethod = typeof uiOpeningMethod | typeof uiHistoryMethod | typeof uiPatchMethod
 type WorkspaceReadMethod = `_agnes/v1/session.workspace.${'browse' | 'list' | 'read' | 'changes'}`
+type WorkspaceReadRequest =
+  | WorkspaceReadMethod
+  | typeof conditionalWorkspaceReadMethod
+  | typeof workspaceChangeSummaryMethod
+
+function workspaceCancellationMethod(method: WorkspaceReadRequest): WorkspaceReadMethod {
+  if (method === conditionalWorkspaceReadMethod) return workspaceReadMethod
+  if (method === workspaceChangeSummaryMethod) return workspaceChangesMethod
+  return method
+}
 
 function checkWorkspaceFileText(method: string, file: SessionWorkspaceReadResult): void {
   if (!file.binary && !file.truncated && typeof file.text !== 'string')
@@ -58,9 +70,7 @@ export type SessionReadRpcOptions = RequestOptions & {
   }
 }
 
-export function callCancellableSessionRead<
-  M extends WorkspaceReadMethod | typeof conditionalWorkspaceReadMethod,
->(
+export function callCancellableSessionRead<M extends WorkspaceReadRequest>(
   client: Client,
   method: M,
   params: AppServerParams<M>,
@@ -71,7 +81,7 @@ export function callCancellableSessionRead<
   const options: SessionReadCallOptions = {
     ...(signal ? { signal } : {}),
     [sessionReadCancellation]: {
-      method: method === conditionalWorkspaceReadMethod ? workspaceReadMethod : method,
+      method: workspaceCancellationMethod(method),
       sessionId: params.sessionId,
       binding,
     },
@@ -130,6 +140,7 @@ export function dispatchProjectionRead<M extends ProjectionReadMethod>(
 // Keep the handshake advertisement independent of InitializeInfo's public fields.
 const cancellableReads = new WeakMap<InitializeInfo, readonly string[]>()
 const conditionalWorkspaceReads = new WeakSet<InitializeInfo>()
+const workspaceChangeSummaries = new WeakSet<InitializeInfo>()
 
 export function captureInitializeInfo(result: InitializeResponseBody): InitializeInfo {
   const { agnesVersion, features, platform } = result._meta?.agnes ?? {}
@@ -140,18 +151,29 @@ export function captureInitializeInfo(result: InitializeResponseBody): Initializ
     capabilities: result.agentCapabilities ?? {},
   }
   const metadata = info.capabilities._meta as
-    | { [META_KEY]?: { sessionReadCancellation?: unknown; workspaceReadIfChanged?: unknown } }
+    | {
+        [META_KEY]?: {
+          sessionReadCancellation?: unknown
+          workspaceReadIfChanged?: unknown
+          workspaceChangeSummary?: unknown
+        }
+      }
     | undefined
   const meta = metadata?.[META_KEY]
   const methods = meta?.sessionReadCancellation
   if (Array.isArray(methods) && methods.every((method): method is string => typeof method === 'string'))
     cancellableReads.set(info, [...methods])
   if (meta?.workspaceReadIfChanged === true) conditionalWorkspaceReads.add(info)
+  if (meta?.workspaceChangeSummary === true) workspaceChangeSummaries.add(info)
   return info
 }
 
 export function supportsConditionalWorkspaceRead(info: InitializeInfo): boolean {
   return conditionalWorkspaceReads.has(info)
+}
+
+export function supportsWorkspaceChangeSummary(info: InitializeInfo): boolean {
+  return workspaceChangeSummaries.has(info)
 }
 
 export function readSignalFor(options: CallOptions): AbortSignal | undefined {

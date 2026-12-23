@@ -3,6 +3,7 @@ import type { Client } from './client.js'
 import type { CallOptions, SessionLoadOptions } from './client-types.js'
 import { JsonRpcError } from './errors.js'
 import type { Session } from './session.js'
+import { scopedWorkspaceChanges } from './session-reads.js'
 
 const finished = new WeakMap<object, () => void>()
 const active = new WeakMap<object, string>()
@@ -111,7 +112,6 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'readToolDetail',
     'deliverables',
     'navigationCards',
-    'workspaceChanges',
     'workspaceList',
     'workspaceRead',
     'workspaceReadIfChanged',
@@ -131,12 +131,14 @@ export function scopedSession(session: Session, subscription: Session, onFinish:
     'filter',
   ])
   const permitted = new Set(['prompt', 'cancel', 'setModel', 'setToolFilter'])
+  const changes = scopedWorkspaceChanges(subscription)
   // The public facade has no backing instance fields to discover or overwrite via reflection.
   const facade: Session = Object.freeze(Object.create(Object.getPrototypeOf(session)))
   return new Proxy(facade, {
     get(_facade, key) {
       if (typeof key !== 'string') return undefined
       if (properties.has(key)) return Reflect.get(subscription, key)
+      if (key === 'workspaceChanges' || key === 'workspaceChangeSummary') return changes[key]
       if (key === 'onPermissionRequest')
         return (handler: Parameters<Session['onPermissionRequest']>[0]) => {
           if (!bindings.get(session) && !active.has(session))
