@@ -1,19 +1,14 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
-import type { ToolCall } from '@agnes/protocol'
-import { describe, expect, it, vi } from 'vitest'
-import { toolDecisionSource } from '../src/execution/turn/tool-decision.js'
+import { describe, expect, it } from 'vitest'
 import { resolvedToolPolicyHash } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
-import { runAnsweredParkedCall } from '../src/step/answered-parked-run.js'
-import { inspectToolDecisionAnswer } from '../src/step/decisions.js'
 import { continueParked } from '../src/step/parked.js'
 import { answerToolDecision } from './helpers/decision.js'
 import { fakeProvider, type Script, sent, textTurn, toolTurn, usage } from './helpers/fake-provider.js'
 import { fakeSeams } from './helpers/fake-seams.js'
 import { actor, openSession, openWorldTool, readTool, shellTool, writeTool } from './helpers/open-session.js'
 
-const dispatch = { async ready() {}, admitted() {} }
 const approver = { ...actor, id: 'approver' }
 async function setup(
   scripts: Script[] = [toolTurn('shell', { command: 'echo ok' }), textTurn('finished')],
@@ -108,25 +103,10 @@ async function setup(
 const run = (h: Awaited<ReturnType<typeof openSession>>) =>
   h.session.run({ until: 'turn-end', signal: new AbortController().signal })
 
-async function parkedDecision(h: Awaited<ReturnType<typeof setup>>) {
-  const ref = (await h.session.projectUI()).opState?.parked?.decisionRef
-  const call = (await h.log.scan({ type: 'tool/call', order: 'desc', limit: 1 }))[0]?.data as
-    | ToolCall
-    | undefined
-  if (!ref || !call?.definitionFingerprint) throw new Error('missing parked tool decision')
-  const planned = { ...call, definitionFingerprint: call.definitionFingerprint }
-  return { ref, planned, source: toolDecisionSource(h.session, planned) }
-}
-
 describe('single-tool parked continuation', () => {
-  it.each([
-    [false, 'ordinary'],
-    [true, 'ordinary'],
-    [false, 'explicit'],
-    [true, 'explicit'],
-  ] as const)(
-    'restores parked approval across unrelated completion (retired review=%s, %s run)',
-    async (legacyReview, mode) => {
+  it.each([false, true])(
+    'restores parked approval across unrelated completion (retired review=%s)',
+    async (legacyReview) => {
       const h = await setup(undefined, 'notify', false, legacyReview)
       try {
         await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'unrelated' }] })
@@ -148,43 +128,13 @@ describe('single-tool parked continuation', () => {
           expect(provider.calls).toBe(0)
         }
         await checkRestore(legacyReview)
-        const beforeAnswer = await parkedDecision(h)
-        const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-        const { ref, source } = await parkedDecision(h)
-        expect(ref.revision).toBe(beforeAnswer.ref.revision + 1)
-        const beforeProbe = await h.log.scan({ limit: 1000 })
-        expect(inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source)).toMatchObject({
-          answerCommand: receipt,
-          consumption: null,
-          result: { reason: 'answered', response: { option: 'allowed-once' }, answeredBy: approver },
-        })
-        expect(() =>
-          inspectToolDecisionAnswer(h.session.decisions, beforeAnswer.ref, receipt, approver, source),
-        ).toThrow('DECISION_REVISION_CHANGED')
-        expect(await h.log.scan({ limit: 1000 })).toEqual(beforeProbe)
+        await answerToolDecision(h.session, 1, 'allowed-once', approver)
         await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'still queued' }] })
         const queued = (await h.session.projectUI()).pendingInputs
-        if (mode === 'explicit') {
-          expect(
-            (
-              await runAnsweredParkedCall(
-                h.session,
-                {
-                  ref,
-                  receipt,
-                  actor: approver,
-                  signal: new AbortController().signal,
-                },
-                dispatch,
-              )
-            ).reason,
-          ).toBe('completed')
-        } else {
-          expect(await continueParked(h.session)).toBe('opened')
-          expect(h.executions()).toBe(0)
-          await checkRestore(legacyReview)
-          expect((await run(h)).reason).toBe('completed')
-        }
+        expect(await continueParked(h.session)).toBe('opened')
+        expect(h.executions()).toBe(0)
+        await checkRestore(legacyReview)
+        expect((await run(h)).reason).toBe('completed')
         expect((await h.session.projectUI()).pendingInputs).toEqual(queued)
         expect(h.executions()).toBe(1)
         await checkRestore(false)
@@ -225,185 +175,6 @@ describe('single-tool parked continuation', () => {
     }
   })
 
-  it('refuses an expired answer without settling it or a different pending decision', async () => {
-    const h = await setup()
-    try {
-      const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-      const { ref, source } = await parkedDecision(h)
-      const other = await h.session.decisions.port({ ...source, operationId: 'other-operation' }).request({
-        key: 'other-request',
-        purpose: 'tool.permission',
-        prompt: 'Approve another synthetic operation?',
-        subject: { call: { toolUseId: 'other-operation' } },
-        options: ['allowed-once', 'rejected'],
-      })
-      expect((await h.session.projectUI()).opState?.parked?.decisionRef.id).toBe(other.id)
-      await h.session.enqueue('next-turn', { actor, content: [{ type: 'text', text: 'queued' }] })
-      const queue = (await h.session.projectUI()).pendingInputs
-      expect(queue?.map((item) => item.preview)).toEqual(['queued'])
-      const before = await h.log.scan({ limit: 1000 })
-      await expect(
-        runAnsweredParkedCall(
-          h.session,
-          {
-            ref,
-            receipt,
-            actor: approver,
-            signal: new AbortController().signal,
-          },
-          dispatch,
-        ),
-      ).rejects.toThrow('DECISION_PARKED_SELECTION_CHANGED')
-      expect(await h.log.scan({ limit: 1000 })).toEqual(before)
-      h.advance(h.session.preset.approval.pendingTtlMs)
-      expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source)).toThrow(
-        'DECISION_NOT_CONSUMABLE',
-      )
-      expect(await h.log.scan({ limit: 1000 })).toEqual(before)
-      expect((await h.session.projectUI()).pendingInputs).toEqual(queue)
-      expect(h.executions()).toBe(0)
-    } finally {
-      await h.session.close()
-    }
-  })
-
-  it('refuses substituted receipts, actors and tool sources against the same answer', async () => {
-    const h = await setup()
-    try {
-      const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-      const { ref, source } = await parkedDecision(h)
-      const before = await h.log.scan({ limit: 1000 })
-      for (const claim of [
-        { ...receipt, commandId: 'another-command' },
-        { ...receipt, digest: '0'.repeat(64) },
-        { ...receipt, revision: receipt.revision - 1 },
-        { ...receipt, seq: receipt.seq + 1 },
-      ]) {
-        expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, claim, approver, source)).toThrow(
-          'DECISION_ANSWER_COMMAND_CHANGED',
-        )
-      }
-      for (const by of [
-        actor,
-        { ...approver, org: 'other' },
-        { ...approver, role: 'user' },
-        { ...approver, deptPath: ['other'] },
-        { ...approver, attrs: { synthetic: 'changed' } },
-      ]) {
-        expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, by, source)).toThrow(
-          'DECISION_ANSWER_ACTOR_CHANGED',
-        )
-      }
-      expect(() =>
-        inspectToolDecisionAnswer(
-          h.session.decisions,
-          { ...ref, sessionId: 'other' },
-          receipt,
-          approver,
-          source,
-        ),
-      ).toThrow('DECISION_SCOPE')
-      expect(() =>
-        inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, {
-          ...source,
-          packageVersion: '9.9.9',
-        }),
-      ).toThrow('DECISION_SOURCE_CHANGED')
-      expect(() =>
-        inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, {
-          ...source,
-          operationId: 'other-call',
-        }),
-      ).toThrow('DECISION_OPERATION_CHANGED')
-      const unverified = vi.spyOn(h.log, 'historyVerified', 'get').mockReturnValue(false)
-      try {
-        expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source)).toThrow(
-          'verifying history',
-        )
-      } finally {
-        unverified.mockRestore()
-      }
-      expect(await h.log.scan({ limit: 1000 })).toEqual(before)
-      expect(h.executions()).toBe(0)
-    } finally {
-      await h.session.close()
-    }
-  })
-
-  it.each(['withdrawn', 'revoked', 'cancelled', 'closed'] as const)(
-    'refuses an answer after it is %s',
-    async (state) => {
-      const h = await setup()
-      try {
-        const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-        const target = await parkedDecision(h)
-        let { ref, source } = target
-        if (state === 'withdrawn') {
-          const { revision } = await h.session.decisions.withdraw(
-            { id: ref.id, sessionId: ref.sessionId },
-            source,
-            'test-withdrawn',
-          )
-          ref = { ...ref, revision }
-        } else if (state === 'revoked') {
-          h.session.decisions.revokeScope()
-          h.session.decisions.renewScope()
-          source = (await parkedDecision(h)).source
-        } else if (state === 'cancelled') {
-          await h.session.abort(actor)
-        } else {
-          await h.session.close()
-        }
-        const before = await h.storage.scan(h.session.key, { limit: 1000 })
-        const expected = {
-          withdrawn: 'DECISION_NOT_CONSUMABLE',
-          revoked: 'DECISION_STOPPED',
-          cancelled: 'DECISION_STOPPED',
-          closed: 'Session closed',
-        }
-        expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source)).toThrow(
-          expected[state],
-        )
-        expect(await h.storage.scan(h.session.key, { limit: 1000 })).toEqual(before)
-        expect(h.executions()).toBe(0)
-      } finally {
-        await h.session.close()
-      }
-    },
-  )
-
-  it.each(['pending', 'automatic', 'system'] as const)(
-    'requires a human answer instead of %s evidence',
-    async (kind) => {
-      const h = await setup()
-      try {
-        const parked = await parkedDecision(h)
-        let ref = parked.ref
-        const { source } = parked
-        let receipt = { commandId: 'invented', revision: ref.revision, seq: 1, digest: '0'.repeat(64) }
-        const by = kind === 'system' ? { ...approver, role: 'system' } : approver
-        if (kind === 'automatic') {
-          const preset = presetDefaults()
-          preset.permission = 'full-access'
-          await h.session.setPreset(preset)
-          const snapshot = await h.session.decisions.get({ id: ref.id, sessionId: ref.sessionId }, source)
-          expect(snapshot.result).toMatchObject({ reason: 'answered', code: 'full-access' })
-          ref = { ...ref, revision: snapshot.revision }
-        } else if (kind === 'system') {
-          receipt = await answerToolDecision(h.session, 1, 'allowed-once', by)
-          ref = (await parkedDecision(h)).ref
-        }
-        const before = await h.log.scan({ limit: 1000 })
-        expect(() => inspectToolDecisionAnswer(h.session.decisions, ref, receipt, by, source)).toThrow(
-          kind === 'pending' ? 'DECISION_NOT_CONSUMABLE' : 'DECISION_HUMAN_REQUIRED',
-        )
-        expect(await h.log.scan({ limit: 1000 })).toEqual(before)
-        expect(h.executions()).toBe(0)
-      } finally {
-        await h.session.close()
-      }
-    },
-  )
   it.each([
     { verdict: 'allowed-once', taintOnly: false },
     { verdict: 'rejected', taintOnly: false },
@@ -414,10 +185,11 @@ describe('single-tool parked continuation', () => {
     async ({ verdict, taintOnly }) => {
       const h = await setup(undefined, 'notify', taintOnly)
       const receipt = await answerToolDecision(h.session, 1, verdict, approver)
-      const { ref, source } = await parkedDecision(h)
-      expect(
-        inspectToolDecisionAnswer(h.session.decisions, ref, receipt, approver, source).result.response.option,
-      ).toBe(verdict)
+      expect((await h.session.decisions.list())[0]).toMatchObject({
+        answerCommand: receipt,
+        consumption: null,
+        result: { reason: 'answered', response: { option: verdict }, answeredBy: approver },
+      })
       expect(h.executions()).toBe(0)
       expect((await run(h)).reason).toBe('completed')
       expect(h.asks()).toBe(1)
@@ -444,16 +216,6 @@ describe('single-tool parked continuation', () => {
       expect(h.session.op()).toBeNull()
       expect((await h.session.projectUI()).opState).toBeNull()
       const seq = h.log.lastSeq
-      expect(() =>
-        inspectToolDecisionAnswer(
-          h.session.decisions,
-          { ...ref, revision: ref.revision + 1 },
-          receipt,
-          approver,
-          source,
-        ),
-      ).toThrow('DECISION_NOT_CONSUMABLE')
-      expect(h.log.lastSeq).toBe(seq)
       await run(h)
       expect(h.log.lastSeq).toBe(seq)
     },
@@ -693,8 +455,7 @@ describe('single-tool parked continuation', () => {
     { ...actor, org: 'other' },
   ])('keeps another principal from consuming a parked decision: %j', async (other) => {
     const h = await setup()
-    const receipt = await answerToolDecision(h.session, 1, 'allowed-session', approver)
-    const { ref, planned } = await parkedDecision(h)
+    await answerToolDecision(h.session, 1, 'allowed-session', approver)
     await h.session.close()
     const foreign = await openSession({
       storage: h.storage,
@@ -707,11 +468,6 @@ describe('single-tool parked continuation', () => {
     try {
       await foreign.log.fullVerified()
       const seq = foreign.log.lastSeq
-      const source = toolDecisionSource(foreign.session, planned)
-      expect(() =>
-        inspectToolDecisionAnswer(foreign.session.decisions, ref, receipt, approver, source),
-      ).toThrow('DECISION_REQUESTER_CHANGED')
-      expect(foreign.log.lastSeq).toBe(seq)
       expect((await run(foreign)).reason).toBe('parked')
       expect(foreign.log.lastSeq).toBe(seq)
       expect(foreign.session.state.resumedRequests.size).toBe(0)
@@ -818,7 +574,6 @@ describe('single-tool parked continuation', () => {
     async (mode) => {
       const h = await setup()
       const receipt = await answerToolDecision(h.session, 1, 'allowed-once', approver)
-      const { ref, planned } = await parkedDecision(h)
       let storage = h.storage
       if (mode !== 'parked') {
         expect(await h.session.step()).toEqual({ outcome: 'running', phase: 'tools' })
@@ -847,11 +602,8 @@ describe('single-tool parked continuation', () => {
       })
       try {
         await reopened.log.fullVerified()
-        const source = toolDecisionSource(reopened.session, planned)
         const seq = reopened.log.lastSeq
-        expect(
-          inspectToolDecisionAnswer(reopened.session.decisions, ref, receipt, approver, source),
-        ).toMatchObject({
+        expect((await reopened.session.decisions.list())[0]).toMatchObject({
           answerCommand: receipt,
           consumption: null,
         })

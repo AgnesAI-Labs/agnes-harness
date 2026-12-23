@@ -8,7 +8,6 @@
     "./delivery": "./src/delivery.ts",
     "./artifacts": "./src/artifacts/index.ts",
     "./command-table": "./src/command-table/index.ts",
-    "./internal/answered-parked-run": "./src/internal/answered-parked-run.ts",
     "./testkit": "./testkit/index.ts",
     "./testkit/context-pipeline": "./test/helpers/context-pipeline.ts"
   },

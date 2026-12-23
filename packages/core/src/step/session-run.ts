@@ -2,7 +2,6 @@ import { CoreError } from '@agnes/core-common/types'
 import type { LoopStepOutcome } from '@agnes/extension-api'
 import { bestEffort } from '../best-effort.js'
 import { isAdmissionEnding, shouldStopLoop } from '../loop/outcome.js'
-import { answeredParkedScope } from './answered-parked-run.js'
 import { finishAborted } from './control.js'
 import { abandonTurn, stepFailure } from './run-failure.js'
 import type { SessionImpl, TurnEndReason, TurnOutcome } from './session.js'
@@ -16,22 +15,10 @@ export async function driveSessionTurns(
   revision: number,
   step: () => Promise<LoopStepOutcome>,
   outcome: (reason: TurnEndReason) => TurnOutcome,
-  restore?: () => Promise<void>,
 ): Promise<TurnOutcome> {
-  const isolated = answeredParkedScope(s)
-  const turn = s.op()?.meta.turn
   const cancelled = () => signal.aborted || s.contextAbortRevision !== revision
-  let stopping: Promise<unknown> | undefined
-  const stop = () => {
-    if (!isolated) return s.abort()
-    const op = s.op()
-    if (!stopping && op?.meta.triggerSeq === isolated.seq && op.control.status !== 'cancel_requested')
-      stopping = s.abort(undefined, turn)
-    return stopping ?? Promise.resolve()
-  }
   const requestStop = () => {
-    if (isolated ? !s.closingOrClosed : signal.reason !== 'closed')
-      void stop().catch(bestEffort(s.d.logger, 'session-abort'))
+    if (signal.reason !== 'closed') void s.abort().catch(bestEffort(s.d.logger, 'session-abort'))
   }
   signal.addEventListener('abort', requestStop, { once: true })
   // A phase edge that reports where it went without writing where it went leaves step() reading
@@ -42,29 +29,16 @@ export async function driveSessionTurns(
   let edges = 0
   let cursor = s.lastSeq
   try {
-    if (restore) {
-      try {
-        if (!cancelled() && !s.closingOrClosed) await restore()
-      } finally {
-        if (cancelled() && !s.closingOrClosed) await stop()
-      }
-    }
     // A caller whose signal was already aborted never fires the listener. Claim a queued prompt
     // before the first step: a fitted deferred queue throws on that signal before it can claim,
     // and the turn would otherwise come back aborted with the prompt still queued.
-    if (!isolated && cancelled() && !s.op() && (await s.acceptInput())) {
-      await stop()
+    if (cancelled() && !s.op() && (await s.acceptInput())) {
+      await s.abort()
       const stopped = await finishAborted(s)
       return outcome(stopped.reason ?? 'aborted')
     }
-    // A stopped explicit continuation must settle the stop before it starts a phase.
-    if (cancelled()) {
-      if (isolated && !s.closingOrClosed) await stop()
-      else requestStop()
-    }
+    if (cancelled()) requestStop()
     for (;;) {
-      if (isolated && s.op()?.meta.triggerSeq !== isolated.seq)
-        return outcome(s.committedTurnReason ?? 'aborted')
       const nextCursor = s.lastSeq
       if (nextCursor !== cursor) edges = 0
       cursor = nextCursor
@@ -83,12 +57,11 @@ export async function driveSessionTurns(
       // ledger before anything runs under it; step() ends a marked turn without starting more work.
       const open = s.op()
       if (open && s.ac.signal.aborted && !s.closingOrClosed && open.control.status !== 'cancel_requested')
-        await stop()
+        await s.abort()
       let out: LoopStepOutcome
       const entered = await turnClock.quietAdmission(s, 'enter')
       if (!entered) return outcome(s.op() ? ((await finishAborted(s)).reason ?? 'aborted') : 'aborted')
       try {
-        if (isolated && cancelled() && !s.closingOrClosed) await stop()
         out = await step()
       } catch (err) {
         if (err instanceof CoreError && err.code === 'E_BUDGET' && !s.op()) {
@@ -111,7 +84,7 @@ export async function driveSessionTurns(
         const expired = s.loopScope.takeExpired()
         if (s.ac.signal.aborted && !expired) {
           try {
-            await stop()
+            await s.abort()
             const stopped = await finishAborted(s)
             if (stopped.phase === 'terminal') return outcome(stopped.reason ?? 'aborted')
           } catch {
@@ -124,8 +97,7 @@ export async function driveSessionTurns(
       } finally {
         s.d.quiet?.leave(s.d.quietGroup ?? s.key)
       }
-      if (shouldStopLoop(out, isolated ? 'turn-end' : until) && out.outcome !== 'idle')
-        return outcome(out.reason ?? 'completed')
+      if (shouldStopLoop(out, until) && out.outcome !== 'idle') return outcome(out.reason ?? 'completed')
       // Idle means no open turn and nothing queued to open one. Looping on would only spin:
       // acceptInput answers false every time, and new input arrives by enqueue then run().
       if (out.outcome === 'idle') return { reason: 'completed', lastSeq: s.lastSeq }
