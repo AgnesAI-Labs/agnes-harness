@@ -13,7 +13,7 @@ import { isEmptyStreamingAssistant, isSystemInput, Message } from './message.js'
 import { ModelRetryRow, type RetryGroup } from './model-retry.js'
 import { ProcessStep } from './process-step.js'
 import { Thinking } from './thinking.js'
-import { toolOutcome } from './tool-card.js'
+import { DeferredToolOutput, toolOutcome } from './tool-card.js'
 import { type ActivityKind, activitySummary, thoughtLine, toolStep } from './tool-step.js'
 import { UserMessageActions, userMessageText } from './user-message.js'
 
@@ -24,6 +24,8 @@ export const TURN_STATUS_KEYS: Record<UITurn['status'], string> = {
   failed: 'turn.status.failed',
   cancelled: 'turn.status.cancelled',
 }
+
+const LONG_TOOL_GROUP_SIZE = 50
 
 type Group = { key: string; members: Step[] }
 /** A one-line member of an activity group: a tool call, a decided approval or a thought. */
@@ -390,11 +392,11 @@ function TurnView({
             )
           if (entry.type === 'step') {
             const { step } = entry
+            const node = step.node
             const grouped = step.group.members.length >= 2
             const shown = processOpen && (!grouped || openGroups.has(step.group.key))
             const rail = grouped ? 'true' : undefined
-            if (step.thought && step.node.kind === 'assistant') {
-              const node = step.node
+            if (step.thought && node.kind === 'assistant') {
               const state = markdownState(node, turn.status)
               return (
                 <div
@@ -416,9 +418,25 @@ function TurnView({
                 </div>
               )
             }
+            // Eligibility follows the record, so opening the process or group only shows its rows.
+            const deferredOutputId =
+              turn.status === 'completed' &&
+              hasAnswer &&
+              step.group.members.length >= LONG_TOOL_GROUP_SIZE &&
+              node.kind === 'tool' &&
+              node.name === 'read' &&
+              node.status === 'completed' &&
+              !node.presentation &&
+              !node.delegatedTask &&
+              !node.children?.length &&
+              !node.slots?.length
+                ? node.id
+                : undefined
             return (
               <div key={step.key} className="turn-process-body turn-step" data-grouped={rail} hidden={!shown}>
-                {stepResult(step.node) ?? <Message node={step.node} props={props} turnStatus={turn.status} />}
+                <DeferredToolOutput.Provider value={deferredOutputId}>
+                  {stepResult(node) ?? <Message node={node} props={props} turnStatus={turn.status} />}
+                </DeferredToolOutput.Provider>
               </div>
             )
           }
@@ -427,6 +445,7 @@ function TurnView({
             entry.type === 'final' ||
             entry.type === 'attention' ||
             (verification === 'blocked' && entry.type === 'narration')
+          // A step promoted to attention must keep the same parent for its message.
           return (
             <div
               key={node.id}
@@ -439,7 +458,9 @@ function TurnView({
               }
               hidden={isEmptyStreamingAssistant(node) || entry.quiet || (!always && !processOpen)}
             >
-              <Message node={node} props={props} hideThinking turnStatus={turn.status} />
+              <DeferredToolOutput.Provider value={undefined}>
+                <Message node={node} props={props} hideThinking turnStatus={turn.status} />
+              </DeferredToolOutput.Provider>
             </div>
           )
         })}

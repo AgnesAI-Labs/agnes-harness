@@ -3,12 +3,14 @@
 import type { UINode, UISpan, UITurn } from '@agnes/protocol'
 import {
   ConversationMessages,
+  type ConversationMessagesProps,
   type ConversationProjectionStore,
+  ConversationToolCard,
   conversationNodes,
   createConversationProjectionStore,
   useConversationProjection,
 } from '@agnes/web-ui/conversation'
-import { act, createElement, useContext } from 'react'
+import { act, createElement, type ReactNode, useContext, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Subtasks, type SubtaskView } from '../src/conversation/messages/subtask-details.js'
@@ -26,6 +28,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount())
+  document.getSelection()?.removeAllRanges()
   host.remove()
 })
 
@@ -78,6 +81,217 @@ const rendered = () => Array.from(host.querySelectorAll<HTMLElement>('[data-node
 const ids = () => rendered().map((item) => item.dataset.nodeId)
 const byId = (id: string) => host.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
 const turnElement = () => host.querySelector<HTMLElement>('[data-testid="conversation-turn"]')
+
+type Tool = Extract<UINode, { kind: 'tool' }>
+
+const readGroup = (size: number): Tool[] =>
+  Array.from({ length: size }, (_, index) => ({
+    kind: 'tool',
+    id: `read-${index}`,
+    seq: index + 1,
+    toolUseId: `read-${index}`,
+    name: 'read',
+    status: 'completed',
+    summary: 'read',
+    argsPreview: JSON.stringify({ path: `example-${index}.txt` }),
+    resultPreview: `Recorded output ${index}`,
+  }))
+
+it.each([10, 100, 500])(
+  'mounts the details of %i grouped reads when needed and retains them',
+  async (size) => {
+    const reads = readGroup(size)
+    const nodes: UINode[] = [...reads, { kind: 'assistant', id: 'answer', seq: size + 1, text: 'Done' }]
+    const current = turn(
+      nodes.map(({ id }) => id),
+      'completed',
+      'completed',
+      'answer',
+    )
+    const button = (id: string, scope: ParentNode = host) => {
+      const element = scope.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      if (!element) throw new Error(`Missing button ${id}`)
+      return element
+    }
+    const click = (element: HTMLButtonElement) => act(async () => element.click())
+    const output = () => [...host.querySelectorAll('[data-testid="tool-output-text"]')]
+    const draw = (records = nodes) =>
+      act(async () =>
+        root.render(createElement(ConversationMessages, { t: zhT, nodes: records, turns: [current] })),
+      )
+    await draw()
+
+    const eagerCount = size === 10 ? size : 0
+    expect(output()).toHaveLength(eagerCount)
+    const process = button('turn-process-toggle')
+    const group = button('turn-activity-toggle')
+    const first = byId('read-0')
+    if (!first) throw new Error('Missing first read')
+    const detail = button('tool-detail-toggle', first)
+    expect(ids()).toEqual(nodes.map(({ id }) => id))
+    expect(byId('answer')?.textContent).toContain('Done')
+    expect([process.getAttribute('aria-expanded'), group.getAttribute('aria-expanded')]).toEqual([
+      'false',
+      'false',
+    ])
+    expect(group.type).toBe('button')
+    await click(process)
+    expect(output()).toHaveLength(eagerCount)
+    await click(group)
+    expect(output()).toHaveLength(eagerCount)
+    expect(byId('read-0')).toBe(first)
+    expect(button('tool-detail-toggle', first)).toBe(detail)
+    await click(detail)
+    const firstOutput = first.querySelector('[data-testid="tool-output-text"]')
+    if (!firstOutput) throw new Error('Missing first read output')
+    expect(firstOutput.textContent).toBe(reads[0]?.resultPreview)
+    expect(output()).toHaveLength(eagerCount || 1)
+    const selection = document.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(firstOutput)
+    selection?.addRange(range)
+    await draw(
+      nodes.map((node) =>
+        node.kind === 'tool' && node.id === 'read-0' ? { ...node, resultPreview: 'Updated read' } : node,
+      ),
+    )
+    expect(firstOutput.textContent).toBe(reads[0]?.resultPreview)
+    await act(async () => {
+      selection?.removeAllRanges()
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(firstOutput.textContent).toBe('Updated read')
+    await draw()
+
+    const raw = first.querySelector('[data-testid="tool-raw-args"]')
+    const rawFold = raw?.closest('.agh-disclosure')
+    const rawToggle = rawFold?.querySelector<HTMLButtonElement>('button')
+    if (!rawToggle) throw new Error('Missing raw arguments toggle')
+    rawToggle.focus()
+    expect(document.activeElement).toBe(rawToggle)
+    await click(rawToggle)
+    await click(group)
+    await click(process)
+    await click(process)
+    await click(group)
+    expect(output()).toHaveLength(eagerCount || 1)
+    expect(detail.getAttribute('aria-expanded')).toBe('true')
+    expect(rawToggle.getAttribute('aria-expanded')).toBe('true')
+    await click(detail)
+    expect(detail.getAttribute('aria-expanded')).toBe('false')
+    await click(detail)
+    expect(first.querySelector('[data-testid="tool-output-text"]')).toBe(firstOutput)
+    expect(rawToggle.getAttribute('aria-expanded')).toBe('true')
+
+    for (const [index, row] of rendered().slice(1, size).entries()) {
+      await click(button('tool-detail-toggle', row))
+      const read = reads[index + 1]
+      expect(row.querySelector('[data-testid="tool-output-text"]')?.textContent).toBe(read?.resultPreview)
+      expect(row.querySelector('[data-testid="tool-raw-args"]')?.textContent).toContain(
+        `example-${index + 1}.txt`,
+      )
+    }
+    const outputs = output()
+    expect(outputs.map((item) => item.textContent)).toEqual(reads.map((item) => item.resultPreview))
+    await click(group)
+    await click(group)
+    expect(output().every((element, index) => element === outputs[index])).toBe(true)
+    await act(async () => root.render(null))
+    expect(host.childElementCount).toBe(0)
+  },
+)
+
+it('keeps host tool cards registered and reveals a previously hidden read in the attention row', async () => {
+  const reads = readGroup(51)
+  const nodes: UINode[] = [...reads, { kind: 'assistant', id: 'answer', seq: 52, text: 'Done' }]
+  const current = turn(
+    nodes.map(({ id }) => id),
+    'completed',
+    'completed',
+    'answer',
+  )
+  const registrations = new Map<string, symbol>()
+  function Contribution({ id, children }: { id: string; children?: ReactNode }) {
+    useEffect(() => {
+      registrations.set(id, Symbol(id))
+      return () => {
+        registrations.delete(id)
+      }
+    }, [id])
+    return children ?? null
+  }
+  const renderNode: ConversationMessagesProps['renderNode'] = (node, native) =>
+    node.kind === 'tool' ? createElement(Contribution, { id: node.id }, native) : native
+  const renderTool: ConversationMessagesProps['renderTool'] = (node) =>
+    createElement(ConversationToolCard, { node, t: zhT })
+  const draw = (shown: boolean, records = nodes) =>
+    act(async () =>
+      root.render(
+        createElement(ConversationMessages, {
+          nodes: records,
+          turns: [current],
+          t: zhT,
+          renderNode,
+          renderTool,
+          keepNodeVisible: (node) => shown && node.id === 'read-0',
+        }),
+      ),
+    )
+  const output = () => byId('read-0')?.querySelector('[data-testid="tool-output-text"]')
+  await draw(false)
+  const registered = new Map(registrations)
+  const row = byId('read-0')
+  expect([...registrations.keys()]).toEqual(reads.map(({ id }) => id))
+  expect(output()).toBeNull()
+
+  await draw(true)
+  expect(byId('read-0')).toBe(row)
+  expect(row?.parentElement?.hidden).toBe(false)
+  expect(registrations).toEqual(registered)
+  const detail = row?.querySelector<HTMLButtonElement>('[data-testid="tool-detail-toggle"]')
+  await act(async () => detail?.click())
+  const initialOutput = output()
+  if (!initialOutput) throw new Error('Missing revealed output')
+  const selection = document.getSelection()
+  const range = document.createRange()
+  range.selectNodeContents(initialOutput)
+  selection?.addRange(range)
+  const refreshed = nodes.map((node) =>
+    node.kind === 'tool' && node.id === 'read-0' ? { ...node, resultPreview: 'Updated output' } : node,
+  )
+  await draw(true, refreshed)
+  expect(output()?.textContent).toBe('Recorded output 0')
+  await act(async () => {
+    selection?.removeAllRanges()
+    document.dispatchEvent(new Event('selectionchange'))
+  })
+  expect(output()?.textContent).toBe('Updated output')
+
+  await draw(false, refreshed)
+  expect(output()).toBe(initialOutput)
+  expect(detail?.getAttribute('aria-expanded')).toBe('true')
+  expect(registrations).toEqual(registered)
+  await act(async () => root.render(null))
+  expect(registrations.size).toBe(0)
+})
+
+it.each(['running', 'completed'] as const)(
+  'keeps a long %s turn without an answer available',
+  async (status) => {
+    const reads = readGroup(50)
+    const current = turn(
+      reads.map(({ id }) => id),
+      status,
+    )
+    await act(async () =>
+      root.render(createElement(ConversationMessages, { t: zhT, nodes: reads, turns: [current] })),
+    )
+    expect(host.querySelector('[data-testid="turn-process-toggle"]')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    )
+    expect(host.querySelectorAll('[data-testid="tool-output-text"]')).toHaveLength(reads.length)
+  },
+)
 
 describe('conversation projection store', () => {
   it('renders persisted delegation attribution after rebuilding the projection store', async () => {
