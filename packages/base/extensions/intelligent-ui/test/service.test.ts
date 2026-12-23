@@ -1,4 +1,4 @@
-import type { ToolDef } from '@agnes/extension-api'
+import type { OwnerLedgerPage, ToolDef } from '@agnes/extension-api'
 import type { ExtensionAPI } from '@agnes/extension-api/host'
 import type {
   IntelligentUiCapabilities,
@@ -144,6 +144,10 @@ function fixture(
     failDelivery = false,
     failAdmission = false,
     scans = 0,
+    visibleThrough: number | undefined,
+    live = true,
+    beforeNotify: (() => Promise<void>) | undefined,
+    pageHook: ((page: OwnerLedgerPage, cursor?: string) => Promise<OwnerLedgerPage>) | undefined,
     invocation: string | undefined,
     admitted: Actor | undefined = actor,
     resolver: ((input: UiSourceResolveInput) => Promise<UiSourceResolveResult>) | undefined
@@ -196,6 +200,7 @@ function fixture(
       return receipt
     },
     async notify(signal) {
+      await beforeNotify?.()
       for (const receipt of calls.values()) await service.changed(receipt, signal)
     },
   }
@@ -221,31 +226,40 @@ function fixture(
         ]
       : []),
   ]
-  const restart = () =>
+  const restart = (generationId = 'generation') =>
     (service = createIntelligentUiService({
       binding: {
         owner: 'agnes/intelligent-ui',
         packageId: '@agnes/base',
+        generationId,
         session: { key: 'session', lane: 'main', workspaceRoot: '/synthetic' },
         signal,
       },
       get lastSeq() {
+        if (!live) throw rpcError('CAPABILITY_DENIED')
         return rows.length
       },
       ledger: {
         async scanOwn(query) {
           scans++
           const names = new Set(query.names)
-          return {
-            events: rows.filter(
-              (item) =>
-                names.has(item.type.slice('x/agnes/intelligent-ui/'.length)) &&
-                item.origin === 'ext:agnes/intelligent-ui' &&
-                item.trust === 'untrusted' &&
-                item.lane === 'main',
-            ),
-            asOfSeq: rows.length,
+          const asOfSeq = visibleThrough ?? rows.length
+          const events = rows.filter(
+            (item) =>
+              item.seq > Number(query.cursor ?? 0) &&
+              item.seq <= asOfSeq &&
+              names.has(item.type.slice('x/agnes/intelligent-ui/'.length)) &&
+              item.origin === 'ext:agnes/intelligent-ui' &&
+              item.trust === 'untrusted' &&
+              item.lane === 'main',
+          )
+          const next = events.length > query.limit ? events[query.limit - 1] : undefined
+          const page = {
+            events: events.slice(0, query.limit),
+            asOfSeq,
+            ...(next ? { nextCursor: String(next.seq) } : {}),
           }
+          return pageHook ? pageHook(page, query.cursor) : page
         },
         async appendOwn(name, data) {
           return row(name, data)
@@ -300,6 +314,18 @@ function fixture(
   return {
     rows,
     scans: () => scans,
+    visibleThrough: (value?: number) => {
+      visibleThrough = value
+    },
+    live: (value: boolean) => {
+      live = value
+    },
+    beforeNotify: (hook?: () => Promise<void>) => {
+      beforeNotify = hook
+    },
+    pageHook: (hook?: typeof pageHook) => {
+      pageHook = hook
+    },
     checkArtifact: (value: NonNullable<IntelligentUiCapabilities['checkArtifact']>) => {
       checker = value
     },
@@ -646,16 +672,25 @@ describe('preset surface contract and ledger lifecycle', () => {
   it.each(['invalid', 'stale', 'closed', 'unauthorized'] as const)(
     'persists typed refusal %s and delivers it',
     async (reason) => {
-      const f = await opened(),
-        req = request()
+      const f = fixture()
+      const req = request()
+      if (reason === 'unauthorized') {
+        f.row('surface.opened', {
+          record: {
+            surface: surface(),
+            status: 'open',
+            owner: 'another-plugin',
+            lane: 'main',
+            taskId: 'task',
+          },
+        })
+      } else {
+        await f.service().render({ surface: surface() }, signal)
+      }
       if (reason === 'invalid') req.selection = { differences: ['forged-row'] }
       if (reason === 'stale') req.revision = 2
       if (reason === 'closed')
         await f.service().close({ surfaceId: 'reconcile', expectedRevision: 1 }, signal)
-      if (reason === 'unauthorized') {
-        const open = f.rows.find((row) => row.type.endsWith('surface.opened'))!
-        ;(open.data as any).record.owner = 'another-plugin'
-      }
       const receipt = await f.service().action(req, actor, signal)
       expect(receipt).toMatchObject({ status: 'rejected', refusal: { reason } })
       expect(f.calls.size).toBe(0)
@@ -770,11 +805,11 @@ describe('preset surface contract and ledger lifecycle', () => {
     await f.service().read({ sessionId: 'session' }, signal)
     expect(f.calls.size).toBe(0)
   })
-  it('folds once for a read that repairs nothing and returns the repaired state after recovery', async () => {
+  it('reuses a complete bound cut and recovers a received fact appended outside it', async () => {
     const f = await opened()
     const scans = f.scans()
     const quiet = await f.service().read({ sessionId: 'session' }, signal)
-    expect(f.scans() - scans).toBe(1)
+    expect(f.scans()).toBe(scans)
     expect(quiet).toMatchObject({ lastSeq: f.rows.length, surfaces: [{ status: 'open' }], actions: [] })
     // An action that crashed between admission and its refusal is settled by the next read.
     f.row('action.received', {
@@ -807,6 +842,117 @@ describe('preset surface contract and ledger lifecycle', () => {
       }),
     ])
     expect(f.deliveries.size).toBe(1)
+  })
+  it('rechecks a read after a concurrent close and delivers one refusal for duplicate input', async () => {
+    const f = await opened()
+    const ui = f.service()
+    let enter!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => {
+      enter = resolve
+    })
+    const closing = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    f.beforeNotify(async () => {
+      enter()
+      await closing
+    })
+    const reading = ui.read({ sessionId: 'session' }, signal)
+    await started
+    try {
+      const scans = f.scans()
+      const closed = await ui.close({ surfaceId: 'reconcile', expectedRevision: 1 }, signal)
+      expect(closed.status).toBe('closed')
+      expect(f.scans()).toBe(scans)
+      closed.surface.data.status = 'Changed by caller'
+    } finally {
+      release()
+    }
+    expect(await reading).toMatchObject({ surfaces: [], lastSeq: f.rows.length })
+    const receipts = await Promise.all([
+      ui.action(request(), actor, signal),
+      ui.action(request(), actor, signal),
+    ])
+    expect(receipts).toMatchObject([
+      { status: 'rejected', refusal: { reason: 'closed' }, duplicate: false },
+      { status: 'rejected', refusal: { reason: 'closed' }, duplicate: true },
+    ])
+    const refusal = receipts[0]?.refusal
+    if (!refusal) throw new Error('Expected a closed refusal')
+    refusal.reason = 'invalid'
+    const tombstone = await ui.read({ sessionId: 'session', surfaceId: 'reconcile' }, signal)
+    expect(tombstone).toMatchObject({
+      surfaces: [{ status: 'closed', surface: { data: { status: 'Review adjustments' } } }],
+      actions: [{ status: 'rejected', refusal: { reason: 'closed' } }],
+    })
+    expect(f.calls.size).toBe(0)
+    expect(f.deliveries.size).toBe(1)
+  })
+  it('rereads a clipped grant when the missing close becomes visible at the same live watermark', async () => {
+    const f = await opened()
+    const read = () => f.service().read({ sessionId: 'session' }, signal)
+    const first = await read()
+    const [open] = first.surfaces
+    if (!open) throw new Error('Expected an open surface')
+    f.visibleThrough(first.lastSeq)
+    f.row('surface.closed', { record: { ...open, status: 'closed' } })
+    const clipped = await read()
+    expect(clipped.surfaces[0]?.status).toBe('open')
+    f.visibleThrough()
+    expect(await read()).toMatchObject({ lastSeq: clipped.lastSeq, surfaces: [] })
+  })
+  it('discards an interrupted or unordered replay before reusing the cut', async () => {
+    const f = await opened()
+    const [open] = (await f.service().read({ sessionId: 'session' }, signal)).surfaces
+    if (!open) throw new Error('Expected an open surface')
+    for (let index = 0; index < 128; index++) {
+      const record = { ...open, surface: { ...open.surface, id: `closed-${index}` } }
+      f.row('surface.opened', { record })
+      f.row('surface.closed', { record: { ...record, status: 'closed' } })
+    }
+    f.restart()
+    const read = () => f.service().read({ sessionId: 'session' }, signal)
+    f.pageHook(async (page, cursor) => {
+      if (cursor) throw new Error('interrupted page')
+      return page
+    })
+    await expect(read()).rejects.toThrow('interrupted page')
+    f.pageHook(async (page, cursor) => {
+      const repeated = f.rows[Number(cursor) - 1]
+      return repeated ? { ...page, events: [repeated, ...page.events] } : page
+    })
+    await expect(read()).rejects.toThrow('UI event page is unordered')
+    f.pageHook()
+    expect(await read()).toMatchObject({ lastSeq: f.rows.length, surfaces: [open], actions: [] })
+    f.row('action.executing', { commandId: 'missing-received-fact' })
+    await expect(read()).rejects.toThrow('UI action predecessor is missing')
+  })
+  it('keeps a warm cut inside its authorized binding and detaches returned surfaces', async () => {
+    const f = await opened()
+    const params = { sessionId: 'session' }
+    const previous = f.service()
+    const first = await previous.read(params, signal)
+    const [open] = first.surfaces
+    if (!open) throw new Error('Expected an open surface')
+    open.surface.title = 'Caller edit'
+    expect((await previous.read(params, signal)).surfaces[0]?.surface.title).toBe('Differences')
+    f.live(false)
+    await expect(previous.read(params, signal)).rejects.toMatchObject({ data: { code: 'CAPABILITY_DENIED' } })
+    const independent = fixture()
+    const other = surface()
+    other.title = 'Independent history'
+    await independent.service().render({ surface: other }, signal)
+    const otherPage = await independent.service().read(params, signal)
+    expect(otherPage.lastSeq).toBe(first.lastSeq)
+    expect(otherPage.surfaces[0]?.surface.title).toBe(other.title)
+    await independent.service().close({ surfaceId: 'reconcile', expectedRevision: 1 }, signal)
+    expect((await independent.service().read(params, signal)).surfaces).toEqual([])
+    f.live(true)
+    const scans = f.scans()
+    f.restart('replacement')
+    expect((await f.service().read(params, signal)).surfaces[0]?.surface.title).toBe('Differences')
+    expect(f.scans()).toBeGreaterThan(scans)
   })
   it('enforces data-only schemas, depth, malformed params, row identity and the durable rolling rate', async () => {
     const f = await opened()
@@ -855,6 +1001,7 @@ describe('preset surface contract and ledger lifecycle', () => {
     updated.id = 'second'
     updated.revision = 2
     await f.service().update({ surfaceId: 'second', expectedRevision: 1, surface: updated }, signal)
+    f.restart()
     const next = await f.service().read({ sessionId: 'session', limit: 1, cursor: first.nextCursor }, signal)
     expect(next.lastSeq).toBe(first.lastSeq)
     expect(next.surfaces[0]?.surface.revision).toBe(1)

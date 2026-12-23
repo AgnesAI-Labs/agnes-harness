@@ -39,23 +39,37 @@ export function uiSerial(ports: {
   }
 }
 
-/** Page until the ledger cursor ends. `through` drops rows newer than a pinned read. */
-export async function scanOwnUiEvents(ledger: OwnerLedgerPort, through: number): Promise<EventEnvelope[]> {
-  const events: EventEnvelope[] = []
+/** Fold the ordered prefix as pages arrive. Only a scan covering the cut can be reused. */
+export async function scanOwnUiEvents(
+  ledger: OwnerLedgerPort,
+  through: number,
+  apply: (event: EventEnvelope) => void,
+): Promise<boolean> {
+  const cursors = new Set<string>()
   let cursor: string | undefined
+  let watermark: number | undefined
+  let last = 0
+  let complete = true
   do {
     const page = await ledger.scanOwn({
       names: UI_EVENTS,
       limit: 256,
       ...(cursor === undefined ? {} : { cursor }),
     })
+    watermark ??= page.asOfSeq
+    complete &&= Number.isSafeInteger(watermark) && watermark >= through && page.asOfSeq === watermark
     for (const event of page.events) {
-      if (event.seq > through) return events
-      events.push(event)
+      if (!Number.isSafeInteger(event.seq) || event.seq <= last) throw new Error('UI event page is unordered')
+      if (event.seq > page.asOfSeq) complete = false
+      if (event.seq > through) return complete
+      last = event.seq
+      apply(event)
     }
     cursor = page.nextCursor
+    if (cursor && cursors.has(cursor)) throw new Error('UI event cursor did not advance')
+    if (cursor) cursors.add(cursor)
   } while (cursor)
-  return events
+  return complete
 }
 
 export function uiCursorMac(secret: Buffer, body: string): string {
