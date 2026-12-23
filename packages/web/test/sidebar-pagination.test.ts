@@ -261,31 +261,72 @@ it('retries a failed first-page refresh even when already loaded without a next 
   expect(s.ui.rows()).toEqual(page.items)
 })
 
-it('rereads metadata on focus even when the paging revision is unchanged', async () => {
-  const s = setup()
-  await s.ui.refresh()
-  s.list.mockResolvedValueOnce({
-    items: [{ ...row(0), title: 'Renamed elsewhere', titleSource: 'user' }],
-    total: 1,
-    revision: 'v1',
-  })
-  await s.ui.refresh(true)
-  expect(s.ui.rows()[0]?.title).toBe('Renamed elsewhere')
-  expect(s.ui.snapshot()).toMatchObject({
-    loading: false,
-    groups: [expect.objectContaining({ loading: false }), expect.anything()],
-  })
-  // Archiving the remaining row publishes a new revision and refreshes the first page automatically.
-  s.ui.invalidateSession('a0')
-  s.revision('v2')
-  s.list.mockResolvedValueOnce({ items: [], total: 0, revision: 'v2' })
-  await s.ui.refresh()
-  expect(s.ui.rows()).toEqual([])
-  expect(s.ui.snapshot().groups[0]).toMatchObject({ stale: false, loading: false, total: 0 })
-})
+it.each(['one page', 'three pages', 'retry'] as const)(
+  'rereads metadata on focus even when the paging revision is unchanged (%s)',
+  async (scenario) => {
+    const renders: PageSessionMeta['items'][] = []
+    const s = setup(() => renders.push(s.ui.rows()))
+    await s.ui.refresh()
+    if (scenario !== 'one page') {
+      await s.ui.action('a', 'more')
+      await s.ui.action('a', 'more')
+    }
+    const before = s.ui.rows()
+    const renamed = { ...row(0), title: 'Renamed elsewhere', titleSource: 'user' as const }
+    const after =
+      scenario === 'one page'
+        ? [renamed]
+        : [renamed, ...before.slice(1, 14), { ...row(14), title: 'Renamed on page three' }]
+    let fail = scenario === 'retry'
+    s.list.mockClear().mockImplementation(async (input) => {
+      if (fail && input.cursor === '10') throw new Error('offline')
+      if (scenario === 'one page') return { items: [renamed], total: 1, revision: 'v1' }
+      const page = await s.page(input)
+      const start = Number(input.cursor ?? 0)
+      return { ...page, items: after.slice(start, start + 5).map((item) => ({ ...item })) }
+    })
+    renders.length = 0
+    await s.ui.refresh()
+    expect(s.list).not.toHaveBeenCalled()
+    const focus = s.ui.refresh(true)
+    expect(s.ui.refresh(true)).toBe(focus)
+    await focus
+    if (fail) {
+      expect(s.ui.snapshot().groups[0]).toMatchObject({
+        items: before,
+        next: '15',
+        error: 'Failed',
+        stale: false,
+      })
+      fail = false
+      await s.ui.action('a', 'retry')
+    }
+    expect(s.ui.rows()).toEqual(after)
+    for (const items of renders) expect(items).toEqual(items[0]?.title ? after : before)
+    expect(s.list.mock.calls.every(([input]) => input.sidebar.groupId === 'a' && input.cursor !== '15')).toBe(
+      true,
+    )
+    expect(s.ui.snapshot()).toMatchObject({
+      loading: false,
+      groups: [expect.objectContaining({ loading: false }), expect.anything()],
+    })
+    expect(s.ui.snapshot().groups[0]?.error).toBeUndefined()
+    if (scenario !== 'one page') {
+      expect(s.ui.rows()[7]).toBe(before[7])
+      expect(s.ui.snapshot().groups[0]?.next).toBe('15')
+    }
+    s.ui.invalidateSession('a0')
+    s.revision('v2')
+    s.list.mockResolvedValueOnce({ items: [], total: 0, revision: 'v2' })
+    await s.ui.refresh()
+    expect(s.ui.rows()).toEqual([])
+    expect(s.ui.snapshot().groups[0]).toMatchObject({ stale: false, loading: false, total: 0 })
+  },
+)
 
 it.each([
   [true, 5],
+  [true, 10],
   [false, 5],
   [false, 10],
 ] as const)('queues more during refresh(%s) with %i rows and uses fresh cursors', async (metadata, shown) => {
@@ -332,29 +373,91 @@ it.each([
   })
 })
 
-it('keeps an actual append busy when a focus refresh starts during its response', async () => {
-  const s = setup()
-  await s.ui.refresh()
-  const page = deferred<PageSessionMeta>(),
-    summary = deferred<SessionGroupsResult>()
-  const initial = await s.groups()
-  s.list.mockImplementationOnce(() => page.promise)
-  const more = s.ui.action('a', 'more')
-  await Promise.resolve()
-  s.groups.mockImplementationOnce(() => summary.promise)
-  const refresh = s.ui.refresh(true)
-  expect(s.ui.snapshot().groups[0]).toMatchObject({ loading: true, refreshing: false })
-  page.resolve({
-    items: Array.from({ length: 5 }, (_, i) => row(i + 5)),
-    total: 17,
-    revision: 'v1',
-    next: '10',
-  })
-  summary.resolve(initial)
-  await Promise.all([more, refresh])
-  expect(s.ui.rows()).toHaveLength(10)
-  expect(s.list).toHaveBeenCalledTimes(2)
-})
+it.each([
+  [5, 'append first', 'success'],
+  [5, 'summary first', 'success'],
+  [15, 'summary first', 'success'],
+  [5, 'summary first', 'other groups finished'],
+  [5, 'append first', 'failure'],
+  [5, 'summary first', 'failure'],
+  [5, 'append first', 'stale then patch'],
+  [15, 'summary first', 'patch'],
+  [5, 'summary first', 'stale'],
+] as const)(
+  'keeps an actual append busy when a focus refresh starts during its response (%i rows, %s, %s)',
+  async (shown, order, outcome) => {
+    const others = outcome === 'other groups finished' ? Array.from({ length: 9 }, (_, i) => `b${i}`) : []
+    const applied = deferred<void>()
+    let observe = false
+    const s = setup(
+      () => {
+        if (observe) applied.resolve()
+      },
+      undefined,
+      ['a', ...others],
+    )
+    const group = () => s.ui.snapshot().groups[0]
+    await s.ui.refresh()
+    for (const id of others) await s.ui.action(id, 'toggle')
+    for (let count = 5; count < shown; count += 5) await s.ui.action('a', 'more')
+    const page = deferred<PageSessionMeta>(),
+      summary = deferred<SessionGroupsResult>()
+    const initial = await s.groups()
+    s.list
+      .mockImplementationOnce(() => page.promise)
+      .mockImplementation(async (input) => {
+        const result = await s.page(input)
+        return { ...result, items: result.items.map((item) => ({ ...item, title: 'Remote' })) }
+      })
+    const more = s.ui.action('a', 'more')
+    await Promise.resolve()
+    s.groups.mockImplementationOnce(() => summary.promise)
+    const refresh = s.ui.refresh(true)
+    expect(group()).toMatchObject({ loading: true, refreshing: false })
+    await Promise.resolve()
+    if (order === 'summary first') {
+      observe = true
+      summary.resolve(initial)
+      await applied.promise
+      if (others.length)
+        await vi.waitFor(() =>
+          expect(
+            s.ui
+              .snapshot()
+              .groups.slice(1)
+              .every((g) => g.items[0]?.title === 'Remote'),
+          ).toBe(true),
+        )
+      expect(group()).toMatchObject({ loading: true, refreshing: false })
+    }
+    if (outcome === 'failure') {
+      page.reject(new Error('offline'))
+      await more
+      expect(group()?.error).toBe('Failed')
+    } else if (outcome === 'stale' || outcome === 'stale then patch') {
+      page.reject(staleCursor)
+      await Promise.resolve()
+    } else {
+      page.resolve(await s.page({ sidebar: { groupId: 'a' }, cursor: String(shown) }))
+      if (order === 'append first') await more
+    }
+    const patch = outcome === 'patch' || outcome === 'stale then patch'
+    if (patch) s.ui.patch({ ...row(0), title: 'Local', titleSource: 'user' })
+    if (order === 'append first') summary.resolve(initial)
+    await Promise.all([more, refresh])
+    if (patch) {
+      expect(group()?.items[0]?.title).toBe('Local')
+      expect(group()?.items).toHaveLength(shown)
+      await s.ui.refresh(true)
+    } else {
+      if (outcome === 'failure' && group()?.error) await s.ui.action('a', 'retry')
+      expect(group()?.items).toHaveLength(Math.min(shown + 5, 17))
+    }
+    expect(group()?.items.every((item) => item.title === 'Remote')).toBe(true)
+    expect(group()?.error).toBeUndefined()
+    expect(group()?.loading).toBe(false)
+  },
+)
 
 it.each([
   ['more', 1],

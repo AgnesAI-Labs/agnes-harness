@@ -9,13 +9,14 @@ const INVALID_PAGE = 'SESSION_SIDEBAR_PAGE_INVALID'
 const pagesOf = (rows: number): number => Math.max(1, Math.ceil(rows / PAGE_ROWS))
 
 type Row = PageSessionMeta['items'][number]
+type Schedule = (read: () => Promise<void>) => Promise<void>
 
 type Group = SidebarGroupState & {
   generation: number
   firstNext?: string | undefined
   pageRevision?: string | undefined
   pending?: Promise<void> | undefined
-  appending?: boolean
+  appending?: { refresh?: Schedule }
   retryAppend?: boolean
   /**
    * How many pages the user keeps open with 「展开显示」. A list change makes the page cursors stale,
@@ -145,9 +146,12 @@ export function createSidebarPagination(
   const load = (
     group: Group,
     mode: 'first' | 'append' | 'reread' = 'first',
-    schedule?: (read: () => Promise<void>) => Promise<void>,
+    schedule?: Schedule,
   ): Promise<void> => {
-    if (group.pending) return group.pending
+    if (group.pending) {
+      if (schedule && group.appending) group.appending.refresh = schedule
+      return group.pending
+    }
     const append = mode === 'append'
     if (!group.opened || !group.ready || (append && !group.stale && !group.next)) return Promise.resolve()
     const generation = ++group.generation,
@@ -162,9 +166,12 @@ export function createSidebarPagination(
       group.ready &&
       ((!schedule && !staging) || (mutation === mutations && group.openPages >= pages))
     group.loading = true
-    group.appending = append
+    if (append) group.appending = {}
     delete group.error
     delete group.retryAppend
+    const restore = async () => {
+      if (current()) await restorePages(group, pages, current)
+    }
     const read = async () => {
       try {
         if (!current()) return
@@ -172,19 +179,26 @@ export function createSidebarPagination(
           try {
             const page = await readPage(group, append ? group.next : undefined)
             if (!current()) return
-            applyPage(group, page, append)
+            if (!group.appending?.refresh) applyPage(group, page, append)
           } catch (failure) {
             if (!current() || failCode(failure) !== 'SESSION_SIDEBAR_CURSOR_STALE') throw failure
             group.stale = true
           }
-          if (!append || !group.stale) return
+          if (!append) return
+          // A focus refresh that joined this append already awaits us, even on a stale cursor.
+          const followUp = group.appending?.refresh
+          if (!group.stale && !followUp) return
           staging = true
+          if (followUp) {
+            await followUp(restore)
+            return
+          }
           if (refreshing) await refreshing
         }
-        if (current()) await restorePages(group, pages, current)
+        await restore()
       } catch (failure) {
         if (!current()) return
-        group.retryAppend = append && !staging
+        group.retryAppend = append && !staging && !group.appending?.refresh
         // A stale error offers reload, which would fold the retained pages instead of retrying them.
         if (staging && group.openPages > 1) group.stale = false
         group.error = errorText(
@@ -258,8 +272,8 @@ export function createSidebarPagination(
           if (
             group.opened &&
             group.ready &&
-            !group.pending &&
-            (group.stale || ((!group.loaded || readRows) && group.items.length <= PAGE_ROWS))
+            (!group.pending || group.appending) &&
+            (group.stale || !group.loaded || (readRows && group.refreshing))
           )
             reload.add(group)
           return group
@@ -282,14 +296,19 @@ export function createSidebarPagination(
         const waiting: (() => void)[] = []
         let scheduled = 0,
           next = 0
-        const schedule = (read: () => Promise<void>) => {
+        const schedule: Schedule = (read) => {
           const turn =
             scheduled++ < MAX_REFRESH_GROUPS
               ? Promise.resolve()
               : new Promise<void>((start) => waiting.push(start))
-          return turn.then(read).finally(() => waiting[next++]?.())
+          return turn.then(read).finally(() => {
+            scheduled--
+            if (next < waiting.length) waiting[next++]?.()
+          })
         }
-        const reads = Array.from(reload, (group) => load(group, group.stale ? 'reread' : 'first', schedule))
+        const reads = Array.from(reload, (group) =>
+          load(group, group.stale || group.openPages > 1 ? 'reread' : 'first', schedule),
+        )
         changed()
         await Promise.all(reads)
       } catch (failure) {
@@ -314,6 +333,7 @@ export function createSidebarPagination(
       for (const group of groups) {
         if (!group.items.some((previous) => previous.sessionId === row.sessionId)) continue
         // Fence older replies without discarding loaded pages, cursors or an idle retry state.
+        group.refreshing = false
         if (group.pending) {
           invalidate(group)
           group.stale = false
