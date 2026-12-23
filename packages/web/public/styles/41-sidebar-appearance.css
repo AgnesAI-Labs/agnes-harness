@@ -1,22 +1,42 @@
 @layer app {
-  .sidebar-view-menu .agh-menu {
-    padding: var(--s8);
-    border: 1px solid var(--agnes-line-subtle);
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu {
+    min-width: 170px;
+    padding: 7px var(--s12);
+    border-radius: var(--s16);
+    corner-shape: round;
     background: var(--agnes-bg-popover);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    box-shadow: var(--shadow-elevation-soft);
   }
-  :root:not(.dark) .sidebar-view-menu {
-    --agnes-text-secondary: var(--agnes-text-sidebar);
-  }
-  .sidebar-view-menu .agh-menu-item {
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item {
+    min-height: 38px;
     gap: var(--s8);
-    color: var(--agnes-text-secondary);
-    font-weight: var(--font-weight-regular);
-    line-height: 1.5;
+    padding-inline: var(--s8);
   }
-  .sidebar-view-menu .agh-menu-icon + .ant-dropdown-menu-title-content {
-    margin-inline-start: 0;
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-icon {
+    margin-inline-end: 0;
+    color: var(--agnes-icon-secondary);
+  }
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item[data-danger] {
+    color: var(--agnes-workspace-menu-danger-text);
+  }
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item[data-danger] .agh-menu-icon {
+    color: var(--agnes-workspace-menu-danger-icon);
+  }
+  :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-separator {
+    height: 1px;
+    margin: 5px var(--s8);
+    background: var(--agnes-line-subtle);
+  }
+  :root[data-agnes-input="pointer"] :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item:focus {
+    outline: none;
+  }
+  :root[data-agnes-input="pointer"] :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item:focus:not(:hover) {
+    background: transparent;
+  }
+  .sidebar-view-menu .ant-dropdown-menu-item-group-list {
+    margin-inline: 0;
   }
   .sidebar-view-menu .agh-menu-group + .agh-menu-group {
     margin-block-start: var(--s8);

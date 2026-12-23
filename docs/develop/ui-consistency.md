@@ -12,6 +12,8 @@ The workbench layout belongs to `AppShell`. Its controller snapshots and replace
 
 Every controller region has a `RegionErrorBoundary`, including separate workbench right/bottom portal boundaries; failures show a translated retry inside that region and enter the redacted browser diagnostic log. Existing plugin boundaries inside `SlotOutlet` continue to own plugin failures. The `--agh-z-*` baselines are dropdown 1000, drawer 1100, modal 1200, tooltip 1300 and notification 1400. `getOverlayContainer` supplies the shared shell outlet and modal-local popup scopes; custom/Radix portals should use the same exported policy so nested menus remain within the active focus trap.
 
+See the [sidebar action menu UI specification (简体中文)](sidebar-action-menu-ui.md) for project, session, and view menus.
+
 ## Corner radius
 
 All values are CSS pixels. Apply the radius by component role across Desktop and Web, including components without individual design annotations.

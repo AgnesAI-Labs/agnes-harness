@@ -110,6 +110,8 @@
     --agnes-status-danger-text: #883d36;
     --agnes-status-danger-bg: #f8ebe9;
     --agnes-status-danger-solid: #a84d44;
+    --agnes-workspace-menu-danger-text: #d91d27;
+    --agnes-workspace-menu-danger-icon: #ff3339;
     --agnes-status-info-text: #455360;
     --agnes-status-info-bg: #ebf0f4;
     --agnes-status-info-solid: #556777;
@@ -246,6 +248,8 @@
     --agnes-status-danger-text: #e7b5ad;
     --agnes-status-danger-bg: #382321;
     --agnes-status-danger-solid: #d48e84;
+    --agnes-workspace-menu-danger-text: var(--agnes-status-danger-text);
+    --agnes-workspace-menu-danger-icon: var(--agnes-status-danger-text);
     --agnes-status-info-text: #b9c9d2;
     --agnes-status-info-bg: #212c33;
     --agnes-status-info-solid: #93aebc;
