@@ -30,13 +30,10 @@ import { ROLE_APPROVAL_REFUSAL } from '../child/roles.js'
 import { automaticAnswer, humanDecisionActorAllowed, requestRefusal } from './decision-authority.js'
 import { decisionCheckpoints } from './decision-checkpoints.js'
 import {
-  type AnsweredDecisionRef,
   assertConsumableDecision,
   clarificationWindow,
   decisionDeadline,
   failDecision as fail,
-  recordedToolAnswer,
-  type ToolDecisionAnswer,
 } from './decision-evidence.js'
 
 /** Minimal authority needed by the decision commands; the session supplies the writer gate. */
@@ -88,26 +85,6 @@ export interface DecisionAnswerContext {
 }
 const detached = <T>(value: T): T => structuredClone(value)
 
-type ToolAnswerReader = (
-  ref: AnsweredDecisionRef,
-  answerCommand: DecisionCommandReceipt,
-  actor: Actor,
-  source: DecisionSource,
-) => ToolDecisionAnswer
-const toolAnswerReaders = new WeakMap<DecisionCommands, ToolAnswerReader>()
-
-/** Internal point lookup. The caller supplies the authenticated actor and the real tool source.
- * The result is evidence for this instant. The caller owns current selection, the original
- * parked call and policy proof, and a synchronous recheck at commit. */
-export function inspectToolDecisionAnswer(
-  commands: DecisionCommands,
-  ...input: Parameters<ToolAnswerReader>
-): ToolDecisionAnswer {
-  const read = toolAnswerReaders.get(commands)
-  if (!read) fail('SCOPE')
-  return read(...input)
-}
-
 // A person signs when full access is active. Keep the same revocation and transaction
 // checks on that signature as on other decisions bound to the current permission.
 const permissionBound = ({ request, result }: DecisionSnapshot) =>
@@ -131,20 +108,7 @@ export class DecisionCommands {
   }
   private epoch = { alive: true }
   private readonly requestEpochs = new Map<string, { alive: boolean }>()
-  constructor(private readonly s: DecisionAuthority) {
-    toolAnswerReaders.set(this, (ref, answerCommand, actor, source) => {
-      this.live(source)
-      this.execution(ref.id)
-      if (this.s.cancelled) fail('STOPPED')
-      if (this.s.historyVerified?.() !== true)
-        throw new CoreError('E_LANE_BUSY', 'verifying history; retry decision inspection after verification')
-      if (this.s.profileId !== undefined) fail('SCOPE')
-      const { value, seq } = this.readCell({ id: ref.id, sessionId: ref.sessionId }, source)
-      this.checkAuthorization(value)
-      assertConsumableDecision(value, () => this.s.clock())
-      return recordedToolAnswer({ value, seq }, ref, answerCommand, actor, source, this.s)
-    })
-  }
+  constructor(private readonly s: DecisionAuthority) {}
   get scopeRevoked(): boolean {
     return !this.epoch.alive
   }
@@ -179,13 +143,12 @@ export class DecisionCommands {
       ? handle.sessionId === null && handle.profileId === this.s.profileId
       : handle.sessionId === this.s.key && handle.profileId == null
   }
-  private readCell(handle: DecisionHandle, source?: DecisionSource) {
+  private read(handle: DecisionHandle, source?: DecisionSource): DecisionSnapshot {
     const checked = inspectJsonData(handle, 4096)
     if (!checked.ok || !validateAgainst(HandleSchema, checked.value).ok) fail('HANDLE')
     if (!this.owns(handle)) fail('SCOPE')
-    const cell = this.s.readDecisions().get(handle.id)
-    if (!cell || !this.owns(cell.value.handle) || cell.value.request.lane !== this.s.lane) fail('NOT_FOUND')
-    const { value } = cell
+    const value = this.s.readDecisions().get(handle.id)?.value
+    if (!value || !this.owns(value.handle) || value.request.lane !== this.s.lane) fail('NOT_FOUND')
     if (
       source &&
       (value.request.owner !== source.owner ||
@@ -193,10 +156,7 @@ export class DecisionCommands {
         value.request.packageVersion !== source.packageVersion)
     )
       fail('SOURCE_CHANGED')
-    return cell
-  }
-  private read(handle: DecisionHandle, source?: DecisionSource): DecisionSnapshot {
-    return this.readCell(handle, source).value
+    return value
   }
   private event(value: DecisionSnapshot): EventInput {
     return this.s.event(value)

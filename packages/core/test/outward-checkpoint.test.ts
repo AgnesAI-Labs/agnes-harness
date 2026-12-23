@@ -9,17 +9,15 @@ import type {
 import { ToolPolicyRegistry } from '@agnes/core-effects/effects/tool-providers'
 import { MemoryStorage } from '@agnes/core-ledger/log/memory-storage'
 import type { ToolDef, ToolMeta, ToolPolicy } from '@agnes/extension-api'
-import type { DecisionSnapshot, ModelRecord, ToolCall } from '@agnes/protocol'
+import type { DecisionSnapshot, ModelRecord } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { outwardCheckpointEnforced, withCommandFloor } from '../src/command-table/floor.js'
-import { toolDecisionSource } from '../src/execution/turn/tool-decision.js'
 import { Kernel } from '../src/kernel.js'
 import { dispatchLoopEvent, LoopEventRegistry } from '../src/loop/events.js'
 import { resolveValidatedToolCallPolicy } from '../src/registry/tool-policy.js'
 import { ToolRegistry } from '../src/registry/tools.js'
 import { automaticAnswer, humanDecisionActorAllowed } from '../src/step/decision-authority.js'
-import { inspectToolDecisionAnswer } from '../src/step/decisions.js'
 import { replacementFor } from '../src/step/reentry.js'
 import type { ReplacementOperation } from '../src/step/session.js'
 import { defaultLoops } from '../testkit/loops.js'
@@ -447,20 +445,7 @@ describe('outward checkpoint', () => {
       ]) {
         const t = await scenario({ tool: name, commands: [command], ...over })
         expect(await t.run()).toBe('parked')
-        const receipt = await t.answer(option)
-        const ref = (await t.h.session.projectUI()).opState?.parked?.decisionRef
-        const call = (await t.h.log.scan({ type: 'tool/call', limit: 1 }))[0]?.data as ToolCall | undefined
-        if (!ref || !call?.definitionFingerprint) throw new Error('missing parked tool decision')
-        const source = toolDecisionSource(t.h.session, {
-          ...call,
-          definitionFingerprint: call.definitionFingerprint,
-        })
-        const seq = t.h.log.lastSeq
-        expect(inspectToolDecisionAnswer(t.h.session.decisions, ref, receipt, actor, source)).toMatchObject({
-          answerCommand: receipt,
-          result: { reason: 'answered', response: { option: 'rejected', value: null } },
-        })
-        expect(t.h.log.lastSeq).toBe(seq)
+        await t.answer(option)
         expect(await t.run()).toBe('completed')
         expect(t.answers()).toEqual(['rejected'])
         expect(t.executed).toHaveLength(0)
