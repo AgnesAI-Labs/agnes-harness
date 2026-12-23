@@ -100,6 +100,7 @@ export function createComposerReferences(
 }
 
 const empty: readonly ReferenceCandidate[] = []
+const emptyPage: ReferenceSearchResult = { items: [], truncated: false }
 const noSubscribe = () => () => {}
 const emptySnapshot = () => empty
 const tokenAt = (input: HTMLTextAreaElement) => {
@@ -118,6 +119,14 @@ const tokenAt = (input: HTMLTextAreaElement) => {
   }
   if (start < 0) return undefined
   return { start, end: input.selectionStart, query: before.slice(start + 1) }
+}
+
+type ReferenceToken = NonNullable<ReturnType<typeof tokenAt>>
+type PickerSearch = {
+  token: ReferenceToken
+  snapshot: readonly ReferenceCandidate[]
+  inFlight: boolean
+  page?: ReferenceSearchResult
 }
 
 /**
@@ -187,7 +196,7 @@ export function ReferencePicker({
   chooseFileRef.current = chooseFile
   const isChipRef = useRef(isChip)
   isChipRef.current = isChip
-  const [page, setPage] = useState<ReferenceSearchResult>({ items: [], truncated: false })
+  const [page, setPage] = useState(emptyPage)
   const [opened, setOpened] = useState(false)
   const [active, setActive] = useState(0)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed' | 'limit'>('ready')
@@ -231,8 +240,8 @@ export function ReferencePicker({
   const visibleItems =
     layout === 'sources' && emptyBrowse && !sourceChosen ? [] : groups.flatMap((group) => group.items)
   const choosingSource = emptyBrowse && layout === 'sources' && !sourceChosen
-  const state = useRef({ opened, active, visibleItems, choosingSource })
-  state.current = { opened, active, visibleItems, choosingSource }
+  const state = useRef({ opened, active, page, visibleItems, choosingSource })
+  state.current = { opened, active, page, visibleItems, choosingSource }
   const choose = useRef<(candidate: ReferenceCandidate, selectDirectory?: boolean) => void>(() => {})
 
   const changeLayout = (next: ReferenceLayout) => {
@@ -249,61 +258,107 @@ export function ReferencePicker({
   }, [])
 
   useLayoutEffect(() => {
+    void adapter
     void selected
     setOpened(false)
-    setPage({ items: [], truncated: false })
-  }, [selected])
+    setPage(emptyPage)
+  }, [adapter, selected])
 
   // The picker precedes the input in the composer; bind after all sibling refs attach.
   useEffect(() => {
     const input = textarea.current
     if (!input || !adapter) return
     let timer: ReturnType<typeof setTimeout> | undefined
-    let epoch = 0
-    let disposed = false
+    let current: PickerSearch | undefined
+    let composing = false
+    const invalidate = () => {
+      const previous = current
+      current = undefined
+      clearTimeout(timer)
+      timer = undefined
+      // Clearing or restoring a draft already invalidated its request on the adapter.
+      if (previous?.inFlight && previous.snapshot === adapter.getSnapshot()) adapter.cancelSearch()
+    }
     const close = () => {
-      epoch++
-      adapter.cancelSearch()
-      // Native key handlers may run again before React commits the closed popup.
-      state.current = { ...state.current, opened: false }
+      invalidate()
+      composing = false
+      state.current.opened = false
       setOpened(false)
-      if (timer) clearTimeout(timer)
+    }
+    const readToken = () => {
+      const token = tokenAt(input)
+      return token && !isChipRef.current?.(token.start) ? token : undefined
+    }
+    const liveToken = (request: PickerSearch | undefined) => {
+      if (!request || request.snapshot !== adapter.getSnapshot()) return undefined
+      const token = readToken()
+      if (
+        token &&
+        token.start === request.token.start &&
+        token.end === request.token.end &&
+        token.query === request.token.query
+      )
+        return token
     }
     const query = () => {
-      const token = tokenAt(input)
-      if (disabledRef.current || !token || isChipRef.current?.(token.start)) {
+      if (composing) return
+      const token = readToken()
+      if (disabledRef.current || !token) {
         close()
         return
       }
-      const request = ++epoch
+      invalidate()
+      const request: PickerSearch = { token, snapshot: adapter.getSnapshot(), inFlight: false }
+      current = request
+      state.current.opened = true
       setQueryText(token.query)
       setOpened(true)
       setActive(0)
       setStatus('loading')
-      setPage({ items: [], truncated: false })
-      if (timer) clearTimeout(timer)
+      setPage(emptyPage)
       timer = setTimeout(() => {
-        void adapter.search(token.query).then(
-          (result) => {
-            if (disposed || request !== epoch || tokenAt(input)?.query !== token.query) return
-            setPage(chooseFileRef.current ? withFolders(result, token.query) : result)
-            setStatus('ready')
-          },
-          () => {
-            if (!disposed && request === epoch) {
-              setStatus('failed')
-              setPage({ items: [], truncated: false })
-            }
-          },
-        )
+        timer = undefined
+        if (!liveToken(request)) return
+        request.inFlight = true
+        const settle = (result?: ReferenceSearchResult) => {
+          request.inFlight = false
+          if (request !== current || !liveToken(request)) return
+          if (!result) {
+            setStatus('failed')
+            return
+          }
+          request.page = chooseFileRef.current ? withFolders(result, token.query) : result
+          setPage(request.page)
+          setStatus('ready')
+        }
+        void adapter.search(token.query).then(settle, () => settle())
       }, 120)
     }
+    const editBrowse = (token: ReferenceToken, text: string) => {
+      invalidate()
+      setPage(emptyPage)
+      setStatus('loading')
+      const snapshot = adapter.getSnapshot()
+      // The composer may dispatch an input event when its edit commits. The timer covers owners
+      // that only apply the edit, and an input event replaces it with the normal debounce.
+      timer = setTimeout(() => {
+        timer = undefined
+        if (snapshot === adapter.getSnapshot()) query()
+      }, 0)
+      editRef.current(token.start, token.end, text)
+    }
     choose.current = (candidate, selectDirectory = false) => {
-      const token = tokenAt(input)
-      if (!token || disabledRef.current) return
+      const token = liveToken(current)
+      const rendered = state.current
+      if (
+        !token ||
+        disabledRef.current ||
+        current?.page !== rendered.page ||
+        !rendered.visibleItems.includes(candidate)
+      )
+        return
       if (candidate.source === 'folder' && (!selectDirectory || !chooseFileRef.current)) {
-        editRef.current(token.start, token.end, `@${/[\s@]/u.test(candidate.id) ? '"' : ''}${candidate.id}/`)
-        timer = setTimeout(query, 0)
+        editBrowse(token, `@${/[\s@]/u.test(candidate.id) ? '"' : ''}${candidate.id}/`)
         return
       }
       if (
@@ -321,29 +376,38 @@ export function ReferencePicker({
       close()
     }
     const keydown = (event: globalThis.KeyboardEvent) => {
-      if (disabledRef.current || !state.current.opened || event.isComposing) return
-      if (event.key === 'Backspace' && input.selectionStart === input.selectionEnd) {
-        const token = tokenAt(input)
-        const parent = token && parentFileReferenceBrowse(token.query)
-        if (token && parent !== undefined) {
-          event.preventDefault()
-          event.stopPropagation()
-          editRef.current(token.start, token.end, `@${parent}`)
-          timer = setTimeout(query, 0)
-          return
-        }
-      }
-      const { visibleItems: current, active: index, choosingSource: sourceMenu } = state.current
+      if (
+        disabledRef.current ||
+        !state.current.opened ||
+        composing ||
+        event.isComposing ||
+        event.keyCode === 229
+      )
+        return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
         close()
         return
       }
+      if (!['Backspace', 'ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key)) return
+      const token = liveToken(current)
+      if (token && event.key === 'Backspace' && input.selectionStart === input.selectionEnd) {
+        const parent = parentFileReferenceBrowse(token.query)
+        if (parent !== undefined) {
+          event.preventDefault()
+          event.stopPropagation()
+          editBrowse(token, `@${parent}`)
+          return
+        }
+      }
+      const { page: renderedPage, visibleItems, active: index, choosingSource } = state.current
+      const items = token && current?.page === renderedPage ? visibleItems : empty
+      const sourceMenu = token?.query === '' && choosingSource
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         event.stopPropagation()
-        const length = sourceMenu ? 3 : current.length
+        const length = sourceMenu ? 3 : items.length
         setActive(length ? (index + (event.key === 'ArrowDown' ? 1 : length - 1)) % length : 0)
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
@@ -354,18 +418,27 @@ export function ReferencePicker({
           changeSource((['file', 'session', 'all'] as const)[index] ?? 'file')
           return
         }
-        if (event.key === 'Tab' && !current[index]) {
+        if (event.key === 'Tab' && !items[index]) {
           close()
           return
         }
         event.preventDefault()
         event.stopPropagation()
-        const item = current[index]
+        const item = items[index]
         if (item) choose.current(item, event.key === 'Tab' && item.source === 'folder')
       }
     }
     const caret = (event: globalThis.KeyboardEvent) => {
       if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) query()
+    }
+    const compositionStart = () => {
+      close()
+      composing = true
+    }
+    const compositionEnd = () => {
+      if (!composing) return
+      composing = false
+      query()
     }
     const blur = (event: FocusEvent) => {
       // Admission can disable the input while the backend search opens a draft session.
@@ -375,16 +448,17 @@ export function ReferencePicker({
     }
     input.addEventListener('input', query)
     input.addEventListener('click', query)
+    input.addEventListener('compositionstart', compositionStart)
+    input.addEventListener('compositionend', compositionEnd)
     input.addEventListener('keydown', keydown, true)
     input.addEventListener('blur', blur)
     input.addEventListener('keyup', caret)
     return () => {
-      disposed = true
-      epoch++
-      adapter.cancelSearch()
-      if (timer) clearTimeout(timer)
+      invalidate()
       input.removeEventListener('input', query)
       input.removeEventListener('click', query)
+      input.removeEventListener('compositionstart', compositionStart)
+      input.removeEventListener('compositionend', compositionEnd)
       input.removeEventListener('keydown', keydown, true)
       input.removeEventListener('blur', blur)
       input.removeEventListener('keyup', caret)
