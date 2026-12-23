@@ -284,6 +284,8 @@ export async function computerUseOperationCommand(
     report = await client.call<ComputerUseOperationResult>('_agnes/v1/computerUse.operation.start', {
       kind: action.kind,
     })
+    // The poll limit only ends the CLI wait. A `cancelling` operation can still finish successfully.
+    // Check the reported ID with `computer-use operation <id>` to avoid running the same work twice.
     const wait = options.wait ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
     const maxPolls = options.maxPolls ?? 2_400
     const interval = options.pollIntervalMs ?? 250
