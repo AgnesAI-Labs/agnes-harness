@@ -3,7 +3,19 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { TableHandle, Tables } from '@agnes/daemon-foundation/storage/table'
 import { createPlatform, type TableStore as HostTableStore, type ResolvedProfile } from '@agnes/host'
+import { daemonOwnershipStamp } from '@agnes/host/internal/daemon-ownership-stamp'
 import { renameWriteThrough } from '@agnes/system-node'
+
+type DaemonTables = Pick<Tables, 'table'>
+const ownershipTableReaders = new WeakMap<
+  TableHandle,
+  { tables: DaemonTables; read: () => symbol | undefined }
+>()
+
+export function adaptedOwnershipStampReader(tables: DaemonTables, table: TableHandle) {
+  const binding = ownershipTableReaders.get(table)
+  if (binding?.tables === tables) return binding.read
+}
 
 /** Atomically replace the default profile consumed by workers acquired after activation. */
 export async function persistResolvedProfile(file: string, profile: ResolvedProfile): Promise<void> {
@@ -20,11 +32,11 @@ export async function persistResolvedProfile(file: string, profile: ResolvedProf
 }
 
 /** Host uses `run(sql, params)` while daemon's older narrow port uses `exec(sql, params)`. */
-export function adaptHostTables(store: HostTableStore): Pick<Tables, 'table'> {
-  return {
+export function adaptHostTables(store: HostTableStore): DaemonTables {
+  const tables = {
     table(name: string): TableHandle {
       const table = store.table(name)
-      return {
+      const adapted: TableHandle = {
         exec(sql, params = []) {
           if (params.length) table.run(sql, params)
           else table.exec(sql)
@@ -33,6 +45,27 @@ export function adaptHostTables(store: HostTableStore): Pick<Tables, 'table'> {
         all: <T>(sql: string, params = []) => table.all<T>(sql, params),
         transaction: <T>(fn: () => T) => table.transaction(fn),
       }
+      if (name === 'session_principal_ownership') {
+        const methods = Object.entries(adapted)
+        ownershipTableReaders.set(adapted, {
+          tables,
+          read() {
+            if (!ownershipTableReaders.has(adapted)) return
+            if (
+              Object.getOwnPropertyDescriptor(tables, 'table')?.value !== adaptTable ||
+              methods.some(([key, method]) => Object.getOwnPropertyDescriptor(adapted, key)?.value !== method)
+            ) {
+              ownershipTableReaders.delete(adapted)
+              return
+            }
+            // Let the built-in factory verify the original store and table before observing SQLite.
+            return daemonOwnershipStamp(store, table)
+          },
+        })
+      }
+      return adapted
     },
   }
+  const adaptTable = tables.table
+  return tables
 }

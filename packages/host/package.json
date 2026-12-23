@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./internal/daemon-ownership-stamp": "./src/internal/daemon-ownership-stamp.ts",
     "./testkit": "./testkit/index.ts",
     "./testkit/context-quota": "./src/runtime/sessions/context-quota.ts",
     "./testkit/plugin-registration": "./testkit/plugin-registration.ts",
