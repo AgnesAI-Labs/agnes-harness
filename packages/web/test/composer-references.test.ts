@@ -20,6 +20,14 @@ const listing: SessionWorkspaceListResult = {
   gitStatus: 'unavailable',
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
 function fixture() {
   const initialize = vi.fn<Session['client']['initialize']>().mockResolvedValue(initializeInfo(true))
   const searchReferences = vi.fn<Session['searchReferences']>().mockResolvedValue({
@@ -166,7 +174,7 @@ it('surfaces a legacy directory failure without returning its file items', async
 
 it('cancels while initialization is pending without dispatching a search when it settles', async () => {
   const { adapter, initialize, searchReferences, workspaceBrowse } = fixture()
-  const handshake = Promise.withResolvers<InitializeInfo>()
+  const handshake = deferred<InitializeInfo>()
   initialize.mockReturnValueOnce(handshake.promise)
   const pending = adapter.search('docs/')
   // Let the adapter obtain the session and start waiting on the shared initialization.
@@ -182,7 +190,7 @@ it('cancels while initialization is pending without dispatching a search when it
 
 it('discards a late negotiated result after cancellation', async () => {
   const { adapter, searchReferences, workspaceBrowse } = fixture()
-  const reply = Promise.withResolvers<Awaited<ReturnType<Session['searchReferences']>>>()
+  const reply = deferred<Awaited<ReturnType<Session['searchReferences']>>>()
   searchReferences.mockReturnValueOnce(reply.promise)
   const pending = adapter.search('docs/')
   await vi.waitFor(() => expect(searchReferences).toHaveBeenCalledOnce())
