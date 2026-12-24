@@ -255,8 +255,8 @@ beforeEach(async () => {
   ]
   await Promise.all([
     ...entries.map((name) => write(source(`src/${name}.ts`), `console.log('${name}')`)),
-    ...['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png'].map((name) =>
-      write(source(`public/${name}`), name),
+    ...['index.html', 'admin.html', 'resources.html', 'brand-mark.png', 'favicon.png', 'skypilot.png'].map(
+      (name) => write(source(`public/${name}`), name),
     ),
     ...publicSvgs.map((name) => write(source(`public/${name}`), svg(name))),
     ...[
@@ -300,12 +300,15 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true })
 })
 
-it('publishes the public SVGs in a full Web build', async () => {
+it('publishes the public SVGs and SkyPilot PNG in a full Web build', async () => {
   const { buildWeb } = await fixtureBuild(directory)
   await buildWeb()
   for (const name of publicSvgs) {
     await expect(readFile(output(name), 'utf8')).resolves.toBe(svg(name))
   }
+  await expect(readFile(output('skypilot.png'))).resolves.toEqual(
+    await readFile(source('public/skypilot.png')),
+  )
 })
 
 describe('native file notifications', () => {
