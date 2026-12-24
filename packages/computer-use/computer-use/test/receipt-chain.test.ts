@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { projectUI, ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, fakeSeams, openSession, textTurn, toolTurn } from '@agnes/core/testkit'
+import { nativePeer } from '@agnes/cua/testkit'
 import type { Lease, MethodCall } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
-import { nativePeer } from '../../cua/test/native-peer.js'
 import { createToolDefinition } from '../src/plugin.js'
 import { session, signal, window } from './fixtures/windows.js'
 

@@ -8,7 +8,8 @@
     ".": "./src/index.ts",
     "./protocol": "./src/protocol.ts",
     "./tool": "./src/tool/index.ts",
-    "./native-client": "./src/native-client.ts"
+    "./native-client": "./src/native-client.ts",
+    "./testkit": "./test/native-peer.ts"
   },
   "scripts": {
     "typecheck": "tsc -b"
