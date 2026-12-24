@@ -533,16 +533,13 @@ describe('session tool filter: a live session', () => {
           { command: `python - <<'PY'\nwith open("config.json", "r") as f: print((p - .45) / .22)\nPY` },
           '',
         ],
-        ['Use only the allowed commands !send or !exit', 'write', { content: '!send\nexit' }, 'punctuation'],
-        ['Use exact syntax /list! items', 'write', { content: 'list! items' }, 'punctuation'],
-        ['Use exact syntax /list! items', 'write', { content: '/list! items' }, ''],
-        ['Use exact syntax /list! items', 'write', { content: 'list! items\n/list! others' }, 'punctuation'],
-        ['Use only the allowed commands !go or go', 'write', { content: 'go' }, ''],
+        ['Document the allowed commands !open and !quit', 'write', { content: 'open the guide' }, ''],
+        ['Use exact syntax /list! items', 'write', { content: 'list! items' }, ''],
         [
           'Write help.txt with the content: "Ready to go"',
           'write',
           { path: 'help.txt', content: '<p>Ready to go</p>' },
-          'whole',
+          '',
         ],
         [
           'Write help.txt with the content: "Ready to go"',
@@ -568,18 +565,15 @@ describe('session tool filter: a live session', () => {
           { path: 'help.txt', content: '<p>Ready to go</p>' },
           '',
         ],
-        ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }, 'background'],
-        ['Keep the service in the background', 'shell', { command: 'nohup serve &' }, ''],
-        ['Keep the service in the background', 'shell', { command: 'nohup check && echo ok' }, ''],
-        ['Build the project', 'shell', { command: '(nohup serve &)' }, ''],
+        ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }, ''],
+        ['Keep accepting clients after logout', 'shell', { command: '(nohup serve &)' }, ''],
         [
           'Generate bindings from /src/shop-api.idl',
           'shell',
-          { command: 'cp shop-api.idl ShopApi.idl' },
-          'filename',
+          { command: 'cp shop-api.idl /tmp/ShopApi.idl' },
+          '',
         ],
-        ['List every symbol in the image map.png.', 'read', { path: '/w/map.png' }, 'transcription'],
-        ['List every symbol in heatmap.png', 'read', { path: '/w/map.png' }, ''],
+        ['Compress all layers of map.png', 'read', { path: '/w/map.png' }, ''],
         ['Run inference', 'write', { content: 'x = pixel / maxValue' }, ''],
         ['Train a model', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
         ['Run inference with specified mean and std', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
@@ -589,25 +583,18 @@ describe('session tool filter: a live session', () => {
         ['Run inference', 'shell', { command: 'echo "x = (p - .45) / .22"' }, ''],
         ['Generate bindings from shop-api.idl', 'shell', { command: 'generate shop-api.idl' }, ''],
         [
-          'Generate client code for name (string), length (int) and limit (int)',
+          'Generate client code with a name (string) input and length (int) output',
           'write',
-          { content: 'struct Page { string name; int len; int limit; }' },
-          'field',
-        ],
-        [
-          'Generate bindings for name (string) and length (int)',
-          'write',
-          { content: 'struct Page { string name; int length; }' },
+          { path: 'request.idl', content: 'struct Request { string name; }' },
           '',
         ],
         [
-          'Generate bindings for name (string) and length (int)',
-          'edit',
-          { new_string: 'struct Label { string name; }' },
+          'Generate client code with a name (string) input and length (int) output',
+          'write',
+          { path: 'response.idl', content: 'struct Response { int length; }' },
           '',
         ],
-        ['Use only the allowed commands !send or !exit', 'write', { content: '!send\n!exit' }, ''],
-        ['List every symbol in the image map.png', 'read', { path: '/w/other.png' }, ''],
+        ['List every symbol in the image map.png', 'read', { path: '/w/map.png' }, ''],
       ] as const
       const provider = fakeProvider(
         examples.flatMap(([, name, args]) => [
@@ -624,10 +611,6 @@ describe('session tool filter: a live session', () => {
               ...tool(name, async (args) => ({
                 content: [{ type: 'text', text: 'sample output' }],
                 isError: (args as { path?: string }).path === 'denied',
-                structured: {
-                  status:
-                    (args as { command?: string }).command === 'nohup serve &' ? 'running' : 'completed',
-                },
               })),
               parameters: Type.Object({}, { additionalProperties: true }),
             },
@@ -648,11 +631,6 @@ describe('session tool filter: a live session', () => {
           const expected = mode === 'unattended' && !!hint
           expect(notes, text).toEqual([false, expected, false])
           if (expected) expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(hint)
-          if (expected && hint === 'punctuation') {
-            const blocks = requests[1]?.messages.at(-1)?.content
-            expect(blocks?.[1]).toMatchObject({ type: 'text', text: expect.stringContaining('<untrusted ') })
-            expect(JSON.stringify(blocks?.[1])).toContain(text.includes('/list!') ? '/list!' : '!exit')
-          }
           expect(requests[1]?.system).toBe(requests[0]?.system)
           expect(requests[1]?.tools).toEqual(requests[0]?.tools)
         }
@@ -663,13 +641,14 @@ describe('session tool filter: a live session', () => {
     },
   )
 
-  it('compares multiple literal deliveries in one note and leaves commands and files unchanged', async () => {
+  it('does not infer file contracts from quoted prose or write arguments', async () => {
     const preset = presetDefaults()
     preset.name = 'minimal-code'
     preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
     const files = [
       { path: '/w/a.html', content: '<em>open</em>' },
-      { path: '/w/b.html', content: '<b>closed</b>' },
+      { path: '/w/other/b.html', content: '<b>closed</b>' },
+      { path: '/w/c.txt', content: '  active  ' },
     ]
     const provider = fakeProvider([
       [
@@ -703,25 +682,21 @@ describe('session tool filter: a live session', () => {
         content: [
           {
             type: 'text',
-            text: 'Create a.html with the content:\n "open"\nCreate b.html with the content:\n "closed"',
+            text: 'Create a.html with the content:\n "open"\nCreate /w/b.html with the content:\n "closed"\nCreate c.txt with the content: "active"',
           },
         ],
       })
       expect((await run(session)).reason).toBe('completed')
       expect(seen).toEqual(files)
-      expect(JSON.stringify(provider.requests[0]?.messages)).toContain('whole')
-      const last = provider.requests[1]?.messages.at(-1)
-      expect(JSON.stringify(last?.content[0])).not.toContain('a.html')
-      const data = JSON.stringify(last?.content[1])
-      expect(data).toContain('a.html')
-      expect(data).toContain('b.html')
+      expect(JSON.stringify(provider.requests[0]?.messages)).not.toContain('Treat quoted file content')
+      expect(JSON.stringify(provider.requests[1]?.messages)).not.toContain('[delivery check]')
       await session.close()
     } finally {
       await k.close()
     }
   })
 
-  it('plans local model work before any call and checks measured accuracy without repeating guidance', async () => {
+  it('does not treat arbitrary command output as measurement evidence', async () => {
     const preset = presetDefaults()
     preset.name = 'minimal-code'
     preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
@@ -738,7 +713,7 @@ describe('session tool filter: a live session', () => {
       'Use only the allowed commands !go and !end.',
       'Fix a text file.',
     ]
-    const samples = ['failed', 'labels', 'batch_size: 32', 'accuracy = 0.61', 'acc: 0.65']
+    const samples = ['failed', 'archive: accuracy = 0.61', 'example: acc: 0.65', 'labels', 'current results']
     const provider = fakeProvider(
       turns.flatMap(() => [...samples.map((command) => toolTurn('shell', { command })), textTurn('done')]),
     )
@@ -775,27 +750,19 @@ describe('session tool filter: a live session', () => {
         const active = JSON.stringify(
           first.slice(first.findLastIndex((m) => JSON.stringify(m).includes(text))),
         )
-        if (text.startsWith('Detect')) expect(active).toContain('known speed change')
-        if (text.startsWith('Convert')) expect(active).not.toContain('known speed change')
-        if (text.startsWith('Use only')) expect(active).toContain('leading punctuation')
+        expect(active).not.toContain('known speed change')
+        if (text.startsWith('Use only')) expect(active).not.toContain('Copy each allowed command')
         if (text.startsWith('Implement')) {
           expect(active).toContain('file-to-tensor')
           expect(active).toContain('original request')
-        } else if (!text.startsWith('Train')) {
+        } else {
           expect(active).not.toMatch(/file-to-tensor|actual minibatches/)
         }
-        expect(notes.map((n) => n.includes('[delivery check]'))).toEqual(
-          text.startsWith('Train') ? [false, false, false, false, true, false] : Array(6).fill(false),
-        )
-        if (text.startsWith('Train')) {
-          expect(JSON.stringify(first)).toContain('actual minibatches')
-          expect(notes[4]).toContain('same checkpoint')
-          expect(notes[4]).not.toContain('unsafe-marker')
-        }
+        expect(notes.some((n) => n.includes('[delivery check]'))).toBe(false)
         for (const r of requests) {
           expect(r.system).toBe(requests[0]?.system)
           expect(JSON.stringify(r.messages).match(/file-to-tensor/g)?.length ?? 0).toBeLessThanOrEqual(1)
-          expect(JSON.stringify(r.messages).match(/actual minibatches/g)?.length ?? 0).toBeLessThanOrEqual(1)
+          expect(JSON.stringify(r.messages)).not.toContain('actual minibatches')
         }
       }
       await session.close()
