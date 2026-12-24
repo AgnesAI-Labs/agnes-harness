@@ -10,7 +10,16 @@ import {
   validateActionResult,
 } from './protocol.js'
 import { nativeWrites, trackWrite } from './receipts.js'
-import { type Commit, check, coversTarget, isCatalog, type Pending, type RuntimePorts } from './review.js'
+import {
+  type Commit,
+  check,
+  coversTarget,
+  isCatalog,
+  type Pending,
+  type Reviewed,
+  type RuntimePorts,
+  type SchemaPorts,
+} from './review.js'
 import type { createObservations } from './targets.js'
 
 const recovery = {
@@ -104,17 +113,17 @@ async function permitted(p: Pending, ports: RuntimePorts, signal: AbortSignal) {
 }
 
 export async function dispatch(
-  p: Pending,
+  reviewed: Reviewed,
   commit: Commit,
-  conn: Connection,
-  ports: RuntimePorts,
+  connection: Connection | undefined,
+  bindings: SchemaPorts | RuntimePorts,
   signal: AbortSignal,
   open: () => Promise<Lease>,
   recheck: () => Promise<void>,
   hot: boolean,
   observations: ReturnType<typeof createObservations>,
 ) {
-  const { call, op, ready, grantRevision } = p
+  const { call, op, ready } = reviewed
   const { operationId } = ready
   check(
     commit.attempt === 1 &&
@@ -128,7 +137,17 @@ export async function dispatch(
       commit.operationId === operationId &&
       (ready.kind !== 'write' || ready.approval === 'covered' || commit.decisionId),
   )
-  await ports.verifyCommit(call, commit, signal)
+  await bindings.verifyCommit(call, commit, signal)
+  if ('schema' in reviewed) {
+    await recheck()
+    signal.throwIfAborted()
+    return validateActionResult<'getActionSchema'>(reviewed.op, reviewed.schema.value)
+  }
+  check(connection && 'resolveTarget' in bindings, 'UNSUPPORTED')
+  const p = reviewed
+  const conn = connection
+  const ports = bindings
+  const { grantRevision } = p
   // Revalidate before opening a cold lease, platform preparation or optional history.
   if (isCatalog(op) || op.method === 'handoff' || !hot || ports.record || ports.around) await recheck()
   if (isCatalog(op)) {

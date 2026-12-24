@@ -11,6 +11,7 @@ type Row = { review: ActionReviewPort; lifecycle: Lifecycle }
 export type BindingOptions = {
   instanceId: string
   local?: boolean
+  schema?: boolean
   writes: ReturnType<typeof writeGuard>
   catalog?: ReturnType<typeof applicationCatalog>
   candidate?: Candidate
@@ -26,7 +27,6 @@ function namespace() {
     catalog: applicationCatalog(),
     selections: new Map<string, Row>(),
     bindings: new Map<string, Row>(),
-    schemaRow: undefined as Row | undefined,
     denied: new Map<string, number>(),
     children: new Set<Row>(),
     touched: performance.now(),
@@ -62,7 +62,6 @@ export function desktopOwners(
   function forget(owner: ReturnType<typeof namespace>, row: Row) {
     owner.children.delete(row)
     if (owner.local === row) owner.local = undefined
-    if (owner.schemaRow === row) owner.schemaRow = undefined
     for (const entries of [owner.selections, owner.bindings])
       for (const [key, item] of entries) if (item === row) entries.delete(key)
     for (const [key, item] of permits) if (item.row === row) permits.delete(key)
@@ -128,7 +127,8 @@ export function desktopOwners(
       owner.touched = now
       owners.set(key, owner)
       const discovery = op.method === 'listApps' || op.method === 'findApps'
-      const summary = op.method === 'getCapabilities'
+      const schema = op.method === 'getActionSchema'
+      const summary = op.method === 'getCapabilities' || schema
       const candidate = op.method === 'getApp' ? owner.catalog.resolve(op.params.selector) : undefined
       const fixture = diagnostics && op.method === 'findApps' && op.params.query === diagnostics.sample
       const useLocal =
@@ -139,11 +139,9 @@ export function desktopOwners(
         ? owner.local
         : 'appHandle' in op.params
           ? owner.bindings.get(op.params.appHandle)
-          : op.method === 'getActionSchema'
-            ? owner.schemaRow
-            : candidate
-              ? owner.selections.get(candidate.app)
-              : undefined
+          : candidate
+            ? owner.selections.get(candidate.app)
+            : undefined
       if (!row) {
         if (!summary && !discovery && !candidate) return { kind: 'deny', code: 'STALE_TARGET' }
         if (candidate && owner.denied.get(candidate.identity) === source.seq)
@@ -151,6 +149,7 @@ export function desktopOwners(
         if (owner.children.size >= 128) return { kind: 'deny', code: 'RESOURCE_BUSY' }
         row = create({
           instanceId,
+          schema,
           writes: owner.writes,
           local: useLocal,
           drained(unknown) {
@@ -247,7 +246,6 @@ export function desktopOwners(
                 typeof value.appHandle === 'string'
               )
                 owner.bindings.set(value.appHandle, row)
-              if (op.method === 'listActions') owner.schemaRow = row
             }
             return value
           } finally {
@@ -259,7 +257,8 @@ export function desktopOwners(
               !Array.from(owner.bindings.values()).includes(row)
             if (
               owner.local !== row &&
-              (abandoned || ['listApps', 'findApps', 'getCapabilities'].includes(op.method))
+              (abandoned ||
+                ['listApps', 'findApps', 'getCapabilities', 'getActionSchema'].includes(op.method))
             )
               await close(owner, row)
           }

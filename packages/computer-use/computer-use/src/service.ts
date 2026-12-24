@@ -20,6 +20,10 @@ export function createComputerUseService(
   function start() {
     life.signal.throwIfAborted()
     if (starting) return starting
+    if (ports.actionCatalog) {
+      starting = Promise.resolve(runtime(ports, () => provider.connect(spec, life.signal), overlay))
+      return starting
+    }
     const attempt = provider.connect(spec, life.signal).then(async (conn) => {
       try {
         life.signal.throwIfAborted()

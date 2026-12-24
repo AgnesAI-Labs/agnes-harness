@@ -29,8 +29,9 @@ import {
   type CuaOperation,
   type CuaResult,
   operationKind,
+  validateActionResult,
 } from './protocol.js'
-import type { SystemInputMethod } from './provider.js'
+import { type ActionCatalog, type SystemInputMethod, trustedRules } from './provider.js'
 import type { WriteReceipt } from './receipts.js'
 
 function canonical(value: unknown): string {
@@ -129,7 +130,13 @@ export type Commit = Readonly<{
   permit: string
   decisionId?: string
 }>
-export interface RuntimePorts {
+export interface SchemaPorts {
+  /** Re-read the trusted build and rules at review and commit, never from tool arguments. */
+  actionCatalog?(): ActionCatalog | undefined
+  verifyCommit(call: Call, proof: Commit, signal: AbortSignal): Promise<void>
+}
+
+export interface RuntimePorts extends SchemaPorts {
   /** For a separately injected transport, bind inspection to that exact object.
    * A provider-owned connection always supplies its own peer and declarations. */
   readonly binding?: Required<Pick<Connection, 'peer' | 'device'>> & { readonly transport: Connection }
@@ -140,7 +147,6 @@ export interface RuntimePorts {
   readGrant(call: Call, identity: string, signal: AbortSignal): Promise<GrantState>
   /** Verify content authorization, receiver, effects and risk using independent Host evidence. */
   verifySubject(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Verification>
-  verifyCommit(call: Call, proof: Commit, signal: AbortSignal): Promise<void>
   catalog(call: Call, op: CatalogOperation, signal: AbortSignal): Promise<unknown>
   park(call: Call, handoff: Handoff, signal: AbortSignal): Promise<{ handoffId: string }>
   verifySubmission?(
@@ -186,6 +192,32 @@ export type Pending = {
   grantRevision: number
   ready: Ready
   deadline: number
+}
+export type Reviewed =
+  | Pending
+  | {
+      call: Call
+      op: CuaOperation<'getActionSchema'>
+      ready: Ready
+      deadline: number
+      schema: ReturnType<typeof resolveSchema>
+    }
+
+function resolveSchema(ports: SchemaPorts, platform: Platform, op: CuaOperation<'getActionSchema'>) {
+  const catalog = ports.actionCatalog?.()
+  check(trustedRules(catalog, platform), 'UNSUPPORTED')
+  const { providerBuild, ruleVersion } = catalog
+  const result = catalog.lookup(op.params.action)
+  check(result, 'UNSUPPORTED')
+  const value = validateActionResult<'getActionSchema'>(op, result)
+  const argument = value.properties.argument
+  check(
+    value.required.length
+      ? !!Object.keys(argument).length && !Object.hasOwn(argument, 'not')
+      : equal(argument, { not: {} }),
+    'INVALID_RESULT',
+  )
+  return { platform, providerBuild, ruleVersion, value: structuredClone(value) }
 }
 
 export function coversTarget(grant: GrantState, facts: TargetFacts) {
@@ -244,8 +276,14 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
   return approvalFor(call.permissionMode, subject.risk, op, facts)
 }
 
-export function createReviewer(ports: RuntimePorts, now: () => number, profile: Profile, conn: Connection) {
+export function createReviewer(
+  ports: SchemaPorts | RuntimePorts,
+  now: () => number,
+  profile: Profile,
+  conn?: Connection,
+) {
   async function inspect(call: Call, op: CuaOperation, signal: AbortSignal) {
+    check(conn && 'resolveTarget' in ports, 'UNSUPPORTED')
     const facts = structuredClone(await ports.resolveTarget(call, op, signal))
     signal.throwIfAborted()
     check(profile.platform === facts.platform && profile.backends.includes(facts.backend), 'UNSUPPORTED')
@@ -275,7 +313,14 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
     const device =
       isCatalog(op) && ports.discovery
         ? { status: undefined, summary: ports.discovery(call, signal) }
-        : await inspectCapabilities(conn, call, op, facts, signal)
+        : await inspectCapabilities(
+            conn,
+            call,
+            op,
+            facts,
+            signal,
+            op.method === 'getCapabilities' ? ports.actionCatalog?.() : undefined,
+          )
     check(device.summary.methods.includes(op.method), 'UNSUPPORTED')
     if (facts.validUntilTick !== undefined) check(now() < facts.validUntilTick, 'STALE_TARGET')
     if (!facts.identity) {
@@ -316,6 +361,7 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
       check(facts.base !== 'ask', 'BLOCKED')
       return { kind } as const
     }
+    check('verifySubject' in ports, 'UNSUPPORTED')
     const verified = await ports.verifySubject(call, op, signal)
     signal.throwIfAborted()
     if (verified.kind === 'ambiguous') throw Error('AMBIGUOUS')
@@ -341,19 +387,33 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
     check(facts.base !== 'ask' || approval !== 'covered', 'BLOCKED')
     return { kind, subject, approval } as const
   }
-  async function review(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Access | Pending> {
-    const limit = now() + 30000
-    const { facts, device, grantRevision, accessReview } = await inspect(call, op, signal)
-    const deadline = Math.min(limit, facts.validUntilTick ?? limit)
-    if (accessReview) return accessReview
-    const decision = await assess(call, op, facts, signal)
+  function issue(deadline: number) {
     const remaining = deadline - now()
     check(remaining > 0)
-    const ids = {
+    return {
       reviewId: randomUUID(),
       operationId: randomUUID(),
       expiresAt: new Date(Date.now() + remaining).toISOString(),
     }
+  }
+  async function review(call: Call, op: CuaOperation, signal: AbortSignal): Promise<Access | Reviewed> {
+    const limit = now() + 30000
+    if (op.method === 'getActionSchema') {
+      const schema = resolveSchema(ports, profile.platform, op)
+      const ids = issue(limit)
+      const ready: Ready = {
+        ...ids,
+        kind: 'read',
+        method: op.method,
+        subjectRevision: digest({ policyVersion, call, op, schema, ids }),
+      }
+      return { call, op, ready, deadline: limit, schema }
+    }
+    const { facts, device, grantRevision, accessReview } = await inspect(call, op, signal)
+    const deadline = Math.min(limit, facts.validUntilTick ?? limit)
+    if (accessReview) return accessReview
+    const decision = await assess(call, op, facts, signal)
+    const ids = issue(deadline)
     const ready: Ready = {
       ...ids,
       ...decision,
@@ -362,8 +422,14 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
     }
     return { call, op, facts, device, grantRevision, ready, deadline }
   }
-  async function recheck(p: Pending, signal: AbortSignal) {
+  async function recheck(p: Reviewed, signal: AbortSignal) {
     check(now() < p.deadline)
+    if ('schema' in p) {
+      check(equal(resolveSchema(ports, profile.platform, p.op), p.schema))
+      signal.throwIfAborted()
+      check(now() < p.deadline)
+      return
+    }
     const { facts, device, grantRevision, accessReview } = await inspect(p.call, p.op, signal)
     // Observation freshness may be renewed for the same receiver and authorized effects.
     check(

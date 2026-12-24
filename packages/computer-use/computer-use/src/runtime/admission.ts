@@ -44,7 +44,9 @@ function requireCurrent(ok: unknown): asserts ok {
 }
 
 /** Per published profile instance. Core's opaque handle never crosses the plugin boundary. */
-export function createDesktopAdmission(options: DesktopAdmissionOptions): ActionReviewPort {
+export function createDesktopAdmission(
+  options: Omit<DesktopAdmissionOptions, 'target'> & { target: Pick<LaunchSpec, 'platform'> },
+): ActionReviewPort {
   const { generation, instanceId } = options
   function binding(id: ActionReviewCall) {
     const { call, view } = options.bind(id)

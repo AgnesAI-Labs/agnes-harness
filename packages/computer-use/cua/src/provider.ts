@@ -10,7 +10,7 @@ import type {
 } from '@agnes/cua-contract'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import type { NativeDial } from './native-client.js'
-import type { CuaMethod, CuaParameters } from './protocol.js'
+import type { CuaMethod, CuaParameters, CuaResult } from './protocol.js'
 
 export const localMethods = Object.freeze(['getCapabilities', 'listApps', 'findApps', 'handoff'] as const)
 export type DeviceMethod = Exclude<CuaMethod, (typeof localMethods)[number]>
@@ -20,7 +20,28 @@ export type SystemInputMethod = {
 export type ProviderCapabilities = DeviceCapabilities<DeviceMethod> & {
   readonly systemInput: readonly SystemInputMethod[]
 }
+/** Supplied by the trusted provider package, independent of a live desktop. */
+export interface ActionCatalog {
+  readonly platform: LaunchSpec['platform']
+  readonly providerBuild: string
+  readonly ruleVersion: string
+  lookup(action: string): CuaResult<'getActionSchema'> | undefined
+}
+
+export function trustedRules(
+  catalog: ActionCatalog | undefined,
+  platform: LaunchSpec['platform'],
+): catalog is ActionCatalog {
+  return (
+    catalog?.platform === platform &&
+    !!catalog.providerBuild?.trim() &&
+    !!catalog.ruleVersion?.trim() &&
+    typeof catalog.lookup === 'function'
+  )
+}
+
 export interface CuaProvider extends Provider, DeviceSource<DeviceMethod> {
+  actionCatalog?(providerBuild: string): ActionCatalog
   readonly capabilities: ProviderCapabilities
 }
 export type ProviderProbe = CuaProvider['inspect']

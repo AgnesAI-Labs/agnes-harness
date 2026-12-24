@@ -74,7 +74,7 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
       browser: false,
     })
     expect(result).not.toHaveProperty('helperBuild')
-    expect(result).toMatchObject({ methods: ['getCapabilities'], keyboard: [] })
+    expect(result).toMatchObject({ methods: ['getCapabilities', 'getActionSchema'], keyboard: [] })
     expect(() => review.invocation(handle)).toThrow()
     expect(macDevelopmentDial).not.toHaveBeenCalled()
     expect(lifecycle.snapshot()).toMatchObject({ paired: false, cleanup: 'clear' })

@@ -12,7 +12,14 @@ import {
   operationKind,
   Request,
 } from './protocol.js'
-import { intersectCapabilities, localMethods, type SystemInputMethod, verifyInspection } from './provider.js'
+import {
+  type ActionCatalog,
+  intersectCapabilities,
+  localMethods,
+  type SystemInputMethod,
+  trustedRules,
+  verifyInspection,
+} from './provider.js'
 import type { TargetFacts } from './review.js'
 import { acceptsVariant } from './tool/actions.js'
 
@@ -29,7 +36,7 @@ const systemMethods: readonly SystemInputMethod[] = [
 ]
 const keyboard = (m: CuaMethod) => m === 'pressKey' || m === 'sendKeyEvent'
 const pointer = (m: CuaMethod) => ['click', 'mouseMove', 'toggleMouse', 'drag', 'scroll'].includes(m)
-const dynamic = (m: CuaMethod) => ['listActions', 'getActionSchema', 'performAction'].includes(m)
+const dynamic = (m: CuaMethod) => m === 'listActions' || m === 'performAction'
 
 export function readsPixels(op: CuaOperation) {
   return (
@@ -72,8 +79,9 @@ export function summarizeCapabilities(
   declared: DeviceCapabilities,
   snapshot: DeviceSnapshot,
   facts: CapabilityPolicy,
+  catalog?: ActionCatalog,
 ) {
-  return available(declared, snapshot, facts).summary
+  return available(declared, snapshot, facts, catalog).summary
 }
 
 export function desktopVerified(platform: CapabilityPolicy['platform'], live: DeviceSnapshot | undefined) {
@@ -82,7 +90,12 @@ export function desktopVerified(platform: CapabilityPolicy['platform'], live: De
   )
 }
 
-function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefined, facts: CapabilityPolicy) {
+function available(
+  declared: DeviceCapabilities,
+  live: DeviceSnapshot | undefined,
+  facts: CapabilityPolicy,
+  catalog?: ActionCatalog,
+) {
   const { platform } = facts
   const supported = live && intersectCapabilities(declared, live.capabilities)
   const desktop = desktopVerified(platform, live)
@@ -103,6 +116,8 @@ function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefine
   const admitted = methods.filter((method) => {
     if (!facts.admitted.includes(method)) return false
     if (method === 'getCapabilities') return true
+    if (method === 'getActionSchema')
+      return declared.methods.includes(method) && trustedRules(catalog, platform)
     if (!readable) return false
     if (local.has(method)) return true
     if (!supported?.methods.includes(method)) return false
@@ -194,6 +209,7 @@ export async function inspectCapabilities(
   op: CuaOperation,
   facts: TargetFacts,
   signal: AbortSignal,
+  catalog?: ActionCatalog,
 ) {
   const { device, peer } = conn
   if (!device) throw Error('UNAVAILABLE')
@@ -208,7 +224,12 @@ export async function inspectCapabilities(
       (facts.capabilityRevision !== 'provider' && status.capabilityRevision !== facts.capabilityRevision))
   )
     throw Error('STALE_REVIEW')
-  const scope = available(device.capabilities, status.kind === 'execution' ? status : undefined, facts)
+  const scope = available(
+    device.capabilities,
+    status.kind === 'execution' ? status : undefined,
+    facts,
+    catalog,
+  )
   if (!supports(op, facts, scope)) throw Error('UNSUPPORTED')
   return { status, summary: scope.summary, options: scope.options }
 }

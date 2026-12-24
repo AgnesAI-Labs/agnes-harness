@@ -1,10 +1,10 @@
-import { createRuntimeFor, type RuntimePorts } from '@agnes/cua'
+import { type CuaProvider, createRuntimeFor, type RuntimePorts } from '@agnes/cua'
 import type { LaunchSpec, Overlay, Provider } from '@agnes/cua-contract'
 import { createComputerUseService, createRegistry } from '../service.js'
 import { createDesktopAdmission, type DesktopAdmissionOptions } from './admission.js'
 
 export interface DesktopExecution extends Omit<DesktopAdmissionOptions, 'service'> {
-  provider: Provider
+  provider: Provider & Pick<CuaProvider, 'actionCatalog'>
   ports: RuntimePorts
   overlay?: Overlay
 }
@@ -23,13 +23,25 @@ export function createDesktopExecution(options: DesktopExecution) {
   const { platform } = target
   if (platform !== provider.platform) throw Error('UNSUPPORTED_PLATFORM')
   const backend = desktopBackend(platform)
+  const catalog = provider.actionCatalog?.bind(provider)
+  if (catalog && ports.actionCatalog) throw Error('DUPLICATE_ACTION_CATALOG')
+  const bindings = catalog
+    ? {
+        ...ports,
+        actionCatalog() {
+          const rules = catalog(options.integrity)
+          if (rules.providerBuild !== options.integrity) throw Error('UNVERIFIED')
+          return rules
+        },
+      }
+    : ports
   const registry = createRegistry()
   registry.register(provider)
   registry.seal()
   const service = createComputerUseService(
     registry,
     createRuntimeFor({ platform, backends: [backend] }),
-    ports,
+    bindings,
     target,
     overlay,
   )

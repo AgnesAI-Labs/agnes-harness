@@ -1109,6 +1109,19 @@ it.each(['listApps', 'findApps', 'handoff'])('retains %s in the Host', async (me
 
 it('derives capabilities locally and re-evaluates the view for each call', async () => {
   const { service, prepare, state, ports } = fixture()
+  Object.assign(ports, {
+    actionCatalog: () => ({
+      platform: 'darwin',
+      providerBuild: 'fixture',
+      ruleVersion: 'v1',
+      lookup: () => ({
+        type: 'object',
+        properties: { argument: { not: {} } },
+        required: [],
+        additionalProperties: false,
+      }),
+    }),
+  })
   ports.catalog = async () => {
     throw Error('Unexpected catalog lookup')
   }

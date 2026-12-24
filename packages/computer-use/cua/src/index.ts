@@ -8,11 +8,12 @@ import {
   check,
   createReviewer,
   digest,
-  type Pending,
   type Profile,
   type Ready,
   type Review,
+  type Reviewed,
   type RuntimePorts,
+  type SchemaPorts,
 } from './review.js'
 import { createObservations } from './targets.js'
 import { snapshotCandidate } from './tool/actions.js'
@@ -24,6 +25,7 @@ export { interactionLevel, interactionLimits, interactionPlan } from './interact
 export { createCuaApi } from './operations/api.js'
 export * from './policy.js'
 export {
+  type ActionCatalog,
   type CuaProvider,
   createNativeProvider,
   type DeviceMethod,
@@ -54,11 +56,11 @@ export interface ComputerUseService {
   close(): Promise<void>
 }
 
-export type RuntimeFactory = (
-  ports: RuntimePorts,
-  connection: Connection,
-  overlay?: Overlay,
-) => ComputerUseService
+type DeviceConnection = Connection | (() => Promise<Connection>)
+export type RuntimeFactory = {
+  (ports: RuntimePorts, connection: DeviceConnection, overlay?: Overlay): ComputerUseService
+  (ports: SchemaPorts): ComputerUseService
+}
 
 interface Session {
   epoch: number
@@ -72,23 +74,34 @@ export function createRuntimeFor(adapter: Profile): RuntimeFactory {
   const supported = { darwin: ['macos'], win32: ['windows'], linux: ['x11', 'wayland', 'xwayland'] }
   if (!adapter.backends.length || !adapter.backends.every((b) => supported[adapter.platform]?.includes(b)))
     throw Error('UNSUPPORTED_PLATFORM')
-  return (ports, conn, overlay) => createRuntime(ports, conn, overlay, undefined, adapter)
+  return (ports: SchemaPorts | RuntimePorts, conn?: DeviceConnection, overlay?: Overlay) =>
+    createRuntime(ports, conn, overlay, undefined, adapter)
 }
 
 export function createRuntime(
-  ports: RuntimePorts,
-  conn: Connection,
+  ports: SchemaPorts | RuntimePorts,
+  source?: DeviceConnection,
   overlay?: Overlay,
   now = () => performance.now(),
   adapter: Profile = { platform: 'darwin', backends: ['macos'] },
 ): ComputerUseService {
-  const binding = ports.binding
-  if (!conn.peer && !conn.device && binding?.transport === conn)
-    conn = bindDevice(conn, binding.peer, binding.device)
+  function bind(connection: Connection) {
+    const binding = 'binding' in ports ? ports.binding : undefined
+    return !connection.peer && !connection.device && binding?.transport === connection
+      ? bindDevice(connection, binding.peer, binding.device)
+      : connection
+  }
+  let conn = source && typeof source !== 'function' ? bind(source) : undefined
   const sessions = new Map<string, Session>()
   const observations = createObservations(now)
-  const pending = new Map<string, Pending>()
-  const reviewer = createReviewer(ports, now, adapter, conn)
+  const pending = new Map<string, Reviewed>()
+  let reviewer = createReviewer(ports, now, adapter, conn)
+  let connecting: Promise<void> | undefined
+  async function connect(start: () => Promise<Connection>) {
+    const connection = await start()
+    conn = bind(connection)
+    reviewer = createReviewer(ports, now, adapter, conn)
+  }
   let closing: Promise<void> | undefined
   let isolated = false
   function active(call: Call, signal: AbortSignal) {
@@ -111,6 +124,7 @@ export function createRuntime(
   function open(s: Session, call: Call, key: string) {
     let lease = s.leases.get(key)
     if (!lease) {
+      check(conn, 'UNSUPPORTED')
       lease = conn.open(call, s.abort.signal)
       s.leases.set(key, lease)
       void lease.catch(() => {
@@ -139,6 +153,7 @@ export function createRuntime(
       leases.map(async (opening) => {
         try {
           const lease = await opening
+          check(conn)
           try {
             if (!isRetiring(conn))
               record(await conn.interrupt({ leaseId: lease.id, epoch }, 'cancel', controlSignal), epoch)
@@ -191,6 +206,15 @@ export function createRuntime(
         const request = snapshotCandidate(input)
         const { combined } = active(call, signal)
         current = combined
+        // The same runtime owns the review map before and after a cold dial.
+        if (request.method !== 'getActionSchema' && !conn && typeof source === 'function') {
+          connecting ??= connect(source).finally(() => {
+            connecting = undefined
+          })
+          await connecting
+          combined.throwIfAborted()
+          check(!closing && !isolated)
+        }
         for (const [id, p] of pending) if (p.deadline <= now()) pending.delete(id)
         const p = await reviewer.review(call, request, combined)
         combined.throwIfAborted()
@@ -250,7 +274,8 @@ export function createRuntime(
         try {
           overlay?.dispose()
         } finally {
-          await conn.dispose()
+          await connecting?.catch(() => undefined)
+          await conn?.dispose()
         }
         if (isolated || results.some((r) => r.cleanup !== 'clear')) throw new Error('CLEANUP_FAILED')
       })

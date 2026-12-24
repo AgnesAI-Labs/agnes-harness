@@ -39,6 +39,7 @@ export interface DesktopSession {
 
 export interface DesktopPlatform {
   platform: 'darwin' | 'win32'
+  actionCatalog?: NonNullable<CuaProvider['actionCatalog']>
   afterHandoff(profile: string, id: ActionReviewCall, seq: number): boolean
   acquire(scope: SessionScope, signal: AbortSignal): Promise<DesktopDevice>
   diagnostics?: {

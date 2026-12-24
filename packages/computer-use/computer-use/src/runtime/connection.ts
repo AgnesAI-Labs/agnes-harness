@@ -78,17 +78,25 @@ export async function connectDesktop(
     const readable = () => current() && ready(device.inspect())
     function discovery(imageInput?: boolean) {
       const status = device.inspect()
-      return summarizeCapabilities(capabilities, status, {
-        platform: target.platform,
-        locked: status.sessionLocked !== false,
-        view: imageInput ? 'vision' : 'text',
-        readModes: imageInput ? ['ax', 'vision', 'readPixels', 'publishModel'] : ['ax'],
-        destinations: ['model'],
-        admitted: ready(status) ? [...localMethods, ...capabilities.methods] : ['getCapabilities'],
-        allowClipboard: true,
-        allowSystemInput: false,
-        maxWay: 'focus',
-      })
+      const rules = platform.actionCatalog?.(identity.integrity)
+      return summarizeCapabilities(
+        capabilities,
+        status,
+        {
+          platform: target.platform,
+          locked: status.sessionLocked !== false,
+          view: imageInput ? 'vision' : 'text',
+          readModes: imageInput ? ['ax', 'vision', 'readPixels', 'publishModel'] : ['ax'],
+          destinations: ['model'],
+          admitted: ready(status)
+            ? [...localMethods, ...capabilities.methods]
+            : ['getCapabilities', 'getActionSchema'],
+          allowClipboard: true,
+          allowSystemInput: false,
+          maxWay: 'focus',
+        },
+        rules?.providerBuild === identity.integrity ? rules : undefined,
+      )
     }
 
     const references = handoffReferences()

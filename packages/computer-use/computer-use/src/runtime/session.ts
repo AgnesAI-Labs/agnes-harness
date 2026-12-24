@@ -6,6 +6,7 @@ import { methodReview } from './method-review.js'
 import { type RowOrigin, validOrigin } from './origin.js'
 import { type BindingOptions, desktopOwners } from './owners.js'
 import type { DesktopPlatform, DesktopSession, SessionScope } from './platform.js'
+import { schemaReview } from './schema-review.js'
 
 type Authority = { integrity: string; current(): boolean }
 type Lifecycle = NonNullable<ProfileManagedInit['nativeActionLifecycle']>
@@ -113,7 +114,12 @@ function createRow(
       return { state: uncertain ? 'unknown' : 'settled' }
     },
   }
-  const review = methodReview(
+  let review: ReturnType<typeof methodReview>
+  if (options.schema) {
+    review = schemaReview(identity, platform, profile, current, touch)
+    return { review, lifecycle }
+  }
+  review = methodReview(
     identity,
     writes,
     async (id, op, signal, report, reportSeq) => {

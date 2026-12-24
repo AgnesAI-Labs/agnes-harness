@@ -51,7 +51,10 @@ it.each(profiles)('intersects declarations, live methods and policy on $platform
   const { provider, service, summary, prepare, probe, state } = await runtime(profile)
   try {
     expect(Object.isFrozen(provider.capabilities.methods)).toBe(true)
-    expect(new Set((await summary()).methods)).toEqual(new Set(Object.keys(actionResults)))
+    // A native method declaration alone supplies no trusted name rules.
+    expect(new Set((await summary()).methods)).toEqual(
+      new Set(Object.keys(actionResults).filter((method) => method !== 'getActionSchema')),
+    )
     state.facts.admitted = state.facts.admitted.filter((m) => m !== 'activate')
     probe.live.methods = probe.live.methods.filter((m) => m !== 'invoke')
     probe.live.keyboard = ['window']
@@ -96,7 +99,9 @@ it.each(profiles)('keeps non-pixel variants when capture disappears on $platform
   const { service, summary, prepare, probe } = await runtime(profile, 'no-screenshot')
   try {
     const wait = { ...window, after: 'frame', timeoutMs: 5 }
-    expect((await summary()).methods).toHaveLength(31)
+    expect(new Set((await summary()).methods)).toEqual(
+      new Set(Object.keys(actionResults).filter((m) => m !== 'screenshot' && m !== 'getActionSchema')),
+    )
     expect(await prepare('screenshot', window)).toMatchObject({ kind: 'deny' })
     expect(await prepare('wait', { ...wait, condition: 'pixels' })).toMatchObject({ kind: 'deny' })
     expect(
