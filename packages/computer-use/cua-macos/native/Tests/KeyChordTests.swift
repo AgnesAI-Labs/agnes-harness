@@ -423,6 +423,55 @@ extension KeyChordTests {
     init(_ delivery: PrivateAvailability.Delivery) { self.delivery = delivery }
   }
 
+  func testWindowChordUsesTheAcceptedFormAndRechecksTheSameEvidenceAtPreparation() throws {
+    let host = PrivateAPIHost(build: "offline", arch: "arm64", wordSize: 8)
+    let available = PrivateAvailability(host: host, symbols: [.axWindow, .postPID])
+    let chord = try KeyChord("Tab", ["shift"])
+    let source = try KeyboardSource(kind: kTISTypeKeyboardLayout as String, id: "fixed", keyboard: 40, data: nil)
+    let stroke = try chord.resolve(source.layout)
+    let receiver = PrivateAcceptance.Stroke(pid: 42, launched: 9, window: 81,
+      key: chord.limit, code: stroke.code, flags: stroke.flags.rawValue)
+    func proof(_ forms: [PrivateAcceptance.KeyForm]) -> PrivateAcceptance {
+      .init(host: host, mechanisms: [.keyboard, .privatePID, .axIdentity],
+        receipts: Set(forms.map { .keyboard(.skyLight, receiver, $0) }).union([.process(.skyLight)]))
+    }
+    func resolve(_ forms: [PrivateAcceptance.KeyForm], number: UInt32 = 81,
+      current: UInt32? = 81, pid: pid_t = 42, launch: UInt64 = 9, key: KeyChord? = nil
+    ) throws -> KeyEventRoute {
+      try KeyEventRoute(window: "original",
+        binding: AXWindowBinding(pid: pid, launched: launch, element: 1, number: number),
+        screenID: current, chord: key ?? chord, source: source, stroke: stroke, availability: available,
+        accepted: proof(forms), postAllowed: true)
+    }
+    XCTAssertThrowsError(try resolve([]))
+    XCTAssertThrowsError(try resolve([.flags], number: 82))
+    XCTAssertThrowsError(try resolve([.flags], number: 82, current: 82))
+    XCTAssertThrowsError(try resolve([.flags], current: nil))
+    XCTAssertThrowsError(try resolve([.flags], pid: 43))
+    XCTAssertThrowsError(try resolve([.flags], launch: 10))
+    XCTAssertThrowsError(try resolve([.flags], key: KeyChord("Tab", [])))
+    for form in [PrivateAcceptance.KeyForm.flags, .sequence] {
+      let route = try resolve([form])
+      XCTAssertEqual(route.form, form)
+      var events = [KeyEventStep]()
+      func prepare(_ forms: [PrivateAcceptance.KeyForm]) throws {
+        _ = try route.prepare(availability: available, accepted: proof(forms), postAllowed: true,
+          keyFree: { _ in true }, delivery: { (handle: Handle) in handle.delivery }
+        ) { steps, pid, sample in
+          XCTAssertEqual(pid, 42)
+          XCTAssertFalse(sample)
+          events = steps
+          return steps.map { _ in Handle(.skyLight) }
+        }
+      }
+      XCTAssertThrowsError(try prepare([]))
+      XCTAssertThrowsError(try prepare([form == .flags ? .sequence : .flags]))
+      XCTAssertTrue(events.isEmpty)
+      try prepare([form])
+      XCTAssertEqual(events.map(\.down), form == .flags ? [true, false] : [true, true, false, false])
+    }
+  }
+
   func testPreparedChordRejectsAPartialOrMismatchedBatchBeforeClaim() throws {
     let binding = try route()
     for fault in ["none", "host", "disabled", "permission", "proof", "route", "busyMain", "nil",
@@ -469,7 +518,10 @@ extension KeyChordTests {
         var order = [Int]()
         let result = try fence.dispatch(owner.lease, epoch: owner.epoch, action: owner.action, activity: 0) {
           func perform() -> KeyGuardian.Result {
-            press.perform(in: fence, owner: owner, activity: 0, check: { binding }, pause: {},
+            press.perform(in: fence, owner: owner, activity: 0, check: { releasing in
+              XCTAssertEqual(releasing, order.count >= 3)
+              return binding
+            }, pause: {},
               canRelease: { target, _ in target == binding.target }, send: { _, pair in
                 XCTAssertNil(try? login.marker.snapshot())
                 XCTAssertEqual(pair.step, steps[order.count])
@@ -624,7 +676,8 @@ extension KeyChordTests {
       let press = try DirectedKeyPress(binding, make: { $0 })
       var sent = [KeyEventStep]()
       let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
-        press.perform(in: fence, owner: owner, activity: 0, check: {
+        press.perform(in: fence, owner: owner, activity: 0, check: { releasing in
+          if focus { XCTAssertFalse(releasing) }
           if reason == "guardianBeforeDown" { fence.keys.cancel(owner.action) }
           // Shift must not move focus. Tab is expected to do so, before its own up.
           if focus && sent.count >= (reason == "focusEarly" ? 1 : 2) { throw Refusal.stale }
@@ -636,8 +689,9 @@ extension KeyChordTests {
           }, send: { _, event in
             XCTAssertNil(try? login.marker.snapshot())
             sent.append(event)
-            if reason == "guardianStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
-            if reason == "focusStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
+            if ["guardianStop", "focusStop"].contains(reason) && sent.count == 2 {
+              fence.keys.cancel(owner.action)
+            }
             if reason == "revoke" && sent.count == 2 { _ = try? fence.stop("lease", epoch: 2) }
             return .sent
           }, verifyEffect: { reason == "verified" || reason == "focusPeer" || reason == "focusStop" })
@@ -690,7 +744,8 @@ extension KeyChordTests {
       let press = try DirectedKeyPress(binding, make: { $0 })
       var sent = [Bool]()
       let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
-        press.perform(in: fence, owner: owner, activity: 0, check: {
+        press.perform(in: fence, owner: owner, activity: 0, check: { releasing in
+          XCTAssertFalse(releasing)
           if reason == "before" { fence.keys.cancel(owner.action) }
           // After Tab the old focus is no longer a valid precondition.
           if !sent.isEmpty { throw Refusal.stale }

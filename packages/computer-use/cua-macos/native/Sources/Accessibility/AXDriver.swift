@@ -221,6 +221,11 @@ struct WindowRef {
     accepted?.mechanisms.contains(.windowPointer) == true
   }
 
+  var keyboardTransport: (server: WindowServerAPI, accepted: PrivateAcceptance)? {
+    guard let accepted, accepted.mechanisms.contains(.keyboard) else { return nil }
+    return (Self.server, accepted)
+  }
+
   func prepareTracking(_ events: [CGEvent], window: CGWindowID, bounds: CGRect) throws -> [PreparedPIDEvent] {
     guard routesTrackingByWindow, !readOnly, numberIsCurrent, binding.number == window,
       owner.isCurrent, ax.bounds == bounds else { throw Refusal.stale }

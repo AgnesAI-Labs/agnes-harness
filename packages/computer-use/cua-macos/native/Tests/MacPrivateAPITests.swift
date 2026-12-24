@@ -239,6 +239,38 @@ final class MacPrivateAPITests: XCTestCase {
     XCTAssertFalse(present.allows(.windowPointer, approved))
   }
 
+  func testKeyboardFormRequiresItsOwnReceiverAndChordEvidence() {
+    let state = PrivateAvailability(host: host, symbols: all)
+    let mechanisms = routes.union([.axIdentity, .keyboard])
+    typealias Stroke = PrivateAcceptance.Stroke
+    func stroke(_ pid: pid_t = 42, _ launched: UInt64 = 9, _ window: UInt32 = 8,
+      _ key: String = "shift+Tab", _ code: UInt16 = 48, _ flags: UInt64 = 131072
+    ) -> Stroke {
+      Stroke(pid: pid, launched: launched, window: window, key: key, code: code, flags: flags)
+    }
+    let target = stroke()
+    let sequence = PrivateAcceptance.Receipt.keyboard(.skyLight, target, .sequence)
+    let flags = PrivateAcceptance.Receipt.keyboard(.skyLight, target, .flags)
+    func proof(_ extra: [PrivateAcceptance.Receipt]) -> PrivateAcceptance {
+      PrivateAcceptance(host: host, mechanisms: mechanisms, receipts: receipts.union(extra))
+    }
+    XCTAssertEqual(state.keyboard(proof([sequence]), target, postAllowed: true), .sequence)
+    XCTAssertEqual(state.keyboard(proof([flags, sequence]), target, postAllowed: true), .flags)
+    XCTAssertNil(state.keyboard(proof([]), target, postAllowed: true))
+    XCTAssertNil(state.keyboard(proof([flags]), target, postAllowed: false))
+    XCTAssertNil(state.keyboard(proof([.keyboard(.coreGraphics, target, .flags)]), target, postAllowed: true))
+    for other in [stroke(43), stroke(42, 10), stroke(42, 9, 10), stroke(42, 9, 8, "Tab"),
+      stroke(42, 9, 8, "shift+Tab", 49), stroke(42, 9, 8, "shift+Tab", 48, 0)] {
+      XCTAssertNil(state.keyboard(proof([sequence, flags]), other, postAllowed: true))
+    }
+    for missing in [PrivateMechanism.keyboard, .axIdentity, .privatePID] {
+      let disabled = PrivateAvailability(host: host, symbols: all, disabled: [missing])
+      XCTAssertNil(disabled.keyboard(proof([sequence, flags]), target, postAllowed: true))
+    }
+    let noProcess = PrivateAcceptance(host: host, mechanisms: mechanisms, receipts: [sequence])
+    XCTAssertNil(state.keyboard(noProcess, target, postAllowed: true))
+  }
+
   func testCompatibleMechanismsAloneDoNotProveReceipt() {
     for (symbols, route) in transports {
       let state = PrivateAvailability(host: host, symbols: symbols)

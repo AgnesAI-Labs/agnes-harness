@@ -193,7 +193,8 @@ extension Desktop {
       guard let shortcut, directedKeys, shortcut.traversesFocus || el.selectable
       else { throw Refusal.forbidden }
       let keyboard = try KeyboardPlan(shortcut, el, obs)
-      let device = input.plan(shortcut.mechanism, keyboard: keyboard)
+      let directed = keyboard.stroke != nil && el.control.window.keyboardTransport != nil
+      let device = input.plan(directed ? "SLEventPostToPid" : shortcut.mechanism, keyboard: keyboard)
       if shortcut == .selectAll, let expected = el.value {
         perform = {
           try el.control.select(expected: expected, text: expected, mode: .text, beforeSend: verify)

@@ -85,31 +85,64 @@ extension KeyboardPlan {
     let live = {
       plan.deadline > .now && process.isCurrent && plan.fence.holding(owner, activity: activity)
     }
-    try beforeSend()
-    let result = try stroke.send(to: process, in: plan.fence, owner: owner, marker: marker,
-      alive: live, ready: {
-        desktopAvailable() && Permissions.probe().ready && app.isActive
-          && NSWorkspace.shared.frontmostApplication == app
-          && control.node.read(kAXFocusedAttribute) as? Bool == true
-          && (try? plan.observation.context.check(control.window)) != nil
-          && (try? KeyboardSource.current()) == inputSource
-      })
-    guard result == .completed else { return result }
+    func ready() -> Bool {
+      desktopAvailable() && Permissions.probe().ready && app.isActive
+        && NSWorkspace.shared.frontmostApplication == app
+        && control.node.read(kAXFocusedAttribute) as? Bool == true
+        && (try? plan.observation.context.check(control.window)) != nil
+        && (try? KeyboardSource.current()) == inputSource
+    }
     // Posted events do not prove an edit. Poll the original target, never
     // replay the key if the editor updates asynchronously or focus changes.
-    let verified = PasteConsumption.wait(deadline: plan.deadline, live: {
-      live() && app.isActive && NSWorkspace.shared.frontmostApplication == app
-    }) {
-      try demand(desktopAvailable() && Permissions.probe().ready)
-      try inputSource.requireSame(KeyboardSource.current())
-      try plan.observation.window.check()
-      if let effect { return try effect.verify(el, plan.observation) }
-      guard let expected, let now = try? control.readEditor(expected: value, selection: expected)
-      else { return false }
-      return now.document == el.text?.document
+    func readback() -> KeyGuardian.Result {
+      let verified = PasteConsumption.wait(deadline: plan.deadline, live: {
+        live() && app.isActive && NSWorkspace.shared.frontmostApplication == app
+      }) {
+        try demand(desktopAvailable() && Permissions.probe().ready)
+        try inputSource.requireSame(KeyboardSource.current())
+        try plan.observation.window.check()
+        if let effect { return try effect.verify(el, plan.observation) }
+        guard let expected, let now = try? control.readEditor(expected: value, selection: expected)
+        else { return false }
+        return now.document == el.text?.document
+      }
+      if verified != .completed { plan.fence.takeover() }
+      return verified
     }
-    if verified != .completed { plan.fence.takeover() }
-    return verified
+    if let transport = control.window.keyboardTransport {
+      // This request still requires the foreground editor. A transport
+      // receipt cannot relax the approved scope or authorize another form.
+      guard plan.mechanism == "SLEventPostToPid", let shortcut else { throw Refusal.forbidden }
+      let chord: KeyChord
+      switch shortcut {
+      case .directed(let key): chord = key
+      case .move(let right, let shift):
+        chord = try KeyChord(right ? "ArrowRight" : "ArrowLeft", shift ? ["shift"] : [])
+      default: throw Refusal.forbidden
+      }
+      func resolve(_ releasing: Bool) throws -> KeyEventRoute {
+        if !releasing { try beforeSend() }
+        let window = control.window
+        let identity = plan.observation.window
+        guard live(), !window.readOnly, window.numberIsCurrent,
+          identity.window.binding == window.binding, identity.catalogID == identity.screenID,
+          ready(), live() else { throw Refusal.stale }
+        return try KeyEventRoute(window: plan.observation.target, binding: window.binding,
+          screenID: identity.screenID, chord: chord, source: inputSource, stroke: stroke,
+          availability: transport.server.availability, accepted: transport.accepted,
+          postAllowed: CGPreflightPostEventAccess())
+      }
+      let route = try resolve(false)
+      return try route.performPrepared(using: transport.server, accepted: transport.accepted,
+        in: plan.fence, owner: owner, activity: activity, deadline: plan.deadline, check: resolve,
+        canRelease: { target, _ in target == route.target && process.isCurrent },
+        verifyEffect: { readback() == .completed })
+    }
+    guard plan.mechanism == "CGEventToPid" else { throw Refusal.forbidden }
+    try beforeSend()
+    let result = try stroke.send(to: process, in: plan.fence, owner: owner, marker: marker,
+      alive: live, ready: ready)
+    return result == .completed ? readback() : result
   }
 }
 
@@ -129,9 +162,9 @@ extension KeyEventRoute {
   // re-resolve the exact keyboard receiver and confirm release and effect.
   func performPrepared(
     using server: WindowServerAPI, accepted: PrivateAcceptance?,
-    in fence: SessionFence, owner: KeyGuardian.Owner, activity: Int,
-    check: () throws -> KeyEventRoute, canRelease: (Target, CGKeyCode) -> Bool,
-    verifyRelease: (Target, CGKeyCode) -> Bool, verifyEffect: () throws -> Bool
+    in fence: SessionFence, owner: KeyGuardian.Owner, activity: Int, deadline: ContinuousClock.Instant,
+    check: (_ releasing: Bool) throws -> KeyEventRoute, canRelease: (Target, CGKeyCode) -> Bool,
+    verifyEffect: () throws -> Bool
   ) throws -> KeyGuardian.Result {
     func current() -> Bool { ProcessRef.started(target.pid) == target.launched }
     func keyFree(_ code: CGKeyCode) -> Bool {
@@ -139,7 +172,7 @@ extension KeyEventRoute {
         && !CGEventSource.keyState(.combinedSessionState, key: code)
     }
     try Task.checkCancellation()
-    guard !Thread.isMainThread, let accepted, fence.pressMarker != nil,
+    guard !Thread.isMainThread, let accepted, receiver != nil, fence.pressMarker != nil,
       fence.holding(owner, activity: activity), current() else { return .refused }
     let press = try prepare(availability: server.availability, accepted: accepted,
       postAllowed: CGPreflightPostEventAccess(), keyFree: keyFree,
@@ -158,9 +191,9 @@ extension KeyEventRoute {
         // owner check and permission even when ordinary input has stopped.
         let safe = step.down ? keyFree(step.code) : !CGEventSource.keyState(.hidSystemState, key: step.code)
         guard safe, current(),
-          !step.down || (!Task.isCancelled && fence.holding(owner, activity: activity)),
+          !step.down || (!Task.isCancelled && fence.holding(owner, activity: activity) && .now < deadline),
           pair.event.post(postAllowed: CGPreflightPostEventAccess()) else { return .notSent }
-        if !step.down && (!verifyRelease(target, step.code) || !current()) { return .unconfirmed }
+        if !step.down && (!keyFree(step.code) || !current()) { return .unconfirmed }
         return .sent
       }, verifyEffect: { try current() && verifyEffect() && current() })
   }

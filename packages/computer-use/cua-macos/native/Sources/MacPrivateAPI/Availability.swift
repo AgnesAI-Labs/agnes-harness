@@ -33,14 +33,37 @@ package enum PrivateSymbol: CaseIterable {
 
 package enum PrivateMechanism {
   case order, membership, windowSpaces, displayCurrentSpace, displaySpaces
-  case axIdentity, privatePID, publicPID, windowPointer, exactFocus
+  case axIdentity, privatePID, publicPID, windowPointer, exactFocus, keyboard
 }
 
 // The ABI allowlist and observed receipts are independent, both scoped to
 // the exact tested host. Neither grants permission to operate on a target.
 package struct PrivateAcceptance {
+  package enum KeyForm { case flags, sequence }
+
+  // A process or pointer receipt cannot attest to the keyboard receiver.
+  // Keep logical meaning and the resolved physical stroke together.
+  package struct Stroke: Hashable {
+    let pid: pid_t
+    let launched: UInt64
+    let window: UInt32
+    let key: String
+    let code: UInt16
+    let flags: UInt64
+
+    package init(pid: pid_t, launched: UInt64, window: UInt32, key: String, code: UInt16, flags: UInt64) {
+      self.pid = pid
+      self.launched = launched
+      self.window = window
+      self.key = key
+      self.code = code
+      self.flags = flags
+    }
+  }
+
   enum Receipt: Hashable {
     case process(PrivateAvailability.Delivery), window(PrivateAvailability.Delivery), exactFocusL2
+    case keyboard(PrivateAvailability.Delivery, Stroke, KeyForm)
   }
 
   package let host: PrivateAPIHost
@@ -93,6 +116,7 @@ package struct PrivateAvailability {
     guard accepted(mechanism) else { return false }
     switch mechanism {
     case .axIdentity: return symbols.contains(.axWindow)
+    case .keyboard: return false // Requires the exact stroke below.
     case .exactFocus: return proof.receipts.contains(.exactFocusL2)
     case .privatePID, .publicPID, .windowPointer:
       let route = pidRoute
@@ -100,6 +124,19 @@ package struct PrivateAvailability {
       if mechanism != .windowPointer { return mechanism == route.mechanism }
       return symbols.isSuperset(of: [.localPoint, .integerField]) && proof.receipts.contains(.window(route.delivery))
     default: return canQuery(mechanism)
+    }
+  }
+
+  package func keyboard(_ proof: PrivateAcceptance?, _ stroke: PrivateAcceptance.Stroke,
+    postAllowed: Bool
+  ) -> PrivateAcceptance.KeyForm? {
+    guard stroke.pid > 1, stroke.launched > 0, stroke.window != 0, !stroke.key.isEmpty,
+      let proof, proof.mechanisms.contains(.keyboard), !disabled.contains(.keyboard),
+      allows(.axIdentity, proof),
+      let route = delivery(proof, window: false, postAllowed: postAllowed)
+    else { return nil }
+    return [PrivateAcceptance.KeyForm.flags, .sequence].first {
+      proof.receipts.contains(.keyboard(route, stroke, $0))
     }
   }
 

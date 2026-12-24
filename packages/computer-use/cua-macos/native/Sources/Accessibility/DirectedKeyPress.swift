@@ -9,7 +9,7 @@ struct KeyEventRoute: Equatable {
     let launched: UInt64
     let window: String?
   }
-  enum Form { case flags, sequence }
+  typealias Form = PrivateAcceptance.KeyForm
 
   let target: Target
   let delivery: PrivateAvailability.Delivery
@@ -19,6 +19,25 @@ struct KeyEventRoute: Equatable {
   let layout: KeyboardLayout?
   private let host: PrivateAPIHost
   private let isolatedOwnedSample: Bool
+  private(set) var receiver: PrivateAcceptance.Stroke?
+
+  init<Element>(window: String, binding: AXWindowBinding<Element>, screenID: CGWindowID?,
+    chord: KeyChord, source: KeyboardSource, stroke: KeyStroke,
+    availability: PrivateAvailability, accepted: PrivateAcceptance, postAllowed: Bool
+  ) throws {
+    let number = try binding.trackingNumber(screenID)
+    guard try chord.resolve(source.layout) == stroke else { throw Refusal.stale }
+    let receipt = PrivateAcceptance.Stroke(pid: binding.pid, launched: binding.launched,
+      window: number, key: chord.limit, code: stroke.code, flags: stroke.flags.rawValue)
+    guard let form = availability.keyboard(accepted, receipt, postAllowed: postAllowed)
+    else { throw Refusal.unavailable }
+    let target = Target(pid: binding.pid, launched: binding.launched, window: window)
+    try self.init(target: target, chord: chord, held: [],
+      layout: chord.requiresLayout ? try source.layout : nil, form: form,
+      availability: availability, acceptance: accepted, postAllowed: postAllowed, inputSourceSafe: true,
+      verifiedReceiver: { $0.chord == chord && $0.form == form ? target : nil })
+    receiver = receipt
+  }
 
   init(target: Target, chord: KeyChord, held: [String], layout: KeyboardLayout?, form: Form,
     availability: PrivateAvailability, acceptance: PrivateAcceptance?, postAllowed: Bool,
@@ -59,6 +78,10 @@ struct KeyEventRoute: Equatable {
     guard availability.host == host,
       availability.delivery(accepted, window: false, postAllowed: postAllowed,
         isolatedOwnedSample: isolatedOwnedSample) == delivery else { throw Refusal.unavailable }
+    if let receiver {
+      guard availability.keyboard(accepted, receiver, postAllowed: postAllowed) == form
+      else { throw Refusal.unavailable }
+    }
     return try DirectedKeyPress(preparing: self) { steps in
       guard steps.allSatisfy({ !$0.down || keyFree($0.code) }),
         let handles = try batch(steps, target.pid, isolatedOwnedSample),
@@ -122,7 +145,7 @@ final class DirectedKeyPress<Event> {
   // The outer dispatch owns the lease. The caller supplies a fresh route
   // (including current focus and release ownership), never a fallback.
   func perform(in fence: SessionFence, owner: KeyGuardian.Owner, activity: Int,
-    check: () throws -> KeyEventRoute, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.008) },
+    check: (_ releasing: Bool) throws -> KeyEventRoute, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.008) },
     canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool,
     send: (KeyEventRoute, Event) -> KeyEventAttempt, verifyEffect: () throws -> Bool
   ) -> KeyGuardian.Result {
@@ -132,7 +155,7 @@ final class DirectedKeyPress<Event> {
       try Task.checkCancellation()
       // Tab can move focus on key-down. Its releases still belong to the
       // original route. Only verifyEffect can confirm the expected peer.
-      let current = try releasing && route.chord.route == .focus ? route : check()
+      let current = try releasing && route.chord.route == .focus ? route : check(releasing)
       // Only this connection's already registered modifiers may be
       // borrowed. An app command has no window from which to borrow keys.
       if let window = route.target.window {
