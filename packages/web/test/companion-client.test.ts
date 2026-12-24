@@ -151,19 +151,27 @@ const settings = {
 
 it('reads only the declared model catalog and redacted configuration from query results', async () => {
   const model = { route: 'personal', id: 'test', name: 'Vision', thinkingLevels: ['low'] }
-  const config = { ...settings, live: { ...live, hasKey: true }, manual: { ...manual, hasKey: false } }
+  const config = {
+    ...settings,
+    live: { ...live, hasKey: true },
+    manual: { ...manual, model: '', hasKey: false },
+  }
+  const invalid = [
+    { live: { ...config.live, keyRef: 'unexpected' } },
+    { live: { ...config.live, model: 'gemini-live-1' } },
+    { manual: { ...manual, baseUrl: 'http://example.org', hasKey: false } },
+    { mode: 'manual', manual: { ...config.manual, hasKey: true } },
+  ]
   const sent = receipts(
     { output: { models: [model] } },
     { output: config },
-    { output: { ...config, live: { ...config.live, keyRef: 'unexpected' } } },
-    { output: { ...config, live: { ...config.live, model: 'gemini-live-1' } } },
+    ...invalid.map((patch) => ({ output: { ...config, ...patch } })),
     { output: { models: [{ ...model, apiKey: 'unexpected' }] } },
   )
   const client = companionClient(target)
   await expect(client.catalog()).resolves.toEqual([model])
   await expect(client.config()).resolves.toEqual(config)
-  await expect(client.config()).rejects.toThrow('unavailable')
-  await expect(client.config()).rejects.toThrow('unavailable')
+  for (const _ of invalid) await expect(client.config()).rejects.toThrow('unavailable')
   await expect(client.catalog()).rejects.toThrow('unavailable')
   expect(sent[0]).toEqual({ ...target, service: 'skypilot.models.catalog' })
 })

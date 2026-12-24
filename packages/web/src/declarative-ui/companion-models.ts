@@ -109,6 +109,7 @@ export function isCompanionConfig(value: unknown): value is CompanionConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const { profiles, ...current } = value as CompanionConfig
   if (!settings(current, false) || !validLive(current.live, current.live.hasKey)) return false
+  if (!validManual(current.manual, current.manual.hasKey)) return false
   if (profiles === undefined) return true
   if (!fields(profiles, ['live', 'manual'])) return false
   for (const purpose of ['live', 'manual'] as const) {
