@@ -318,23 +318,31 @@ it('returns the text of a result whose structured part only notes paths, a sourc
     ['read', { pagedSource: true }],
     ['read', { pagedSource: true, ...page }],
     ['web_fetch', { ...page, truncation: { totalBytes: 9000 } }],
+    ['web_fetch', { truncation: { totalBytes: 9000 } }],
   ] as const) {
     ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: '1\talpha' }], structured })
     expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({
       result: '1\talpha',
     })
   }
-  ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: 'x' }], structured: { rows: 2 } })
-  expect(await bridge(request('bridge.tools.invoke', { name: 'harness_propose', args: {} }))).toMatchObject({
-    result: { rows: 2 },
-  })
-  ctx.tools.invoke = async () => ({
-    content: [{ type: 'text', text: 'x' }],
-    structured: { ...page, sourceObservation: observation, exitCode: 0 },
-  })
-  expect(await bridge(request('bridge.tools.invoke', { name: 'custom', args: {} }))).toMatchObject({
-    result: { exitCode: 0, sourceObservation: observation },
-  })
+  for (const [name, content, structured] of [
+    ['harness_propose', [{ type: 'text', text: 'x' }], { rows: 2 }],
+    ['custom', [{ type: 'text', text: '120 characters' }], { length: 120 }],
+    ['custom', [{ type: 'text', text: 'matched' }], { offset: 32, length: 9 }],
+    ['custom', [], { length: 120 }],
+    ['custom', [{ type: 'text', text: '120 characters' }], { length: 120, unit: 'chars' }],
+    ['custom', [], page],
+    ['custom', [{ type: 'text', text: 'x' }], { ...page, artifact_uri: 'https://example.com/a' }],
+    ['custom', [{ type: 'text', text: 'x' }], { pagedSource: false }],
+    ['custom', [{ type: 'text', text: 'x' }], { truncation: true }],
+    ['custom', [{ type: 'text', text: 'x' }], { sourceObservation: { note: 'custom' } }],
+    ['custom', [{ type: 'text', text: 'x' }], { ...page, sourceObservation: observation, exitCode: 0 }],
+  ] as const) {
+    ctx.tools.invoke = async () => ({ content: [...content], structured })
+    expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({
+      result: structured,
+    })
+  }
 })
 it('falls back to public text when a tool has no structured result', async () => {
   const { bridge, ctx } = setup()

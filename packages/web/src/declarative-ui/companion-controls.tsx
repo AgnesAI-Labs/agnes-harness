@@ -24,26 +24,36 @@ function labels({ entry, status, error, busy }: CompanionView) {
   const stop = text(`Stop ${name}`, `停止 ${name}`)
   const retry = text(`Refresh ${name} status`, `刷新 ${name} 状态`)
   const action = !status ? retry : `${status.configured ? start : text('Configure', '配置')} ${name}`
+  const unsupported = text(
+    `${name} requires the Agnes Harness desktop app on an Apple Silicon Mac running macOS 14 or later.`,
+    `${name} 需要在搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac 上，通过 Agnes Harness 桌面客户端使用。`,
+  )
   const state = busy
     ? text('Working…', '处理中…')
     : error
       ? companionError(error)
-      : !status?.supported
-        ? text('Requires macOS', '仅支持 macOS')
-        : !status.configured
-          ? text('Not set', '未配置')
-          : status.running
-            ? text('Running', '运行中')
-            : text('Ready', '已就绪')
-  return { name, action, stop, state, retry }
+      : !status
+        ? text('Unavailable', '暂不可用')
+        : !status.supported
+          ? text('Unsupported', '当前环境不支持')
+          : !status.configured
+            ? text('Not set', '未配置')
+            : status.running
+              ? text('Running', '运行中')
+              : text('Ready', '已就绪')
+  const detail = !busy && !error && status?.supported === false ? unsupported : state
+  return { name, action, stop, state, detail, retry }
 }
 
 export function CompanionButton() {
   const control = useSyncExternalStore(view.subscribe, view.getSnapshot)
   if (!control) return null
   const { status, busy, error, run } = control
-  const { name, action, state } = labels(control)
-  const label = `${status?.supported === false ? name : action} · ${state}`
+  const { name, action, state, detail } = labels(control)
+  const label =
+    !busy && !error && status?.supported === false
+      ? detail
+      : `${status?.supported === false ? name : action} · ${state}`
   return (
     <div
       className="sidebar-companion"
@@ -74,7 +84,7 @@ export function CompanionModels() {
   }, [control, stack, close])
   if (!control) return null
   const { status, busy, run } = control
-  const { name, action, stop, state, retry } = labels(control)
+  const { name, action, stop, state, detail, retry } = labels(control)
   return (
     <SettingsDrill
       id={COMPANION_MODELS}
@@ -84,7 +94,7 @@ export function CompanionModels() {
       value={<SettingsTag tone={status?.configured && !control.error ? 'ok' : 'muted'}>{state}</SettingsTag>}
     >
       <SettingsBlock>
-        <SettingsItem label={name} description={<span role="status">{state}</span>}>
+        <SettingsItem label={name} description={<span role="status">{detail}</span>}>
           {status?.supported && status.configured && (
             <Button htmlType="button" disabled={busy} onClick={() => run('launch')}>
               {action}
