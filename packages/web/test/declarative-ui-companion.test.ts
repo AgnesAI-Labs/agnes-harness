@@ -178,20 +178,36 @@ it('opens the same model detail for unconfigured launches and restores the model
   expect(detail()).toBeNull()
 })
 
-it('shows the macOS requirement without loading credentials or model choices on an unsupported system', async () => {
-  client.status.mockResolvedValueOnce({ supported: false, configured: false, running: false })
-  await mount()
-  await project(companion)
-  await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Requires macOS'))
-  expect(button()?.disabled).toBe(true)
-  window.dispatchEvent(new Event('focus'))
-  expect(client.status).toHaveBeenCalledTimes(1)
-  flushSync(() => drill()?.click())
-  expect(detail()?.textContent).toContain('Requires macOS')
-  expect(field('live-key')).toBeNull()
-  expect(client.config).not.toHaveBeenCalled()
-  expect(client.catalog).not.toHaveBeenCalled()
-})
+it.each([
+  [
+    'en',
+    'Unsupported',
+    'SkyPilot requires the Agnes Harness desktop app on an Apple Silicon Mac running macOS 14 or later.',
+  ],
+  [
+    'zh-CN',
+    '当前环境不支持',
+    'SkyPilot 需要在搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac 上，通过 Agnes Harness 桌面客户端使用。',
+  ],
+] as const)(
+  'shows the desktop app and Apple Silicon macOS 14 requirement in %s without loading credentials or model choices',
+  async (locale, tag, requirement) => {
+    client.status.mockResolvedValueOnce({ supported: false, configured: false, running: false })
+    await mount()
+    document.documentElement.lang = locale
+    await project(companion)
+    await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toBe(requirement))
+    expect(button()?.disabled).toBe(true)
+    expect(drill()?.textContent).toContain(tag)
+    window.dispatchEvent(new Event('focus'))
+    expect(client.status).toHaveBeenCalledTimes(1)
+    flushSync(() => drill()?.click())
+    expect(detail()?.textContent).toContain(requirement)
+    expect(field('live-key')).toBeNull()
+    expect(client.config).not.toHaveBeenCalled()
+    expect(client.catalog).not.toHaveBeenCalled()
+  },
+)
 
 it('preserves a deep link until the projection loads, shares launch, focus and stop state and hides controls on cloud', async () => {
   history.replaceState(null, '', '/?settings=model/skypilot-models')
