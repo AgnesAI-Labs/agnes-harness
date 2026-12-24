@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { API_VERSION, type SideModelEntry } from '@agnes/extension-api'
+import { API_VERSION, type AvailableSessionModel, type SideModelEntry } from '@agnes/extension-api'
 import { pinOptionalBundledRowGrants } from '@agnes/host-extensions/assemble/host-grants'
 import { ExtensionOwners } from '@agnes/host-extensions/ext-host/extension-owners'
 import { createExtensionOrder } from '@agnes/host-extensions/ext-host/extension-status-book'
@@ -8,6 +8,7 @@ import { createRowExtensionHost, pluginRowSource } from '@agnes/host-extensions/
 import { createRowServiceHost } from '@agnes/host-extensions/ext-host/row-services'
 import { BundledAppChannelHub } from '@agnes/host-extensions/profile/bundled-app-channels'
 import { ownedStore } from '@agnes/host-extensions/profile/owned-store'
+import type { modelRuntime } from '@agnes/host-providers/assemble/model-runtime'
 import { RuntimePluginCatalogue } from '@agnes/host-providers/runtime-plugin-catalogue'
 import {
   type HostCapabilityGrant,
@@ -18,6 +19,7 @@ import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createSessionWorkAuthority } from '../sessions/session-work-authority.js'
 import { createSideCallAuthority } from '../sessions/side-call-authority.js'
 import { channelState } from './channel-state.js'
+import { companionModelHost } from './companion-models.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
 import type { ProcessServices } from './process-services.js'
@@ -42,6 +44,7 @@ export function createRowHosts(
   const channels = channelState(proc.adapters.storage.metadata, ctx.profile.name)
   channels.rememberSources(bootCatalogue)
   const pluginCatalogue = new RuntimePluginCatalogue(bootCatalogue)
+  const companionModels = companionModelHost()
   let sideModels: () => readonly SideModelEntry[] = () => []
   const modelListeners = new Set<() => void>()
   const subscribeSideModels = (listener: () => void) => {
@@ -166,6 +169,11 @@ export function createRowHosts(
     managed: proc.profileManaged,
     streams: proc.profileStreams,
     hostGrants,
+    companion: {
+      stateRoot: join(deps.dataDir, 'companions'),
+      profile: ctx.profile.name,
+      models: companionModels.grant,
+    },
     ...bundledAppBackend(ctx, scope),
     namespace: (owner, name) =>
       proc.adapters.storage.metadata.namespace(owner, `profile:${ctx.profile.name}:${name}`),
@@ -190,7 +198,12 @@ export function createRowHosts(
   return {
     sideModels: () => sideModels(),
     subscribeSideModels,
-    setSideModels(read: () => readonly SideModelEntry[]) {
+    setSideModels(
+      read: () => readonly SideModelEntry[],
+      models: ReturnType<typeof modelRuntime>,
+      catalog: () => readonly AvailableSessionModel[],
+    ) {
+      companionModels.publish(models, catalog, ctx.profile.provider.routes)
       sideModels = read
       notifySideModels()
     },

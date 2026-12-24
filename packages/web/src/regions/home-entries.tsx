@@ -70,7 +70,7 @@ export function HomeEntriesNav({
   useSyncExternalStore(homeEntries.subscribe, homeEntries.getSnapshot)
   const requested = useSyncExternalStore(homeNavigation.subscribe, homeNavigation.getSnapshot)
   const ui = useSyncExternalStore(pluginUiEntries.subscribe, pluginUiEntries.getSnapshot)
-  const sidebarExtensions = ui.entries.filter((entry) => entry.placement === 'sidebar')
+  const sidebarExtensions = ui.entries.filter((entry) => entry.placement === 'sidebar' && !entry.companion)
   const extensionLabel = pluginUiLabels().extensions
   const openExtension = (entry: PluginUiCard) => {
     if (!pluginUiEntries.isCurrent(entry)) return

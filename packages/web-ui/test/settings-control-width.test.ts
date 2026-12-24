@@ -80,7 +80,9 @@ it('shows the settings info icon as a plain help affordance, never the system he
 })
 
 it('shares dialog insets and settings navigation spacing across hosts', () => {
-  expect(rule(ui, '.agh-dialog .ant-modal-container', '.agh-dialog .ant-modal-content')).toContain('padding: var(--agh-dialog-inset)')
+  expect(rule(ui, '.agh-dialog .ant-modal-container', '.agh-dialog .ant-modal-content')).toContain(
+    'padding: var(--agh-dialog-inset)',
+  )
   expect(rule(ui, '.agh-dialog .ant-modal-close')).toContain('top: var(--agh-dialog-inset)')
   expect(rule(ui, '.settings-nav-group')).toContain('gap: var(--s2)')
   expect(rule(ui, '.settings-nav-item')).toContain('padding-inline: var(--s16)')

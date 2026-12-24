@@ -133,7 +133,9 @@ function collectTokens(): void {
   for (const rule of rules) {
     // 媒体查询里的 :root（reduced-motion 的 --transition）不属于主题 token 层。
     if (rule.atContext !== null) continue
-    const tokens = tokenSources.get(rule.selector)
+    const tokens = tokenSources.get(
+      rule.selector.split(',').some((part) => part.trim() === ':root') ? ':root' : rule.selector,
+    )
     if (!tokens) continue
     for (const { property, value } of declarationsOf(rule)) {
       if (property.startsWith('--')) tokens.set(property, value)
@@ -251,11 +253,13 @@ const TEXT_PAIRS: Array<[string, string]> = [
 const PLACEHOLDER_FLOOR = 2.8
 
 /**
- * `--agnes-text-disabled` 的精确白名单：只允许出现在不可交互的装饰性标签上。
+ * `--agnes-text-disabled` 的精确白名单：只允许出现在装饰性标签和明确禁用的控件上。
  * 新增使用点必须同步改这里——这份摩擦是刻意的。
  * `.user .node-label` 已随 DSH 对齐删除（DSH 的用户回合没有名字标签），故移出白名单。
  */
 const TEXT_DISABLED_SELECTORS = [
+  '.composer-voice-button[data-testid="voice-mic"][aria-disabled="true"]:hover',
+  '.select-picker-option[aria-disabled="true"]',
   '#config-form .settings-rail-heading .eyebrow',
   '#config-form .config-detail-heading .eyebrow',
 ]
@@ -263,10 +267,14 @@ const TEXT_DISABLED_SELECTORS = [
 /**
  * 本产品没有消费点、且已在设计 §6.2 显式删除的语义 token 的"保留名单"。
  * 保持为空是目标：任何名字被加回来都会让 adoption 门禁提醒重新登记。
- * 玻璃面两档是公开主题 token（extension-api theme-tokens），皮肤仍可设置；
+ * 玻璃面两档和浮起阴影是公开主题 token（extension-api theme-tokens），皮肤仍可设置；
  * 账户表单的密钥帮助改用信息色后它们暂无本产品消费点。
  */
-const RESERVED_TOKENS = new Set<string>(['--agnes-surface-glass-soft', '--agnes-surface-glass-hover'])
+const RESERVED_TOKENS = new Set<string>([
+  '--agnes-surface-glass-soft',
+  '--agnes-surface-glass-hover',
+  '--shadow-raised',
+])
 
 /** mask 的不透明停靠点不是主题色，按设计 §5.1 豁免。 */
 const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
@@ -330,8 +338,10 @@ describe('style.css token 门禁', () => {
     const buttonFocus = rules.find((rule) =>
       rule.selector.split(',').some((part) => part.trim() === 'button:focus-visible'),
     )
-    const inputFocus = rules.find((rule) =>
-      rule.selector.split(',').some((part) => part.trim() === 'input:focus-visible'),
+    const inputFocus = rules.find(
+      (rule) =>
+        rule.selector ===
+        ':is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible',
     )
     expect(declarationsOf(buttonFocus as Rule)).toContainEqual({
       property: 'outline',
@@ -343,8 +353,8 @@ describe('style.css token 门禁', () => {
       value: 'var(--focus-line)',
     })
     expect(declarationsOf(inputFocus as Rule)).toContainEqual({
-      property: 'box-shadow',
-      value: '0 0 0 3px var(--agnes-focus-ring-soft)',
+      property: 'border-color',
+      value: 'var(--agnes-brand-primary)',
     })
   })
 
@@ -573,11 +583,27 @@ describe('style.css token 门禁', () => {
 
   it('组件规则引用的每个 token 都有定义（悬空的 var() 声明失效，background 会静默变全透明）', () => {
     const source = rules.map((rule) => rule.body).join('\n')
+    // These declarations belong to their component or to the desktop title bar, outside :root.
+    const desktop = stripComments(
+      readFileSync(resolve(packageDirectory, '../desktop/src/titlebar.css'), 'utf8'),
+    )
+    const scoped = new Set([
+      '--agh-mac-caption-center',
+      '--agh-mac-sidebar-toggle-left',
+      '--home-page-top-inset',
+      '--agnes-text-select-min-width',
+      '--empty-brand-mark-size',
+      '--settings-control-inline-padding',
+      '--settings-control-radius',
+      '--topbar-action-gap',
+    ])
+    for (const name of scoped) expect(source + desktop, name).toContain(name + ':')
     const dangling = new Set<string>()
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       // 带回退值的引用同样要求登记：token 缺失时回退会被静默吃掉，语义层形同虚设。
-      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name)) dangling.add(name)
+      if (name && !DYNAMIC_CUSTOM_PROPERTIES.has(name) && !lightTokens.has(name) && !scoped.has(name))
+        dangling.add(name)
     }
     expect([...dangling].sort().join('\n')).toBe('')
   })
@@ -658,9 +684,13 @@ it('puts every sidebar row on one inset and hangs project sessions on a guide li
     'background: var(--agnes-action-soft-bg)',
     'box-shadow: none',
   ])
-  // 三个分区标题：12px、中等字重、三级灰。
+  // 三个分区标题采用小号常规字和三级灰。
   expect(declarationsFor('.sidebar-section > .workspace-heading-row .workspace-heading')).toEqual(
-    expect.arrayContaining(['font-size: var(--font-size-xs)', 'color: var(--agnes-text-tertiary)']),
+    expect.arrayContaining([
+      'font-size: var(--font-size-sm)',
+      'font-weight: var(--font-weight-regular)',
+      'color: var(--agnes-text-tertiary)',
+    ]),
   )
 })
 

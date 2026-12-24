@@ -252,7 +252,10 @@
       padding-inline: var(--s4);
       gap: var(--s4);
     }
-    .composer-controls:has(#model[data-fusion]) .session-usage > .agh-tooltip-anchor > .agh-disclosure-summary {
+    .composer-controls:has(#model[data-fusion])
+      .session-usage
+      > .agh-tooltip-anchor
+      > .agh-disclosure-summary {
       padding-inline: var(--s2);
       gap: var(--s2);
     }
@@ -482,7 +485,11 @@
     justify-content: center;
     color: var(--agnes-text-emphasis);
   }
-  .model-field-trigger:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible, [aria-expanded="true"]) {
+  .model-field-trigger:not(:disabled, [aria-disabled="true"]):is(
+    :hover,
+    :focus-visible,
+    [aria-expanded="true"]
+  ) {
     outline: 1px solid var(--agnes-brand-primary);
     outline-offset: -1px;
     box-shadow: none;

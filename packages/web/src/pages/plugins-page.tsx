@@ -288,8 +288,7 @@ export function PluginsPage({ context }: { context: UiExtensionContext }) {
   const action = (
     <Menu
       label={actionLabel}
-      tone="neutral"
-      popupClassName="agnes-ui-text-menu"
+      tone="text"
       trigger={
         <Button
           appearance="secondary"

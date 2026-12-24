@@ -10,8 +10,9 @@ describe('answer action row', () => {
     expect(css).not.toMatch(/:hover\s+\.turn-footer/)
   })
   it('keeps the facts on the bar line: they shrink with an ellipsis rather than wrap', () => {
-    const rule = css.slice(css.indexOf('.turn-footer .turn-usage {'))
-    expect(rule.slice(0, rule.indexOf('}'))).toMatch(/flex: 1 1 0;[\s\S]*min-width: 0;/)
+    expect(css).toMatch(/\.turn-footer \.turn-meta-text \{[^}]*flex: 1 1 0;[^}]*min-width: 0;/)
+    expect(css).toMatch(/\s\.turn-meta-text \{[^}]*white-space: nowrap;/)
+    expect(css).toMatch(/\.turn-meta-facts \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
   })
   it('usage panel: no stand-alone disclosure marker, an inset body and a fixed 58px share bar', () => {
     const rule = (selector: string) => {

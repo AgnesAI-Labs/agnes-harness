@@ -52,6 +52,58 @@
   .declarative-ui-sidebar-fallback .agh-menu-anchor {
     width: 100%;
   }
+  .sidebar-companion {
+    display: flex;
+    flex: none;
+    position: relative;
+  }
+  .sidebar-companion button {
+    width: 1.875rem;
+    padding: 0;
+    justify-content: center;
+  }
+  .sidebar-companion img {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+  .sidebar-companion[data-configured="false"] img {
+    filter: grayscale(1);
+    opacity: 0.45;
+  }
+  .sidebar-companion:is([data-running="true"], [data-error="true"])::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--agnes-status-success-text);
+    pointer-events: none;
+  }
+  .sidebar-companion[data-error="true"]::after {
+    background: var(--agnes-status-warning-text);
+  }
+  .companion-model-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    align-items: start;
+    gap: var(--s16);
+    padding: var(--s16);
+  }
+  .companion-model-fields .agh-field {
+    min-inline-size: 0;
+    max-inline-size: none;
+    overflow-wrap: anywhere;
+  }
+  .companion-model-fields .companion-wide {
+    grid-column: 1 / -1;
+  }
+  @media (min-width: 901px) {
+    body.sidebar-collapsed .sidebar-footer:has(.sidebar-companion) {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
   .agh-menu-popup
     .agh-menu:not(:has(.agh-menu-item:not(.declarative-ui-menu-item))):has(.declarative-ui-menu-item),
   .agh-menu-popup .agh-menu-group:has(.declarative-ui-menu-item) > ul {

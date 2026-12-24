@@ -30,6 +30,7 @@ export const FILES = new Set([
   // Client AgnesMark bitmap shared by the sidebar brand and process-row avatars. Keep the per-file allowlist;
   // do not allow arbitrary .png files. Copy it from packages/web/public into the distribution alongside style.css.
   'brand-mark.png',
+  'skypilot.png',
   'welcome-brand-mark.svg',
   'schedules-empty.svg',
   // The browser-tab icon: the brand mark in its own blue on an off-white tile, so it reads on

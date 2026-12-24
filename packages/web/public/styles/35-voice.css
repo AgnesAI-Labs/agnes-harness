@@ -9,7 +9,8 @@
     flex: none;
   }
   :is(html[data-agh-desktop-chrome], #main-content:has(#empty-state:not([hidden])))
-    #composer [data-testid="voice-wave"]:not([aria-pressed="true"]) {
+    #composer
+    [data-testid="voice-wave"]:not([aria-pressed="true"]) {
     display: none;
   }
   .composer-voice-button[aria-disabled="true"] {

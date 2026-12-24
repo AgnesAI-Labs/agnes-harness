@@ -997,7 +997,14 @@
     box-shadow: none;
   }
   :is(.agnes-ui-select.ant-select, select.agnes-settings-input, .select-picker-trigger):where(
-    :not(:disabled, .ant-select-disabled, [aria-disabled="true"], [readonly], [aria-readonly="true"], [data-readonly="true"])
+    :not(
+      :disabled,
+      .ant-select-disabled,
+      [aria-disabled="true"],
+      [readonly],
+      [aria-readonly="true"],
+      [data-readonly="true"]
+    )
   ):is(:hover, :focus-visible, .ant-select-focused, .ant-select-open, [aria-expanded="true"]) {
     outline: none;
     border-color: var(--agnes-input-border-focus);

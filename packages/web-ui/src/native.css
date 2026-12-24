@@ -135,9 +135,10 @@
   }
 
   @media (max-width: 900px) {
-    body[data-agnes-region="app"] :is(button, select, .agh-disclosure-summary):not(
-      :where(html[data-agh-desktop-chrome="mac"] .sidebar *)
-    ) {
+    body[data-agnes-region="app"]
+      :is(button, select, .agh-disclosure-summary):not(
+        :where(html[data-agh-desktop-chrome="mac"] .sidebar *)
+      ) {
       min-width: 32px;
       min-height: 32px;
     }

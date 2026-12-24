@@ -23,6 +23,7 @@ import {
 } from '@agnes/web-units/shell'
 import { flushSync } from 'react-dom'
 import { requestDiagnosticBackend, requestLocalManagement } from '../backends/frame-context.js'
+import { CompanionModels } from '../declarative-ui/companion-controls.js'
 import { pluginUiEntries } from '../declarative-ui/entries.js'
 import { PluginUiSettingsNavigation, PluginUiSettingsPage } from '../declarative-ui/settings.js'
 import {
@@ -125,7 +126,14 @@ export function mountSettingsPaneRegion(
           // General carries personalization extras; Model carries the new-session default model and specialized models.
           {...(pane === 'appearance' ? { extras: <SettingsGeneralExtras /> } : {})}
           {...(pane === 'model'
-            ? { primaryModel: <SettingsPrimaryModel />, extras: <SettingsModelExtras /> }
+            ? {
+                primaryModel: <SettingsPrimaryModel />,
+                extras: (
+                  <SettingsModelExtras>
+                    <CompanionModels />
+                  </SettingsModelExtras>
+                ),
+              }
             : {})}
         />
       ),

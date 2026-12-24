@@ -94,3 +94,5 @@ This release **does not distribute or adopt execution profile templates**. An ap
 See [Applications](applications.md) for the complete identity, raster asset, presentation role and explicit adoption contracts. Installing an application only creates a candidate; presentation selection stays outside execution resolution.
 
 The author manifest defines 11 `agnes` package-envelope keys (including `sharedTools`), 15 `agnes.plugins[]` keys (including `optionalInject` and `uiEntries`), 2 client-binding keys, and 6 `agnes.bundles.*` keys (including `mainSkills` and `lockPreset`). Nested metadata and launch fields are outside this denominator. The first tool and first Loop need no new required steps.
+
+For a reviewed desktop companion, the Host can project a `companion` marker on the `desktop-companion` sidebar entry in `_agnes/v1/clientModules.uiEntries`. This field is reserved for the response. A manifest cannot set it. The local UI uses it to show an action beside Settings and a specialized model page. The local launcher rechecks the active release and profile before each call. Published frontends cannot operate the companion.

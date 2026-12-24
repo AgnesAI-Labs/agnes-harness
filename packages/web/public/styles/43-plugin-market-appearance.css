@@ -71,7 +71,10 @@
     gap: var(--s8);
     padding-top: 0;
   }
-  .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card > footer > :is(.plugins-page-installed-label, .plugins-page-install-pill) {
+  .plugins-page-panel[data-plugin-tab="market"]
+    .plugins-page-card
+    > footer
+    > :is(.plugins-page-installed-label, .plugins-page-install-pill) {
     margin-inline-start: auto;
   }
   .plugins-page-panel[data-plugin-tab="market"] .plugins-page-card-footer-meta {
@@ -134,7 +137,8 @@
   .plugins-page-version-chip .agh-popup-chevrons {
     color: inherit;
   }
-  :root:not([data-agnes-input="pointer"]) .plugins-page-version-chip.agnes-ui-select:has(input:focus-visible) {
+  :root:not([data-agnes-input="pointer"])
+    .plugins-page-version-chip.agnes-ui-select:has(input:focus-visible) {
     outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
   }

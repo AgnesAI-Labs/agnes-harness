@@ -4220,6 +4220,10 @@
           }
         },
         "configure": { "const": true },
+        "companion": {
+          "const": "skypilot",
+          "description": "Host-projected marker for a reviewed desktop companion release."
+        },
         "packageId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "rowId": { "type": "string", "minLength": 1, "maxLength": 512 },
         "integrity": {

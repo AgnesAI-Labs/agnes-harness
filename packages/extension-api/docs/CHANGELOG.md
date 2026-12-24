@@ -62,6 +62,20 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.35.0
+
+Introduce an opt-in desktop companion contract for host-reviewed releases. The Host
+checks the installed row against its own approved source, revision, tree and capabilities.
+Only the approved managed service receives `ProfileManagedInit.companion.stateDirectory`,
+an owner-only directory stable across restarts in that profile. Use `init.assertCurrent()`
+to verify the release before starting work. During a stream, `init.companion.assertActive()`
+checks the current instance and activation without rereading the release. Register cleanup
+with `init.onShutdown()` to release running resources after revocation.
+The same grant exposes `init.companion.models.catalog()` and `infer(input, signal)`
+for the profile's configured image and tool models. The Host keeps the credentials,
+isolates requests from sessions and cancels calls when the model profile changes.
+Existing plugins and bundled applications require no migration.
+
 ## 5.34.0
 
 - Tools and hooks of any installed plugin may use `ctx.sideCall` and `ctx.self.sideModels`. The row

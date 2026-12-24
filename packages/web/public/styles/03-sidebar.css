@@ -516,7 +516,8 @@
     padding: 0;
   }
   @media (max-width: 900px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
+    :where(html:not([data-agh-desktop-chrome="mac"]))
+      .workspace-heading-row
       :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-sm);
       min-width: var(--control-height-sm);
@@ -525,7 +526,8 @@
     }
   }
   @media (max-width: 767px) {
-    :where(html:not([data-agh-desktop-chrome="mac"])) .workspace-heading-row
+    :where(html:not([data-agh-desktop-chrome="mac"]))
+      .workspace-heading-row
       :is(.workspace-new-session, .workspace-menu-trigger) {
       width: var(--control-height-touch);
       min-width: var(--control-height-touch);

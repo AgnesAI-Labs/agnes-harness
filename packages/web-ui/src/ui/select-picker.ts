@@ -271,7 +271,14 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     trigger.setAttribute('aria-expanded', 'true')
     trigger.setAttribute('aria-controls', panel.id)
     const previous = choices.findIndex((item) => item.value === activeValue)
-    highlight(previous >= 0 ? previous : Math.max(0, choices.findIndex((item) => item.selected)))
+    highlight(
+      previous >= 0
+        ? previous
+        : Math.max(
+            0,
+            choices.findIndex((item) => item.selected),
+          ),
+    )
     doc.addEventListener('pointerdown', outside, true)
     doc.addEventListener('scroll', onScroll, true)
     view?.addEventListener('resize', close)

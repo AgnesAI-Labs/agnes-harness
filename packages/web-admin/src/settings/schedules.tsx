@@ -60,7 +60,7 @@ import {
   workspacesOf,
 } from './schedule-model.js'
 import { useScheduleOrder } from './schedule-order.js'
-import { ScheduleHistory, ScheduleRecords, type ScheduleRecordsApi } from './schedule-records.js'
+import { OutcomeTag, ScheduleHistory, ScheduleRecords, type ScheduleRecordsApi } from './schedule-records.js'
 import { useScheduleRefresh } from './schedule-refresh.js'
 import {
   codeOf,
@@ -94,27 +94,6 @@ const NO_CHOICES: ScheduleChoices = { modes: [], presets: [], models: [] }
 
 /** The session a run happened in, opened in the workbench. */
 const sessionHref = (key: string) => `/?session=${encodeURIComponent(key)}`
-
-/** Exceptions are tags; a run that went through is a quiet dot and a word. */
-function OutcomeTag({ run, ux }: { run: ScheduleRun; ux: Text }) {
-  const label = ux(`outcome.${run.outcome}`)
-  if (run.needsAttention || ['failed', 'waiting_approval', 'needs_attention'].includes(run.outcome))
-    return (
-      <Tag
-        tone={run.outcome === 'failed' ? 'bad' : 'warn'}
-        data-testid="schedules-outcome"
-        data-outcome={run.outcome}
-      >
-        {label}
-      </Tag>
-    )
-  return (
-    <span className="automation-status" data-testid="schedules-outcome" data-outcome={run.outcome}>
-      <StatusDot tone="success" />
-      {label}
-    </span>
-  )
-}
 
 function RunHistory({ runs, ux }: { runs: readonly ScheduleRun[]; ux: Text }) {
   return (

@@ -23,6 +23,7 @@ import { BackendSelector } from '../backend-selector.js'
 import { selectSidebarBackend, sidebarCommand, useSidebarProjection } from '../backends/sidebar-projection.js'
 import { BackendSessionGroups } from '../backends/workbench-groups.js'
 import { workbenchCatalog } from '../backends/workbench-locale.js'
+import { CompanionButton } from '../declarative-ui/companion-controls.js'
 import { SessionNavigation } from '../navigation.js'
 import { sidebarGrouping } from '../sidebar-grouping.js'
 import { ApplicationSwitch } from './application-switch.js'
@@ -171,6 +172,7 @@ export function SidebarDshFrame({
         ),
         footerAction: outlet('sidebar.footer.action'),
         settings: outlet('sidebar.settings'),
+        companion: <CompanionButton />,
         workspaces: (
           <span className="sidebar-slot-group">
             {outlet('sidebar.workspaces')}
