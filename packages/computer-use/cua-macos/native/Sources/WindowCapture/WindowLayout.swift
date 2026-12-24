@@ -5,6 +5,7 @@ import AppKit
 enum WindowLayout: String, CaseIterable {
   case move = "moveWindow"
   case resize = "resizeWindow"
+  case zoom = "AXZoomWindow"
   case minimize = "minimizeWindow"
   case restore = "restoreWindow"
   case close = "closeWindow"
@@ -13,6 +14,7 @@ enum WindowLayout: String, CaseIterable {
     switch self {
     case .move: return .move
     case .resize: return .resize
+    case .zoom: return .zoom
     case .minimize: return .minimize
     case .restore: return .restoreSelected
     case .close: return .close
@@ -26,15 +28,16 @@ enum WindowLayout: String, CaseIterable {
   enum Argument {
     case position(CGPoint)
     case size(CGSize)
+    case zoom(AXUIElement)
   }
 
-  func argument(_ request: Object) throws -> Argument? {
+  func argument(_ request: Object, scoped: Bool = true) throws -> Argument? {
     func integer(_ key: String, _ range: ClosedRange<Int>) throws -> CGFloat {
       guard let n = request[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
         let value = Int(exactly: n), range.contains(value) else { throw Refusal.forbidden }
       return CGFloat(value)
     }
-    let base: Set<String> = ["appHandle", "windowId"]
+    let base: Set<String> = scoped ? ["appHandle", "windowId"] : []
     switch self {
     case .move:
       try request.fields(base.union(["x", "y"]))
@@ -84,6 +87,9 @@ enum WindowLayout: String, CaseIterable {
     switch self {
     case .move: try demand(ax.writable(kAXPositionAttribute))
     case .resize: try demand(ax.writable(kAXSizeAttribute))
+    case .zoom:
+      try demand(identity.screenID != nil && identity.rect.isFiniteRect
+        && identity.rect.size.width > 0 && identity.rect.size.height > 0)
     case .minimize, .restore: try demand(ax.writable(kAXMinimizedAttribute))
     case .close: _ = try closeButton(identity.window)
     }
@@ -92,6 +98,10 @@ enum WindowLayout: String, CaseIterable {
   func send(_ window: WindowRef, argument: Argument?, check: () throws -> Void) throws {
     let ax = window.ax
     switch self {
+    case .zoom:
+      guard case .zoom(let node) = argument else { throw Refusal.forbidden }
+      try check()
+      try AXInvocation.zoom { AXUIElementPerformAction(node, rawValue as CFString) }
     case .move:
       guard case .position(var point) = argument, let value = AXValueCreate(.cgPoint, &point)
       else { throw Refusal.forbidden }
@@ -216,10 +226,11 @@ extension Desktop {
           selected.read(kAXTitleAttribute) as? String == identity.title
         else { throw Refusal.stale }
         return .init(rect: nil, receiver: receiver)
-      case .restore, .move, .resize:
+      case .restore, .move, .resize, .zoom:
         guard selected.read(kAXMinimizedAttribute) as? Bool == false,
           let sample = try WindowRecovery.Readback.sample(identity.window, root: root,
             previous: identity, single: false) else { return nil }
+        if layout == .zoom, sample.window.rect.size == identity.rect.size { return nil }
         if destination != nil, sample.window.rect == identity.rect {
           return nil
         }
@@ -240,6 +251,11 @@ extension Desktop {
       if let destination, rect != destination { throw Refusal.unconfirmed }
     }
     try verify()
+    if layout == .zoom {
+      guard let current = attempt.feedback, let originalID = identity.screenID, let currentID = current.screenID,
+        identity.window.binding == current.window.binding else { throw Refusal.unconfirmed }
+      try AXInvocation.confirmZoom(before: (originalID, identity.rect.size), after: (currentID, current.rect.size))
+    }
     attempt.verifiedLayout = true
   }
 }

@@ -4,6 +4,47 @@ import XCTest
 @testable import CUAFeatures
 
 final class AXCatalogTests: XCTestCase {
+  func testZoomRequiresOneLiveInvocationAndAResizeOfTheOriginalWindow() throws {
+    let params: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e",
+      "action": "AXZoomWindow"]
+    let request = try signedCall("performAction", params)
+    let catalog = try AXActionCatalog(role: kAXWindowRole, actions: ["AXZoomWindow"])
+    let binding = try request.boundAction(lease: "lab", catalog: catalog)
+    XCTAssertEqual(try WindowLayout.named(binding, argument: nil), .zoom)
+    XCTAssertThrowsError(try request.boundAction(lease: "lab",
+      catalog: AXActionCatalog(role: kAXWindowRole, actions: ["AXRaise"])))
+    let old = CGSize(width: 300, height: 260)
+    let new = CGSize(width: 600, height: 260)
+    let invalid = CGSize(width: CGFloat.infinity, height: 1)
+    for code: AXError in [.success, .attributeUnsupported, .cannotComplete, .actionUnsupported] {
+      for (window, before, after) in [(4, old, new), (7, old, new), (4, old, old),
+        (4, .zero, new), (4, old, .zero), (4, invalid, new), (4, old, invalid)] {
+        let receipt = try XCTUnwrap(AXInvocation(request))
+        var sends = 0
+        let expected = window == 4 && before == old && after == new
+          && (code == .success || code == .attributeUnsupported)
+        try AXInvocation.$current.withValue(receipt) {
+          func attempt() throws {
+            try AXInvocation.zoom { sends += 1; return code }
+            XCTAssertThrowsError(try receipt.payload(["dispatched": true]))
+            try AXInvocation.confirmZoom(before: (4, before), after: (window, after))
+          }
+          if expected {
+            XCTAssertNoThrow(try attempt())
+            XCTAssertEqual(try receipt.payload(["dispatched": true])["axCode"] as? Int32, code.rawValue)
+          } else {
+            XCTAssertThrowsError(try attempt())
+            XCTAssertThrowsError(try receipt.payload(["dispatched": true]))
+            XCTAssertEqual(receipt.failure(Refusal.unconfirmed)?.status, code.rawValue)
+          }
+          XCTAssertThrowsError(try AXInvocation.zoom { sends += 1; return .success })
+          XCTAssertEqual(sends, 1)
+        }
+      }
+    }
+    XCTAssertThrowsError(try AXInvocation.zoom { XCTFail("No scoped review"); return .success })
+  }
+
   func testNativeCallEvidenceStaysWithOneSignedActionAcrossReadbackFailure() throws {
     let params: Object = ["appHandle": "app", "windowId": "w", "snapshotId": "s",
       "elementId": "e", "action": "AXPress"]
@@ -17,6 +58,12 @@ final class AXCatalogTests: XCTestCase {
     let untouched = try XCTUnwrap(AXInvocation(request))
     XCTAssertNil(untouched.failure(Refusal.stale))
     XCTAssertNil(try untouched.payload(["dispatched": false])["axCode"])
+    XCTAssertThrowsError(try untouched.payload(["dispatched": true]))
+    try AXInvocation.$current.withValue(untouched) {
+      XCTAssertThrowsError(try AXInvocation.zoom { XCTFail("Mismatched action"); return .success })
+      try AXInvocation.perform { .success }
+      XCTAssertEqual(try untouched.payload(["dispatched": true])["axCode"] as? Int32, 0)
+    }
 
     for status: AXError in [.success, .actionUnsupported, .invalidUIElement, .cannotComplete, .attributeUnsupported] {
       let receipt = try XCTUnwrap(AXInvocation(request))
@@ -207,6 +254,29 @@ final class AXCatalogTests: XCTestCase {
     let window = try AXActionCatalog(role: "AXWindow", actions: [],
       attributes: ["AXPosition", "AXSize", "AXMinimized", "AXUnknown"], writable: { _ in true })
     XCTAssertEqual(window.names, ["AXWindow.AXPosition.Set", "AXWindow.AXSize.Set", "AXWindow.AXMinimized.Set"])
+    let app: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    let geometry: [(String, Object, WindowLayout)] = [
+      ("AXWindow.AXPosition.Set", ["x": -80, "y": 40], .move),
+      ("AXWindow.AXSize.Set", ["width": 500, "height": 400], .resize),
+    ]
+    for (name, pair, expected) in geometry {
+      let request = try signedCall("performAction", app.merging(["action": name, "argument": pair]) { $1 },
+        names: window.names)
+      let member = try request.boundAction(lease: "lab", catalog: window)
+      let layout = try XCTUnwrap(WindowLayout.named(member, argument: pair))
+      XCTAssertEqual(layout, expected)
+      let original = CGRect(x: 0, y: 0, width: 200, height: 100)
+      let display = CGRect(x: -500, y: -500, width: 1500, height: 1500)
+      let direct = pair.merging(["appHandle": "a", "windowId": "w"]) { $1 }
+      XCTAssertEqual(try layout.destination(layout.argument(pair, scoped: false), from: original, display: display),
+        try expected.destination(expected.argument(direct), from: original, display: display))
+      XCTAssertThrowsError(try layout.argument(direct, scoped: false))
+    }
+    for value in [true, false] {
+      let member = try window.resolve("AXWindow.AXMinimized.Set", argument: value)
+      XCTAssertEqual(try WindowLayout.named(member, argument: value), value ? .minimize : .restore)
+      XCTAssertThrowsError(try WindowLayout.named(member, argument: 1))
+    }
     for (action, first, second) in [("AXWindow.AXPosition.Set", "x", "y"), ("AXWindow.AXSize.Set", "width", "height")] {
       let fields = try AXCatalog.schema(for: action).object("properties").object("argument").object("properties")
       for key in [first, second] {

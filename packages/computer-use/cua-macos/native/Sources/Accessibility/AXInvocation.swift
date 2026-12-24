@@ -7,12 +7,14 @@ final class AXInvocation: Sendable {
   @TaskLocal static var current: AXInvocation?
 
   struct Binding: Equatable, Sendable {
-    let operation, tool, reference, revision: String
+    let operation, tool, reference, revision, action: String
     let epoch, grant: Int
 
     init?(_ call: MethodCall) {
       guard call.kind == .performAction, !call.sample, call.params["argument"] == nil,
+        let name = call.params["action"] as? String,
         let reference = call.actionRef, let revision = call.schemaRevision else { return nil }
+      action = name
       operation = call.operation
       tool = call.toolUseId
       self.reference = reference
@@ -28,7 +30,7 @@ final class AXInvocation: Sendable {
     let code: String
   }
 
-  private enum State { case ready, calling, returned(AXError) }
+  private enum State { case ready, calling, returned(AXError, zoomVerified: Bool) }
   private let state = OSAllocatedUnfairLock(initialState: State.ready)
   private let binding: Binding
 
@@ -39,30 +41,60 @@ final class AXInvocation: Sendable {
 
   // Never run an AX call under the state lock. A missing return code cannot
   // prove that the operation was refused before reaching the application.
-  static func perform(_ send: () -> AXError) throws {
-    let receipt = current
-    try receipt?.state.withLock { state in
+  private func dispatch(_ send: () -> AXError) throws -> AXError {
+    try state.withLock { state in
       guard case .ready = state else { throw Refusal.unconfirmed }
       state = .calling
     }
     let status = send()
-    receipt?.state.withLock { $0 = .returned(status) }
+    state.withLock { $0 = .returned(status, zoomVerified: false) }
+    return status
+  }
+
+  static func perform(_ send: () -> AXError) throws {
+    guard current?.binding.action != "AXZoomWindow" else { throw Refusal.forbidden }
+    let status: AXError
+    if let current { status = try current.dispatch(send) } else { status = send() }
     guard status == .success else { throw Refusal.unconfirmed }
+  }
+
+  static func zoom(_ send: () -> AXError) throws {
+    guard let current, current.binding.action == "AXZoomWindow" else { throw Refusal.forbidden }
+    let status = try current.dispatch(send)
+    guard status == .success || status == .attributeUnsupported else { throw Refusal.unconfirmed }
+  }
+
+  static func confirmZoom<Window: Equatable>(
+    before: (Window, CGSize), after: (Window, CGSize)
+  ) throws {
+    guard let current, current.binding.action == "AXZoomWindow",
+      before.0 == after.0, before.1 != after.1,
+      [before.1.width, before.1.height, after.1.width, after.1.height].allSatisfy({ $0.isFinite && $0 > 0 })
+    else { throw Refusal.unconfirmed }
+    try current.state.withLock { state in
+      guard case .returned(let status, false) = state,
+        status == .success || status == .attributeUnsupported else { throw Refusal.unconfirmed }
+      state = .returned(status, zoomVerified: true)
+    }
   }
 
   func payload(_ result: Any) throws -> Object {
     switch state.withLock({ $0 }) {
-    case .ready: return ["result": result]
+    case .ready:
+      if ["AXPress", "AXPick", "AXZoomWindow"].contains(binding.action),
+        (result as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
+      return ["result": result]
     case .calling: throw Refusal.unconfirmed
-    case .returned(let status):
-      guard status == .success, (result as? Object)?["dispatched"] as? Bool == true
+    case .returned(let status, let verified):
+      guard binding.action == "AXZoomWindow" ? verified : status == .success,
+        (result as? Object)?["dispatched"] as? Bool == true
       else { throw Refusal.unconfirmed }
       return ["result": result, "axCode": status.rawValue]
     }
   }
 
   func failure(_ error: Error) -> Failure? {
-    guard case .returned(let status) = state.withLock({ $0 }) else { return nil }
+    guard case .returned(let status, _) = state.withLock({ $0 }) else { return nil }
     let code: String
     switch error {
     case Refusal.cleanupFailed: code = "CLEANUP_FAILED"

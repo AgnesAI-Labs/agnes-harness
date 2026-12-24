@@ -9,7 +9,7 @@ enum InputAdmission: String {
     switch operation {
     case .unhide, .reopen, .restore, .restoreSelected: self = .show
     case .activate, .raise: self = .activate
-    case .move, .resize, .minimize, .close, .satisfied: self = .background
+    case .move, .resize, .zoom, .minimize, .close, .satisfied: self = .background
     }
   }
 

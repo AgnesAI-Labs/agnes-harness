@@ -145,17 +145,27 @@ extension Desktop {
 
   func operateWindow(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
-    admission: WindowAdmission?, showReview: NativeShowSample?, check: () throws -> Void
+    admission: WindowAdmission?, showReview: NativeShowSample?, named: NamedLayout? = nil,
+    check: () throws -> Void
   ) throws -> Object {
+    guard (call.kind == .performAction) == (named != nil) else { throw Refusal.forbidden }
     let p = call.params
-    let layout = WindowLayout(rawValue: call.kind.rawValue)
+    let layout = named?.layout ?? WindowLayout(rawValue: call.kind.rawValue)
     let initialActivity = call.kind == .show ? access.activity : nil
     if let initialActivity {
       try access.check(lease, call.epoch)
       try access.checkInput(initialActivity)
     }
     let initial = call.kind == .show ? try showContext() : nil
-    let target = try resolveWindowTarget(call, show: initial, review: showReview, deadline: deadline, check: check)
+    let target: String
+    if let named {
+      target = try windowStore.explicitTarget(named.target)
+      guard let current = windows[target], named.identity.sameWindow(as: current),
+        named.identity.screenID == current.screenID, named.identity.rect == current.rect,
+        named.identity.title == current.title else { throw Refusal.stale }
+    } else {
+      target = try resolveWindowTarget(call, show: initial, review: showReview, deadline: deadline, check: check)
+    }
     let expectedID = initial == nil ? nil : windows[target]?.catalogID
     let selected = initial == nil ? nil : windows[target]?.window.ax
     var receiver = initial?.receiver
@@ -191,13 +201,13 @@ extension Desktop {
     }
     try access.windowActivity?.select(target == instance ? nil : target)
     try access.requireControl()
-    let argument = try layout?.argument(p)
+    let argument = try named == nil ? layout?.argument(p) : named?.argument
     if let layout {
       guard let identity = windows[target], let display = identity.pointerDisplay
       else { throw Refusal.stale }
       _ = try layout.destination(argument, from: identity.rect, display: display.bounds)
     }
-    let effect = call.kind.rawValue
+    let effect = layout?.rawValue ?? call.kind.rawValue
     func resolve() throws -> WindowOperation {
       if let initial, p["windowId"] == nil, target != instance {
         guard try windowStore.showTarget(initial, reviewed: showReview == nil ? nil : target) == target
@@ -213,14 +223,16 @@ extension Desktop {
       return try windowOperation(effect, target: target)
     }
     let mechanism = try resolve()
-    if mechanism != .satisfied || call.kind != .show {
+    if named != nil {
+      try demand(try access.held.inputs(target: target).isEmpty)
+    } else if mechanism != .satisfied || call.kind != .show {
       guard access.held.releaseAll() else { throw Refusal.cleanupFailed }
     }
     let plan = WindowCommand(
       lease: lease, operation: call.operation, action: effect,
       target: target, epoch: call.epoch, mechanism: mechanism, deadline: deadline,
       argument: argument)
-    let activity = initialActivity ?? access.activity
+    let activity = named?.activity ?? initialActivity ?? access.activity
     try admission?.admit(plan, access: access, activity: activity)
     let attempt = try plan.run(access: access, activity: activity, resolve: {
       try check()
@@ -229,7 +241,7 @@ extension Desktop {
       return resolved
     }) { attempt in
       try performWindowAction(plan, actionID: call.operation, activity: activity, attempt: attempt,
-        checkShow: { try checkShow($0) })
+        named: named, checkShow: { try checkShow($0) })
       if initial != nil, attempt.feedback == nil { throw Refusal.unconfirmed }
     }
     let sent = attempt.dispatch == .sent
@@ -238,6 +250,7 @@ extension Desktop {
         .follow(verified, revision: 1, activity: activity)
     }
     var result: Object = ["dispatched": sent]
+    if named != nil { return result }
     if call.kind == .show {
       result["windowId"] = target == instance ? NSNull() as Any : target
       result["foregroundChanged"] = false

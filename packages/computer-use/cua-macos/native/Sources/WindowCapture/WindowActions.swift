@@ -16,6 +16,7 @@ enum WindowOperation: String {
   case restore = "AXMinimized"
   case move = "AXPosition"
   case resize = "AXSize"
+  case zoom = "AXZoomWindow"
   case minimize = "AXMinimized.true"
   case restoreSelected = "AXMinimized.false"
   case close = "AXCloseButton.AXPress"
@@ -27,7 +28,7 @@ enum WindowOperation: String {
     switch self {
     case .satisfied: return "background"
     case .restore, .unhide, .reopen: return "restore"
-    case .raise, .activate, .move, .resize, .minimize, .restoreSelected, .close: return "focus"
+    case .raise, .activate, .move, .resize, .zoom, .minimize, .restoreSelected, .close: return "focus"
     }
   }
 
@@ -149,7 +150,7 @@ extension Desktop {
 
   func performWindowAction(
     _ plan: WindowCommand, actionID: String, activity: Int, attempt: WindowAttempt,
-    checkShow: (WindowAttempt) throws -> Void
+    named: NamedLayout? = nil, checkShow: (WindowAttempt) throws -> Void
   ) throws {
     if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
       guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
@@ -191,6 +192,7 @@ extension Desktop {
         else { throw Refusal.stale }
         priorFocus = previous
       }
+      try named?.verify()
       try check()
       if access.windowActivity != nil, !InputAdmission(plan.mechanism).ready { throw InputYield() }
       attempt.dispatch = .pending
@@ -214,7 +216,7 @@ extension Desktop {
     case .activate:
       try beforeSend()
       guard app.activate(options: []) else { throw Refusal.unconfirmed }
-    case .satisfied, .unhide, .reopen, .move, .resize, .minimize, .restoreSelected, .close:
+    case .satisfied, .unhide, .reopen, .move, .resize, .zoom, .minimize, .restoreSelected, .close:
       throw Refusal.stale
     }
     attempt.dispatch = .sent

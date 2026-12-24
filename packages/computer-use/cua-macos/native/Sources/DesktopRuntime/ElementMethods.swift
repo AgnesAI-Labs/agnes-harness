@@ -64,7 +64,7 @@ extension MethodCall {
 
 extension Desktop {
   func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?, activation: AXCommand?,
-    approvalClick: Bool) throws {
+    approvalClick: Bool, admission: WindowAdmission?) throws {
     let obs = input.observation
     let method = input.call.kind
     let p = input.call.params
@@ -117,6 +117,13 @@ extension Desktop {
       }
     case .performAction:
       guard let binding else { throw Refusal.forbidden }
+      if let layout = try WindowLayout.named(binding, argument: p["argument"]) {
+        let named = try NamedLayout(layout, input: input, element: el, verify: verify)
+        let result = try operateWindow(input.call, lease: input.lease, deadline: input.deadline,
+          admission: admission, showReview: nil, named: named, check: input.check)
+        guard result["dispatched"] as? Bool == true else { throw Refusal.unconfirmed }
+        return
+      }
       switch binding.route {
       case .known:
         guard let command = activation ?? el.catalog.command,

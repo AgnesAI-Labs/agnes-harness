@@ -43,7 +43,7 @@ extension Desktop {
 
   func operateInput(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
-    check: @escaping () throws -> Void
+    admission: WindowAdmission?, check: @escaping () throws -> Void
   ) throws -> Any {
     let p = call.params
     let method = call.kind
@@ -154,7 +154,8 @@ extension Desktop {
       }
     }
     let approved = try confirmLocal(call, observation: obs, element: el, deadline: deadline)
-    try apply(input(), element: el, shortcut: shortcut, activation: activation, approvalClick: approved)
+    try apply(input(), element: el, shortcut: shortcut, activation: activation,
+      approvalClick: approved, admission: admission)
     if obs.editor != nil && obs.requiresCreatedEditor { finishDocumentWrite() }
     return ["dispatched": true]
   }
