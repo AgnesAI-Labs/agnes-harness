@@ -142,7 +142,7 @@ public final class KeyWatch {
     if let pair = config.pointer {
       down = try pair.event(pair.button.down, at: pair.start, tag: config.tag)
     } else {
-      down = try config.heldKey().events(tag: config.tag).down
+      down = try config.heldKey().events(tag: config.tag, target: config.target).down
     }
     var sockets: [Int32] = [-1, -1]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw Refusal.unavailable }
@@ -284,7 +284,8 @@ public final class KeyWatch {
     if let pointer = config.pointer {
       return try PointerReceipt.run(link, config: config, pair: pointer)
     }
-    let receipt = try HeldKeyReceipt(config.heldKey(), sender: config.parent, tag: config.tag)
+    let receipt = try HeldKeyReceipt(config.heldKey(), sender: config.parent,
+      target: config.target, tag: config.tag)
     let up = try receipt.events().up
     let tap = try receipt.install(config.target)
     defer { withExtendedLifetime(receipt) { CFMachPortInvalidate(tap) } }
@@ -292,7 +293,8 @@ public final class KeyWatch {
     let ok = monitor(
       link, hold: config.hold, receipt: receipt,
       canRelease: {
-        config.current && !CGEventSource.keyState(.hidSystemState, key: config.code)
+        CGPreflightPostEventAccess() && !CGEventSource.keyState(.hidSystemState, key: config.code)
+          && config.current
       },
       release: {
         up.timestamp = DispatchTime.now().uptimeNanoseconds

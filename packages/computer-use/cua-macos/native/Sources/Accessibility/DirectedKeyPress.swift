@@ -21,9 +21,17 @@ struct KeyEventRoute: Equatable {
   private let isolatedOwnedSample: Bool
   private(set) var receiver: PrivateAcceptance.Stroke?
 
-  init<Element>(window: String, binding: AXWindowBinding<Element>, screenID: CGWindowID?,
+  // Receipt numbers can be recycled. Retain the AX object and the input
+  // source even for fixed keys whose translation table is unnecessary.
+  private var originalWindow: AnyHashable?
+  private var inputSource: KeyboardSource?
+  private var applicationWindow: String?
+  var recipientWindow: String? { target.window ?? applicationWindow }
+
+  init<Element: Hashable>(window: String, binding: AXWindowBinding<Element>, screenID: CGWindowID?,
     chord: KeyChord, source: KeyboardSource, stroke: KeyStroke,
-    availability: PrivateAvailability, accepted: PrivateAcceptance, postAllowed: Bool
+    availability: PrivateAvailability, accepted: PrivateAcceptance, postAllowed: Bool,
+    approvedCreation: ((PrivateAcceptance.Stroke, Form) throws -> Bool)? = nil
   ) throws {
     let number = try binding.trackingNumber(screenID)
     guard try chord.resolve(source.layout) == stroke else { throw Refusal.stale }
@@ -31,12 +39,20 @@ struct KeyEventRoute: Equatable {
       window: number, key: chord.limit, code: stroke.code, flags: stroke.flags.rawValue)
     guard let form = availability.keyboard(accepted, receipt, postAllowed: postAllowed)
     else { throw Refusal.unavailable }
-    let target = Target(pid: binding.pid, launched: binding.launched, window: window)
+    guard !window.isEmpty else { throw Refusal.forbidden }
+    if let approvedCreation {
+      guard chord.route == .creation, try approvedCreation(receipt, form) else { throw Refusal.forbidden }
+    }
+    let target = Target(pid: binding.pid, launched: binding.launched,
+      window: approvedCreation == nil ? window : nil)
     try self.init(target: target, chord: chord, held: [],
       layout: chord.requiresLayout ? try source.layout : nil, form: form,
       availability: availability, acceptance: accepted, postAllowed: postAllowed, inputSourceSafe: true,
       verifiedReceiver: { $0.chord == chord && $0.form == form ? target : nil })
     receiver = receipt
+    originalWindow = AnyHashable(binding.element)
+    inputSource = source
+    if approvedCreation != nil { applicationWindow = window }
   }
 
   init(target: Target, chord: KeyChord, held: [String], layout: KeyboardLayout?, form: Form,
@@ -156,14 +172,11 @@ final class DirectedKeyPress<Event> {
       // Tab can move focus on key-down. Its releases still belong to the
       // original route. Only verifyEffect can confirm the expected peer.
       let current = try releasing && route.chord.route == .focus ? route : check(releasing)
-      // Only this connection's already registered modifiers may be
-      // borrowed. An app command has no window from which to borrow keys.
-      if let window = route.target.window {
-        guard fence.windowActivity?.isStale(window) == false,
-          try fence.heldModifiers(target: window) == route.held else { throw Refusal.stale }
-      } else {
-        guard try fence.held.inputs(target: "").isEmpty else { throw Refusal.stale }
-      }
+      // An app command still needs its verified internal window and cannot
+      // borrow a modifier from that window or any other held route.
+      guard let window = route.recipientWindow,
+        fence.windowActivity?.isStale(window, activity: activity) == false,
+        try fence.heldModifiers(target: window) == route.held else { throw Refusal.stale }
       try fence.checkDispatch(owner.lease, epoch: owner.epoch, action: owner.action, activity: activity)
       try Task.checkCancellation()
       return current

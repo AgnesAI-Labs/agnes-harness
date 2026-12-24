@@ -436,13 +436,19 @@ extension KeyChordTests {
         receipts: Set(forms.map { .keyboard(.skyLight, receiver, $0) }).union([.process(.skyLight)]))
     }
     func resolve(_ forms: [PrivateAcceptance.KeyForm], number: UInt32 = 81,
-      current: UInt32? = 81, pid: pid_t = 42, launch: UInt64 = 9, key: KeyChord? = nil
+      current: UInt32? = 81, pid: pid_t = 42, launch: UInt64 = 9, key: KeyChord? = nil,
+      element: Int = 1, input: KeyboardSource? = nil
     ) throws -> KeyEventRoute {
       try KeyEventRoute(window: "original",
-        binding: AXWindowBinding(pid: pid, launched: launch, element: 1, number: number),
-        screenID: current, chord: key ?? chord, source: source, stroke: stroke, availability: available,
+        binding: AXWindowBinding(pid: pid, launched: launch, element: element, number: number),
+        screenID: current, chord: key ?? chord, source: input ?? source, stroke: stroke, availability: available,
         accepted: proof(forms), postAllowed: true)
     }
+    let original = try resolve([.flags])
+    let switched = try KeyboardSource(kind: kTISTypeKeyboardLayout as String, id: "other", keyboard: 40, data: nil)
+    // Even the same process, catalog number and fixed key cannot rebind a prepared event.
+    XCTAssertNotEqual(original, try resolve([.flags], element: 2))
+    XCTAssertNotEqual(original, try resolve([.flags], input: switched))
     XCTAssertThrowsError(try resolve([]))
     XCTAssertThrowsError(try resolve([.flags], number: 82))
     XCTAssertThrowsError(try resolve([.flags], number: 82, current: 82))
@@ -784,6 +790,122 @@ extension KeyChordTests {
       default:
         XCTAssertEqual(result, reason == "tab" ? .completed : .interrupted, reason)
         XCTAssertEqual(sent, [true, false])
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+      }
+    }
+  }
+}
+
+extension KeyChordTests {
+  // A one-table Carbon layout for the fixture. Neither query nor change
+  // the logged-in user's keyboard or input method.
+  private func commandSource(_ code: Int) throws -> KeyboardSource {
+    var data = Data()
+    func append<T>(_ value: T) { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
+    var header = UCKeyboardLayout()
+    header.keyLayoutHeaderFormat = UInt16(kUCKeyLayoutHeaderFormat)
+    header.keyLayoutDataVersion = 0x100
+    header.keyboardTypeCount = 1
+    header.keyboardTypeList.keyboardTypeLast = 255
+    let modifiers = UInt32(MemoryLayout<UCKeyboardLayout>.size)
+    let index = modifiers + UInt32(MemoryLayout<UCKeyModifiersToTableNum>.size)
+    header.keyboardTypeList.keyModifiersToTableNumOffset = modifiers
+    header.keyboardTypeList.keyToCharTableIndexOffset = index
+    append(header)
+    var layers = UCKeyModifiersToTableNum()
+    layers.keyModifiersToTableNumFormat = UInt16(kUCKeyModifiersToTableNumFormat)
+    layers.modifiersCount = 1
+    append(layers)
+    var table = UCKeyToCharTableIndex()
+    table.keyToCharTableIndexFormat = UInt16(kUCKeyToCharTableIndexFormat)
+    table.keyToCharTableSize = 128
+    table.keyToCharTableCount = 1
+    table.keyToCharTableOffsets = index + UInt32(MemoryLayout<UCKeyToCharTableIndex>.size)
+    append(table)
+    for key in 0..<128 { append(UInt16(key == code ? 110 : 0)) }
+    return try KeyboardSource(kind: kTISTypeKeyboardLayout as String, id: "fixture-\(code)",
+      keyboard: 40, data: data)
+  }
+
+  func testMenuLessCreationNeedsAnApprovedStrokeAndOneInternalReceiver() throws {
+    let host = PrivateAPIHost(build: "offline", arch: "arm64", wordSize: 8)
+    let available = PrivateAvailability(host: host, symbols: [.axWindow, .postPID])
+    let binding = AXWindowBinding(pid: 42, launched: 9, element: 1, number: 81)
+    let roots = AXRootSources(appChildren: [1], windows: [1], focused: 1)
+    let before = try DocumentWindows(roots, ownedRole: { _ in kAXWindowRole }, document: { _ in "original" })
+    for code in [kVK_ANSI_N, kVK_ANSI_B] {
+      let source = try commandSource(code)
+      let stroke = PrivateAcceptance.Stroke(pid: 42, launched: 9, window: 81,
+        key: "meta+n", code: CGKeyCode(code), flags: CGEventFlags.maskCommand.rawValue)
+      func resolve(_ forms: [PrivateAcceptance.KeyForm], menu: Int? = nil,
+        inventory: AXRootSources<Int>? = nil, approved: Bool = true, layout: KeyboardSource? = nil
+      ) throws -> KeyEventRoute {
+        let proof = PrivateAcceptance(host: host, mechanisms: [.keyboard, .privatePID, .axIdentity],
+          receipts: Set(forms.map { .keyboard(.skyLight, stroke, $0) }).union([.process(.skyLight)]))
+        return try KeyboardInput.creation(window: "original", binding: binding, screenID: 81,
+          roots: inventory ?? roots, menu: menu, source: layout ?? source,
+          availability: available, accepted: proof, postAllowed: true,
+          approved: { expected, form in approved && expected == stroke && forms.contains(form) })
+      }
+      XCTAssertThrowsError(try resolve([]))
+      XCTAssertThrowsError(try resolve([.flags], approved: false))
+      XCTAssertThrowsError(try resolve([.flags], menu: 2))
+      XCTAssertThrowsError(try resolve([.flags], layout: commandSource(kVK_ANSI_Q)))
+      for inventory in [
+        AXRootSources(appChildren: [1], windows: [1], focused: nil),
+        AXRootSources(appChildren: [1], windows: [1], focused: 2),
+        AXRootSources(appChildren: [1, 2], windows: [1], focused: 1),
+        AXRootSources(appChildren: [1], windows: [1, 2], focused: 1),
+      ] { XCTAssertThrowsError(try resolve([.sequence], inventory: inventory)) }
+
+      for reason in ["flags", "sequence", "switch", "ignored", "duplicate", "revoked"] {
+        let forms: [PrivateAcceptance.KeyForm] = reason == "flags" ? [.sequence, .flags] : [.sequence]
+        let route = try resolve(forms)
+        XCTAssertNil(route.target.window)
+        XCTAssertEqual(route.recipientWindow, "original")
+        XCTAssertEqual(route.form, reason == "flags" ? .flags : .sequence)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(ref())
+        let login = try LoginLock(path: url.path)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let windows = WindowActivity()
+        windows.publish(["original": .init(pid: 42, id: 81)])
+        try windows.select("original")
+        let fence = SessionFence(windowActivity: windows)
+        try fence.protectKeys(login.marker)
+        let owner = KeyGuardian.Owner(lease: "lease", action: "create", epoch: 1)
+        try fence.open(owner.lease, owner.epoch)
+        let press = try DirectedKeyPress(route, make: { $0 })
+        var sent = [KeyEventStep]()
+        var documents = [1]
+        let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
+          press.perform(in: fence, owner: owner, activity: 0, check: { releasing in
+            if releasing { return route }
+            if !sent.isEmpty && reason == "switch" { return try resolve([.flags]) }
+            return try resolve(forms, approved: sent.isEmpty || reason != "revoked")
+          }, pause: {}, canRelease: { target, _ in target == route.target }, send: { selected, event in
+            XCTAssertEqual(selected, route)
+            sent.append(event)
+            if event.type == .keyDown {
+              XCTAssertEqual(event.code, CGKeyCode(code))
+              XCTAssertEqual(event.flags, .maskCommand)
+              if reason != "ignored" { documents.append(2) }
+              if reason == "duplicate" { documents.append(3) }
+            }
+            return .sent
+          }, verifyEffect: {
+            let next = try DocumentWindows(
+              AXRootSources(appChildren: documents, windows: documents, focused: documents.last),
+              ownedRole: { _ in kAXWindowRole }, document: { $0 == 1 ? "original" : "new" })
+            return before.confirms(next, insertedRow: false)
+          })
+        }
+        let stopped = reason == "switch" || reason == "revoked"
+        XCTAssertEqual(result, ["flags", "sequence"].contains(reason) ? .completed : .interrupted, reason)
+        XCTAssertEqual(sent.filter { $0.type == .keyDown }.count, stopped ? 0 : 1)
+        let command = CGKeyCode(kVK_Command), key = CGKeyCode(code)
+        XCTAssertEqual(sent.map(\.code), reason == "flags" ? [key, key]
+          : stopped ? [command, command] : [command, key, key, command])
+        XCTAssertEqual(sent.last?.flags, reason == "flags" ? .maskCommand : [])
         XCTAssertTrue(try login.marker.snapshot().isEmpty)
       }
     }

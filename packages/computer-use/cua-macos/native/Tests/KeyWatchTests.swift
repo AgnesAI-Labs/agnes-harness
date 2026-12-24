@@ -279,6 +279,36 @@ final class KeyWatchTests: XCTestCase {
     }
   }
 
+  func testHeldReceiptOnlyConfirmsTheOriginalProcessAndOneRelease() throws {
+    let layout = KeyboardLayout(id: "fixture", data: Data(), keyboard: 0)
+    for name in ["shift", "ArrowLeft"] {
+      let key = try HeldKey(name, ["alt"], layout: layout)
+      for fault in ["none", "foreignDown", "foreignUp", "missingTarget", "duplicate", "orphan"] {
+        let receipt = HeldKeyReceipt(key, sender: 42, target: 77, tag: 99)
+        func observe(down: Bool, target: Int64) {
+          let modifier = name == "shift"
+          let type: CGEventType = modifier ? .flagsChanged : down ? .keyDown : .keyUp
+          receipt.observe(type, eventType: type, flags: modifier && !down ? key.prior : key.stroke.flags) {
+            switch $0 {
+            case .eventSourceUserData: return 99
+            case .eventSourceUnixProcessID: return down ? 42 : Int64(getpid())
+            case .eventTargetUnixProcessID: return target
+            case .keyboardEventKeycode: return Int64(key.stroke.code)
+            default: return 0
+            }
+          }
+        }
+        if fault != "orphan" { observe(down: true, target: fault == "foreignDown" ? 88 : 77) }
+        XCTAssertEqual(receipt.held, fault != "foreignDown" && fault != "orphan")
+        if fault == "duplicate" { observe(down: true, target: 77) }
+        observe(down: false, target: fault == "foreignUp" ? 88 : fault == "missingTarget" ? 0 : 77)
+        if fault != "none" { observe(down: false, target: 77) }
+        XCTAssertEqual(receipt.received(), fault == "none", fault)
+        XCTAssertFalse(receipt.received())
+      }
+    }
+  }
+
   func testHeartbeatAndOwnershipGateRelease() throws {
     for reason in ["timeout", "physical", "target", "missing", "wrong", "duplicate", "invalid", "missingUp", "success", "held"] {
       var sockets: [Int32] = [-1, -1]

@@ -172,7 +172,9 @@ extension KeyEventRoute {
         && !CGEventSource.keyState(.combinedSessionState, key: code)
     }
     try Task.checkCancellation()
-    guard !Thread.isMainThread, let accepted, receiver != nil, fence.pressMarker != nil,
+    guard !Thread.isMainThread, .now < deadline, let accepted, receiver != nil,
+      let window = recipientWindow, fence.windowActivity?.isStale(window, activity: activity) == false,
+      fence.pressMarker != nil,
       fence.holding(owner, activity: activity), current() else { return .refused }
     let press = try prepare(availability: server.availability, accepted: accepted,
       postAllowed: CGPreflightPostEventAccess(), keyFree: keyFree,
@@ -191,7 +193,8 @@ extension KeyEventRoute {
         // owner check and permission even when ordinary input has stopped.
         let safe = step.down ? keyFree(step.code) : !CGEventSource.keyState(.hidSystemState, key: step.code)
         guard safe, current(),
-          !step.down || (!Task.isCancelled && fence.holding(owner, activity: activity) && .now < deadline),
+          !step.down || (!Task.isCancelled && fence.holding(owner, activity: activity) && .now < deadline
+            && fence.windowActivity?.isStale(window, activity: activity) == false),
           pair.event.post(postAllowed: CGPreflightPostEventAccess()) else { return .notSent }
         if !step.down && (!keyFree(step.code) || !current()) { return .unconfirmed }
         return .sent
