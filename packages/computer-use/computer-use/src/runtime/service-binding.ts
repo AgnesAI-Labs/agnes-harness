@@ -11,7 +11,7 @@ import {
   type Subject,
 } from '@agnes/cua'
 import type { CuaOperation } from '@agnes/cua/protocol'
-import type { ActionBinding, Call, Connection, Provider } from '@agnes/cua-contract'
+import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
 import type { TextBody, writeGuard } from './input.js'
@@ -90,8 +90,17 @@ function replacementRule(r: Prepared, catalog: CuaProvider['actionCatalog']) {
   return { effect, revision: rules.ruleVersion } as const
 }
 
-function summary(r: Prepared, revision: string) {
+function summary(r: Prepared, revision: string, native?: NonNullable<Subject['actionBinding']>['native']) {
   const { op, device } = r
+  if (native) {
+    check(op.method === 'performAction')
+    const description = [device.label, op.params.action, native.allowedEffect]
+      .map((v) => JSON.stringify(v))
+      .join(' · ')
+    const text = `Computer Use · 仅本次原生操作 · ${description}`
+    check(text.length <= 512)
+    return text
+  }
   if (r.sample?.present) return r.sample.summary(revision)
   if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
   const { way, effect, reopen, semanticHover } = plan(r)
@@ -201,11 +210,22 @@ export function bindService(
     async verifySubject(call, op, signal) {
       const r = state(call, op)
       const replacement = replacementRule(r, actionCatalog)
-      let actionBinding: ActionBinding | undefined
+      let actionBinding: Subject['actionBinding']
       if (op.method === 'performAction' && !r.sample && target.platform === 'darwin') {
         check(device.resolveAction)
         actionBinding = await device.resolveAction(op, signal)
         check(state(call, op) === r && device.current() && r.revision === device.revision())
+        if (actionCatalog) {
+          const rules = actionCatalog(target.helperBuild)
+          const route = rules.route?.(op.params.action)
+          check(
+            rules.platform === target.platform &&
+              rules.providerBuild === target.helperBuild &&
+              rules.ruleVersion === actionBinding.schemaRevision &&
+              route &&
+              (route === 'native') === !!actionBinding.native,
+          )
+        }
       }
       if (replacement) check(actionBinding?.schemaRevision === replacement.revision)
       const common = {
@@ -321,7 +341,8 @@ export function bindService(
     async requestAccess() {
       return false
     },
-    summary: (call, ready) => summary(state(call), ready.subjectRevision),
+    summary: (call, ready) =>
+      summary(state(call), ready.subjectRevision, ready.subject.actionBinding?.native),
     async issue(call, proof, signal) {
       const r = state(call)
       if (r.edit) check(r.decision && r.decision.id === proof.decisionId)

@@ -308,6 +308,7 @@ describe('private native client', () => {
     let writable = true
     let replacement = true
     let malformed = false
+    let contained = false
     const setter = 'AXTextArea.AXValue.Set'
     const peer = nativePeer(mac, ({ payload }, reply) => {
       if (
@@ -340,6 +341,18 @@ describe('private native client', () => {
               },
             }
           }),
+          nativeActionScope(binding, lease, grant, request) {
+            if (!contained || request.action !== 'VendorPreview') return
+            expect(binding.schemaRevision).toBe(revision)
+            expect(lease.epoch).toBe(ctx.cancelEpoch)
+            expect(grant).toBe(op.grantRevision)
+            return {
+              installation: '1'.repeat(64),
+              version: '2'.repeat(64),
+              process: '3'.repeat(64),
+              allowedEffect: 'Only the isolated panel state may change',
+            }
+          },
           actionCatalog: (providerBuild) => ({
             platform: 'darwin',
             providerBuild,
@@ -400,6 +413,14 @@ describe('private native client', () => {
           channel.resolveAction({ ...action, params: { ...params, action: name } }, signal),
         ).rejects.toThrow('UNVERIFIED')
       }
+      contained = true
+      names = ['VendorPreview']
+      const vendor = { ...action, params: { ...params, action: 'VendorPreview' } }
+      await expect(channel.resolveAction(vendor, signal)).resolves.toMatchObject({
+        native: { version: '2'.repeat(64) },
+      })
+      names = ['AXPress']
+      await expect(channel.resolveAction(vendor, signal)).rejects.toThrow('STALE_TARGET')
       for (names of [[], ['AXPick'], ['AXPress', 'AXPress'], ['AXPress', 'AXPr\u0435ss']])
         await expect(channel.resolveAction(action, signal)).rejects.toThrow('STALE_TARGET')
       await expect(

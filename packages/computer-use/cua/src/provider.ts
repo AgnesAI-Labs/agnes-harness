@@ -1,11 +1,13 @@
 import { isDeepStrictEqual as equal } from 'node:util'
 import type {
+  ActionBinding,
   Connection,
   ConnectionPeer,
   DeviceCapabilities,
   DeviceInspection,
   DeviceSource,
   LaunchSpec,
+  Lease,
   Provider,
 } from '@agnes/cua-contract'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
@@ -46,8 +48,24 @@ export function trustedRules(
   )
 }
 
+// Local evidence from the paired platform, never a method parameter or a grant.
+// The three digests identify the installation, version and process generation.
+export type NativeActionScope = Readonly<{
+  installation: string
+  version: string
+  process: string
+  allowedEffect: string
+}>
+
 export interface CuaProvider extends Provider, DeviceSource<DeviceMethod> {
   actionCatalog?(providerBuild: string): ActionCatalog
+  /** Independently verify containment for this live target. Never infer it from an AX name or label. */
+  nativeActionScope?(
+    binding: ActionBinding,
+    lease: Lease,
+    grantRevision: number,
+    params: Readonly<CuaParameters<'performAction'>>,
+  ): NativeActionScope | undefined
   readonly capabilities: ProviderCapabilities
 }
 export type ProviderProbe = CuaProvider['inspect']

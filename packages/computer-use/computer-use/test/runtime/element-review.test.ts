@@ -31,6 +31,57 @@ it.each(['actionRef', 'schemaRevision'] as const)(
   },
 )
 
+it('requires fresh human approval for each bounded native action even in app mode', async () => {
+  const params = { ...element, action: 'VendorPanelV2' }
+  const native = {
+    installation: '1'.repeat(64),
+    version: '2'.repeat(64),
+    process: '3'.repeat(64),
+    allowedEffect: 'Only the isolated panel state may change',
+  }
+  for (const invalid of [{ process: '' }, { allowedEffect: '' }, { allowedEffect: 'a\nb' }]) {
+    const { device, prepare, invoke } = session('app')
+    device.resolveAction = async () => ({
+      actionRef: 'a'.repeat(64),
+      schemaRevision: 'macos-ax-1',
+      native: { ...native, ...invalid },
+    })
+    expect((await prepare('performAction', params)).ready).toMatchObject({ kind: 'deny' })
+    expect(invoke).not.toHaveBeenCalled()
+  }
+  for (const change of ['version', 'process', 'installation', 'allowedEffect', 'decision', 'ok'] as const) {
+    const { device, prepare, invoke } = session('app')
+    const scope = { ...native }
+    device.resolveAction = async () => ({
+      actionRef: 'a'.repeat(64),
+      schemaRevision: 'macos-ax-1',
+      native: { ...scope },
+    })
+    const request = await prepare('performAction', params)
+    expect(request.ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+    if (request.ready.kind !== 'write') throw Error('expected a scoped review')
+    expect(request.ready.summary).toContain(params.action)
+    expect(request.ready.summary).toContain(native.allowedEffect)
+    if (change === 'ok') {
+      if (!device.connection) throw Error('missing connection')
+      const operate = vi.spyOn(device.connection, 'operate')
+      await expect(request.run()).resolves.toEqual({ dispatched: true })
+      const envelope = operate.mock.calls.at(-1)?.[1]
+      expect(envelope).not.toHaveProperty('native')
+      expect(JSON.parse(envelope?.request ?? '{}')).toEqual({ method: 'performAction', params })
+      await expect(request.run()).rejects.toThrow()
+      expect(invoke).toHaveBeenCalledTimes(1)
+    } else {
+      if (change === 'decision') await expect(request.issue({ decisionId: undefined })).rejects.toThrow()
+      else {
+        scope[change] = '4'.repeat(64)
+        await expect(request.run()).rejects.toThrow()
+      }
+      expect(invoke).not.toHaveBeenCalled()
+    }
+  }
+})
+
 it('passes the bound action evidence only inside the signed request envelope', async () => {
   const { device, prepare, invoke } = session()
   if (!device.connection) throw Error('missing paired device')

@@ -33,7 +33,12 @@ import {
   operationKind,
   validateActionResult,
 } from './protocol.js'
-import { type ActionCatalog, type SystemInputMethod, trustedRules } from './provider.js'
+import {
+  type ActionCatalog,
+  type NativeActionScope,
+  type SystemInputMethod,
+  trustedRules,
+} from './provider.js'
 import type { WriteReceipt } from './receipts.js'
 
 function canonical(value: unknown): string {
@@ -110,7 +115,7 @@ export type Subject = Readonly<
   {
     scopeDigest: string
     targetDigest: string
-    actionBinding?: ActionBinding
+    actionBinding?: ActionBinding & { readonly native?: NativeActionScope }
     /** Verified semantic effects, never raw action names from the element. */
     effects: readonly string[]
     localPreview?: true
@@ -280,6 +285,29 @@ function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subjec
     }
     if (effect === 'typeText' || effect === 'paste' || effect === 'setValue')
       check(subject.localPreview === true, 'UNVERIFIED')
+  }
+  const binding = subject.actionBinding
+  if (binding && Object.hasOwn(binding, 'native')) {
+    const scope = binding.native
+    check(
+      op.method === 'performAction' &&
+        facts.platform === 'darwin' &&
+        !Object.hasOwn(op.params, 'argument') &&
+        subject.risk === 'critical' &&
+        !subject.localPreview &&
+        effects.size === 1 &&
+        typeof binding.schemaRevision === 'string' &&
+        binding.schemaRevision.trim().length > 0 &&
+        scope &&
+        [binding.actionRef, scope.installation, scope.version, scope.process].every(
+          (id) => typeof id === 'string' && /^[a-f0-9]{64}$/u.test(id),
+        ) &&
+        typeof scope.allowedEffect === 'string' &&
+        scope.allowedEffect.trim().length > 0 &&
+        !/[\p{C}\p{Zl}\p{Zp}]/u.test(scope.allowedEffect),
+      'UNVERIFIED',
+    )
+    return 'human_once'
   }
   if (subject.localPreview) check(subject.risk === 'critical', 'BLOCKED')
   if (

@@ -1,18 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
-import type {
-  ActionBinding,
-  Call,
-  Connection,
-  LaunchSpec,
-  Lease,
-  MethodCall,
-  StopResult,
-} from '@agnes/cua-contract'
+import type { Call, Connection, LaunchSpec, Lease, MethodCall, StopResult } from '@agnes/cua-contract'
 import { dispatchMethod } from './dispatch.js'
 import { type CuaOperation, snapshotOperation } from './protocol.js'
 import { type CuaProvider, type ProviderCapabilities, trustedRules } from './provider.js'
-import { actionSchema, digest } from './review.js'
+import { actionSchema, digest, type Subject } from './review.js'
 
 export interface NativeAuthority {
   grantCurrent(lease: Lease, revision: number): boolean
@@ -39,7 +31,7 @@ async function bindAction(
   lease: Lease,
   grantRevision: number,
   signal: AbortSignal,
-): Promise<ActionBinding> {
+): Promise<NonNullable<Subject['actionBinding']>> {
   const { appHandle, windowId, snapshotId, elementId, action } = op.params
   const rules = provider.actionCatalog?.(target.helperBuild)
   if (
@@ -53,8 +45,7 @@ async function bindAction(
   if (!!schema.required.length !== Object.hasOwn(op.params, 'argument')) throw Error('INVALID_REQUEST')
   if (schema.required.length && rules.acceptsArgument?.(action, op.params.argument) !== true)
     throw Error('INVALID_REQUEST')
-  // A live name alone cannot establish a bounded effect or a separate
-  // human decision. Only registered routes can use this ordinary binding.
+  // A live name alone cannot establish a bounded effect or a human decision.
   const route = rules.route?.(action)
   const effect = rules.effect?.(action, op.params.argument)
   const schemaRevision = rules.ruleVersion
@@ -80,7 +71,7 @@ async function bindAction(
     !names.includes(action)
   )
     throw Error('STALE_TARGET')
-  if (route !== 'known' && route !== 'attribute') throw Error('UNVERIFIED')
+  if (!route) throw Error('UNVERIFIED')
   const current = provider.actionCatalog?.(target.helperBuild)
   if (
     !trustedRules(current, target.platform) ||
@@ -92,7 +83,7 @@ async function bindAction(
     !equal(current.lookup(action), schema)
   )
     throw Error('STALE_TARGET')
-  return {
+  const binding = {
     actionRef: digest([
       lease.id,
       appHandle,
@@ -104,6 +95,16 @@ async function bindAction(
     ]),
     schemaRevision,
   }
+  if (route === 'known' || route === 'attribute') return binding
+  if (route !== 'native' || schema.required.length || effect !== undefined) throw Error('UNVERIFIED')
+  const native = provider.nativeActionScope?.(
+    Object.freeze(binding),
+    lease,
+    grantRevision,
+    Object.freeze({ ...op.params }),
+  )
+  if (!native) throw Error('UNVERIFIED')
+  return { ...binding, native: structuredClone(native) }
 }
 
 interface ChannelOptions {
@@ -258,6 +259,8 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
           op.method === 'performAction' && target.platform === 'darwin'
             ? await resolveAction(op, abort)
             : undefined
+        // Manual diagnostics have no runtime human-once decision.
+        if (binding?.native) throw Error('UNVERIFIED')
         return dispatchMethod(
           connection,
           lease,

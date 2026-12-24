@@ -1,5 +1,12 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { type CuaProvider, digest, interactionLimits, type RuntimePorts, type SendEvidence } from '@agnes/cua'
+import {
+  type CuaProvider,
+  digest,
+  interactionLimits,
+  type NativeChannel,
+  type RuntimePorts,
+  type SendEvidence,
+} from '@agnes/cua'
 import {
   actionDescription,
   actionSchema,
@@ -8,7 +15,7 @@ import {
   operationKind,
   snapshotOperation,
 } from '@agnes/cua/protocol'
-import type { ActionBinding, Call, Connection, LaunchSpec } from '@agnes/cua-contract'
+import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
@@ -54,7 +61,7 @@ export interface MethodDevice {
   current(): boolean
   label: string
   authorize(op: CuaOperation, id: ActionReviewCall, signal: AbortSignal): Promise<void>
-  resolveAction?(op: CuaOperation<'performAction'>, signal: AbortSignal): Promise<ActionBinding>
+  resolveAction?: NativeChannel['resolveAction']
   invoke(
     op: CuaOperation,
     id: ActionReviewCall,
