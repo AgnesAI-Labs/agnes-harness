@@ -370,15 +370,19 @@ struct Control {
   }
 
   func select(expected: String, range: NSRange, beforeSend: () throws -> Void) throws {
-    var location = CFRange(location: range.location, length: range.length)
-    guard try editableValue().utf16.elementsEqual(expected.utf16),
-      let payload = AXValueCreate(.cfRange, &location)
-    else { throw Refusal.stale }
-    try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
-    guard let result = try? editableValue(), result.utf16.elementsEqual(expected.utf16),
-      (try? selectedRange(in: result)) == range,
-      AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
-    else { throw Refusal.unconfirmed }
+    try TextWrite.select(expected: expected, range: range, read: {
+      let value = try editableValue()
+      let context = try TextContext(self, value: value)
+      // TextContext exposes a selection only for this focused window and node.
+      guard let selection = context.selection,
+        AXUIElementCreateApplication(window.owner.pid).same(kAXFocusedUIElementAttribute, node)
+      else { throw Refusal.stale }
+      return (value, context.document, selection)
+    }, write: { raw in
+      var location = raw
+      guard let payload = AXValueCreate(.cfRange, &location) else { throw Refusal.stale }
+      try node.write(kAXSelectedTextRangeAttribute, payload, beforeSend: beforeSend)
+    })
   }
 }
 
@@ -449,6 +453,22 @@ enum TextWrite {
 
   static func matches(_ actual: String, _ expected: String) -> Bool {
     actual.utf16.elementsEqual(expected.utf16)
+  }
+
+  typealias SelectionState = (value: String, document: [UInt16]?, selection: NSRange)
+
+  static func select(expected: String, range: NSRange,
+    read: () throws -> SelectionState, write: (CFRange) throws -> Void
+  ) throws {
+    let raw = CFRange(location: range.location, length: range.length)
+    _ = try self.range(raw, in: expected)
+    let prior = try read()
+    guard matches(prior.value, expected) else { throw Refusal.stale }
+    try write(raw)
+    // Identical text and offsets can belong to a different document.
+    guard let latest = try? read(), latest.document == prior.document,
+      matches(latest.value, expected), latest.selection == range
+    else { throw Refusal.unconfirmed }
   }
 
   static func range(_ raw: CFRange, in value: String) throws -> NSRange {

@@ -50,9 +50,18 @@ enum UnicodeInsertion {
     var prior = original
     var failure = KeyGuardian.Result.refused
     do {
-      _ = try original.inserting(content)
-      for part in try chunks(content) {
-        let next = try prior.inserting(part)
+      let expected = try original.inserting(content)
+      let parts = try chunks(content)
+      // A prefix can join the existing suffix into one grapheme even when
+      // the final edit is valid. Check every intermediate caret before send.
+      if parts.count > 1 {
+        var preview = original
+        for part in parts { preview = try preview.inserting(part) }
+        guard preview.caret == expected.caret, TextWrite.matches(preview.value, expected.value)
+        else { return .refused }
+      }
+      for (index, part) in parts.enumerated() {
+        let next = try index == parts.count - 1 ? expected : prior.inserting(part)
         switch try send(prior, Array(part.utf16)) {
         case .refused: return failure
         case .isolated: return .isolated
