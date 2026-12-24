@@ -206,6 +206,30 @@ describe('connection window targets', () => {
     expect(() => refs.begin(appShow)).toThrow('STALE_TARGET')
   })
 
+  it('correlates a private multi-window sample to one reviewed app show', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin' })
+    const twins = [row('twin'), row('w')]
+    const review = { appHandle: 'a', toolUseId: 'review' }
+    const request = { ...appShow, params: { appHandle: 'other' } }
+    for (const stale of [undefined, 'other']) {
+      refs.resolve('show', twins, review)
+      expect(() => refs.begin(appShow, stale)).toThrow('STALE_TARGET')
+      expect(() => refs.begin(appShow, 'review')).toThrow('STALE_TARGET')
+    }
+    refs.resolve('show', twins, review)
+    expect(() => refs.begin(request, 'review')).toThrow('STALE_TARGET')
+    refs.resolve('show', twins, review)
+    expect(() => refs.begin(appShow, 'review')({ ...shown, windowId: 'third' })).toThrow('STALE_TARGET')
+    refs.resolve('show', twins, review)
+    refs.begin(appShow, 'review')(shown)
+    expect(refs.has('twin')).toBe(false)
+    refs.require('w', 'getState')
+    expect(() => refs.require('w', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('show', [row('w'), displayed], review)).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.resolve('activate', twins, review)).toThrow('AMBIGUOUS')
+    expect(() => fixture().refs.resolve('show', twins, review)).toThrow('AMBIGUOUS')
+  })
+
   it('retires a private show on replacement, failed preflight, or loss of its scope', () => {
     const refs = createWindowTargets(() => {}, { platform: 'darwin', statePages: true })
     const twins = [row('w'), row('twin')]

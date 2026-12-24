@@ -13,6 +13,13 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
     return key
   }
 
+  func target(in candidates: [String: Receiver], reviewed: String?) throws -> String {
+    if candidates.count > 1 {
+      guard let reviewed, let receiver, candidates[reviewed] == receiver else { throw Refusal.ambiguous }
+    } else if reviewed != nil { throw Refusal.stale }
+    return try target(in: candidates)
+  }
+
   // A background recovery may expose its first local receiver. Keep that
   // exact object across the entire animation, including gaps in CG reads.
   func observe(_ current: Self, sent: Bool, selected: Receiver?, pinned: inout Receiver?) throws {
@@ -37,9 +44,10 @@ struct ShowContext<Front: Equatable, Receiver: Equatable> {
 }
 
 extension WindowStore {
-  func showTarget(_ show: ShowContext<NSRunningApplication, AXUIElement>) throws -> String {
-    guard show.receiver != nil || catalog.isEmpty else { throw WindowDiscovery.NoExposedWindow() }
-    return try show.target(in: identities.filter { !$0.value.window.readOnly }.mapValues { $0.window.ax })
+  func showTarget(_ show: ShowContext<NSRunningApplication, AXUIElement>, reviewed: String?) throws -> String {
+    guard catalog.isEmpty, identities.values.allSatisfy({ !$0.window.readOnly })
+    else { throw WindowDiscovery.NoExposedWindow() }
+    return try show.target(in: identities.mapValues { $0.window.ax }, reviewed: reviewed)
   }
 
   func explicitTarget(_ id: String) throws -> String {
@@ -72,7 +80,7 @@ extension WindowStore {
 }
 
 extension Desktop {
-  private func showContext() throws -> ShowContext<NSRunningApplication, AXUIElement> {
+  func showContext() throws -> ShowContext<NSRunningApplication, AXUIElement> {
     guard authorizedDesktop, !ownedSample, desktopAvailable(), Permissions.probe().ready
     else { throw Refusal.forbidden }
     guard !WindowSpace.stageManager else { throw Refusal.unavailable }
@@ -90,7 +98,7 @@ extension Desktop {
 
   private func resolveWindowTarget(
     _ call: MethodCall, show: ShowContext<NSRunningApplication, AXUIElement>?,
-    deadline: ContinuousClock.Instant, check: () throws -> Void
+    review: NativeShowSample?, deadline: ContinuousClock.Instant, check: () throws -> Void
   ) throws -> String {
     // A stale explicit target must never fall back to another document or reopen.
     if let id = call.params["windowId"] as? String {
@@ -98,6 +106,17 @@ extension Desktop {
     }
     guard authorizedDesktop, !ownedSample, call.kind == .show || call.kind == .activate
     else { throw Refusal.forbidden }
+    if let review, let show {
+      // Verify the original publication before refreshing. A new enumeration
+      // must neither extend this review nor silently replace the original ID.
+      let cached = try showSample(show)
+      guard cached.expires == review.expires else { throw Refusal.stale }
+      let target = try review.verify(cached, events: access.windowActivity)
+      _ = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+      let fresh = try showSample(showContext())
+      guard try review.verify(fresh, events: access.windowActivity) == target else { throw Refusal.stale }
+      return target
+    }
     // getApp selects a process. Its initial empty cache says nothing about
     // whether a window exists. Resolve the app-scoped request in this lease.
     if call.kind == .show && windows.isEmpty && !windowStore.catalog.isEmpty {
@@ -109,7 +128,7 @@ extension Desktop {
       _ = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
     }
     if let show, !windows.isEmpty {
-      return try windowStore.showTarget(show)
+      return try windowStore.showTarget(show, reviewed: nil)
     }
     if !windowStore.catalog.isEmpty {
       guard call.kind == .show else { throw WindowDiscovery.NoExposedWindow() }
@@ -126,7 +145,7 @@ extension Desktop {
 
   func operateWindow(
     _ call: MethodCall, lease: String, deadline: ContinuousClock.Instant,
-    admission: WindowAdmission?, check: () throws -> Void
+    admission: WindowAdmission?, showReview: NativeShowSample?, check: () throws -> Void
   ) throws -> Object {
     let p = call.params
     let layout = WindowLayout(rawValue: call.kind.rawValue)
@@ -136,14 +155,21 @@ extension Desktop {
       try access.checkInput(initialActivity)
     }
     let initial = call.kind == .show ? try showContext() : nil
-    let target = try resolveWindowTarget(call, show: initial, deadline: deadline, check: check)
+    let target = try resolveWindowTarget(call, show: initial, review: showReview, deadline: deadline, check: check)
     let expectedID = initial == nil ? nil : windows[target]?.catalogID
     let selected = initial == nil ? nil : windows[target]?.window.ax
     var receiver = initial?.receiver
     func checkShow(_ attempt: WindowAttempt? = nil) throws {
       guard let initial else { return }
+      if let showReview, attempt?.dispatch != .sent || attempt?.feedback != nil {
+        try checkShowMembers(showReview, deadline: deadline)
+      }
       let current = try showContext()
       try initial.observe(current, sent: attempt?.dispatch == .sent, selected: selected, pinned: &receiver)
+      if let showReview {
+        guard try showReview.verify(showSample(current), events: access.windowActivity) == target
+        else { throw Refusal.stale }
+      }
       if let rebound = attempt?.feedback {
         guard let id = rebound.screenID, expectedID == nil || expectedID == id,
           WindowSpace.read(id).displayed(onScreen: true, stageManager: WindowSpace.stageManager)
@@ -174,8 +200,9 @@ extension Desktop {
     let effect = call.kind.rawValue
     func resolve() throws -> WindowOperation {
       if let initial, p["windowId"] == nil, target != instance {
-        guard try windowStore.showTarget(initial) == target else { throw Refusal.stale }
-        if initial.receiver == nil, let selected = windows[target] {
+        guard try windowStore.showTarget(initial, reviewed: showReview == nil ? nil : target) == target
+        else { throw Refusal.stale }
+        if showReview == nil, let selected = windows[target] {
           try selected.checkPeers(AXUIElementCreateApplication(process.pid), activating: true)
         }
       }

@@ -16,6 +16,7 @@ import { check, digest, type Pending } from './review.js'
 
 type Baseline = { app: string; window: string | undefined; id: string; expires: number }
 type WindowScope = 'metadata' | 'displayed' | 'shown' | 'window'
+type ShowReview = Readonly<{ appHandle: string; toolUseId: string }>
 type WindowStamp = { bounds: string; version?: string }
 type Coverage = { version: string; through: number; seen: Uint8Array; incomplete: boolean }
 type Pages = {
@@ -392,7 +393,7 @@ const invalidating: ReadonlySet<CuaMethod> = new Set([
 export function createWindowTargets(remember: (id: string) => void, options?: ActionOptions) {
   // Replacing the map also retires outstanding completions, even if it was already empty.
   let known = new Map<string, WindowScope>()
-  let showPreflight: 'displayed' | ReadonlySet<string> | undefined
+  let showPreflight: { candidates: 'displayed' | ReadonlySet<string>; review?: ShowReview } | undefined
   function clear() {
     showPreflight = undefined
     known = new Map()
@@ -406,7 +407,7 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
   }
 
   /** Resolve a signed app-only preflight read without publishing its private references. */
-  function resolve(method: 'show' | 'activate', rows: unknown) {
+  function resolve(method: 'show' | 'activate', rows: unknown, review?: ShowReview) {
     showPreflight = undefined
     // Even a rejected replacement retires pending completions. Preserve
     // already published references until the entire new sample validates.
@@ -421,13 +422,18 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
     const displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
     if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight))
       throw Error('WINDOW_NOT_EXPOSED')
-    // A list alone attests neither the focus at review nor its continuity.
-    if (found.size > 1 || (method === 'activate' && !found.size)) throw Error('AMBIGUOUS')
+    // Only a signed Mac show can consume the helper's focus sample for this
+    // review. The runtime never picks the first window or infers focus.
+    const bound = method === 'show' && options?.platform === 'darwin' && review?.toolUseId && review.appHandle
+    if ((found.size > 1 && !bound) || (method === 'activate' && !found.size)) throw Error('AMBIGUOUS')
     if (method === 'activate') {
       known = found
       return
     }
-    showPreflight = displayedPreflight ? 'displayed' : new Set(found.keys())
+    showPreflight = {
+      candidates: displayedPreflight ? 'displayed' : new Set(found.keys()),
+      ...(bound && { review: { ...review } }),
+    }
     // A private read can withdraw a public reference, never create or upgrade one.
     for (const id of known.keys()) {
       const fresh = found.get(id)
@@ -437,12 +443,20 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
   }
 
   /** Call immediately before sending. Commit once, only after validating the live connection and grant. */
-  function begin(op: CuaOperation): (result: CuaResult<CuaMethod>) => void {
+  function begin(op: CuaOperation, toolUseId?: string): (result: CuaResult<CuaMethod>) => void {
     const prior = known
     const appShow = op.method === 'show' && !('windowId' in op.params)
-    const candidates = appShow ? showPreflight : undefined
+    const sample = appShow ? showPreflight : undefined
+    const candidates = sample?.candidates
     showPreflight = undefined
-    if (appShow) check(candidates, 'STALE_TARGET')
+    if (appShow) {
+      check(candidates, 'STALE_TARGET')
+      if (sample?.review)
+        check(
+          sample.review.toolUseId === toolUseId && sample.review.appHandle === op.params.appHandle,
+          'STALE_TARGET',
+        )
+    }
     if (op.method === 'show' && op.params.windowId) require(op.params.windowId, 'show')
     const target = op.method === 'getState' && op.params.windowId
     if (target) require(target, 'getState')

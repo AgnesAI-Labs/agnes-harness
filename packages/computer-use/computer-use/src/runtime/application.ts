@@ -117,10 +117,16 @@ export function applicationMethods(context: Application): MethodDevice {
         // Resolve an app-only target with a signed read before accepting a write.
         const before = revision()
         const request = { method: 'listWindows', params: { appHandle: op.params.appHandle } } as const
-        const rows = await channel.operate(request, randomUUID(), randomUUID(), signal)
+        // Correlate only the review. Each signed operation keeps a distinct
+        // permit and operation ID, including the private listWindows read.
+        const review =
+          op.method === 'show' && target.platform === 'darwin'
+            ? { appHandle: op.params.appHandle, toolUseId: id.toolUseId }
+            : undefined
+        const rows = await channel.operate(request, review?.toolUseId ?? randomUUID(), randomUUID(), signal)
         signal.throwIfAborted()
         check(readable() && before === revision())
-        windows.resolve(op.method, rows)
+        windows.resolve(op.method, rows, review)
       }
       if (op.method === 'paste') check(clipboard() && (op.params.format ?? 'text') === 'text')
       if (readsPixels(op)) {
@@ -187,7 +193,7 @@ export function applicationMethods(context: Application): MethodDevice {
           check((op.method !== 'screenshot' || stage) && vision.pixels(call))
           history.reserve(owner, op.method === 'wait' ? 'wait' : 'screenshot')
         }
-        const commit = windows.begin(op)
+        const commit = windows.begin(op, id.toolUseId)
         if (write) context.onWrite()
         const result = await send()
         if (op.method === 'getApp' && 'running' in result) {

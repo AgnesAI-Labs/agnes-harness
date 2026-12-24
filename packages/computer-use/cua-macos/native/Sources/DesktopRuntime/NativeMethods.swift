@@ -6,6 +6,7 @@ extension Desktop {
     admission: WindowAdmission? = nil, tracker: ActivityTracker? = nil,
     stateBytes: Int? = nil, check: @escaping () throws -> Void
   ) throws -> Any {
+    let showReview = try showPreflights.take(call, lease: lease)
     try check()
     let p = call.params
     if call.kind != .getActionSchema {
@@ -34,11 +35,19 @@ extension Desktop {
       return ["appHandle": instance, "name": label, "bundleId": process.bundle, "running": true]
         as Object
     case .listWindows:
-      return try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+      let before = access.activity
+      let rows = try listWindows(baseline: call.toolUseId, deadline: deadline, check: check)
+      if authorizedDesktop && !ownedSample && rows.count > 1 {
+        // An incomplete sample can still be listed, but cannot authorize show.
+        let sample = try? showSample(showContext())
+        showPreflights.record(call, lease: lease, sample: sample?.activity == before ? sample : nil)
+      }
+      return rows
     case .getState, .screenshot, .wait:
       return try observe(call, lease: lease, deadline: deadline, stateBytes: stateBytes, check: check)
     case .activate, .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
-      return try operateWindow(call, lease: lease, deadline: deadline, admission: admission, check: check)
+      return try operateWindow(call, lease: lease, deadline: deadline, admission: admission,
+        showReview: showReview, check: check)
     case .getActionSchema:
       return try call.actionSchema()
     case .listActions, .performAction, .invoke, .toggleMouse, .mouseMove, .click,

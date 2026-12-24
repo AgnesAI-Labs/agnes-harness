@@ -133,6 +133,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   const seen: unknown[] = []
   let unavailable = false
   let metadataOnly = true
+  let twins = false
+  let preflight: { toolUseId: string; operationId: string } | undefined
   let remote = false
   let token = 'parked'
   let rotate = false
@@ -163,6 +165,9 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       } else seen.push(op)
       if (op.method === 'getApp') return { appHandle: 'a', name: 'Editor', running: true }
       if (op.method === 'show') {
+        expect(method.toolUseId).toBe(preflight?.toolUseId)
+        expect(method.operationId).not.toBe(preflight?.operationId)
+        preflight = undefined
         if (remote && rotate) token = 'parked-B'
         return { dispatched: false, windowId: remote ? token : 'w', foregroundChanged: false }
       }
@@ -175,6 +180,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
         }))
       if (op.method === 'listWindows') {
         if (unavailable) throw Error('UNAVAILABLE')
+        preflight = method
+        if (twins) return [{ ...windows[0], windowId: 'twin' }, ...windows]
         return metadataOnly ? metadata() : windows
       }
       if (op.method === 'getState' && metadataOnly) {
@@ -304,6 +311,10 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     remote = false
     metadataOnly = false
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'w' })
+    twins = true
+    expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'w' })
+    expect(await run('getState', at('twin'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    twins = false
     const window = { appHandle: 'a', windowId: 'w' }
     expect(await run('getState', { ...window, maxElements: 100000, maxDepth: 512 })).toMatchObject({
       snapshotId: 'paged',
@@ -393,6 +404,8 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'getState', params: at('parked-B') },
+      { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'show', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'getState', params: { ...window, maxElements: 100000, maxDepth: 512 } },

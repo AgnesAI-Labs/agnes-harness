@@ -97,6 +97,7 @@ final class Desktop {
   // The interactive CLI itself requires typing commands between reads.
   var tracksObservations: Bool { model || authorizedDesktop || ownedSample }
   let access: SessionFence
+  var showPreflights = ShowPreflights<NSRunningApplication, AXUIElement>()
   private(set) var windowStore = WindowStore()
   // Unpublished candidates can only be used to re-identify a window during
   // a fresh enumeration. They never appear in windows or resolve a write.

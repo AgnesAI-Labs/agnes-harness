@@ -1,9 +1,168 @@
 import AppKit
+import CryptoKit
 import XCTest
 
 @testable import CUAFeatures
 
 final class WindowRecoveryTests: XCTestCase {
+  private typealias Sample = ShowSample<Int, Int>
+  private typealias Reviews = ShowPreflights<Int, Int>
+
+  private func pair(_ now: ContinuousClock.Instant, receiver: Int = 9) -> Sample {
+    var rows = [String: Sample.Row]()
+    for (token, element) in [("a", 8), ("b", 9)] {
+      let id = CGWindowID(element)
+      rows[token] = .init(
+        binding: .init(pid: 71, launched: 42, element: element, number: id), catalogID: id,
+        state: .init(bounds: CGRect(x: element, y: 0, width: 300, height: 200), visibility: "visible"),
+        focus: .init(active: false, receiver: element == receiver), readOnly: false)
+    }
+    return Sample(id: "review", instance: "app", expires: now + .seconds(15),
+      rows: rows, published: ["a", "b"], complete: true, active: false, activity: 0,
+      context: .init(front: 4, receiver: receiver, spaces: ["display": 1]))
+  }
+
+  func testSignedShowBindsTheOriginalFocusedTwinAcrossRelisting() throws {
+    let now = ContinuousClock.now
+    let request = ["appHandle": "app"]
+    let read = try signedCall("listWindows", request, tool: "review")
+    let show = try signedCall("show", request, tool: "review")
+    var reviews = Reviews()
+    let original = pair(now)
+    reviews.record(read, lease: "lab", sample: original)
+    let review = try XCTUnwrap(reviews.take(show, lease: "lab"))
+    var fresh = original
+    fresh.published.reverse()
+    fresh.expires += .seconds(5)
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("lab", 1)
+    let target = try review.verify(fresh, now: now)
+    XCTAssertEqual(target, "b")
+    let plan = WindowCommand(lease: "lab", operation: show.operation, action: "show", target: target,
+      epoch: 1, mechanism: .satisfied, deadline: now + .seconds(2))
+    let attempt = try plan.run(access: fence, activity: 0, resolve: {
+      XCTAssertEqual(try review.verify(fresh, now: now), target)
+      return .satisfied
+    }) { _ in XCTFail("A displayed twin needs no input") }
+    XCTAssertEqual(attempt.dispatch, .notSent)
+    XCTAssertThrowsError(try review.verify(pair(now, receiver: 8), now: now))
+    XCTAssertThrowsError(try review.verify(fresh, now: original.expires))
+    XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+  }
+
+  func testMultiWindowShowCannotFallBackAfterReplacementOrScopeLoss() throws {
+    let now = ContinuousClock.now
+    let app = ["appHandle": "app"]
+    let list = try signedCall("listWindows", app, tool: "review")
+    let show = try signedCall("show", app, tool: "review")
+    let explicit = try signedCall("show", ["appHandle": "app", "windowId": "a"], tool: "review")
+    var reviews = Reviews()
+    XCTAssertNil(try reviews.take(show, lease: "lab"))
+    for other in [try signedCall("getApp", ["selector": "selected"]), explicit,
+      try signedCall("listWindows", app, tool: "replacement")] {
+      reviews = Reviews()
+      reviews.record(list, lease: "lab", sample: pair(now))
+      XCTAssertNil(try reviews.take(other, lease: "lab"))
+      XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+      reviews.record(list, lease: "lab", sample: pair(now))
+      XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+    }
+    // A valid independent signature for the same tool use under a new grant.
+    let key = SymmetricKey(size: .bits256)
+    let operation = ref()
+    let body = #"{"method":"show","params":{"appHandle":"app"}}"#
+    let fields = ["agh-method-v2", "client", "test", "lab", operation, "review", "2", "1", sha(Data(body.utf8))]
+    let permit = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+    let otherGrant = try MethodCall(["request": body, "operationId": operation, "toolUseId": "review",
+      "grantRevision": 2, "cancelEpoch": 1, "permit": Data(permit).base64EncodedString()],
+      connection: "test", lease: "lab", key: key)
+    for (call, lease) in [
+      (otherGrant, "lab"),
+      (try signedCall("show", app, tool: "other"), "lab"),
+      (try signedCall("show", app, epoch: 2, tool: "review"), "lab"),
+      (try signedCall("show", ["appHandle": "other"], tool: "review"), "lab"),
+      (try signedCall("show", app, operation: list.operation, tool: "review"), "lab"),
+      (try signedCall("show", app, lease: "other", tool: "review"), "other"),
+    ] {
+      reviews = Reviews()
+      reviews.record(list, lease: "lab", sample: pair(now))
+      XCTAssertThrowsError(try reviews.take(call, lease: lease))
+      XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+    }
+    reviews = Reviews()
+    reviews.record(list, lease: "lab", sample: nil)
+    XCTAssertThrowsError(try reviews.take(show, lease: "lab"))
+  }
+
+  func testShowRechecksLivePeersAfterAdmissionWithoutChoosingByOrderOrTitle() throws {
+    let now = ContinuousClock.now
+    let sample = pair(now)
+    let a = WindowLayer(id: 8, pid: 71, bounds: try XCTUnwrap(sample.rows["a"]?.state.bounds), layer: 0, alpha: 1)
+    let b = WindowLayer(id: 9, pid: 71, bounds: try XCTUnwrap(sample.rows["b"]?.state.bounds), layer: 0, alpha: 1)
+    let panel = WindowLayer(id: 10, pid: 71, bounds: a.bounds, layer: 3, alpha: 1)
+    func check(_ windows: [Int], _ layers: [WindowLayer], focus: Int = 9, extra: [Int] = []) throws {
+      let roots = AXRootSources(appChildren: windows + extra, windows: windows, focused: focus)
+      try sample.checkMembers(roots, catalog: layers.map { ($0, "Draft") },
+        role: { $0 == 11 ? kAXSheetRole : kAXWindowRole },
+        space: { _ in .init(current: true, orderedIn: true) })
+    }
+    try check([9, 8], [a, b])
+    try check([8, 9], [b, a])
+    XCTAssertThrowsError(try check([8, 9], [a, b], focus: 8))
+    XCTAssertThrowsError(try check([8, 9], [a, b], extra: [10]))
+    XCTAssertThrowsError(try check([8, 9], [a, b], extra: [11]))
+    XCTAssertThrowsError(try check([9], [b]))
+    XCTAssertThrowsError(try check([8, 9, 9], [a, b]))
+    XCTAssertThrowsError(try check([8, 9], [a, b, panel]))
+    XCTAssertThrowsError(try check([8, 9], [a]))
+    let fence = SessionFence(activity: { 0 })
+    try fence.open("lab", 1)
+    let plan = WindowCommand(lease: "lab", operation: "show", action: "show", target: "b",
+      epoch: 1, mechanism: .restore, deadline: now + .seconds(2))
+    XCTAssertThrowsError(try plan.run(access: fence, activity: 0, resolve: {
+      try check([8, 9], [a, b], focus: 8)
+      return .restore
+    }) { _ in XCTFail("Focus moved during admission") })
+  }
+
+  func testMultiWindowShowRejectsPartialStaleAndReadOnlyCandidates() throws {
+    let now = ContinuousClock.now
+    let app = ["appHandle": "app"]
+    let read = try signedCall("listWindows", app, tool: "review")
+    let show = try signedCall("show", app, tool: "review")
+    let original = pair(now)
+    var reviews = Reviews()
+    reviews.record(read, lease: "lab", sample: original)
+    let review = try XCTUnwrap(reviews.take(show, lease: "lab"))
+    let changes: [(inout Sample) -> Void] = [
+      { $0.id = "unrelated" }, { $0.instance = "other" }, { $0.expires = now },
+      { $0.activity += 1 }, { $0.active = true }, { $0.complete = false },
+      { $0.rows["a"]?.readOnly = true }, { $0.rows["b"]?.readOnly = true },
+      { $0.rows["a"]?.focus = nil }, { $0.rows["a"]?.focus = .init(active: false, receiver: true) },
+      { $0.published.append("panel") }, { $0.published = ["b", "b"] },
+      { $0.rows.removeValue(forKey: "a"); $0.published = ["b"] },
+      { $0.rows.removeAll(); $0.published = [] },
+      { $0.rows["b"]?.binding = .init(pid: 71, launched: 43, element: 9, number: 9) },
+      { $0.rows["a"]?.binding = .init(pid: 72, launched: 42, element: 8, number: 8) },
+      { $0.rows["b"]?.binding = .init(pid: 71, launched: 42, element: 10, number: 9) },
+      { $0.rows["b"]?.catalogID = 8 },
+      { $0.context = .init(front: 5, receiver: 9, spaces: ["display": 1]) },
+      { $0.context = .init(front: 4, receiver: 9, spaces: ["display": 2]) },
+      { $0.context = .init(front: 4, receiver: 8, spaces: ["display": 1]) },
+    ]
+    for (index, change) in changes.enumerated() {
+      var invalid = original
+      change(&invalid)
+      XCTAssertThrowsError(try review.verify(invalid, now: now), "case \(index)")
+    }
+    let activity = WindowActivity()
+    activity.publish(["a": .init(pid: 71, id: 8), "b": .init(pid: 71, id: 9)])
+    XCTAssertEqual(try review.verify(original, events: activity, now: now), "b")
+    XCTAssertFalse(activity.record(pid: 71, id: 8))
+    XCTAssertEqual(activity.count, original.activity)
+    XCTAssertThrowsError(try review.verify(original, events: activity, now: now))
+  }
+
   func testAppShowSelectsOnlyAUniqueLiveReceiverOrSoleControllableWindow() throws {
     let candidates = ["a": 8, "b": 9]
     func select(_ focus: Int?, _ windows: [String: Int] = ["a": 8, "b": 9]) throws -> String {
@@ -15,6 +174,16 @@ final class WindowRecoveryTests: XCTestCase {
     XCTAssertThrowsError(try select(9, ["a": 9, "b": 9]))
     XCTAssertThrowsError(try select(nil))
     XCTAssertThrowsError(try select(nil, [:]))
+  }
+
+  func testApplicationShowRequiresAReviewForMultipleWindows() throws {
+    let candidates = ["a": 8, "b": 9]
+    let current = ShowContext(front: 4, receiver: 9, spaces: ["display": 1])
+    XCTAssertThrowsError(try current.target(in: candidates, reviewed: nil))
+    XCTAssertThrowsError(try current.target(in: candidates, reviewed: "a"))
+    XCTAssertEqual(try current.target(in: candidates, reviewed: "b"), "b")
+    XCTAssertThrowsError(try current.target(in: ["b": 9], reviewed: "b"))
+    XCTAssertEqual(try current.target(in: ["b": 9], reviewed: nil), "b")
   }
 
   func testOmittedWindowPanelOrForeignRootVetoesAppWideRecovery() throws {
