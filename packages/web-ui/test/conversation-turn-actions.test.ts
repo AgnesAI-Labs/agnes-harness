@@ -116,8 +116,8 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   const summary = required<HTMLElement>('.turn-meta')
   const list = required<HTMLElement>('[data-testid="turn-usage-panel"]')
   expect(summary.textContent).toContain(model)
-  expect(summary.textContent).toContain('继承历史')
-  // The bar reads «time · model»; tokens, cost and time are in the panel only.
+  expect(text('.turn-meta-text > span')).toBe('继承历史')
+  // Model opens the disclosure. Duration, cost and token totals stay inside it.
   expect(summary.textContent).not.toMatch(/输入|输出|\$|用时/)
   // Header: this reply · model · time; the cost large with its source tag, credits beside it.
   expect(text('.turn-usage-head')).toBe(`本次回复${model}用时 3.0 秒`)
@@ -171,7 +171,7 @@ it('shows complete usage facts as text and keeps the disclosure nodes through re
   expect(host.textContent).not.toContain('$')
 })
 
-it('reads «time · model» on the bar and keeps it on one line', async () => {
+it('shows the model and a separate timestamp on the same metadata bar', async () => {
   await render({
     turn: turn('one', {
       endedAt: '2026-10-14T08:23:00.000Z',
@@ -182,7 +182,10 @@ it('reads «time · model» on the bar and keeps it on one line', async () => {
     settled: true,
   })
   const facts = required('.turn-meta-facts').textContent ?? ''
-  expect(facts).toMatch(/^\d{1,2}:\d{2}( [AP]M)? · deepseek-flash$/)
+  expect(facts).toBe('deepseek-flash')
+  const time = required<HTMLTimeElement>('.turn-meta-text > time')
+  expect(time.dateTime).toBe('2026-10-14T08:23:00.000Z')
+  expect(time.textContent).toMatch(/^\d{1,2}:\d{2}( [AP]M)?$/)
   expect(required('.turn-meta').textContent).toBe(facts)
   expect(text('.turn-usage-took')).toBe('用时 13 秒')
 })

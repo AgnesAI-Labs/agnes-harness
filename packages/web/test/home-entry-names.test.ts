@@ -41,8 +41,8 @@ describe('home entry names', () => {
     expect(homeEntries.get('agents')?.subtitleKey).toBeUndefined()
   })
   it.each([
-    ['mhs', 'MHS', 40, 'route'],
-    ['rsi', 'RSI', 50, 'refresh-cw'],
+    ['mhs', 'MHS', 40, 'nav-mhs'],
+    ['rsi', 'RSI', 50, 'nav-rsi'],
   ])('offers %s as a primary bilingual page', (id, name, order, icon) => {
     const titleKey = `home.entry.${id}`
     expect(enT(titleKey)).toBe(name)
