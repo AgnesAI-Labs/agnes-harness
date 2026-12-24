@@ -78,6 +78,77 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
+  it('binds the live list to one Mac action and lease without exposing unchecked reads', async () => {
+    const { device } = syntheticDevice(ctx, 'darwin')
+    const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e' }
+    const action = { method: 'performAction', params: { ...params, action: 'AXPress' } } as const
+    let names = ['AXPress', 'AXPick']
+    const peer = nativePeer(mac, ({ payload }, reply) => {
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        !('request' in payload) ||
+        typeof payload.request !== 'string'
+      )
+        throw Error('missing request')
+      expect(JSON.parse(payload.request)).toEqual({ method: 'listActions', params })
+      reply({ result: names })
+    })
+    const channel = await openNativeChannel(
+      {
+        owner: ctx,
+        target: mac,
+        current: () => true,
+        revision: () => op.grantRevision,
+        capabilities: device.capabilities,
+        provider: (authority) => ({
+          ...createNativeProvider('darwin', device.capabilities, async (spec, abort) => {
+            const raw = await peer.dial(spec, abort)
+            return {
+              ...raw,
+              device,
+              async operate(lease, signed, active, view) {
+                if (!authority.consumeMethod(lease, signed)) throw Error('DENIED')
+                return raw.operate(lease, signed, active, view)
+              },
+            }
+          }),
+          actionCatalog: (providerBuild) => ({
+            platform: 'darwin',
+            providerBuild,
+            ruleVersion: 'macos-ax-1',
+            lookup: () => ({
+              type: 'object',
+              properties: { argument: { not: {} } },
+              required: [],
+              additionalProperties: false,
+            }),
+          }),
+        }),
+      },
+      signal,
+    )
+    try {
+      await expect(channel.operate({ method: 'listActions', params }, 't', 'op', signal)).rejects.toThrow()
+      const valid = await channel.resolveAction(action, signal)
+      expect(valid).toEqual({
+        actionRef: '2a4fc68b351eda226a63d537d532e67ffa63ccc362c6016a6effd2dee956798f',
+        schemaRevision: 'macos-ax-1',
+      })
+      names.reverse()
+      expect(await channel.resolveAction(action, signal)).toEqual(valid)
+      names.push('AXShowMenu')
+      expect(await channel.resolveAction(action, signal)).not.toEqual(valid)
+      for (names of [[], ['AXPick'], ['AXPress', 'AXPress'], ['AXPress', 'AXPr\u0435ss']])
+        await expect(channel.resolveAction(action, signal)).rejects.toThrow('STALE_TARGET')
+      await expect(
+        channel.resolveAction({ ...action, params: { ...action.params, argument: null } }, signal),
+      ).rejects.toThrow('INVALID_REQUEST')
+    } finally {
+      await channel.close()
+    }
+  })
+
   it.each(
     (['darwin', 'win32'] as const).flatMap((platform) =>
       [true, false].map((adopted) => ({ platform, adopted })),

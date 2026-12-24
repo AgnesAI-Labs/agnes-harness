@@ -460,6 +460,14 @@ function session(
       if (view && view.platform !== spec.platform) throw new Error('INVALID_REQUEST')
       const scope = structuredClone(view)
       const operation = validateOperation(parseJson(Buffer.from(op.request)), 'vision', scope)
+      if (spec.platform === 'darwin' && operation.method === 'performAction' && !op.destination) {
+        requireWire(
+          typeof op.actionRef === 'string' &&
+            /^[a-f0-9]{64}$/.test(op.actionRef) &&
+            typeof op.schemaRevision === 'string' &&
+            !!op.schemaRevision.trim(),
+        )
+      } else requireWire(op.actionRef === undefined && op.schemaRevision === undefined)
       if (op.allowReopen !== undefined)
         requireWire(
           op.allowReopen === true &&

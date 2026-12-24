@@ -4,23 +4,35 @@ import type { CuaResult } from '@agnes/cua/protocol'
 type Schema = CuaResult<'getActionSchema'>
 type Argument = Schema['properties']['argument']
 
-function pair(a: string, b: string, item: Argument): Argument {
+type Shape = { argument: Argument; accepts(value: unknown): boolean }
+
+function pair(a: string, b: string, minimum: number, maximum: number): Shape {
+  const item = { type: 'integer', minimum, maximum }
+  const inRange = (n: unknown) =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n >= minimum && n <= maximum
   return {
-    type: 'object',
-    properties: { [a]: item, [b]: item },
-    required: [a, b],
-    additionalProperties: false,
+    argument: {
+      type: 'object',
+      properties: { [a]: item, [b]: item },
+      required: [a, b],
+      additionalProperties: false,
+    },
+    accepts(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+      const fields = Object.entries(value)
+      return fields.length === 2 && fields.every(([name, n]) => (name === a || name === b) && inRange(n))
+    },
   }
 }
 
 // The provider describes shapes only. Availability, live value ranges and
 // effect-specific approval are checked separately at the original element.
-const noArgument = { not: {} }
-const text = { type: 'string' }
-const flag = { type: 'boolean' }
-const number = { type: 'number' }
-const range = pair('location', 'length', { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
-const definitions: Record<string, Argument> = {
+const noArgument: Shape = { argument: { not: {} }, accepts: () => false }
+const text: Shape = { argument: { type: 'string' }, accepts: (value) => typeof value === 'string' }
+const flag: Shape = { argument: { type: 'boolean' }, accepts: (value) => typeof value === 'boolean' }
+const number: Shape = { argument: { type: 'number' }, accepts: Number.isFinite }
+const range = pair('location', 'length', 0, Number.MAX_SAFE_INTEGER)
+const definitions: Record<string, Shape> = {
   AXPress: noArgument,
   AXPick: noArgument,
   AXShowMenu: noArgument,
@@ -39,8 +51,8 @@ const definitions: Record<string, Argument> = {
   'AXTextArea.AXValue.Set': text,
   'AXGroup.AXExpanded.Set': flag,
   'AXWindow.AXMinimized.Set': flag,
-  'AXWindow.AXPosition.Set': pair('x', 'y', { type: 'integer', minimum: -65535, maximum: 65535 }),
-  'AXWindow.AXSize.Set': pair('width', 'height', { type: 'integer', minimum: 1, maximum: 65535 }),
+  'AXWindow.AXPosition.Set': pair('x', 'y', -65535, 65535),
+  'AXWindow.AXSize.Set': pair('width', 'height', 1, 65535),
   'AXTextField.AXSelectedTextRange.Set': range,
   'AXTextArea.AXSelectedTextRange.Set': range,
 }
@@ -71,11 +83,11 @@ for (const name of Object.keys(definitions)) {
 }
 
 function lookup(action: string): Schema | undefined {
-  let argument: Argument = noArgument
+  let shape = noArgument
   if (Object.hasOwn(definitions, action)) {
     const known = definitions[action]
     if (!known) return
-    argument = known
+    shape = known
   } else if (
     !/^[A-Za-z][A-Za-z0-9]*$/.test(action) ||
     /^(?:AX)?Set/i.test(action) ||
@@ -84,13 +96,23 @@ function lookup(action: string): Schema | undefined {
     return
   return {
     type: 'object',
-    properties: { argument: structuredClone(argument) },
-    required: argument === noArgument ? [] : ['argument'],
+    properties: { argument: structuredClone(shape.argument) },
+    required: shape === noArgument ? [] : ['argument'],
     additionalProperties: false,
   }
 }
 
+function acceptsArgument(action: string, value: unknown) {
+  return Object.hasOwn(definitions, action) && definitions[action]?.accepts(value) === true
+}
+
 export function macActionCatalog(providerBuild: string): ActionCatalog {
   if (!providerBuild.trim()) throw Error('UNVERIFIED')
-  return Object.freeze({ platform: 'darwin', providerBuild, ruleVersion: 'macos-ax-1', lookup })
+  return Object.freeze({
+    platform: 'darwin',
+    providerBuild,
+    ruleVersion: 'macos-ax-1',
+    lookup,
+    acceptsArgument,
+  })
 }

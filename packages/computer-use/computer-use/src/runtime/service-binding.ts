@@ -10,7 +10,7 @@ import {
   type Subject,
 } from '@agnes/cua'
 import type { CuaOperation } from '@agnes/cua/protocol'
-import type { Call, Connection, Provider } from '@agnes/cua-contract'
+import type { ActionBinding, Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
 import type { TextBody, writeGuard } from './input.js'
@@ -166,14 +166,21 @@ export function bindService(
         },
       }
     },
-    async verifySubject(call, op) {
+    async verifySubject(call, op, signal) {
       const r = state(call, op)
       const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [plan(r).effect] }
+      let actionBinding: ActionBinding | undefined
+      if (op.method === 'performAction' && !r.sample && target.platform === 'darwin') {
+        check(device.resolveAction)
+        actionBinding = await device.resolveAction(op, signal)
+        check(state(call, op) === r && device.current() && r.revision === device.revision())
+      }
       const subject: Subject = r.sample?.present
         ? { ...common, risk: 'outward', evidence: r.sample.evidence }
         : {
             ...common,
             risk: r.ordinary ? 'ordinary' : 'critical',
+            ...(actionBinding && { actionBinding }),
             ...(r.edit && { localPreview: true as const }),
           }
       return { kind: 'matched', subject }

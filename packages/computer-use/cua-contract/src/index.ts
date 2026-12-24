@@ -11,7 +11,7 @@ export type {
   DeviceSource,
 } from './ports.js'
 export type * from './visual.js'
-export const policyVersion = 'agh-native.v1.2' as const
+export const policyVersion = 'agh-native.v1.3' as const
 export type Mode = 'app' | 'step'
 export type Way = 'background' | 'restore' | 'focus' | 'system_input'
 export type Ref = string
@@ -92,8 +92,10 @@ export interface Provider {
   readonly platform: Platform
   connect(spec: LaunchSpec, signal: AbortSignal): Promise<Connection>
 }
+/** Evidence of the action set observed on the original lease, never a grant. */
+export type ActionBinding = Readonly<{ actionRef: string; schemaRevision: string }>
 /** A reviewed method call. The {method, params} JSON is signed intact by the paired launcher. */
-export type MethodCall = {
+export type MethodCall = Partial<ActionBinding> & {
   // Only a Host-issued screenshot may target the consent-bound private store.
   // The isolated debug receiver also needs a separate signed purpose.
   destination?: 'history' | 'sample'

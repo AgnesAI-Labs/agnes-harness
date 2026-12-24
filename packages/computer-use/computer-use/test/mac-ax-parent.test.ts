@@ -17,6 +17,37 @@ it('rechecks the paired Provider after review and before a Desktop write', async
   expect(invoke).not.toHaveBeenCalled()
 })
 
+it.each(['actionRef', 'schemaRevision'] as const)(
+  'rejects a dynamic action if its %s changed after approval',
+  async (field) => {
+    const { device, prepare, invoke } = session()
+    const binding = { actionRef: 'a'.repeat(64), schemaRevision: 'macos-ax-1' }
+    device.resolveAction = async () => ({ ...binding })
+    const request = await prepare('performAction', { ...element, action: 'AXPress' })
+    expect(request.ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+    binding[field] = field === 'schemaRevision' ? 'macos-ax-2' : 'b'.repeat(64)
+    await expect(request.run()).rejects.toThrow()
+    expect(invoke).not.toHaveBeenCalled()
+  },
+)
+
+it('passes the bound action evidence only inside the signed request envelope', async () => {
+  const { device, prepare, invoke } = session()
+  if (!device.connection) throw Error('missing paired device')
+  const binding = { actionRef: 'a'.repeat(64), schemaRevision: 'macos-ax-1' }
+  device.resolveAction = async () => binding
+  const operate = vi.spyOn(device.connection, 'operate')
+  const params = { ...element, action: 'AXPress' }
+  const request = await prepare('performAction', params)
+  await expect(request.run()).resolves.toEqual({ dispatched: true })
+  expect(invoke).toHaveBeenCalledOnce()
+  const envelope = operate.mock.calls.at(-1)?.[1]
+  expect(envelope).toMatchObject(binding)
+  expect(JSON.parse(envelope?.request ?? '{}')).toEqual({ method: 'performAction', params })
+  await expect(request.run()).rejects.toThrow()
+  expect(invoke).toHaveBeenCalledOnce()
+})
+
 it('pins each approval to the live capability revision, including a new review after recovery', async () => {
   const { device, prepare, invoke } = session()
   const source = device.connection?.device

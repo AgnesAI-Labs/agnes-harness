@@ -4,6 +4,32 @@ import XCTest
 @testable import CUAFeatures
 
 final class ParentAXTests: XCTestCase {
+  func testSignedExecutionChecksTheOriginalLeaseAndLiveSetBeforeOneCall() throws {
+    let target: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    let params = target.merging(["action": "AXPress"]) { $1 }
+    let actions = ["AXPress", "AXPick"]
+    let call = try signedCall("performAction", params, lease: "lease", names: actions)
+    let now = try AXActionCatalog(role: "AXCheckBox", actions: actions.reversed())
+    XCTAssertEqual(try call.boundAction(lease: "lease", catalog: now).route, .known)
+    XCTAssertThrowsError(try call.boundAction(lease: "other", catalog: now))
+    let changed = try AXActionCatalog(role: "AXCheckBox", actions: actions + ["AXShowMenu"])
+    let disabled = try AXActionCatalog(role: "AXCheckBox", actions: actions, enabled: false)
+    let absent = try AXActionCatalog(role: "AXCheckBox", actions: ["AXPick"])
+    for live in [changed, disabled, absent] {
+      XCTAssertThrowsError(try call.boundAction(lease: "lease", catalog: live))
+    }
+    let wrong = try signedCall("performAction", params.merging(["argument": NSNull()]) { $1 },
+      lease: "lease", names: actions)
+    XCTAssertThrowsError(try wrong.boundAction(lease: "lease", catalog: now))
+    let group = try AXActionCatalog(role: "AXGroup", actions: [], attributes: [kAXExpandedAttribute],
+      writable: { _ in true })
+    let setter = "AXGroup.AXExpanded.Set"
+    let set = try signedCall("performAction", target.merging(["action": setter, "argument": true]) { $1 },
+      names: [setter])
+    XCTAssertEqual(try set.boundAction(lease: "lab", catalog: group).route,
+      .attribute(role: "AXGroup", name: kAXExpandedAttribute))
+  }
+
   func testSignedActionSchemaNeedsNoWindowOrListingAndCannotAuthorizeAnAction() throws {
     let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../test/action-schema.json")

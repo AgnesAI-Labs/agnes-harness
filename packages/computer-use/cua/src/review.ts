@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import {
+  type ActionBinding,
   type Backend,
   type Call,
   type Connection,
@@ -107,6 +108,7 @@ export type Subject = Readonly<
   {
     scopeDigest: string
     targetDigest: string
+    actionBinding?: ActionBinding
     /** Verified semantic effects, never raw action names from the element. */
     effects: readonly string[]
     localPreview?: true

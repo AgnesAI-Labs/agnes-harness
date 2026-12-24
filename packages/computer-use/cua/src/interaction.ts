@@ -56,6 +56,8 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
         return argument ? 'minimizeWindow' : 'restoreWindow'
       if (action === 'AXWindow.AXPosition.Set' || action === 'Transform.Move') return 'moveWindow'
       if (action === 'AXWindow.AXSize.Set' || action === 'Transform.Resize') return 'resizeWindow'
+      if (action === 'AXTextArea.AXSelectedTextRange.Set' || action === 'AXTextField.AXSelectedTextRange.Set')
+        return 'selectText'
       if (/\.AXValue\.Set$|^(?:Range)?Value\.SetValue$/u.test(action)) return 'setValue'
       break
     }

@@ -1,9 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
-import type { Call, Connection, LaunchSpec, Lease, MethodCall, StopResult } from '@agnes/cua-contract'
+import type {
+  ActionBinding,
+  Call,
+  Connection,
+  LaunchSpec,
+  Lease,
+  MethodCall,
+  StopResult,
+} from '@agnes/cua-contract'
 import { dispatchMethod } from './dispatch.js'
-import { type CuaOperation, snapshotOperation } from './protocol.js'
-import type { CuaProvider, ProviderCapabilities } from './provider.js'
+import { type CuaOperation, snapshotOperation, validateActionResult } from './protocol.js'
+import { type CuaProvider, type ProviderCapabilities, trustedRules } from './provider.js'
+import { digest } from './review.js'
 
 export interface NativeAuthority {
   grantCurrent(lease: Lease, revision: number): boolean
@@ -18,6 +27,72 @@ export function isRetiring(connection: Connection) {
 }
 
 export type NativeChannel = Awaited<ReturnType<typeof openNativeChannel>>
+
+// Resolve a write against its own target. No public listing or previous
+// element is a source of authority. The paired helper recomputes the same
+// reference inside the signed lease immediately before the AX call.
+async function bindAction(
+  op: CuaOperation<'performAction'>,
+  provider: CuaProvider,
+  target: LaunchSpec,
+  connection: Connection,
+  lease: Lease,
+  grantRevision: number,
+  signal: AbortSignal,
+): Promise<ActionBinding> {
+  const { appHandle, windowId, snapshotId, elementId, action } = op.params
+  const rules = provider.actionCatalog?.(target.helperBuild)
+  if (
+    target.platform !== 'darwin' ||
+    !trustedRules(rules, target.platform) ||
+    rules.providerBuild !== target.helperBuild ||
+    !provider.capabilities.methods.includes('listActions')
+  )
+    throw Error('UNSUPPORTED')
+  const definition = rules.lookup(action)
+  if (!definition) throw Error('UNSUPPORTED')
+  const schema = validateActionResult<'getActionSchema'>(
+    { method: 'getActionSchema', params: { action } },
+    definition,
+  )
+  if (!!schema.required.length !== Object.hasOwn(op.params, 'argument')) throw Error('INVALID_REQUEST')
+  if (schema.required.length && rules.acceptsArgument?.(action, op.params.argument) !== true)
+    throw Error('INVALID_REQUEST')
+  const names: unknown = await dispatchMethod(
+    connection,
+    lease,
+    { method: 'listActions', params: { appHandle, ...(windowId && { windowId }), snapshotId, elementId } },
+    {
+      toolUseId: randomUUID(),
+      operationId: randomUUID(),
+      permit: randomUUID(),
+      grantRevision,
+      cancelEpoch: lease.epoch,
+    },
+    signal,
+  )
+  if (
+    !Array.isArray(names) ||
+    !names.every(
+      (v): v is string => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) === v.length,
+    ) ||
+    new Set(names).size !== names.length ||
+    !names.includes(action)
+  )
+    throw Error('STALE_TARGET')
+  return {
+    actionRef: digest([
+      lease.id,
+      appHandle,
+      windowId ?? '',
+      snapshotId,
+      elementId,
+      action,
+      ...names.toSorted(),
+    ]),
+    schemaRevision: rules.ruleVersion,
+  }
+}
 
 interface ChannelOptions {
   owner: Call
@@ -138,9 +213,12 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
       dispose: close,
     }
     adopted = connection
+    const resolveAction = (op: CuaOperation<'performAction'>, abort: AbortSignal) =>
+      bindAction(op, provider, target, connection, bound, revision(), abort)
     return {
       owner,
       connection,
+      resolveAction,
       lease: active,
       ...(conn.feedback ? { feedback: conn.feedback.bind(conn) } : {}),
       close,
@@ -164,12 +242,17 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
         )
           throw Error('INVALID_REQUEST')
         const grantRevision = revision()
+        const binding =
+          op.method === 'performAction' && target.platform === 'darwin'
+            ? await resolveAction(op, abort)
+            : undefined
         return dispatchMethod(
           connection,
           lease,
           op,
           {
             ...(destination ? { destination } : {}),
+            ...binding,
             toolUseId,
             grantRevision,
             cancelEpoch: lease.epoch,

@@ -230,6 +230,13 @@ export async function dispatch(
         permit: commit.permit,
         ...(destination ? { destination } : {}),
         ...(stateBytes === undefined ? {} : { stateBytes }),
+        ...(op.method === 'performAction' &&
+          !destination &&
+          ready.kind === 'write' &&
+          ready.subject.actionBinding && {
+            actionRef: ready.subject.actionBinding.actionRef,
+            schemaRevision: ready.subject.actionBinding.schemaRevision,
+          }),
         ...(op.method === 'show' &&
         !('windowId' in op.params) &&
         p.facts.allowReopen === true &&

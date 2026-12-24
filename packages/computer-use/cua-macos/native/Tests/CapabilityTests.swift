@@ -5,15 +5,15 @@ import XCTest
 @testable import CUAFeatures
 
 func signedCall(_ method: String, _ params: Object, operation: String = ref(),
-  lease: String = "lab", epoch: Int = 1, tool: String = "read-1") throws -> MethodCall {
-  let key = SymmetricKey(size: .bits256)
-  let bytes = try JSONSerialization.data(withJSONObject: ["method": method, "params": params] as Object)
-  let fields = ["agh-method-v2", "client", "test", lease, operation, tool, "1", String(epoch), sha(bytes)]
-  let mac = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
-  return try MethodCall([
-    "request": String(decoding: bytes, as: UTF8.self), "grantRevision": 1, "cancelEpoch": epoch,
-    "operationId": operation, "toolUseId": tool, "permit": Data(mac).base64EncodedString(),
-  ], connection: "test", lease: lease, key: key)
+  lease: String = "lab", epoch: Int = 1, tool: String = "read-1", names: [String]? = nil) throws -> MethodCall {
+  var binding: Object = [:]
+  if method == "performAction" {
+    let current = try names ?? [params.string("action")]
+    binding["actionRef"] = try MethodCall.actionReference(lease: lease, params: params, names: current)
+    binding["schemaRevision"] = "macos-ax-1"
+  }
+  return try signedPayload(method, params, binding: binding,
+    operation: operation, lease: lease, epoch: epoch, tool: tool)
 }
 
 extension Desktop {
@@ -60,6 +60,86 @@ final class CapabilityTests: XCTestCase {
       let frame: Object = ["kind": "request", "header": h, "payload": Object()]
       XCTAssertThrowsError(try Wire.request(JSONSerialization.data(withJSONObject: frame), 1))
     }
+  }
+
+  func testActionReferenceMatchesTypeScriptAndRequiresExactLiveMembership() throws {
+    let params: Object = [
+      "appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e", "action": "AXPress",
+    ]
+    let names = ["AXPress", "AXPick"]
+    let expected = "2a4fc68b351eda226a63d537d532e67ffa63ccc362c6016a6effd2dee956798f"
+    let call = try signedCall("performAction", params, lease: "lease", names: names)
+    XCTAssertEqual(call.actionRef, expected)
+    XCTAssertEqual(call.schemaRevision, "macos-ax-1")
+    XCTAssertEqual(try MethodCall.actionReference(lease: "lease", params: params, names: names.reversed()), expected)
+    XCTAssertNotEqual(try MethodCall.actionReference(lease: "other", params: params, names: names), expected)
+    for key in ["appHandle", "windowId", "snapshotId", "elementId", "action"] {
+      var changed = params
+      changed[key] = key == "action" ? "AXPick" : "other"
+      XCTAssertNotEqual(try MethodCall.actionReference(lease: "lease", params: changed, names: names), expected)
+    }
+    XCTAssertNotEqual(try MethodCall.actionReference(lease: "lease", params: params, names: names + ["Extra"]), expected)
+    for invalid in [[], ["AXPick"], ["axpress"], names + [""], names + ["AXPick"], names + ["AX预览"]] {
+      XCTAssertThrowsError(try MethodCall.actionReference(lease: "lease", params: params, names: invalid))
+    }
+    var noWindow = params
+    noWindow.removeValue(forKey: "windowId")
+    XCTAssertEqual(try signedCall("performAction", noWindow, lease: "lease").actionRef,
+      "aec5887c373a355f5727b0f4e4b8af2d56fa554087d5b868f01dd818d047b116")
+    noWindow["windowId"] = NSNull()
+    XCTAssertThrowsError(try MethodCall.actionReference(lease: "lease", params: noWindow, names: names))
+    let unicode: Object = [
+      "appHandle": "app/示例", "windowId": "w1", "snapshotId": "s1", "elementId": "e1", "action": "VendorPreview",
+    ]
+    XCTAssertEqual(try MethodCall.actionReference(lease: "lease/1", params: unicode,
+      names: ["VendorPreview", "AXPress", "AXPick"]),
+      "7530b8f75126ac9491535f8abd5b062eb8ba66adeaf6d1c1c59c07f9c766f2d1")
+  }
+
+  func testOnlyClientPerformActionRequiresBothSignedBindingFields() throws {
+    let params: Object = [
+      "appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e", "action": "AXPress",
+    ]
+    let ref = "2a4fc68b351eda226a63d537d532e67ffa63ccc362c6016a6effd2dee956798f"
+    let revision = "macos-ax-1"
+    let binding: Object = ["actionRef": ref, "schemaRevision": revision]
+    func call(
+      _ extra: Object, signed: [String]? = nil, destination: String? = nil, method: String = "performAction"
+    ) throws -> MethodCall {
+      let input = method == "getActionSchema" ? ["action": "AXPress"] : params
+      return try signedPayload(method, input, binding: extra, signed: signed, destination: destination)
+    }
+    XCTAssertNoThrow(try call(binding))
+    XCTAssertThrowsError(try call([:]))
+    XCTAssertThrowsError(try call(["actionRef": ref]))
+    XCTAssertThrowsError(try call(["schemaRevision": revision]))
+    XCTAssertThrowsError(try call(binding, signed: []))
+    XCTAssertThrowsError(try call(binding, signed: ["schemaRevision", revision, "actionRef", ref]))
+    XCTAssertThrowsError(try call(binding, signed: ["actionRef", ref, "schemaRevision", "macos-ax-2"]))
+    XCTAssertThrowsError(try call(binding, signed: ["actionRef", String(repeating: "0", count: 64),
+      "schemaRevision", revision]))
+    for invalid: Any in [ref.uppercased(), String(ref.dropLast()), ref + "0", String(repeating: "g", count: 64),
+      NSNull(), 0] {
+      XCTAssertThrowsError(try call(["actionRef": invalid, "schemaRevision": revision]))
+    }
+    for invalid: Any in ["macos-ax-2", "macos-ax-1 ", "MACOS-AX-1", NSNull(), 1] {
+      XCTAssertThrowsError(try call(["actionRef": ref, "schemaRevision": invalid]))
+    }
+    let sample = try call([:], destination: "sample")
+    XCTAssertTrue(sample.sample)
+    XCTAssertNil(sample.actionRef)
+    XCTAssertNil(sample.schemaRevision)
+    XCTAssertThrowsError(try call(binding, destination: "sample"))
+    XCTAssertThrowsError(try call(["actionRef": ref], destination: "sample"))
+    XCTAssertThrowsError(try call(["schemaRevision": revision], destination: "sample"))
+    XCTAssertNil(try call([:], method: "getActionSchema").actionRef)
+    XCTAssertThrowsError(try call(binding, method: "getActionSchema"))
+    XCTAssertThrowsError(try call(["actionRef": ref], method: "getActionSchema"))
+    XCTAssertThrowsError(try call(["schemaRevision": revision], method: "getActionSchema"))
+    let screenshot: Object = ["appHandle": "a", "windowId": "w"]
+    XCTAssertTrue(try signedPayload("screenshot", screenshot, binding: [:], destination: "history").history)
+    XCTAssertThrowsError(try signedPayload("screenshot", screenshot, binding: binding, destination: "history"))
+    XCTAssertThrowsError(try signedCall("performAction", params.merging(binding) { $1 }))
   }
 
   func testReopenRequiresAnExplicitSignedAppShow() throws {
@@ -116,4 +196,28 @@ final class CapabilityTests: XCTestCase {
     XCTAssertThrowsError(try read(4096, signed: 4096, method: "screenshot"))
     XCTAssertThrowsError(try read(4096, signed: 4096, sample: true))
   }
+}
+
+// Sign the wire fields independently of the parser, including malformed test inputs.
+private func signedPayload(
+  _ method: String, _ params: Object, binding: Object, signed: [String]? = nil, destination: String? = nil,
+  operation: String = ref(), lease: String = "lease", epoch: Int = 1, tool: String = "read-1"
+) throws -> MethodCall {
+  let key = SymmetricKey(size: .bits256)
+  let bytes = try JSONSerialization.data(withJSONObject: ["method": method, "params": params] as Object)
+  var fields = ["agh-method-v2", destination ?? "client", "test", lease, operation, tool, "1", String(epoch), sha(bytes)]
+  if let signed {
+    fields += signed
+  } else {
+    for name in ["actionRef", "schemaRevision"] {
+      if let value = binding[name] as? String { fields += [name, value] }
+    }
+  }
+  let mac = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+  var payload: Object = [
+    "request": String(decoding: bytes, as: UTF8.self), "grantRevision": 1, "cancelEpoch": epoch,
+    "operationId": operation, "toolUseId": tool, "permit": Data(mac).base64EncodedString(),
+  ]
+  payload["destination"] = destination
+  return try MethodCall(payload.merging(binding) { $1 }, connection: "test", lease: lease, key: key)
 }

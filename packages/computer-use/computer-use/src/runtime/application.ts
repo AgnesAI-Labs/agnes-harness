@@ -93,6 +93,7 @@ export function applicationMethods(context: Application): MethodDevice {
     selected: !!candidate,
     signedLaunch: !!approval && !!candidate,
     ...(approval && candidate && { presentEdit: approval.releasePresenter }),
+    ...(channel && { resolveAction: channel.resolveAction }),
     epoch: owner.cancelEpoch,
     revision,
     current,

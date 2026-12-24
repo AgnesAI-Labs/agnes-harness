@@ -38,6 +38,7 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
     revision: () => live.revision,
     current: () => live.current,
     authorize: async () => {},
+    resolveAction: async () => ({ actionRef: 'a'.repeat(64), schemaRevision: 'macos-ax-1' }),
     async invoke(op, id, operationId, abort, send) {
       return send ? send() : invoke(op, id, operationId, abort)
     },

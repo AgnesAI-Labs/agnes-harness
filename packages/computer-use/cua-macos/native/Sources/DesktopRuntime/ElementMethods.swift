@@ -1,6 +1,15 @@
 import AppKit
 
 extension MethodCall {
+  // The signature covers the exact request, rule revision, operation and lease.
+  // A successful schema lookup or a remembered list is never an execution grant.
+  func boundAction(lease: String, catalog: AXActionCatalog) throws -> AXActionCatalog.Entry {
+    guard kind == .performAction, !sample, let actionRef, schemaRevision != nil,
+      try Self.actionReference(lease: lease, params: params, names: catalog.names) == actionRef
+    else { throw Refusal.stale }
+    return try catalog.resolve(params.string("action"), argument: params["argument"])
+  }
+
   // An incomplete tree can prove either an explicit element or the focused
   // AX insertion point. It cannot authorize a generic keyboard or paste route.
   func targetsPartialElement(_ id: String, focused: Bool, axInsertion: Bool) -> Bool {
@@ -20,6 +29,8 @@ extension Desktop {
     let method = input.call.kind
     let p = input.call.params
     let action = input.call.operation
+    let binding = try method == .performAction
+      ? input.call.boundAction(lease: input.lease, catalog: AXCatalog.live(el)) : nil
     let verify = {
       if obs.requiresCreatedEditor {
         guard self.needsCreatedEditor, [.typeText, .setValue, .paste].contains(method),
@@ -38,16 +49,45 @@ extension Desktop {
       }
       try obs.checkTreePath(el)
       try el.validate(editing: el.text != nil)
+      if let binding {
+        guard try input.call.boundAction(lease: input.lease, catalog: AXCatalog.live(el)) == binding
+        else { throw Refusal.stale }
+      }
       try input.beforeSend()
     }
     // Resolve the receiver and arguments before entering the dispatch fence.
     // Once a mechanism was selected, a failed send is never retried by another.
     let perform: () throws -> Bool
     switch method {
-    case .performAction, .invoke, .click:
-      guard let command = el.catalog.command, p["argument"] == nil,
-        method == .performAction
-          ? p["action"] as? String == command.name : command.mechanism == kAXPressAction
+    case .performAction:
+      guard let binding else { throw Refusal.forbidden }
+      switch binding.route {
+      case .known:
+        guard let command = el.catalog.command, binding.name == command.name else { throw Refusal.forbidden }
+        perform = { try el.executeCommand(command, beforeSend: verify) }
+      case .attribute(_, kAXValueAttribute):
+        // Text replacement needs the independent body review used by setValue.
+        guard let value = p["argument"], !(value is String), el.catalog.setting != nil
+        else { throw Refusal.forbidden }
+        perform = { try el.setScalar(["value": value], beforeSend: verify) }
+      case .attribute(_, kAXExpandedAttribute):
+        guard let command = el.catalog.command, command.attribute == kAXExpandedAttribute,
+          let expanded = p["argument"] as? Bool, expanded != command.before else { throw Refusal.forbidden }
+        perform = { try el.executeCommand(command, beforeSend: verify) }
+      case .attribute(_, kAXSelectedTextRangeAttribute):
+        guard let expected = el.value, el.selectable else { throw Refusal.forbidden }
+        let fields = try p.object("argument")
+        let raw = try CFRange(location: fields.number("location"), length: fields.number("length"))
+        let range = try TextWrite.range(raw, in: expected)
+        perform = {
+          try el.control.select(expected: expected, range: range, beforeSend: verify)
+          return true
+        }
+      default:
+        throw Refusal.forbidden
+      }
+    case .invoke, .click:
+      guard let command = el.catalog.command, command.mechanism == kAXPressAction
       else { throw Refusal.forbidden }
       perform = { try el.executeCommand(command, beforeSend: verify) }
     case .setValue:

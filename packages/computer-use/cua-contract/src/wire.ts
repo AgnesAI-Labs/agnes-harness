@@ -150,7 +150,13 @@ const requests: Record<Method, Rule> = {
       operationId: ref,
       permit: ref,
     },
-    { destination: one('history', 'sample'), stateBytes: int(1, 1_048_576), allowReopen: bool },
+    {
+      destination: one('history', 'sample'),
+      stateBytes: int(1, 1_048_576),
+      allowReopen: bool,
+      actionRef: hex,
+      schemaRevision: ref,
+    },
   ),
   cancel: interrupt,
   revoke: interrupt,
@@ -237,11 +243,23 @@ export function assertWireFrame(
           ? x.payload.role === role
           : x.header.seq === 2 && Object.hasOwn(x.payload, 'proof'),
       )
-    if (method === 'operate' && (x.payload.stateBytes !== undefined || x.payload.allowReopen !== undefined)) {
+    if (
+      method === 'operate' &&
+      (x.payload.stateBytes !== undefined ||
+        x.payload.allowReopen !== undefined ||
+        x.payload.actionRef !== undefined ||
+        x.payload.schemaRevision !== undefined)
+    ) {
       requireWire(x.payload.destination === undefined && typeof x.payload.request === 'string')
       const request = parseJson(Buffer.from(x.payload.request))
       requireWire(object(request))
       if (x.payload.stateBytes !== undefined) requireWire(request.method === 'getState')
+      if (x.payload.actionRef !== undefined || x.payload.schemaRevision !== undefined)
+        requireWire(
+          request.method === 'performAction' &&
+            x.payload.actionRef !== undefined &&
+            x.payload.schemaRevision !== undefined,
+        )
       if (x.payload.allowReopen !== undefined)
         requireWire(
           x.payload.allowReopen === true &&

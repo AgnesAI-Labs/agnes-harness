@@ -394,9 +394,10 @@ final class EditLabTests: XCTestCase {
     let forged = try signedCall("getActionSchema", ["action": "AXWindow.AXUnknown.Set"])
     XCTAssertThrowsError(try desktop.operate(forged, lease: "lab", deadline: .now + .seconds(3), check: {}))
     params["action"] = name
-    try desktop.perform("performAction", params)
+    let write = try signedCall("performAction", params, names: actions)
+    _ = try desktop.operate(write, lease: "lab", deadline: .now + .seconds(3), check: {})
     XCTAssertNoThrow(try desktop.operate(schema, lease: "lab", deadline: .now + .seconds(3), check: {}))
-    XCTAssertThrowsError(try desktop.perform("performAction", params))
+    XCTAssertThrowsError(try desktop.operate(write, lease: "lab", deadline: .now + .seconds(3), check: {}))
     let delta = try desktop.perform("wait", ["windowId": original.target, "after": original.id, "timeoutMs": 1500])
     XCTAssertEqual(delta["changed"] as? Bool, true)
     let next = try capture("Target")

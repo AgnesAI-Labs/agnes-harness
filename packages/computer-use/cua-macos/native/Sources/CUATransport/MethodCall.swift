@@ -12,10 +12,25 @@ package struct MethodCall {
   package let history, sample: Bool
   package let stateBytes: Int?
   package let allowReopen: Bool
+  package let actionRef: String?
+  package let schemaRevision: String?
+
+  // Match cua/channel.ts. The execution boundary supplies the live names
+  // again, independently of the signed reference carried by the client.
+  package static func actionReference(lease: String, params: Object, names: [String]) throws -> String {
+    let action = try params.string("action")
+    guard names.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { $0 < 128 } }),
+      Set(names).count == names.count, names.contains(where: { $0.utf8.elementsEqual(action.utf8) })
+    else { throw Refusal.forbidden }
+    let window = try params["windowId"] == nil ? "" : params.string("windowId")
+    let target = try [lease, params.string("appHandle"), window, params.string("snapshotId"),
+      params.string("elementId"), action]
+    return try sha(JSONSerialization.data(withJSONObject: target + names.sorted(), options: .withoutEscapingSlashes))
+  }
 
   package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
     try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
-      ["destination", "stateBytes", "allowReopen"])
+      ["destination", "stateBytes", "allowReopen", "actionRef", "schemaRevision"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
     history = destination == "history"
     sample = destination == "sample"
@@ -45,6 +60,18 @@ package struct MethodCall {
       else { throw Refusal.forbidden }
       fields += ["allowReopen", "true"]
     }
+    if payload["actionRef"] != nil || payload["schemaRevision"] != nil {
+      let reference = try payload.string("actionRef")
+      let revision = try payload.string("schemaRevision")
+      guard destination == "client", reference.wholeMatch(of: #/[0-9a-f]{64}/#) != nil,
+        revision == "macos-ax-1" else { throw Refusal.forbidden }
+      fields += ["actionRef", reference, "schemaRevision", revision]
+      actionRef = reference
+      schemaRevision = revision
+    } else {
+      actionRef = nil
+      schemaRevision = nil
+    }
     try demand(
       HMAC<SHA256>.isValidAuthenticationCode(
         permit,
@@ -57,6 +84,7 @@ package struct MethodCall {
     try demand(!history || kind == .screenshot)
     try demand(stateBytes == nil || kind == .getState)
     try demand(!allowReopen || (kind == .show && params["windowId"] == nil))
+    try demand((actionRef != nil) == (destination == "client" && kind == .performAction))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     self.kind = kind
   }

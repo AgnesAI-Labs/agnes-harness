@@ -92,6 +92,39 @@ it('keeps a scoped show separate from one human decision to reopen an applicatio
   }
 })
 
+it.each(['step', 'app'] as const)(
+  'reviews an explicit AX selection as selectText in %s mode',
+  async (mode) => {
+    const { prepare, review, invoke } = session(mode)
+    try {
+      const direct = await prepare('selectText', { ...element, text: 'hello' })
+      const approval = mode === 'step' ? 'human_once' : 'covered'
+      expect(direct.ready).toMatchObject({
+        kind: 'write',
+        approval,
+        summary: expect.stringMatching(/L4.*selectText/),
+      })
+      const request = await prepare('performAction', {
+        ...element,
+        action: 'AXTextArea.AXSelectedTextRange.Set',
+        argument: { location: 2, length: 3 },
+      })
+      expect(request.ready).toMatchObject({
+        kind: 'write',
+        approval,
+        summary: expect.stringMatching(/L4.*selectText.*performAction/),
+      })
+      if (mode === 'step') await expect(request.issue({ decisionId: undefined })).rejects.toThrow()
+      expect(invoke).not.toHaveBeenCalled()
+      await expect(request.run()).resolves.toEqual({ dispatched: true })
+      await expect(request.run()).rejects.toThrow()
+      expect(invoke).toHaveBeenCalledOnce()
+    } finally {
+      await review.close()
+    }
+  },
+)
+
 it('reviews the foreground condition and the same close effect for commands and window actions', async () => {
   const { prepare, invoke, review, live } = session('app')
   try {

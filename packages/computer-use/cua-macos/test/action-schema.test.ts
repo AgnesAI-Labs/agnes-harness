@@ -7,6 +7,33 @@ const vectors: { action: string; kind: string }[] = JSON.parse(
   readFileSync(new URL('./action-schema.json', import.meta.url), 'utf8'),
 )
 
+it('checks the requested argument against the same static schema before consulting the element', () => {
+  const catalog = createProvider().actionCatalog('trusted-build')
+  const accepts = (name: string, value: unknown) => catalog.acceptsArgument?.(name, value)
+  expect(accepts('AXPress', null)).toBe(false)
+  expect(accepts('AXUnknown', false)).toBe(false)
+  expect(accepts('AXCheckBox.AXValue.Set', true)).toBe(true)
+  expect(accepts('AXCheckBox.AXValue.Set', 1)).toBe(false)
+  expect(accepts('AXSlider.AXValue.Set', 1.5)).toBe(true)
+  expect(accepts('AXSlider.AXValue.Set', Infinity)).toBe(false)
+  expect(accepts('AXTextArea.AXValue.Set', 'text')).toBe(true)
+  expect(accepts('AXWindow.AXPosition.Set', { x: -1, y: 65535 })).toBe(true)
+  expect(accepts('AXWindow.AXPosition.Set', { x: 0, y: 65536 })).toBe(false)
+  expect(accepts('AXWindow.AXSize.Set', { width: 0, height: 1 })).toBe(false)
+  const range = 'AXTextArea.AXSelectedTextRange.Set'
+  expect(accepts(range, { location: 2, length: 0 })).toBe(true)
+  for (const value of [
+    null,
+    [],
+    {},
+    { location: 0 },
+    { location: 1.5, length: 0 },
+    { location: -1, length: 1 },
+    { location: 1, length: 1, extra: true },
+  ])
+    expect(accepts(range, value)).toBe(false)
+})
+
 it.each(vectors)(
   'looks up the exact Mac name $action as $kind without a native connection',
   ({ action, kind }) => {

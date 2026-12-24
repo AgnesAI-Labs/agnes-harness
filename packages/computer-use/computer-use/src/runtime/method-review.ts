@@ -8,7 +8,7 @@ import {
   operationKind,
   snapshotOperation,
 } from '@agnes/cua/protocol'
-import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
+import type { ActionBinding, Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { readOptions } from '../read-options.js'
 import type { desktopApproval } from './desktop-approval.js'
@@ -54,6 +54,7 @@ export interface MethodDevice {
   current(): boolean
   label: string
   authorize(op: CuaOperation, id: ActionReviewCall, signal: AbortSignal): Promise<void>
+  resolveAction?(op: CuaOperation<'performAction'>, signal: AbortSignal): Promise<ActionBinding>
   invoke(
     op: CuaOperation,
     id: ActionReviewCall,

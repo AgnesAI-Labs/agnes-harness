@@ -26,6 +26,8 @@ export interface ActionCatalog {
   readonly providerBuild: string
   readonly ruleVersion: string
   lookup(action: string): CuaResult<'getActionSchema'> | undefined
+  /** Required to execute a parameterized action. The native side still checks the live value range. */
+  acceptsArgument?(action: string, value: unknown): boolean
 }
 
 export function trustedRules(

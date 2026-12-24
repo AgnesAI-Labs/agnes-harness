@@ -86,7 +86,27 @@ describe('native IPC v2', () => {
       allowReopen: true,
     }
     assertWireFrame({ ...request, payload: reopen }, 'operate')
+    const action = {
+      ...request.payload,
+      request: JSON.stringify({
+        method: 'performAction',
+        params: { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e', action: 'AXPress' },
+      }),
+      actionRef: 'a'.repeat(64),
+      schemaRevision: 'macos-ax-1',
+    }
+    assertWireFrame({ ...request, payload: action }, 'operate')
+    const { schemaRevision: _revision, ...missingRevision } = action
+    const { actionRef: _ref, ...missingRef } = action
     for (const payload of [
+      missingRevision,
+      missingRef,
+      { ...action, actionRef: '0'.repeat(63) },
+      { ...action, schemaRevision: '' },
+      { ...action, destination: 'sample' },
+      { ...action, request: page.request },
+      { ...action, request: reopen.request },
+      { ...action, stateBytes: 256 },
       { ...reopen, allowReopen: false },
       { ...reopen, destination: 'sample' },
       { ...reopen, request: JSON.stringify({ method: 'show', params: { appHandle: 'app', windowId: 'w' } }) },
