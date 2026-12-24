@@ -9,11 +9,38 @@ struct Frame {
   let width, height: Int
   let regions: [CGRect]
   let thumbnail: ObservationThumbnail?
+
+  // The image came from a desktop-independent filter. Recheck its binding
+  // at delivery without applying the foreground pointer hit-test policy.
+  func checkDelivery(id: CGWindowID?, bounds: CGRect, current: Bool,
+    now: ContinuousClock.Instant = .now) throws
+  {
+    guard window != kCGNullWindowID, window == id, self.bounds == bounds, current,
+      captured <= now, now < captured + .seconds(3) else { throw Refusal.stale }
+  }
 }
 
 enum CaptureSource {
   case sample(reveal: CGRect)
   case authorized(WindowIdentity, PixelInspection)
+
+  static func select<Window>(_ windows: [Window], id: CGWindowID, pid: pid_t,
+    identify: (Window) -> (CGWindowID, pid_t?)) throws -> Window
+  {
+    let matches = windows.filter { identify($0).0 == id }
+    guard id != kCGNullWindowID, matches.count == 1, let match = matches.first,
+      identify(match).1 == pid else { throw Refusal.ambiguous }
+    return match
+  }
+
+  func verify(check: () throws -> Void) throws {
+    if case .authorized(let identity, let inspection) = self {
+      try inspection.verify(PixelInspection(identity, check: check))
+      guard identity.screenCurrent else { throw Refusal.stale }
+    }
+    try check()
+    guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
+  }
 
   var reveals: [CGRect] {
     switch self {
@@ -31,30 +58,28 @@ extension WindowRef {
       true, onScreenWindowsOnly: false)
     try check()
     try validate()
-    guard let pos = ax.read(kAXPositionAttribute), CFGetTypeID(pos) == AXValueGetTypeID(),
-      let size = ax.read(kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID(),
-      let title = ax.read(kAXTitleAttribute) as? String
+    guard let bounds = ax.bounds, bounds.isFiniteRect
     else { throw Refusal.unavailable }
-    var bounds = CGRect.zero
-    guard AXValueGetValue(pos as! AXValue, .cgPoint, &bounds.origin),
-      AXValueGetValue(size as! AXValue, .cgSize, &bounds.size),
-      !bounds.isEmpty
-    else { throw Refusal.unavailable }
-    let candidates = content.windows.filter {
-      $0.owningApplication?.processID == owner.pid && $0.windowLayer == 0 && $0.frame == bounds
-        && $0.title == title
-    }
-    guard candidates.count == 1, let match = candidates.first, match.isOnScreen else {
-      throw Refusal.ambiguous
-    }
-    if case .authorized(let identity, _) = source {
-      guard match.owningApplication?.bundleIdentifier == owner.bundle,
-        CFEqual(identity.window.ax, ax), identity.rect == match.frame,
-        identity.title == match.title, identity.screenID == match.windowID,
-        match.windowID != kCGNullWindowID
+    let match: SCWindow
+    switch source {
+    case .authorized(let identity, _):
+      guard let id = identity.screenID, identity.window.binding == binding, identity.rect == bounds
       else { throw Refusal.stale }
-      try WindowLayer.requireVisible(id: match.windowID, pid: owner.pid, bounds: bounds)
+      match = try CaptureSource.select(content.windows, id: id, pid: owner.pid) {
+        ($0.windowID, $0.owningApplication?.processID)
+      }
+      guard match.owningApplication?.bundleIdentifier == owner.bundle else { throw Refusal.stale }
+    case .sample:
+      // The owned fixture has no desktop catalog binding.
+      let candidates = content.windows.filter {
+        $0.owningApplication?.processID == owner.pid && $0.windowLayer == 0 && $0.frame == bounds
+      }
+      guard candidates.count == 1, let only = candidates.first,
+        let title = ax.read(kAXTitleAttribute) as? String, title == only.title
+      else { throw Refusal.ambiguous }
+      match = only
     }
+    guard match.windowLayer == 0, match.frame == bounds, match.isOnScreen else { throw Refusal.stale }
     try check()
     return match
   }
@@ -66,53 +91,52 @@ extension WindowRef {
     -> Frame
   {
     guard (8...1456).contains(maxEdge) else { throw Refusal.forbidden }
+    guard #available(macOS 14.2, *) else { throw Refusal.unavailable }
     let source = try await resolve(policy, check: check)
     // The independent-window filter includes only this exact source. Never
     // depend on NSWindow.sharingType or switch to a display crop.
     guard source.windowID != kCGNullWindowID, source.windowID != VisualCoordinator.shared.panelID,
       owner.pid != getpid() else { throw Refusal.forbidden }
     let filter = SCContentFilter(desktopIndependentWindow: source)
-    let bounds = source.frame
-    guard bounds.isFiniteRect, !bounds.isEmpty, filter.pointPixelScale.isFinite,
-      filter.pointPixelScale > 0, filter.contentRect.size == bounds.size
-    else { throw Refusal.unavailable }
-    let scale = min(
-      CGFloat(filter.pointPixelScale), CGFloat(maxEdge) / max(bounds.width, bounds.height))
+    let surface = CaptureSurface(window: source.windowID, bounds: source.frame,
+      content: filter.contentRect, scale: CGFloat(filter.pointPixelScale))
+    let geometry = try surface.geometry(maxEdge: maxEdge)
     let config = SCStreamConfiguration()
-    config.width = Int(bounds.width * scale)
-    config.height = Int(bounds.height * scale)
-    guard config.width > 0, config.height > 0 else { throw Refusal.unavailable }
+    config.width = geometry.width
+    config.height = geometry.height
     config.showsCursor = false
     config.capturesAudio = false
+    config.includeChildWindows = false
     config.ignoreShadowsSingleWindow = true
-    if case .authorized(let identity, let inspection) = policy {
-      try inspection.verify(PixelInspection(identity, check: check))
-      try WindowLayer.requireVisible(id: source.windowID, pid: owner.pid, bounds: bounds)
-    }
+    config.ignoreGlobalClipSingleWindow = false
+    try policy.verify(check: check)
     try Task.checkCancellation()
     try check()
     let start = ContinuousClock.now
     let image = try await SCScreenshotManager.captureImage(
       contentFilter: filter, configuration: config)
-    try check()
-    let after = try await resolve(policy, check: check)
-    try Task.checkCancellation()
-    let latest = SCContentFilter(desktopIndependentWindow: after)
-    guard latest.pointPixelScale == filter.pointPixelScale,
-      latest.contentRect == filter.contentRect,
-      after.windowID == source.windowID, after.frame == bounds, after.title == source.title,
-      ContinuousClock.now < start + .seconds(3), image.width == config.width,
-      image.height == config.height,
-      hasContent(image)
-    else { throw Refusal.unavailable }
-    if case .authorized(let identity, let inspection) = policy {
-      try inspection.verify(PixelInspection(identity, check: check))
-      try WindowLayer.requireVisible(id: source.windowID, pid: owner.pid, bounds: bounds)
+    func live() throws {
+      try check()
+      guard ContinuousClock.now < start + .seconds(3) else { throw Refusal.stale }
     }
-    try check()
-    return try Frame.encode(
-      image, window: source.windowID, bounds: bounds, captured: start, reveals: policy.reveals,
-      numbered: numbered, thumbnail: thumbnail, maxBytes: maxBytes, check: check)
+    func revalidate() async throws {
+      let after = try await resolve(policy, check: live)
+      let latest = SCContentFilter(desktopIndependentWindow: after)
+      try surface.verify(CaptureSurface(window: after.windowID, bounds: after.frame,
+        content: latest.contentRect, scale: CGFloat(latest.pointPixelScale)),
+        geometry: geometry, width: image.width, height: image.height)
+      try policy.verify(check: live)
+    }
+    try live()
+    guard image.width == geometry.width, image.height == geometry.height, hasContent(image)
+    else { throw Refusal.unavailable }
+    try await revalidate()
+    let frame = try Frame.encode(
+      image, window: surface.window, bounds: geometry.bounds, captured: start, reveals: policy.reveals,
+      numbered: numbered, thumbnail: thumbnail, maxBytes: maxBytes, check: live)
+    try await revalidate()
+    try live()
+    return frame
   }
 }
 
@@ -126,6 +150,9 @@ extension Frame {
     guard originalEdge <= 1456, (1...(4 * 1024 * 1024)).contains(maxBytes) else {
       throw Refusal.forbidden
     }
+    guard window != kCGNullWindowID,
+      FrameGeometry(bounds: bounds, width: image.width, height: image.height).validSource
+    else { throw Refusal.unavailable }
     func validate() throws {
       try Task.checkCancellation()
       try check()
@@ -142,6 +169,7 @@ extension Frame {
       guard min(width, height) >= 8 else { throw Refusal.unavailable }
       let geometry = FrameGeometry(bounds: bounds, width: width, height: height)
       let regions = try reveals.map { try geometry.pixels($0, inset: 2) }
+      try geometry.validateRegions(regions)
       let frame: Frame? = try autoreleasepool {
         let masked = try maskedWindow(image, geometry: geometry, regions: regions)
         let safe = numbered ? try numberedWindow(masked, geometry: geometry, boxes: regions) : masked
@@ -213,7 +241,7 @@ final class CaptureGate {
       guard DispatchTime.now() < end else { throw Refusal.unavailable }
     }
     try check()
-    guard let result = box.result else { throw Refusal.unavailable }
+    guard DispatchTime.now() < end, let result = box.result else { throw Refusal.unavailable }
     return try result.get()
   }
 }

@@ -59,7 +59,7 @@ extension Desktop {
       let (frame, _) = try screenshotFrame(identity, nodes: [], maxEdge: 320, check: check)
       try check()
       try identity.check()
-      try WindowLayer.requireVisible(id: frame.window, pid: process.pid, bounds: identity.rect)
+      try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.screenCurrent)
       return frame.result(target)
     }
     // A failed recapture must not leave the previous write reference usable.
@@ -156,7 +156,7 @@ extension Desktop {
     if let frame {
       try demand(frame.captured + .seconds(3) > .now)
       if !ownedSample {
-        try WindowLayer.requireVisible(id: frame.window, pid: process.pid, bounds: identity.rect)
+        try frame.checkDelivery(id: identity.screenID, bounds: identity.rect, current: identity.screenCurrent)
       }
     }
     if let focus = observation.visual?.focus {

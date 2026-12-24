@@ -1,15 +1,63 @@
 import AppKit
 import CoreText
 
+// Freeze the filter values before awaiting the system callback. A scale
+// change can leave the requested integer image dimensions unchanged.
+struct CaptureSurface: Equatable {
+  let window: CGWindowID
+  let bounds, content: CGRect
+  let scale: CGFloat
+
+  func geometry(maxEdge: Int) throws -> FrameGeometry {
+    guard window != kCGNullWindowID, (8...1456).contains(maxEdge),
+      bounds.isFiniteRect, !bounds.isEmpty, content.isFiniteRect, content.size == bounds.size,
+      scale.isFinite, scale > 0 else { throw Refusal.unavailable }
+    let factor = min(scale, CGFloat(maxEdge) / max(bounds.width, bounds.height))
+    guard let width = Int(exactly: floor(bounds.width * factor)),
+      let height = Int(exactly: floor(bounds.height * factor)) else { throw Refusal.unavailable }
+    let result = FrameGeometry(bounds: bounds, width: width, height: height)
+    guard result.validSource else { throw Refusal.unavailable }
+    return result
+  }
+
+  func verify(_ current: Self, geometry: FrameGeometry, width: Int, height: Int) throws {
+    guard current == self, geometry.bounds == bounds,
+      geometry.width == width, geometry.height == height else { throw Refusal.stale }
+  }
+}
+
 struct FrameGeometry {
   let bounds: CGRect
   let width, height: Int
+
+  // Both source axes are rounded down from one point-to-pixel scale.
+  // Validate before any subsequent PNG resizing introduces another rounding.
+  var validSource: Bool {
+    guard bounds.isFiniteRect, !bounds.isEmpty, bounds.maxX.isFinite, bounds.maxY.isFinite,
+      (8...1456).contains(width), (8...1456).contains(height)
+    else { return false }
+    let sx = CGFloat(width) / bounds.width
+    let sy = CGFloat(height) / bounds.height
+    return sx.isFinite && sy.isFinite
+      && max(sx, sy) < min(CGFloat(width + 1) / bounds.width, CGFloat(height + 1) / bounds.height)
+  }
+
+  func validateRegions(_ boxes: [CGRect]) throws {
+    let extent = CGRect(x: 0, y: 0, width: width, height: height)
+    guard !boxes.isEmpty else { throw Refusal.forbidden }
+    for (index, box) in boxes.enumerated() {
+      guard box.isFiniteRect, !box.isEmpty, extent.contains(box), box.integral == box,
+        !boxes[..<index].contains(where: { $0.intersects(box) })
+      else { throw Refusal.ambiguous }
+    }
+  }
 
   // AX and output coordinates start at the top left. Use the actual integer
   // dimensions on both axes, including after downsampling on a Retina display.
   func pixels(_ rect: CGRect, inset: CGFloat = 0) throws -> CGRect {
     guard bounds.isFiniteRect, !bounds.isEmpty, rect.isFiniteRect, !rect.isEmpty,
-      bounds.contains(rect), (1...1456).contains(width), (1...1456).contains(height)
+      bounds.contains(rect), (1...1456).contains(width), (1...1456).contains(height),
+      inset.isFinite, inset >= 0, inset.rounded() == inset
     else { throw Refusal.forbidden }
     let sx = CGFloat(width) / bounds.width
     let sy = CGFloat(height) / bounds.height
@@ -17,7 +65,8 @@ struct FrameGeometry {
     let y = ceil((rect.minY - bounds.minY) * sy) + inset
     let right = floor((rect.maxX - bounds.minX) * sx) - inset
     let bottom = floor((rect.maxY - bounds.minY) * sy) - inset
-    guard right > x, bottom > y else { throw Refusal.unavailable }
+    guard x >= 0, y >= 0, right <= CGFloat(width), bottom <= CGFloat(height),
+      right > x, bottom > y else { throw Refusal.unavailable }
     return CGRect(x: x, y: y, width: right - x, height: bottom - y)
   }
 
@@ -62,7 +111,10 @@ struct FrameBinding {
 // Draw opaque numbers only on the model copy. A small or clipped label
 // invalidates fusion instead of shifting the number to a different control.
 func numberedWindow(_ image: CGImage, geometry: FrameGeometry, boxes: [CGRect]) throws -> CGImage {
-  guard !boxes.isEmpty, boxes.count <= 200,
+  guard image.width == geometry.width, image.height == geometry.height, boxes.count <= 200
+  else { throw Refusal.unavailable }
+  try geometry.validateRegions(boxes)
+  guard
     let canvas = CGContext(
       data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -88,11 +140,26 @@ func numberedWindow(_ image: CGImage, geometry: FrameGeometry, boxes: [CGRect]) 
   return numbered
 }
 
+extension WindowLayer {
+  static func canCapture(_ layers: [Self], pid: pid_t, bounds: CGRect, id: CGWindowID,
+    space: WindowSpace, stageManager: Bool) -> Bool
+  {
+    // Occlusion affects pointer hit testing, not an independent window filter.
+    space.displayed(onScreen: true, stageManager: stageManager)
+      && visibility(layers, pid: pid, bounds: bounds, id: id) != .unknown
+  }
+}
+
 extension WindowIdentity {
   var screenCurrent: Bool {
-    guard let screenID, let layers = try? WindowLayer.current() else { return false }
-    return WindowLayer.visibility(layers, pid: window.owner.pid, bounds: rect, id: screenID)
-      != .unknown
+    guard let screenID, catalogID == screenID,
+      window.binding.number == nil || window.binding.number == screenID,
+      let pointerDisplay, pointerDisplay == PointerDisplay(rect),
+      let app = try? window.owner.validate(), !app.isHidden,
+      let layers = try? WindowLayer.current(includingOffscreenFor: window.owner.pid)
+    else { return false }
+    return WindowLayer.canCapture(layers, pid: window.owner.pid, bounds: rect, id: screenID,
+      space: WindowSpace.read(screenID), stageManager: WindowSpace.stageManager)
   }
 }
 

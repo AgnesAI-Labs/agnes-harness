@@ -16,7 +16,18 @@ final class FrameTests: XCTestCase {
     XCTAssertFalse(hasContent(try XCTUnwrap(context.makeImage())))
     context.setFillColor(gray: 1, alpha: 1)
     context.fill(CGRect(x: 2, y: 2, width: 8, height: 8))
-    XCTAssertTrue(hasContent(try XCTUnwrap(context.makeImage())))
+    let image = try XCTUnwrap(context.makeImage())
+    XCTAssertTrue(hasContent(image))
+    let bounds = CGRect(x: -12, y: 4, width: 32, height: 32)
+    func encode(_ rect: CGRect, _ id: CGWindowID, _ boxes: [CGRect]) throws -> Frame {
+      try Frame.encode(image, window: id, bounds: rect, captured: .now, reveals: boxes,
+        numbered: false, thumbnail: false, check: {})
+    }
+    XCTAssertNoThrow(try encode(bounds, 7, [bounds]))
+    XCTAssertThrowsError(try encode(bounds, kCGNullWindowID, [bounds]))
+    XCTAssertThrowsError(try encode(bounds, 7, [bounds, bounds]))
+    let stretched = CGRect(x: -12, y: 4, width: 64, height: 32)
+    XCTAssertThrowsError(try encode(stretched, 7, [stretched]))
   }
 }
 
@@ -27,6 +38,12 @@ extension FrameTests {
     for field in ["scopes", "readPixels", "publishModel", "historyScreenshots", "imageByteLimit"] {
       XCTAssertThrowsError(try signedCall("screenshot", params.merging([field: true]) { $1 }))
     }
+    XCTAssertThrowsError(try PixelAccess(authorizedDesktop: false, ownedSample: false))
+    var budget = PixelBudget()
+    let start = ContinuousClock.now
+    for _ in 0..<120 { XCTAssertNoThrow(try budget.reserve(now: start)) }
+    XCTAssertThrowsError(try budget.reserve(now: start + .seconds(3599)))
+    XCTAssertNoThrow(try budget.reserve(now: start + .seconds(3600)))
   }
 
   func testVisibilityRequiresOneExactOwnerAndAnUnobstructedWindow() throws {
@@ -49,6 +66,38 @@ extension FrameTests {
     XCTAssertFalse(visible([WindowLayer(id: 6, pid: 9, bounds: bounds, layer: 0, alpha: 1)]))
     XCTAssertFalse(visible([WindowLayer(id: 6, pid: 5, bounds: bounds, layer: 0, alpha: 0.9)]))
     XCTAssertFalse(visible([]))
+    func capture(_ layers: [WindowLayer], current: Bool? = true, ordered: Bool? = true,
+      stageManager: Bool = false) -> Bool
+    {
+      WindowLayer.canCapture(layers, pid: 5, bounds: bounds, id: 6,
+        space: WindowSpace(current: current, orderedIn: ordered), stageManager: stageManager)
+    }
+    XCTAssertTrue(capture([target]))
+    XCTAssertTrue(capture([covered, target]))
+    let frame = Frame(window: 6, bounds: bounds, captured: .now, png: Data(),
+      width: 400, height: 300, regions: [bounds], thumbnail: nil)
+    XCTAssertNoThrow(try frame.checkDelivery(id: 6, bounds: bounds, current: capture([covered, target])))
+    XCTAssertThrowsError(try frame.checkDelivery(id: 7, bounds: bounds, current: true))
+    XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: other.bounds, current: true))
+    XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: capture([conflict, target])))
+    XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: true,
+      now: frame.captured + .seconds(3)))
+    for percent in [10, 50, 90, 100] {
+      let overlay = WindowLayer(id: 9, pid: 10, bounds: CGRect(x: -600, y: 10,
+        width: 4 * percent, height: 300), layer: 0, alpha: 1)
+      XCTAssertTrue(capture([overlay, target]))
+      XCTAssertFalse(visible([overlay, target]))
+    }
+    XCTAssertFalse(capture([conflict, target]))
+    XCTAssertFalse(capture([other]))
+    XCTAssertFalse(capture([target], current: nil))
+    XCTAssertFalse(capture([target], current: false))
+    XCTAssertFalse(capture([target], ordered: nil))
+    XCTAssertFalse(capture([target], ordered: false))
+    XCTAssertFalse(capture([target], stageManager: true))
+    var parked = target
+    parked.onScreen = false
+    XCTAssertFalse(capture([parked]))
   }
 
   func testSensitiveOrIncompleteAXDoesNotAuthorizePixels() throws {
@@ -63,11 +112,15 @@ extension FrameTests {
     XCTAssertLessThan(mask[0].rect.width, box.width)
     XCTAssertThrowsError(try PixelControl.regions([root], in: bounds))
     let thumb = PixelControl(role: kAXValueIndicatorRole, subrole: nil, frame: box,
-      label: "Level", value: "2", slider: 1)
+      label: "Level", value: "2", parent: 1)
     let slider = PixelControl(role: kAXSliderRole, subrole: nil, frame: box,
       label: "Level", value: "2")
     XCTAssertEqual(try PixelControl.regions([root, slider, thumb], in: bounds),
       try PixelControl.regions([root, slider], in: bounds))
+    for role in [kAXGroupRole, kAXScrollAreaRole] {
+      let sibling = PixelControl(role: role, subrole: nil, frame: box, label: "", value: nil)
+      XCTAssertThrowsError(try PixelControl.regions([root, check, sibling], in: bounds))
+    }
     XCTAssertThrowsError(try PixelControl.regions([root, thumb], in: bounds))
     XCTAssertThrowsError(try PixelControl.regions([root, check, thumb], in: bounds))
     var sensitive = thumb
@@ -129,6 +182,41 @@ extension FrameTests {
 }
 
 extension FrameTests {
+  func testCaptureRejectsMovedReplacedOrRescaledSourcesBeforeDelivery() throws {
+    let bounds = CGRect(x: -640, y: -100, width: 640, height: 480)
+    let content = CGRect(origin: .zero, size: bounds.size)
+    let source = CaptureSurface(window: 6, bounds: bounds, content: content, scale: 2)
+    let peer = (id: CGWindowID(7), pid: pid_t(5))
+    let original = (id: CGWindowID(6), pid: pid_t(5))
+    let recycled = (id: CGWindowID(6), pid: pid_t(9))
+    func select(_ rows: [(id: CGWindowID, pid: pid_t)]) throws -> CGWindowID {
+      try CaptureSource.select(rows, id: 6, pid: 5) { ($0.id, $0.pid) }.id
+    }
+    XCTAssertEqual(try select([peer, original]), 6)
+    XCTAssertThrowsError(try select([peer]))
+    XCTAssertThrowsError(try select([recycled]))
+    XCTAssertThrowsError(try select([original, original]))
+    XCTAssertThrowsError(try select([original, recycled]))
+    let geometry = try source.geometry(maxEdge: 511)
+    XCTAssertEqual([geometry.width, geometry.height], [511, 383])
+    XCTAssertNoThrow(try source.verify(source, geometry: geometry, width: 511, height: 383))
+    XCTAssertThrowsError(try source.verify(source, geometry: geometry, width: 511, height: 382))
+    for next in [
+      CaptureSurface(window: 7, bounds: bounds, content: content, scale: 2),
+      CaptureSurface(window: 6, bounds: bounds.offsetBy(dx: 1, dy: 0), content: content, scale: 2),
+      CaptureSurface(window: 6, bounds: bounds, content: content.offsetBy(dx: 0, dy: 1), scale: 2),
+      CaptureSurface(window: 6, bounds: bounds, content: content, scale: 1),
+    ] {
+      XCTAssertThrowsError(try source.verify(next, geometry: geometry, width: 511, height: 383))
+    }
+    for scale: CGFloat in [0, -1, .nan, .infinity, 0.001] {
+      XCTAssertThrowsError(try CaptureSurface(window: 6, bounds: bounds, content: content,
+        scale: scale).geometry(maxEdge: 511))
+    }
+    XCTAssertThrowsError(try CaptureSurface(window: 6, bounds: bounds,
+      content: content.insetBy(dx: 1, dy: 0), scale: 2).geometry(maxEdge: 511))
+  }
+
   func testScaledMarksAndMaskedTextOnSecondaryDisplay() throws {
     let window = CGRect(x: -1280, y: -100, width: 640, height: 480)
     func node(_ role: String, _ x: CGFloat, _ y: CGFloat, _ value: String?) -> PixelControl {
@@ -171,11 +259,27 @@ extension FrameTests {
       XCTAssertTrue(hasContent(marked))
       XCTAssertFalse(hasContent(image))
       XCTAssertThrowsError(try numberedWindow(image, geometry: geometry, boxes: [.zero]))
+      XCTAssertThrowsError(try numberedWindow(image, geometry: geometry, boxes: [boxes[1], boxes[1]]))
+      XCTAssertThrowsError(try numberedWindow(image, geometry: geometry, boxes: [
+        CGRect(x: -5, y: 0, width: 64, height: 32)
+      ]))
+      let wrong = FrameGeometry(bounds: window, width: width - 1, height: height)
+      XCTAssertThrowsError(try numberedWindow(image, geometry: wrong, boxes: boxes))
+      XCTAssertThrowsError(try geometry.pixels(window, inset: -1))
+      XCTAssertThrowsError(try geometry.pixels(window, inset: 0.5))
       XCTAssertThrowsError(try geometry.pixels(window.offsetBy(dx: 0.5, dy: 0)))
     }
   }
 
   func testTimeoutQuarantinesOnlyCaptureAndCancellationStopsWait() throws {
+    // The capture itself can finish on time while the final permission check runs late.
+    let ready = Frame(window: 7, bounds: CGRect(x: 0, y: 0, width: 40, height: 40),
+      captured: .now, png: Data([1]), width: 40, height: 40, regions: [], thumbnail: nil)
+    var checkingResult = false
+    XCTAssertThrowsError(try CaptureGate().run(timeout: 0.1, check: {
+      if checkingResult { Thread.sleep(forTimeInterval: 0.12) }
+      checkingResult = true
+    }) { ready }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
     let gate = CaptureGate()
     let (stream, release) = AsyncStream<Void>.makeStream()
     let finished = expectation(description: "late capture returned")

@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import XCTest
 @testable import CUAFeatures
@@ -21,6 +22,67 @@ final class ParentPixelTests: XCTestCase {
 }
 
 extension ParentPixelTests {
+  func testUnknownChildrenCannotBeInterpretedAsAnEmptyLeaf() throws {
+    func children(_ status: AXError, _ values: [Int]?, role: String = "AXButton",
+      count: (AXError, Int) = (.success, 0)) throws -> [Int]
+    {
+      try PixelScan<Int>.children(status, values, role: role) { count }
+    }
+    XCTAssertEqual(try children(.attributeUnsupported, nil, count: (.attributeUnsupported, 0)), [])
+    XCTAssertEqual(try children(.noValue, nil), [])
+    XCTAssertEqual(try children(.success, [1], count: (.success, 1)), [1])
+    XCTAssertThrowsError(try children(.attributeUnsupported, nil, role: "AXGroup"))
+    XCTAssertThrowsError(try children(.cannotComplete, nil))
+    XCTAssertThrowsError(try children(.success, nil))
+    XCTAssertThrowsError(try children(.noValue, nil, count: (.success, 1)))
+    XCTAssertThrowsError(try children(.attributeUnsupported, nil, count: (.success, 1)))
+    XCTAssertThrowsError(try children(.success, [1], count: (.success, 2)))
+    XCTAssertThrowsError(try children(.success, [], count: (.cannotComplete, 0)))
+  }
+
+  func testIndependentScanRequiresCompleteStableEvidenceWithinItsOwnBudget() throws {
+    let bounds = CGRect(x: -200, y: 0, width: 180, height: 90)
+    let root = PixelControl(role: "AXWindow", subrole: "AXStandardWindow",
+      frame: bounds, label: "Editor", value: nil)
+    let group = PixelControl(role: "AXGroup", subrole: nil, frame: bounds, label: "", value: nil)
+    let button = PixelControl(role: "AXButton", subrole: nil,
+      frame: CGRect(x: -180, y: 10, width: 90, height: 20), label: "Save", value: nil)
+    func scan(depth: Int = 12, leaf: Int = 99, hint: String? = nil,
+      late: Bool = false, check: () throws -> Void = {}) throws -> PixelScan<Int>
+    {
+      var time = ContinuousClock.now
+      return try PixelScan(root: 0, bounds: bounds, now: { time }, check: check) { node, _, _ in
+        if node == leaf {
+          if late { time += .seconds(2) }
+          var item = button
+          item.metadata = [hint]
+          return (item, [])
+        }
+        return (node == 0 ? root : group, [node == depth - 1 ? leaf : node + 1])
+      }
+    }
+    let baseline = try scan()
+    XCTAssertEqual(baseline.regions.map(\.rect), [button.frame])
+    XCTAssertNoThrow(try baseline.verify(scan()))
+    XCTAssertThrowsError(try baseline.verify(scan(leaf: 100)))
+    XCTAssertThrowsError(try baseline.verify(scan(hint: "Save as")))
+    XCTAssertThrowsError(try scan(depth: 13))
+    XCTAssertThrowsError(try scan(late: true))
+    XCTAssertThrowsError(try scan(hint: "Password"))
+    XCTAssertThrowsError(try scan(check: { throw Refusal.stale })) {
+      XCTAssertEqual($0 as? Refusal, .stale)
+    }
+    for children in [[1, 1], [0], Array(1...500)] {
+      XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _ in
+        node == 0 ? (root, children) : (button, [])
+      })
+    }
+    XCTAssertThrowsError(try PixelScan(root: 0, bounds: bounds, check: {}) { node, _, _ in
+      if node == 2 { throw Refusal.unavailable }
+      return node == 0 ? (root, [1, 2]) : (button, [])
+    })
+  }
+
   func testAllAXStringsAreInspectedEvenWithAnOrdinaryTitle() throws {
     let bounds = CGRect(x: 0, y: 0, width: 480, height: 300)
     let root = PixelControl(role: "AXWindow", subrole: "AXStandardWindow",
@@ -29,6 +91,11 @@ extension ParentPixelTests {
                               frame: CGRect(x: 40, y: 90, width: 250, height: 30),
                               label: "Save", value: nil)
     XCTAssertEqual(try PixelControl.regions([root, button], in: bounds).count, 1)
+    let caption = PixelControl(role: "AXStaticText", subrole: nil,
+      frame: CGRect(x: 30, y: 160, width: 120, height: 20), label: "", value: nil)
+    let atLimit = [root, button] + Array(repeating: caption, count: 498)
+    XCTAssertEqual(try PixelControl.regions(atLimit, in: bounds).count, 1)
+    XCTAssertThrowsError(try PixelControl.regions(atLimit + [caption], in: bounds))
     for text in ["ＡＰＩ＿ＫＥＹ", "Log–On", "Recovery phrase", "Enter PIN", "private.key",
                  "安全码", "密鑰", "助记词", "MFA", "Sign on", "Passphrase", "凭据"] {
       var hinted = button
