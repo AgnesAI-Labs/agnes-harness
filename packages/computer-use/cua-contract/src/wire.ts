@@ -297,14 +297,18 @@ export function assertWireFrame(
   } else if (x.ok === true) {
     requireWire(shape({ kind: one('response'), ...correlation, ok: one(true), payload: replies[method] })(x))
   } else {
+    // The authenticated client also checks the original signed operation.
+    const hover = Object.hasOwn(x, 'detail')
     requireWire(
       method !== 'hello' &&
+        (!hover || method === 'operate') &&
         shape({
           kind: one('response'),
           ...correlation,
           ok: one(false),
-          code: failure,
-          phase: ref,
+          code: hover ? one('UNSUPPORTED') : failure,
+          phase: hover ? one('operate') : ref,
+          ...(hover && { detail: one('HOVER_UNAVAILABLE') }),
           retryableRead: one(false),
         })(x),
     )

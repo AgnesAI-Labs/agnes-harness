@@ -13,7 +13,7 @@ type Request = Extract<WireFrame, { kind: 'request' }>
 export function nativePeer(
   spec: LaunchSpec,
   respond: (request: Request, reply: (data: unknown) => void) => void,
-  fault = '',
+  fault: string | { code: 'UNSUPPORTED'; detail?: string } = '',
 ) {
   const work = new PassThrough(),
     control = new PassThrough()
@@ -91,24 +91,21 @@ export function nativePeer(
         assertWireFrame(request, header.method)
         seen.push(header.method)
         requests.push(request)
-        const reply = (data: unknown) =>
-          deliver(header.method, () =>
-            work.write(
-              rx.seal({
-                kind: 'response',
-                requestId: header.requestId,
-                seq: fault === 'sequence' && header.method === 'operate' ? header.seq + 1 : header.seq,
-                ok: true,
-                payload: data,
-              } as WireFrame),
-            ),
-          )
+        const response = {
+          kind: 'response' as const,
+          requestId: header.requestId,
+          seq: fault === 'sequence' && header.method === 'operate' ? header.seq + 1 : header.seq,
+        }
+        const send = (frame: WireFrame) => deliver(header.method, () => work.write(rx.seal(frame)))
+        const reply = (payload: unknown) => send({ ...response, ok: true, payload } as WireFrame)
         if (header.method === 'open') {
           const id = epochs.size ? `lease-${epochs.size + 1}` : 'lease'
           const epoch = (request.payload as { cancelEpoch: number }).cancelEpoch
           epochs.set(id, epoch)
           reply({ id, connection: header.connection, epoch, ttlMs: 15000 })
-        } else if (header.method === 'operate' && fault === 'eof') work.end(Buffer.from([0, 0]))
+        } else if (header.method === 'operate' && typeof fault === 'object')
+          send({ ...response, ok: false, phase: 'operate', retryableRead: false, ...fault })
+        else if (header.method === 'operate' && fault === 'eof') work.end(Buffer.from([0, 0]))
         else if (header.method === 'operate' && fault === 'gap') {
           work.write(
             rx.seal({

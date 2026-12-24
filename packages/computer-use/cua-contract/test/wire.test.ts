@@ -214,5 +214,22 @@ describe('native IPC v2', () => {
     assertWireFrame(failed, 'operate')
     for (const patch of [{ retryableRead: true }, { code: 'EXPIRED_PLAN' }, { code: 'untrusted' }])
       expect(() => assertWireFrame({ ...failed, ...patch }, 'operate')).toThrow()
+    const hover = { ...failed, code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' }
+    assertWireFrame(hover, 'operate')
+    assertWireFrame({ ...failed, code: 'UNSUPPORTED' }, 'operate')
+    for (const patch of [
+      { code: 'UNKNOWN_OUTCOME' },
+      { code: 'DENIED' },
+      { phase: 'HOVER_UNAVAILABLE' },
+      { detail: 'hover_unavailable' },
+      { detail: 'untrusted text' },
+      { detail: null },
+      { retryableRead: true },
+      { payload: { result: {} } },
+      { extra: true },
+    ])
+      expect(() => assertWireFrame({ ...hover, ...patch }, 'operate')).toThrow()
+    for (const method of ['open', 'ping', 'cancel', 'close'] as const)
+      expect(() => assertWireFrame(hover, method)).toThrow()
   })
 })

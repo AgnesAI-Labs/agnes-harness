@@ -1,9 +1,10 @@
-import { createNativeProvider, openNativeChannel } from '@agnes/cua'
+import { createNativeProvider, createRuntime, openNativeChannel } from '@agnes/cua'
 import type { Call, LaunchSpec } from '@agnes/cua-contract'
-import { syntheticDevice } from '@agnes/cua-testkit'
+import { proof, syntheticDesktop, syntheticDevice } from '@agnes/cua-testkit'
 import { describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../src/dispatch.js'
 import { codec } from '../src/native-client/codec.js'
+import { trackWrite } from '../src/receipts.js'
 import { nativePeer, stop } from './native-peer.js'
 
 const spec: LaunchSpec = {
@@ -78,6 +79,128 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
+  it('exposes a signed semantic hover refusal on the original private error and write receipt', async () => {
+    const { ports, probe } = syntheticDesktop(ctx)
+    const operate = vi.fn()
+    const peer = nativePeer(probe.peer.spec, operate, { code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' })
+    const conn = await peer.dial(probe.peer.spec, signal)
+    if (!conn.peer) throw Error('missing authenticated peer')
+    probe.change({ connection: conn.peer.connection })
+    const receipts: unknown[] = []
+    const runtime = createRuntime(
+      {
+        ...ports,
+        resolveTarget: async () => ({
+          ...(await ports.resolveTarget(ctx, { method: 'mouseMove' })),
+          semanticHover: true as const,
+        }),
+        recordReceipt: (_, receipt) => receipts.push(receipt),
+      },
+      { ...conn, device: probe.device },
+    )
+    try {
+      const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e' }
+      const ready = await runtime.prepare(ctx, { method: 'mouseMove', params }, signal)
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      const commit = proof(ready, ctx)
+      const receipt = {
+        operationId: ready.operationId,
+        connection: conn.peer.connection,
+        epoch: ctx.cancelEpoch,
+        dispatch: 'not_sent',
+        effect: 'not_attempted',
+        cleanup: 'clear',
+        detail: 'HOVER_UNAVAILABLE',
+      }
+      await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toMatchObject({
+        code: 'UNSUPPORTED',
+        next: 'stop',
+        details: { ...receipt, actionId: commit.actionId, effectId: commit.effectId },
+      })
+      expect(receipts).toEqual([receipt])
+      await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toThrow()
+      expect(peer.seen).toEqual(['open', 'operate'])
+      expect(peer.requests.at(-1)?.payload).toMatchObject({ semanticHover: true })
+      expect(operate).not.toHaveBeenCalled()
+    } finally {
+      await runtime.close()
+    }
+  })
+
+  it.each(['hover', 'plain', 'wrong method', 'unsigned', 'bad detail'] as const)(
+    'binds pre-dispatch hover evidence to the pending authenticated request (%s)',
+    async (mode) => {
+      const peer = nativePeer(mac, vi.fn(), {
+        code: 'UNSUPPORTED',
+        ...(mode !== 'plain' && { detail: mode === 'bad detail' ? 'untrusted text' : 'HOVER_UNAVAILABLE' }),
+      })
+      const conn = await peer.dial(mac, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const move = { method: 'mouseMove', params: { appHandle: 'a', windowId: 'w', x: 5, y: 8 } }
+        const call = {
+          ...write,
+          ...(mode !== 'wrong method' && { request: JSON.stringify(move) }),
+          ...(mode !== 'wrong method' && mode !== 'unsigned' && { semanticHover: true as const }),
+        }
+        const trace = trackWrite(lease, call.operationId)
+        trace.sending()
+        const result = conn.operate(lease, call, signal)
+        const valid = mode === 'hover' || mode === 'plain'
+        await expect(result).rejects.toThrow(valid ? 'UNSUPPORTED' : 'UNKNOWN_OUTCOME')
+        const error = await result.catch((reason) => reason)
+        trace.rejected(error)
+        if (mode === 'hover') {
+          expect(error).toHaveProperty('detail', 'HOVER_UNAVAILABLE')
+          expect(trace.finish(false)).toMatchObject({ dispatch: 'not_sent', detail: 'HOVER_UNAVAILABLE' })
+        } else {
+          expect(error).not.toHaveProperty('detail')
+          expect(trace.finish(false).dispatch).toBe('may_have_sent')
+          expect(trace.finish(false)).not.toHaveProperty('detail')
+        }
+        const forged = Object.assign(Error('UNSUPPORTED'), { detail: 'HOVER_UNAVAILABLE' })
+        for (const [owner, id, reason] of [
+          [{ ...lease }, call.operationId, error],
+          [lease, 'other', error],
+          [lease, call.operationId, forged],
+        ] as const) {
+          const other = trackWrite(owner, id)
+          other.sending()
+          other.rejected(reason)
+          expect(other.finish(false).dispatch).toBe('may_have_sent')
+          expect(other.finish(false)).not.toHaveProperty('detail')
+        }
+        expect(peer.seen).toEqual(['open', 'operate'])
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
+
+  it('discards a late hover refusal without taking down the sibling lease', async () => {
+    const peer = nativePeer(mac, vi.fn(), { code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' })
+    const conn = await peer.dial(mac, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const sibling = await conn.open({ ...ctx, session: 'other' }, signal)
+      const release = peer.hold('operate')
+      const request = JSON.stringify({
+        method: 'mouseMove',
+        params: { appHandle: 'a', windowId: 'w', x: 5, y: 8 },
+      })
+      const pending = conn.operate(lease, { ...write, request, semanticHover: true }, signal)
+      const unknown = expect(pending).rejects.toThrow('UNKNOWN_OUTCOME')
+      await conn.close(lease, signal)
+      await unknown
+      release()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(conn.peer?.closed.aborted).toBe(false)
+      await expect(conn.close(sibling, signal)).resolves.toEqual({ ...stop, epoch: sibling.epoch })
+    } finally {
+      await conn.dispose()
+    }
+  })
+
   it('binds the live list to one Mac action and lease without exposing unchecked reads', async () => {
     const { device } = syntheticDevice(ctx, 'darwin')
     const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e' }

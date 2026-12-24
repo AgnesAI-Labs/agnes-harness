@@ -10,6 +10,7 @@ export type WriteReceipt = Readonly<{
   dispatch: 'not_sent' | 'may_have_sent' | 'partial' | 'sent'
   effect: 'not_attempted' | 'effect_verified' | 'effect_mismatch' | 'effect_unconfirmed'
   cleanup: StopResult['cleanup']
+  detail?: 'HOVER_UNAVAILABLE'
   evidence?: ReturnType<typeof verifySend>
 }>
 
@@ -24,29 +25,36 @@ export const nativeWrites = new WeakMap<
 >()
 
 // Only the authenticated RPC reader creates these errors. Error messages from
-// a transport, a scoped observer or the model cannot attest to a queue refusal.
-const refusals = new WeakMap<Error, { code: Failure; operationId: string; lease: Lease }>()
-export function nativeRefusal(code: Failure, operationId: string, lease: Lease) {
+// a transport, a scoped observer or the model cannot attest to a refusal.
+type Refusal = { code: Failure; operationId: string; lease: Lease; detail: WriteReceipt['detail'] }
+const refusals = new WeakMap<Error, Refusal>()
+export function nativeRefusal(code: Failure, operationId: string, lease: Lease, detail?: Refusal['detail']) {
   const error = new Error(code)
-  refusals.set(error, { code, operationId, lease })
+  const hover = code === 'UNSUPPORTED' && detail === 'HOVER_UNAVAILABLE' ? detail : undefined
+  if (hover) Object.defineProperty(error, 'detail', { value: hover })
+  refusals.set(error, { code, operationId, lease, detail: hover })
   return error
 }
 
 function refusalFor(error: unknown, lease: Lease, operationId: string) {
   const refusal = error instanceof Error && refusals.get(error)
-  if (refusal && refusal.lease === lease && refusal.operationId === operationId) return refusal.code
+  if (refusal && refusal.lease === lease && refusal.operationId === operationId) return refusal
 }
 
-// An authenticated queue refusal is issued before acquiring execution.
-// An unqualified USER_BUSY can also mean takeover. It proves no such boundary.
+// A generic UNSUPPORTED or USER_BUSY does not prove a pre-dispatch refusal.
+function beforeSend(refusal?: Refusal) {
+  return refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail === 'HOVER_UNAVAILABLE'
+}
+
 export function refusedBeforeSend(error: unknown, lease: Lease, operationId: string) {
-  return refusalFor(error, lease, operationId) === 'DESKTOP_QUEUE_TIMEOUT'
+  return beforeSend(refusalFor(error, lease, operationId))
 }
 
 export function trackWrite(lease: Lease, operationId: string) {
   let dispatch: WriteReceipt['dispatch'] = 'not_sent'
   let cleanup: WriteReceipt['cleanup'] = 'clear'
   let evidence: WriteReceipt['evidence']
+  let detail: WriteReceipt['detail']
   return {
     sending() {
       dispatch = 'may_have_sent'
@@ -55,10 +63,13 @@ export function trackWrite(lease: Lease, operationId: string) {
       cleanup = 'failed'
     },
     rejected(error: unknown) {
-      switch (refusalFor(error, lease, operationId)) {
-        case 'DESKTOP_QUEUE_TIMEOUT':
-          dispatch = 'not_sent'
-          break
+      const refusal = refusalFor(error, lease, operationId)
+      if (beforeSend(refusal)) {
+        dispatch = 'not_sent'
+        detail = refusal?.detail
+        return
+      }
+      switch (refusal?.code) {
         case 'PARTIAL':
           dispatch = 'partial'
           break
@@ -92,6 +103,7 @@ export function trackWrite(lease: Lease, operationId: string) {
         dispatch,
         effect,
         cleanup: isolated && cleanup === 'clear' ? 'unknown' : cleanup,
+        ...(detail && { detail }),
         ...(evidence && { evidence }),
       })
     },

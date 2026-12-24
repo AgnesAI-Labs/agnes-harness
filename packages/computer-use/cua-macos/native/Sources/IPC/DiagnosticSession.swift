@@ -24,6 +24,7 @@
 
     static func failureCode(_ error: Error) -> String {
       switch error {
+      case let hover as AXHoverUnavailable: return hover.code
       case is WindowDiscovery.NoExposedWindow: return "WINDOW_NOT_EXPOSED"
       case is DesktopLaunch.NotRunning: return "NOT_RUNNING"
       case is RequestScheduler.Timeout: return "DESKTOP_QUEUE_TIMEOUT"
@@ -40,6 +41,26 @@
       case Refusal.forbidden: return "DENIED"
       default: return "UNAVAILABLE"
       }
+    }
+
+    static func failureFields(
+      _ error: Error, method: String, verifiedCall: () throws -> MethodCall
+    ) -> [String: Any] {
+      var fields: Object = [
+        "ok": false, "phase": method, "retryableRead": false, "code": failureCode(error),
+      ]
+      // Only this typed, pre-dispatch failure can attest to a hover refusal.
+      // Authenticate the original request again before attaching its detail.
+      if let hover = error as? AXHoverUnavailable {
+        guard method == "operate", let call = try? verifiedCall(),
+          call.kind == .mouseMove, call.semanticHover
+        else {
+          fields["code"] = "UNAVAILABLE"
+          return fields
+        }
+        fields["detail"] = hover.detail
+      }
+      return fields
     }
 
     private static func read(_ file: FileHandle, count: Int) throws -> Data {
@@ -290,11 +311,11 @@
         do {
           result["payload"] = try work.handle(header, payload, ticket: received?.1)
         } catch {
-          result["ok"] = false
           result.removeValue(forKey: "payload")
-          result["phase"] = method
-          result["retryableRead"] = false
-          result["code"] = failureCode(error)
+          let fields = failureFields(error, method: method) {
+            try MethodCall(payload, connection: connection, lease: header.string("leaseId"), key: pairing.key)
+          }
+          result.merge(fields) { _, value in value }
         }
         result["seq"] = seq
         let data = try JSONSerialization.data(withJSONObject: result, options: [.withoutEscapingSlashes])

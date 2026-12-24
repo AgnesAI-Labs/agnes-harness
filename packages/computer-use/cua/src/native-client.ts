@@ -96,6 +96,7 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
 
 type Pending = {
   writeId?: string
+  semanticHover?: true
   method: Method
   channel: Channel
   sequence: number
@@ -220,7 +221,16 @@ function session(
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
-          p.fail(p.writeId && lease ? nativeRefusal(x.code, p.writeId, lease) : new Error(x.code))
+          let detail: 'HOVER_UNAVAILABLE' | undefined
+          if ('detail' in x && Object.hasOwn(x, 'detail')) {
+            requireWire(
+              p.semanticHover && p.writeId && x.code === 'UNSUPPORTED' && x.detail === 'HOVER_UNAVAILABLE',
+            )
+            detail = x.detail
+          }
+          // A late reply may drain a closed lease's pending RPC. It cannot
+          // attest to any other operation or invalidate a sibling lease.
+          p.fail(p.writeId && lease ? nativeRefusal(x.code, p.writeId, lease, detail) : new Error(x.code))
         } else {
           const value = x.kind === 'cancelAck' ? x.result : x.payload
           if (x.kind === 'cancelAck' || p.method === 'close') {
@@ -248,6 +258,7 @@ function session(
       timeoutMs?: number
       actionId?: string
       writeId?: string
+      semanticHover?: true
       onSend?: () => void
       decode?: (data: unknown) => T
     },
@@ -316,6 +327,7 @@ function session(
         method,
         channel,
         ...(writeId !== undefined ? { writeId } : {}),
+        ...(options.semanticHover && { semanticHover: true }),
         sequence: header.seq,
         deadline,
         ...(leaseId !== undefined ? { leaseId } : {}),
@@ -501,6 +513,7 @@ function session(
           leaseId: lease.id,
           timeoutMs: 10000,
           ...(write ? { writeId: op.operationId } : {}),
+          ...(op.semanticHover && { semanticHover: true }),
           onSend() {
             sent = true
             const trace = nativeWrites.get(state.lease)?.active
