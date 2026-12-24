@@ -57,6 +57,17 @@ private struct TreeSample: Equatable {
   }
 }
 
+extension WindowWait {
+  // Admit the wait before consuming the observation so a pending cursor
+  // remains usable. Only a change wait can use a partial comparison.
+  func treeBaselineComplete(pages: StatePages?, nativeComplete: Bool) throws -> Bool {
+    guard let pages, pages.finished else { throw Refusal.stale }
+    let complete = nativeComplete && pages.complete
+    guard condition != .stable || complete else { throw Refusal.stale }
+    return complete
+  }
+}
+
 extension Desktop {
   func waitForObservation(
     _ request: WindowWait, grant: Int, epoch: Int, lease: String, check: @escaping () throws -> Void
@@ -86,11 +97,12 @@ extension Desktop {
       else { throw Refusal.stale }
     }
     if request.condition == .tree {
+      guard baseline.visual == nil else { throw Refusal.stale }
+      let complete = try request.treeBaselineComplete(pages: baseline.pages, nativeComplete: baseline.complete)
       let delta = try evidence.consumeTree(target) { observation in
-        guard observation.visual == nil, observation.pages?.finished != false else { throw Refusal.stale }
         try live()
         try identity.check()
-        return try observation.treeDelta(timeout: request.timeout, check: live)
+        return try observation.treeDelta(completeBefore: complete, timeout: request.timeout, check: live)
       }
       return [
         "matched": delta.changed, "changed": delta.changed,
@@ -98,12 +110,14 @@ extension Desktop {
       ]
     }
     guard authorizedDesktop, !ownedSample else { throw Refusal.forbidden }
+    if request.source == .tree {
+      _ = try request.treeBaselineComplete(pages: baseline.pages, nativeComplete: baseline.complete)
+    }
     // A transient change can invalidate permission to act even if the value
     // later returns to the original. Only comparison evidence may survive.
     retireObservation(target)
     try live()
     if request.source == .tree {
-      guard baseline.complete, baseline.pages?.finished != false else { throw Refusal.forbidden }
       let initial = try TreeSample(baseline.elements, baseline.context, pid: process.pid)
       return try request.run(baseline: initial, check: live) { validate in
         try identity.check()

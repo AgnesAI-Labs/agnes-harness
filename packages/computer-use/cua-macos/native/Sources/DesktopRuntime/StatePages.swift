@@ -58,6 +58,7 @@ final class StatePages {
   private var pages = [String: Page]()
   private var pending: String?
   private var through = 0
+  private var hasSummary = false
 
   init(lease: String, app: String, window: String, snapshot: String, windows: [Object],
     options: StateOptions, order: [Int], limits: [String], unreadable: Bool, document: String? = nil)
@@ -74,7 +75,10 @@ final class StatePages {
     ]
   }
 
-  var finished: Bool { through == order.count && pending == nil }
+  // Even an empty observation must pass the final delivery checks. A cursor
+  // can end without every row having been delivered in full.
+  var finished: Bool { !pages.isEmpty && through == order.count && pending == nil }
+  var complete: Bool { finished && !hasSummary && limits.isEmpty && !unreadable }
 
   func delivered(_ index: Int) -> Bool {
     order.prefix(through).contains(index)
@@ -169,6 +173,7 @@ final class StatePages {
       guard saved.range == start..<stop, saved.next == next else { throw Refusal.stale }
     } else {
       pages[key] = Page(range: start..<stop, next: next, summarized: summarized)
+      if summarized { hasSummary = true }
       through = stop
       pending = next
     }

@@ -112,7 +112,7 @@ extension ElementState {
 private struct TreeTimeout: Error {}
 
 extension Observation {
-  func treeDelta(timeout: Int, check: @escaping () throws -> Void) throws -> TreeDelta {
+  func treeDelta(completeBefore: Bool, timeout: Int, check: @escaping () throws -> Void) throws -> TreeDelta {
     guard !elements.isEmpty, (1...5000).contains(timeout), expires > .now else {
       throw Refusal.stale
     }
@@ -140,7 +140,7 @@ extension Observation {
         let controls = latest.controls.indices.filter { latest.controls[$0].identity != nil }
         let sample = try TreeIdentity.delta(
           before, after,
-          complete: complete && latest.complete && before.count == elements.count
+          complete: completeBefore && latest.complete && before.count == elements.count
             && after.count == latest.controls.count, reference: { elements[originals[$0]].id }
         ) { i, j in
           try verify()

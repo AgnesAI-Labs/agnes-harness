@@ -66,6 +66,64 @@ final class WindowWaitTests: XCTestCase {
     ])
   }
 
+  func testTreeWaitRequiresDeliveryAndPartialEvidenceCannotProveStability() throws {
+    let change = try WindowWait([
+      "appHandle": "i", "windowId": "a", "after": "base", "timeoutMs": 300,
+    ])
+    let quiet = try stable("tree")
+    typealias Entry = TreeIdentity<Int>
+    let root = Entry(node: 0, role: kAXWindowRole, parent: nil)
+    func button(_ index: Int) -> Entry { Entry(node: index, role: kAXButtonRole, parent: 0) }
+    let before = [root, button(1), button(2), button(3)]
+    let after = [root, button(2), button(1), button(4)]
+    for summary in [false, true] {
+      let pages = StatePages(lease: "lease", app: "i", window: "a", snapshot: "base", windows: [],
+        options: try StateOptions([:]), order: [0, 2, 1, 3], limits: [], unreadable: false)
+      func read(_ cursor: String?, limit: Int) throws -> Object {
+        try pages.read(cursor: cursor, byteLimit: limit, check: {}) { index in
+          ["elementId": "old-\(index)", "role": before[index].role, "label": String(repeating: "x", count: 300)]
+        }
+      }
+      let first = try read(nil, limit: summary ? 500 : 800)
+      let cursor = try first.string("nextCursor")
+      for wait in [change, quiet] {
+        XCTAssertThrowsError(try wait.treeBaselineComplete(pages: pages, nativeComplete: true)) {
+          XCTAssertEqual($0 as? Refusal, .stale)
+        }
+      }
+      let last = try read(cursor, limit: 4096)
+      XCTAssertNil(last["nextCursor"])
+      XCTAssertEqual(last["truncated"] as? Bool, true)
+      let full = try change.treeBaselineComplete(pages: pages, nativeComplete: true)
+      XCTAssertEqual(full, !summary)
+      if summary {
+        XCTAssertThrowsError(try quiet.treeBaselineComplete(pages: pages, nativeComplete: true)) {
+          XCTAssertEqual($0 as? Refusal, .stale)
+        }
+      } else {
+        XCTAssertTrue(try quiet.treeBaselineComplete(pages: pages, nativeComplete: true))
+      }
+      XCTAssertFalse(try change.treeBaselineComplete(pages: pages, nativeComplete: false))
+      XCTAssertThrowsError(try quiet.treeBaselineComplete(pages: pages, nativeComplete: false))
+      let delta = Entry.delta(before, after, complete: full, reference: { "old-\($0)" }) { i, _ in
+        i == 1 ? "old-1" : nil
+      }
+      XCTAssertEqual(delta.updated, ["old-1"])
+      XCTAssertEqual(delta.partial, summary)
+      XCTAssertEqual(delta.added, summary ? 0 : 1)
+      XCTAssertEqual(delta.removed, summary ? 0 : 1)
+      XCTAssertEqual(delta.reordered, !summary)
+      var active = ["a": before], comparisons = [String: [Entry]]()
+      let unchanged = try TreeDelta.consume("a", active: &active, comparisons: &comparisons) { baseline in
+        Entry.delta(baseline, before, complete: full, reference: { "old-\($0)" }) { _, _ in nil }
+      }
+      XCTAssertFalse(unchanged.changed)
+      XCTAssertEqual(unchanged.partial, summary)
+      XCTAssertTrue(active.isEmpty)
+      XCTAssertEqual(comparisons.isEmpty, summary)
+    }
+  }
+
   func testStableUnchangedAndChangedAreDifferentFromTimeout() throws {
     for source in ["tree", "pixels"] {
       for value in ["before", "after"] {

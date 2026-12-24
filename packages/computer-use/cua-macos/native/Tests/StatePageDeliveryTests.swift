@@ -43,6 +43,47 @@ final class StatePageDeliveryTests: XCTestCase {
     let refused = try newPages()
     XCTAssertThrowsError(try read(refused, nil, 1))
     XCTAssertFalse(refused.delivered(2))
+    _ = try read(refused, nil, 8192)
+    XCTAssertTrue(refused.complete)
+  }
+
+  func testEmptyPageNeedsSuccessfulDelivery() throws {
+    for (limits, unreadable) in [([], false), (["maxElements"], false), ([], true)] {
+      let pages = StatePages(lease: "lease", app: "app", window: "window", snapshot: "obs", windows: [],
+        options: try StateOptions([:]), order: [], limits: limits, unreadable: unreadable)
+      XCTAssertFalse(pages.finished)
+      XCTAssertThrowsError(try read(pages, nil, 1))
+      XCTAssertFalse(pages.finished)
+      let value = try read(pages, nil, 8192)
+      XCTAssertTrue(pages.finished)
+      XCTAssertEqual(pages.complete, limits.isEmpty && !unreadable)
+      XCTAssertEqual(value["truncated"] as? Bool, !pages.complete)
+    }
+  }
+
+  func testSummaryOnAnyPageSurvivesDeliveryAndReplay() throws {
+    for summarized in [0, 1, 4] {
+      let pages = try newPages()
+      var cursor: String?
+      var replay: String?
+      for offset in 0...4 {
+        let budget = offset == summarized ? 600 : 712
+        let value = try read(pages, cursor, budget)
+        let row = try Wire.object(Data(value.string("tree").utf8))
+        XCTAssertEqual(row["summarized"] as? Bool == true, offset == summarized)
+        if offset == summarized { replay = cursor }
+        cursor = value["nextCursor"] as? String
+      }
+      XCTAssertNil(cursor)
+      XCTAssertTrue(pages.finished)
+      XCTAssertFalse(pages.complete)
+      if let replay {
+        let value = try read(pages, replay, 8192)
+        XCTAssertEqual(try Wire.object(Data(value.string("tree").utf8))["summarized"] as? Bool, true)
+        XCTAssertTrue(pages.finished)
+        XCTAssertFalse(pages.complete)
+      }
+    }
   }
 
   func testEscapedRowsSplitBeforeTheLastRecordOnlyWhenNecessary() throws {
@@ -95,6 +136,7 @@ final class StatePageDeliveryTests: XCTestCase {
       }
       cursor = value["nextCursor"] as? String
       XCTAssertEqual(pages.finished, offset == 4)
+      XCTAssertEqual(pages.complete, offset == 4)
     }
     XCTAssertNil(cursor)
   }
