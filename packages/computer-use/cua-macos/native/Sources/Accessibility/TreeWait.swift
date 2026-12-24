@@ -40,12 +40,15 @@ private final class TreeWake {
 // Counts are evidence against one observation. Unknown coverage on either
 // side cannot establish membership changes or a reordering.
 struct TreeDelta {
+  // The wait response has its own limit, independent of the AX read budget.
+  static let limit = 200
   var added = 0
   var removed = 0
   var updated = [String]()
   var reordered = false
   var partial = false
-  var changed: Bool { added != 0 || removed != 0 || !updated.isEmpty || reordered }
+  var overflow = false
+  var changed: Bool { overflow || added != 0 || removed != 0 || !updated.isEmpty || reordered }
   var row: Object {
     [
       "added": added, "removed": removed, "updated": updated, "reordered": reordered,
@@ -80,10 +83,16 @@ struct TreeDelta {
         continue
       }
       if !result.partial && last > j { result.reordered = true }
-      if let ref = try update(i, j) { result.updated.append(ref) }
+      if let ref = try update(i, j) {
+        if result.updated.count == limit { return Self(partial: true, overflow: true) }
+        result.updated.append(ref)
+      }
       last = j
     }
     if !result.partial { result.added = after.count - (before.count - result.removed) }
+    if result.added > limit || result.removed > limit {
+      return Self(partial: true, overflow: true)
+    }
     return result
   }
 }

@@ -86,8 +86,8 @@ extension Desktop {
       else { throw Refusal.stale }
     }
     if request.condition == .tree {
-      guard baseline.visual == nil, baseline.pages?.finished != false else { throw Refusal.stale }
       let delta = try evidence.consumeTree(target) { observation in
+        guard observation.visual == nil, observation.pages?.finished != false else { throw Refusal.stale }
         try live()
         try identity.check()
         return try observation.treeDelta(timeout: request.timeout, check: live)

@@ -1,0 +1,242 @@
+[
+  {
+    "kind": "add",
+    "n": 199,
+    "partial": false,
+    "changed": true,
+    "added": 199,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "remove",
+    "n": 199,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 199,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "update",
+    "n": 199,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 199,
+    "reordered": false
+  },
+  {
+    "kind": "order",
+    "n": 199,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": true
+  },
+  {
+    "kind": "focus",
+    "n": 199,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 2,
+    "reordered": false
+  },
+  {
+    "kind": "truncated",
+    "n": 199,
+    "partial": true,
+    "changed": false,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "add",
+    "n": 200,
+    "partial": false,
+    "changed": true,
+    "added": 200,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "remove",
+    "n": 200,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 200,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "update",
+    "n": 200,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 200,
+    "reordered": false
+  },
+  {
+    "kind": "order",
+    "n": 200,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": true
+  },
+  {
+    "kind": "focus",
+    "n": 200,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 2,
+    "reordered": false
+  },
+  {
+    "kind": "truncated",
+    "n": 200,
+    "partial": true,
+    "changed": false,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "add",
+    "n": 201,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "remove",
+    "n": 201,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "update",
+    "n": 201,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "order",
+    "n": 201,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": true
+  },
+  {
+    "kind": "focus",
+    "n": 201,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 2,
+    "reordered": false
+  },
+  {
+    "kind": "truncated",
+    "n": 201,
+    "partial": true,
+    "changed": false,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "add",
+    "n": 1000,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "remove",
+    "n": 1000,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "update",
+    "n": 1000,
+    "partial": true,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  },
+  {
+    "kind": "order",
+    "n": 1000,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": true
+  },
+  {
+    "kind": "focus",
+    "n": 1000,
+    "partial": false,
+    "changed": true,
+    "added": 0,
+    "removed": 0,
+    "updates": 2,
+    "reordered": false
+  },
+  {
+    "kind": "truncated",
+    "n": 1000,
+    "partial": true,
+    "changed": false,
+    "added": 0,
+    "removed": 0,
+    "updates": 0,
+    "reordered": false
+  }
+]

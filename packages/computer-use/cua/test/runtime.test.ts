@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
@@ -189,6 +190,45 @@ it.each(['tree', 'focus', 'state', 'pixels', 'windows'] as const)(
         await expect(run(next)).rejects.toMatchObject(stale)
         expect(state.operations).toEqual([source, wait, wait, read, read])
       }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+const waits: {
+  kind: string
+  n: number
+  partial: boolean
+  changed: boolean
+  added: number
+  removed: number
+  updates: number
+  reordered: boolean
+}[] = JSON.parse(readFileSync(new URL('../../cua-macos/test/tree-wait.json', import.meta.url), 'utf8'))
+
+it.each(waits)(
+  'accepts the native $kind delta for $n controls and requires a fresh observation',
+  async (sample) => {
+    const { state, service, run } = fixture()
+    const wait = { method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 10 } }
+    const { changed, added, removed, reordered, partial, updates } = sample
+    const updated = Array.from({ length: updates }, (_, i) => `old-${i}`)
+    const tree = { ...window, snapshotId: 's', tree: 'initial', windows: [], truncated: false }
+    try {
+      state.result = tree
+      await run(read)
+      state.result = {
+        changed,
+        matched: changed,
+        timedOut: !changed,
+        delta: { added, removed, updated, reordered, partial },
+      }
+      await expect(run(wait)).resolves.toEqual(state.result)
+      await expect(run(wait)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      expect(state.operations).toEqual([read, wait])
+      state.result = { ...tree, snapshotId: 'fresh' }
+      await expect(run(read)).resolves.toEqual(state.result)
     } finally {
       await service.close()
     }

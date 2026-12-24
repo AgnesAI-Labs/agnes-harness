@@ -4,6 +4,42 @@ import XCTest
 @testable import CUAFeatures
 
 final class WindowWaitTests: XCTestCase {
+  func testTreeChangesFitTheSharedWaitContractAndRetireTheBaseline() throws {
+    struct Sample: Decodable {
+      let kind: String
+      let n, added, removed, updates: Int
+      let partial, changed, reordered: Bool
+    }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../test/tree-wait.json")
+    let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file))
+    XCTAssertFalse(samples.isEmpty)
+    for sample in samples {
+      let all = Array(0..<sample.n)
+      let before = sample.kind == "add" ? [] : all
+      let after: [Int]
+      switch sample.kind {
+      case "remove", "truncated": after = []
+      case "order": after = all.reversed()
+      default: after = all
+      }
+      var active = ["target": before], comparisons = [String: [Int]]()
+      let delta = try TreeDelta.consume("target", active: &active, comparisons: &comparisons) { baseline in
+        TreeDelta.compare(baseline, after, completeBefore: true, completeAfter: sample.kind != "truncated") { i, j in
+          let focusChanged = sample.kind == "focus" && (i == 0) != (j == 1)
+          return sample.kind == "update" || focusChanged ? "old-\(i)" : nil
+        }
+      }
+      let expected: Object = [
+        "partial": sample.partial, "added": sample.added, "removed": sample.removed,
+        "updated": (0..<sample.updates).map { "old-\($0)" }, "reordered": sample.reordered,
+      ]
+      XCTAssertTrue(NSDictionary(dictionary: delta.row).isEqual(to: expected), "\(sample.kind) \(sample.n)")
+      XCTAssertEqual(delta.changed, sample.changed)
+      XCTAssertTrue(active.isEmpty && comparisons.isEmpty)
+    }
+  }
+
   private func stable(_ source: String, quiet: Int = 80, timeout: Int = 300) throws -> WindowWait {
     try WindowWait([
       "appHandle": "i", "condition": "stable", "source": source, "windowId": "a",
