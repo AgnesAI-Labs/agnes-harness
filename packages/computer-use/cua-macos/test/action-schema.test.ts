@@ -10,7 +10,11 @@ const vectors: { action: string; kind: string }[] = JSON.parse(
 it('accepts new literal native names up to the signed request limit without granting an effect', () => {
   const catalog = createProvider().actionCatalog('trusted-build')
   const limit = `V${'2'.repeat(4095)}`
+  expect(catalog.route?.('AXPress')).toBe('known')
+  expect(catalog.route?.('AXSlider.AXValue.Set')).toBe('attribute')
+  expect(catalog.route?.('axpress')).toBeUndefined()
   for (const action of ['VendorKey', 'AXVendorPreviewV4', 'VendorDataSet', limit]) {
+    expect(catalog.route?.(action)).toBe('native')
     expect(catalog.lookup(action)).toEqual({
       type: 'object',
       properties: { argument: { not: {} } },

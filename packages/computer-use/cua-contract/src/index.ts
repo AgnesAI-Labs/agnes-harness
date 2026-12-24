@@ -11,7 +11,7 @@ export type {
   DeviceSource,
 } from './ports.js'
 export type * from './visual.js'
-export const policyVersion = 'agh-native.v1.4' as const
+export const policyVersion = 'agh-native.v1.5' as const
 export type Mode = 'app' | 'step'
 export type Way = 'background' | 'restore' | 'focus' | 'system_input'
 export type Ref = string

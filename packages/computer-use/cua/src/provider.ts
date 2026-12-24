@@ -26,6 +26,8 @@ export interface ActionCatalog {
   readonly providerBuild: string
   readonly ruleVersion: string
   lookup(action: string): CuaResult<'getActionSchema'> | undefined
+  /** Separate a registered operation from an unclassified native name with the same schema. */
+  route?(action: string): 'known' | 'attribute' | 'native' | undefined
   /** Required to execute a parameterized action. The native side still checks the live value range. */
   acceptsArgument?(action: string, value: unknown): boolean
   /** Registered equivalent method for review. A schema alone never establishes this effect. */

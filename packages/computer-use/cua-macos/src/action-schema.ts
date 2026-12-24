@@ -126,11 +126,17 @@ function acceptsArgument(action: string, value: unknown) {
 
 export function macActionCatalog(providerBuild: string): ActionCatalog {
   if (!providerBuild.trim()) throw Error('UNVERIFIED')
-  return Object.freeze({
+  return Object.freeze<ActionCatalog>({
     platform: 'darwin',
     providerBuild,
     ruleVersion: 'macos-ax-1',
     lookup,
+    route(action: string) {
+      const shape = shapeFor(action)
+      if (!shape) return
+      if (shape !== noArgument) return 'attribute'
+      return Object.hasOwn(definitions, action) ? 'known' : 'native'
+    },
     acceptsArgument,
     effect(action: string): 'setValue' | undefined {
       return shapeFor(action)?.effect

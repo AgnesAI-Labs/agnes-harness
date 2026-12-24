@@ -80,6 +80,10 @@ async function bindAction(
     !names.includes(action)
   )
     throw Error('STALE_TARGET')
+  // This digest binds a live name to a lease. It cannot certify the scope
+  // of an unknown effect. Never issue an ordinary binding for that route.
+  const route = rules.route?.(action)
+  if (route !== 'known' && route !== 'attribute') throw Error('UNVERIFIED')
   return {
     actionRef: digest([
       lease.id,

@@ -18,6 +18,7 @@ const setter = 'AXTextField.AXValue.Set'
 type Replacement = {
   action: string
   argument?: string
+  noArgument?: true
   catalog?: ((build: string, approved: boolean) => ActionCatalog) | null
   readOnly?: 'initial' | 'afterApproval'
 }
@@ -203,7 +204,11 @@ async function exercise(
       replacement
         ? {
             method: 'performAction',
-            params: { ...field, action: replacement.action, argument: replacement.argument ?? text },
+            params: {
+              ...field,
+              action: replacement.action,
+              ...(replacement.noArgument ? {} : { argument: replacement.argument ?? text }),
+            },
           }
         : edit,
       draft,
@@ -323,6 +328,18 @@ it.each([
   'refuses a replacement with %s before preview',
   async (_, catalog) => {
     const attempt = await exercise('输入「你好」', 'app', undefined, false, { action: setter, catalog })
+    expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], issued: false })
+  },
+)
+
+it.each(['app', 'step'] as const)(
+  'requires independent effect evidence for new native names in %s mode',
+  async (mode) => {
+    const attempt = await exercise('显示本地面板', mode, undefined, false, {
+      action: 'VendorPreviewV2',
+      noArgument: true,
+    })
+    expect(attempt.reads).toContainEqual({ method: 'listActions', params: field })
     expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], issued: false })
   },
 )

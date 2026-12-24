@@ -288,6 +288,7 @@ describe('private native client', () => {
             platform: 'darwin',
             providerBuild,
             ruleVersion: 'macos-ax-1',
+            route: (name) => (name === 'AXPress' ? 'known' : name === 'VendorPreview' ? 'native' : undefined),
             lookup: () => ({
               type: 'object',
               properties: { argument: { not: {} } },
@@ -310,6 +311,12 @@ describe('private native client', () => {
       expect(await channel.resolveAction(action, signal)).toEqual(valid)
       names.push('AXShowMenu')
       expect(await channel.resolveAction(action, signal)).not.toEqual(valid)
+      for (const name of ['VendorPreview', 'MissingClassification']) {
+        names = [name]
+        await expect(
+          channel.resolveAction({ ...action, params: { ...params, action: name } }, signal),
+        ).rejects.toThrow('UNVERIFIED')
+      }
       for (names of [[], ['AXPick'], ['AXPress', 'AXPress'], ['AXPress', 'AXPr\u0435ss']])
         await expect(channel.resolveAction(action, signal)).rejects.toThrow('STALE_TARGET')
       await expect(
