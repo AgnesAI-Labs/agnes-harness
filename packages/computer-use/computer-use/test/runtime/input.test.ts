@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { approvedBody, submissionIntent, submissionRequest, writeGuard } from '../src/runtime/input.js'
+import { approvedBody, submissionIntent, submissionRequest, writeGuard } from '../../src/runtime/input.js'
 
 const input = (text: string) => ({ text, seq: 5 })
 it.each(['粘贴「hello」', 'Please paste "hello".', '请粘贴“hello”。'])(
@@ -78,14 +78,14 @@ it('only uses an explicit current instruction or a subsequent visible draft', ()
   })
 })
 it.each(['个人', '群聊'])('distinguishes the destination and refuses incomplete versions for %s', (kind) => {
-  const prefix = '账号「sender」向' + kind + '「contact」发送「hello」版本'
+  const prefix = `账号「sender」向${kind}「contact」发送「hello」版本`
   for (const v of ['', '0', '01', '9007199254740992', '2，转发', '3.1']) {
     const source = input(prefix + v)
     expect(submissionRequest(source)).toBe(true)
     expect(submissionIntent(source)).toBeUndefined()
     expect(approvedBody({ ...source, draft: { seq: 6, text: 'other' } })).toBeUndefined()
   }
-  expect(submissionIntent(input(prefix + '2'))).toEqual({
+  expect(submissionIntent(input(`${prefix}2`))).toEqual({
     account: 'sender',
     recipient: 'contact',
     recipientKind: kind === '个人' ? 'person' : 'group',

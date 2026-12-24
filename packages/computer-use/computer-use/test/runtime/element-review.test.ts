@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { element, session, signal, window } from './fixtures/mac-windows.js'
+import { element, session, signal, window } from '../fixtures/mac-windows.js'
 
 it('rechecks the paired Provider after review and before a Desktop write', async () => {
   const { device, prepare, invoke } = session()

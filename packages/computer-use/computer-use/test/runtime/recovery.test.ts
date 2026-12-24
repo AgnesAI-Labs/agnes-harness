@@ -1,7 +1,7 @@
 import { syntheticCall as call, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
-import { createDesktopBindings } from '../src/runtime/bindings.js'
-import { session, signal, window } from './fixtures/mac-windows.js'
+import { createDesktopBindings } from '../../src/runtime/bindings.js'
+import { session, signal, window } from '../fixtures/mac-windows.js'
 
 it.each(['identity', 'targetDigest', 'revision', 'current', 'interrupted'])(
   'refuses a stale authority after %s',
