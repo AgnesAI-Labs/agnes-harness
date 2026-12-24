@@ -44,7 +44,6 @@ export function createToolsCoreExtension(
   // `minimal-harness`: the reference harness's tools replace the standard ones of the same names.
   const minimal = tweak('minimal-harness')
   const shellTweaks = {
-    noRetryHint: tweak('no-retry-hint'),
     shortText: tweak('short-shell-text'),
     plainArgs: tweak('plain-shell-args'),
     ...(presetTools?.timeout_ms ? { defaultTimeoutMs: presetTools.timeout_ms } : {}),

@@ -474,31 +474,6 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
-  // FrontierHarness bench build: fh-lean drops the retry advice after a non-zero exit (a grep with no
-  // match or a failing test is a normal answer) and says plainly what a timeout did and what to do.
-  it('drops the retry advice and states the timeout plainly when the bench switches are on', async () => {
-    const jobs = new ShellJobs()
-    const ctx = context('bench-shell')
-    const shell = createShellTool(jobs, undefined, { noRetryHint: true, shortText: true })
-    const text = (result: { content: unknown[] }) => (result.content[0] as { text: string }).text
-    try {
-      expect(shell.description.length).toBeLessThanOrEqual(600)
-      expect(shell.description).toContain('default 120 s')
-      expect(shell.description).toContain('job_output')
-      const failed = text(await shell.execute({ command: 'echo err >&2; false' }, ctx))
-      expect(failed).toContain('[exit 1]')
-      expect(failed).toContain('err')
-      expect(failed).not.toContain('correct the command')
-      Object.assign(ctx.session, { toolUseId: 'slow' })
-      const slow = text(await shell.execute({ command: 'sleep 5', timeoutMs: 1000 }, ctx))
-      expect(slow).toContain('the command was killed')
-      expect(slow).toContain('larger timeoutMs')
-      expect(slow).toContain('background:true')
-      expect(slow).not.toContain('do not rerun it unchanged')
-    } finally {
-      await jobs.dispose()
-    }
-  })
   // A daemon such as nginx forks, moves to its own session and keeps the command's stderr. The
   // command's shell ended, yet its output never reached end of file: the call said the job kept
   // running and job_kill waited out the tool's time limit.

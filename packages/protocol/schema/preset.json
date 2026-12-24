@@ -139,7 +139,6 @@
               "uniqueItems": true,
               "items": {
                 "enum": [
-                  "no-retry-hint",
                   "short-shell-text",
                   "minimal-harness",
                   "minimal-harness-limits",

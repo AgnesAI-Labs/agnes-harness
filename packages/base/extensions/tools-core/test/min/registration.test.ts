@@ -43,7 +43,7 @@ describe('tools-core registration under the minimal-harness switch', () => {
   })
 
   it('registers the standard tools, unchanged, without it', async () => {
-    for (const preset of [{}, { tools: { eval_tweaks: ['no-retry-hint'] } }]) {
+    for (const preset of [{}, { tools: { eval_tweaks: ['closed-book'] } }]) {
       const tools = await registered(preset)
       expect(tools.map((t) => t.name)).toEqual(TOOLS_CORE.map((t) => t.name))
       for (const standard of TOOLS_CORE)

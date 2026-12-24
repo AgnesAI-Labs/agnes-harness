@@ -73,9 +73,6 @@ describe('tools-core manifest', () => {
     const short = await shellOf({ tools: { eval_tweaks: ['short-shell-text'], timeout_ms: 90_000 } })
     expect(short).toContain('default 90 s')
     expect(short.length).toBeLessThanOrEqual(600)
-    expect(await shellOf({ tools: { eval_tweaks: ['no-retry-hint'] } })).toBe(
-      TOOLS_CORE.find((tool) => tool.name === 'shell')?.description,
-    )
   })
   // FrontierHarness bench build: `plain-shell-args` stops showing the model shell's `description`
   // argument, a line written for the person who approves a command. The tool still accepts it.

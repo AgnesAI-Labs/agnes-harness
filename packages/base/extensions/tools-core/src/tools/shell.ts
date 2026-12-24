@@ -173,7 +173,7 @@ export function createShellTool(
           isError: true,
         }
       }
-      if (r.code !== 0 && !tweaks.noRetryHint)
+      if (r.code !== 0)
         parts.push(
           'Command failed; inspect the output and current state, correct the command/arguments, then retry.',
         )

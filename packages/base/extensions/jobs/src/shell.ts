@@ -31,10 +31,10 @@ const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
 /**
- * Bench build only (`tools.eval_tweaks`): drop the retry advice; say plainly what a timeout did;
- * show the model `shell` without its `description` argument.
+ * Bench build only (`tools.eval_tweaks`): say plainly what a timeout did; show the model `shell`
+ * without its `description` argument.
  */
-export type ShellTweaks = Readonly<{ noRetryHint?: boolean; shortText?: boolean; plainArgs?: boolean }>
+export type ShellTweaks = Readonly<{ shortText?: boolean; plainArgs?: boolean }>
 /** What a foreground timeout did and the two ways to give a long command its time. */
 export const timeoutNote = (waitMs: number) =>
   `[timed out after ${waitMs}ms: the command was killed. For a command that needs longer, rerun it with a larger timeoutMs, or start it with background:true and wait with job_output.]`
@@ -280,7 +280,7 @@ async function runShellCall(
           .map((note) => `${note}\n`)
           .join(
             '',
-          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 || tweaks.noRetryHint ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
+          )}${commandOutput(job)}${outputNotes.map((note) => `\n${note}`).join('')}${ended}${job.shellStateResetReason ? `\n[shell state reset: ${job.shellStateResetReason}]` : ''}${kept}${code === 0 ? '' : `\n${COMMAND_FAILED}`}\n[exit ${code ?? 'unknown'}]${job.truncated ? ' [capture limit reached]' : ''}`,
         { stderr: capturedStream(job, 'stderr'), fields: details, capture: job.capture, ...captured(job) },
       )),
       ...(code === 0 ? {} : { isError: true }),
