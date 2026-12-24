@@ -6,7 +6,17 @@ struct PointerRequest {
   }
 
   static let clickHold = 0...1000
-  static let dragDuration = 1...2000
+  static let dragDuration = 1...5000
+
+  // Runtime policy, never part of the model's drag parameters. Check it
+  // again when the release watcher decodes its private binding.
+  struct DragTiming: Codable, Equatable {
+    static let standard = Self(duration: 400, steps: 20)
+    static let maxSteps = 240
+    let duration, steps: Int
+
+    var valid: Bool { dragDuration.contains(duration) && (1...Self.maxSteps).contains(steps) }
+  }
 
   enum Endpoint: Equatable {
     case element(String)
@@ -32,6 +42,7 @@ struct PointerRequest {
     let flags: CGEventFlags
     let count: Int
     let duration: Int
+    let drag: DragTiming?
     let extended: Bool
 
     static let clickGap = 80
@@ -45,7 +56,7 @@ struct PointerRequest {
       return now >= first + .milliseconds(duration + Self.clickGap) && now < first + interval
     }
 
-    fileprivate init(_ p: Object, drag: Bool) throws {
+    fileprivate init(_ p: Object, drag: DragTiming? = nil) throws {
       guard let button = Button(rawValue: try p["mouseButton"] == nil ? "left" : p.string("mouseButton"))
       else { throw Refusal.forbidden }
       self.button = button
@@ -55,7 +66,9 @@ struct PointerRequest {
       try demand((1...(button == .left ? 2 : 1)).contains(count))
       try demand(PointerRequest.clickHold.contains(hold))
       extended = p["holdMs"] != nil
-      duration = drag ? 300 : hold
+      if let drag { try demand(drag.valid) }
+      self.drag = drag
+      duration = drag?.duration ?? hold
     }
   }
 
@@ -80,7 +93,7 @@ struct PointerRequest {
     }
   }
 
-  init(method: String, params p: Object) throws {
+  init(method: String, params p: Object, drag: DragTiming = .standard) throws {
     guard let kind = CUAProtocol.Method(rawValue: method), kind.accepts(p) else { throw Refusal.forbidden }
     windowId = p["windowId"] as? String
     snapshotId = p["snapshotId"] as? String
@@ -100,7 +113,7 @@ struct PointerRequest {
       start = try point("fromX", "fromY")
       let to = try point("toX", "toY")
       try demand(start != to)
-      operation = .drag(try Press(p, drag: true), to: to)
+      operation = .drag(try Press(p, drag: drag), to: to)
     case .scroll:
       space = plane
       start = try point("x", "y")
@@ -115,7 +128,7 @@ struct PointerRequest {
         space = plane
         start = try point("x", "y")
       }
-      operation = try kind == .mouseMove ? .move : .click(Press(p, drag: false))
+      operation = try kind == .mouseMove ? .move : .click(Press(p))
     default: throw Refusal.forbidden
     }
   }

@@ -88,9 +88,10 @@ final class WebPointerTests: XCTestCase {
     try await waitFor("window.middle === 1")
     let from = try geometry.pointer(56, 530, pixel: false, revealed: [])
     let to = try geometry.pointer(240, 530, pixel: false, revealed: [])
-    let drag = PointerPair(button: .left, flags: 0, clicks: 1, start: from, end: to)
+    let drag = PointerPair(button: .left, flags: 0, clicks: 1, start: from, end: to,
+      drag: .init(duration: 160, steps: 10))
     try send(drag, .leftMouseDown, at: from)
-    let motion = PointerMotion(from: from, to: to, duration: 160)
+    let motion = PointerMotion(from: from, to: to, drag: drag.drag)
     for step in 0..<10 {
       let p = try XCTUnwrap(motion.next(now: motion.began + .milliseconds(step * 16)))
       try send(drag, .leftMouseDragged, at: p)

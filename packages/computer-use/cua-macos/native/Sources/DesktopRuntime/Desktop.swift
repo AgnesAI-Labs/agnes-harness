@@ -93,6 +93,7 @@ final class Desktop {
   let model: Bool
   let authorizedDesktop: Bool
   let nativeAcceptance: PrivateAcceptance?
+  let dragTiming: PointerRequest.DragTiming
   let clipboard: Bool
   // The interactive CLI itself requires typing commands between reads.
   var tracksObservations: Bool { model || authorizedDesktop || ownedSample }
@@ -141,7 +142,7 @@ final class Desktop {
     process: ProcessRef, ownedSample: Bool, access: SessionFence,
     model: Bool = false, authorizedDesktop: Bool = false, clipboard: Bool = false,
     sampleStep: Bool = false, stepKeys: Bool = false, app: String = ref(),
-    nativeAcceptance: PrivateAcceptance? = nil
+    nativeAcceptance: PrivateAcceptance? = nil, dragTiming: PointerRequest.DragTiming = .standard
   ) throws {
     self.app = app
     self.process = process
@@ -152,6 +153,7 @@ final class Desktop {
     self.model = model
     self.authorizedDesktop = authorizedDesktop
     self.nativeAcceptance = authorizedDesktop && !ownedSample ? nativeAcceptance : nil
+    self.dragTiming = dragTiming
     self.clipboard = clipboard && authorizedDesktop && model && !ownedSample
     self.access = access
   }

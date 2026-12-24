@@ -106,7 +106,8 @@ final class KeyWatchTests: XCTestCase {
     let child = Self.peer()
     child.environment = ["AGH_TEST_FIXTURE": dir.path, "AGH_TEST_WATCH": "watch"]
     let pointer = ProcessInfo.processInfo.environment["AGH_TEST_DRAG"] == "1"
-      ? PointerPair(button:.left, flags:0, clicks:1, start:.zero, end:CGPoint(x:10,y:15)) : nil
+      ? PointerPair(button: .left, flags: 0, clicks: 1, start: .zero, end: CGPoint(x: 10, y: 15),
+          drag: .init(duration: 1000, steps: 20)) : nil
     let target = getppid()
     let config = KeyWatch.Binding(
       parent: getpid(), target: target,

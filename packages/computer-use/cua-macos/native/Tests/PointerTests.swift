@@ -56,16 +56,17 @@ final class PointerTests: XCTestCase {
   }
 
   func testPointerBindingCannotAlsoArmPaste() {
-    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b)
+    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b,
+      drag: .init(duration: 2000, steps: 32))
     let click = PointerPair(button: .right, flags: 0, clicks: 1, start: a, end: nil)
     XCTAssertTrue(click.acceptsAtomicHold(1000))
     XCTAssertFalse(click.acceptsAtomicHold(1001))
     XCTAssertTrue(pair.acceptsAtomicHold(2000))
     XCTAssertFalse(pair.acceptsAtomicHold(2001))
     XCTAssertFalse(PointerPair(button: .left, flags: CGEventFlags.maskSecondaryFn.rawValue,
-      clicks: 1, start: a, end: b).valid)
+      clicks: 1, start: a, end: b, drag: .standard).valid)
     var binding = KeyWatch.Binding(
-      parent: 10, target: 11, launched: 1, tag: 1, code: 0, hold: 100,
+      parent: 10, target: 11, launched: 1, tag: 1, code: 0, hold: 2000,
       pointer: pair)
     XCTAssertTrue(binding.valid)
     binding.key = "ArrowLeft"
@@ -123,9 +124,44 @@ final class PointerTests: XCTestCase {
 
   func testDragEndpointsRequireOnePlaneAndDistinctPoints() throws {
     let params = base.merging(["fromX": 0, "fromY": 4, "toX": 40, "toY": 4, "relative": true]) { $1 }
-    XCTAssertNotNil(try PointerRequest(method: "drag", params: params).press)
+    let press = try XCTUnwrap(PointerRequest(method: "drag", params: params).press)
+    XCTAssertEqual(press.duration, 400)
+    XCTAssertEqual(press.drag?.steps, 20)
+    for (duration, steps) in [(1, 1), (400, 3), (400, 20), (100, 4), (5000, 240)] {
+      let timing = PointerRequest.DragTiming(duration: duration, steps: steps)
+      let input = try PointerRequest(method: "drag", params: params, drag: timing)
+      let plan = try XCTUnwrap(input.press)
+      XCTAssertEqual(plan.duration, duration)
+      XCTAssertEqual(plan.drag?.steps, steps)
+      let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b, drag: plan.drag)
+      let config = KeyWatch.Binding(parent: 10, target: 11, launched: 1, tag: 1, code: 0,
+        hold: duration, pointer: pair)
+      let decoded = try JSONDecoder().decode(KeyWatch.Binding.self, from: JSONEncoder().encode(config))
+      XCTAssertTrue(decoded.valid)
+      XCTAssertEqual(decoded.pointer?.drag, timing)
+      XCTAssertFalse(pair.acceptsAtomicHold(duration - 1))
+      let motion = PointerMotion(from: a, to: b, drag: plan.drag)
+      let receipt = PointerReceipt(try XCTUnwrap(decoded.pointer), sender: 77, tag: 12)
+      receipt.observeTagged(.leftMouseDown, pid: 77, point: a)
+      for step in 0..<steps {
+        let elapsed = (step * duration * 1_000_000 + steps - 1) / steps
+        let point = try XCTUnwrap(motion.next(now: motion.began + .nanoseconds(elapsed)))
+        receipt.observeTagged(.leftMouseDragged, pid: 77, point: point)
+      }
+      XCTAssertTrue(motion.complete)
+      receipt.observeTagged(.leftMouseUp, pid: getpid(), point: b)
+      XCTAssertTrue(receipt.complete(hold: duration))
+      XCTAssertFalse(receipt.complete(hold: duration - 1))
+    }
+    for (duration, steps) in [(0, 20), (5001, 20), (400, 0), (400, 241), (Int.max, Int.max)] {
+      let invalid = PointerRequest.DragTiming(duration: duration, steps: steps)
+      XCTAssertThrowsError(try PointerRequest(method: "drag", params: params, drag: invalid))
+      XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b, drag: invalid).valid)
+    }
+    XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b).valid)
+    XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: nil, drag: .standard).valid)
     for patch: Object in [["toX": 0], ["fromX": 1000], ["toY": -1], ["toX": true],
-      ["toY": 3.1], ["from": ["element": "x"]], ["durationMs": 70], ["windowId": ""]] {
+      ["toY": 3.1], ["from": ["element": "x"]], ["durationMs": 70], ["steps": 7], ["windowId": ""]] {
       XCTAssertThrowsError(try PointerRequest(method: "drag", params: params.merging(patch) { $1 }))
     }
   }
@@ -140,7 +176,8 @@ final class PointerTests: XCTestCase {
       let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: nil)
       XCTAssertTrue(pair.acceptsAtomicHold(hold))
     }
-    XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b).acceptsAtomicHold(0))
+    XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b,
+      drag: .standard).acceptsAtomicHold(0))
     let double = try XCTUnwrap(PointerRequest(
       method: "click", params: p.merging(["clickCount": 2, "holdMs": 120]) { $1 }).press)
     XCTAssertEqual(double.minimumTime, 320)
@@ -303,7 +340,7 @@ final class PointerTests: XCTestCase {
   }
 
   func testDragBoundedAndNoLateMotion() {
-    let motion = PointerMotion(from: a, to: b, duration: 2000)
+    let motion = PointerMotion(from: a, to: b, drag: .init(duration: 2000, steps: 32))
     let points = (0...2100).compactMap { motion.next(now: motion.began + .milliseconds($0)) }
     XCTAssertEqual(points.count, 32)
     XCTAssertEqual(points.last, b)
@@ -311,7 +348,7 @@ final class PointerTests: XCTestCase {
 
     // The interval is 62.5 ms. Truncating elapsed time to milliseconds
     // drifts at every odd boundary.
-    let exact = PointerMotion(from: a, to: b, duration: 2000)
+    let exact = PointerMotion(from: a, to: b, drag: .init(duration: 2000, steps: 32))
     for index in 0..<32 {
       let due = exact.began + .microseconds(index * 62_500)
       XCTAssertNil(exact.next(now: due - .microseconds(1)))
@@ -324,7 +361,7 @@ final class PointerTests: XCTestCase {
 
   func testDragMissedStepCannotJumpOrResumeAtDestination() {
     for completed in [0, 1, 8] {
-      let motion = PointerMotion(from: a, to: b, duration: 160)
+      let motion = PointerMotion(from: a, to: b, drag: .init(duration: 160, steps: 10))
       for i in 0..<completed {
         XCTAssertNotNil(motion.next(now: motion.began + .milliseconds(16 * i)))
       }
@@ -337,14 +374,15 @@ final class PointerTests: XCTestCase {
   func testDragRechecksSlotAfterValidationAndNeverRetriesAnInterruptedStep() throws {
     let params = base.merging(["fromX": 190, "fromY": 5, "toX": 10, "toY": 95,
       "relative": true, "modifiers": ["shift"]]) { $1 }
-    let press = try XCTUnwrap(PointerRequest(method: "drag", params: params).press)
+    let press = try XCTUnwrap(PointerRequest(method: "drag", params: params,
+      drag: .init(duration: 300, steps: 18)).press)
     let start = CGPoint(x: 190, y: 5), end = CGPoint(x: 10, y: 95)
     let pair = PointerPair(button: press.button, flags: press.flags.rawValue, clicks: press.count,
-      start: start, end: end)
-    // The existing 300 ms plan has 18 slots. One failed check is terminal
+      start: start, end: end, drag: press.drag)
+    // This 300 ms plan has 18 slots. One failed check is terminal
     // even when every subsequent check would pass.
     for (fault, expected) in [("late", 1), ("lostTarget", 9), ("cancel", 17), ("ok", 18)] {
-      let motion = PointerMotion(from: start, to: end, duration: press.duration)
+      let motion = PointerMotion(from: start, to: end, drag: press.drag)
       let receipt = PointerReceipt(pair, sender: 77, tag: 123)
       receipt.observeTagged(press.button.down, pid: 77, point: start)
       var now = motion.began
@@ -381,7 +419,8 @@ final class PointerTests: XCTestCase {
   }
 
   func testDragReceiptRequiresAllStepsAndReleasesOnlyAtLastObservedPoint() {
-    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b)
+    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b,
+      drag: .init(duration: 64, steps: 4))
     let points = [CGPoint(x: 16, y: 17), CGPoint(x: 22, y: 14), CGPoint(x: 28, y: 11), b,
       CGPoint(x: 12, y: 19)]
     for indices in [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 2, 3], [3],
@@ -405,7 +444,7 @@ final class PointerTests: XCTestCase {
   func testReleaseRequiresExactTaggedOwnerFlagsPositionAndOrder() throws {
     for button in [PointerRequest.Button.left, .middle, .right] {
       let pair = PointerPair(
-        button: button, flags: CGEventFlags.maskShift.rawValue, clicks: 1, start: a, end: b)
+        button: button, flags: CGEventFlags.maskShift.rawValue, clicks: 1, start: a, end: b, drag: .standard)
       for fault in [
         "none", "tag", "button", "remap", "flags", "order", "duplicate", "wrongPosition", "timeout",
       ] {
@@ -429,8 +468,9 @@ final class PointerTests: XCTestCase {
   }
 
   func testWatcherEOFReleasesOnlyAtLastOwnedDragPoint() throws {
-    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b)
-    for held in [false, true] {
+    for (held, duration) in [(false, 2000), (true, 2000), (true, 5000)] {
+      let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b,
+        drag: .init(duration: duration, steps: 32))
       let receipt = PointerReceipt(pair, sender: getpid(), tag: 77)
       var sockets: [Int32] = [-1, -1]
       try demand(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
@@ -445,11 +485,12 @@ final class PointerTests: XCTestCase {
       try demand(remote.send(Data([1])))
       remote.end()
       var releases = [CGPoint]()
-      let ok = KeyWatch.monitor(link, hold: 2000, receipt: receipt, canRelease: { true }) {
+      let ok = KeyWatch.monitor(link, hold: duration, receipt: receipt, dragging: true, canRelease: { true }) {
         releases.append(receipt.position)
         receipt.observe(.leftMouseUp, up)
       }
       XCTAssertEqual(releases, held ? [mid] : [])
+      XCTAssertEqual(remote.read(0, limit: 3), held ? Data([4]) : nil)
       XCTAssertEqual(ok, held)
     }
   }

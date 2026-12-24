@@ -181,7 +181,7 @@ public final class KeyWatch {
   private var ended = false
 
   func postHeld() -> Bool {
-    guard config.hold == Self.heldLimit, ready, state.withLock({
+    guard config.hold == Self.heldLimit, config.pointer?.end == nil, ready, state.withLock({
       guard !posted, !ended, link.send(Data([1])) else { return false }
       posted = true
       return true
@@ -303,7 +303,7 @@ public final class KeyWatch {
   // Main thread of the watcher. Keep pumping the PID-local tap even if
   // the sender is stuck inside postToPid, suspended, or already dead.
   static func monitor(
-    _ link: WatchLink, hold: Int, receipt: PressReceipt,
+    _ link: WatchLink, hold: Int, receipt: PressReceipt, dragging: Bool = false,
     onFailure: (InputDiagnostic.ReleaseProblem) -> Void = InputDiagnostic.releaseFailure,
     canRelease: () -> Bool, release: () -> Void
   ) -> Bool {
@@ -344,7 +344,9 @@ public final class KeyWatch {
           deadline = now + .milliseconds(hold)
           // Only a tagged down authorizes an acknowledgement. A dead
           // parent cannot consume it, but still needs its matching up.
-          if hold == heldLimit && !receipt.finished { _ = link.send(Data([4])) }
+          // A maximum-duration drag also lasts heldLimit. Acknowledge
+          // the tagged down exactly once before the first move.
+          if (dragging || hold == heldLimit) && !receipt.finished { _ = link.send(Data([4])) }
         }
         if ended || receipt.finished || now >= (deadline ?? now) {
           guard heartbeat != nil, canRelease() else { return fail(.unsafeRelease) }

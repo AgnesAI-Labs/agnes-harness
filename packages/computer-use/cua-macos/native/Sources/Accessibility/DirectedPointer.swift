@@ -210,7 +210,7 @@ extension PointerPlan {
         for index in 1...press.count {
           let pair = PointerPair(
             button: press.button, flags: press.flags.rawValue, clicks: index,
-            start: start.point, end: end?.point)
+            start: start.point, end: end?.point, drag: press.drag)
           guard pair.acceptsAtomicHold(press.duration) else { return .refused }
           let config = KeyWatch.Binding(
             parent: getpid(), target: process.pid, launched: process.launched,
@@ -225,7 +225,7 @@ extension PointerPlan {
           let remaining = prior == nil ? press.minimumTime : press.duration
           guard .now + .milliseconds(remaining) < plan.deadline, live() else { return (.refused, nil) }
           let pending = prior == nil ? watches : [watch]
-          let motion = PointerMotion(from: start.point, to: end?.point, duration: press.duration)
+          let motion = PointerMotion(from: start.point, to: end?.point, drag: press.drag)
           let result = plan.fence.keys.gesture(
             owner, hold: press.duration, marker: marker, dragging: end != nil,
             alive: live,
@@ -323,9 +323,9 @@ final class PointerMotion {
   var began = DispatchTime.now()
   var ack = KeyGuardian.Result.refused
 
-  init(from: CGPoint, to: CGPoint?, duration: Int) {
-    path = PointerDragPath(from: from, to: to, duration: duration)
-    stopped = to != nil && path == nil
+  init(from: CGPoint, to: CGPoint?, drag: PointerRequest.DragTiming?) {
+    path = PointerDragPath(from: from, to: to, drag: drag)
+    stopped = (to != nil || drag != nil) && path == nil
   }
 
   var complete: Bool { !stopped && step == (path?.steps ?? 0) }
