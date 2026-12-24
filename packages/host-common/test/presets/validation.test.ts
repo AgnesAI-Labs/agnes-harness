@@ -57,6 +57,7 @@ describe('merged preset production validation', () => {
       'arg-aliases',
       'no-write-chunk-advice',
       'no-retry-hint',
+      'short-shell-text',
     ]
     for (const name of [
       ...retired,

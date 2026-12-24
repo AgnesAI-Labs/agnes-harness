@@ -39,14 +39,12 @@ export function createToolsCoreExtension(
   const logicalChanges = (preset.tools as { logical_changes?: boolean } | undefined)?.logical_changes ?? false
   const observationMs = (preset.tools as { shell_observation_ms?: number } | undefined)?.shell_observation_ms
   // Bench build only: the eval-harness changes this preset turns on (`tools.eval_tweaks`).
-  const presetTools = preset.tools as { eval_tweaks?: readonly string[]; timeout_ms?: number } | undefined
+  const presetTools = preset.tools as { eval_tweaks?: readonly string[] } | undefined
   const tweak = (name: string) => presetTools?.eval_tweaks?.includes(name) === true
   // `minimal-harness`: the reference harness's tools replace the standard ones of the same names.
   const minimal = tweak('minimal-harness')
   const shellTweaks = {
-    shortText: tweak('short-shell-text'),
     plainArgs: tweak('plain-shell-args'),
-    ...(presetTools?.timeout_ms ? { defaultTimeoutMs: presetTools.timeout_ms } : {}),
   }
   return defineAgnesPlugin({
     inject: ['tools', 'hooks', 'eventLog'],

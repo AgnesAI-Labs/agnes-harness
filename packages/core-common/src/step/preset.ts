@@ -4,7 +4,6 @@ import { type PolicyRule, readCommandRules } from '../command-table/rules.js'
 
 /** Bench build only: the eval-harness changes a preset can turn on by name. */
 export type EvalTweak =
-  | 'short-shell-text'
   | 'minimal-harness'
   | 'minimal-harness-limits'
   | 'closed-book'

@@ -31,13 +31,10 @@ const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
 /**
- * Bench build only (`tools.eval_tweaks`): say plainly what a timeout did; show the model `shell`
- * without its `description` argument.
+ * Bench build only (`tools.eval_tweaks`): show the model `shell` without its `description`
+ * argument.
  */
-export type ShellTweaks = Readonly<{ shortText?: boolean; plainArgs?: boolean }>
-/** What a foreground timeout did and the two ways to give a long command its time. */
-export const timeoutNote = (waitMs: number) =>
-  `[timed out after ${waitMs}ms: the command was killed. For a command that needs longer, rerun it with a larger timeoutMs, or start it with background:true and wait with job_output.]`
+export type ShellTweaks = Readonly<{ plainArgs?: boolean }>
 
 /** A job that reached its capture limit kept only part of its output; the guard says so. */
 export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
@@ -218,9 +215,7 @@ async function runShellCall(
         jobs.acknowledge(ctx, id)
         const text = capped
           ? `${commandOutput(job)}\n${notes.join('\n')}\n[${deadlineStop(ctx, waitMs)}; job ${id} and its process group were killed. ${DEADLINE_ADVICE}]`
-          : tweaks.shortText
-            ? `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutNote(waitMs)}`
-            : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
+          : `${commandOutput(job)}\n${notes.join('\n')}\n${timeoutGuidance(ctx, args.command, args.cwd ?? ctx.cwd, !job.stdout && !job.stderr)}\n[timed out after ${waitMs}ms; job ${id} and its process group were killed]`
         const details = {
           ...shellFields(ctx, job, 124, true),
           jobId: id,

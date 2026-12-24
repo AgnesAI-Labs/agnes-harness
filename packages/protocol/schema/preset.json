@@ -139,7 +139,6 @@
               "uniqueItems": true,
               "items": {
                 "enum": [
-                  "short-shell-text",
                   "minimal-harness",
                   "minimal-harness-limits",
                   "closed-book",

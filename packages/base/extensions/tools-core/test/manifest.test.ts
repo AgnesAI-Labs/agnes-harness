@@ -54,26 +54,6 @@ describe('tools-core manifest', () => {
       }
     },
   )
-  it('gives shell the short bench description only when the preset names short-shell-text', async () => {
-    const shellOf = async (preset: Record<string, unknown>) => {
-      const tools = new Map<string, ToolDef>()
-      const api = {
-        registerHook: () => () => {},
-        registerTool: (tool: ToolDef) => {
-          tools.set(tool.name, tool)
-          return () => {}
-        },
-      } as unknown as ExtensionAPI
-      const dispose = await extensionFactoryOf(createToolsCoreExtension(new ShellJobs(), undefined, preset))(
-        api,
-      )
-      if (typeof dispose === 'function') await dispose()
-      return tools.get('shell')?.description ?? ''
-    }
-    const short = await shellOf({ tools: { eval_tweaks: ['short-shell-text'], timeout_ms: 90_000 } })
-    expect(short).toContain('default 90 s')
-    expect(short.length).toBeLessThanOrEqual(600)
-  })
   // FrontierHarness bench build: `plain-shell-args` stops showing the model shell's `description`
   // argument, a line written for the person who approves a command. The tool still accepts it.
   it('shows the model shell without the description argument only when the preset names plain-shell-args', async () => {
@@ -98,7 +78,7 @@ describe('tools-core manifest', () => {
       additionalProperties?: boolean
     }
     const plain = await shellOf({ tools: { eval_tweaks: ['plain-shell-args'] } })
-    const standard = await shellOf({ tools: { eval_tweaks: ['short-shell-text'] } })
+    const standard = await shellOf({ tools: { eval_tweaks: ['closed-book'] } })
     const shown = plain.modelParameters as unknown as ObjectSchema
     const validated = plain.parameters as unknown as ObjectSchema
     // every argument but `description`, each exactly as the tool validates it
