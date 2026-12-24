@@ -353,6 +353,12 @@ test('shares sidebar motion and drawer behavior across browser and desktop windo
   await divider.press('ArrowRight')
   await expect(divider).toHaveAttribute('aria-valuenow', '296')
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 900, height: 600 })
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
+  await expect(page.locator('.sidebar')).toBeHidden()
+  expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 900, height: 600 })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(divider).toBeVisible()
   await page.locator('#sidebar-close').click()
   for (const width of [900, 899, 767, 720, 540]) {
     await page.setViewportSize({ width, height: 600 })

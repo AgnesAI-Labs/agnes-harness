@@ -331,8 +331,14 @@
 
 /* Match the button layer so appearance overrides retain their existing priority. */
 @layer ui {
-  :is(.settings-shell, .runtime-settings, :where(#account-dialog))
+  :is(.settings-shell, .runtime-settings, #account-dialog)
     .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
+    box-sizing: border-box;
+    min-width: 40px;
+    gap: var(--s8);
+    border: 0;
+    font-weight: 400;
+    box-shadow: none;
     height: calc(var(--s24) + var(--s2));
     min-height: calc(var(--s24) + var(--s2));
     padding: var(--s4) var(--s12);
@@ -352,15 +358,6 @@
       .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)::after {
       inset-block: calc((var(--s24) + var(--s2) - var(--control-height-touch)) / 2);
     }
-  }
-  :where(.settings-shell, .runtime-settings, #account-dialog)
-    .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
-    box-sizing: border-box;
-    min-width: 40px;
-    gap: var(--s8);
-    border: 0;
-    font-weight: 400;
-    box-shadow: none;
   }
   :where(.settings-shell, .runtime-settings, #account-dialog)
     .agh-btn.agh-btn--sm:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)

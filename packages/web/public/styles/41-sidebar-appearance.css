@@ -57,11 +57,7 @@
     display: none;
   }
 
-  /* The docked sidebar uses the same appearance across native window widths. */
-  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where(
-    [data-sidebar-layout="docked"],
-    html[data-agh-desktop-chrome="mac"] body
-  ) {
+  body:is(:not(.sidebar-collapsed), [data-sidebar-motion])[data-sidebar-layout="docked"] {
     & .sidebar {
       position: relative;
       --sidebar-row-height: 1.75rem;
