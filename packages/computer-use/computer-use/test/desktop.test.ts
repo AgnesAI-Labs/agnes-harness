@@ -18,6 +18,13 @@ it.each(['darwin', 'win32', 'linux'])('scopes registered read options to %s', (p
   } as never)
   const tool = tools[0]
   if (!tool?.modelParameters) throw Error('Missing Computer Use model parameters')
+  expect(tool.description.includes('nextCursor')).toBe(platform === 'darwin')
+  expect(tool.description.includes('coverage.limits')).toBe(platform === 'darwin')
+  if (platform === 'darwin') {
+    expect(tool.description).toMatch(/maxElements.*5000/)
+    expect(tool.description).toMatch(/maxDepth.*50/)
+    expect(tool.description).toMatch(/nextCursor.*cursor/)
+  }
   for (const params of [{ cursor: 'next' }, { maxElements: 100000, maxDepth: 512 }]) {
     const op = { method: 'getState', params: { appHandle: 'a', windowId: 'w', ...params } }
     expect(Check(tool.parameters, op)).toBe(platform === 'darwin')

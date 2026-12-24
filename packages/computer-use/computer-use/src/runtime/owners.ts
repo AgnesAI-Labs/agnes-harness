@@ -111,7 +111,7 @@ export function desktopOwners(
     generation,
     integrity,
     textModelParameters: () => actionSchema('text', scope),
-    textModelDescription: () => actionDescription('text'),
+    textModelDescription: () => actionDescription('text', scope),
     async prepare(id, input, signal, source, report) {
       if (!enabled() || id.generation !== generation || id.name !== 'computer_use')
         return { kind: 'deny', code: 'NOT_CURRENT' }

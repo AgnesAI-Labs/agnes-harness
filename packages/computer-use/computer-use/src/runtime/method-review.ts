@@ -113,7 +113,7 @@ export function methodReview(
       await runtime?.service.close()
     },
     ...identity,
-    textModelDescription: () => actionDescription('text'),
+    textModelDescription: () => actionDescription('text', viewOptions),
     textModelParameters: () => actionSchema('text', viewOptions),
     async prepare(id, input, signal, source, report) {
       if (

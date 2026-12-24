@@ -19,7 +19,7 @@ export function createToolDefinition(
   const scope = options && structuredClone(options)
   return {
     name: 'computer_use',
-    description: actionDescription(view),
+    description: actionDescription(view, scope),
     parameters: actionSchema(view, scope),
     modelParameters: actionSchema(view, scope),
     meta: {
