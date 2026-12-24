@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createConnection, createServer } from 'node:net'
+import { createConnection, createServer, Server, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
@@ -49,6 +49,7 @@ async function connect(id: string) {
 
 describe.runIf(process.platform === 'darwin')('Desktop companion attestation', () => {
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -102,17 +103,42 @@ describe.runIf(process.platform === 'darwin')('Desktop companion attestation', (
 
   it('closes all old peers on replacement and expires a listener with no connections', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const listen = vi.spyOn(Server.prototype, 'listen')
     const { request } = launch()
     const first = digest()
     const next = digest()
     expect(await request(first)).toEqual(reply(first, true))
+    const previous = listen.mock.contexts.at(-1) as Server
     const peers = await Promise.all([connect(first), connect(first)])
     const closed = Promise.all(peers.map((peer) => once(peer, 'close')))
     expect(await request(next)).toEqual(reply(next, true))
     await closed
     expect(existsSync(socketPath(first))).toBe(false)
+    const late = new Socket()
+    previous.emit('connection', late)
+    expect(late.destroyed).toBe(true)
+    previous.emit('error', new Error('late accept error'))
+    expect(existsSync(socketPath(next))).toBe(true)
     vi.advanceTimersByTime(60_000)
     expect(existsSync(socketPath(next))).toBe(false)
+    const expired = new Socket()
+    const current = listen.mock.contexts.at(-1) as Server
+    current.emit('connection', expired)
+    expect(expired.destroyed).toBe(true)
+  })
+
+  it('retires a failed listener and accepts a new attestation for the same digest', async () => {
+    const listen = vi.spyOn(Server.prototype, 'listen')
+    const { request } = launch()
+    const id = digest()
+    expect(await request(id)).toEqual(reply(id, true))
+    const server = listen.mock.contexts.at(-1) as Server
+    server.emit('error', new Error('accept failed'))
+    expect(existsSync(socketPath(id))).toBe(false)
+    expect(await request(id)).toEqual(reply(id, true))
+    const peer = await connect(id)
+    peer.end()
+    await once(peer, 'close')
   })
 
   it('hooks the workbench child and cleans up on independent CLI exit', async () => {

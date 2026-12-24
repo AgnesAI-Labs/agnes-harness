@@ -32,19 +32,13 @@ export function serveCompanionAttestations(child) {
 
     const path = `/tmp/agh-sp-${digest}.sock`
     const server = createServer()
-    try {
-      await once(server.listen(path), 'listening')
-      chmodSync(path, 0o600)
-    } catch {
-      server.close()
-      return false
-    }
-
-    close()
     const peers = new Set()
-    active = { digest, server, peers }
+    server.on('error', () => {
+      if (active?.server === server) close()
+    })
     // The native peer checks Desktop's signature and holds this read-only connection until exit.
     server.on('connection', (socket) => {
+      if (active?.server !== server) return socket.destroy()
       clearTimeout(active.timer)
       peers.add(socket)
       socket.once('data', () => socket.destroy())
@@ -55,6 +49,16 @@ export function serveCompanionAttestations(child) {
       })
       socket.write(`${digest}\n`)
     })
+    try {
+      await once(server.listen(path), 'listening')
+      chmodSync(path, 0o600)
+    } catch {
+      server.close()
+      return false
+    }
+
+    close()
+    active = { digest, server, peers }
     expireWhenIdle()
     return true
   }
