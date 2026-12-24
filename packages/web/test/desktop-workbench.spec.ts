@@ -511,4 +511,40 @@ test('shares sidebar motion and drawer behavior across browser and desktop windo
   await expect(sidebar).toBeHidden()
   await toggle.click()
   await expect(sidebar).toBeVisible()
+
+  await page.evaluate(() => {
+    const appRoot = document.getElementById('app-root')
+    const stage = document.createElement('section')
+    stage.className = 'backend-cloud-stage'
+    const button = document.createElement('button')
+    button.className = 'backend-cloud-menu'
+    button.type = 'button'
+    button.setAttribute('aria-label', 'Menu')
+    button.textContent = 'Menu'
+    button.addEventListener('click', () => document.getElementById('sidebar-toggle')?.click())
+    stage.append(button)
+    appRoot?.append(stage)
+    document.body.dataset.aghActiveBackend = 'cloud'
+  })
+  const cloudMenu = page.locator('.backend-cloud-menu')
+  await expect(sheet).toBeHidden()
+  await expect(cloudMenu).toBeHidden()
+  await page.locator('#sidebar-close').click()
+  await expect(sidebar).toBeHidden()
+  await expect(sidebar).toHaveAttribute('inert', '')
+  await expect(cloudMenu).toBeVisible()
+  await expect(cloudMenu).toBeFocused()
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.aghDesktopChrome = 'mac'
+    document.getElementById('agh-desktop-chrome')?.removeAttribute('hidden')
+  })
+  const cloudMenuBox = await cloudMenu.boundingBox()
+  expect(cloudMenuBox?.y).toBeGreaterThanOrEqual(46)
+
+  await cloudMenu.click()
+  await expect(sidebar).toBeVisible()
+  await expect(sidebar).not.toHaveAttribute('inert', '')
+  await expect(cloudMenu).toBeHidden()
+  await expect(page.locator('#sidebar-close')).toBeFocused()
 })

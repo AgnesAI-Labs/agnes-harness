@@ -162,6 +162,9 @@
     left: var(--s8);
     z-index: 1;
   }
+  body.sidebar-collapsed:not([data-sidebar-layout="drawer"]) .backend-cloud-menu {
+    display: inline-flex;
+  }
   @media (max-width: 900px) {
     .backend-cloud-menu {
       display: inline-flex;

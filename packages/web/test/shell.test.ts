@@ -72,4 +72,34 @@ describe('mobile sidebar navigation', () => {
       delete document.documentElement.dataset.aghDesktopChrome
     }
   })
+
+  it('moves focus to the cloud stage menu when collapsing the docked sidebar on cloud', () => {
+    document.body.dataset.aghActiveBackend = 'cloud'
+    document.body.innerHTML = `
+      <button id="sidebar-backdrop"></button>
+      <aside class="sidebar"><button id="sidebar-close"></button></aside>
+      <section class="backend-cloud-stage"><button class="backend-cloud-menu"></button></section>
+      <main><button id="sidebar-toggle"></button></main>
+    `
+    const narrow = Object.assign(new EventTarget(), { matches: false })
+    const sidebar = bindSidebar(narrow as unknown as MediaQueryList)
+    const close = document.getElementById('sidebar-close') as HTMLButtonElement
+    const toggle = document.getElementById('sidebar-toggle') as HTMLButtonElement
+    const cloudMenu = document.querySelector<HTMLButtonElement>('.backend-cloud-menu')
+    cloudMenu?.addEventListener('click', () => toggle.click())
+    try {
+      close.focus()
+      close.click()
+      expect(document.body.classList.contains('sidebar-collapsed')).toBe(true)
+      expect(document.activeElement).toBe(cloudMenu)
+
+      cloudMenu?.click()
+      expect(document.body.classList.contains('sidebar-collapsed')).toBe(false)
+      expect(document.activeElement).toBe(close)
+    } finally {
+      sidebar.dispose()
+      document.body.classList.remove('sidebar-collapsed')
+      delete document.body.dataset.aghActiveBackend
+    }
+  })
 })

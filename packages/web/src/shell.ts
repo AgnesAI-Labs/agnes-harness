@@ -34,6 +34,13 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     const main = document.querySelector('main')
     if (main) main.inert = drawer && visible
   }
+  const focusToggle = (): void => {
+    const target =
+      document.body.dataset.aghActiveBackend === 'cloud'
+        ? (document.querySelector<HTMLButtonElement>('.backend-cloud-menu') ?? toggle)
+        : toggle
+    target.focus({ preventScroll: true })
+  }
   const hide = (): void => {
     document.body.classList.remove('sidebar-open')
     sync()
@@ -46,7 +53,7 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     // Only an open drawer has anything to dismiss; a closed one must not take focus.
     if (!document.body.classList.contains('sidebar-open')) return
     hide()
-    toggle.focus({ preventScroll: true })
+    focusToggle()
     if (readingTop !== undefined) {
       const value = transcript()
       if (value) value.scrollTop = readingTop
@@ -62,19 +69,24 @@ export function bindSidebar(narrow: MediaQueryList): { close(): void; dismiss():
     }
     if (drawer) commit()
     else motion.toggle(commit)
-    if (drawer && document.body.classList.contains('sidebar-open')) closeButton.focus({ preventScroll: true })
+    const openedDrawer = drawer && document.body.classList.contains('sidebar-open')
+    const openedCloudDocked =
+      !drawer &&
+      document.body.dataset.aghActiveBackend === 'cloud' &&
+      !document.body.classList.contains('sidebar-collapsed')
+    if (openedDrawer || openedCloudDocked) closeButton.focus({ preventScroll: true })
   }
   const onDismiss = () => {
     if (narrow.matches) return dismiss()
     onToggle()
-    if (document.body.classList.contains('sidebar-collapsed')) toggle.focus({ preventScroll: true })
+    if (document.body.classList.contains('sidebar-collapsed')) focusToggle()
   }
   const onMediaChange = () => {
     motion.stop()
     const hadSidebarFocus = document.querySelector('.sidebar:focus-within') !== null
     close()
     if (hadSidebarFocus && toggle.getAttribute('aria-expanded') === 'false') {
-      toggle.focus({ preventScroll: true })
+      focusToggle()
     }
   }
   const onKeydown = (event: KeyboardEvent) => {
