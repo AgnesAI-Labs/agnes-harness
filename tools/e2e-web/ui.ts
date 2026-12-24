@@ -128,12 +128,16 @@ export async function expandActivityGroups(turn: import('@playwright/test').Loca
 }
 
 export async function sidebar(page: Page) {
-  // A session URL can render before the navigation presentation has attached.
-  const settings = page.locator('#settings')
   const toggle = page.locator('#sidebar-toggle')
-  await expect.poll(async () => (await settings.isVisible()) || (await toggle.isVisible())).toBe(true)
-  if (!(await settings.isVisible())) await toggle.click()
-  await expect(settings).toBeVisible()
+  const drawer = await page
+    .locator('#app-root > .sidebar')
+    .evaluate((node) => getComputedStyle(node).position === 'fixed')
+  // Wait for the shell to catch up after a resize. Closing navigation can still be visible.
+  await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', drawer ? 'drawer' : 'docked')
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  if (drawer) await expect(page.locator('#sidebar-backdrop')).toBeVisible()
+  await expect(page.locator('#settings')).toBeVisible()
 }
 
 /** The view menu owns both the grouping and the archived filter; its items carry stable test ids. */
