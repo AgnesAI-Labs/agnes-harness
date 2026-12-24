@@ -182,7 +182,7 @@ const WINDOWS_FULL = 'Windows：完全访问，命令未隔离'
 const UNCONFINED_FULL =
   'Full access: the harness does not confine commands; installing software needs no approval.'
 const UNCONFINED_FULL_SELF_CONTAINED =
-  'Full access: commands run directly in the local environment. Never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, even for verification.'
+  'Full access: commands run directly in the local environment. Checking or installing ordinary I/O, media/document-reading, or build utilities needed to inspect files or compile code is normal; never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, even for verification.'
 
 /**
  * What a session's commands can actually reach, from the enforcement its sandbox reports. The

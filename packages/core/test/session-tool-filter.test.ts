@@ -243,10 +243,10 @@ describe('session tool filter: a live session', () => {
           expect(item?.description.includes('Do not query web/code search engines')).toBe(
             dv && unattended && name === 'shell',
           )
-          expect(item?.description.includes('Installing ordinary packages')).toBe(false)
+          expect(item?.description.includes('needs no approval')).toBe(false)
           expect(
             item?.description.includes(
-              'For algorithmic, game, or reasoning tasks, implement the logic yourself with general-purpose libraries; never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine—not even for verification or double-checking.',
+              'Checking or installing ordinary I/O, media/document-reading, or build utilities needed to inspect files or compile code is normal; for algorithmic, game, or reasoning tasks, implement the logic yourself—never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, not even for verification.',
             ),
           ).toBe(dv && unattended && name === 'shell')
           expect(item?.description.includes('one compact JPEG labeled grid')).toBe(dv && name === 'read')

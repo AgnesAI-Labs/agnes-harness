@@ -277,7 +277,8 @@ describe('the prompt operation', () => {
     const guarded = render('minimal-code-dv', true)
     expect(guarded).toContain(loadPrompt('delivery-first'))
     expect(guarded).toContain('never query web/code search engines')
-    expect(guarded).not.toContain('installing ordinary packages')
+    expect(guarded).toContain('ordinary I/O, media/document-reading, or build utilities')
+    expect(guarded).not.toContain('needs no approval')
     expect(guarded).toContain(
       'never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine',
     )
@@ -463,7 +464,7 @@ describe('the command isolation fact', () => {
   const POSIX_FULL =
     'Full access: the harness does not confine commands; installing software needs no approval.'
   const POSIX_FULL_SELF_CONTAINED =
-    'Full access: commands run directly in the local environment. Never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, even for verification.'
+    'Full access: commands run directly in the local environment. Checking or installing ordinary I/O, media/document-reading, or build utilities needed to inspect files or compile code is normal; never probe for (including via which, command -v, package lookup, or filesystem search), install, or invoke any unrequested specialized external solver or game engine, even for verification.'
 
   it('says off Windows that a full-access session without a boundary runs commands unconfined', () => {
     // What such a session reports: no backend at all, or the unconfined file-only fallback.
@@ -487,7 +488,8 @@ describe('the command isolation fact', () => {
       return (c?.runtimeContext?.environment as Record<string, unknown> | undefined)?.commandIsolation
     }
     expect(isolationFor('minimal-code-dv', true)).toBe(POSIX_FULL_SELF_CONTAINED)
-    expect(isolationFor('minimal-code-dv', true)).not.toContain('installing')
+    expect(isolationFor('minimal-code-dv', true)).not.toContain('needs no approval')
+    expect(isolationFor('minimal-code-dv', true)).toContain('media/document-reading')
     expect(isolationFor('minimal-code-dv', true)).toContain('specialized external solver or game engine')
     expect(isolationFor('minimal-code-dv', false)).toBe(POSIX_FULL)
     expect(isolationFor('minimal-code', true)).toBe(POSIX_FULL)

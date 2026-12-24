@@ -9,6 +9,8 @@ describe('unattended run policy', () => {
     const note = unattendedNote('English', false, true)
     expect(note).toContain('read-only')
     expect(note).toContain('explicit authorization')
+    expect(note).toContain('an equivalent form is not a match')
+    expect(note).toContain('what is written wins over what is likely')
     expect(note).not.toContain('tool_search')
   })
   const note = unattendedNote()
