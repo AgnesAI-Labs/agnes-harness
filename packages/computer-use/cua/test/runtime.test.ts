@@ -61,6 +61,80 @@ it.each(['darwin', 'win32'] as const)(
   },
 )
 
+it.each(['darwin', 'win32'] as const)(
+  'delivers only the explicitly approved C10 branch once per request over a shared lease on %s',
+  async (platform) => {
+    const backend = platform === 'darwin' ? 'macos' : 'windows'
+    const owner = { ...call, permissionMode: 'app' as const }
+    const { ports, provider, probe, state } = syntheticDesktop(owner, { platform, backend })
+    const service = createRuntime(
+      ports,
+      () => provider.connect(probe.peer.spec, signal),
+      undefined,
+      undefined,
+      {
+        platform,
+        backends: [backend],
+      },
+    )
+    const point = { ...window, relative: true, x: 40, y: 20 }
+    const actions: [string, object][] = [
+      ['click', point],
+      ['mouseMove', point],
+      ['pressKey', { ...window, key: 'ArrowLeft' }],
+      ['drag', { ...window, relative: true, fromX: 40, fromY: 20, toX: 70, toY: 40 }],
+      ['toggleMouse', { ...window, mouseButton: 'left', direction: 'down' }],
+      ['sendKeyEvent', { ...window, key: 'shift', direction: 'down' }],
+    ]
+    if (platform === 'win32') actions.push(['scroll', { ...point, deltaLinesX: 0, deltaLinesY: 1 }])
+    const expected = []
+    try {
+      for (const [method, input] of actions) {
+        const down = { ...input, useSystemInput: true }
+        const pair = 'direction' in down ? [down, { ...down, direction: 'up' }] : [down]
+        for (const params of pair) {
+          const request = { method, params }
+          const ctx = { ...owner, toolUseId: String(expected.length + 1) }
+          // Enabling an unrelated candidate must not open this branch.
+          Object.assign(state.facts, {
+            c10: [method === 'click' ? 'mouseMove' : 'click'],
+            allowSystemInput: true,
+            maxWay: 'system_input',
+            way: 'system_input',
+          })
+          expect(await service.prepare(ctx, request, signal)).toMatchObject({
+            kind: 'deny',
+            code: 'UNSUPPORTED',
+          })
+          Object.assign(state.facts, { c10: [method], maxWay: 'background' })
+          expect(await service.prepare(ctx, request, signal)).toMatchObject({ kind: 'deny', code: 'BLOCKED' })
+          Object.assign(state.facts, { maxWay: 'system_input' })
+          expect(state.operations).toEqual(expected)
+          const ready = await service.prepare(ctx, request, signal)
+          if (ready.kind !== 'write') throw Error(JSON.stringify({ method, ready }))
+          if (!expected.length) expect(state.opens).toBe(0)
+          expect(ready.approval).toBe('human_once')
+          const permit = proof(ready, ctx)
+          const result =
+            method === 'mouseMove'
+              ? { dispatched: true, hoverRoute: 'system-pointer', systemPointerMoved: true }
+              : { dispatched: true }
+          state.result = result
+          expected.push(structuredClone(request))
+          // Replacing the caller's route after review cannot substitute a directed action.
+          params.useSystemInput = false
+          await expect(service.invokeOnce(ctx, permit, signal)).resolves.toEqual(result)
+          await expect(service.invokeOnce(ctx, permit, signal)).rejects.toThrow()
+          expect(state.operations).toEqual(expected)
+        }
+      }
+      expect(state.opens).toBe(1)
+    } finally {
+      await service.close()
+    }
+  },
+)
+
 it('refuses a stale cancellation acknowledgement even when the close receipt is clear', async () => {
   const { helper, service, prepare } = fixture()
   await service.invokeOnce(call, proof(await prepare(read)), signal)
