@@ -1,6 +1,29 @@
 import AppKit
 
 extension MethodCall {
+  func replacementText(_ binding: AXActionCatalog.Entry?, role: String, expected: String?,
+    edit: String?, caret: Int?
+  ) throws -> String? {
+    let value: Any?
+    switch kind {
+    case .setValue:
+      guard role == kAXTextFieldRole || role == kAXTextAreaRole else { return nil }
+      value = params["value"]
+    case .performAction:
+      guard let binding, TextWrite.matches(binding.name, try params.string("action"))
+      else { throw Refusal.stale }
+      guard case .attribute(let owner, kAXValueAttribute) = binding.route,
+        owner == kAXTextFieldRole || owner == kAXTextAreaRole else { return nil }
+      guard owner == role else { throw Refusal.stale }
+      value = params["argument"]
+    default: return nil
+    }
+    guard let text = value as? String else { throw Refusal.invalidRequest }
+    guard expected == "", edit == "setValue" else { throw Refusal.forbidden }
+    try TextWrite.validateContent(text, action: "setValue", role: role, caret: caret)
+    return text
+  }
+
   // Only invoke may choose a default. A named action may share the
   // executor, but must independently prove exact membership and effect.
   func activation(in catalog: AXActionCatalog, lease: String) throws -> AXCommand? {
@@ -42,6 +65,8 @@ extension Desktop {
     let action = input.call.operation
     let binding = try method == .performAction
       ? input.call.boundAction(lease: input.lease, catalog: AXCatalog.live(el)) : nil
+    let replacement = try input.call.replacementText(binding, role: el.control.role,
+      expected: el.value, edit: el.text?.edit, caret: el.text?.caret)
     let verify = {
       if obs.requiresCreatedEditor {
         guard self.needsCreatedEditor, [.typeText, .setValue, .paste].contains(method),
@@ -73,6 +98,15 @@ extension Desktop {
     // Once a mechanism was selected, a failed send is never retried by another.
     let perform: () throws -> Bool
     switch method {
+    case .performAction where replacement != nil, .setValue:
+      if let text = replacement, let expected = el.value {
+        perform = {
+          try el.control.replace(expected: expected, newValue: text, beforeSend: verify)
+          return true
+        }
+      } else {
+        perform = { try el.setScalar(p, beforeSend: verify) }
+      }
     case .performAction:
       guard let binding else { throw Refusal.forbidden }
       switch binding.route {
@@ -82,7 +116,7 @@ extension Desktop {
         else { throw Refusal.forbidden }
         perform = { try el.executeCommand(command, beforeSend: verify) }
       case .attribute(_, kAXValueAttribute):
-        // Text replacement needs the independent body review used by setValue.
+        // Remaining AXValue actions are typed numeric or boolean settings.
         guard let value = p["argument"], !(value is String), el.catalog.setting != nil
         else { throw Refusal.forbidden }
         perform = { try el.setScalar(["value": value], beforeSend: verify) }
@@ -109,16 +143,6 @@ extension Desktop {
       guard let command = el.catalog.command, command.mechanism == kAXPressAction
       else { throw Refusal.forbidden }
       perform = { try el.executeCommand(command, beforeSend: verify) }
-    case .setValue:
-      if let text = p["value"] as? String, el.text != nil {
-        guard let expected = el.value, el.text?.edit == "setValue" else { throw Refusal.forbidden }
-        perform = {
-          try el.control.replace(expected: expected, newValue: text, beforeSend: verify)
-          return true
-        }
-      } else {
-        perform = { try el.setScalar(p, beforeSend: verify) }
-      }
     case .selectText:
       guard let expected = el.value, el.selectable else { throw Refusal.forbidden }
       let range = try TextWrite.selection(p, in: expected)

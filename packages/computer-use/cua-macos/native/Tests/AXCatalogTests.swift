@@ -167,6 +167,32 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertThrowsError(try disabled.resolve("AXPreviewPanelV2"))
   }
 
+  func testSignedTextSetterRequiresTheSameEditPurposeAsSetValue() throws {
+    let field: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    for role in [kAXTextAreaRole, kAXTextFieldRole] {
+      let name = "\(role).AXValue.Set"
+      let body = "文 e\u{301} 🪷"
+      let live = try AXActionCatalog(role: role, actions: [], attributes: [kAXValueAttribute],
+        text: "", writable: { _ in true })
+      let named = try signedCall("performAction", field.merging(["action": name, "argument": body]) { $1 })
+      let direct = try signedCall("setValue", field.merging(["value": body]) { $1 })
+      let binding = try named.boundAction(lease: "lab", catalog: live)
+      for op in [direct, named] {
+        let entry = op.kind == .performAction ? binding : nil
+        let text = try XCTUnwrap(op.replacementText(entry, role: role, expected: "", edit: "setValue", caret: 0))
+        XCTAssertEqual(Array(text.utf16), Array(body.utf16))
+        for (prior, edit) in [("draft", "setValue"), ("", "typeText"), ("", nil)] {
+          XCTAssertThrowsError(try op.replacementText(entry, role: role, expected: prior, edit: edit, caret: 0))
+        }
+      }
+      XCTAssertThrowsError(try named.replacementText(nil, role: role, expected: "", edit: "setValue", caret: 0))
+      XCTAssertThrowsError(try named.replacementText(binding, role: kAXButtonRole,
+        expected: "", edit: "setValue", caret: 0))
+      let readOnly = try AXActionCatalog(role: role, actions: [], attributes: [kAXValueAttribute], text: "")
+      XCTAssertThrowsError(try named.boundAction(lease: "lab", catalog: readOnly))
+    }
+  }
+
   func testProbeFailuresNeverBecomeEmptyOrPartialLists() throws {
     XCTAssertTrue(try AXActionCatalog(role: "AXButton", actions: []).names.isEmpty)
     XCTAssertEqual(try AXActionCatalog.strings(.success, [] as CFArray), [])

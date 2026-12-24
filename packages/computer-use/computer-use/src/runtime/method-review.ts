@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { digest, interactionLimits, type RuntimePorts, type SendEvidence } from '@agnes/cua'
+import { type CuaProvider, digest, interactionLimits, type RuntimePorts, type SendEvidence } from '@agnes/cua'
 import {
   actionDescription,
   actionSchema,
@@ -81,6 +81,7 @@ export function methodReview(
   ) => Promise<MethodDevice>,
   current: () => boolean,
   platform: LaunchSpec['platform'],
+  actionCatalog?: CuaProvider['actionCatalog'],
 ): ActionReviewPort & { close(): Promise<void> } {
   const viewOptions = readOptions(platform)
   let active: Prepared | undefined
@@ -159,7 +160,11 @@ export function methodReview(
         )
         const deadline = performance.now() + 12000
         const preview =
-          body && (body.fields.source === 'proposal' || device.mode === 'step' || op.method === 'paste')
+          body &&
+          (body.fields.source === 'proposal' ||
+            device.mode === 'step' ||
+            op.method === 'paste' ||
+            op.method === 'performAction')
         active = {
           id,
           reviewedId,
@@ -184,7 +189,7 @@ export function methodReview(
           ordinary: releasing || (op.method === 'getApp' && device.selected === true),
           deadline,
         }
-        runtime ??= bindService(identity, device, live, writes)
+        runtime ??= bindService(identity, device, live, writes, actionCatalog)
         check(runtime.device === device)
         const ready = await runtime.review.prepare(id, op, signal)
         if (ready.kind === 'access') return { kind: 'deny', code: 'STALE_REVIEW' }

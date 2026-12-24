@@ -4,7 +4,7 @@ import type { CuaResult } from '@agnes/cua/protocol'
 type Schema = CuaResult<'getActionSchema'>
 type Argument = Schema['properties']['argument']
 
-type Shape = { argument: Argument; accepts(value: unknown): boolean }
+type Shape = { argument: Argument; effect?: 'setValue'; accepts(value: unknown): boolean }
 
 function pair(a: string, b: string, minimum: number, maximum: number): Shape {
   const item = { type: 'integer', minimum, maximum }
@@ -25,10 +25,14 @@ function pair(a: string, b: string, minimum: number, maximum: number): Shape {
   }
 }
 
-// The provider describes shapes only. Availability, live value ranges and
-// effect-specific approval are checked separately at the original element.
+// An explicit effect identifies a replacement. Availability, live value
+// ranges and approval still need evidence for the original element.
 const noArgument: Shape = { argument: { not: {} }, accepts: () => false }
-const text: Shape = { argument: { type: 'string' }, accepts: (value) => typeof value === 'string' }
+const replacement: Shape = {
+  argument: { type: 'string' },
+  effect: 'setValue',
+  accepts: (value) => typeof value === 'string',
+}
 const flag: Shape = { argument: { type: 'boolean' }, accepts: (value) => typeof value === 'boolean' }
 const number: Shape = { argument: { type: 'number' }, accepts: Number.isFinite }
 const range = pair('location', 'length', 0, Number.MAX_SAFE_INTEGER)
@@ -47,8 +51,8 @@ const definitions: Record<string, Shape> = {
   'AXCheckBox.AXValue.Set': flag,
   'AXSlider.AXValue.Set': number,
   'AXIncrementor.AXValue.Set': number,
-  'AXTextField.AXValue.Set': text,
-  'AXTextArea.AXValue.Set': text,
+  'AXTextField.AXValue.Set': replacement,
+  'AXTextArea.AXValue.Set': replacement,
   'AXGroup.AXExpanded.Set': flag,
   'AXWindow.AXMinimized.Set': flag,
   'AXWindow.AXPosition.Set': pair('x', 'y', -65535, 65535),
@@ -114,5 +118,8 @@ export function macActionCatalog(providerBuild: string): ActionCatalog {
     ruleVersion: 'macos-ax-1',
     lookup,
     acceptsArgument,
+    effect(action: string): 'setValue' | undefined {
+      return Object.hasOwn(definitions, action) ? definitions[action]?.effect : undefined
+    },
   })
 }

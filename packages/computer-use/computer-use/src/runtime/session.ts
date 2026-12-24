@@ -159,6 +159,7 @@ function createRow(
     },
     current,
     platform.platform,
+    platform.actionCatalog?.bind(platform),
   )
   return {
     review: {

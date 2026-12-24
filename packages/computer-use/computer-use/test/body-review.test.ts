@@ -1,6 +1,7 @@
 import { ToolRegistry } from '@agnes/core'
 import { actor, fakeProvider, fakeSeams, openSession, type Script, toolTurn } from '@agnes/core/testkit'
-import { createNativeProvider } from '@agnes/cua'
+import { type ActionCatalog, createNativeProvider } from '@agnes/cua'
+import { macActionCatalog } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
@@ -12,12 +13,26 @@ import { setup } from './fixtures/desktop.js'
 const target = { appHandle: 'app', windowId: 'window' }
 const text = '你好'
 const edit = { method: 'typeText', params: { ...target, text } }
+const field = { ...target, snapshotId: 'obs', elementId: 'field' }
+const setter = 'AXTextField.AXValue.Set'
+type Replacement = {
+  action: string
+  argument?: string
+  catalog?: ((build: string, approved: boolean) => ActionCatalog) | null
+  readOnly?: 'initial' | 'afterApproval'
+}
 
 // Only the native desktop, model and approval UI are simulated. Feed the
 // discovered selector back through Core so the write uses a real window grant.
-async function exercise(instruction: string, mode: 'app' | 'step', draft?: string, reject = false) {
+async function exercise(
+  instruction: string,
+  mode: 'app' | 'step',
+  draft?: string,
+  reject = false,
+  replacement?: Replacement,
+) {
   const profile =
-    mode === 'app'
+    mode === 'app' || replacement
       ? ({ platform: 'darwin', backend: 'macos' } as const)
       : ({ platform: 'win32', backend: 'windows' } as const)
   const { state, connection, probe } = syntheticDesktop(syntheticCall, profile)
@@ -30,6 +45,10 @@ async function exercise(instruction: string, mode: 'app' | 'step', draft?: strin
   }
   const platform: DesktopPlatform = {
     platform: profile.platform,
+    ...(replacement &&
+      replacement.catalog !== null && {
+        actionCatalog: (build) => (replacement.catalog ?? macActionCatalog)(build, clicked),
+      }),
     afterHandoff: () => true,
     async acquire({ options }) {
       resources++
@@ -72,16 +91,22 @@ async function exercise(instruction: string, mode: 'app' | 'step', draft?: strin
               },
             }
           : undefined,
-        provider: (authority) =>
-          createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
+        provider(authority) {
+          const provider = createNativeProvider(profile.platform, probe.device.capabilities, async () => ({
             ...connection,
             async operate(lease, signed, signal) {
               if (!authority.consumeMethod(lease, signed)) throw Error('STALE_REVIEW')
               const result = await connection.operate(lease, signed, signal)
               if (authority.consumeMethod(lease, signed)) throw Error('Duplicate native grant')
+              if (replacement && JSON.parse(signed.request).method === 'listActions') {
+                const disabled = replacement.readOnly === 'initial' || (replacement.readOnly && clicked)
+                return disabled ? ['AXPress'] : ['AXPress', replacement.action]
+              }
               return result
             },
-          })),
+          }))
+          return replacement ? { ...provider, actionCatalog: macActionCatalog } : provider
+        },
         feedback: () => ({ begin: async () => {}, end() {} }),
         history: () => ({
           current: () => undefined,
@@ -174,16 +199,26 @@ async function exercise(instruction: string, mode: 'app' | 'step', draft?: strin
     expect(await run({ method: 'getState', params: target })).toMatchObject({ snapshotId: 'obs' })
     const before = state.operations.length
     const first = log.lastSeq + 1
-    const result = await run(edit, draft)
+    const result = await run(
+      replacement
+        ? {
+            method: 'performAction',
+            params: { ...field, action: replacement.action, argument: replacement.argument ?? text },
+          }
+        : edit,
+      draft,
+    )
     if (replay) await expect(replay()).rejects.toThrow()
     const rows = await log.scan({ fromSeq: first, toSeq: log.lastSeq })
     const publicRows = rows.filter((e) => e.type === 'decision/state' || e.type === 'x/core/computer-action')
-    expect(JSON.stringify([approvals, publicRows])).not.toContain(text)
+    expect(JSON.stringify([approvals, publicRows])).not.toContain(replacement?.argument ?? text)
+    const operations = state.operations.slice(before)
     return {
       result,
       previews,
       approvals,
-      writes: state.operations.slice(before),
+      reads: operations.filter((op) => op.method === 'listActions'),
+      writes: operations.filter((op) => op.method !== 'listActions'),
       issued: !!replay,
       outcome: rows.find((e) => e.type === 'tool/result')?.data,
     }
@@ -244,4 +279,105 @@ it('does not issue a permit after rejection of a visible proposal', async () => 
   const attempt = await exercise('write', 'app', text, true)
   expect(attempt.previews).toMatchObject([{ source: 'proposal', content: text }])
   expect(attempt).toMatchObject({ writes: [], issued: false })
+})
+
+it.each([
+  ['app', setter, 'user'],
+  ['step', 'AXTextArea.AXValue.Set', 'proposal'],
+] as const)('reviews %s mode %s as a private whole-field replacement', async (mode, action, source) => {
+  const instruction = source === 'user' ? '输入「你好」' : '写一首诗'
+  const attempt = await exercise(instruction, mode, source === 'user' ? 'other' : text, false, { action })
+  expect(attempt.previews).toEqual([
+    {
+      kind: 'edit',
+      app: target.appHandle,
+      window: target.windowId,
+      action: 'setValue',
+      source,
+      content: text,
+      format: 'text',
+    },
+  ])
+  expect(attempt.approvals).toHaveLength(1)
+  expect(attempt.reads).toContainEqual({ method: 'listActions', params: field })
+  expect(attempt.writes).toEqual([{ method: 'performAction', params: { ...field, action, argument: text } }])
+  expect(attempt.result).toEqual({ dispatched: true })
+})
+
+it.each([
+  ['missing catalog', null],
+  ['other build', () => macActionCatalog('another-build')],
+  ['other platform', (build) => ({ ...macActionCatalog(build), platform: 'win32' })],
+  ['other rules', (build) => ({ ...macActionCatalog(build), ruleVersion: 'next' })],
+  ['missing effect', (build) => ({ ...macActionCatalog(build), effect: () => undefined })],
+  ['other effect', (build) => ({ ...macActionCatalog(build), effect: () => 'invoke' })],
+  [
+    'number schema',
+    (build) => {
+      const rules = macActionCatalog(build)
+      return { ...rules, lookup: () => rules.lookup('AXSlider.AXValue.Set') }
+    },
+  ],
+  ['refused argument', (build) => ({ ...macActionCatalog(build), acceptsArgument: () => false })],
+] satisfies [string, Replacement['catalog']][])(
+  'refuses a replacement with %s before preview',
+  async (_, catalog) => {
+    const attempt = await exercise('输入「你好」', 'app', undefined, false, { action: setter, catalog })
+    expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], issued: false })
+  },
+)
+
+it.each(['VendorPreview', 'AXVendorPanel.AXValue.Set', 'AXSlider.AXValue.Set', 'AXCheckBox.AXValue.Set'])(
+  'does not authorize string arguments for %s from a live name alone',
+  async (action) => {
+    const attempt = await exercise('输入「你好」', 'app', undefined, false, { action })
+    expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], issued: false })
+  },
+)
+
+it('rechecks the provider effect after a local decision even when the live list is unchanged', async () => {
+  const attempt = await exercise('输入「你好」', 'app', undefined, false, {
+    action: setter,
+    catalog(build, approved) {
+      const rules = macActionCatalog(build)
+      return approved ? { ...rules, effect: () => undefined } : rules
+    },
+  })
+  expect(attempt.previews).toMatchObject([{ action: 'setValue', source: 'user', content: text }])
+  expect(attempt.writes).toEqual([])
+})
+
+it.each(['initial', 'afterApproval'] as const)(
+  'stops if the selected field becomes read-only (%s)',
+  async (readOnly) => {
+    const attempt = await exercise('输入「你好」', 'app', undefined, false, { action: setter, readOnly })
+    expect(attempt.reads).toContainEqual({ method: 'listActions', params: field })
+    expect(attempt.previews).toHaveLength(readOnly === 'initial' ? 0 : 1)
+    expect(attempt.writes).toEqual([])
+  },
+)
+
+it('does not dispatch a rejected whole-field proposal', async () => {
+  const attempt = await exercise('write', 'app', text, true, { action: setter })
+  expect(attempt.previews).toMatchObject([{ action: 'setValue', source: 'proposal', content: text }])
+  expect(attempt).toMatchObject({ writes: [], issued: false })
+})
+
+it.each(['输入「别的正文」', '请粘贴「你好」', '禁止覆盖，输入「你好」', 'inspect'])(
+  'rejects a mismatched replacement purpose or source for %s',
+  async (instruction) => {
+    const attempt = await exercise(instruction, 'app', text, false, { action: setter })
+    expect(attempt).toMatchObject({ approvals: [], previews: [], writes: [], reads: [], issued: false })
+  },
+)
+
+it.each([4096, 4097])('enforces the replacement limit at %i UTF-8 bytes', async (bytes) => {
+  const argument = '界'.repeat(1365) + 'x'.repeat(bytes - 4095)
+  const attempt = await exercise(`输入「${argument}」`, 'app', undefined, false, { action: setter, argument })
+  if (bytes === 4096) {
+    expect(attempt.previews).toMatchObject([{ action: 'setValue', content: argument }])
+    expect(attempt.writes).toEqual([
+      { method: 'performAction', params: { ...field, action: setter, argument } },
+    ])
+  } else expect(attempt).toMatchObject({ previews: [], approvals: [], writes: [], reads: [], issued: false })
 })

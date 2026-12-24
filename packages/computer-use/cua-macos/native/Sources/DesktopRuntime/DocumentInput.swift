@@ -21,9 +21,13 @@ extension Desktop {
     #if DEBUG || AGH_RELEASE
       let before = access.activity
       try access.checkInput(before)
-      let content = message ?? (call.params["text"] as? String) ??
+      // The named setter has already passed live action and argument checks.
+      // Preview exactly the text that the shared replacement executor receives.
+      let replacement = call.kind == .performAction ? call.params["argument"] as? String : nil
+      let content = message ?? replacement ?? (call.params["text"] as? String) ??
         call.params["value"].map { String(describing: $0) } ?? (call.params["action"] as? String)
-      switch LocalPairing.approve(call.method, observation: observation, element: element,
+      let effect = replacement == nil ? call.method : "setValue"
+      switch LocalPairing.approve(effect, observation: observation, element: element,
         deadline: min(deadline, observation.expires), content: content) {
       case .cancelled: throw CancellationError()
       case .clicked:

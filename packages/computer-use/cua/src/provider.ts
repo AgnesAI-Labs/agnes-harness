@@ -28,6 +28,8 @@ export interface ActionCatalog {
   lookup(action: string): CuaResult<'getActionSchema'> | undefined
   /** Required to execute a parameterized action. The native side still checks the live value range. */
   acceptsArgument?(action: string, value: unknown): boolean
+  /** Registered equivalent method for review. A schema alone never establishes this effect. */
+  effect?(action: string, argument?: unknown): DeviceMethod | undefined
 }
 
 export function trustedRules(

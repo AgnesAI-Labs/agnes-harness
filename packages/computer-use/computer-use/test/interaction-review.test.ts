@@ -1,3 +1,4 @@
+import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { element, session, signal, window } from './fixtures/mac-windows.js'
 
@@ -6,7 +7,7 @@ const point = { ...window, x: 25, y: 40, relative: true }
 const close = { ...window, key: 'w', modifiers: ['command'] }
 const restore = { ...element, action: 'AXWindow.AXMinimized.Set', argument: false }
 
-it.each([
+it.each<[string, string, Record<string, JsonValue>]>([
   ['仅后台操作', 'activate', app],
   ['仅后台操作', 'show', window],
   ['不打扰用户', 'restoreWindow', window],
@@ -33,7 +34,10 @@ it.each([
   ['不要粘贴', 'paste', { ...window, text: 'test' }],
   ['inspect', 'sendKeyEvent', { ...window, key: 'v', direction: 'down' }],
   ['inspect', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
-] as const)('stops %s at %s review before a helper operation (%j)', async (text, method, params) => {
+  ['输入「text」', 'performAction', { ...element, action: 'VendorPreview', argument: 'text' }],
+  ['输入「text」', 'performAction', { ...element, action: 'AXVendorPanel.AXValue.Set', argument: 'text' }],
+  ['输入「text」', 'performAction', { ...element, action: 'AXTextField.AXValue.Set', argument: 'text' }],
+])('stops %s at %s review before a helper operation (%j)', async (text, method, params) => {
   const { prepare, review, invoke } = session('app')
   try {
     expect((await prepare(method, params, text)).ready).toMatchObject({ kind: 'deny' })
@@ -50,7 +54,7 @@ it('rejects clipboard shortcuts before creating any approval', async () => {
       ['v', 'command'],
       ['KeyV', 'ctrl'],
       ['insert', 'shift'],
-    ]) {
+    ] as const) {
       await expect(
         prepare('pressKey', { ...window, key, modifiers: [modifier] }, '不要粘贴'),
       ).rejects.toThrow('INVALID_REQUEST')

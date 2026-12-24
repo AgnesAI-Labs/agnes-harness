@@ -85,19 +85,24 @@ export function approvedBody(input: Input) {
 // A visible proposal supplies bytes for a private preview, never consent.
 // Keep the actual source sequence internal. Explicit text takes precedence.
 export function textBody(op: CuaOperation, input: NonNullable<Input>) {
+  // Preflight every string argument before opening a session. The provider
+  // must independently confirm the replacement before a preview can be issued.
   if (
     op.method !== 'paste' &&
     op.method !== 'typeText' &&
-    !(op.method === 'setValue' && typeof op.params.value === 'string')
+    op.method !== 'setValue' &&
+    op.method !== 'performAction'
   )
     return
+  const value =
+    op.method === 'performAction'
+      ? op.params.argument
+      : op.method === 'setValue'
+        ? op.params.value
+        : op.params.text
+  if (typeof value !== 'string') return
   const body = approvedBody(input)
-  if (
-    !body ||
-    body.paste !== (op.method === 'paste') ||
-    body.value !== (op.method === 'setValue' ? op.params.value : op.params.text)
-  )
-    return false
+  if (!body || body.paste !== (op.method === 'paste') || body.value !== value) return false
   return {
     sourceSeq: body.sourceSeq,
     fields: {
@@ -105,7 +110,7 @@ export function textBody(op: CuaOperation, input: NonNullable<Input>) {
       app: op.params.appHandle,
       window: op.params.windowId ?? null,
       source: body.sourceSeq === input.seq ? ('user' as const) : ('proposal' as const),
-      action: op.method,
+      action: op.method === 'performAction' ? ('setValue' as const) : op.method,
       format: op.method === 'paste' ? (op.params.format ?? 'text') : 'text',
       content: body.value,
     },

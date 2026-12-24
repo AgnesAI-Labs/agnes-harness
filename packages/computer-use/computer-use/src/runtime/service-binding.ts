@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as equal } from 'node:util'
 import {
+  type CuaProvider,
   digest,
   interactionLevel,
   type interactionLimits,
@@ -61,6 +62,34 @@ function plan(r: Prepared) {
   )
 }
 
+// String arguments have no generic fallback. Only the registered effect and
+// parameter schema can identify a replacement, never the spelling of an action.
+function replacementRule(r: Prepared, catalog: CuaProvider['actionCatalog']) {
+  const { op } = r
+  if (op.method !== 'performAction' || typeof op.params.argument !== 'string') return
+  const { target } = r.device
+  check(!r.sample && target.platform === 'darwin' && r.edit?.action === 'setValue')
+  const rules = catalog?.(target.helperBuild)
+  check(
+    rules?.platform === target.platform &&
+      rules.providerBuild === target.helperBuild &&
+      rules.ruleVersion.trim(),
+  )
+  const { action, argument } = op.params
+  const effect = rules.effect?.(action, argument)
+  check(
+    effect === 'setValue' &&
+      equal(rules.lookup(action), {
+        type: 'object',
+        properties: { argument: { type: 'string' } },
+        required: ['argument'],
+        additionalProperties: false,
+      }) &&
+      rules.acceptsArgument?.(action, argument) === true,
+  )
+  return { effect, revision: rules.ruleVersion } as const
+}
+
 function summary(r: Prepared, revision: string) {
   const { op, device } = r
   if (r.sample?.present) return r.sample.summary(revision)
@@ -90,6 +119,7 @@ export function bindService(
   device: MethodDevice,
   live: () => Prepared,
   writes: ReturnType<typeof writeGuard>,
+  actionCatalog?: CuaProvider['actionCatalog'],
 ) {
   const { owner, target, connection } = device
   const provider: Provider = {
@@ -170,12 +200,18 @@ export function bindService(
     },
     async verifySubject(call, op, signal) {
       const r = state(call, op)
-      const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [plan(r).effect] }
+      const replacement = replacementRule(r, actionCatalog)
       let actionBinding: ActionBinding | undefined
       if (op.method === 'performAction' && !r.sample && target.platform === 'darwin') {
         check(device.resolveAction)
         actionBinding = await device.resolveAction(op, signal)
         check(state(call, op) === r && device.current() && r.revision === device.revision())
+      }
+      if (replacement) check(actionBinding?.schemaRevision === replacement.revision)
+      const common = {
+        targetDigest: targetDigest(r),
+        scopeDigest: r.scope,
+        effects: [replacement?.effect ?? plan(r).effect],
       }
       const subject: Subject = r.sample?.present
         ? { ...common, risk: 'outward', evidence: r.sample.evidence }
