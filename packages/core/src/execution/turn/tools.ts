@@ -1373,6 +1373,19 @@ export async function approveAndExecute(
         }
       }
     }
+    const write =
+      observation.phase === 'may_have_sent' && !timedOut && !cancelled
+        ? action?.writeFailure(observation.error)
+        : undefined
+    if (write?.notSent)
+      return {
+        result: await settleFailed(attempt, 'not_sent', {
+          code: 'TOOL_REJECTED_BEFORE_EFFECT',
+          message: write.message,
+          structured: write.structured,
+          outcome: 'error',
+        }),
+      }
     if (observation.phase === 'rejected_before_effect') {
       const diagnostic: JsonValue = { ...observation.error, effect: 'none' }
       return {
@@ -1451,7 +1464,11 @@ export async function approveAndExecute(
         const result = await settleFailed(attempt, 'may_have_sent', {
           code: 'TOOL_OUTCOME_UNKNOWN',
           reconciliation: reconciled.rows,
-          message: unknownOutcomeMessage(call.name, cause, timeoutMs) + reconciledMessage(reconciled),
+          ...(write && { structured: write.structured }),
+          message:
+            unknownOutcomeMessage(call.name, cause, timeoutMs) +
+            reconciledMessage(reconciled) +
+            (write ? '\n' + write.message : ''),
           outcome: 'unknown',
         })
         return { result, ...(reconciled.park ? { park: reconciled.park } : {}) }

@@ -378,8 +378,13 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
     ready.kind === 'read' &&
     call.resolvedPolicy.isReadOnly &&
     !call.resolvedPolicy.isDestructive
+  const writes = reviewedWrites(
+    nativeComputer && ready.kind === 'write' ? ready : undefined,
+    registrationCurrent,
+  )
   return {
     digest,
+    writeFailure: writes.lookup,
     // Keep never-replay for reads. Missing read data is a failure, not an uncertain mutation.
     readFailure: nativeRead
       ? async (error: unknown, timedOut: boolean) => {
@@ -498,6 +503,7 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
                   ready.kind === 'read' ? ctx.outputMaxBytes : undefined,
                 ),
               nativeRead,
+              (error) => writes.capture(error, effectId),
             )
           },
         }),
@@ -506,13 +512,71 @@ export async function prepareAction(s: SessionImpl, call: PlannedCall, signal: A
   }
 }
 
+// Accept only the private, single-use invocation's own failure. Never inspect a
+// tool result, Host wrapper error or provider message for dispatch authority.
+function reviewedWrites(ready: ActionReady | undefined, current: () => boolean) {
+  let failure: ReturnType<typeof writeDiagnostic>
+  return {
+    capture(error: unknown, effectId: string) {
+      if (!ready || !current()) return
+      failure = writeDiagnostic(error, ready, effectId)
+      return failure?.diagnostic
+    },
+    lookup(error: unknown) {
+      return failure && failure.error === error && current() ? failure.diagnostic : undefined
+    },
+  }
+}
+
+function writeDiagnostic(error: unknown, ready: ActionReady, effectId: string) {
+  if (!(error instanceof Error)) return
+  const facts = Object.getOwnPropertyDescriptor(error, 'details')?.value as
+    | Record<string, unknown>
+    | undefined
+  if (
+    !facts ||
+    !Object.isFrozen(facts) ||
+    !validRef(facts.connection) ||
+    facts.operationId !== ready.operationId ||
+    facts.epoch !== ready.cancelEpoch ||
+    facts.actionId !== ready.actionId ||
+    facts.effectId !== effectId
+  )
+    return
+  const { dispatch, effect, cleanup } = facts
+  if (
+    (dispatch !== 'not_sent' &&
+      dispatch !== 'may_have_sent' &&
+      dispatch !== 'partial' &&
+      dispatch !== 'sent') ||
+    (effect !== 'not_attempted' &&
+      effect !== 'effect_unconfirmed' &&
+      effect !== 'effect_verified' &&
+      effect !== 'effect_mismatch') ||
+    (cleanup !== 'clear' && cleanup !== 'unknown' && cleanup !== 'failed') ||
+    (dispatch === 'not_sent') !== (effect === 'not_attempted')
+  )
+    return
+  const notSent = dispatch === 'not_sent' && cleanup === 'clear'
+  const code = publicCode(error, notSent ? 'UNAVAILABLE' : 'UNKNOWN_OUTCOME')
+  const structured = { code, dispatch, effect, cleanup }
+  const hint = notSent
+    ? reviewHints.get(code)
+    : cleanup === 'clear'
+      ? verifyOutcome
+      : reviewHints.get('CLEANUP_FAILED')
+  const message = `${hint}\n${JSON.stringify(structured)}`
+  return { error, diagnostic: { notSent, message, structured } }
+}
+
 async function invokeReviewed(
   progress: ReturnType<typeof computerAction>,
   ready: ActionReady,
   authorize: (() => Promise<() => void>) | undefined,
   check: () => void,
   invoke: () => Promise<JsonValue>,
-  nativeRead = false,
+  nativeRead: boolean,
+  writeFailure: ReturnType<typeof reviewedWrites>['lookup'],
 ) {
   try {
     check()
@@ -526,14 +590,17 @@ async function invokeReviewed(
     throw error
   }
   // A synchronous throw from the native port can also follow a dispatch.
+  let value: JsonValue
   try {
-    const value = await invoke()
-    await progress?.finish(value, ready)
-    return value
+    value = await invoke()
   } catch (error) {
-    if (!nativeRead) await progress?.unknown()
+    const diagnostic = writeFailure(error)
+    if (diagnostic?.notSent) await progress?.deny(diagnostic.structured.code)
+    else if (!nativeRead) await progress?.unknown()
     throw error
   }
+  await progress?.finish(value, ready)
+  return value
 }
 
 // The invocation signal is valid only during the read. After staging, recheck

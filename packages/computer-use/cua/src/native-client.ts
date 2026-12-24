@@ -5,7 +5,7 @@ import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { createHeldInputs } from './inputs.js'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
-import { nativeRefusal } from './receipts.js'
+import { nativeRefusal, nativeWrites, refusedBeforeSend } from './receipts.js'
 import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
@@ -248,6 +248,7 @@ function session(
       timeoutMs?: number
       actionId?: string
       writeId?: string
+      onSend?: () => void
       decode?: (data: unknown) => T
     },
   ): Promise<T> {
@@ -279,8 +280,6 @@ function session(
     }
     const bytes = keys[channel].seal(clean as WireFrame)
     seq[channel]++
-    // Even a throwing send can have delivered input. Never reuse its operation ID on this connection.
-    if (writeId !== undefined) writes.add(writeId)
     return new Promise<T>((resolve, reject) => {
       let abandoned = false
       const timeout = setTimeout(
@@ -334,6 +333,9 @@ function session(
       })
       signal?.addEventListener('abort', abort, { once: true })
       try {
+        // A throwing send can already have delivered bytes. Never reuse the ID.
+        if (writeId !== undefined) writes.add(writeId)
+        options.onSend?.()
         t[channel].send(bytes)
       } catch {
         dispose()
@@ -427,6 +429,7 @@ function session(
               !closing.has(lease.id) &&
               start + lease.ttlMs > performance.now(),
           )
+          nativeWrites.set(lease, { check: inputs.check })
           leases.set(lease.id, {
             lease,
             until: start + lease.ttlMs,
@@ -474,6 +477,7 @@ function session(
       if (write) requireWire(!writes.has(op.operationId))
       const finishInput = write ? inputs.begin(state.lease, operation, op.grantRevision) : undefined
       state.busy = true
+      let sent = false
       let received = false
       try {
         const reply = await rpc<{ result: unknown }>('operate', op, {
@@ -481,6 +485,11 @@ function session(
           leaseId: lease.id,
           timeoutMs: 10000,
           ...(write ? { writeId: op.operationId } : {}),
+          onSend() {
+            sent = true
+            const trace = nativeWrites.get(state.lease)?.active
+            if (write && trace?.operationId === op.operationId) trace.sending()
+          },
         })
         received = true
         requireWire(
@@ -499,12 +508,17 @@ function session(
         return result
       } catch (error) {
         if (finishInput) {
-          if (!writes.has(op.operationId)) finishInput(false)
+          if (!sent || refusedBeforeSend(error, state.lease, op.operationId)) finishInput(false)
           else if (!disposed && !state.stopped) {
             // Never construct an up from the new focus. Ask the independent
             // control lane to drain only the lease that owns the original down.
             const epoch = ++state.epoch
-            await cancel(state, { leaseId: lease.id, epoch }, 3000).catch(() => inputIsolation.abort())
+            const stop = await cancel(state, { leaseId: lease.id, epoch }, 3000).catch(() => {
+              inputIsolation.abort()
+              return undefined
+            })
+            const trace = nativeWrites.get(state.lease)?.active
+            if (stop?.cleanup === 'failed' && trace?.operationId === op.operationId) trace.cleanupFailed()
           }
         }
         const lost =

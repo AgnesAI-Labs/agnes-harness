@@ -1,4 +1,5 @@
 import type { Failure, Lease, StopResult } from '@agnes/cua-contract'
+import type { createHeldInputs } from './inputs.js'
 import type { verifySend } from './policy.js'
 
 /** Local execution evidence only. Never include a request, permit or native payload. */
@@ -12,6 +13,16 @@ export type WriteReceipt = Readonly<{
   evidence?: ReturnType<typeof verifySend>
 }>
 
+// The authenticated client owns the frozen lease. Provider wrappers may sign or
+// copy the method call, but the live lease itself never travels on the wire.
+export const nativeWrites = new WeakMap<
+  Lease,
+  {
+    check: ReturnType<typeof createHeldInputs>['check']
+    active?: { operationId: string; sending(): void; cleanupFailed(): void }
+  }
+>()
+
 // Only the authenticated RPC reader creates these errors. Error messages from
 // a transport, a scoped observer or the model cannot attest to a queue refusal.
 const refusals = new WeakMap<Error, { code: Failure; operationId: string; lease: Lease }>()
@@ -19,6 +30,17 @@ export function nativeRefusal(code: Failure, operationId: string, lease: Lease) 
   const error = new Error(code)
   refusals.set(error, { code, operationId, lease })
   return error
+}
+
+function refusalFor(error: unknown, lease: Lease, operationId: string) {
+  const refusal = error instanceof Error && refusals.get(error)
+  if (refusal && refusal.lease === lease && refusal.operationId === operationId) return refusal.code
+}
+
+// An authenticated queue refusal is issued before acquiring execution.
+// An unqualified USER_BUSY can also mean takeover. It proves no such boundary.
+export function refusedBeforeSend(error: unknown, lease: Lease, operationId: string) {
+  return refusalFor(error, lease, operationId) === 'DESKTOP_QUEUE_TIMEOUT'
 }
 
 export function trackWrite(lease: Lease, operationId: string) {
@@ -29,17 +51,11 @@ export function trackWrite(lease: Lease, operationId: string) {
     sending() {
       dispatch = 'may_have_sent'
     },
+    cleanupFailed() {
+      cleanup = 'failed'
+    },
     rejected(error: unknown) {
-      const refusal = error instanceof Error && refusals.get(error)
-      if (
-        !refusal ||
-        refusal.operationId !== operationId ||
-        refusal.lease.id !== lease.id ||
-        refusal.lease.connection !== lease.connection ||
-        refusal.lease.epoch !== lease.epoch
-      )
-        return
-      switch (refusal.code) {
+      switch (refusalFor(error, lease, operationId)) {
         case 'DESKTOP_QUEUE_TIMEOUT':
           dispatch = 'not_sent'
           break

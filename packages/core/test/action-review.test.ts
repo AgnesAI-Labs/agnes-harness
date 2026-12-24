@@ -135,6 +135,23 @@ async function run(
         sent.push(permit)
         if (native?.method === 'findApps' && scenario === 'read') throw Error(denial)
         if (scenario === 'sync failure') throw Error('private-failure-detail')
+        if (scenario === 'queue string failure') throw Error('DESKTOP_QUEUE_TIMEOUT')
+        if (scenario === 'wrong operation failure' || scenario === 'wrong epoch failure') {
+          const proof = proofs[0]
+          if (!proof) throw Error('missing proof')
+          throw Object.defineProperty(Error('DESKTOP_QUEUE_TIMEOUT'), 'details', {
+            value: Object.freeze({
+              actionId: proof.actionId,
+              effectId: proof.effectId,
+              operationId: scenario === 'wrong operation failure' ? 'foreign' : proof.operationId,
+              epoch: scenario === 'wrong epoch failure' ? proof.cancelEpoch + 1 : proof.cancelEpoch,
+              connection: 'private-failure-detail',
+              dispatch: 'not_sent',
+              effect: 'not_attempted',
+              cleanup: 'clear',
+            }),
+          })
+        }
         if (scenario === 'async failure') return Promise.reject(Error('private-failure-detail'))
         return Promise.resolve(native?.result ?? null)
       },
@@ -525,11 +542,18 @@ it.each([
   ['cancelled before dispatch', 'not_sent'],
   ['sync failure', 'unknown'],
   ['async failure', 'unknown'],
+  ['queue string failure', 'unknown'],
+  ['wrong operation failure', 'unknown'],
+  ['wrong epoch failure', 'unknown'],
   ['recheck', 'not_sent'],
 ])('closes trusted progress on %s', async (scenario, outcome) => {
   const r = await run(scenario, undefined, { method: 'click' })
   expect(r.result).toMatchObject({ isError: true })
   expect(r.sent).toHaveLength(scenario.endsWith('failure') ? 1 : 0)
+  if (outcome === 'unknown') {
+    expect(r.result).toMatchObject({ code: 'TOOL_OUTCOME_UNKNOWN' })
+    expect(JSON.stringify(r.result)).not.toMatch(/DESKTOP_QUEUE_TIMEOUT|private-failure-detail/)
+  }
   expect(r.phases.at(-1)).toMatchObject({ phase: 'settled', outcome })
   expect(r.projected).toMatchObject({ phase: 'settled', outcome })
   expect(JSON.stringify(r.phases)).not.toContain('private-failure-detail')
