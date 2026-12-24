@@ -28,8 +28,8 @@ package final class WindowServerAPI {
     availability = PrivateAvailability(host: .running(), symbols: Set(addresses.keys), disabled: disabled)
   }
 
-  // Keep lookup scoped to each owned handle. Event exports are presence
-  // probes only; resolving an address never authorizes a cast or dispatch.
+  // Keep lookup scoped to each owned handle. Resolution alone never
+  // authorizes an event function cast or dispatch.
   static func resolve<Address>(
     skyLight: (String) -> Address?, services: (String) -> Address?
   ) -> [PrivateSymbol: Address] {
@@ -109,5 +109,50 @@ package final class WindowServerAPI {
       result[name] = id
     }
     return result
+  }
+}
+
+extension WindowServerAPI {
+  // DSH 9e7a095561 PIDEventPoster.swift, SkyLight C function signatures.
+  private typealias PostPID = @convention(c) (pid_t, CGEvent) -> Void
+  private typealias LocalPoint = @convention(c) (CGEvent, CGFloat, CGFloat) -> Void
+  private typealias IntegerField = @convention(c) (CGEvent, UInt32, Int64) -> Void
+
+  private var eventRouter: PIDEventRouter<CGEvent> {
+    PIDEventRouter(availability: availability, duplicate: { $0.copy() },
+      privatePost: {
+        guard let post = self.load(.postPID, PostPID.self) else { return nil }
+        // Prepared events may outlive the server reference at the call site.
+        return { pid, event in withExtendedLifetime(self) { post(pid, event) } }
+      },
+      publicPost: { pid, event in event.postToPid(pid) },
+      localPoint: {
+        guard let set = self.load(.localPoint, LocalPoint.self) else { return nil }
+        return { event, x, y in set(event, x, y) }
+      },
+      integerField: {
+        guard let set = self.load(.integerField, IntegerField.self) else { return nil }
+        return { event, key, value in set(event, key, value) }
+      },
+      permitted: { CGPreflightPostEventAccess() },
+      uptime: { DispatchTime.now().uptimeNanoseconds })
+  }
+
+  package func prepareProcess(
+    _ events: [CGEvent], pid: pid_t, accepted: PrivateAcceptance?,
+    postAllowed: Bool, isolatedOwnedSample: Bool = false
+  ) -> [PreparedPIDEvent]? {
+    eventRouter.prepare(events.map { .init($0) }, pid: pid, accepted: accepted,
+      postAllowed: postAllowed, isolatedOwnedSample: isolatedOwnedSample)
+  }
+
+  package func prepareWindow(
+    _ events: [WindowPointerEvent], pid: pid_t, windowID: CGWindowID, bounds: CGRect,
+    accepted: PrivateAcceptance?, postAllowed: Bool, isolatedOwnedSample: Bool = false
+  ) -> [PreparedPIDEvent]? {
+    withExtendedLifetime(self) {
+      eventRouter.prepare(events.map(\.input), pid: pid, window: (windowID, bounds), accepted: accepted,
+        postAllowed: postAllowed, isolatedOwnedSample: isolatedOwnedSample)
+    }
   }
 }

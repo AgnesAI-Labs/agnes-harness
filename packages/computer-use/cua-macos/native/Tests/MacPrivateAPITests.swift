@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import MacPrivateAPI
 
@@ -10,6 +11,204 @@ final class MacPrivateAPITests: XCTestCase {
   ]
   private var transports: [(Set<PrivateSymbol>, PrivateAvailability.Delivery)] {
     [(all, .skyLight), (all.subtracting([.postPID]), .coreGraphics)]
+  }
+
+  // No CGEvent, WindowServerAPI instance or system permission probe in these tests.
+  private enum Call: Equatable {
+    case point(CGFloat, CGFloat)
+    case field(UInt32, Int64)
+    case timestamp(UInt64)
+    case target(CGEventField, Int64)
+    case post(PrivateAvailability.Delivery, pid_t)
+  }
+
+  private final class Event: PIDEventRecord {
+    let type: CGEventType
+    var location: CGPoint
+    let clicks, button: Int64
+    var calls = [Call]()
+    var timestamp: UInt64 = 0 { didSet { calls.append(.timestamp(timestamp)) } }
+
+    init(_ type: CGEventType, _ clicks: Int64 = 0, _ button: Int64 = 0,
+      at point: CGPoint = CGPoint(x: -20.25, y: 10.5))
+    {
+      self.type = type
+      self.clicks = clicks
+      self.button = button
+      location = point
+    }
+
+    func getIntegerValueField(_ field: CGEventField) -> Int64 {
+      switch field {
+      case .mouseEventClickState: return clicks
+      case .mouseEventButtonNumber: return button
+      default: XCTFail("Unexpected input field \(field)"); return -1
+      }
+    }
+
+    func setIntegerValueField(_ field: CGEventField, value: Int64) {
+      calls.append(.target(field, value))
+    }
+  }
+
+  private typealias Router = PIDEventRouter<Event>
+  private typealias Input = Router.Input
+  private let window = (id: CGWindowID(0xF1234567), bounds: CGRect(x: -25, y: 10, width: 20, height: 10))
+  private var proof: PrivateAcceptance { .init(host: host, mechanisms: routes, receipts: receipts) }
+  private var copies = [Event]()
+  private var permission = true
+  private var tick: UInt64 = 700
+
+  private func router(_ symbols: Set<PrivateSymbol>, disabled: Set<PrivateMechanism> = []) -> Router {
+    Router(availability: .init(host: host, symbols: symbols, disabled: disabled),
+      duplicate: { event in
+        let copy = Event(event.type, event.clicks, event.button, at: event.location)
+        self.copies.append(copy)
+        return copy
+      },
+      privatePost: { { pid, event in event.calls.append(.post(.skyLight, pid)) } },
+      publicPost: { pid, event in event.calls.append(.post(.coreGraphics, pid)) },
+      localPoint: { { event, x, y in event.calls.append(.point(x, y)) } },
+      integerField: { { event, key, value in event.calls.append(.field(key, value)) } },
+      permitted: { self.permission }, uptime: { self.tick })
+  }
+
+  func testWindowGroupStampsEveryCopyBeforePostingOnItsAdmittedRoute() throws {
+    let source = Event(.leftMouseDown, 2)
+    let events = [
+      Input(Event(.mouseMoved), group: 17, number: 2),
+      Input(source, group: 17, number: 3),
+      Input(Event(.leftMouseUp, 2), group: 17, number: 3),
+      Input(Event(.rightMouseDown, 1, 1)), Input(Event(.otherMouseUp, 1, 2)),
+      Input(Event(.leftMouseDown, 1), drag: true), Input(Event(.leftMouseDragged, 1)),
+      Input(Event(.leftMouseUp, 1), drag: true), Input(Event(.scrollWheel, at: window.bounds.origin)),
+    ]
+    let mouse: [[Call]] = [
+      [.field(1, 0), .field(3, 0), .field(7, 3), .field(58, 17), .field(0, 2)],
+      [.field(1, 2), .field(3, 0), .field(7, 3), .field(58, 17), .field(0, 3)],
+      [.field(1, 2), .field(3, 0), .field(7, 3), .field(58, 17), .field(0, 3)],
+      [.field(1, 1), .field(3, 1), .field(7, 3)],
+      [.field(1, 1), .field(3, 2), .field(7, 3)],
+      [.field(1, 1), .field(3, 0), .field(7, 0)],
+      [.field(1, 1), .field(3, 0), .field(7, 0)],
+      [.field(1, 1), .field(3, 0), .field(7, 0)], [],
+    ]
+    for (symbols, route) in transports {
+      copies.removeAll()
+      source.location = CGPoint(x: -20.25, y: 10.5)
+      let prepared = try XCTUnwrap(router(symbols).prepare(events, pid: 123, window: window,
+        accepted: proof, postAllowed: true, isolatedOwnedSample: true))
+      source.location = .zero
+      XCTAssertTrue(source.calls.isEmpty)
+      let id = Int64(window.id)
+      let expected = mouse.enumerated().map { i, fields -> [Call] in
+        let point: Call = i == 8 ? .point(0, 0) : .point(4.75, 0.5)
+        return [point, .field(40, 123), .field(51, id), .field(91, id), .field(92, id)] + fields
+      }
+      XCTAssertEqual(copies.map(\.calls), expected)
+      XCTAssertEqual(prepared.count, events.count)
+      for (index, event) in prepared.enumerated() {
+        tick += 1
+        XCTAssertEqual(event.delivery, route)
+        XCTAssertTrue(event.post(postAllowed: true))
+        XCTAssertFalse(event.post(postAllowed: true))
+        XCTAssertEqual(copies[index].calls, expected[index] + [
+          .timestamp(tick), .target(.eventTargetUnixProcessID, 123), .post(route, 123),
+        ])
+      }
+    }
+  }
+
+  func testProcessEventsRequireFreshPermissionAndCannotBeRetried() throws {
+    let events = [Input(Event(.flagsChanged)), Input(Event(.keyDown)), Input(Event(.keyUp))]
+    for (symbols, route) in transports {
+      copies.removeAll()
+      let api = router(symbols.subtracting([.integerField, .localPoint]), disabled: [.windowPointer])
+      let prepared = try XCTUnwrap(api.prepare(events, pid: 42,
+        accepted: proof, postAllowed: true, isolatedOwnedSample: true))
+      XCTAssertEqual(prepared.count, 3)
+      XCTAssertTrue(prepared[0].post(postAllowed: true))
+      XCTAssertFalse(prepared[1].post(postAllowed: false))
+      permission = false
+      XCTAssertFalse(prepared[2].post(postAllowed: true))
+      permission = true
+      for event in prepared { XCTAssertFalse(event.post(postAllowed: true)) }
+      XCTAssertEqual(copies.map(\.calls), [
+        [.timestamp(tick), .target(.eventTargetUnixProcessID, 42), .post(route, 42)], [], [],
+      ])
+    }
+  }
+
+  func testInvalidGroupCannotStampAPrefixOrChangeRoute() {
+    let move = Input(Event(.mouseMoved))
+    let key = Input(Event(.keyDown))
+    let api = router(all)
+    XCTAssertNil(api.prepare([move], pid: 42, accepted: proof, postAllowed: true))
+    XCTAssertNil(api.prepare([], pid: 42, window: window, accepted: proof, postAllowed: true))
+    for pid in [-1, 0, 1] as [pid_t] {
+      XCTAssertNil(api.prepare([key], pid: pid, accepted: proof, postAllowed: true))
+    }
+    for invalid in [
+      key, Input(Event(.mouseMoved, at: CGPoint(x: -5, y: 10))),
+      Input(Event(.mouseMoved, at: CGPoint(x: -25, y: 20))),
+      Input(Event(.mouseMoved, at: CGPoint(x: -25.1, y: 10))),
+      Input(Event(.mouseMoved, at: CGPoint(x: CGFloat.nan, y: 12))),
+      Input(Event(.scrollWheel), number: 2), Input(Event(.rightMouseDown, 1, 0)),
+      Input(Event(.otherMouseUp, 2, 2)), Input(Event(.leftMouseDown, 0)),
+    ] {
+      XCTAssertNil(api.prepare([move, invalid], pid: 42, window: window, accepted: proof, postAllowed: true))
+    }
+    for target: (CGWindowID, CGRect) in [(0, window.bounds), (1, .zero), (1, .infinite)] {
+      XCTAssertNil(api.prepare([move], pid: 42, window: target, accepted: proof, postAllowed: true))
+    }
+    // Subtracting the origin can round a point on maxX back inside the window.
+    let fractional = CGRect(x: 1024, y: 30, width: 200.3, height: 50)
+    let edge = Input(Event(.mouseMoved, at: CGPoint(x: fractional.maxX, y: fractional.midY)))
+    XCTAssertNil(api.prepare([edge], pid: 42, window: (1, fractional), accepted: proof, postAllowed: true))
+    var failing = api
+    failing.duplicate = { $0.type == .scrollWheel ? nil : api.duplicate($0) }
+    XCTAssertNil(failing.prepare([move, Input(Event(.scrollWheel))], pid: 42,
+      window: window, accepted: proof, postAllowed: true))
+    XCTAssertTrue(copies.allSatisfy { $0.calls.isEmpty })
+  }
+
+  func testUnacceptedOrMissingEventExportsNeverFallBack() {
+    let move = [Input(Event(.mouseMoved))]
+    for (symbols, delivery) in transports {
+      let api = router(symbols)
+      let rejected = PrivateAcceptance(host: host, mechanisms: routes,
+        receipts: receipts.subtracting([.window(delivery)]))
+      let changed = PrivateAcceptance(host: .init(build: "other", arch: host.arch, wordSize: 8),
+        mechanisms: routes, receipts: receipts)
+      for evidence in [nil, rejected, changed] {
+        XCTAssertNil(api.prepare(move, pid: 42, window: window, accepted: evidence,
+          postAllowed: true, isolatedOwnedSample: true))
+      }
+      permission = false
+      XCTAssertNil(api.prepare(move, pid: 42, window: window, accepted: proof,
+        postAllowed: true, isolatedOwnedSample: true))
+      permission = true
+      XCTAssertNil(api.prepare(move, pid: 42, window: window, accepted: proof,
+        postAllowed: false, isolatedOwnedSample: true))
+      let transport: PrivateMechanism = delivery == .skyLight ? .privatePID : .publicPID
+      for rejected in [router(symbols, disabled: [transport]), router(symbols, disabled: [.windowPointer]),
+        router(symbols.subtracting([.integerField])), router(symbols.subtracting([.localPoint]))]
+      {
+        XCTAssertNil(rejected.prepare(move, pid: 42, window: window, accepted: proof,
+          postAllowed: true, isolatedOwnedSample: true))
+      }
+    }
+    XCTAssertNil(router(all.subtracting([.postPID])).prepare(move, pid: 42, window: window,
+      accepted: proof, postAllowed: true))
+    for missing in [PrivateSymbol.postPID, .localPoint, .integerField] {
+      var api = router(all)
+      if missing == .postPID { api.privatePost = { nil } }
+      if missing == .localPoint { api.localPoint = { nil } }
+      if missing == .integerField { api.integerField = { nil } }
+      XCTAssertNil(api.prepare(move, pid: 42, window: window, accepted: proof,
+        postAllowed: true, isolatedOwnedSample: true))
+    }
+    XCTAssertTrue(copies.allSatisfy { $0.calls.isEmpty })
   }
 
   func testProcessDeliveryDoesNotProveWindowRoutingOrFocus() {
