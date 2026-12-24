@@ -308,6 +308,98 @@ final class PointerTests: XCTestCase {
     XCTAssertEqual(points.count, 32)
     XCTAssertEqual(points.last, b)
     XCTAssertNil(motion.next(now: motion.began + .milliseconds(2001)))
+
+    // The interval is 62.5 ms. Truncating elapsed time to milliseconds
+    // drifts at every odd boundary.
+    let exact = PointerMotion(from: a, to: b, duration: 2000)
+    for index in 0..<32 {
+      let due = exact.began + .microseconds(index * 62_500)
+      XCTAssertNil(exact.next(now: due - .microseconds(1)))
+      let t = CGFloat(index + 1) / 32
+      XCTAssertEqual(exact.next(now: due), CGPoint(x: 10 + 24 * t, y: 20 - 12 * t))
+      XCTAssertNil(exact.next(now: due))
+    }
+    XCTAssertNil(exact.next(now: exact.began + .milliseconds(2000)))
+  }
+
+  func testDragMissedStepCannotJumpOrResumeAtDestination() {
+    for completed in [0, 1, 8] {
+      let motion = PointerMotion(from: a, to: b, duration: 160)
+      for i in 0..<completed {
+        XCTAssertNotNil(motion.next(now: motion.began + .milliseconds(16 * i)))
+      }
+      let missed = motion.began + .milliseconds(16 * (completed + 1))
+      XCTAssertNil(motion.next(now: missed))
+      XCTAssertNil(motion.next(now: motion.began + .milliseconds(159)))
+    }
+  }
+
+  func testDragRechecksSlotAfterValidationAndNeverRetriesAnInterruptedStep() throws {
+    let params = base.merging(["fromX": 190, "fromY": 5, "toX": 10, "toY": 95,
+      "relative": true, "modifiers": ["shift"]]) { $1 }
+    let press = try XCTUnwrap(PointerRequest(method: "drag", params: params).press)
+    let start = CGPoint(x: 190, y: 5), end = CGPoint(x: 10, y: 95)
+    let pair = PointerPair(button: press.button, flags: press.flags.rawValue, clicks: press.count,
+      start: start, end: end)
+    // The existing 300 ms plan has 18 slots. One failed check is terminal
+    // even when every subsequent check would pass.
+    for (fault, expected) in [("late", 1), ("lostTarget", 9), ("cancel", 17), ("ok", 18)] {
+      let motion = PointerMotion(from: start, to: end, duration: press.duration)
+      let receipt = PointerReceipt(pair, sender: 77, tag: 123)
+      receipt.observeTagged(press.button.down, pid: 77, point: start)
+      var now = motion.began
+      var posted = [CGPoint]()
+      func pulse(_ tick: Int) -> PointerMotion.Pulse {
+        motion.advance(now: { now }) { point, current in
+          if tick == expected {
+            if fault == "late" { now = motion.began + .milliseconds(34) }
+            else { return false }
+          }
+          guard current() else { return false }
+          posted.append(point)
+          receipt.observeTagged(press.button.drag, pid: 77, point: point)
+          return true
+        }
+      }
+      for i in 0..<18 {
+        now = motion.began + .milliseconds(17 * i)
+        let result = pulse(i)
+        if i < expected {
+          guard case .moved(let point) = result else { return XCTFail(fault) }
+          XCTAssertEqual(point.x, CGFloat(190 - 10 * (i + 1)), accuracy: 1e-9)
+          XCTAssertEqual(point.y, CGFloat(5 + 5 * (i + 1)), accuracy: 1e-9)
+        } else { XCTAssertEqual(result, .interrupted, fault) }
+        if i == 0 { XCTAssertEqual(pulse(i), .waiting) }
+      }
+      XCTAssertEqual(posted.count, expected, fault)
+      XCTAssertEqual(receipt.position, posted.last)
+      receipt.observeTagged(press.button.up, pid: getpid(), point: receipt.position)
+      XCTAssertTrue(receipt.received())
+      XCTAssertEqual(receipt.complete(hold: press.duration), fault == "ok")
+      XCTAssertEqual(motion.complete, fault == "ok")
+    }
+  }
+
+  func testDragReceiptRequiresAllStepsAndReleasesOnlyAtLastObservedPoint() {
+    let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b)
+    let points = [CGPoint(x: 16, y: 17), CGPoint(x: 22, y: 14), CGPoint(x: 28, y: 11), b,
+      CGPoint(x: 12, y: 19)]
+    for indices in [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 2, 3], [3],
+      [4, 1, 2, 3], [4, 0, 1, 2, 3]] {
+      let receipt = PointerReceipt(pair, sender: 77, tag: 123)
+      receipt.observeTagged(.leftMouseDown, pid: 77, point: a)
+      for index in indices {
+        receipt.observeTagged(.leftMouseDragged, pid: 77, point: points[index])
+      }
+      let last = indices.last.map { points[$0] } ?? a
+      XCTAssertEqual(receipt.position, last)
+      XCTAssertFalse(receipt.complete(hold: 64))
+      receipt.observeTagged(.leftMouseUp, pid: getpid(), point: last)
+      XCTAssertTrue(receipt.received())
+      XCTAssertEqual(receipt.complete(hold: 64), indices == [0, 1, 2, 3], "\(indices)")
+      receipt.observeTagged(.leftMouseUp, pid: getpid(), point: last)
+      XCTAssertFalse(receipt.received())
+    }
   }
 
   func testReleaseRequiresExactTaggedOwnerFlagsPositionAndOrder() throws {

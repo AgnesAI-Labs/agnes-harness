@@ -50,6 +50,34 @@ struct PointerPair: Codable {
   }
 }
 
+// The posting worker and the watcher derive the same path from the
+// existing binding. Do not accept a step count from a tool request.
+struct PointerDragPath {
+  static let maxSteps = 32
+  let start, end: CGPoint
+  let duration, steps: Int
+
+  init?(from start: CGPoint, to end: CGPoint?, duration: Int) {
+    guard let end, end != start, PointerRequest.dragDuration.contains(duration) else { return nil }
+    self.start = start
+    self.end = end
+    self.duration = duration
+    steps = min(Self.maxSteps, max(1, duration / 16))
+  }
+
+  func point(_ step: Int) -> CGPoint {
+    if step == steps { return end }
+    let t = CGFloat(step) / CGFloat(steps)
+    return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+  }
+
+  // Each move opens its interval, with the last interval ending at up.
+  // Compute from down so fractional milliseconds never accumulate drift.
+  func boundary(_ index: Int, from began: DispatchTime) -> DispatchTime {
+    began + .nanoseconds((index * duration * 1_000_000 + steps - 1) / steps)
+  }
+}
+
 // Only used on the watcher's main run loop. Never sample an untagged
 // event's location. Release at the last observed position, even on EOF.
 final class PointerReceipt: PressReceipt {
@@ -57,6 +85,7 @@ final class PointerReceipt: PressReceipt {
   let sender: pid_t
   let tag: Int64
   private(set) var position: CGPoint
+  private var moves = [CGPoint]()
   private(set) var held = false
   var onDown: (() -> Void)?
   private var up = false
@@ -75,22 +104,29 @@ final class PointerReceipt: PressReceipt {
       return
     }
     guard event.getIntegerValueField(.eventSourceUserData) == tag else { return }
-    let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
-    guard type == event.type, event.flags.rawValue == pair.flags,
+    guard let pid = pid_t(exactly: event.getIntegerValueField(.eventSourceUnixProcessID)),
+      type == event.type, event.flags.rawValue == pair.flags,
       event.getIntegerValueField(.mouseEventButtonNumber) == Int64(pair.button.cg.rawValue),
       event.getIntegerValueField(.mouseEventClickState) == Int64(pair.clicks)
     else {
       failed = true
       return
     }
-    if type == pair.button.down, pid == sender, !held, !finished, event.location == pair.start {
+    observeTagged(type, pid: pid, point: event.location)
+  }
+
+  func observeTagged(_ type: CGEventType, pid: pid_t, point: CGPoint) {
+    if type == pair.button.down, pid == sender, !held, !finished, point == pair.start {
       held = true
       onDown?()
     } else if type == pair.button.drag, pid == sender, held, !finished, let end = pair.end,
-      advances(to: event.location, end: end)
+      advances(to: point, end: end)
     {
-      position = event.location
-    } else if type == pair.button.up, pid == getpid(), held, !up, event.location == position {
+      position = point
+      // Even if a tap missed a step, cleanup must follow the last owned
+      // point. Retain at most one extra move to detect an overlong path.
+      if moves.count <= PointerDragPath.maxSteps { moves.append(point) }
+    } else if type == pair.button.up, pid == getpid(), held, !up, point == position {
       held = false
       up = true
     } else {
@@ -108,6 +144,17 @@ final class PointerReceipt: PressReceipt {
   }
 
   func received() -> Bool { up && !failed }
+
+  func complete(hold: Int) -> Bool {
+    guard received() else { return false }
+    guard let end = pair.end else { return true }
+    guard position == end, let path = PointerDragPath(from: pair.start, to: end, duration: hold),
+      moves.count == path.steps else { return false }
+    return moves.enumerated().allSatisfy { index, point in
+      let expected = path.point(index + 1)
+      return abs(point.x - expected.x) < 0.001 && abs(point.y - expected.y) < 0.001
+    }
+  }
 
   static func run(_ link: WatchLink, config: KeyWatch.Binding, pair: PointerPair) throws {
     let receipt = PointerReceipt(pair, sender: config.parent, tag: config.tag)
@@ -143,7 +190,7 @@ final class PointerReceipt: PressReceipt {
       release.postToPid(config.target)
     }
     guard ok, config.current, PointerPair.released else { throw Refusal.unconfirmed }
-    let complete = pair.end == nil || receipt.position == pair.end
+    let complete = receipt.complete(hold: config.hold)
     try demand(link.send(Data([complete ? 2 : 3])))
   }
 }

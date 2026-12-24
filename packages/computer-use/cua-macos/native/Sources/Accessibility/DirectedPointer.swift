@@ -246,21 +246,17 @@ extension PointerPlan {
               if let stream { feedback.post(stream, point: self.start.point, event: .drag) }
             },
             heartbeat: {
-              if let point = motion.next() {
-                guard
-                  watch.drag(
-                    to: point,
-                    check: {
-                      (try? self.check(unchanged: false)) != nil
-                        && (try? self.observation.window.hit(point)) != nil && motion.inTime && live()
-                    })
-                else {
-                  plan.fence.keys.cancel(action)
-                  return
+              let pulse = motion.advance { point, current in
+                watch.drag(to: point) {
+                  (try? self.check(unchanged: false)) != nil
+                    && (try? self.observation.window.hit(point)) != nil && live() && current()
                 }
+              }
+              switch pulse {
+              case .moved(let point):
                 if let stream { feedback.post(stream, point: point, event: .drag) }
-              } else {
-                watch.heartbeat()
+              case .waiting: watch.heartbeat()
+              case .interrupted: plan.fence.keys.cancel(action)
               }
             }, endHold: watch.end,
             release: {
@@ -268,7 +264,7 @@ extension PointerPlan {
               return motion.ack != .isolated
             })
           guard result == .completed else { return (result, nil) }
-          guard motion.ack == .completed else { return (.interrupted, nil) }
+          guard motion.complete, motion.ack == .completed else { return (.interrupted, nil) }
           if let stream {
             feedback.post(stream, point: end?.point ?? start.point, event: end == nil ? .click : .release)
           }
@@ -319,28 +315,45 @@ extension PointerPlan {
 // Only the posting worker mutates the path. The guardian's condition
 // publishes its final state and the selected watcher acknowledges the end.
 final class PointerMotion {
-  let from: CGPoint
-  let to: CGPoint?
-  let duration: Int
+  enum Pulse: Equatable { case waiting, moved(CGPoint), interrupted }
+
+  private let path: PointerDragPath?
+  private var step = 0
+  private var stopped: Bool
   var began = DispatchTime.now()
   var ack = KeyGuardian.Result.refused
-  private var last = 0
+
   init(from: CGPoint, to: CGPoint?, duration: Int) {
-    self.from = from
-    self.to = to
-    self.duration = duration
+    path = PointerDragPath(from: from, to: to, duration: duration)
+    stopped = to != nil && path == nil
   }
-  var inTime: Bool { DispatchTime.now() < began + .milliseconds(duration) }
+
+  var complete: Bool { !stopped && step == (path?.steps ?? 0) }
+
+  func advance(now: @escaping () -> DispatchTime = { .now() },
+    send: (CGPoint, () -> Bool) -> Bool
+  ) -> Pulse {
+    guard let point = next(now: now()), let path else { return stopped ? .interrupted : .waiting }
+    // The down acknowledgement, hit test and authority check can consume
+    // the rest of this interval. Check again at the final send boundary.
+    let deadline = path.boundary(step, from: began)
+    guard send(point, { now() < deadline }) else {
+      stopped = true
+      return .interrupted
+    }
+    return .moved(point)
+  }
+
   func next(now: DispatchTime = .now()) -> CGPoint? {
-    guard let to, duration > 0, now >= began else { return nil }
-    let elapsed = Int((now.uptimeNanoseconds - began.uptimeNanoseconds) / 1_000_000)
-    let steps = min(32, max(1, duration / 16))
-    let step = min(steps, 1 + elapsed * steps / duration)
-    guard step > last, elapsed < duration else { return nil }
-    last = step
-    let t = CGFloat(step) / CGFloat(steps)
-    return step == steps
-      ? to : CGPoint(x: from.x + t * (to.x - from.x), y: from.y + t * (to.y - from.y))
+    guard !stopped, let path, step < path.steps,
+      now >= path.boundary(step, from: began) else { return nil }
+    // Never skip an unverified point or send a burst to catch up.
+    guard now < path.boundary(step + 1, from: began) else {
+      stopped = true
+      return nil
+    }
+    step += 1
+    return path.point(step)
   }
 }
 
