@@ -11,8 +11,35 @@ afterEach(() => {
   disposeShell = undefined
   vi.restoreAllMocks()
   localStorage.clear()
+  vi.unstubAllGlobals()
   document.documentElement.removeAttribute('data-agnes-shell')
+  document.documentElement.removeAttribute('data-agh-desktop-chrome')
+  document.documentElement.style.removeProperty('--agh-desktop-sidebar-width-saved')
   document.body.replaceChildren()
+})
+
+it('keeps the default width when reading the sidebar preference throws', async () => {
+  const { restoreNavigationWidth } = await import('../src/navigation-resize.js')
+  restoreNavigationWidth(document.documentElement, {
+    getItem() {
+      throw new Error('storage blocked')
+    },
+  })
+  expect(document.documentElement.style.getPropertyValue('--agh-desktop-sidebar-width-saved')).toBe('')
+})
+
+it.each([
+  [null, ''],
+  ['invalid', ''],
+  ['336', '336px'],
+])('sets the first-frame sidebar preference from storage value %s', async (saved, expected) => {
+  vi.stubGlobal('agnesMacDesktop', true)
+  document.documentElement.dataset.agnesShell = 'workbench'
+  if (saved !== null) localStorage.setItem('agnes.navigation.width.v1', saved)
+  vi.resetModules()
+  await import('../src/theme-boot.js')
+  expect(document.documentElement.dataset.aghDesktopChrome).toBe('mac')
+  expect(document.documentElement.style.getPropertyValue('--agh-desktop-sidebar-width-saved')).toBe(expected)
 })
 
 it('keeps the selected locale through theme repaint after a failed storage write', async () => {

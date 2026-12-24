@@ -4326,20 +4326,21 @@
 }
 
 @layer ui {
-  /* Reference filled buttons: normal size only. Compact, icon, ghost and danger
-     controls retain their own geometry and touch-target behavior. */
+  /* Medium filled buttons share geometry and interaction states. */
   .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
-    box-sizing: border-box;
     height: 36px;
     min-height: 36px;
-    min-width: 40px;
     padding: var(--s8) var(--s16);
+    border-radius: var(--radius-control);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon) {
+    box-sizing: border-box;
+    min-width: 40px;
     gap: var(--s8);
     border: 0;
-    border-radius: var(--s12);
-    font-size: 13px;
     font-weight: 400;
-    line-height: 20px;
     box-shadow: none;
   }
   .agh-btn.agh-btn--md:is(.agh-btn--primary, .agh-btn--secondary):not(.agh-btn--icon)
@@ -4350,7 +4351,7 @@
     flex-shrink: 0;
   }
   .agh-btn.agh-btn--md.agh-btn--secondary:not(.agh-btn--icon):not(:disabled):not([aria-disabled="true"]) {
-    color: var(--agnes-brand-primary);
+    color: var(--agnes-action-soft-text);
     background: var(--agnes-brand-emphasis-soft);
     box-shadow: none;
   }

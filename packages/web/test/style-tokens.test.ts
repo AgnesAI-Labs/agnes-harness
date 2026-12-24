@@ -284,6 +284,9 @@ const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
  * 新增使用点必须同步改这里——这份摩擦是刻意的。
  */
 const DYNAMIC_CUSTOM_PROPERTIES = new Set([
+  '--agh-desktop-sidebar-width', // navigation-resize.ts writes the live width; CSS falls back to the initial clamp.
+  '--composer-flow-angle', // Registered with @property and animated by the composer border keyframes.
+  '--flow-period', // Local gradient period measured in container units on the composer pseudo-element.
   // Measured native-sidebar width, set by backends/workbench.tsx on the iframe stage.
   '--backend-sidebar-right',
   '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
@@ -516,17 +519,40 @@ describe('style.css token 门禁', () => {
     }
   })
 
-  it('Agnes 色样在深浅主题中均为 #3248af，浅色 Agnes 主色也使用该值', () => {
-    const agnesBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+  it('各套配色共用深浅主题各自的品牌标识色', () => {
+    const lightBlue: Color = { rgb: [50, 72, 175], alpha: 1 }
+    const darkBlue: Color = { rgb: [105, 131, 252], alpha: 1 }
     for (const palette of PALETTES) {
       for (const theme of ['light', 'dark'] as const) {
-        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(agnesBlue)
-        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(
-          theme === 'light' ? agnesBlue : { rgb: [170, 183, 255], alpha: 1 },
-        )
+        const blue = theme === 'light' ? lightBlue : darkBlue
+        expect(resolveColor('--agnes-palette-agnes-accent', theme, palette)).toEqual(blue)
+        expect(resolveColor('--agnes-brand-mark', theme, palette)).toEqual(blue)
       }
     }
-    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(agnesBlue)
+    expect(resolveColor('--agnes-brand-primary', 'light', 'agnes')).toEqual(lightBlue)
+    for (const palette of ['graphite', 'agnes'] as const) {
+      for (const role of ['brand-primary', 'brand-focus-ring', 'input-border-focus', 'menu-active-bg']) {
+        expect(resolveColor(`--agnes-${role}`, 'dark', palette), `${palette}/${role}`).toEqual(darkBlue)
+      }
+    }
+    expect(resolveColor('--agnes-button-primary-bg', 'dark', 'agnes')).toEqual(darkBlue)
+  })
+
+  it('keeps dark selected skill names readable in every palette', () => {
+    const selectedName = rules.find(
+      (rule) =>
+        rule.selector === '.dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name',
+    )
+    expect(selectedName).toBeDefined()
+    const foreground = declarationsOf(selectedName!).find((rule) => rule.property === 'color')?.value
+    const token = foreground?.match(/^var\((--[\w-]+)\)$/)?.[1]
+    expect(token).toBeDefined()
+    for (const palette of PALETTES) {
+      expect(
+        contrast(token!, '--agnes-brand-emphasis-soft', 'dark', 1, '--agnes-bg-popover', palette),
+        palette,
+      ).toBeGreaterThanOrEqual(4.5)
+    }
   })
 
   it('Agnes 被选中的行保留可读的辅助文字', () => {
@@ -569,7 +595,11 @@ describe('style.css token 门禁', () => {
 
   it('每个语义 token 都有消费点（没有空转词汇）', () => {
     const referenced = new Set<string>()
-    const source = rules.map((rule) => rule.body).join('\n')
+    // The desktop preload forwards workbench colors to the isolated MHS document.
+    const mhs = stripComments(
+      readFileSync(resolve(packageDirectory, '../desktop/src/mhs-presentation.css'), 'utf8'),
+    )
+    const source = [...rules.map((rule) => rule.body), mhs].join('\n')
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       if (name) referenced.add(name)
@@ -593,8 +623,6 @@ describe('style.css token 门禁', () => {
       '--home-page-top-inset',
       '--agnes-text-select-min-width',
       '--empty-brand-mark-size',
-      '--settings-control-inline-padding',
-      '--settings-control-radius',
       '--topbar-action-gap',
     ])
     for (const name of scoped) expect(source + desktop, name).toContain(name + ':')

@@ -531,6 +531,8 @@ it('groups marketplace releases and opens or installs the selected release', asy
       '[data-testid="market-card"] footer [data-testid="plugin-version-picker"] [role="combobox"]',
     )
     if (!combo) throw new Error('Missing version control in the marketplace card footer')
+    expect(combo.closest('.plugins-page-version-control')).toBeTruthy()
+    expect(host.querySelector('.plugins-page-version-suffix')).toBeTruthy()
     expect(combo.getAttribute('aria-expanded')).toBe('false')
     await act(async () => combo.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
     const list = document.getElementById(combo.getAttribute('aria-controls') ?? '')
@@ -539,6 +541,8 @@ it('groups marketplace releases and opens or installs the selected release', asy
     const choices = [...list.querySelectorAll<HTMLElement>('[role="option"]')]
     expect(choices.map((entry) => entry.textContent)).toEqual(['Version 1.0.0', 'Version 2.0.0'])
     expect(choices[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(choices.every((choice) => choice.classList.contains('plugins-page-version-option'))).toBe(true)
+    expect(choices[0]?.querySelector('.plugins-page-version-check')).toBeTruthy()
     await act(async () => choices[1]?.click())
     expect(combo.getAttribute('aria-expanded')).toBe('false')
     expect(chosen).toBeUndefined()

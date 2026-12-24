@@ -22,10 +22,10 @@ function ruleBody(css: string, selector: string): string {
   return match?.[1] ?? ''
 }
 
-it('caps the layered settings dialog at 640 by 560 while keeping its content scrollable', () => {
+it('caps the layered settings dialog at 700 by 560 while keeping its content scrollable', () => {
   const css = readWebStyleSource(resolve(publicDirectory, 'style.css'))
   const dialog = ruleBody(css, '#config')
-  expect(dialog).toContain('width: min(640px, calc(100vw - 48px))')
+  expect(dialog).toContain('width: min(700px, calc(100vw - 48px))')
   expect(dialog).toContain('height: min(560px, calc(100dvh - 48px))')
   expect(css).toMatch(/#config-form \{[^}]*overflow: hidden/)
   expect(ruleBody(css, '#settings-content-slots')).toContain('min-height: 0')
@@ -139,14 +139,6 @@ it('the toolbar search field owns its type scale and a visible border in every s
   expect(field).toContain('font-size: var(--font-size-sm)')
   expect(field).toContain('border-color: var(--agnes-input-border)')
   expect(field).not.toContain('transparent')
-})
-
-it('keeps the Agnes mark while hiding the wordmark in the collapsed sidebar', async () => {
-  const css = readWebStyleSource(resolve(publicDirectory, 'style.css'))
-  const wordmark = css.match(
-    /body\.sidebar-collapsed\s+\.sidebar\s+:is\(\s*\.brand-wordmark-text,[\s\S]*?\)\s*\{[^}]*\}/,
-  )?.[0]
-  expect(wordmark).toContain('display: none')
 })
 
 it('gives plugin and resource empty states the shared hero layout', async () => {

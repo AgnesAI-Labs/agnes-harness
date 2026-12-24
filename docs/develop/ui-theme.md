@@ -40,9 +40,9 @@ Voice, send, workspace, sidebar search, and sidebar collapse also use the 12px h
 | Secondary text | `--agnes-text-secondary` | `#595E69` | `#B8BDB5` |
 | Muted text | `--agnes-text-tertiary` | `#60636F` | `#9FA59C` |
 | Line | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
-| Accent | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
-| Brand mark and wordmark | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |
-| Soft accent | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#2C3133` |
+| Accent | `--agnes-brand-primary` | `#373E43` | `#6983FC` |
+| Brand mark and wordmark | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
+| Soft accent | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#252E49` |
 | Success | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
 | Warning | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
 | Danger | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |

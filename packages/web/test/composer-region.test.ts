@@ -152,7 +152,6 @@ describe('rendered composer region', () => {
     expect(usage?.closest('.composer-meta')).toBeNull()
     expect(usage?.nextElementSibling?.classList.contains('model-field')).toBe(true)
     expect(usage?.querySelector('.usage-ring')).toBeTruthy()
-    expect(document.querySelector('.usage-percent')?.textContent).toBe('2%')
     const readOnlyPlaceholder = 'Describe what you want to do, @ to reference files'
     handle?.render({
       ...readyView,

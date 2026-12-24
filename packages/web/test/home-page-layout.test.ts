@@ -85,7 +85,7 @@ describe('home page layout', () => {
 
   it('uses 4px gaps around marketplace version metadata', () => {
     expect(ruleBody('.plugins-page-card-footer-meta')).toContain('gap: var(--s4)')
-    const version = ruleBody('.plugins-page-version-chip.agnes-ui-select.ant-select')
+    const version = ruleBody('.plugins-page-version-chip.agnes-ui-select.plugins-page-version-control')
     expect(version).toContain('gap: var(--s4)')
     expect(version).toContain('padding: 0;')
     expect(ruleBody('.home-entries')).toContain('gap: var(--s2)')

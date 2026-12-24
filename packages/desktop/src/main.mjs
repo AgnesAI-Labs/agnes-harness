@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, parse } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, systemPreferences } from 'electron'
+import { installMhsPresentation } from './mhs-presentation.mjs'
 import { prepareWorkbench, rememberPort, startWorkbench, workbenchPaths, workbenchPort } from './runtime.mjs'
 
 const APP_NAME = 'Agnes Harness'
@@ -257,6 +258,7 @@ function focusWorkbench() {
   mainWindow = window
   if (!macOS) window.setMenuBarVisibility(false)
   installWindowPolicy(window, origin, cloudFrameOrigin)
+  installMhsPresentation(window.webContents, origin)
   const captionReady = installCaption(window, origin)
   window.once('closed', () => {
     mainWindow = undefined
