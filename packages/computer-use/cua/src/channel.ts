@@ -58,6 +58,10 @@ async function bindAction(
   if (!!schema.required.length !== Object.hasOwn(op.params, 'argument')) throw Error('INVALID_REQUEST')
   if (schema.required.length && rules.acceptsArgument?.(action, op.params.argument) !== true)
     throw Error('INVALID_REQUEST')
+  // A live name alone cannot establish a bounded effect or a separate
+  // human decision. Only registered routes can use this ordinary binding.
+  const route = rules.route?.(action)
+  const schemaRevision = rules.ruleVersion
   const names: unknown = await dispatchMethod(
     connection,
     lease,
@@ -80,10 +84,16 @@ async function bindAction(
     !names.includes(action)
   )
     throw Error('STALE_TARGET')
-  // This digest binds a live name to a lease. It cannot certify the scope
-  // of an unknown effect. Never issue an ordinary binding for that route.
-  const route = rules.route?.(action)
   if (route !== 'known' && route !== 'attribute') throw Error('UNVERIFIED')
+  const current = provider.actionCatalog?.(target.helperBuild)
+  if (
+    !trustedRules(current, target.platform) ||
+    current.providerBuild !== target.helperBuild ||
+    current.ruleVersion !== schemaRevision ||
+    current.route?.(action) !== route ||
+    !equal(current.lookup(action), schema)
+  )
+    throw Error('STALE_TARGET')
   return {
     actionRef: digest([
       lease.id,
@@ -94,7 +104,7 @@ async function bindAction(
       action,
       ...names.toSorted(),
     ]),
-    schemaRevision: rules.ruleVersion,
+    schemaRevision,
   }
 }
 

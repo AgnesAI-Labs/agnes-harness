@@ -64,7 +64,7 @@ extension MethodCall {
 
 extension Desktop {
   func apply(_ input: InputDispatch, element el: ElementState, shortcut: Shortcut?, activation: AXCommand?,
-    approvalClick: Bool, admission: WindowAdmission?) throws {
+    approvalClick: Bool, admission: WindowAdmission?, nativeApproval: AXNativeAction? = nil) throws {
     let obs = input.observation
     let method = input.call.kind
     let p = input.call.params
@@ -125,6 +125,16 @@ extension Desktop {
         return
       }
       switch binding.route {
+      case .native:
+        // Ordinary app grants, local confirmations and diagnostic samples
+        // cannot supply a scoped native approval.
+        guard let nativeApproval else { throw Refusal.forbidden }
+        let owner = el.control.window.owner
+        perform = {
+          try nativeApproval.execute(input.call, lease: input.lease, pid: owner.pid,
+            launched: owner.launched, catalog: { try AXCatalog.live(el) }, beforeSend: verify,
+            send: { AXUIElementPerformAction(el.control.node, $0 as CFString) })
+        }
       case .known where binding.name == kAXIncrementAction || binding.name == kAXDecrementAction:
         let change = try AXAdjustment(binding, range: el.catalog.adjustmentRange)
         perform = { try el.adjust(change, beforeSend: verify) }

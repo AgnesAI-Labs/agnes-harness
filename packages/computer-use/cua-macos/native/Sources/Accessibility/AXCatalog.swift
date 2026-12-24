@@ -158,6 +158,58 @@ struct AXAdjustment {
   }
 }
 
+// Supplied only by a separate, one-shot human review. The signed call binds
+// the lease, target, snapshot, exact name, live list and grant generation.
+// Neither that signature nor an entry's admission flag proves containment.
+final class AXNativeAction {
+  struct Scope: Equatable {
+    let binding: AXInvocation.Binding
+    let installation, version: Data
+    let pid: pid_t
+    let launched: UInt64
+    let allowedEffect: Data
+  }
+
+  private let invocation: AXInvocation
+  private let scope: Scope
+  private let expires: ContinuousClock.Instant
+  private let current: () throws -> Scope?
+  private let readBack: () throws -> Bool
+  private var consumed = false
+
+  // The trusted reviewer owns both probes. A missing scope means the
+  // installation or effect boundary could not be independently verified.
+  init(invocation: AXInvocation, scope: Scope, expires: ContinuousClock.Instant,
+    current: @escaping () throws -> Scope?, readBack: @escaping () throws -> Bool
+  ) throws {
+    guard !scope.installation.isEmpty, !scope.version.isEmpty, !scope.allowedEffect.isEmpty,
+      scope.pid > 0, scope.launched > 0, expires > .now else { throw Refusal.forbidden }
+    self.invocation = invocation
+    self.scope = scope
+    self.expires = expires
+    self.current = current
+    self.readBack = readBack
+  }
+
+  func execute(_ call: MethodCall, lease: String, pid: pid_t, launched: UInt64,
+    catalog: () throws -> AXActionCatalog, beforeSend: () throws -> Void,
+    send: (String) -> AXError
+  ) throws -> Bool {
+    guard !consumed else { throw Refusal.forbidden }
+    consumed = true
+    guard AXInvocation.current === invocation, invocation.matches(call),
+      scope.binding == AXInvocation.Binding(call),
+      scope.pid == pid, scope.launched == launched, expires > .now else { throw Refusal.stale }
+    let entry = try call.boundAction(lease: lease, catalog: catalog())
+    guard entry.route == .native else { throw Refusal.forbidden }
+    try beforeSend()
+    guard try current() == scope, expires > .now else { throw Refusal.stale }
+    try AXInvocation.perform { send(entry.name) }
+    guard try current() == scope, try readBack() else { throw Refusal.unconfirmed }
+    return true
+  }
+}
+
 struct AXCatalog: Equatable {
   var path: AXPath?
   var subrole: String?

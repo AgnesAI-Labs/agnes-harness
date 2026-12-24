@@ -303,6 +303,8 @@ describe('private native client', () => {
     const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e' }
     const action = { method: 'performAction', params: { ...params, action: 'AXPress' } } as const
     let names = ['AXPress', 'AXPick']
+    let revision = 'macos-ax-1'
+    let whileListing: (() => void) | undefined
     const peer = nativePeer(mac, ({ payload }, reply) => {
       if (
         !payload ||
@@ -312,6 +314,7 @@ describe('private native client', () => {
       )
         throw Error('missing request')
       expect(JSON.parse(payload.request)).toEqual({ method: 'listActions', params })
+      whileListing?.()
       reply({ result: names })
     })
     const channel = await openNativeChannel(
@@ -336,7 +339,7 @@ describe('private native client', () => {
           actionCatalog: (providerBuild) => ({
             platform: 'darwin',
             providerBuild,
-            ruleVersion: 'macos-ax-1',
+            ruleVersion: revision,
             route: (name) => (name === 'AXPress' ? 'known' : name === 'VendorPreview' ? 'native' : undefined),
             lookup: () => ({
               type: 'object',
@@ -360,6 +363,10 @@ describe('private native client', () => {
       expect(await channel.resolveAction(action, signal)).toEqual(valid)
       names.push('AXShowMenu')
       expect(await channel.resolveAction(action, signal)).not.toEqual(valid)
+      whileListing = () => {
+        revision = 'macos-ax-2'
+      }
+      await expect(channel.resolveAction(action, signal)).rejects.toThrow('STALE_TARGET')
       for (const name of ['VendorPreview', 'MissingClassification']) {
         names = [name]
         await expect(

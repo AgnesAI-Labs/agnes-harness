@@ -39,6 +39,10 @@ final class AXInvocation: Sendable {
     self.binding = binding
   }
 
+  func matches(_ call: MethodCall) -> Bool {
+    binding == Binding(call)
+  }
+
   // Never run an AX call under the state lock. A missing return code cannot
   // prove that the operation was refused before reaching the application.
   private func dispatch(_ send: () -> AXError) throws -> AXError {
@@ -81,8 +85,9 @@ final class AXInvocation: Sendable {
   func payload(_ result: Any) throws -> Object {
     switch state.withLock({ $0 }) {
     case .ready:
-      if [kAXPressAction, kAXPickAction, kAXIncrementAction, kAXDecrementAction, "AXZoomWindow"]
-        .contains(binding.action),
+      // Only the legacy disclosure commands may write an attribute instead
+      // of invoking an AX action. New native names always need a return code.
+      if binding.action != "expand", binding.action != "collapse",
         (result as? Object)?["dispatched"] as? Bool == true { throw Refusal.unconfirmed }
       return ["result": result]
     case .calling: throw Refusal.unconfirmed

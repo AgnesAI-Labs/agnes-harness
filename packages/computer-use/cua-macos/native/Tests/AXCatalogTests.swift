@@ -367,6 +367,77 @@ final class AXCatalogTests: XCTestCase {
     XCTAssertNotEqual(disabled, ask)
     XCTAssertEqual(disabled.entries.first?.canRequest, false)
     XCTAssertThrowsError(try disabled.resolve("AXPreviewPanelV2"))
+
+    let request = try signedCall("performAction", ["appHandle": "app", "windowId": "w",
+      "snapshotId": "s", "elementId": "e", "action": entry.name])
+    let receipt = try XCTUnwrap(AXInvocation(request))
+    XCTAssertThrowsError(try receipt.payload(["dispatched": true]))
+    XCTAssertNil(receipt.failure(Refusal.forbidden))
+  }
+
+  func testScopedNativeActionBindsOneAttemptToTheLiveTargetAndVerifiedEffect() throws {
+    let fields: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
+    for name in ["VendorPreview", "NewAfterUpgrade", "AXPress", "AXZoomWindow"] {
+      let params = fields.merging(["action": name]) { $1 }
+      let names = [name, "AXPick"]
+      let call = try signedCall("performAction", params, names: names)
+      let other = try signedCall("performAction", params, names: names)
+      let catalog = try AXActionCatalog(role: "AXButton", actions: names)
+      let changed = try AXActionCatalog(role: "AXButton", actions: [name])
+      let disabled = try AXActionCatalog(role: "AXButton", actions: names, enabled: false)
+      let binding = try XCTUnwrap(AXInvocation.Binding(call))
+      func scope(_ version: UInt8 = 2, effect: UInt8 = 1) -> AXNativeAction.Scope {
+        .init(binding: binding, installation: Data([1]), version: Data([version]),
+          pid: 42, launched: 7, allowedEffect: Data([effect]))
+      }
+      let native = name == "VendorPreview" || name == "NewAfterUpgrade"
+      let cases = ["approved", "revoked", "upgrade", "rollback", "changedEffect", "restarted",
+        "cancelled", "newList", "disabled", "wrongLease", "otherCall", "noEffect", "error"]
+      for condition in native ? cases : ["approved"] {
+        let receipt = try XCTUnwrap(AXInvocation(call))
+        if condition == "approved" {
+          XCTAssertThrowsError(try AXNativeAction(invocation: receipt, scope: scope(), expires: .now,
+            current: { scope() }, readBack: { true }))
+        }
+        let approval = try AXNativeAction(invocation: receipt, scope: scope(), expires: .now + .seconds(2),
+          current: {
+            switch condition {
+            case "revoked": return nil
+            case "upgrade": return scope(3)
+            case "rollback": return scope(1)
+            case "changedEffect": return scope(effect: 2)
+            default: return scope()
+            }
+          }, readBack: { condition != "noEffect" })
+        var sent = [String]()
+        func attempt() throws -> Bool {
+          try approval.execute(condition == "otherCall" ? other : call,
+            lease: condition == "wrongLease" ? "other" : "lab",
+            pid: 42, launched: condition == "restarted" ? 8 : 7,
+            catalog: { condition == "disabled" ? disabled : condition == "newList" ? changed : catalog },
+            beforeSend: { if condition == "cancelled" { throw CancellationError() } },
+            send: { sent.append($0); return condition == "error" ? .actionUnsupported : .success })
+        }
+        try AXInvocation.$current.withValue(receipt) {
+          if native && condition == "approved" {
+            XCTAssertTrue(try attempt())
+            XCTAssertEqual(try receipt.payload(["dispatched": true])["axCode"] as? Int32, 0)
+          } else {
+            XCTAssertThrowsError(try attempt(), condition)
+            if native && (condition == "error" || condition == "noEffect") {
+              let failure = try XCTUnwrap(receipt.failure(Refusal.unconfirmed))
+              XCTAssertEqual(failure.status, condition == "error" ? AXError.actionUnsupported.rawValue : 0)
+              XCTAssertEqual(failure.code, condition == "error" ? "UNKNOWN_OUTCOME" : "READBACK_FAILED")
+            } else {
+              XCTAssertNil(receipt.failure(Refusal.stale))
+            }
+          }
+          XCTAssertThrowsError(try attempt())
+          let dispatched = native && ["approved", "error", "noEffect"].contains(condition)
+          XCTAssertEqual(sent, dispatched ? [name] : [], condition)
+        }
+      }
+    }
   }
 
   func testSignedTextSetterRequiresTheSameEditPurposeAsSetValue() throws {
