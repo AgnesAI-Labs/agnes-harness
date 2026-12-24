@@ -184,6 +184,8 @@ it('shows the macOS requirement without loading credentials or model choices on 
   await project(companion)
   await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Requires macOS'))
   expect(button()?.disabled).toBe(true)
+  window.dispatchEvent(new Event('focus'))
+  expect(client.status).toHaveBeenCalledTimes(1)
   flushSync(() => drill()?.click())
   expect(detail()?.textContent).toContain('Requires macOS')
   expect(field('live-key')).toBeNull()
@@ -243,7 +245,8 @@ it('retires an unavailable deep link and ignores a delayed launch result after c
 })
 
 it('retains both execution drafts, saves only new keys, then refreshes the status and redacted form', async () => {
-  client.status.mockResolvedValueOnce({ supported: true, configured: false, running: false })
+  const unconfigured = { supported: true, configured: false, running: false }
+  client.status.mockResolvedValueOnce(unconfigured)
   await openModels()
   expect(field('live-provider')).toBeNull()
   expect(field('live-url')?.value).toBe(config.live.wsUrl)
@@ -274,8 +277,16 @@ it('retains both execution drafts, saves only new keys, then refreshes the statu
     mode: 'manual',
     manual: { ...config.manual, model: 'new-vision', reasoningEffort: 'medium' },
   })
+  let finishFocus!: () => void
+  client.status.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishFocus = () => resolve(unconfigured)
+    }),
+  )
+  window.dispatchEvent(new Event('focus'))
   action('save')?.click()
   await vi.waitFor(() => expect(detail()?.textContent).toContain('Settings saved'))
+  finishFocus()
   expect(client.save).toHaveBeenCalledWith({
     revision: 8,
     live: { wsUrl: config.live.wsUrl, model: config.live.model, voice: 'Serena', vadMs: 800 },
@@ -290,7 +301,7 @@ it('retains both execution drafts, saves only new keys, then refreshes the statu
     },
   })
   expect(field('manual-key')?.value).toBe('')
-  expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot')
+  await vi.waitFor(() => expect(button()?.getAttribute('aria-label')).toContain('Start SkyPilot'))
 })
 
 it('enables Live providers only on a compatible plugin and isolates provider credentials from execution', async () => {

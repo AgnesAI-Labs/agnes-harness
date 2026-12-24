@@ -60,8 +60,13 @@ export function bindCompanion(attention: ProfileAttention) {
     )
     let status: CompanionStatus | undefined
     let busy = false
+    let pendingRefresh = false
     const run = async (command: Command) => {
-      if (busy || !active()) return
+      if (!active()) return
+      if (busy) {
+        if (command === 'status') pendingRefresh = true
+        return
+      }
       if (command === 'launch' && status && !status.configured) return configure()
       busy = true
       view.set({ entry, client, status, busy, run })
@@ -80,13 +85,20 @@ export function bindCompanion(attention: ProfileAttention) {
         if (active()) view.set({ entry, client, status, busy: false, run, error: (error as Error).message })
       } finally {
         busy = false
+        if (pendingRefresh) {
+          pendingRefresh = false
+          void run('status')
+        }
       }
     }
     void run('status')
   }
   const stopEntries = pluginUiEntries.subscribe(reconcile)
   const stopBackend = localSidebarProjection.subscribe(reconcile)
-  const stopFocus = onWindowFocus(() => view.getSnapshot()?.run('status'))
+  const stopFocus = onWindowFocus(() => {
+    const control = view.getSnapshot()
+    if (control && control.status?.supported !== false) control.run('status')
+  })
   reconcile()
   return () => {
     stopFocus()
