@@ -95,6 +95,7 @@ struct PointerPlan {
     let point: CGPoint
     let element: ElementState
     let path: AXPath
+    let centered: Bool
     func check(_ observation: Observation, unchanged: Bool, flags: CGEventFlags = []) throws {
       let control = element.control
       if !observation.elements.isEmpty {
@@ -114,6 +115,11 @@ struct PointerPlan {
         control.node.bounds == element.frame,
         control.node.read(kAXRoleAttribute) as? String == control.role
       else { throw Refusal.stale }
+      if centered {
+        guard let frame = element.frame,
+          try PointerPlan.center(frame, in: observation.window.rect, clips: path.ancestors.map(\.bounds)) == point
+        else { throw Refusal.stale }
+      }
       if unchanged || element.folder != nil || element.text != nil {
         try element.validate(editing: unchanged && element.text != nil,
           selecting: !unchanged && element.text != nil)
@@ -161,18 +167,39 @@ struct PointerPlan {
       && el.pressed && allowed(el)
   }
 
-  // Resolve the observed element or its revealed center, never a replacement by label.
+  static func center(_ frame: CGRect, in window: CGRect, clips: [CGRect?] = [],
+    mask: (FrameGeometry, CGRect)? = nil
+  ) throws -> CGPoint {
+    guard window.isFiniteRect, frame.isFiniteRect, !frame.isEmpty, window.contains(frame),
+      clips.allSatisfy({ clip in
+        guard let clip, clip.isFiniteRect else { return false }
+        return clip.contains(frame)
+      }) else { throw Refusal.stale }
+    let point = CGPoint(x: frame.midX, y: frame.midY)
+    if let (geometry, box) = mask {
+      guard geometry.bounds == window, geometry.width > 0, geometry.height > 0,
+        box.contains(CGPoint(
+          x: (point.x - window.minX) * CGFloat(geometry.width) / window.width,
+          y: (point.y - window.minY) * CGFloat(geometry.height) / window.height))
+      else { throw Refusal.forbidden }
+    }
+    return point
+  }
+
+  // A masked image can veto the full element center, never relocate it.
   static func elementPoint(_ item: ElementState, in obs: Observation) throws -> CGPoint {
     guard let frame = item.frame else { throw Refusal.stale }
-    guard let visual = obs.visual else { return CGPoint(x: frame.midX, y: frame.midY) }
+    guard let visual = obs.visual else { return try center(frame, in: obs.window.rect) }
     guard let inspection = visual.inspection,
       let index = inspection.regions.firstIndex(where: {
         inspection.controls[$0.index].node == item.control.node
       }), visual.regions.indices.contains(index)
     else { throw Refusal.stale }
     let box = visual.regions[index]
-    return try visual.geometry.pointer(
-      Int(box.midX), Int(box.midY), pixel: true, revealed: visual.regions)
+    try visual.geometry.validateRegions(visual.regions)
+    guard try visual.geometry.pixels(inspection.regions[index].rect, inset: 2) == box
+    else { throw Refusal.stale }
+    return try center(frame, in: obs.window.rect, mask: (visual.geometry, box))
   }
 
   static func allowed(_ el: ElementState, scrolling: Bool = false) -> Bool {
@@ -275,7 +302,7 @@ struct PointerPlan {
           r.press?.flags != .maskShift || collection.selection?.count == 1
         else { throw Refusal.forbidden }
       }
-      let anchor = Anchor(point: point, element: el, path: try AXPath(el.control))
+      let anchor = Anchor(point: point, element: el, path: try AXPath(el.control), centered: r.space == nil)
       try anchor.check(obs, unchanged: true)
       return anchor
     }
