@@ -32,7 +32,9 @@
   :root[data-agnes-input="pointer"] :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item:focus {
     outline: none;
   }
-  :root[data-agnes-input="pointer"] :is(.sidebar-action-menu-popup, .sidebar-view-menu) .agh-menu-item:focus:not(:hover) {
+  :root[data-agnes-input="pointer"]
+    :is(.sidebar-action-menu-popup, .sidebar-view-menu)
+    .agh-menu-item:focus:not(:hover) {
     background: transparent;
   }
   .sidebar-view-menu .ant-dropdown-menu-item-group-list {
@@ -56,7 +58,10 @@
   }
 
   /* The docked sidebar uses the same appearance across native window widths. */
-  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where([data-sidebar-layout="docked"], html[data-agh-desktop-chrome="mac"] body) {
+  body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):where(
+    [data-sidebar-layout="docked"],
+    html[data-agh-desktop-chrome="mac"] body
+  ) {
     & .sidebar {
       position: relative;
       --sidebar-row-height: 1.75rem;
@@ -90,7 +95,7 @@
       width: 1.25rem;
       height: 1.25rem;
       translate: none;
-      background: white;
+      background: var(--agnes-brand-mark-content);
       mask-size: 80%;
       -webkit-mask-size: 80%;
     }
@@ -99,7 +104,10 @@
       line-height: 1.25rem;
       font-weight: var(--font-weight-bold);
     }
-    & .sidebar :is(.sidebar-head, .sidebar-search) > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
+    &
+      .sidebar
+      :is(.sidebar-head, .sidebar-search)
+      > .agh-tooltip-anchor:has(> :is(.sidebar-close, #session-search)) {
       position: absolute;
       top: calc(var(--s20) - var(--s4));
     }
@@ -150,9 +158,12 @@
       height: var(--sidebar-icon-size);
       flex-shrink: 0;
     }
-    & .sidebar .home-entries > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
-      .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
-    ) {
+    &
+      .sidebar
+      .home-entries
+      > .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]):not(
+        .agh-tooltip-anchor:has(.home-entry[data-secondary="true"]) ~ .agh-tooltip-anchor
+      ) {
       margin-block-start: 0;
     }
     & .sidebar .home-entry[data-secondary="true"] .icon {
@@ -175,7 +186,10 @@
       background: var(--agnes-bg-selected);
       font-weight: var(--font-weight-medium);
     }
-    &:not(:has(main[data-home-page])):has(#empty-state:not([hidden])) .sidebar-actions #new:not(:disabled) > .icon {
+    &:not(:has(main[data-home-page])):has(#empty-state:not([hidden]))
+      .sidebar-actions
+      #new:not(:disabled)
+      > .icon {
       color: currentColor;
     }
     & .sidebar #sessions {

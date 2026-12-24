@@ -215,9 +215,7 @@ function SettingsSectionTabs({
   return (
     <>
       <h2 id="settings-group-title" className="agnes-settings-group-title" hidden={!activeGroup}>
-        <span className="visually-hidden">
-          {activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}
-        </span>
+        <span className="visually-hidden">{activeGroup?.[0] ? t(activeGroup[0].groupTitleKey) : null}</span>
       </h2>
       <div
         id="settings-section-tabs"

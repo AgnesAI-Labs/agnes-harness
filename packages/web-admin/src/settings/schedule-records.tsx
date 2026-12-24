@@ -13,6 +13,7 @@ import {
   Segmented,
   SettingsDetails,
   SettingsList,
+  StatusDot,
   StatusMessage,
   Tag,
   useUiText,
@@ -21,11 +22,33 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { AUTOMATION_NAMESPACE, automationCatalog } from './automation-locale.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
+import type { ScheduleRun } from './schedule-model.js'
 import { describeSchedule, moment, reasonText, runDuration, type Text } from './schedule-text.js'
 
 export type ScheduleRecordsApi = {
   history?(query: SchedulesHistoryParams): Promise<SchedulesHistoryResult>
   receipt?(query: SchedulesReceiptParams): Promise<{ updated: boolean }>
+}
+
+/** Exceptions are tags; a run that went through is a quiet dot and a word. */
+export function OutcomeTag({ run, ux }: { run: ScheduleRun; ux: Text }) {
+  const label = ux(`outcome.${run.outcome}`)
+  if (run.needsAttention || ['failed', 'waiting_approval', 'needs_attention'].includes(run.outcome))
+    return (
+      <Tag
+        tone={run.outcome === 'failed' ? 'bad' : 'warn'}
+        data-testid="schedules-outcome"
+        data-outcome={run.outcome}
+      >
+        {label}
+      </Tag>
+    )
+  return (
+    <span className="automation-status" data-testid="schedules-outcome" data-outcome={run.outcome}>
+      <StatusDot tone="success" />
+      {label}
+    </span>
+  )
 }
 
 /** History and the result inbox read the same persisted receipts; neither changes approval state. */

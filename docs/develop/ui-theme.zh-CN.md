@@ -37,8 +37,8 @@
 | 输入框 | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
 | 用户消息气泡 | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
 | 正文 | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
-| 次要文字 | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
-| 弱化文字 | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
+| 次要文字 | `--agnes-text-secondary` | `#595E69` | `#B8BDB5` |
+| 弱化文字 | `--agnes-text-tertiary` | `#60636F` | `#9FA59C` |
 | 分隔线 | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
 | 强调色 | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
 | 商标 | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |

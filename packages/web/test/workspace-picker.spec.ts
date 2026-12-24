@@ -91,8 +91,9 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     const tooltip = await surface.boundingBox()
     if (!box || !tooltip) throw new Error('Missing sidebar tooltip geometry')
     expect(Math.abs(tooltip.x + tooltip.width / 2 - box.x - box.width / 2)).toBeLessThanOrEqual(2)
-    expect(Math.min(Math.abs(tooltip.y - box.y - box.height), Math.abs(box.y - tooltip.y - tooltip.height)))
-      .toBeLessThanOrEqual(16)
+    expect(
+      Math.min(Math.abs(tooltip.y - box.y - box.height), Math.abs(box.y - tooltip.y - tooltip.height)),
+    ).toBeLessThanOrEqual(16)
     await page.mouse.move(700, 200)
     await expect(hint).toBeHidden()
   }
@@ -106,7 +107,12 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     await expect(surface).toHaveCSS('height', '36px')
     const hover = await button.evaluate((element) => {
       const style = getComputedStyle(element, '::before')
-      return { height: style.height, width: style.width, radius: style.borderRadius, fill: style.backgroundColor }
+      return {
+        height: style.height,
+        width: style.width,
+        radius: style.borderRadius,
+        fill: style.backgroundColor,
+      }
     })
     expect(hover).toMatchObject({ height: '40px', radius: '12px', fill: 'rgba(103, 109, 131, 0.12)' })
     if (id === 'composer-attach') expect(hover.width).toBe('40px')
@@ -141,7 +147,9 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     const permissionAnchor = await permission.boundingBox()
     await permission.hover()
     const triggerHint = page.locator('.composer-permission-tooltip:visible')
-    await expect(triggerHint).toHaveText((await permission.locator('[data-permission-label]').innerText()).trim())
+    await expect(triggerHint).toHaveText(
+      (await permission.locator('[data-permission-label]').innerText()).trim(),
+    )
     const hintSurface = triggerHint.locator('.ant-tooltip-container')
     await expect(hintSurface).toHaveCSS('background-color', 'rgb(31, 35, 41)')
     await expect(hintSurface).toHaveCSS('color', 'rgb(255, 255, 255)')
@@ -149,7 +157,9 @@ test('anchors the workspace and permission popovers on the shared surface', asyn
     expect(await permission.evaluate((button) => getComputedStyle(button, '::before').backgroundColor)).toBe(
       'rgba(103, 109, 131, 0.12)',
     )
-    expect(await permission.evaluate((button) => getComputedStyle(button, '::before').borderRadius)).toBe('12px')
+    expect(await permission.evaluate((button) => getComputedStyle(button, '::before').borderRadius)).toBe(
+      '12px',
+    )
     await permission.click()
     await expect(triggerHint).toBeHidden()
     const permissionSurface = page.locator('.permission-picker-surface:visible .ant-popover-container')

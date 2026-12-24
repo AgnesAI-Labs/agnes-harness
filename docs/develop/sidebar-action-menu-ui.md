@@ -1,26 +1,28 @@
-# 侧栏操作菜单 UI 规格
+# Sidebar action menu specifications
 
-适用于工作台侧栏项目行和会话行的「…」菜单，以及项目区的视图设置菜单。三个菜单复用
-[侧栏菜单样式](../../packages/web/public/styles/41-sidebar-appearance.css)和
-[共享 Menu 组件](../../packages/web-ui/src/ui/menu.tsx)。尺寸以 CSS px 为单位。
-视觉参考为项目菜单设计截图。[Figma 节点](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955)
+English | [简体中文](sidebar-action-menu-ui.zh-CN.md)
 
-| 部位 | 规格 |
+The project and session “…” menus and the project view settings menu share the
+[sidebar styles](../../packages/web/public/styles/41-sidebar-appearance.css) and the
+[Menu component](../../packages/web-ui/src/ui/menu.tsx). Measurements use CSS pixels.
+The [project menu design](https://www.figma.com/design/8mCUCmmEnKXPI1tWQELH3Q/Agnes-Harness?node-id=320-6955) provides the visual reference.
+
+| Element | Specification |
 | --- | --- |
-| 菜单容器 | 最小宽度 170 px，圆角 16 px，上下内边距 7 px，左右内边距 12 px |
-| 表面 | `--agnes-bg-popover` 实色背景，`--shadow-elevation-soft` 阴影 |
-| 操作行 | 高 38 px，左右内边距 8 px，图标与文字间距 8 px |
-| 文案 | 13 px 字号，20 px 行高，普通操作使用 `--agnes-text-primary` |
-| 图标 | 16 × 16 px，普通操作使用 `--agnes-icon-secondary` |
-| 分隔线 | 1 px 高，左右各缩进 8 px，上下各留 5 px，使用 `--agnes-line-subtle` |
-| 视图设置分组 | 标题字号 12 px，行高 18 px，左右内边距 8 px，底部留 4 px，组间距 8 px |
-| 选中勾 | 14 × 14 px，使用 `--agnes-brand-primary`，与文案间距 8 px |
-| 危险操作 | 项目菜单的「移除项目…」在浅色模式下使用 #D91D27 文案和 #FF3339 图标，深色模式使用主题危险色。会话归档和恢复使用普通操作样式 |
+| Container | Minimum width 170 px, corner radius 16 px, padding 7 px vertically and 12 px horizontally |
+| Surface | Solid `--agnes-bg-popover` background and `--shadow-elevation-soft` shadow |
+| Action row | Height 38 px, horizontal padding 8 px, gap 8 px between icon and text |
+| Label | Font size 13 px, line height 20 px, `--agnes-text-primary` for standard actions |
+| Icon | 16 × 16 px, `--agnes-icon-secondary` for standard actions |
+| Separator | Height 1 px, horizontal inset 8 px, vertical margin 5 px, `--agnes-line-subtle` |
+| View settings groups | Heading size 12 px, line height 18 px, horizontal padding 8 px, bottom padding 4 px, gap 8 px between groups |
+| Check mark | 14 × 14 px, `--agnes-brand-primary`, gap 8 px from the label |
+| Destructive action | In light mode, “Remove project…” uses #D91D27 for text and #FF3339 for the icon. Dark mode uses the theme danger colors. Archive and restore use standard action styles. |
 
-菜单默认对齐触发按钮右缘，靠近视口边缘时由共享组件调整位置。鼠标打开时首项以常态显示，悬停行使用 `--agnes-bg-hover`。键盘打开或切换选项时，当前行显示 2 px 的主题焦点描边。方向键切换选项，Enter 或空格执行，Esc 关闭并将焦点还给触发按钮。
+Menus align with the right edge of the trigger. The shared component adjusts placement near viewport edges. Opening with the mouse leaves the first item in its normal state. Hover uses `--agnes-bg-hover`. Keyboard navigation shows a 2 px theme focus outline on the active row. Arrow keys move between items, Enter or Space activates the selection, and Escape closes the menu and restores focus to the trigger.
 
-项目菜单依次显示新建会话、在访达中打开和移除项目，移除项前有分隔线。会话菜单按置顶与编辑操作、目录与运行信息、归档操作分组。置顶与归档状态、项目类型和操作系统决定具体条目及本地化文案。
+The project menu offers a new session, opening the directory in Finder, and removing the project, with a separator before removal. The session menu groups pinning and editing, directory and runtime information, and archiving. Pin and archive state, project type and operating system determine which actions and localized labels appear.
 
-视图设置分为「分组方式」「筛选会话」「顺序」。分组标题与操作图标的起始位置均距容器边缘 20 px。分组方式与筛选会话分别标记当前选项，选中勾靠行末对齐。「重置顺序」为普通操作行。三组共六项时菜单高 324 px，宽度随文案扩展。
+View settings group the actions by grouping, session filter and order. Headings and action icons start 20 px from the container edge. Both grouping and filtering show a trailing check mark for the current choice. Reset order uses a standard row. With three groups and six items, the menu is 324 px high and expands to fit the labels.
 
-标准中文项目菜单（三项、一条分隔线）应为 170 × 139 px。带项目目录的标准中文会话菜单（六项、两条分隔线）应为 170 × 264 px。其他语言可随文案扩宽，高度随可用操作和分隔线数量增减。
+In Simplified Chinese the standard project menu with three items and one separator measures 170 × 139 px. The standard session menu with a project directory, six items and two separators measures 170 × 264 px. Other languages may require more width. Height varies with the number of actions and separators.

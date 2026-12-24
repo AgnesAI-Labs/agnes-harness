@@ -300,7 +300,9 @@ describe('independent core web-unit implementations', () => {
     form.dataset.settingsView = 'detail'
     // A saved visibility preference does not hide the consolidated diagnostics entry.
     expect(host.querySelector('#settings-advanced')).not.toBeNull()
-    expect(host.querySelector('[data-testid="settings-nav-models"]')?.textContent).toContain('Run configuration')
+    expect(host.querySelector('[data-testid="settings-nav-models"]')?.textContent).toContain(
+      'Run configuration',
+    )
     expect(host.querySelector('[data-testid="settings-nav-custom"]')?.textContent).toContain('Preferences')
     // A page that left settings is not opened here: its new home goes to the host.
     for (const id of ['search', 'skills', 'history'])
