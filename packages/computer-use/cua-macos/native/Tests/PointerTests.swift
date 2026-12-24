@@ -84,6 +84,17 @@ final class PointerTests: XCTestCase {
     let fence = SessionFence(desktopControl: control, activity: { 0 })
     try fence.protectKeys(lock.marker)
     try fence.open("l", 0)
+    let click = KeyGuardian.Owner(lease: "l", action: "click", epoch: 0)
+    var clicks = [String]()
+    let tapped = try fence.dispatch("l", epoch: 0, action: "click", activity: 0) {
+      fence.keys.gesture(
+        click, hold: 0, marker: lock.marker, alive: { fence.holding(click, activity: 0) },
+        down: { clicks.append("down") }, heartbeat: { XCTFail("Zero must not add a hold") },
+        release: { clicks.append("up"); return true })
+    }
+    XCTAssertEqual(tapped, .completed)
+    XCTAssertEqual(clicks, ["down", "up"])
+    XCTAssertEqual(try lock.marker.snapshot().count, 0)
     let owner = KeyGuardian.Owner(lease: "l", action: "drag", epoch: 0)
     var trace = [String]()
     let stopped = expectation(description: "desktop stop confirmed")
@@ -122,6 +133,26 @@ final class PointerTests: XCTestCase {
   func testButtonsModifiersAndIPCRejectPartialGestures() throws {
     let p = base.merging(["x": 8, "y": 9]) { $1 }
     XCTAssertEqual(try PointerRequest(method: "click", params: p).press?.duration, 35)
+    for hold in [0, 1, 35, 1000] {
+      let request = try PointerRequest(method: "click", params: p.merging(["holdMs": hold]) { $1 })
+      XCTAssertEqual(request.press?.duration, hold)
+      XCTAssertEqual(request.press?.extended, true)
+      let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: nil)
+      XCTAssertTrue(pair.acceptsAtomicHold(hold))
+    }
+    XCTAssertFalse(PointerPair(button: .left, flags: 0, clicks: 1, start: a, end: b).acceptsAtomicHold(0))
+    let double = try XCTUnwrap(PointerRequest(
+      method: "click", params: p.merging(["clickCount": 2, "holdMs": 120]) { $1 }).press)
+    XCTAssertEqual(double.minimumTime, 320)
+    XCTAssertFalse(double.permitsTiming(interval: .nan))
+    XCTAssertFalse(double.permitsTiming(interval: 0.200))
+    XCTAssertTrue(double.permitsTiming(interval: 0.300))
+    let first = DispatchTime.now()
+    for elapsed in [0, 199, 200, 299, 300, 301] {
+      XCTAssertEqual(
+        double.permitsTiming(interval: 0.3, first: first, now: first + .milliseconds(elapsed)),
+        (200..<300).contains(elapsed))
+    }
     for patch: Object in [["clickCount": 3], ["mouseButton": "wrong"], ["modifiers": ["meta"]],
       ["modifiers": ["shift", "shift"]], ["x": -1], ["holdMs": 1001],
       ["mouseButton": "right", "clickCount": 2], ["elementId": "e"], ["space": "window"]] {

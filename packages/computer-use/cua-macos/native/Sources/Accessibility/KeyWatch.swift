@@ -163,11 +163,14 @@ public final class KeyWatch {
       && (config.pointer == nil ? (try? KeyboardPlan.released(config.code)) != nil : PointerPair.released)
   }
 
-  func postPointer() throws {
+  func postPointer(allowed: (DispatchTime) -> Bool) throws -> DispatchTime {
     guard config.pointer != nil else { throw Refusal.forbidden }
+    let now = DispatchTime.now()
+    guard allowed(now) else { throw WatchLink.NotPosted() }
     try link.beginPost()
-    down.timestamp = DispatchTime.now().uptimeNanoseconds
+    down.timestamp = now.uptimeNanoseconds
     down.postToPid(config.target)
+    return now
   }
 
   // The guardian may time out while the worker is still checking focus or

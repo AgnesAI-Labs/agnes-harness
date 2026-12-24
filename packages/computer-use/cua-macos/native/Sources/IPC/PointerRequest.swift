@@ -5,7 +5,7 @@ struct PointerRequest {
     case relative, pixel
   }
 
-  static let clickHold = 1...1000
+  static let clickHold = 0...1000
   static let dragDuration = 1...2000
 
   enum Endpoint: Equatable {
@@ -34,17 +34,28 @@ struct PointerRequest {
     let duration: Int
     let extended: Bool
 
+    static let clickGap = 80
+
+    var minimumTime: Int { duration * count + (count - 1) * Self.clickGap }
+
+    func permitsTiming(interval: TimeInterval, first: DispatchTime? = nil, now: DispatchTime = .now()) -> Bool {
+      guard count == 2 else { return true }
+      guard interval.isFinite, interval > Double(duration + Self.clickGap) / 1000 else { return false }
+      guard let first else { return true }
+      return now >= first + .milliseconds(duration + Self.clickGap) && now < first + interval
+    }
+
     fileprivate init(_ p: Object, drag: Bool) throws {
       guard let button = Button(rawValue: try p["mouseButton"] == nil ? "left" : p.string("mouseButton"))
       else { throw Refusal.forbidden }
       self.button = button
       flags = try HeldKey.flags((p["modifiers"] as? [String] ?? []).map(methodKey))
       count = try p["clickCount"] == nil ? 1 : p.number("clickCount")
-      let hold = try p["holdMs"] == nil ? 0 : p.number("holdMs")
+      let hold = try p["holdMs"] == nil ? 35 : p.number("holdMs")
       try demand((1...(button == .left ? 2 : 1)).contains(count))
-      try demand(hold == 0 || PointerRequest.clickHold.contains(hold))
-      extended = hold > 0
-      duration = drag ? 300 : (hold == 0 ? 35 : hold)
+      try demand(PointerRequest.clickHold.contains(hold))
+      extended = p["holdMs"] != nil
+      duration = drag ? 300 : hold
     }
   }
 

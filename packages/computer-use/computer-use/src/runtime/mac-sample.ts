@@ -66,7 +66,7 @@ export function sampleReview(route: Route) {
         (op.method === 'click' &&
           (op.params.clickCount ?? 1) === 1 &&
           (op.params.mouseButton ?? 'left') === 'left' &&
-          !op.params.holdMs &&
+          op.params.holdMs === undefined &&
           !op.params.modifiers?.length)
       )
     )

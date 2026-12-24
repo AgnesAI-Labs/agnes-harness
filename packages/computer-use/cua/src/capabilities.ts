@@ -203,7 +203,7 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
         'elementId' in params &&
         (params.mouseButton ?? 'left') === 'left' &&
         (params.clickCount ?? 1) === 1 &&
-        !params.holdMs &&
+        params.holdMs === undefined &&
         !params.modifiers?.length
       )
     }

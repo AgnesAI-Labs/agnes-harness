@@ -141,7 +141,9 @@ final class KeyGuardian {
       }
       // The cancellation boundary is before entering the OS. From here
       // even an unreturned call may already have delivered its down.
-      flight.deadline = .now() + .milliseconds(hold)
+      // A zero-duration pair ends immediately after posting. Ending the
+      // channel here would cancel the down before beginPost can authorize it.
+      flight.deadline = hold == 0 ? .distantFuture : .now() + .milliseconds(hold)
       flight.freshUntil = .now() + KeyWatch.pulseLimit
       condition.broadcast()
       condition.unlock()
@@ -157,7 +159,13 @@ final class KeyGuardian {
         }
         return
       }
-      while !condition.withLock({ flight.ending || stopped }) {
+      if hold == 0 {
+        condition.withLock {
+          flight.deadline = .now()
+          condition.broadcast()
+        }
+      }
+      while hold > 0 && !condition.withLock({ flight.ending || stopped }) {
         guard alive() else {
           cancel()
           break

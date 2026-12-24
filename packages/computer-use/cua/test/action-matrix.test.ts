@@ -216,6 +216,10 @@ it('keeps a broader probe inside the declared methods and variants', async () =>
     ])
       expect(await service.prepare(call, op, signal)).toMatchObject({ kind: 'deny' })
     probe.live.features.push('semanticClick')
+    for (const holdMs of [0, 1])
+      expect(
+        await service.prepare(call, { method: 'click', params: { ...element, holdMs } }, signal),
+      ).toMatchObject({ kind: 'deny' })
     const request = { method: 'click', params: element }
     const ready = await service.prepare(call, request, signal)
     if (ready.kind !== 'write') throw Error(JSON.stringify(ready))

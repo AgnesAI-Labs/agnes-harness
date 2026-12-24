@@ -120,7 +120,7 @@ extension Desktop {
     let shortcut = try method == .pressKey ? Shortcut(params: p) : nil
     let semanticClick =
       method == .click && id != nil && (p["mouseButton"] as? String ?? "left") == "left"
-      && (p["clickCount"] as? Int ?? 1) == 1 && (p["holdMs"] as? Int ?? 0) == 0
+      && (p["clickCount"] as? Int ?? 1) == 1 && p["holdMs"] == nil
       && (p["modifiers"] as? [String] ?? []).isEmpty
       && element?.catalog.command?.mechanism == kAXPressAction
     let createsDocument: Bool

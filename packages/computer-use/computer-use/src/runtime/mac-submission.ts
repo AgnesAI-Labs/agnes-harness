@@ -110,7 +110,7 @@ function card(d: MacDraft, request: CuaOperation) {
           (request.params.clickCount ?? 1) === 1 &&
           (request.params.mouseButton ?? 'left') === 'left' &&
           !request.params.modifiers?.length &&
-          !request.params.holdMs)) &&
+          request.params.holdMs === undefined)) &&
       text(d.nonce) &&
       d.attachments === 0 &&
       text(d.submit) &&

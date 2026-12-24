@@ -173,7 +173,7 @@ struct SubmissionActivity {
         try demand(p["action"] as? String == kAXPressAction && p["argument"] == nil)
       case .click:
         try demand((p["mouseButton"] as? String ?? "left") == "left"
-          && (p["clickCount"] as? Int ?? 1) == 1 && (p["holdMs"] as? Int ?? 0) == 0
+          && (p["clickCount"] as? Int ?? 1) == 1 && p["holdMs"] == nil
           && (p["modifiers"] as? [String] ?? []).isEmpty)
       default: throw Refusal.forbidden
       }

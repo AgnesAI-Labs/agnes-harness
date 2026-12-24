@@ -110,6 +110,9 @@ extension PointerPlan {
           feedback.post(stream, point: CGPoint(x: box.midX, y: box.midY), event: .click)
         }
       } else if let press = input.press {
+        let interval = press.count == 2 ? NSEvent.doubleClickInterval : 0
+        guard press.permitsTiming(interval: interval),
+          .now + .milliseconds(press.minimumTime) < plan.deadline else { return .refused }
         // Arm both watchers before the first click. There is no recovery
         // click on an ambiguous down, receipt, or changed target.
         var watches = [KeyWatch]()
@@ -127,17 +130,25 @@ extension PointerPlan {
         }
         var first: DispatchTime?
         for watch in watches {
-          if first == nil {
-            try beforeSend()
-          } else {
+          if let first {
+            let gap = DispatchTime.now() + .milliseconds(PointerRequest.Press.clickGap)
+            guard gap < first + interval else { return .interrupted }
+            while DispatchTime.now() < gap {
+              guard plan.fence.holding(owner, activity: activity), .now < plan.deadline
+              else { return .interrupted }
+              usleep(4_000)
+            }
             // A first click may change a selection. Identity, path, value,
             // focus, authority and activity must still match on click two.
             try check(unchanged: false)
             try start.element.validate()
             try plan.fence.checkDispatch(
               plan.lease, epoch: plan.epoch, action: action, activity: activity)
+          } else {
+            try beforeSend()
           }
-          guard .now + .milliseconds(press.duration) < plan.deadline, watch.ready, live()
+          let remaining = first == nil ? press.minimumTime : press.duration
+          guard .now + .milliseconds(remaining) < plan.deadline, watch.ready, live()
           else { return sent ? .interrupted : .refused }
           let motion = PointerMotion(from: start.point, to: end?.point, duration: press.duration)
           let prior = first
@@ -148,11 +159,14 @@ extension PointerPlan {
               // Arming the durable press marker and scheduling a worker can
               // outlive the previous hit test. Recheck before authorizing down.
               watch.ready && (try? self.check(unchanged: prior == nil)) != nil
-                && (prior.map { DispatchTime.now() < $0 + .milliseconds(400) } ?? true)
+                && press.permitsTiming(interval: interval, first: prior)
             },
             down: {
-              motion.began = .now()
-              try watch.postPointer()
+              let current = press.count == 2 ? min(interval, NSEvent.doubleClickInterval) : interval
+              motion.began = try watch.postPointer { now in
+                press.permitsTiming(interval: current, first: prior, now: now)
+                  && .now + .milliseconds(remaining) < plan.deadline
+              }
               // Position only. A down alone is never click evidence.
               if let stream { feedback.post(stream, point: self.start.point, event: .drag) }
             },
@@ -223,7 +237,7 @@ final class PointerMotion {
   }
   var inTime: Bool { DispatchTime.now() < began + .milliseconds(duration) }
   func next(now: DispatchTime = .now()) -> CGPoint? {
-    guard let to, now >= began else { return nil }
+    guard let to, duration > 0, now >= began else { return nil }
     let elapsed = Int((now.uptimeNanoseconds - began.uptimeNanoseconds) / 1_000_000)
     let steps = min(32, max(1, duration / 16))
     let step = min(steps, 1 + elapsed * steps / duration)
