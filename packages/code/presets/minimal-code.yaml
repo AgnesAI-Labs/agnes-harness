@@ -2,6 +2,7 @@
 name: minimal-code
 extends: standard
 model:
+  background_requests: off
   prompt_sections: [minimal-persona, minimal-environment, tools-direct, shell-foreground, minimal-doctrine]
 tools:
   core: [read, write, edit, shell]

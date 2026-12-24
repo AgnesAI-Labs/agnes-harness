@@ -117,6 +117,10 @@
               "maximum": 9007199254740991,
               "description": "Per-request output allowance, independent of the model catalog capacity. Omission preserves the selected provider default."
             },
+            "background_requests": {
+              "enum": ["off"],
+              "description": "`off` makes no background model request after a turn ends: neither the session title request nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the turn's own requests are the same. Omission keeps both."
+            },
             "system_prompt": {
               "$ref": "agnes-v1.json#/$defs/SystemPromptConfig"
             }

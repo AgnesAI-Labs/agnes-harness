@@ -69,6 +69,7 @@ async function fixture(
     park?: boolean
     blockTitleBudget?: boolean
     ledger?: BillingSeam
+    backgroundRequests?: 'off'
   } = {},
 ) {
   const root = options.root ?? realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-title-')))
@@ -120,6 +121,17 @@ async function fixture(
       },
     },
     ...(options.ledger ? { seams: { billing: options.ledger } } : {}),
+    ...(options.backgroundRequests
+      ? {
+          presets: {
+            standard: {
+              name: 'standard',
+              extends: 'base',
+              model: { background_requests: options.backgroundRequests },
+            },
+          },
+        }
+      : {}),
     ...(options.treeBudgetCredits === undefined ? {} : { treeBudgetCredits: options.treeBudgetCredits }),
     provider: {
       models: () => [model('m1'), model('m2')],
@@ -504,6 +516,37 @@ it('does not generate for a failed first turn', async () => {
   await vi.waitFor(async () => expect(await titleRecord(f.session)).toMatchObject({ status: 'failed' }))
   expect(f.calls.filter((call) => call.kind === 'summary')).toHaveLength(0)
 })
+
+it('sends no title request with background requests off and leaves the turn and its requests the same', async () => {
+  const off = await fixture({ backgroundRequests: 'off' })
+  expect(off.session.preset.model.backgroundRequests).toBe('off')
+  expect((await run(off.session)).reason).toBe('completed')
+  await vi.waitFor(async () =>
+    expect(await titleRecord(off.session)).toMatchObject({ status: 'failed', reason: 'disabled' }),
+  )
+  await run(off.session, '第二个问题')
+  expect(off.calls.filter((call) => call.sessionKey.startsWith('title:'))).toHaveLength(0)
+
+  const on = await fixture()
+  await run(on.session)
+  await vi.waitFor(async () => expect(await titleRecord(on.session)).toMatchObject({ status: 'generated' }))
+  await run(on.session, '第二个问题')
+  expect(on.calls.filter((call) => call.sessionKey.startsWith('title:'))).toHaveLength(1)
+  // The turns' own requests carry the same content, and the first turn has the same rows at the same seq.
+  const sent = (calls: RequestBody[]) =>
+    calls
+      .filter((call) => !call.sessionKey.startsWith('title:'))
+      .map(({ system, tools, messages }) => ({ system, tools, messages }))
+  expect(sent(off.calls)).toEqual(sent(on.calls))
+  const firstTurn = async (session: HostSession) => {
+    const rows = await session.scan({ limit: 200 })
+    return rows
+      .slice(0, rows.findIndex((row) => row.type === 'turn/end') + 1)
+      .map((row) => [row.seq, row.type])
+  }
+  expect(await firstTurn(off.session)).toEqual(await firstTurn(on.session))
+  expect((await firstTurn(off.session)).map(([, type]) => type)).toContain(SESSION_TITLE_EVENT)
+}, 30_000)
 
 it('preserves Unicode and rejects multiline/control output', () => {
   expect(normalizeSessionTitle(' “修复登录 🔐” ')).toBe('修复登录 🔐')
