@@ -100,7 +100,6 @@ import type { OpContext, SessionImpl, StepOutcome, TurnMemory } from '../../step
 import { restoreToolArgumentRecovery } from '../../step/tool-argument-recovery.js'
 import { hasClarificationCallback, isUnattended } from '../../step/turn-restore.js'
 import { ModelExecution } from '../model-execution.js'
-import { deliveryChecks, taskGuidance } from './delivery-checks.js'
 import {
   beforePrimaryStep,
   builtinBudgetPreflight,
@@ -320,11 +319,7 @@ export async function assembleRequestPrefix(
           id: 'core:unattended-run',
           order: 116,
           source: 'core',
-          text: unattendedNote(
-            language,
-            hasClarificationCallback(t),
-            taskGuidance(s, triggerSeq, ctx.disclosed),
-          ),
+          text: unattendedNote(language, hasClarificationCallback(t)),
           delivery: 'live-note',
         },
       ],
@@ -646,7 +641,6 @@ export async function prepareInferenceRequest(
       ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
       ...(planNote ? [planNote] : []),
       ...(location ? [location] : []),
-      ...(options === PRIMARY ? deliveryChecks(s, op.meta.triggerSeq, surface, calls, language) : []),
     ],
     ...(tailNote ? { tailNote } : {}),
   }

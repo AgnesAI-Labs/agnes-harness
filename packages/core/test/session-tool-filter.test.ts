@@ -5,7 +5,9 @@ import type { ToolDef } from '@agnes/extension-api'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
 import { primaryPrefix } from '../src/execution/turn/compaction-summary.js'
+import { unattendedNote } from '../src/execution/turn/unattended-policy.js'
 import { Kernel } from '../src/kernel.js'
+import { promptLanguage } from '../src/request/note-language.js'
 import { directToolViews } from '../src/step/model-tools.js'
 import {
   foldToolFilter,
@@ -502,274 +504,59 @@ describe('session tool filter: a live session', () => {
     },
   )
 
-  it.each(['unattended', 'attended', 'standard', 'other-owner'])(
-    'keeps delivery advice local to the relevant request and successful built-in calls (%s)',
-    async (mode) => {
+  it.each([
+    ['Port a model for inference', 'write', { path: '/w/rate.txt', content: 'y = (x - 0.2) / 0.1' }],
+    ['Run inference', 'edit', { new_string: 'cost = (price - 1.3) / 0.6' }],
+    ['Train a classifier and report test accuracy', 'shell', { command: 'cat history.txt' }],
+    ['Compress all layers of map.png', 'read', { path: '/w/map.png' }],
+    ['Detect event boundaries in video frames', 'shell', { command: 'ls' }],
+    ['Write help.txt with the content: "Ready"', 'write', { path: '/w/help.txt', content: '<b>Ready</b>' }],
+    ['Use only the allowed commands !go and !end.', 'edit', { new_string: 'go' }],
+    [
+      'Generate bindings for name (string) and length (int)',
+      'write',
+      { content: 'struct Page { int length; }' },
+    ],
+    ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }],
+  ] as const)(
+    'keeps unattended guidance independent of task text and tool data (%s)',
+    async (text, name, args) => {
       const preset = presetDefaults()
-      preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
+      preset.name = 'minimal-code'
       preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
-      const examples = [
-        ['Run inference with an existing model', 'write', { content: 'x = (p - 0.41) / 0.12' }, 'unit-range'],
-        [
-          'Port a model for inference',
-          'shell',
-          { command: 'cat > cfg <<EOF\nmean=0.2\nstd=0.9\nEOF' },
-          'loader',
-        ],
-        ['Run inference', 'edit', { edits: [{ newText: 'x = (x - .45) / .22' }] }, 'loader'],
-        ['Run inference', 'write', { content: 'x = (p / 24.5) - 1.5' }, 'loader'],
-        ['Run inference with the specified offset', 'write', { content: 'x = (p / 24.5) - 1.5' }, ''],
-        [
-          'Export model data for inference',
-          'shell',
-          {
-            command: `python - <<'PY'\nwith open("config.json", "w") as f: json.dump({'input_mean':.4,'input_std':.7}, f)\nPY`,
-          },
-          'loader',
-        ],
-        [
-          'Export model data for inference',
-          'shell',
-          { command: `python - <<'PY'\nwith open("config.json", "r") as f: print((p - .45) / .22)\nPY` },
-          '',
-        ],
-        ['Document the allowed commands !open and !quit', 'write', { content: 'open the guide' }, ''],
-        ['Use exact syntax /list! items', 'write', { content: 'list! items' }, ''],
-        [
-          'Write help.txt with the content: "Ready to go"',
-          'write',
-          { path: 'help.txt', content: '<p>Ready to go</p>' },
-          '',
-        ],
-        [
-          'Write help.txt with the content: "Ready to go"',
-          'write',
-          { path: 'help.txt', content: 'Ready to go\n' },
-          '',
-        ],
-        [
-          'Write help.txt with the content: "Ready to go"',
-          'write',
-          { path: 'layout.txt', content: '<p>Ready to go</p>' },
-          '',
-        ],
-        [
-          'Write help.txt with the content: "<p>Ready to go</p>"',
-          'write',
-          { path: 'help.txt', content: '<p>Ready to go</p>' },
-          '',
-        ],
-        [
-          'Write a page including the words "Ready to go"',
-          'write',
-          { path: 'help.txt', content: '<p>Ready to go</p>' },
-          '',
-        ],
-        ['Keep the service in the background', 'shell', { command: '(nohup serve &)' }, ''],
-        ['Keep accepting clients after logout', 'shell', { command: '(nohup serve &)' }, ''],
-        [
-          'Generate bindings from /src/shop-api.idl',
-          'shell',
-          { command: 'cp shop-api.idl /tmp/ShopApi.idl' },
-          '',
-        ],
-        ['Compress all layers of map.png', 'read', { path: '/w/map.png' }, ''],
-        ['Run inference', 'write', { content: 'x = pixel / maxValue' }, ''],
-        ['Train a model', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
-        ['Run inference with specified mean and std', 'write', { content: 'x = (p - 0.41) / 0.12' }, ''],
-        ['Run inference', 'shell', { command: 'cat > /tmp/probe <<END\nx = (p - .45) / .22\nEND' }, ''],
-        ['Run inference', 'write', { path: 'denied', content: 'x = (p - 0.41) / 0.12' }, ''],
-        ['Run inference', 'edit', { old_string: 'x = (x - .45) / .22', new_string: 'x = p' }, ''],
-        ['Run inference', 'shell', { command: 'echo "x = (p - .45) / .22"' }, ''],
-        ['Generate bindings from shop-api.idl', 'shell', { command: 'generate shop-api.idl' }, ''],
-        [
-          'Generate client code with a name (string) input and length (int) output',
-          'write',
-          { path: 'request.idl', content: 'struct Request { string name; }' },
-          '',
-        ],
-        [
-          'Generate client code with a name (string) input and length (int) output',
-          'write',
-          { path: 'response.idl', content: 'struct Response { int length; }' },
-          '',
-        ],
-        ['List every symbol in the image map.png', 'read', { path: '/w/map.png' }, ''],
-      ] as const
-      const provider = fakeProvider(
-        examples.flatMap(([, name, args]) => [
-          toolTurn(name, args),
-          toolTurn('shell', { command: 'pwd' }),
-          textTurn('done'),
-        ]),
-      )
+      const provider = fakeProvider([toolTurn(name, args), textTurn('done')])
       const k = base({ provider, preset })
       try {
-        for (const name of ['read', 'write', 'edit', 'shell'])
-          k.tools.add(
-            {
-              ...tool(name, async (args) => ({
-                content: [{ type: 'text', text: 'sample output' }],
-                isError: (args as { path?: string }).path === 'denied',
-              })),
-              parameters: Type.Object({}, { additionalProperties: true }),
-            },
-            { ...own, packageIdentity: mode === 'other-owner' ? '@fixture/other' : '@agnes/base' },
-          )
-        const session = await k.session('delivery-advice', sessionOpts)
-        for (const [text, , , hint] of examples) {
-          await session.enqueue('next-turn', {
-            content: [{ type: 'text', text }],
-            actor:
-              mode === 'attended'
-                ? actor
-                : { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
-          })
-          expect((await run(session)).reason).toBe('completed')
-          const requests = provider.requests.slice(-3)
-          const notes = requests.map((r) => JSON.stringify(r.messages).includes('[delivery check]'))
-          const expected = mode === 'unattended' && !!hint
-          expect(notes, text).toEqual([false, expected, false])
-          if (expected) expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(hint)
-          expect(requests[1]?.system).toBe(requests[0]?.system)
-          expect(requests[1]?.tools).toEqual(requests[0]?.tools)
-        }
+        k.tools.add(
+          {
+            ...tool(name, async () => ({
+              content: [{ type: 'text', text: 'archived accuracy = 0.61' }],
+              structured: { status: 'completed' },
+            })),
+            parameters: Type.Object({}, { additionalProperties: true }),
+          },
+          { ...own, packageIdentity: '@agnes/base' },
+        )
+        const session = await k.session('uniform-guidance', sessionOpts)
+        await session.enqueue('next-turn', {
+          content: [{ type: 'text', text }],
+          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
+        })
+        expect((await run(session)).reason).toBe('completed')
+        const [first, after] = provider.requests
+        expect(JSON.stringify(first?.messages)).toContain(
+          JSON.stringify(unattendedNote(promptLanguage(text))).slice(1, -1),
+        )
+        expect(after?.system).toBe(first?.system)
+        expect(after?.tools).toEqual(first?.tools)
+        expect(after?.requestOnlyMessages ?? 0).toBe(0)
+        expect(JSON.stringify(after?.messages)).toContain('archived accuracy = 0.61')
         await session.close()
       } finally {
         await k.close()
       }
     },
   )
-
-  it('does not infer file contracts from quoted prose or write arguments', async () => {
-    const preset = presetDefaults()
-    preset.name = 'minimal-code'
-    preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
-    const files = [
-      { path: '/w/a.html', content: '<em>open</em>' },
-      { path: '/w/other/b.html', content: '<b>closed</b>' },
-      { path: '/w/c.txt', content: '  active  ' },
-    ]
-    const provider = fakeProvider([
-      [
-        sent(),
-        ...files.map((args, ordinal) => ({
-          type: 'toolcall_end' as const,
-          call: { toolUseId: '', name: 'write', args: args as never, ordinal },
-          via: 'native' as const,
-        })),
-        usage(),
-        { type: 'done' as const, reason: 'toolUse' as const },
-      ],
-      textTurn('done'),
-    ])
-    const seen: unknown[] = []
-    const k = base({ provider, preset })
-    try {
-      k.tools.add(
-        {
-          ...tool('write', async (args) => {
-            seen.push(args)
-            return { content: [{ type: 'text', text: 'ok' }] }
-          }),
-          parameters: Type.Object({ path: Type.String(), content: Type.String() }),
-        },
-        { ...own, packageIdentity: '@agnes/base' },
-      )
-      const session = await k.session('literal-files', sessionOpts)
-      await session.enqueue('next-turn', {
-        actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
-        content: [
-          {
-            type: 'text',
-            text: 'Create a.html with the content:\n "open"\nCreate /w/b.html with the content:\n "closed"\nCreate c.txt with the content: "active"',
-          },
-        ],
-      })
-      expect((await run(session)).reason).toBe('completed')
-      expect(seen).toEqual(files)
-      expect(JSON.stringify(provider.requests[0]?.messages)).not.toContain('Treat quoted file content')
-      expect(JSON.stringify(provider.requests[1]?.messages)).not.toContain('[delivery check]')
-      await session.close()
-    } finally {
-      await k.close()
-    }
-  })
-
-  it('does not treat arbitrary command output as measurement evidence', async () => {
-    const preset = presetDefaults()
-    preset.name = 'minimal-code'
-    preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
-    const turns = [
-      'Implement inference with a supplied model and export the weights.',
-      'Download a model for an online inference service.',
-      'Evaluate test accuracy on an existing classifier',
-      'Do not train a new model. Report test accuracy.',
-      'Inspect the training data and test accuracy.',
-      'Train a classifier and compare validation accuracy',
-      'Train a model and report test accuracy',
-      'Detect event boundaries in video frames.',
-      'Convert a video to grayscale.',
-      'Use only the allowed commands !go and !end.',
-      'Fix a text file.',
-    ]
-    const samples = ['failed', 'archive: accuracy = 0.61', 'example: acc: 0.65', 'labels', 'current results']
-    const provider = fakeProvider(
-      turns.flatMap(() => [...samples.map((command) => toolTurn('shell', { command })), textTurn('done')]),
-    )
-    const k = base({ provider, preset })
-    try {
-      k.tools.add(
-        {
-          ...tool('shell', async (args) => {
-            const { command } = args as { command: string }
-            return {
-              isError: command === 'failed',
-              content: [
-                {
-                  type: 'text',
-                  text: `${command === 'failed' ? 'accuracy = 0.1' : command} unsafe-marker`,
-                },
-              ],
-            }
-          }),
-          parameters: Type.Object({ command: Type.String() }),
-        },
-        { ...own, packageIdentity: '@agnes/base' },
-      )
-      const session = await k.session('training-checks', sessionOpts)
-      for (const text of turns) {
-        await session.enqueue('next-turn', {
-          content: [{ type: 'text', text }],
-          actor: { ...actor, attrs: { ...actor.attrs, interaction: 'unattended' } },
-        })
-        expect((await run(session)).reason).toBe('completed')
-        const requests = provider.requests.slice(-6)
-        const notes = requests.map((r) => JSON.stringify(r.messages.at(-1)))
-        const first = requests[0]?.messages ?? []
-        const active = JSON.stringify(
-          first.slice(first.findLastIndex((m) => JSON.stringify(m).includes(text))),
-        )
-        expect(active).not.toContain('known speed change')
-        if (text.startsWith('Use only')) expect(active).not.toContain('Copy each allowed command')
-        if (text.startsWith('Implement')) {
-          expect(active).toContain('file-to-tensor')
-          expect(active).toContain('original request')
-        } else {
-          expect(active).not.toMatch(/file-to-tensor|actual minibatches/)
-        }
-        expect(notes.some((n) => n.includes('[delivery check]'))).toBe(false)
-        for (const r of requests) {
-          expect(r.system).toBe(requests[0]?.system)
-          expect(JSON.stringify(r.messages).match(/file-to-tensor/g)?.length ?? 0).toBeLessThanOrEqual(1)
-          expect(JSON.stringify(r.messages)).not.toContain('actual minibatches')
-        }
-      }
-      await session.close()
-    } finally {
-      await k.close()
-    }
-  })
 
   it('refuses a direct call to a tool filtered while the turn was running, from the next call on', async () => {
     const k = base({ provider: fakeProvider([batch('first', 'second'), textTurn('done')]) })
