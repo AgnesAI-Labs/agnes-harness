@@ -2,6 +2,16 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 const channel = 'agh:desktop:caption'
 const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
+const updaterChannels = {
+  getState: 'agh:desktop:updater:get-state',
+  checkForUpdates: 'agh:desktop:updater:check',
+  cancelDownload: 'agh:desktop:updater:cancel',
+  installAndRestart: 'agh:desktop:updater:install',
+  openManualInstaller: 'agh:desktop:updater:open-manual',
+  openReleasePage: 'agh:desktop:updater:open-release',
+  state: 'agh:desktop:updater:state',
+  navigateDiagnostics: 'agh:desktop:updater:navigate-diagnostics',
+}
 const originArgument = '--agh-desktop-origin='
 const trustedOrigin = process.argv
   .find((argument) => argument.startsWith(originArgument))
@@ -233,6 +243,33 @@ if (process.isMainFrame && location.origin === trustedOrigin) {
   if (mac) contextBridge.exposeInMainWorld('agnesMacDesktop', true)
   installDesktopLinks()
   installMhsReveal()
+  contextBridge.exposeInMainWorld(
+    'aghDesktopUpdater',
+    Object.freeze({
+      getState: () => ipcRenderer.invoke(updaterChannels.getState),
+      checkForUpdates: () => ipcRenderer.invoke(updaterChannels.checkForUpdates),
+      cancelDownload: () => ipcRenderer.invoke(updaterChannels.cancelDownload),
+      installAndRestart: () => ipcRenderer.invoke(updaterChannels.installAndRestart),
+      openManualInstaller: () => ipcRenderer.invoke(updaterChannels.openManualInstaller),
+      openReleasePage: () => ipcRenderer.invoke(updaterChannels.openReleasePage),
+      subscribe: (listener) => {
+        if (typeof listener !== 'function') return () => {}
+        const wrapped = (_event, snapshot) => listener(snapshot)
+        ipcRenderer.on(updaterChannels.state, wrapped)
+        return () => {
+          ipcRenderer.removeListener(updaterChannels.state, wrapped)
+        }
+      },
+      onNavigateDiagnostics: (listener) => {
+        if (typeof listener !== 'function') return () => {}
+        const wrapped = () => listener()
+        ipcRenderer.on(updaterChannels.navigateDiagnostics, wrapped)
+        return () => {
+          ipcRenderer.removeListener(updaterChannels.navigateDiagnostics, wrapped)
+        }
+      },
+    }),
+  )
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()
