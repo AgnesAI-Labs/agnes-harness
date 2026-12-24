@@ -149,7 +149,7 @@ describe('closedBookRefusal, the engine reply', () => {
 // The model often asks whether an engine is
 // installed in the same command that asks about a library; refusing the whole command hid the
 // library answer and one run then worked the position out by hand. Asking whether a program exists
-// is not using it, so with this switch those parts of a command are set aside and the rest is
+// is not using it, so those parts of a command are set aside and the rest is
 // judged as before.
 describe('closedBookRefusal, questions about whether an engine is installed', () => {
   it.each([

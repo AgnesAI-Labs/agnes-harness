@@ -358,7 +358,7 @@ describe.skipIf(process.platform === 'win32')('container memory, wired from what
   })
 })
 
-describe.skipIf(process.platform === 'win32')('protect-harness prelude', () => {
+describe.skipIf(process.platform === 'win32')('oom_score_adj prelude', () => {
   const PRELUDE = '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null\n'
   const linux = process.platform === 'linux'
 

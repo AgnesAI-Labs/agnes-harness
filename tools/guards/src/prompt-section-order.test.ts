@@ -81,7 +81,7 @@ const CANONICAL_PROMPT_SECTIONS: ReadonlyArray<{
   { id: 'memory:index', order: 131, owner: 'core' },
   { id: 'coding-doctrine', order: 130, owner: 'code' },
   { id: 'delivery-check', order: 132, owner: 'code' },
-  // Bench build only (`tools.eval_tweaks` spec-fidelity): one paragraph after the working rules.
+  // Bench build only (`tools.eval_tweaks` spec-fidelity-2): two paragraphs after the working rules.
   { id: 'spec-fidelity', order: 133, owner: 'code' },
   { id: 'code-doctrine', order: 140, owner: 'code' },
   { id: 'tools:sdk', order: 150, owner: 'code' },

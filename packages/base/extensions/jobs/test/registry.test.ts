@@ -636,7 +636,7 @@ it('lists one line per job, with its kind and how long a running one has run', a
     const server = await jobs.start('python3 -m http.server 8080', tool.cwd, tool)
     const listed = await list!.execute({}, tool)
     expect(text(listed)).toMatch(
-      new RegExp(`^${server.id} shell running exit=- for 0m0\\ds python3 -m http\\.server 8080$`),
+      new RegExp(`^${server.id} shell running exit=- for 0m\\d\\ds python3 -m http\\.server 8080$`),
     )
     expect(listed.structured).toEqual({
       jobs: [

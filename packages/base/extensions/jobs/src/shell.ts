@@ -30,12 +30,6 @@ import type { ShellJobs, ShellJobView } from './registry.js'
 const COMMAND_FAILED =
   'Command failed; inspect the output and current state, correct the command/arguments, then retry.'
 
-/**
- * Bench build only (`tools.eval_tweaks`): show the model `shell` without its `description`
- * argument.
- */
-export type ShellTweaks = Readonly<{ plainArgs?: boolean }>
-
 /** A job that reached its capture limit kept only part of its output; the guard says so. */
 export const captured = (job: { status: string; capture?: CaptureBounds | undefined }) => ({
   ...(job.capture
@@ -108,15 +102,14 @@ export async function runShellJob(
   args: ShellJobArgs,
   ctx: ToolContext,
   observationMs?: number,
-  tweaks: ShellTweaks = {},
 ): Promise<ToolResult> {
   const oom = jobs.oom
-  if (!oom) return runShellCall(jobs, args, ctx, observationMs, tweaks)
+  if (!oom) return runShellCall(jobs, args, ctx, observationMs)
   const lines = [oom.take()]
   const startedAt = Date.now()
   const watch = args.background ? undefined : oom.watch()
   try {
-    const result = await runShellCall(jobs, args, ctx, observationMs, tweaks, watch)
+    const result = await runShellCall(jobs, args, ctx, observationMs, watch)
     lines.push(oom.take(watch ? { startedAt, seenAt: watch.seenAt() } : undefined))
     return withOomLines(result, lines)
   } finally {
@@ -129,7 +122,6 @@ async function runShellCall(
   args: ShellJobArgs,
   ctx: ToolContext,
   observationMs?: number,
-  tweaks: ShellTweaks = {},
   watch?: OomWatch,
 ): Promise<ToolResult> {
   let id: string | undefined

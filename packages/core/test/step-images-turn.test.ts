@@ -1,7 +1,6 @@
 import { deflateSync } from 'node:zlib'
 import { sha256Hex } from '@agnes/core-common/request/hash'
 import { presetDefaults } from '@agnes/core-common/step/preset'
-import type { SurfaceNode } from '@agnes/core-ledger/project/surface'
 import type { ModelRecord, RequestBody } from '@agnes/protocol'
 import { Type } from '@sinclair/typebox'
 import { describe, expect, it } from 'vitest'
@@ -193,10 +192,6 @@ const pictures = (request: RequestBody): number[] =>
         return [images.findIndex((bytes) => Buffer.from(bytes).toString('base64') === data) + 1]
       }),
     )
-/** The request up to and including its last tool result, as the provider is sent it. */
-const throughLastResult = (request: RequestBody) =>
-  request.messages.slice(0, request.messages.findLastIndex((message) => message.role === 'tool_result') + 1)
-
 describe('the images of one reading step', () => {
   // The host's selected-pixel budget holds exactly four of these pictures.
   const fourPictures = {

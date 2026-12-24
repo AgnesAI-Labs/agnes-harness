@@ -1,7 +1,7 @@
 import { SHELL_SENTINEL, type ToolResult } from '@agnes/extension-api'
 import { defineTool } from '@agnes/plugin-runtime'
 import { type ShellJobs, standaloneShellJobs } from '../../../jobs/src/registry.js'
-import { runShellJob, type ShellTweaks } from '../../../jobs/src/shell.js'
+import { runShellJob } from '../../../jobs/src/shell.js'
 import { failureCode, shellFailure } from '../guards/feedback.js'
 import { noteShellActivity } from '../guards/observed.js'
 import { guardedCommandResult, shellFields, toolReach } from '../guards/output.js'
@@ -32,6 +32,9 @@ function powerShellAttachmentPath(command: string): string | undefined {
     pathArg,
   )?.[2]
 }
+
+/** Bench build only (`tools.eval_tweaks` plain-shell-args): show the model `shell` without its `description` argument. */
+export type ShellTweaks = Readonly<{ plainArgs?: boolean }>
 
 export function createShellTool(jobs?: ShellJobs, observationMs?: number, tweaks: ShellTweaks = {}) {
   if (
@@ -76,7 +79,6 @@ export function createShellTool(jobs?: ShellJobs, observationMs?: number, tweaks
           reviewedCwd ? { ...args, cwd: reviewedCwd } : args,
           ctx,
           observationMs,
-          tweaks,
         )
         const details = result.details
         const unavailable =

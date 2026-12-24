@@ -160,7 +160,7 @@ describe('container limits line', () => {
   })
 })
 
-describe('protect-harness prelude in the shell scripts', () => {
+describe('oom_score_adj prelude in the shell scripts', () => {
   const PRELUDE = '{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null\n'
 
   it('is the first line of a one-shot script, and absent without the switch', () => {

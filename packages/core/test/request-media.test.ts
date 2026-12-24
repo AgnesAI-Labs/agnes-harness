@@ -111,7 +111,7 @@ describe('request media preflight', () => {
     ])
   })
 
-  // Bench build (keep-first-images): the caller widens the window so images kept from the start of
+  // The caller widens the window so images kept from the start of
   // the session are not ruled out as older than the newest three nodes.
   it('selects every node inside a wider window when the caller names one', () => {
     const input = [candidate(1), candidate(4), candidate(7), candidate(9), candidate(12)]

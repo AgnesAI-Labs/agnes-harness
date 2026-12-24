@@ -821,7 +821,7 @@ describe('request media node window', () => {
     }
   })
 
-  // Bench build (keep-first-images): a wider window reads and sends the images of that many nodes.
+  // A wider window reads and sends the images of that many nodes.
   it('reads and sends the images of as many nodes as a wider window names', async () => {
     const images = Array.from({ length: 9 }, (_, index) => png(8, 8, 80 + index))
     const artifacts = artifactStore(images)

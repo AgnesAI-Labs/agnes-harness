@@ -30,7 +30,7 @@ Everything that differs from the shipped `standard` preset:
   - `closed-book`: calls that look the task up online or start a ready-made game engine are not run,
     and `web_fetch` and `web_search` are not offered
     ([What `standard-plus` refuses](#what-standard-plus-refuses)).
-  - `spec-fidelity-2`: one paragraph added to the system prompt after the working rules
+  - `spec-fidelity-2`: two paragraphs added to the system prompt after the working rules
     (`packages/code/prompts/spec-fidelity-2.md`): carry over only the operations and constants the
     request or the workspace files write; when a step is needed but not specified, do the plain
     conversion the file format and the framework's default loader imply, say which one was used, and do
@@ -119,11 +119,12 @@ What follows from that:
 
 ## Where the added prompt text comes from
 
-`standard-plus` sends two paragraphs that the product's default prompt did not have: the one
-`spec-fidelity-2` adds and the delivery check. Both are sent on every task with the same wording:
-nothing reads the request to decide whether to send them, and neither names a task or an answer. Each
-was written after reading failed attempts at one of the leaderboard's own 25 tasks and was first tried
-on that task. A submission that uses this preset must say so.
+`standard-plus` sends three paragraphs that were written after reading failed attempts: the two that
+`spec-fidelity-2` adds and the delivery check, which the product's `standard` preset now carries as
+well. They are sent on every task with the same wording: nothing reads the request to decide whether
+to send them, and none names a task or an answer. Each was written after reading failed attempts at
+one of the leaderboard's own 25 tasks and was first tried on that task. A submission that uses this
+preset must say so.
 
 - `spec-fidelity-2`: written after attempts at one of those tasks that added a normalization the
   task does not mention. Another leaderboard entry has a rule against this in its optional prompt;
