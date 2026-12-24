@@ -252,11 +252,7 @@
   }
   #config
     #model-settings-pane
-    :is(
-      .config-accounts-demo .agnes-ui-button,
-      .config-accounts-welcome #config-add-account,
-      #settings-primary-default-model .model-field-trigger
-    ) {
+    :is(.config-accounts-demo .agnes-ui-button, #settings-primary-default-model .model-field-trigger) {
     min-height: calc(var(--s24) + var(--s2));
     padding: 0 var(--s8);
     border: 0;
@@ -265,11 +261,10 @@
   }
   #config
     #model-settings-pane
-    :is(
-      .config-accounts-demo .agnes-ui-button,
-      .config-accounts-welcome #config-add-account,
-      #settings-primary-default-model .model-field-trigger
-    ):not(:disabled, [aria-disabled="true"]):is(:hover, :active, [aria-expanded="true"]) {
+    :is(.config-accounts-demo .agnes-ui-button, #settings-primary-default-model .model-field-trigger):not(
+      :disabled,
+      [aria-disabled="true"]
+    ):is(:hover, :active, [aria-expanded="true"]) {
     background: var(--agnes-bg-hover);
     box-shadow: none;
   }

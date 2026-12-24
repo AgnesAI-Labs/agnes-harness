@@ -239,7 +239,9 @@
         margin-inline: 0 auto;
       }
     }
-    & .sidebar-footer:not(:has(> [data-slot="sidebar.footer.action"]:not(:empty))) > .agh-tooltip-anchor:has(#settings) {
+    &
+      .sidebar-footer:not(:has(> [data-slot="sidebar.footer.action"]:not(:empty)))
+      > .agh-tooltip-anchor:has(#settings) {
       margin-inline-start: var(--s8);
     }
     & .sidebar-footer #settings {

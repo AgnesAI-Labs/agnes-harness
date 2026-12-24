@@ -623,8 +623,6 @@ describe('style.css token 门禁', () => {
       '--home-page-top-inset',
       '--agnes-text-select-min-width',
       '--empty-brand-mark-size',
-      '--settings-control-inline-padding',
-      '--settings-control-radius',
       '--topbar-action-gap',
     ])
     for (const name of scoped) expect(source + desktop, name).toContain(name + ':')

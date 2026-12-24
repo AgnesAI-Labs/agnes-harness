@@ -772,7 +772,10 @@
       border-right: 0;
     }
     body[data-agnes-region="app"]:not(.sidebar-collapsed) {
-      grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(0, 1fr);
+      grid-template-columns: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) minmax(
+          0,
+          1fr
+        );
     }
   }
 }
