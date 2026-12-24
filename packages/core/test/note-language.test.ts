@@ -192,14 +192,9 @@ describe('Core notes keep the model in the language of the task', () => {
     )
     expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(true)
   })
-  // FrontierHarness bench build: Core holds the measured time back until the low-time window;
-  // fh-lean drops it there too and keeps the threshold notices, which are written once and re-sent
-  // only when they change. A 30 s limit with 10 s per step puts only the third request inside the
-  // window (10 s left, at most half the limit).
-  it.each([
-    [[], true],
-    [['no-turn-time-note' as const], false],
-  ])('sends the low-time turn time unless eval_tweaks %j drops it', async (evalTweaks, sent) => {
+  // Core holds the measured time back until the low-time window. A 30 s limit with 10 s per step
+  // puts only the third request inside the window (10 s left, at most half the limit).
+  it('sends the turn time only in the low-time window', async () => {
     let now = T0
     const registry = new ToolRegistry()
     registry.add(
@@ -210,9 +205,7 @@ describe('Core notes keep the model in the language of the task', () => {
       { source: 'agnes/tools-core', trust: 'builtin' },
     )
     const provider = fakeProvider([toolTurn('read', {}), toolTurn('read', {}), textTurn('done')])
-    const base = presetDefaults()
-    const preset = { ...base, tools: { ...base.tools, evalTweaks } }
-    const { session } = await openSession({ provider, registry, preset, clock: () => now })
+    const { session } = await openSession({ provider, registry, clock: () => now })
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'Check the files' }],
       actor: { ...actor, attrs: { interaction: 'unattended' } },
@@ -229,7 +222,7 @@ describe('Core notes keep the model in the language of the task', () => {
     const timed = texts.map((request) =>
       request.some((text) => text.startsWith(`${REQUEST_NOTE_OPEN}[turn time]\n`)),
     )
-    expect(timed).toEqual([false, false, sent])
+    expect(timed).toEqual([false, false, true])
     for (const request of texts) expect(request.some((text) => /\ncore:turn-limits\n/.test(text))).toBe(true)
   })
   // FrontierHarness bench build: the opening limit note tells the model that finishing early is

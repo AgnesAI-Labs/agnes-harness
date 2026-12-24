@@ -7,7 +7,6 @@ export type EvalTweak =
   | 'no-retry-hint'
   | 'arg-aliases'
   | 'short-shell-text'
-  | 'no-turn-time-note'
   | 'plain-turn-limits'
   | 'no-write-chunk-advice'
   | 'minimal-harness'
