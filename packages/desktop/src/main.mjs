@@ -61,6 +61,7 @@ let startupFailed = false
 let menuInstalled = false
 let updaterIpcInstalled = false
 let lastMenuReadyVersion = null
+let pendingNavigateDiagnostics = false
 
 function parsedUrl(value) {
   try {
@@ -357,6 +358,10 @@ function focusWorkbench() {
       window.show()
       initialStartup = false
       dismissStartupFeedback()
+      if (pendingNavigateDiagnostics) {
+        pendingNavigateDiagnostics = false
+        sendToTrustedWorkbench(UPDATER_CHANNELS.navigateDiagnostics)
+      }
     })
     .catch((error) => {
       if (!window.isDestroyed()) fail(error)
@@ -383,9 +388,21 @@ function showAboutDialog() {
   })
 }
 
-function openDiagnosticsAndCheckUpdates() {
+function navigateToDiagnostics() {
+  const hadVisibleWindow = Boolean(
+    mainWindow && mainWindowReady && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading(),
+  )
   focusWorkbench()
-  sendToTrustedWorkbench(UPDATER_CHANNELS.navigateDiagnostics)
+  if (hadVisibleWindow) {
+    pendingNavigateDiagnostics = false
+    sendToTrustedWorkbench(UPDATER_CHANNELS.navigateDiagnostics)
+  } else {
+    pendingNavigateDiagnostics = true
+  }
+}
+
+function openDiagnosticsAndCheckUpdates() {
+  navigateToDiagnostics()
   void updater?.checkForUpdates()
 }
 
@@ -397,8 +414,7 @@ function triggerMenuInstallUpdate() {
       next?.state?.kind === 'manual-required' ||
       next?.state?.kind === 'error'
     ) {
-      focusWorkbench()
-      sendToTrustedWorkbench(UPDATER_CHANNELS.navigateDiagnostics)
+      navigateToDiagnostics()
     }
   })
 }
@@ -598,6 +614,22 @@ async function launch() {
     port,
   }
 
+  const recoverWorkbench = async () => {
+    try {
+      const restarted = startWorkbench(paths, port, locale)
+      bindWorkbench(restarted)
+      await restarted.ready
+      installingUpdate = false
+    } catch (error) {
+      installingUpdate = false
+      fail(
+        error instanceof Error
+          ? error
+          : new Error('Could not restore the local Harness workbench after update interruption'),
+      )
+    }
+  }
+
   updater = createUpdaterController({
     runtimeInfo,
     userData,
@@ -612,17 +644,11 @@ async function launch() {
       await workbench?.stop()
       const outcome = await stopDesktopDaemon(paths)
       if (!outcome.ok) {
-        try {
-          const restarted = startWorkbench(paths, port, locale)
-          bindWorkbench(restarted)
-          await restarted.ready
-          installingUpdate = false
-        } catch {
-          installingUpdate = false
-        }
+        await recoverWorkbench()
       }
       return outcome
     },
+    recoverWorkbench,
     quitApp: () => {
       shuttingDown = true
       canQuit = true
@@ -636,7 +662,8 @@ async function launch() {
   })
   updater.subscribe((next) => {
     sendToTrustedWorkbench(UPDATER_CHANNELS.state, next)
-    const readyVersion = next.state.kind === 'ready' ? next.state.targetVersion : null
+    const readyVersion =
+      next.state.kind === 'ready' || next.state.kind === 'blocked-busy' ? next.state.targetVersion : null
     if (readyVersion !== lastMenuReadyVersion) {
       installMenu(readyVersion)
     }

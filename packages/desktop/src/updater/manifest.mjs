@@ -35,7 +35,8 @@ export function isAllowedTransferUrl(urlValue, { mode = 'production', loopbackOr
     if (!loopbackOrigin || parsed.protocol !== 'http:' || parsed.origin !== loopbackOrigin) return null
     return parsed
   }
-  if (parsed.protocol !== 'https:' || !PRODUCTION_ALLOWED_HOSTS.has(parsed.hostname)) return null
+  if (parsed.protocol !== 'https:' || parsed.port !== '' || !PRODUCTION_ALLOWED_HOSTS.has(parsed.hostname))
+    return null
   return parsed
 }
 

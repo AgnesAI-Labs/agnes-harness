@@ -129,5 +129,24 @@ describe('desktop release-manifest generator', () => {
     expect(verified.payload.assets['darwin-x64']?.url).toBe(
       'http://127.0.0.1:45678/Agnes-Harness-macos-x64.dmg',
     )
+
+    await expect(
+      buildSignedManifestAndChecksums({
+        version: '0.1.2',
+        commit,
+        outDir: join(work, 'require-key'),
+        privateKeyPem: keys.privatePem,
+        requireBuiltinKey: true,
+        metadataEntries: [
+          {
+            platformKey: 'darwin-x64',
+            filename: 'Agnes-Harness-macos-x64.dmg',
+            sha256: 'c'.repeat(64),
+            size: 1024,
+            format: 'dmg',
+          },
+        ],
+      }),
+    ).rejects.toThrow(/Built-in public key check failed|does not match built-in public key/)
   })
 })

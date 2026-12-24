@@ -3,7 +3,12 @@ import { createReadStream, existsSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_KEY_ID, isLoopbackFeedUrl } from '../src/updater/keys.mjs'
+import {
+  DEFAULT_KEY_ID,
+  DESKTOP_UPDATE_PUBLIC_KEYS,
+  isLoopbackFeedUrl,
+  resolvePublicKey,
+} from '../src/updater/keys.mjs'
 import { verifyAndParseManifest } from '../src/updater/manifest.mjs'
 import { isStrictSemver } from '../src/updater/semver.mjs'
 
@@ -121,6 +126,7 @@ export async function buildSignedManifestAndChecksums({
   keyId = DEFAULT_KEY_ID,
   privateKeyPem,
   baseDownloadUrl = null,
+  requireBuiltinKey = false,
 }) {
   if (!isStrictSemver(version)) {
     throw new Error(`Invalid version "${String(version)}". Expected strict 3-part SemVer.`)
@@ -211,6 +217,22 @@ export async function buildSignedManifestAndChecksums({
     throw new Error(`Generated desktop-update.json failed self-verification: ${selfCheck.message}`)
   }
 
+  if (requireBuiltinKey) {
+    const builtinKey = resolvePublicKey(DESKTOP_UPDATE_PUBLIC_KEYS, keyId)
+    if (!builtinKey.ok) {
+      throw new Error(
+        `Built-in public key check failed for keyId "${keyId}": ${builtinKey.message} Configure packages/desktop/src/updater/keys.mjs before publishing a production release.`,
+      )
+    }
+    const derivedDer = publicKey.export({ type: 'spki', format: 'der' })
+    const builtinDer = builtinKey.key.export({ type: 'spki', format: 'der' })
+    if (!Buffer.from(derivedDer).equals(Buffer.from(builtinDer))) {
+      throw new Error(
+        `Signing private key does not match built-in public key for keyId "${keyId}" in packages/desktop/src/updater/keys.mjs.`,
+      )
+    }
+  }
+
   const resolvedOutDir = resolve(outDir)
   await mkdir(resolvedOutDir, { recursive: true })
   const manifestPath = join(resolvedOutDir, 'desktop-update.json')
@@ -246,6 +268,7 @@ function parseCliArgs(argv) {
     privateKeyEnv: 'AGH_DESKTOP_UPDATE_SIGNING_KEY',
     privateKeyFile: null,
     baseDownloadUrl: null,
+    requireBuiltinKey: false,
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -270,6 +293,7 @@ function parseCliArgs(argv) {
     else if (arg === '--private-key-env') options.privateKeyEnv = next()
     else if (arg === '--private-key-file') options.privateKeyFile = resolve(next())
     else if (arg === '--base-download-url') options.baseDownloadUrl = next()
+    else if (arg === '--require-builtin-key') options.requireBuiltinKey = true
     else throw new Error(`Unknown argument: ${arg}`)
   }
   return options
@@ -328,6 +352,7 @@ if (isDirectEntry) {
     keyId: options.keyId,
     privateKeyPem,
     baseDownloadUrl: options.baseDownloadUrl,
+    requireBuiltinKey: options.requireBuiltinKey,
   })
   process.stdout.write(`Generated and verified ${result.manifestPath} and ${result.checksumsPath}\n`)
 }

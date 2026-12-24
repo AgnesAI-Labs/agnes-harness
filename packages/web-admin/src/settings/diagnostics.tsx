@@ -65,10 +65,10 @@ export function DiagnosticsPanel({
   const { t: doctorText } = useUiText(FIRST_RUN_NAMESPACE, firstRunCatalog)
   const runtimeVersion = useVersionCheck(versionApi)
   const desktopUpdater = useDesktopUpdater()
-  const recheckingVersion = runtimeVersion.busy || desktopUpdater.checking
+  const recheckingVersion = desktopUpdater.available ? desktopUpdater.checking : runtimeVersion.busy
   const recheckVersion = () => {
-    void runtimeVersion.recheck()
     if (desktopUpdater.available) void desktopUpdater.checkForUpdates()
+    else void runtimeVersion.recheck()
   }
   const [doctorChecks, setDoctorChecks] = useState<DoctorResult['checks']>()
   const [bundle, setBundle] = useState<DiagnosticsExportResult>()

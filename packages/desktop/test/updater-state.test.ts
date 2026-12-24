@@ -438,6 +438,73 @@ describe('desktop updater controller state machine', () => {
     controller.dispose()
   })
 
+  it('prevents an in-flight background check from clobbering installAndRestart and recovers workbench on post-stop launch failure', async () => {
+    const userData = await createTempUserData()
+    const feed = await startFeedServer()
+    let releaseManifestFetch: (() => void) | undefined
+    let markManifestFetchEntered: (() => void) | undefined
+    const manifestFetchEntered = new Promise<void>((resolve) => {
+      markManifestFetchEntered = resolve
+    })
+    let manifestGateActive = false
+    const gatedFetch: typeof fetch = async (input, init) => {
+      if (manifestGateActive && String(input).includes('desktop-update.json')) {
+        markManifestFetchEntered?.()
+        await new Promise<void>((resolve) => {
+          releaseManifestFetch = resolve
+        })
+      }
+      return fetch(input, init)
+    }
+
+    const recoverWorkbench = vi.fn(async () => undefined)
+    const launchMacSwap = vi.fn(async () => {
+      throw new Error('simulated swap launch failure')
+    })
+    const stageMacApp = vi.fn(async () => ({
+      stageDir: join(userData, 'mac-stage-fail'),
+      stagedAppPath: join(userData, 'mac-stage-fail', 'Agnes Harness.app'),
+      backupAppPath: join(userData, '.Agnes Harness.app.bak.1'),
+    }))
+
+    const controller = createUpdaterController({
+      runtimeInfo: { version: '0.1.1', commit: null, platform: 'darwin', arch: 'arm64' },
+      userData,
+      env: {
+        AGH_DESKTOP_UPDATE_FEED_URL: feed.feedUrl,
+        AGH_DESKTOP_UPDATE_PUBLIC_KEY: feed.publicPem,
+      },
+      fetchImpl: gatedFetch,
+      scheduleTimers: false,
+      checkActiveTasks: async () => ({ ok: true, activeCount: 0, runningCount: 0, waitingCount: 0 }),
+      stopWorkbenchAndDaemon: async () => ({ ok: true }),
+      recoverWorkbench,
+      quitApp: vi.fn(),
+      macAppBundlePath: () => '/Applications/Agnes Harness.app',
+      inspectMacTarget: async (targetAppPath: string) => ({ writable: true, targetAppPath }),
+      stageMacApp,
+      launchMacSwap,
+    })
+
+    const ready = await controller.checkForUpdates()
+    expect(ready.state.kind).toBe('ready')
+
+    manifestGateActive = true
+    const bgCheck = controller.checkForUpdates({ background: true })
+    await manifestFetchEntered
+    const installPromise = controller.installAndRestart()
+    releaseManifestFetch?.()
+    const [installSnap] = await Promise.all([installPromise, bgCheck])
+
+    expect(recoverWorkbench).toHaveBeenCalledOnce()
+    expect(installSnap.state).toMatchObject({
+      kind: 'error',
+      code: 'install-failed',
+      retryable: true,
+    })
+    controller.dispose()
+  })
+
   it('reads version and commit metadata from desktop-runtime.json', async () => {
     const dir = await createTempUserData()
     const entry = join(dir, 'agnes.mjs')

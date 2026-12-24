@@ -12,6 +12,21 @@ export const INITIAL_CHECK_DELAY_MS = 15_000
 export const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 const FALLBACK_RELEASES_URL = 'https://github.com/AgnesAI-Labs/agnes-harness/releases'
 const METADATA_FILENAME = 'metadata.json'
+const SAFE_CACHE_FILENAME = /^[A-Za-z0-9._-]+$/u
+
+function isSafeReleaseUrl(value) {
+  if (typeof value !== 'string' || value.length === 0) return false
+  try {
+    const parsed = new URL(value)
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.username === '' &&
+      parsed.password === ''
+    )
+  } catch {
+    return false
+  }
+}
 
 function normalizeNotes(notes) {
   if (!notes || typeof notes !== 'object') return { en: [], 'zh-CN': [] }
@@ -27,6 +42,7 @@ export function createUpdaterController({
   checkActiveTasks,
   checkDaemonStatus,
   stopWorkbenchAndDaemon,
+  recoverWorkbench,
   quitApp,
   openPath,
   openExternal,
@@ -55,6 +71,7 @@ export function createUpdaterController({
   })
   let readyArtifact = null
   let disposed = false
+  let startupPromise = null
   let activeCheckPromise = null
   let activeDownloadController = null
   let installing = false
@@ -131,9 +148,12 @@ export function createUpdaterController({
         if (
           meta?.version !== version ||
           typeof meta.filename !== 'string' ||
+          !SAFE_CACHE_FILENAME.test(meta.filename) ||
+          meta.filename === '.' ||
+          meta.filename === '..' ||
           typeof meta.sha256 !== 'string' ||
           typeof meta.size !== 'number' ||
-          typeof meta.releaseUrl !== 'string'
+          !isSafeReleaseUrl(meta.releaseUrl)
         ) {
           throw new Error('Invalid verified update metadata')
         }
@@ -169,6 +189,7 @@ export function createUpdaterController({
   }
 
   async function runCheck({ background = false } = {}) {
+    await startupPromise
     if (disposed) return snapshot
     if (installing || snapshot.state.kind === 'checking-busy' || snapshot.state.kind === 'installing') {
       return snapshot
@@ -212,7 +233,7 @@ export function createUpdaterController({
       loopbackOrigin: config.loopbackOrigin,
       fetchImpl,
     })
-    if (disposed) return snapshot
+    if (disposed || installing) return snapshot
 
     if (!fetched.ok) {
       if (background && previousReady) return snapshot
@@ -266,6 +287,7 @@ export function createUpdaterController({
     const versionDir = join(verifiedRoot, payload.version)
     const cachedPath = join(versionDir, asset.filename)
     const alreadyVerified = await verifyFile(cachedPath, asset.size, asset.sha256)
+    if (disposed || installing) return snapshot
     if (alreadyVerified.ok) {
       const artifact = {
         version: payload.version,
@@ -315,11 +337,11 @@ export function createUpdaterController({
         signal: downloadController.signal,
         fetchImpl,
         onProgress: ({ receivedBytes, totalBytes }) => {
-          if (disposed || downloadController.signal.aborted) return
+          if (disposed || installing || downloadController.signal.aborted) return
           transition({ type: 'download-progress', receivedBytes, totalBytes })
         },
       })
-      if (disposed) return snapshot
+      if (disposed || installing) return snapshot
       if (!result.ok) {
         if (result.code === 'aborted') {
           if (previousReady) {
@@ -392,13 +414,16 @@ export function createUpdaterController({
   }
 
   async function installAndRestart() {
+    await startupPromise
     if (disposed || installing || !readyArtifact) return snapshot
     if (snapshot.state.kind !== 'ready' && snapshot.state.kind !== 'blocked-busy') {
       return snapshot
     }
     const artifact = readyArtifact
     installing = true
+    activeDownloadController?.abort()
     let stagedMac = null
+    let stoppedForInstall = false
     try {
       transition({
         type: 'checking-busy',
@@ -510,6 +535,7 @@ export function createUpdaterController({
           targetVersion: artifact.version,
         })
       }
+      stoppedForInstall = true
 
       if (runtimeInfo.platform === 'darwin') {
         await launchMacSwap({
@@ -529,6 +555,9 @@ export function createUpdaterController({
     } catch (error) {
       if (stagedMac?.stageDir) {
         await rm(stagedMac.stageDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      if (stoppedForInstall) {
+        await recoverWorkbench?.()
       }
       return transition({
         type: 'error',
@@ -561,17 +590,19 @@ export function createUpdaterController({
     openExternal?.(url)
   }
 
-  async function start() {
-    await reconcileStartupCache()
-    if (disposed || !scheduleTimers) return
-    initialTimer = setTimeout(() => {
-      void checkForUpdates({ background: true })
-    }, initialCheckDelayMs)
-    initialTimer.unref?.()
-    periodicTimer = setInterval(() => {
-      void checkForUpdates({ background: true })
-    }, periodicCheckIntervalMs)
-    periodicTimer.unref?.()
+  function start() {
+    startupPromise ??= reconcileStartupCache().then(() => {
+      if (disposed || !scheduleTimers) return
+      initialTimer = setTimeout(() => {
+        void checkForUpdates({ background: true })
+      }, initialCheckDelayMs)
+      initialTimer.unref?.()
+      periodicTimer = setInterval(() => {
+        void checkForUpdates({ background: true })
+      }, periodicCheckIntervalMs)
+      periodicTimer.unref?.()
+    })
+    return startupPromise
   }
 
   function dispose() {

@@ -137,6 +137,9 @@ export function buildMacSwapScript({
   if (!Number.isInteger(pid) || pid <= 0) {
     throw new Error('Swap script requires a positive integer PID.')
   }
+  if (!Number.isInteger(maxWaitTenths) || maxWaitTenths <= 0) {
+    throw new Error('Swap script requires a positive integer maxWaitTenths.')
+  }
   const lines = [
     '#!/bin/sh',
     'set -eu',
@@ -148,6 +151,8 @@ export function buildMacSwapScript({
     `WAIT_TENTHS=${maxWaitTenths}`,
     'while kill -0 "$PID" 2>/dev/null; do',
     '  if [ "$WAIT_TENTHS" -le 0 ]; then',
+    '    rm -rf "$STAGE_DIR"',
+    '    rm -f "$0" || true',
     '    exit 1',
     '  fi',
     '  WAIT_TENTHS=$((WAIT_TENTHS - 1))',
@@ -157,6 +162,8 @@ export function buildMacSwapScript({
     'mv "$TARGET" "$BACKUP"',
     'if ! mv "$STAGED" "$TARGET"; then',
     '  mv "$BACKUP" "$TARGET" || true',
+    '  rm -rf "$STAGE_DIR"',
+    '  rm -f "$0" || true',
     '  exit 1',
     'fi',
     'rm -rf "$BACKUP" "$STAGE_DIR"',

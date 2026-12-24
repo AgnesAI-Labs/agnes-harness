@@ -48,10 +48,11 @@ jobs:
         run: |
           set -euo pipefail
           PUBLIC_VER="$(node -e "import('./packages/cli/tools/release-version.mjs').then(m => console.log(m.PUBLIC_PACKAGE_VERSION))")"
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
           if [ "$EVENT_NAME" = "push" ]; then
             DRY_RUN="false"
             TAG="$REF_NAME"
-            if [[ ! "$TAG" =~ ^desktop-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            if [[ ! "$TAG" =~ ^desktop-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
               echo "Tag '$TAG' must match desktop-v<X.Y.Z>." >&2
               exit 1
             fi
@@ -63,8 +64,12 @@ jobs:
           else
             DRY_RUN="${INPUT_DRY_RUN:-true}"
             VERSION="${INPUT_VERSION:-$PUBLIC_VER}"
-            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Version '$VERSION' must be strict 3-part SemVer." >&2
+            if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+              echo "Version '$VERSION' must be strict 3-part SemVer without leading zeros." >&2
+              exit 1
+            fi
+            if [ "$DRY_RUN" != "true" ] && [ "$VERSION" != "$PUBLIC_VER" ]; then
+              echo "Non-dry-run version '$VERSION' must match PUBLIC_PACKAGE_VERSION '$PUBLIC_VER'." >&2
               exit 1
             fi
             TAG="desktop-v${VERSION}"
@@ -83,7 +88,13 @@ jobs:
           COMMIT: ${{ steps.meta.outputs.commit }}
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "Release '$TAG' is already published; refusing to overwrite live assets." >&2
+              exit 1
+            fi
+          else
             gh release create "$TAG" \
               --draft \
               --target "$COMMIT" \
@@ -254,6 +265,8 @@ jobs:
           elif [ -z "${AGH_DESKTOP_UPDATE_SIGNING_KEY:-}" ]; then
             echo "Missing AGH_DESKTOP_UPDATE_SIGNING_KEY secret for desktop release." >&2
             exit 1
+          else
+            KEY_ARGS=(--require-builtin-key)
           fi
           node packages/desktop/scripts/release-manifest.mjs \
             --version "$VERSION" \

@@ -24,7 +24,6 @@ DefaultDirName={localappdata}\Programs\Agnes Harness
 DefaultGroupName=Agnes Harness
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 CloseApplications=force
 RestartApplications=no
 ArchitecturesAllowed=x64compatible
