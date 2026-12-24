@@ -84,16 +84,13 @@ export function companionClient(
       if (!('state' in result) || result.operationId !== operationId) throw new Error('unknown')
       return result
     }
-    // A second click reads the same operation. Only native approval permits resubmission.
+    // An approval belongs to the original draft. An edit needs a new operation on the next click.
     let receipt = await send(!!prior)
-    if (input && drafts.get(input) !== operationId && receipt.state !== 'running') {
-      delete pending[service]
-      const conflict = actions.find((action) => action === 'conflict')
-      if (conflict) return { action: conflict }
-    }
-    if (prior && receipt.state === 'approval-required' && receipt.approvalStatus === 'allowed')
+    const edited = input && drafts.get(input) !== operationId
+    if (!edited && prior && receipt.state === 'approval-required' && receipt.approvalStatus === 'allowed')
       receipt = await send(false)
     if (
+      !edited &&
       receipt.state === 'approval-required' &&
       (!receipt.approvalStatus || receipt.approvalStatus === 'pending')
     ) {
@@ -107,11 +104,12 @@ export function companionClient(
       delete pending[service]
     }
     if (receipt.state === 'unknown' || receipt.state === 'running') throw new Error(receipt.state)
-    if (receipt.state !== 'completed') {
-      delete pending[service]
-      throw new Error('refused')
-    }
     delete pending[service]
+    if (receipt.state !== 'completed') throw new Error('refused')
+    if (edited) {
+      const conflict = actions.find((action) => action === 'conflict')
+      if (conflict) return { action: conflict }
+    }
     const { output } = receipt
     const action =
       output && typeof output === 'object' && !Array.isArray(output)

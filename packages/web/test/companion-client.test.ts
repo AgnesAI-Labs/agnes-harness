@@ -283,23 +283,31 @@ it('rejects incompatible endpoints before submission and allows a corrected save
 })
 
 it('never applies an earlier completion or approval to an edited model draft', async () => {
+  const waiting = { state: 'approval-required', decision: { id: 'one', sessionId: null, profileId: 'work' } }
   const sent = receipts(
     { state: 'running' },
+    { state: 'running' },
     { state: 'completed', output: { action: 'saved' } },
-    { state: 'approval-required', decision: { id: 'one', sessionId: null, profileId: 'work' } },
-    {
-      state: 'approval-required',
-      approvalStatus: 'allowed',
-      decision: { id: 'one', sessionId: null, profileId: 'work' },
-    },
+    waiting,
+    { ...waiting, approvalStatus: 'pending' },
+    waiting,
+    { ...waiting, approvalStatus: 'allowed' },
+    { state: 'completed', output: { action: 'saved' } },
   )
   const client = companionClient(target)
   const changed = { ...settings, live: { ...live, voice: 'Serena' } }
   await expect(client.save(settings)).rejects.toThrow('running')
+  await expect(client.save(changed)).rejects.toThrow('running')
   await expect(client.save(changed)).resolves.toEqual({ action: 'conflict' })
   await expect(client.save(changed)).rejects.toThrow('approval-required')
-  await expect(client.save(settings)).resolves.toEqual({ action: 'conflict' })
-  expect(sent.map((q) => q.read)).toEqual([undefined, true, undefined, true])
+  await expect(client.save(settings)).rejects.toThrow('refused')
+  await expect(client.save(settings)).rejects.toThrow('approval-required')
+  await expect(client.save(changed)).rejects.toThrow('refused')
+  await expect(client.save(changed)).resolves.toEqual({ action: 'saved' })
+  expect(sent.filter((q) => q.read).every((q) => !q.input)).toBe(true)
+  const saves = sent.filter((q) => q.input)
+  expect(saves.map((q) => q.input)).toEqual([settings, changed, settings, changed])
+  expect(new Set(saves.map((q) => q.operationId)).size).toBe(saves.length)
 })
 
 it('releases an unrecorded operation after denial and never replays on its own', async () => {
