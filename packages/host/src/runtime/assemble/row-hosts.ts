@@ -238,6 +238,7 @@ function describePluginRow(
  *
  * A release grant names its package. Any other installed row may call the owner's models once it
  * both injects `sideCall` and declares `model`, which the owner accepted by trusting the package.
+ * Its hooks may then ask for the time a model needs: the default of about a second ends most calls.
  */
 function optionalRowGrants(ctx: AssemblyContext, catalogue: RuntimePluginCatalogue) {
   const { generationPackage } = ctx.deps
@@ -255,7 +256,7 @@ function optionalRowGrants(ctx: AssemblyContext, catalogue: RuntimePluginCatalog
     if (!source?.trusted || source.enabled === false) return grant
     const row = describePluginRow(catalogue, packageId, snapshotId, exportName, rowId)
     return row?.sideCallDeclared && row.declaredCapabilities?.model === true
-      ? Object.freeze({ ...grant, sideCall: true, sideCallByTrust: true })
+      ? Object.freeze({ ...grant, sideCall: true, sideCallByTrust: true, hookTimeoutMs: 15_000 })
       : grant
   }
 }

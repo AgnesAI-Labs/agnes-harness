@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,7 +21,7 @@ import { SOURCE_WORKER_STARTUP_MS } from './source-transpile-cache.js'
 const sourceDaemon = fileURLToPath(new URL('./fixtures/source-loop-daemon.ts', import.meta.url))
 
 it.skipIf(process.platform === 'win32')(
-  'an installed plugin tool calls a configured model until the owner disables the plugin',
+  'tools and hooks of an installed plugin call a configured model until the owner disables the plugin',
   async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'agnes-tool-models-')))
     onTestFinished(() => rmSync(root, { recursive: true, force: true }))
@@ -86,6 +86,20 @@ it.skipIf(process.platform === 'win32')(
     expect(JSON.stringify(opened), 'the turn usage names the plugin row').toMatch(
       /"caller":"ext:acme\/managed-probe\/main"/,
     )
+
+    // A model needs longer than the second a hook gets by default.
+    writeFileSync(join(exchange, 'hook-question'), 'HOLD_THIS_TURN')
+    const slow = provider.hold()
+    const hooked = turn('What is the refund window?')
+    hooked.catch(() => undefined)
+    await bounded(Promise.race([slow.entered, hooked]), 'hook side call')
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    slow.release()
+    await hooked
+    expect(JSON.parse(readFileSync(join(exchange, 'res-hook.json'), 'utf8'))).toMatchObject({
+      status: 'ok',
+      finishReason: 'stop',
+    })
 
     // The session keeps the plugin it opened with; only its right to call models ends.
     const held = provider.hold()

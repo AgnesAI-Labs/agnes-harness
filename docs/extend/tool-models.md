@@ -38,7 +38,13 @@ async execute({ text }, call) {
 }
 ```
 
-`failure` and `success` stand for the tool's own result helpers. A hook uses `ctx.sideCall` of its handler context in the same way. [Side model calls from a loop](../develop/plugins.md#side-model-calls-from-a-loop) describes every option, result and error; tools and hooks use the same port.
+`failure` and `success` stand for the tool's own result helpers. A hook uses `ctx.sideCall` of its handler context in the same way, but has little time: by default 0.2 to 3 seconds, depending on the event. Ask for more when you register it. The limit is 15 seconds for `turn_stopping` and `tool_result` and 3.5 seconds for `tool_call`; other events keep their default, too short for most models.
+
+```ts
+ctx.hooks.register('turn_stopping', handler, { timeoutMs: 15_000 })
+```
+
+[Side model calls from a loop](../develop/plugins.md#side-model-calls-from-a-loop) describes every option, result and error; tools and hooks use the same port.
 
 - `deadlineMs` is 10 seconds by default and 120 seconds at most. The tool's or hook's own time limit applies as well.
 - `finishReason: 'length'` on a result means the output limit cut the answer off. An `invalid-output` failure carries the unparsed `text`. A replayed result has no `finishReason`.

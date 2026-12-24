@@ -38,7 +38,13 @@ async execute({ text }, call) {
 }
 ```
 
-`failure` 和 `success` 代表工具自己的结果函数。钩子用处理函数上下文里的 `ctx.sideCall`，用法相同。全部选项、结果和错误见[循环的旁路模型调用](../develop/plugins.zh-CN.md#循环的旁路模型调用)，工具和钩子用的是同一个端口。
+`failure` 和 `success` 代表工具自己的结果函数。钩子用处理函数上下文里的 `ctx.sideCall`，用法相同，但时间很短：默认只有 0.2 到 3 秒，因事件而异。注册时要申请更长的时限。`turn_stopping` 和 `tool_result` 最长 15 秒，`tool_call` 最长 3.5 秒；其他事件保持默认值，对多数模型来说不够用。
+
+```ts
+ctx.hooks.register('turn_stopping', handler, { timeoutMs: 15_000 })
+```
+
+全部选项、结果和错误见[循环的旁路模型调用](../develop/plugins.zh-CN.md#循环的旁路模型调用)，工具和钩子用的是同一个端口。
 
 - `deadlineMs` 默认 10 秒，最长 120 秒。工具或钩子自己的时限同时生效。
 - 结果里的 `finishReason: 'length'` 表示达到输出上限，回答被截断。`invalid-output` 失败会带上没能解析的原文 `text`。重放的结果没有 `finishReason`。

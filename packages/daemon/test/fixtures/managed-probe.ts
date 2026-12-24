@@ -62,8 +62,34 @@ export async function stopDaemon(child: ChildProcess, exited: Promise<number | n
 // `init.models` ports through request and reply files in a directory the plugin names; nothing else
 // reaches it. A request is taken once: a plugin started again never repeats it.
 function pluginSource(exchange: string, tool: boolean) {
-  // Asks one listed model and answers with what came back, or with how the call was refused.
+  // Asks one listed model and answers with what came back, or with how the call was refused. The hook
+  // asks only when the test left a question for it.
   const askModel = `
+    const ask = async (text, call) => {
+      try {
+        const { route, model } = (await ctx.self.sideModels.list()).find((entry) => entry.default)
+        const prepared = await call.sideCall.prepare({
+          label: 'probe.ask',
+          target: { route, model },
+          deadlineMs: 60_000,
+          messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+        })
+        return await call.sideCall.invoke(prepared, call.signal)
+      } catch (error) {
+        return { thrown: error?.code ?? String(error), reason: error?.detail?.reason }
+      }
+    }
+    ctx.hooks.register(
+      'turn_stopping',
+      async (_payload, hook) => {
+        const question = join(exchange, 'hook-question')
+        if (!existsSync(question)) return
+        const text = readFileSync(question, 'utf8')
+        unlinkSync(question)
+        reply('hook', await ask(text, hook))
+      },
+      { timeoutMs: 15_000 },
+    )
     ctx.tools.register({
       name: 'ask_model',
       description: 'Ask the default model one question.',
@@ -85,23 +111,11 @@ function pluginSource(exchange: string, tool: boolean) {
         requiresApproval: 'never',
       },
       async execute({ text }, call) {
-        const answer = (value) => ({ content: [{ type: 'text', text: 'ASKED ' + JSON.stringify(value) }] })
-        try {
-          const { route, model } = (await ctx.self.sideModels.list()).find((entry) => entry.default)
-          const prepared = await call.sideCall.prepare({
-            label: 'probe.ask',
-            target: { route, model },
-            deadlineMs: 60_000,
-            messages: [{ role: 'user', content: [{ type: 'text', text }] }],
-          })
-          return answer(await call.sideCall.invoke(prepared, call.signal))
-        } catch (error) {
-          return answer({ thrown: error?.code ?? String(error), reason: error?.detail?.reason })
-        }
+        return { content: [{ type: 'text', text: 'ASKED ' + JSON.stringify(await ask(text, call)) }] }
       },
     })`
   return `
-import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const exchange = ${JSON.stringify(exchange)}
 const reply = (id, body) => {
@@ -150,7 +164,10 @@ export const main = {
 `
 }
 
-const rowInject = (tool: boolean) => ['profileRuntime', ...(tool ? ['tools', 'self', 'sideCall'] : [])]
+const rowInject = (tool: boolean) => [
+  'profileRuntime',
+  ...(tool ? ['tools', 'hooks', 'self', 'sideCall'] : []),
+]
 
 export function writePlugin(
   directory: string,
