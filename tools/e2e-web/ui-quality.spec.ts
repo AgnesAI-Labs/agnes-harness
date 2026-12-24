@@ -128,7 +128,7 @@ for (const locale of ['zh-CN', 'en'])
           const send = page.locator('#send')
           await expect(send).toHaveCSS('width', '40px')
           await expect(send).toHaveCSS('height', '40px')
-          await expect(send).toHaveCSS('border-radius', '12px')
+          await expect(send).toHaveCSS('border-radius', '16px')
         }
         await checkSendButton()
         if (await page.locator('.backend-session-tabs').isVisible()) {

@@ -145,14 +145,62 @@ function mountCaption() {
 function installMhsReveal() {
   const origin = 'https://agh.agnes-ai.cn'
   const selector =
-    '#main-content[data-home-page="mhs"] iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]'
+    '#main-content .mhs-embed-page > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]'
   const readyAttribute = 'data-agh-mhs-ready'
+
+  const pending = new WeakMap()
+
+  function reveal(frame) {
+    window.clearTimeout(pending.get(frame))
+    pending.delete(frame)
+    if (frame.isConnected && frame.matches(selector)) frame.setAttribute(readyAttribute, '')
+  }
 
   window.addEventListener('message', (event) => {
     if (event.origin !== origin || event.data !== 'agh:mhs-presentation-ready') return
     const frame = document.querySelector(selector)
-    if (frame && event.source === frame.contentWindow) frame.setAttribute(readyAttribute, '')
+    if (!frame || event.source !== frame.contentWindow) return
+    sendColors(frame)
+    reveal(frame)
   })
+
+  function sendColors(frame) {
+    // Custom properties do not cross the iframe boundary. Share only presentation colors.
+    const style = window.getComputedStyle(document.documentElement)
+    const colors = {}
+    for (const role of [
+      'mhs-navigation',
+      'mhs-outline',
+      'mhs-control-icon',
+      'mhs-indicator',
+      'bg-subtle',
+      'bg-page',
+      'bg-surface',
+      'icon-secondary',
+      'line-primary',
+      'text-primary',
+      'text-secondary',
+      'text-inverse',
+    ]) {
+      const name = `--agnes-${role}`
+      colors[name] = style.getPropertyValue(name).trim()
+    }
+    frame.contentWindow.postMessage({ type: 'agh:mhs-colors', colors }, origin)
+  }
+
+  // Electron preload can run before the HTML parser creates the root element.
+  function observeTheme() {
+    new MutationObserver(() => {
+      const frame = document.querySelector(selector)
+      if (frame?.hasAttribute(readyAttribute)) sendColors(frame)
+    }).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme', 'data-agnes-palette'],
+    })
+  }
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', observeTheme, { once: true })
+  else observeTheme()
 
   window.addEventListener(
     'load',
@@ -160,8 +208,12 @@ function installMhsReveal() {
       const frame = event.target
       if (!(frame instanceof HTMLIFrameElement) || !frame.matches(selector)) return
       // Fail open if the site could not load its expected markup or the injection failed.
-      if (!frame.hasAttribute(readyAttribute))
-        window.setTimeout(() => frame.setAttribute(readyAttribute, ''), 750)
+      if (frame.hasAttribute(readyAttribute)) return
+      window.clearTimeout(pending.get(frame))
+      pending.set(
+        frame,
+        window.setTimeout(() => reveal(frame), 750),
+      )
     },
     true,
   )

@@ -118,7 +118,7 @@
     font-size: var(--font-size-xs);
     white-space: nowrap;
   }
-  .plugins-page-version-chip.agnes-ui-select.ant-select {
+  .plugins-page-version-chip.agnes-ui-select.plugins-page-version-control {
     gap: var(--s4);
     padding: 0;
     border-color: transparent;
@@ -130,7 +130,7 @@
   .plugins-page-version-chip .agh-popup-chevrons {
     width: var(--s12);
   }
-  .plugins-page-version-chip .ant-select-suffix,
+  .plugins-page-version-chip .plugins-page-version-suffix,
   .plugins-page-version-chip .agh-popup-chevrons {
     color: inherit;
   }
@@ -138,21 +138,21 @@
     outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
   }
-  .plugins-page-version-menu.ant-select-dropdown {
+  .plugins-page-version-menu {
     border-radius: calc(var(--s16) + var(--s2));
   }
-  .plugins-page-version-menu .ant-select-item-option {
+  .plugins-page-version-menu .plugins-page-version-option {
     padding-inline: var(--s12);
     border-radius: var(--s12);
     font-size: var(--font-size-body);
     line-height: var(--s20);
   }
-  .plugins-page-version-menu .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  .plugins-page-version-menu .plugins-page-version-option[aria-selected="true"]:not([aria-disabled="true"]) {
     background: var(--agnes-action-soft-bg);
     color: var(--agnes-action-soft-text);
     font-weight: var(--font-weight-medium);
   }
-  .plugins-page-version-menu .ant-select-item-option-selected .ant-select-item-option-state {
+  .plugins-page-version-menu .plugins-page-version-option[aria-selected="true"] .plugins-page-version-check {
     color: inherit;
   }
   .plugins-page-panel[data-plugin-tab="market"] .community-market-card {

@@ -93,8 +93,7 @@ export function applyMhsPresentation({ css, pages, siteOrigin, workbenchOrigin }
           const compact = line.textContent
             .replace(' MHS + MOS ', 'MHS+MOS')
             .replace('双 Loop RSI ', '双LoopRSI')
-            .replace(' AGH Agent Loop', 'AGHAgent Loop')
-            .replace(' Agent ', 'Agent')
+            .replace(/(?<!AGH) Agent /, 'Agent')
           if (line.textContent !== compact) line.textContent = compact
         }
       }
@@ -121,6 +120,18 @@ export function applyMhsPresentation({ css, pages, siteOrigin, workbenchOrigin }
     })
   }
 
+  window.addEventListener('message', (event) => {
+    if (
+      event.source !== window.parent ||
+      event.origin !== workbenchOrigin ||
+      event.data?.type !== 'agh:mhs-colors'
+    )
+      return
+    for (const [name, value] of Object.entries(event.data.colors ?? {})) {
+      if (/^--agnes-[a-z-]+$/.test(name) && typeof value === 'string' && CSS.supports('color', value))
+        document.documentElement.style.setProperty(name, value)
+    }
+  })
   apply()
   function reveal() {
     window.parent.postMessage('agh:mhs-presentation-ready', workbenchOrigin)

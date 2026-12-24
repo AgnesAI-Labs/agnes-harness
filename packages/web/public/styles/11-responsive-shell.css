@@ -25,6 +25,11 @@
       pointer-events: none;
     }
 
+    &:not(.sidebar-collapsed) > #app-root > #main-content {
+      box-shadow: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) 0
+        var(--agnes-bg-app-content);
+    }
+
     & > #app-root > #main-content {
       grid-area: 1 / 2;
       will-change: translate;

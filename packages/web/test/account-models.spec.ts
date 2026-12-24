@@ -100,7 +100,11 @@ test('keeps the default model actions visible and uses standard settings buttons
   await openAccountSettings(page, null)
   const summaryAction = page.getByTestId('accounts-primary-summary-action')
   const rowAction = page.getByTestId('account-make-default-work')
-  for (const [width, targetHeight] of [[1080, 26], [820, 32], [375, 44]] as const) {
+  for (const [width, targetHeight] of [
+    [1080, 26],
+    [820, 32],
+    [375, 44],
+  ] as const) {
     await page.setViewportSize({ width, height: 740 })
     for (const action of [summaryAction, rowAction]) {
       await action.scrollIntoViewIfNeeded()
@@ -132,7 +136,9 @@ test('keeps the default model actions visible and uses standard settings buttons
   await expect(rowAction).toHaveCount(0)
 })
 
-test('uses compact buttons and centers the loading indicator in the standalone account dialog', async ({ page }) => {
+test('uses compact buttons and centers the loading indicator in the standalone account dialog', async ({
+  page,
+}) => {
   await openAccountSettings(page, 'work', true)
   await page.setViewportSize({ width: 375, height: 740 })
   const retry = page.locator('#account-dialog #config-retry')

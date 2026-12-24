@@ -12,6 +12,12 @@
      @layer skin overrides always take precedence without !important.
      ═══════════════════════════════════════════════════════════════════════ */
   :root {
+    --agnes-mhs-navigation: #424656;
+    --agnes-mhs-outline: #e2e4ed;
+    --agnes-mhs-control-icon: #686f84;
+    --agnes-mhs-indicator: #000;
+    --agnes-color-accent-dark-surface: #252e49;
+    --agnes-color-accent-dark-content: #b4c4ff;
     /* Shared dialog chrome: native settings and React dialogs use the same edge inset. */
     --agh-dialog-inset: var(--s20, 20px);
     --settings-gutter: var(--agh-dialog-inset);
@@ -170,6 +176,10 @@
   }
 
   .dark {
+    --agnes-mhs-navigation: var(--agnes-text-secondary);
+    --agnes-mhs-outline: var(--agnes-line-primary);
+    --agnes-mhs-control-icon: var(--agnes-icon-secondary);
+    --agnes-mhs-indicator: var(--agnes-text-primary);
     /* Graphite Dark (Default) — obsidian stone surfaces, Agnes blue emphasis */
     --agnes-color-brand-blue-400: #6983fc;
     --agnes-brand-mark: var(--agnes-color-brand-blue-400);
@@ -182,7 +192,7 @@
     --agnes-composer-flow-sky: var(--agnes-brand-flow-sky);
     --agnes-brand-primary: var(--agnes-color-brand-blue-400);
     --agnes-brand-focus-ring: var(--agnes-brand-primary);
-    --agnes-brand-emphasis-soft: #252e49;
+    --agnes-brand-emphasis-soft: var(--agnes-color-accent-dark-surface);
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 26%, transparent);
 
     /* Typography */
@@ -191,7 +201,7 @@
     --agnes-text-tertiary: #9da39a;
     --agnes-text-disabled: var(--agnes-text-tertiary);
     --agnes-text-inverse: #202524;
-    --agnes-text-emphasis: #b4c4ff;
+    --agnes-text-emphasis: var(--agnes-color-accent-dark-content);
     --agnes-icon-secondary: var(--agnes-text-secondary);
 
     /* Surfaces */

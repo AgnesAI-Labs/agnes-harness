@@ -36,7 +36,10 @@
     top: var(--agh-desktop-caption-inset);
   }
 
-  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):has(> #agh-desktop-chrome:not([hidden])) {
+  html[data-agh-desktop-chrome="mac"]
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):has(
+      > #agh-desktop-chrome:not([hidden])
+    ) {
     &:not([data-agh-active-backend="cloud"]):has(> #app-root > #main-content) {
       /* Extend the sheet only; keep its controls below the reserved inset. */
       & > #app-root > #main-content {
@@ -108,7 +111,8 @@
     padding-top: calc(2 * var(--agh-mac-caption-center) - var(--agh-mac-caption-height));
   }
 
-  html[data-agh-desktop-chrome="mac"] body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])) {
+  html[data-agh-desktop-chrome="mac"]
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])) {
     --agh-desktop-sidebar-width: var(--agh-desktop-sidebar-width-initial);
 
     & > #app-root > :is(#main-content, .backend-cloud-stage) {
@@ -126,10 +130,6 @@
     }
 
     &[data-sidebar-motion] {
-      &:not(.sidebar-collapsed) > #app-root > #main-content {
-        box-shadow: var(--agh-desktop-sidebar-width) 0 var(--agnes-bg-app-content);
-      }
-
       &.sidebar-collapsed > #app-root > .sidebar {
         margin-top: calc(-1 * var(--agh-desktop-caption-inset));
         padding-top: calc(var(--s20) + var(--agh-mac-docked-caption-inset));
@@ -166,9 +166,9 @@
   }
 
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])).sidebar-collapsed:not([data-agh-active-backend="cloud"]):has(
-      > #agh-desktop-chrome:not([hidden])
-    ):has(> #app-root > #main-content) {
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])).sidebar-collapsed:not(
+      [data-agh-active-backend="cloud"]
+    ):has(> #agh-desktop-chrome:not([hidden])):has(> #app-root > #main-content) {
     --agh-mac-sidebar-toggle-left: 5.5rem;
     & > #agh-desktop-chrome .agh-desktop-history {
       display: none;
@@ -217,9 +217,9 @@
   }
 
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):has(> #agh-desktop-chrome:not([hidden])):has(
-      > #app-root > .sidebar
-    ) {
+    body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):has(
+      > #agh-desktop-chrome:not([hidden])
+    ):has(> #app-root > .sidebar) {
     --agh-desktop-caption-inset: var(--agh-mac-docked-caption-inset);
 
     & > #app-root > .sidebar {
@@ -267,11 +267,13 @@
     }
   }
 
-  html[data-agh-desktop-chrome] #main-content[data-home-page="mhs"] .mhs-embed-page:has(
-    > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]:not([data-agh-mhs-ready])
-  ) {
+  html[data-agh-desktop-chrome]
+    #main-content[data-home-page="mhs"]
+    .mhs-embed-page:has(
+      > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]:not([data-agh-mhs-ready])
+    ) {
     position: relative;
-    background: #f7f7f5;
+    background: var(--agnes-bg-app-content);
 
     & > iframe {
       visibility: hidden;
@@ -286,9 +288,11 @@
       margin: auto;
       translate: 0 -10px;
       border-radius: 50%;
-      color: #686f84;
+      color: var(--agnes-text-secondary);
       background: currentColor;
-      box-shadow: -10px 0 currentColor, 10px 0 currentColor;
+      box-shadow:
+        -10px 0 currentColor,
+        10px 0 currentColor;
       opacity: 0.65;
       pointer-events: none;
 
@@ -304,7 +308,7 @@
       display: grid;
       place-items: center;
       padding-block-start: 22px;
-      color: #6b7280;
+      color: var(--agnes-text-secondary);
       font-size: 12px;
       line-height: 1.5;
       pointer-events: none;
@@ -316,14 +320,16 @@
   }
 
   @keyframes agh-mhs-loading-pulse {
-    50% { opacity: 0.3; }
+    50% {
+      opacity: 0.3;
+    }
   }
 
   /* Align the MHS site's 56px navigation row with the docked sidebar controls. */
   html[data-agh-desktop-chrome="mac"]:not(:has(:fullscreen))
-  body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):not([data-agh-active-backend="cloud"]):has(
-    > #agh-desktop-chrome:not([hidden])
-  ):has(
+  body[data-agnes-region="app"]:where(:not([data-sidebar-layout="drawer"])):not(.sidebar-collapsed):not(
+    [data-agh-active-backend="cloud"]
+  ):has(> #agh-desktop-chrome:not([hidden])):has(
     > #app-root
       > #main-content[data-home-page="mhs"]
       iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]

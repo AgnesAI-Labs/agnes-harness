@@ -117,8 +117,12 @@ function MarketCard({
             <TextSelect<string>
               data-testid="plugin-version-picker"
               className="plugins-page-version-chip"
-              classNames={{ popup: { root: 'plugins-page-version-menu' } }}
-              menuItemSelectedIcon={<Icon name="check" size={20} />}
+              classNames={{
+                root: 'plugins-page-version-control',
+                suffix: 'plugins-page-version-suffix',
+                popup: { root: 'plugins-page-version-menu', listItem: 'plugins-page-version-option' },
+              }}
+              menuItemSelectedIcon={<Icon name="check" size={20} className="plugins-page-version-check" />}
               variant="borderless"
               size="small"
               aria-label={listText('row.version')}

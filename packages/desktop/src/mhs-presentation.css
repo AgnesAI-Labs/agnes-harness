@@ -6,16 +6,17 @@
 @layer app {
   /* global.css */
   html[data-agh-mhs-desktop] {
-    --agnes-color-wash: #f1f1f2 !important;
-    --agnes-color-selected: #fafafa;
-    --agnes-icon-muted: #686f84;
-    --agnes-color-line: #e2e4ed !important;
-    --agnes-color-ink: #191c1d !important;
-    --agnes-text-primary: var(--agnes-color-ink) !important;
-    --agnes-text-body: #6b7280 !important;
-    --agnes-text-muted: var(--agnes-text-body) !important;
+    --agnes-color-wash: var(--agnes-bg-subtle);
+    --agnes-color-selected: var(--agnes-bg-page);
+    --agnes-icon-muted: var(--agnes-mhs-control-icon);
+    --agnes-color-line: var(--agnes-mhs-outline);
+    --agnes-color-ink: var(--agnes-text-primary);
+    --agnes-color-surface: var(--agnes-bg-surface);
+    --agnes-color-hover: var(--agnes-text-secondary);
+    --agnes-text-body: var(--agnes-text-secondary);
+    --agnes-text-muted: var(--agnes-text-body);
     --agnes-radius-control: 12px;
-    --agnes-font-display: var(--agnes-font-sans) !important;
+    --agnes-font-display: var(--agnes-font-sans);
     --agnes-font-sans:
       "PingFang SC", "Inter", "Noto Sans SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif !important;
     --agnes-font-heading: -apple-system, "SF Pro", var(--agnes-font-sans);
@@ -68,7 +69,7 @@
     font-weight: 400 !important;
     line-height: 20px !important;
   }
-  html[data-agh-mhs-desktop] .button--motion {
+  html[data-agh-mhs-desktop] :is(.button--motion, .case-playback-toggle) {
     flex: none !important;
     width: 27px !important;
     height: 27px !important;
@@ -77,17 +78,20 @@
     border: 0 !important;
     border-radius: 8px !important;
     background: var(--agnes-color-wash) !important;
-    color: var(--agnes-icon-muted) !important;
+    color: var(--agnes-mhs-control-icon) !important;
+    --play-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 3.6a1 1 0 0 1 1.5-.87l6.7 4.4a1 1 0 0 1 0 1.74l-6.7 4.4A1 1 0 0 1 4 12.4z' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --pause-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.5 3.5v9m5-9v9' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+    font-size: 0 !important;
   }
-  html[data-agh-mhs-desktop] .button--motion:hover {
+  html[data-agh-mhs-desktop] :is(.button--motion, .case-playback-toggle):hover {
     background: var(--agnes-color-line) !important;
   }
 
   /* SiteHeader.astro */
   html[data-agh-mhs-desktop] .hero-header {
-    --header-nav-text: #424656;
-    --header-control: #f1f1f2;
-    --header-selected: #fafafa;
+    --header-nav-text: var(--agnes-mhs-navigation);
+    --header-control: var(--agnes-bg-subtle);
+    --header-selected: var(--agnes-bg-page);
     --header-group-gap: 20px;
     --header-font: "PingFang SC", var(--agnes-font-sans);
     gap: var(--agnes-space-8) var(--header-group-gap) !important;
@@ -124,7 +128,7 @@
   }
   html[data-agh-mhs-desktop] .hero-header .chapter-indicator {
     bottom: 0 !important;
-    background: #000 !important;
+    background: var(--agnes-mhs-indicator) !important;
   }
   html[data-agh-mhs-desktop] .hero-header .header-actions {
     display: flex !important;
@@ -137,8 +141,6 @@
     min-height: 32px !important;
     border-radius: 12px !important;
     background: var(--header-control) !important;
-  }
-  html[data-agh-mhs-desktop] .hero-header .header-launch {
     gap: var(--agnes-space-8) !important;
     padding: 4px var(--agnes-space-12) !important;
     color: var(--agnes-text-primary) !important;
@@ -195,7 +197,10 @@
     min-height: 32px !important;
     padding: 2px !important;
     border-radius: var(--agnes-radius-control) !important;
-    background: #f1f1f2 !important;
+    background: var(--agnes-bg-subtle) !important;
+    gap: 0 !important;
+    align-items: center !important;
+    flex: none !important;
   }
   html[data-agh-mhs-desktop] .language-links a {
     justify-content: center !important;
@@ -208,9 +213,10 @@
     white-space: nowrap !important;
   }
   html[data-agh-mhs-desktop] .language-links a[aria-current="page"] {
-    background: #fafafa !important;
+    background: var(--agnes-bg-page) !important;
     color: var(--agnes-text-primary) !important;
     font-weight: 500 !important;
+    text-decoration: none !important;
   }
   html[data-agh-mhs-desktop] .language-links a:hover:not([aria-current="page"]) {
     text-decoration: underline !important;
@@ -218,8 +224,8 @@
 
   /* Hero.astro */
   html[data-agh-mhs-desktop] .hero-copy {
-    --hero-copy-ink: #191c1d;
-    --hero-copy-muted: #6b7280;
+    --hero-copy-ink: var(--agnes-text-primary);
+    --hero-copy-muted: var(--agnes-text-secondary);
     --hero-copy-font: "PingFang SC", var(--agnes-font-sans);
     width: min(822px, calc(100% - 48px)) !important;
     font-family: var(--hero-copy-font) !important;
@@ -246,6 +252,8 @@
   }
   html[data-agh-mhs-desktop] .hero-action {
     margin: 40px auto 0 !important;
+    width: auto !important;
+    height: auto !important;
   }
   html[data-agh-mhs-desktop] .hero-action .button {
     gap: var(--agnes-space-8) !important;
@@ -257,6 +265,8 @@
     font-size: 13px !important;
     font-weight: 400 !important;
     line-height: 20px !important;
+    width: auto !important;
+    height: auto !important;
   }
   html[data-agh-mhs-desktop] .hero-action .button:hover {
     background: var(--agnes-color-hover) !important;
@@ -264,6 +274,7 @@
   html[data-agh-mhs-desktop] .motion-toggle {
     right: 28px !important;
     bottom: calc(var(--agnes-space-48) + (36px - 27px) / 2) !important;
+    min-width: 0 !important;
   }
   html[data-agh-mhs-desktop] .hero-concepts {
     display: flex !important;
@@ -272,7 +283,7 @@
     font-family: "PingFang SC", var(--agnes-font-sans) !important;
     font-size: 12px !important;
     line-height: 1.5 !important;
-    color: #191c1d !important;
+    color: var(--agnes-text-primary) !important;
   }
   html[data-agh-mhs-desktop] .hero-concepts li {
     display: inline-flex !important;
@@ -282,12 +293,12 @@
     min-width: 114px !important;
     min-height: 36px !important;
     padding-inline: var(--agnes-space-12) !important;
-    border: 1px solid #e2e4ed !important;
+    border: 1px solid var(--agnes-mhs-outline) !important;
     border-radius: 999px !important;
   }
   html[data-agh-mhs-desktop] .hero-concepts svg {
     flex: none !important;
-    color: #686f84 !important;
+    color: var(--agnes-mhs-control-icon) !important;
   }
   @media (min-width: 481px) {
     html[data-agh-mhs-desktop]:lang(zh) #hero h1 {
@@ -405,7 +416,7 @@
   }
   html[data-agh-mhs-desktop] .site-footer .footer-topic-links a {
     min-height: 32px !important;
-    color: #424656 !important;
+    color: var(--agnes-mhs-navigation) !important;
     font-size: 13px !important;
     text-decoration: none !important;
   }
@@ -439,6 +450,8 @@
   /* CaseSection.astro */
   html[data-agh-mhs-desktop] #scenario .case-goal {
     border-radius: var(--agnes-radius-card) !important;
+    padding: var(--agnes-space-16) !important;
+    gap: var(--agnes-space-12) var(--agnes-space-20) !important;
   }
   html[data-agh-mhs-desktop] #scenario :is(.case-goal-label, .case-disclosure) {
     font-size: var(--agnes-caption-size) !important;
@@ -622,8 +635,8 @@
 
   /* Embedded content follows the desktop UI type and spacing scale. */
   html[data-agh-mhs-desktop]:not([data-site-page="home"]) {
-    --agnes-radius-card: 12px !important;
-    --agnes-text-heading-muted: var(--agnes-text-body) !important;
+    --agnes-radius-card: 12px;
+    --agnes-text-heading-muted: var(--agnes-text-body);
   }
 
   html[data-agh-mhs-desktop]:not([data-site-page="home"]) main {
@@ -684,11 +697,6 @@
 
   html[data-agh-mhs-desktop] .guide-section :is(.onboarding-step, .responsibility) {
     padding-block-end: var(--agnes-space-16) !important;
-  }
-
-  html[data-agh-mhs-desktop] #scenario .case-goal {
-    padding: var(--agnes-space-16) !important;
-    gap: var(--agnes-space-12) var(--agnes-space-20) !important;
   }
 
   html[data-agh-mhs-desktop] .case-demo .case-map-heading {
@@ -776,59 +784,16 @@
   /* Reset declarations still present in the deployed styles and style the added icons. */
   html[data-agh-mhs-desktop] .header-launch .agh-mhs-icon {
     flex: none;
-    color: #676d83;
-  }
-
-  html[data-agh-mhs-desktop] .language-links {
-    gap: 0 !important;
-    align-items: center !important;
-    flex: none !important;
-  }
-
-  html[data-agh-mhs-desktop] .language-links a[aria-current="page"] {
-    text-decoration: none !important;
-  }
-
-  html[data-agh-mhs-desktop] .hero-action {
-    width: auto !important;
-    height: auto !important;
+    color: var(--agnes-icon-secondary);
   }
 
   html[data-agh-mhs-desktop] .hero-action::before {
     display: none !important;
   }
 
-  html[data-agh-mhs-desktop] .hero-action .button {
-    width: auto !important;
-    height: auto !important;
-  }
-
-  html[data-agh-mhs-desktop] .motion-toggle {
-    min-width: 0 !important;
-  }
-
-  html[data-agh-mhs-desktop] :is(.button--motion, .case-playback-toggle) {
-    --play-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 3.6a1 1 0 0 1 1.5-.87l6.7 4.4a1 1 0 0 1 0 1.74l-6.7 4.4A1 1 0 0 1 4 12.4z' fill='none' stroke='black' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E");
-    --pause-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.5 3.5v9m5-9v9' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
-    font-size: 0 !important;
-  }
-
   html[data-agh-mhs-desktop] .case-playback-toggle {
     position: relative;
-    flex: none !important;
-    width: 27px !important;
-    height: 27px !important;
     min-width: 0 !important;
-    min-height: 0 !important;
-    padding: 0 !important;
-    border: 0 !important;
-    border-radius: 8px !important;
-    background: var(--agnes-color-wash) !important;
-    color: var(--agnes-icon-muted) !important;
-  }
-
-  html[data-agh-mhs-desktop] .case-playback-toggle:hover {
-    background: var(--agnes-color-line) !important;
   }
 
   html[data-agh-mhs-desktop] .case-playback-toggle :is(svg, .case-playback-label) {

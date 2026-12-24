@@ -18,6 +18,16 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
+it('keeps the default width when reading the sidebar preference throws', async () => {
+  const { restoreNavigationWidth } = await import('../src/navigation-resize.js')
+  restoreNavigationWidth(document.documentElement, {
+    getItem() {
+      throw new Error('storage blocked')
+    },
+  })
+  expect(document.documentElement.style.getPropertyValue('--agh-desktop-sidebar-width-saved')).toBe('')
+})
+
 it.each([
   [null, ''],
   ['invalid', ''],

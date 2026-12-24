@@ -1,10 +1,10 @@
-@layer app {
-  @property --composer-flow-angle {
-    syntax: "<angle>";
-    inherits: false;
-    initial-value: 0deg;
-  }
+@property --composer-flow-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
 
+@layer app {
   /* Conversation stream on Ant Design X. The components bring structure and state glyphs; these
    rules place them in the AGH layout and map their surfaces to the theme tokens. */
 

@@ -24,7 +24,6 @@ export function installMhsPresentation(contents, workbenchOrigin) {
     if (
       parent?.origin !== workbenchOrigin ||
       parent.pathname !== '/' ||
-      parent.searchParams.get('page') !== 'mhs' ||
       frame.name !== frameName ||
       frame.origin !== siteOrigin ||
       target?.origin !== siteOrigin ||

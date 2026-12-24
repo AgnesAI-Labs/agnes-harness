@@ -468,8 +468,16 @@ test('shares sidebar motion and drawer behavior across browser and desktop windo
   expect(await sheet.boundingBox()).toEqual({ x: 0, y: 0, width: 1280, height: 800 })
   await expect(sheet).toHaveCSS('border-radius', '0px')
   await expect(toggle).toBeFocused()
+  await pauseToggle()
+  await expect(sheet).toHaveCSS('box-shadow', /296px 0px/)
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.constructor === Animation) animation.finish()
+    }
+  })
+  await expect(body).not.toHaveAttribute('data-sidebar-motion', '')
+  await expect(sheet).toHaveCSS('box-shadow', 'none')
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await toggle.click()
   await expect(sidebar).toBeVisible()
   await page.locator('#sidebar-close').click()
 

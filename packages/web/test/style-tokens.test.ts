@@ -276,6 +276,9 @@ const MASK_PROPERTIES = new Set(['mask', '-webkit-mask'])
  * 新增使用点必须同步改这里——这份摩擦是刻意的。
  */
 const DYNAMIC_CUSTOM_PROPERTIES = new Set([
+  '--agh-desktop-sidebar-width', // navigation-resize.ts writes the live width; CSS falls back to the initial clamp.
+  '--composer-flow-angle', // Registered with @property and animated by the composer border keyframes.
+  '--flow-period', // Local gradient period measured in container units on the composer pseudo-element.
   // Measured native-sidebar width, set by backends/workbench.tsx on the iframe stage.
   '--backend-sidebar-right',
   '--agh-scroll-tab-index', // scroll-tabs.tsx positions the indicator by the selected tab's index.
@@ -527,7 +530,8 @@ describe('style.css token 门禁', () => {
 
   it('keeps dark selected skill names readable in every palette', () => {
     const selectedName = rules.find(
-      (rule) => rule.selector === '.dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name',
+      (rule) =>
+        rule.selector === '.dark .skill-popup [role="option"][aria-selected="true"] .skill-option-name',
     )
     expect(selectedName).toBeDefined()
     const foreground = declarationsOf(selectedName!).find((rule) => rule.property === 'color')?.value
@@ -581,7 +585,11 @@ describe('style.css token 门禁', () => {
 
   it('每个语义 token 都有消费点（没有空转词汇）', () => {
     const referenced = new Set<string>()
-    const source = rules.map((rule) => rule.body).join('\n')
+    // The desktop preload forwards workbench colors to the isolated MHS document.
+    const mhs = stripComments(
+      readFileSync(resolve(packageDirectory, '../desktop/src/mhs-presentation.css'), 'utf8'),
+    )
+    const source = [...rules.map((rule) => rule.body), mhs].join('\n')
     for (const match of source.matchAll(/var\((--[a-z0-9-]+)/g)) {
       const name = match[1]
       if (name) referenced.add(name)

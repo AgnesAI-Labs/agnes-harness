@@ -281,7 +281,7 @@
     --agnes-brand-primary: var(--agnes-color-brand-blue-400);
     --agnes-brand-mark: var(--agnes-color-brand-blue-400);
     --agnes-brand-focus-ring: var(--agnes-color-brand-blue-400);
-    --agnes-brand-emphasis-soft: var(--agnes-color-blue-900);
+    --agnes-brand-emphasis-soft: var(--agnes-color-accent-dark-surface);
     --agnes-focus-ring-soft: color-mix(in srgb, var(--agnes-brand-focus-ring) 36%, transparent);
     --agnes-scrollbar-thumb: color-mix(in srgb, var(--agnes-text-tertiary) 75%, transparent);
 
@@ -292,7 +292,7 @@
     --agnes-text-disabled: var(--agnes-text-tertiary);
     /* 深色强调色是品牌蓝，其上的内容必须是近黑。 */
     --agnes-text-inverse: var(--agnes-color-indigo-950);
-    --agnes-text-emphasis: var(--agnes-color-blue-300);
+    --agnes-text-emphasis: var(--agnes-color-accent-dark-content);
 
     /* Icon —— 同浅色：只有 secondary 有非继承消费点（连接状态灯） */
     --agnes-icon-secondary: var(--agnes-text-secondary);

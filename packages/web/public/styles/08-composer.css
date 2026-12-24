@@ -1304,6 +1304,7 @@
     min-width: 40px;
     height: 40px;
     min-height: 40px;
+    border-radius: var(--s16);
     border-color: transparent;
     color: var(--agnes-text-inverse);
     background: var(--agnes-text-primary);
@@ -1313,6 +1314,9 @@
   }
   #send[data-mode="idle"]:not(:disabled) {
     background: var(--agnes-brand-primary);
+  }
+  #send[data-mode="idle"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--agnes-brand-primary) 88%, var(--agnes-text-primary));
   }
   #send:not([data-mode="idle"]):hover:not(:disabled) {
     border-color: transparent;
