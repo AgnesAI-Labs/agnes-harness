@@ -183,7 +183,7 @@ it('never reminds the model about repeating itself while it polls a running job,
   }
 })
 
-// Bench build only (`tools.eval_tweaks` container-limits, oom-notice), as the model receives them.
+// The container limits and the kill notice, as the model receives them.
 const LIMITS =
   'Container limits (cgroup): memory 2.0 GB, 1 CPU. free and nproc report the host (30.6 GB, 8 CPUs), not these limits.'
 

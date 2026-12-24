@@ -14,6 +14,7 @@ import { applyMinJobs } from './min/index.js'
 import { minTasksFor } from './min/tasks.js'
 import { containerLimitsLine, createOomNotice, withOomLines } from './oom-notice.js'
 import { PROTECT_HARNESS_PRELUDE } from './persistent-shell.js'
+import { startedAt } from './job-record.js'
 import { createPtyTools } from './pty-tools.js'
 import { type ShellJobs, type ShellJobView, standaloneShellJobs } from './registry.js'
 import { captured, capturedStream, commandOutput } from './shell.js'
@@ -47,11 +48,21 @@ function jobReceipt(
   }
 }
 
-/** Bench build only (`tools.eval_tweaks` compact-job-list): one line per job instead of raw JSON. */
-const compactLine = (view: ShellJobView) =>
-  `${view.id} ${view.status} exit=${view.code ?? '-'} ${view.command.replace(/\s+/g, ' ').slice(0, 80)}`
+/**
+ * A job as the model reads it in a list: id, kind, status, exit code, how long a running job has
+ * run, and the start of its command. A child agent is named by its task and keeps its own, finer
+ * status. A finished job carries no time: the registry keeps when a job started, not when it ended.
+ */
+export function jobLine(view: ShellJobView, startedAt: number | undefined, now: number): string {
+  const child = view.kind === 'child'
+  const status = (child && view.childStatus) || view.status
+  const time =
+    view.status === 'running' && startedAt !== undefined ? ` for ${runningFor(now - startedAt)}` : ''
+  const what = ((child && view.childLabel) || view.command).replace(/\s+/g, ' ').slice(0, 120)
+  return `${view.id} ${view.kind} ${status} exit=${view.code ?? '-'}${time} ${what}`
+}
 
-export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: boolean }> = {}) {
+export function createJobTools(jobs: ShellJobs) {
   const meta = {
     isReadOnly: true,
     isDestructive: false,
@@ -74,15 +85,12 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
       async execute(_args, ctx) {
         await jobs.syncChildren(ctx)
         const views = jobs.list(ctx)
-        // Bench build (`oom-notice`): a kill no result has reported yet goes after this one.
+        const now = Date.now()
+        // A kill at the container's memory limit that no result has reported yet goes after this one.
         return withOomLines(
           await guardedResult(
             ctx,
-            opts.compactList
-              ? views.map(compactLine).join('\n') || 'No jobs.'
-              : JSON.stringify(
-                  views.map(({ stdout, stderr, ...view }) => ({ ...view, ...jobReceipt(view) })),
-                ),
+            views.map((view) => jobLine(view, startedAt(view), now)).join('\n') || 'No jobs.',
             { jobs: views.map(jobReceipt) },
           ),
           [jobs.oom?.take()],
@@ -105,8 +113,8 @@ export function createJobTools(jobs: ShellJobs, opts: Readonly<{ compactList?: b
       async execute(args, ctx) {
         try {
           await jobs.syncChildren(ctx, undefined, args.jobId)
-          // Bench build (`oom-notice`): a wait ends a grace period after the kernel kills a process
-          // at the container's memory limit, with the job as it then is.
+          // A wait ends a grace period after the kernel kills a process at the container's memory
+          // limit, with the job as it then is.
           const watch = (args.waitMs ?? 0) > 0 ? jobs.oom?.watch() : undefined
           try {
             await jobs.wait(
@@ -214,7 +222,7 @@ export function jobHooks(
   opts: Readonly<{ leaveRunning?: boolean; limitsLine?: string | undefined }> = {},
 ) {
   const notices = new Map<string, string>()
-  // Bench build (`oom-notice`): the newest kill no tool result reported, kept so its text stays put.
+  // The newest kill at the memory limit that no tool result reported, kept so its text stays put.
   const oomNotices = new Map<string, string>()
   const listed = new Map<string, Set<string>>()
   const foreground = new Set<string>()
@@ -234,8 +242,8 @@ export function jobHooks(
           `Jobs completed: ${ended.map((job) => `${job.id}: ${job.status} (exit ${job.code})`).join(', ')}`,
         )
       const notice = notices.get(key)
-      // Bench build. `container-limits`: one line, the same on every request, so it is sent once.
-      // `oom-notice`: a kill that no tool result has reported reaches the model with this request.
+      // The container's limits: one line, the same on every request, so it is sent once. A kill at
+      // the memory limit that no tool result has reported reaches the model with this request.
       const killed = jobs.oom?.take()
       if (killed) oomNotices.set(key, killed)
       const oom = oomNotices.get(key)
@@ -311,24 +319,24 @@ export function createJobsExtension(
   jobs: ShellJobs,
   preset: Record<string, unknown> = {},
   taskLogRoot?: string,
-  /** Where the bench switches read the container's limits and the host's figures; tests replace it. */
+  /** Where the container's limits and the host's figures are read; tests replace it. */
   facts: Readonly<{
     memory?: () => ContainerMemory | undefined
     host?: () => Readonly<{ memoryBytes: number; cpus: number }>
   }> = {},
 ) {
   const tweaks = (preset.tools as { eval_tweaks?: readonly string[] } | undefined)?.eval_tweaks
-  const compactList = tweaks?.includes('compact-job-list') === true
   const leaveRunning = tweaks?.includes('leave-background-running') === true
-  // Bench build only. `oom-notice` and `container-limits` need a readable cgroup v2 memory limit and
-  // stay off without one; `protect-harness` is a line of shell that does nothing where it cannot.
-  const oomNotice = tweaks?.includes('oom-notice') === true
-  const containerLimits = tweaks?.includes('container-limits') === true
-  const memory = oomNotice || containerLimits ? (facts.memory ?? containerMemory)() : undefined
-  if (memory && oomNotice) jobs.oom = createOomNotice(memory)
-  if (tweaks?.includes('protect-harness') === true) jobs.prelude = PROTECT_HARNESS_PRELUDE
-  const limitsLine =
-    memory && containerLimits ? containerLimitsLine(memory, (facts.host ?? hostFigures)()) : undefined
+  // Where a cgroup v2 memory limit can be read, three things follow from it: the model is told the
+  // limits once, it is told when the kernel kills a process at the limit, and each command's shell
+  // is marked to be killed before the harness. Without a readable limit none of the three happens,
+  // so a machine with no limit keeps the kernel's own choice when all of its memory runs short.
+  const memory = (facts.memory ?? containerMemory)()
+  if (memory) {
+    jobs.oom = createOomNotice(memory)
+    jobs.prelude = PROTECT_HARNESS_PRELUDE
+  }
+  const limitsLine = memory ? containerLimitsLine(memory, (facts.host ?? hostFigures)()) : undefined
   // `minimal-harness`: the reference harness's `stop` and task reports replace the job tools.
   const minimal = tweaks?.includes('minimal-harness') === true
   // The host names where task output files live, so they sit with the session's other data.
@@ -337,7 +345,7 @@ export function createJobsExtension(
     inject: ['tools', 'hooks'],
     apply(plugin: Context) {
       if (minimal) return applyMinJobs(plugin, jobs)
-      const disposers = [...createJobTools(jobs, { compactList }), ...createPtyTools(jobs)].map((tool) =>
+      const disposers = [...createJobTools(jobs), ...createPtyTools(jobs)].map((tool) =>
         plugin.tools.register(tool),
       )
       const hooks = jobHooks(jobs, { leaveRunning, limitsLine })

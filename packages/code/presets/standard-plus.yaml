@@ -1,8 +1,7 @@
 # The recipe AGH runs the FrontierHarness Arena with: one unattended task inside a container.
 # No profile template offers it; a run names it in its own profile. bench/README.md says what each
-# switch does, which calls are refused and where the two added prompt texts come from. The numbers
-# measured so far belong to fh-std-l2-dc2 of bench/fh-eval, which this recipe equals except for
-# background_requests; packages/host/test/preset-permission.test.ts holds the two together.
+# of the five switches does, which calls are refused and where the added prompt text comes from.
+# packages/host/test/preset-permission.test.ts states every field in which it differs from standard.
 name: standard-plus
 extends: standard
 budget:
@@ -15,17 +14,9 @@ tools:
   allow: [shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill]
   eval_tweaks:
     - closed-book
-    - compact-job-list
     - leave-background-running
     - no-untrusted-envelope
-    - oom-notice
-    - protect-harness
-    - container-limits
-    - engine-reply-rerun
-    - burst-images
     - plain-shell-args
-    - engine-probe-ok
     - spec-fidelity-2
-    - delivery-check-2
 subagent:
   max_depth: 0

@@ -3,7 +3,7 @@ import type { ContainerMemory } from '../src/container-memory.js'
 import { containerLimitsLine, createOomNotice, withOomLines } from '../src/oom-notice.js'
 import { oneShotScript, PersistentShell } from '../src/persistent-shell.js'
 
-// Bench build only (`tools.eval_tweaks` oom-notice, container-limits): what the model is told when
+// What the model is told when
 // the kernel kills a process at the container's memory limit, and when a wait is cut short.
 
 const GB = 2 ** 30

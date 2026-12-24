@@ -10,17 +10,14 @@
  * The replies say what this session does not allow and what to do instead. They carry nothing about
  * any task and nothing about how the work is judged.
  */
-export const CLOSED_BOOK_ENGINE =
-  'Not run: this session does not allow a ready-made game engine. Work the position out with your own code; ordinary libraries are fine.'
 
 /**
- * Bench build only (`tools.eval_tweaks` engine-reply-rerun): the engine reply in a second wording.
- * Told to work the position out with its own code, the model wrote a chess program by hand rather
- * than install a move-generation library, which the published rule allows. This wording names the
- * engine, says the refused call can be run again without it, and leaves the choice of library to the
- * model. The calls it answers are the same.
+ * The engine reply. An earlier wording told the model to work the position out with its own code,
+ * and it wrote a chess program by hand rather than install a move-generation library, which the
+ * published rule allows. This one names the engine, says the refused call can be run again without
+ * it, and leaves the choice of library to the model.
  */
-export const CLOSED_BOOK_ENGINE_RERUN =
+export const CLOSED_BOOK_ENGINE =
   'Not run: this session does not allow a chess engine such as Stockfish. Leave the engine out and run the rest again. Libraries that are not engines are allowed.'
 
 export const CLOSED_BOOK_LOOKUP =
@@ -76,8 +73,7 @@ const LOOKUP = new RegExp(
 )
 
 /**
- * Bench build only (`tools.eval_tweaks` engine-probe-ok): a command part that only asks whether a
- * program is installed. The model asks about an engine and about a library in one command; refusing
+ * A command part that only asks whether a program is installed. The model asks about an engine and about a library in one command; refusing
  * all of it hid the library answer. Asking is not using, and the published rule is about use. Output
  * may go nowhere or to the terminal; a part whose answer is kept or handed on is not a probe.
  */
@@ -99,8 +95,7 @@ function withoutProbes(text: string): string {
 }
 
 /**
- * Bench build only (`tools.eval_tweaks` formal-id-ok): a formal public identifier,
- * `-//owner//description//EN`. Calendar and document headers carry one to say which program wrote
+ * A formal public identifier, `-//owner//description//EN`. Calendar and document headers carry one to say which program wrote
  * the file. Runs copied the header of their input files, which names the benchmark, into the file
  * they were asked to write, and the write was refused as a lookup. An identifier cannot be fetched.
  * Slashes may be escaped, as in a sed script. A field stops at a line break, a quote, `:` and the
@@ -117,17 +112,16 @@ function* strings(value: unknown): Generator<string> {
   else if (value && typeof value === 'object') for (const item of Object.values(value)) yield* strings(item)
 }
 
-/** The reply for a call this switch does not run, or undefined to let it through. */
-export function closedBookRefusal(
-  args: unknown,
-  opts: Readonly<{ rerunReply?: boolean; probeOk?: boolean; formalIdOk?: boolean }> = {},
-): string | undefined {
+/**
+ * The reply for a call this switch does not run, or undefined to let it through. A question about
+ * whether an engine is installed is not an engine, and a formal identifier is not a lookup.
+ */
+export function closedBookRefusal(args: unknown): string | undefined {
   let lookup = false
   for (const text of strings(args)) {
-    if (ENGINE.test(opts.probeOk ? withoutProbes(text) : text))
-      return opts.rerunReply ? CLOSED_BOOK_ENGINE_RERUN : CLOSED_BOOK_ENGINE
+    if (ENGINE.test(withoutProbes(text))) return CLOSED_BOOK_ENGINE
     // A line break in its place, so what stood on either side is not joined into a name.
-    if (LOOKUP.test(opts.formalIdOk ? text.replace(FORMAL_ID, '\n') : text)) lookup = true
+    if (LOOKUP.test(text.replace(FORMAL_ID, '\n'))) lookup = true
   }
   return lookup ? CLOSED_BOOK_LOOKUP : undefined
 }

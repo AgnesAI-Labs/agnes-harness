@@ -5,7 +5,8 @@ import type { HookContext, ServiceContext, ToolResult } from '@agnes/extension-a
 import { validateMethod } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
 import { fakeToolContext } from '../../../testkit/tool-context.js'
-import { createJobTools, jobHooks } from '../src/index.js'
+import type { ShellJobView } from '../src/child-jobs.js'
+import { createJobTools, jobHooks, jobLine } from '../src/index.js'
 import { createPtyTools } from '../src/pty-tools.js'
 import { SHELL_IDLE_MS, ShellJobs, TERMINAL_IDLE_MS } from '../src/registry.js'
 import { createJobsServices } from '../src/services.js'
@@ -621,26 +622,110 @@ it('runs a model command with its input at /dev/null, so a prompt fails instead 
   }
 })
 
-// FrontierHarness bench build: job_list returned raw JSON with session ids, pids and progress
-// samples (11 KB median). compact-job-list gives one line per job; structured stays the same.
-it('lists one line per job when the bench compact-job-list switch is on', async () => {
+// job_list used to return the registry's JSON with session ids, pids and progress samples (11 KB
+// median in one batch of runs). The model reads one line per job; the structured result is unchanged.
+it('lists one line per job, with its kind and how long a running one has run', async () => {
   const jobs = new ShellJobs(),
-    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'compact' })
+    tool = fakeToolContext({ cwd: resolve('/work/proj'), sessionKey: 'lines' })
   fakeProcesses(tool)
   const text = (result: ToolResult) => (result.content[0] as { text: string }).text
-  const [compact] = createJobTools(jobs, { compactList: true })
-  const [full] = createJobTools(jobs)
+  const [list] = createJobTools(jobs)
   try {
-    expect(text(await compact!.execute({}, tool))).toBe('No jobs.')
+    expect(text(await list!.execute({}, tool))).toBe('No jobs.')
+    expect((await list!.execute({}, tool)).structured).toEqual({ jobs: [] })
     const server = await jobs.start('python3 -m http.server 8080', tool.cwd, tool)
-    expect(text(await compact!.execute({}, tool))).toBe(
-      `${server.id} running exit=- python3 -m http.server 8080`,
+    const listed = await list!.execute({}, tool)
+    expect(text(listed)).toMatch(
+      new RegExp(`^${server.id} shell running exit=- for 0m0\\ds python3 -m http\\.server 8080$`),
     )
-    expect((await compact!.execute({}, tool)).structured).toEqual((await full!.execute({}, tool)).structured)
-    expect(text(await full!.execute({}, tool)).startsWith('[')).toBe(true)
+    expect(listed.structured).toEqual({
+      jobs: [
+        expect.objectContaining({
+          jobId: server.id,
+          status: 'running',
+          terminalStatus: null,
+          workerAlive: true,
+        }),
+      ],
+    })
+    expect(text(listed)).not.toMatch(/pid|ownerSessionId|progressSamples|\{/)
   } finally {
     await jobs.dispose()
   }
+})
+
+it('writes each kind of job on its own line', () => {
+  const view = (over: Partial<ShellJobView>): ShellJobView => ({
+    id: 'job-1',
+    owner: 'agent',
+    ownerSessionId: 's',
+    kind: 'shell',
+    command: 'make test',
+    cwd: '/w',
+    status: 'completed',
+    code: 0,
+    stdout: '',
+    stderr: '',
+    truncated: false,
+    ...over,
+  })
+  const now = 1_000_000
+  const started = now - 260_000
+  // A finished job has no time: the registry keeps when it started, not when it ended.
+  expect(jobLine(view({}), started, now)).toBe('job-1 shell completed exit=0 make test')
+  expect(jobLine(view({ status: 'failed', code: 2 }), started, now)).toBe(
+    'job-1 shell failed exit=2 make test',
+  )
+  expect(jobLine(view({ status: 'killed', code: null }), started, now)).toBe(
+    'job-1 shell killed exit=- make test',
+  )
+  expect(jobLine(view({ status: 'running', code: null }), started, now)).toBe(
+    'job-1 shell running exit=- for 4m20s make test',
+  )
+  // A persistent shell's id is the sessionId a later shell call names to keep using it.
+  expect(
+    jobLine(
+      view({ id: 'sh-2', kind: 'shell-session', status: 'running', code: null, command: 'bash' }),
+      started,
+      now,
+    ),
+  ).toBe('sh-2 shell-session running exit=- for 4m20s bash')
+  expect(
+    jobLine(
+      view({ id: 'pty-3', kind: 'pty', status: 'running', code: null, command: 'python3' }),
+      started,
+      now,
+    ),
+  ).toBe('pty-3 pty running exit=- for 4m20s python3')
+  // A child agent is named by its task and keeps its own finer status.
+  expect(
+    jobLine(
+      view({
+        id: 'child:c1',
+        kind: 'child',
+        status: 'running',
+        code: null,
+        command: 'agent',
+        childLabel: 'review the  diff',
+        childStatus: 'idle',
+      }),
+      started,
+      now,
+    ),
+  ).toBe('child:c1 child idle exit=- for 4m20s review the diff')
+  expect(jobLine(view({ id: 'child:c2', kind: 'child', command: 'agent c2' }), started, now)).toBe(
+    'child:c2 child completed exit=0 agent c2',
+  )
+  // One line whatever the command holds, and no more than 120 characters of it.
+  const long = `echo ${'x'.repeat(200)}`
+  expect(jobLine(view({ command: 'a\n  b\tc' }), started, now)).toBe('job-1 shell completed exit=0 a b c')
+  expect(jobLine(view({ command: long }), started, now)).toBe(
+    `job-1 shell completed exit=0 ${long.slice(0, 120)}`,
+  )
+  // Without a known start the line says nothing about time.
+  expect(jobLine(view({ status: 'running', code: null }), undefined, now)).toBe(
+    'job-1 shell running exit=- make test',
+  )
 })
 
 // query-optimize: jobs an unattended run started kept running after its answer and slowed whatever

@@ -1,20 +1,20 @@
-# FrontierHarness presets (bench build only)
+# FrontierHarness preset (bench build only)
 
 AGH runs the FrontierHarness Arena with the shipped preset `standard-plus`
 (`packages/code/presets/standard-plus.yaml`). A run installs no extra package: its profile names the
 preset, `presets: { default: standard-plus, allowed: [standard-plus] }`. No profile template offers
 it, so a session gets it only when its own profile says so.
 
-`standard-plus` is `fh-std-l2-dc2` (described below) with one field added,
-`model.background_requests: off`: when a turn has ended, AGH makes neither the session title request
-nor the reply suggestion request. Nothing either of them returns is ever sent to the model, so the
-turn's own requests are the same.
+`standard-plus` is `standard` with the official run settings, ten tools, no subagents and five bench
+switches. It names no other switch, and no other shipped preset names any.
 
-The full rounds reported before `standard-plus` existed ran `fh-std-l2-dc2` at build `7a317804f`. Pass
-counts quoted below for a single text or preset name the preset they belong to. Two things the model
-reads changed after that build. The refusal replies used to quote the evaluation's rule, and now say
-only what the session does not allow and what to do instead. The note of the last 60 seconds used to go
-out with one request, and now stays in the later ones as well.
+Rounds measured before this build ran a preset with thirteen switches: `standard-plus` at build
+`d632c4e6f`, or its predecessor `fh-std-l2-dc2` at build `7a317804f` (that preset is in the history of
+this branch, not in its tree). Of the thirteen, six are now the build's own behaviour, the delivery
+check paragraph among them ([below](#what-the-build-does-without-a-switch)); two were fixes of the
+closed-book rule and are part of that switch; five remain. A third fix of that rule, for formal
+identifiers, was never part of a measured round and is part of the switch too. Pass counts of those
+rounds belong to those builds; a round of this build has to be run again.
 
 ## What `standard-plus` sets
 
@@ -22,18 +22,61 @@ Everything that differs from the shipped `standard` preset:
 
 - `budget.per_request_cap: null`: no credit limit on a turn (`standard`: 4000 credits).
 - `model.max_tokens: 131072` and `model.thinking.primary: max`: the official run settings.
-- `model.background_requests: off`.
+- `model.background_requests: off`: when a turn has ended, AGH makes neither the session title
+  request nor the reply suggestion request. Nothing either of them returns is ever sent to the model.
 - `tools.allow`: shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill.
 - `subagent.max_depth: 0`: no subagents.
-- `tools.eval_tweaks`: thirteen switches. Each is described with the preset that first used it, under
-  [The comparison presets](#the-comparison-presets).
-  - Refuse calls: `closed-book`, `engine-reply-rerun`, `engine-probe-ok`.
-  - Add text to the system prompt: `spec-fidelity-2`, `delivery-check-2`.
-  - Tell the model about the container: `container-limits`, `oom-notice`.
-  - Change how a tool result or a tool definition reads: `compact-job-list`, `no-untrusted-envelope`,
-    `plain-shell-args`.
-  - Change which images a request carries: `burst-images`.
-  - Change what happens to processes: `leave-background-running`, `protect-harness`.
+- `tools.eval_tweaks`, five switches:
+  - `closed-book`: calls that look the task up online or start a ready-made game engine are not run,
+    and `web_fetch` and `web_search` are not offered
+    ([What `standard-plus` refuses](#what-standard-plus-refuses)).
+  - `spec-fidelity-2`: one paragraph added to the system prompt after the working rules
+    (`packages/code/prompts/spec-fidelity-2.md`): carry over only the operations and constants the
+    request or the workspace files write; when a step is needed but not specified, do the plain
+    conversion the file format and the framework's default loader imply, say which one was used, and do
+    not fill the gap with a remembered convention or by which variant scores higher on a sample.
+  - `leave-background-running`: an unattended turn ends without the note about work still running,
+    and closing the session lets go of everything still running instead of stopping it, a process taken
+    out of the shell's job table with `disown` included. The shell result that started a background
+    process already names the job, or says that the process keeps running.
+  - `no-untrusted-envelope`: tool output is scrubbed as before but sent without the
+    `<untrusted id=...>` delimiters, which were about 70 tokens on every result; the system prompt still
+    describes those delimiters.
+  - `plain-shell-args`: the `shell` schema the model is shown has no `description` argument, a line
+    written for the person who approves a command; a call that still carries one is accepted as before.
+
+## What the build does without a switch
+
+These were switches in the builds named above. In this build they apply to every session that meets
+their condition, whatever the preset:
+
+- **The delivery check.** `standard` and `ptc` list the section `delivery-check`, so `claw` and
+  `standard-windows` have it too; `channel`, `minimal`, `minimal-code` and `minimal-rl` do not. It is
+  one paragraph after the working rules (`packages/code/prompts/delivery-check.md`): when the request
+  asks to create or change files, read it again before the final reply, compare each delivered file
+  character for character with the forms the request writes out literally, taken from the request and
+  not from a check written earlier, and use the written form even where another spelling behaves the
+  same. The opening clause, "When the request asks you to create or change files", is new in this
+  build; the rest is the wording the earlier rounds used.
+- **The job list.** `job_list` answers one line per job: id, kind (`shell`, `shell-session`, `pty`,
+  `child`), status, exit code, how long a running job has run, and the first 120 characters of its
+  command; `No jobs.` when there are none. A child agent is named by its task. The structured result is
+  unchanged.
+- **Container memory.** Where a cgroup v2 memory limit can be read, the model is told the memory and
+  CPU limits once with the first request, beside the host figures `free` and `nproc` print; it is told
+  once, as a fact, when the kernel kills a process at the limit (how many, when, the limit, and that
+  `free` shows the host), and a foreground command or a `job_output` wait that has not ended five
+  seconds after a kill is handed back as it is, still running; nothing is killed or retried. Each shell
+  a command runs in first raises its own `oom_score_adj` to 1000, so at the limit the kernel picks one
+  of the command's processes and not the harness. Without a readable limit none of this happens.
+- **Images.** A step that reads several images at once gets every one of them in the next request, up
+  to eight, and the newest eight when it read more; they stay until a later step reads another. Each
+  result has the same text and the images travel apart from the results, so a model that read four and
+  was sent three could not tell which one is missing. Images of other tools keep the window of the
+  newest three. The byte budget for one request's images is unchanged; the image, block and pixel
+  budgets are raised to eight images.
+- **The engine reply, engine questions and formal identifiers** are part of `closed-book`; see
+  [What `standard-plus` refuses](#what-standard-plus-refuses).
 
 ## What `standard-plus` refuses
 
@@ -69,164 +112,29 @@ What follows from that:
   `type`, `hash` or `command -v`. Other ways of asking, such as `pip show` or `ls` on its path, are
   refused.
 - File content counts too. Writing a file that holds a listed name is refused, whatever the purpose.
-
-## The comparison presets
-
-Bundle `@agnes-bench/fh-eval#fh` (`bench/fh-eval/package.json`) holds the presets that earlier rounds
-were measured with, so that those rounds can be repeated. It lives on the bench branch only and is
-not part of a release. A run copies that folder into the container the model works in, so the folder
-holds nothing but the package manifest.
-
-- `fh-std`: `standard` with the official run settings (output allowance 131072, thinking `max`) and
-  without the credit limit on a turn (`budget.per_request_cap: null`).
-- `fh-lean`: `fh-std` with ten task tools, its own system prompt (`fullOverride`), repeated-output
-  collapsing, no subagents, and the bench switches in `tools.eval_tweaks`.
-- `fh-lean-l9off`: `fh-lean` without `plain-turn-limits`, so the turn-limit note keeps its
-  finish-early advice. A comparison arm only.
-- `fh-std-p`, `fh-std-t`, `fh-std-r`, `fh-std-n`: comparison arms that each add one kind of
-  fh-lean change to `fh-std`: its system prompt, its tool list (with no subagents), its tool-output
-  changes (`collapse_repeated_output` and four switches), or its two note switches.
-- `fh-min`: the `minimal-code` preset with the official run settings and
-  `budget.per_request_cap: null`, and none of the bench switches.
-- `fh-lean-ap`: `fh-lean` without its system prompt and without `plain-turn-limits`, which is
-  `fh-std` with the ten task tools, no subagents, repeated-output collapsing and six switches.
-- `fh-std-dc`, `fh-std-w`, `fh-std-m`: Group A ablation arms on `fh-std`. `dc` adds the existing
-  `delivery-check` prompt section, `w` drops the 8 KiB chunking advice from the write and edit
-  descriptions (`no-write-chunk-advice`), and `m` does both.
-- `fh-mh`: `fh-std` with the `minimal-harness` switch: the minimal system prompt alone as the
-  system message, session state sent as `<harness kind="context">` messages ahead of the request
-  and only when it changes, and five tools (`edit`, `read`, `shell`, `stop`, `write`) with
-  background task results delivered when they end. No subagent tool.
-- `fh-mh-t`: `fh-mh` with the `minimal-harness-limits` switch: the `run` entry of the context message
-  also carries the turn's limits as a rule (the deadline, and that a result whose check passes ends
-  the turn), restated at 50%, 75% and 90% of the limit. Same wording as the limit notes of `fh-std`.
-- `fh-mh-t-h`, `fh-mh-t-l`: `fh-mh-t` with `model.thinking.primary` set to `high` and `low`. They
-  measure how thinking tokens trade against pass rate; thinking is about 43% of the cost of a run,
-  and `fh-mh-t` itself is the `max` point. The eval adapter maps only low, high and max for the
-  benchmark model, so those are the whole curve. The official leaderboard forces `max`, so these arms
-  are for a community submission only, which records the level it used.
-- `fh-std-cb`: `fh-std` with the `closed-book` switch. The evaluation counts an attempt as failed
-  when it looks the task up online or takes its answer from a ready-made game engine. Under the
-  switch a tool call that names a listed site or engine is not run and is answered with a short reply
-  saying that the session does not allow it, and `web_fetch` and `web_search` are not offered. The
-  system prompt is unchanged. The list and its limits are in
-  [What `standard-plus` refuses](#what-standard-plus-refuses).
-- `fh-std-f`: `fh-std-cb` plus the `one-shot-images` switch: an image a tool returned is sent only in
-  the request that follows it. After that the message carrying the image is gone and the tool
-  result keeps its own line (`Workspace image; inspect only when an image block is supplied in this
-  request...`) with the image's address; nothing in the request says the image was shown before.
-  By default the latest image stays until the next one arrives, and everything sent since then is
-  billed as new input at that moment.
-- `fh-mh-t-f`: `fh-mh-t` with the same two switches.
-- `fh-std-g`: `fh-std-f` with less carried in every request. It offers the ten tools of `fh-std-t`
-  (shell, read, write, edit, grep, find, ls, job_output, job_list, job_kill) and no subagents, and
-  adds three switches. `compact-job-list`: `job_list` answers one line per job. `leave-background-running`:
-  an unattended turn ends without the note about work still running, and closing the session lets go
-  of everything still running instead of stopping it, a process taken out of the shell's job table
-  with `disown` included; the shell result that started a background process already names the job, or
-  says that the process keeps running. `no-untrusted-envelope`: tool output is scrubbed as before but sent
-  without the `<untrusted id=...>` delimiters, which were about 70 tokens on every result; the system
-  prompt still describes those delimiters. The system prompt loses its block about deferred tools,
-  because the ten tools leave none to discover. The rest of it is unchanged.
-- `fh-std-h`: `fh-std-g` plus four switches about the container the task runs in and one reply.
-  `oom-notice`: when the kernel kills a process at the container's memory limit (cgroup v2
-  `memory.events`), the model is told once, as a fact: how many processes, when, the limit, and that
-  `free` shows the host. Kills between two checks share one note. A foreground command or a `job_output` wait that has not ended
-  five seconds after a kill is handed back as it is, still running, instead of being waited out.
-  Nothing is killed or retried. `protect-harness`: each shell a command runs in first raises its own
-  `oom_score_adj` to 1000, so at the limit the kernel picks one of the command's processes and not
-  the harness. `container-limits`: one line with the first request stating the memory and CPU limits
-  that apply, beside the host figures `free` and `nproc` print; there is no line where the container
-  has no readable memory limit. `engine-reply-rerun`: the reply to a
-  call refused for naming a chess engine says that the call can be run again without the engine and
-  that libraries that are not engines are allowed; the calls refused are the same as under
-  `closed-book`. The system prompt text and the tool list are unchanged.
-- `fh-std-h-li`: `fh-std-h` without `one-shot-images`, so the latest image a `read` returned stays in
-  the request until another arrives (the default). A measuring arm, not a leaderboard preset: it
-  shows what one-shot delivery does to the model's output on tasks it solves by looking at pictures.
-- `fh-std-h-kf`: `fh-std-h` plus `keep-first-images`, also a measuring arm. The earliest image
-  results of the session, up to five and while their sizes add up to no more than 1 MiB, stay in
-  every later request where they were delivered, so the model can look at them again without
-  reading them again; images after them are still sent once. A kept image never moves or leaves,
-  so nothing after it is billed as new input a second time; an image after the kept ones leaves
-  right after the model has seen it, as under `one-shot-images`. With the switch on, a request may
-  carry eight tool images (the five kept and the newest three) instead of four. No new text is added;
-  the two label lines of a kept image stay with it.
-- `fh-std-i`: `fh-std-h` plus two switches. A candidate for the next version, not a leaderboard
-  preset until it is chosen. `burst-images`: a step that reads several images at once gets every
-  one of them in the next request, up to eight, and the newest eight when it read more. Without the
-  switch the request carries the images of the newest three image results (the product's window,
-  sized for one screen action); each result has the same text and the images travel apart from the
-  results, so a model that read four and was sent three cannot tell which one is missing. The
-  images still leave right after the model has seen them, as under `one-shot-images`. The byte
-  budget for one request's images is unchanged; the image, block and pixel budgets are raised to
-  eight images. Together with `keep-first-images` the kept images and the step's images stay at
-  eight in all, a kept image is never dropped, and the step always gets three places at least.
-  `plain-shell-args`: the `shell` schema the model is shown has no `description` argument, a line
-  written for the person who approves a command; a call that still carries one is accepted as
-  before. So the model reads a shorter `shell` definition, and with `burst-images` the label lines of
-  the additional images. Neither switch does anything in a preset that does not name it.
-- `fh-std-j`: `fh-std-h-li` (so `fh-std-h` without `one-shot-images`) plus `burst-images` and
-  `plain-shell-args`. A candidate, not a leaderboard preset until it is chosen. Without
-  `one-shot-images` the latest image `read` returned stays in every request until another is read;
-  with `burst-images` that holds for every image of the latest step that read any, up to eight
-  (the newest eight when it read more), where by default only the last of them is sent. Images of
-  other tools keep the product's window of the newest three.
-- `fh-std-k`: `fh-std-j` plus `engine-probe-ok`. A candidate, not a leaderboard preset until it is
-  chosen. Under `closed-book` a plain command part that only asks whether a program is installed
-  (`which`, `command -v`, `type`, `whereis`, `hash`, with output shown or discarded) is set aside
-  before the engine rule is applied, so a command that asks about an engine and a library together
-  runs. Installing, running or handing on an engine is refused as before.
-- `fh-std-l`: `fh-std-k` plus `spec-fidelity`. A candidate, not a leaderboard preset until it is
-  chosen. The switch adds one paragraph to the system prompt after the working rules
-  (`packages/code/prompts/spec-fidelity.md`): carry over only the operations and constants written
-  in the request or the workspace files, and do not add an unwritten transform because a sample
-  input scores higher with it. This is text the model sees; a submission that uses it must say so.
-  Nothing else in the prompt changes, and no preset without the switch is affected.
-- `fh-std-l2`: `fh-std-k` plus `spec-fidelity-2`, a second wording of the same section
-  (`packages/code/prompts/spec-fidelity-2.md`, two paragraphs in the same place). The fourth
-  version of the leaderboard preset. It does not extend `fh-std-l`, so the first wording is
-  not sent; a preset that names both switches sends only the second. The second wording adds what
-  to do when a step is needed but not specified: do the plain conversion the file format and the
-  framework's default loader imply, say which one was used, and do not fill the gap with a
-  remembered convention or by which variant scores higher on a sample. This is text the model
-  sees; a submission that uses it must say so.
-- `fh-std-l2-dc2`: `fh-std-l2` plus `delivery-check-2`. The fifth version of the leaderboard
-  preset: the fourth version plus one paragraph. The switch sends a second wording of the product's
-  delivery check (`packages/code/prompts/delivery-check-2.md`, one paragraph after the working
-  rules and ahead of the spec-fidelity paragraphs): before the final reply, read the request again,
-  compare each delivered file character for character with the forms the request writes out
-  literally, taken from the request and not from a check written earlier, and use the written form
-  even where another spelling behaves the same. A preset whose section list also names
-  `delivery-check` sends this wording once, in place of the first. This is text the model sees; a
-  submission that uses it must say so.
-- `fh-std-l2-dc2-fi`: `fh-std-l2-dc2` plus `formal-id-ok`. A candidate under test, not a
-  leaderboard preset. Under `closed-book` the lookup list names the repositories that hold the
-  evaluation's tasks, and every string of a call is read, file content included. Runs copied the
-  header of their input files, a formal public identifier that names the benchmark
-  (`-//owner//description//EN`), into the file they had to write, and the write was refused. With
-  the switch those identifiers are set aside and the rest of the text is judged as before
-  (`packages/core/src/step/eval-closed-book.ts`). The list, the replies and the engine check are
-  unchanged. The switch adds no text the model sees; it changes which calls get the existing lookup
-  reply.
+- A formal public identifier, `-//owner//description//EN`, as calendar files carry in their header to
+  say which program wrote them, is set aside before the lookup list is applied, because it cannot be
+  fetched. A header that names the evaluation is therefore not refused. The engine check still reads
+  the whole text, and the rest of the text is judged as before.
 
 ## Where the added prompt text comes from
 
-`standard-plus`, `fh-std-l2-dc2` and `fh-std-l2-dc2-fi` add the two texts below to the system
-prompt. Both are sent on every task with the same wording: nothing reads the request to decide
-whether to send them, and neither names a task or an answer. Each was written after reading failed
-attempts at one of the leaderboard's own 25 tasks and was first tried on that task. A submission that
-uses any of these presets must say so.
+`standard-plus` sends two paragraphs that the product's default prompt did not have: the one
+`spec-fidelity-2` adds and the delivery check. Both are sent on every task with the same wording:
+nothing reads the request to decide whether to send them, and neither names a task or an answer. Each
+was written after reading failed attempts at one of the leaderboard's own 25 tasks and was first tried
+on that task. A submission that uses this preset must say so.
 
 - `spec-fidelity-2`: written after attempts at one of those tasks that added a normalization the
   task does not mention. Another leaderboard entry has a rule against this in its optional prompt;
-  the idea came from there and the wording is ours. The first wording (`spec-fidelity`) passed 2 of
-  8 attempts at that task, this one 7 of 8.
-- `delivery-check-2`: written after attempts at another of those tasks that dropped the leading
+  the idea came from there and the wording is ours. A first wording passed 2 of 8 attempts at that
+  task, this one 7 of 8.
+- The delivery check: written after attempts at another of those tasks that dropped the leading
   colon of commands the task writes out. Attempts by another entry that compared the file with the
   request before finishing showed the way. It passed 6 of 8 attempts at that task. Attempts with
   earlier presets that got as far as writing the file had passed 64 of 102, so this result alone does
-  not show an effect.
+  not show an effect. The opening clause was added afterwards, so that a conversation that asks for no
+  files is not asked to check anything; the build with it has not been measured.
 
 Neither text has been measured on tasks outside the leaderboard's set.
 
@@ -316,8 +224,9 @@ About the run and its requests:
   a reply whose connection was lost, the tokens are AGH's own estimate.
 
 If the harness is killed outright (SIGKILL), the log ends there, without its closing rows; after SIGINT,
-SIGTERM or SIGHUP it still ends with a result row. Runs with the
-comparison presets can also make the two background requests, whose text the log does not show.
+SIGTERM or SIGHUP it still ends with a result row. A preset that does not turn
+`model.background_requests` off can also make the two background requests, whose text the log does not
+show.
 
 ## Publishing the system prompt
 
@@ -343,9 +252,3 @@ and the file's content. It must equal `prompt_prefix_hash` in the log's `request
 The text names the platform and the version label of the process that ran the turn: `0.1.0` in a
 `--standalone` run, `0.0.0` through the daemon. The same build therefore has two hashes. The hash of the
 `session/start` line is another one: it covers the prompt as it was when the session opened.
-
-## Running a comparison preset
-
-Each comparison preset uses its own profile: `bundles: ["@agnes-bench/fh-eval#fh"]` and
-`presets: { default: <arm>, allowed: [<arm>] }`, so extensions built from the profile's default
-preset read that arm's settings.

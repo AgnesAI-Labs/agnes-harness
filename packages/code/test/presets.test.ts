@@ -292,23 +292,44 @@ describe('standard.yaml', () => {
   // recipe of the leaderboard runs names two of them, and no profile template offers that recipe
   // (packages/host/test/owners/host-common/test/profile/templates.test.ts).
   it('ships the bench switches that add a paragraph to the system prompt in standard-plus alone', () => {
-    const adds = ['spec-fidelity', 'spec-fidelity-2', 'delivery-check-2']
+    const adds = ['spec-fidelity', 'spec-fidelity-2']
     for (const name of PRESET_NAMES) {
       const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
       expect(
         tweaks.filter((tweak) => adds.includes(tweak)),
         name,
-      ).toEqual(name === 'standard-plus' ? ['spec-fidelity-2', 'delivery-check-2'] : [])
+      ).toEqual(name === 'standard-plus' ? ['spec-fidelity-2'] : [])
     }
   })
 
-  // The bench switch that lets a file header naming the benchmark past the closed-book rule is for
-  // the eval presets only.
-  it('ships no recipe that turns on the bench switch that sets formal identifiers aside', () => {
-    for (const name of PRESET_NAMES) {
-      const tweaks = (loadPreset(name).tools as { eval_tweaks?: string[] } | undefined)?.eval_tweaks ?? []
-      expect(tweaks, name).not.toContain('formal-id-ok')
-    }
+  // The check before a delivery is part of the recipes that write files for a person. `claw` and
+  // `standard-windows` take `standard`'s list; `channel` is a chat and writes its own list.
+  it('names the delivery check in standard and ptc, after the working rules, and nowhere else', () => {
+    const lists = Object.fromEntries(
+      PRESET_NAMES.map((name) => [
+        name,
+        (loadPreset(name).model as { prompt_sections?: string[] } | undefined)?.prompt_sections,
+      ]),
+    )
+    expect(lists.standard).toEqual([
+      'persona',
+      'environment',
+      'tools-available',
+      'coding-doctrine',
+      'delivery-check',
+    ])
+    expect(lists.ptc).toEqual([
+      'persona',
+      'environment',
+      'tools-available',
+      'delivery-check',
+      'code-doctrine',
+    ])
+    for (const name of PRESET_NAMES)
+      if (name !== 'standard' && name !== 'ptc')
+        expect(lists[name] ?? [], name).not.toContain('delivery-check')
+    for (const name of ['claw', 'standard-windows', 'standard-plus'])
+      expect(lists[name], name).toBeUndefined()
   })
 
   it('names only registered prompt sections, each supplied by a package that exists', () => {
@@ -318,7 +339,6 @@ describe('standard.yaml', () => {
     for (const name of PRESET_NAMES) {
       const named = (loadPreset(name).model as { prompt_sections?: string[] } | undefined)?.prompt_sections
       if (named === undefined) continue
-      expect(named, name).not.toContain('delivery-check')
       for (const id of named) expect(registered.has(id), `${name}: unregistered section ${id}`).toBe(true)
       // ... and in the frozen order, so a recipe cannot reorder the assembled prompt by listing
       // sections out of sequence.
@@ -336,6 +356,7 @@ describe('standard.yaml', () => {
       'environment',
       'tools-available',
       'coding-doctrine',
+      'delivery-check',
     ])
     expect((doc.model as { contract_id: string }).contract_id).toBe('agnes-model-contract@v1')
   })

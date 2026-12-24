@@ -22,95 +22,49 @@ describe('merged preset production validation', () => {
       /E_PRESET_UNSUPPORTED/,
     )
   })
-  // FrontierHarness bench build: fh-lean turns on its changes by name; a misspelt name must not
-  // silently leave a change off, so both arms would run the same harness.
-  it('reads tools.eval_tweaks, defaults it to none and refuses an unknown name', () => {
+  // Bench build: a preset turns a bench switch on by name. A misspelt name must not silently leave
+  // a change off, and a name this build no longer has must not read as if it still did something.
+  it('reads tools.eval_tweaks, defaults it to none and refuses an unknown or retired name', () => {
     expect(resolve({ name: 'custom' }).view.tools.evalTweaks).toEqual([])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['arg-aliases', 'compact-job-list'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['arg-aliases', 'compact-job-list'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['no-write-chunk-advice'] } }).view.tools.evalTweaks,
-    ).toEqual(['no-write-chunk-advice'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harness'] } }).view.tools.evalTweaks,
-    ).toEqual(['minimal-harness'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harness', 'minimal-harness-limits'] } }).view
-        .tools.evalTweaks,
-    ).toEqual(['minimal-harness', 'minimal-harness-limits'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'one-shot-images'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['closed-book', 'one-shot-images'])
-    expect(
-      resolve({
-        name: 'custom',
-        tools: { eval_tweaks: ['leave-background-running', 'no-untrusted-envelope'] },
-      }).view.tools.evalTweaks,
-    ).toEqual(['leave-background-running', 'no-untrusted-envelope'])
-    expect(
-      resolve({
-        name: 'custom',
-        tools: {
-          eval_tweaks: ['oom-notice', 'protect-harness', 'container-limits', 'engine-reply-rerun'],
-        },
-      }).view.tools.evalTweaks,
-    ).toEqual(['oom-notice', 'protect-harness', 'container-limits', 'engine-reply-rerun'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['one-shot-images', 'keep-first-images'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['one-shot-images', 'keep-first-images'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'engine-probe-ok'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['closed-book', 'engine-probe-ok'])
-    expect(
-      resolve({
-        name: 'custom',
-        tools: { eval_tweaks: ['one-shot-images', 'burst-images', 'plain-shell-args'] },
-      }).view.tools.evalTweaks,
-    ).toEqual(['one-shot-images', 'burst-images', 'plain-shell-args'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'spec-fidelity'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['closed-book', 'spec-fidelity'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'spec-fidelity-2'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['closed-book', 'spec-fidelity-2'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['spec-fidelity-2', 'delivery-check-2'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['spec-fidelity-2', 'delivery-check-2'])
-    expect(
-      resolve({ name: 'custom', tools: { eval_tweaks: ['closed-book', 'formal-id-ok'] } }).view.tools
-        .evalTweaks,
-    ).toEqual(['closed-book', 'formal-id-ok'])
-    for (const near of [
-      'burst-image',
+    const kept = [
+      'closed-book',
+      'leave-background-running',
+      'no-untrusted-envelope',
+      'plain-shell-args',
+      'spec-fidelity-2',
+    ]
+    expect(resolve({ name: 'custom', tools: { eval_tweaks: kept } }).view.tools.evalTweaks).toEqual(kept)
+    for (const name of kept)
+      expect(resolve({ name: 'custom', tools: { eval_tweaks: [name] } }).view.tools.evalTweaks).toEqual([
+        name,
+      ])
+    // Now the build's own behaviour, or folded into `closed-book`, or dropped with the presets that used them.
+    const retired = [
+      'compact-job-list',
+      'oom-notice',
+      'protect-harness',
+      'container-limits',
+      'burst-images',
+      'delivery-check-2',
+      'engine-reply-rerun',
+      'engine-probe-ok',
+      'formal-id-ok',
+      'one-shot-images',
+      'keep-first-images',
+    ]
+    for (const name of [
+      ...retired,
       'plain-shell-arg',
       'spec-fidelit',
       'spec_fidelity',
       'spec-fidelity-3',
       'spec-fidelity2',
-      'delivery-check',
-      'delivery-check-3',
-      'delivery_check_2',
-      'formal-id-o',
-      'formal_id_ok',
-      'formal-id-ok-2',
+      'closed_book',
+      'no-such-tweak',
     ])
-      expect(() => resolve({ name: 'custom', tools: { eval_tweaks: [near] } })).toThrow(
+      expect(() => resolve({ name: 'custom', tools: { eval_tweaks: [name] } }), name).toThrow(
         /E_PRESET_UNSUPPORTED/,
       )
-    expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['minimal-harnes'] } })).toThrow(
-      /E_PRESET_UNSUPPORTED/,
-    )
-    expect(() => resolve({ name: 'custom', tools: { eval_tweaks: ['no-such-tweak'] } })).toThrow(
-      /E_PRESET_UNSUPPORTED/,
-    )
   })
   it('refuses the retired model.id pin, retry alias and recovery spelling', () => {
     for (const fields of [

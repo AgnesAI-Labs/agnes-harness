@@ -25,7 +25,7 @@ import { attachmentIdentity, attachmentIndex } from './attachment-index.js'
 import { attachmentOperation } from './attachment-operation.js'
 
 import { pixelOnlyPng, renderImage } from './image-rendition.js'
-import { toolImageSurface } from './inline-images.js'
+import { inlineImageMediaSurface } from './inline-images.js'
 import { sanitizeToolRows } from './legacy-image-surface.js'
 
 const isUserImage = (block: ContentBlock) =>
@@ -170,7 +170,7 @@ export async function attachmentSurface(
     model,
     cap - freshCount,
     session.d.requestMedia && cap && choice?.history !== 'summary'
-      ? () => toolImageSurface(session.preset.tools.evalTweaks, anchored.surface, required)
+      ? () => inlineImageMediaSurface(anchored.surface, required)
       : undefined,
   )
   if (!nodes.length) return { surface: [...surface], imageIndices, requiredImageSeqs: required }

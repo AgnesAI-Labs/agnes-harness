@@ -223,7 +223,7 @@ describe('the prompt operation', () => {
     const checks = selected.filter((s) => s.id === 'delivery-check').map((s) => s.text)
     expect(checks).toEqual([loadPrompt('delivery-check')])
     expect(checks[0]).toContain('original request')
-    expect(checks[0]).toContain('exact wording and format')
+    expect(checks[0]).toContain('character for character')
     expect(selected.filter((s) => s.id !== 'delivery-check')).toEqual(defaults)
     expect(text(direct(['shell', 'job_output', 'job_list', 'job_kill']))).not.toContain(
       'Prefer foreground commands',
@@ -488,7 +488,7 @@ describe('the prompt operation under the spec-fidelity switch', () => {
   })
 
   it('says nothing unless the preset names the switch', () => {
-    for (const evalTweaks of [undefined, [], ['closed-book', 'container-limits', 'minimal-harness']])
+    for (const evalTweaks of [undefined, [], ['closed-book', 'plain-shell-args', 'minimal-harness']])
       expect(contribute(ctxFor(evalTweaks ? { evalTweaks } : {})).map((s) => s.id)).not.toContain(
         'spec-fidelity',
       )
@@ -607,94 +607,71 @@ describe('the prompt operation under the spec-fidelity-2 switch', () => {
   })
 })
 
-describe('the prompt operation under the delivery-check-2 switch', () => {
-  const FIRST = loadPrompt('delivery-check')
-  const SECOND = loadPrompt('delivery-check-2')
+describe('the prompt operation with the delivery check', () => {
+  const CHECK = loadPrompt('delivery-check')
   const check = (ctx: OpContext) => contribute(ctx).filter((s) => s.id === 'delivery-check')
-  const LISTED = ['persona', 'environment', 'tools-available', 'coding-doctrine', 'delivery-check']
+  const RULES = ['persona', 'environment', 'tools-available', 'coding-doctrine']
+  const LISTED = [...RULES, 'delivery-check']
 
-  it('sends the second wording as the delivery-check section, after the working rules', () => {
-    const off = contribute(ctxFor({}))
-    const on = contribute(ctxFor({ evalTweaks: ['closed-book', 'delivery-check-2'] }))
-    expect(off.map((s) => s.id)).not.toContain('delivery-check')
+  it('sends the check after the working rules when the preset lists it', () => {
+    const off = contribute(ctxFor({ promptSections: RULES }))
+    const on = contribute(ctxFor({ promptSections: LISTED }))
+    expect(off.map((s) => s.id)).toEqual(RULES)
     expect(on.map((s) => s.id)).toEqual(LISTED)
-    expect(on.filter((s) => s.id !== 'delivery-check')).toEqual(off)
-    expect(on.at(-1)).toEqual({ id: 'delivery-check', order: 132, text: SECOND, source: '@agnes/code' })
-    expect(SECOND).not.toBe(FIRST)
-    // What the second wording adds: when to check, against what, and which side wins.
-    expect(SECOND).toContain('Before the final reply, read the original request again')
-    expect(SECOND).toContain('compare it with those forms character for character')
-    expect(SECOND).toContain('not from a check or pattern you wrote earlier')
-    expect(SECOND).toContain('what is written wins over what is equivalent')
-    expect(SECOND.split('\n\n')).toHaveLength(1)
+    expect(on.slice(0, -1)).toEqual(off)
+    expect(on.at(-1)).toEqual({ id: 'delivery-check', order: 132, text: CHECK, source: '@agnes/code' })
+    // When it applies, when to check, against what, and which side wins.
+    expect(CHECK).toMatch(/^When the request asks you to create or change files: before the final reply, /)
+    expect(CHECK).toContain('read the original request again')
+    expect(CHECK).toContain('compare it with those forms character for character')
+    expect(CHECK).toContain('not from a check or pattern you wrote earlier')
+    expect(CHECK).toContain('what is written wins over what is equivalent')
+    expect(CHECK.split('\n\n')).toHaveLength(1)
   })
 
   it('stands ahead of the spec-fidelity section, each at its own order', () => {
-    const fidelityOnly = contribute(ctxFor({ evalTweaks: ['spec-fidelity-2'] }))
-    for (const evalTweaks of [
-      ['spec-fidelity-2', 'delivery-check-2'],
-      ['delivery-check-2', 'spec-fidelity-2'],
-    ]) {
-      const on = contribute(ctxFor({ evalTweaks }))
-      expect(on.slice(-3).map((s) => [s.id, s.order])).toEqual([
-        ['coding-doctrine', 130],
-        ['delivery-check', 132],
-        ['spec-fidelity', 133],
-      ])
-      expect(on.filter((s) => s.id !== 'delivery-check')).toEqual(fidelityOnly)
-      expect(check(ctxFor({ evalTweaks })).map((s) => s.text)).toEqual([SECOND])
-    }
-  })
-
-  it('sends one section, the second wording, when the preset also lists the first', () => {
-    expect(check(ctxFor({ promptSections: LISTED })).map((s) => s.text)).toEqual([FIRST])
-    const on = contribute(ctxFor({ promptSections: LISTED, evalTweaks: ['delivery-check-2'] }))
-    expect(on.map((s) => s.id)).toEqual(LISTED)
-    expect(on.at(-1)?.text).toBe(SECOND)
-    expect(on.slice(0, -1)).toEqual(contribute(ctxFor({ promptSections: LISTED })).slice(0, -1))
-  })
-
-  it('leaves the first wording to a preset that lists it, and sends nothing when neither asks', () => {
-    expect(check(ctxFor({ evalTweaks: ['closed-book', 'spec-fidelity-2'] }))).toEqual([])
-    expect(check(ctxFor({ promptSections: LISTED, evalTweaks: ['closed-book'] })).map((s) => s.text)).toEqual(
-      [FIRST],
-    )
-  })
-
-  it('follows the sending rules of a section a switch asks for', () => {
-    // Not on a request that offers no tools.
-    expect(check(ctxFor({ evalTweaks: ['delivery-check-2'], disclosed: [] }))).toEqual([])
-    // Kept under a preset's own section list, which it does not disturb; at its order when sections follow.
-    for (const over of [
-      { promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine'] },
-      { promptSections: ['persona'] },
-      { promptSections: ['persona', 'environment', 'tools-available', 'coding-doctrine', 'channel-style'] },
-      { disclosed: ['read', 'run_code'] },
-    ]) {
-      const off = contribute(ctxFor(over))
-      const on = contribute(ctxFor({ ...over, evalTweaks: ['delivery-check-2'] }))
-      expect(check(ctxFor({ ...over, evalTweaks: ['delivery-check-2'] })).map((s) => s.text)).toEqual([
-        SECOND,
-      ])
-      expect(on.filter((s) => s.id !== 'delivery-check')).toEqual(off)
-      expect(on.map((s) => s.order)).toEqual([...on.map((s) => s.order)].sort((a, b) => a - b))
-    }
-    // A preset that declares no sections at all sends none.
+    const fidelityOnly = contribute(ctxFor({ promptSections: RULES, evalTweaks: ['spec-fidelity-2'] }))
+    const on = contribute(ctxFor({ promptSections: LISTED, evalTweaks: ['spec-fidelity-2'] }))
+    expect(on.slice(-3).map((s) => [s.id, s.order])).toEqual([
+      ['coding-doctrine', 130],
+      ['delivery-check', 132],
+      ['spec-fidelity', 133],
+    ])
+    expect(on.filter((s) => s.id !== 'delivery-check')).toEqual(fidelityOnly)
     expect(
-      createPromptOperation(deps).contribute?.(
-        ctxFor({ promptSections: [], evalTweaks: ['delivery-check-2'] }),
-      )?.promptSections,
-    ).toEqual([])
+      check(ctxFor({ promptSections: LISTED, evalTweaks: ['spec-fidelity-2'] })).map((s) => s.text),
+    ).toEqual([CHECK])
   })
 
-  it('reaches the model as one paragraph ahead of the spec-fidelity paragraphs, with nothing else changed', async () => {
-    const off = await systemTextUnder(['closed-book', 'spec-fidelity-2'])
-    const on = await systemTextUnder(['closed-book', 'spec-fidelity-2', 'delivery-check-2'])
-    expect(on.split(SECOND)).toHaveLength(2)
-    expect(on.replace(`\n\n${SECOND}`, '')).toBe(off)
-    expect(on).not.toContain(FIRST)
-    expect(on.indexOf(SECOND)).toBeGreaterThan(on.indexOf(loadPrompt('coding-doctrine')))
-    expect(on.indexOf(SECOND)).toBeLessThan(on.indexOf(loadPrompt('spec-fidelity-2')))
+  it('is sent once, by the list alone: no switch asks for it', () => {
+    // A list that leaves it out sends none, whatever switches the preset names.
+    expect(check(ctxFor({ promptSections: RULES, evalTweaks: ['closed-book', 'spec-fidelity-2'] }))).toEqual(
+      [],
+    )
+    // No list at all keeps the package's own sections, which do not include it.
+    expect(check(ctxFor({}))).toEqual([])
+    // Not on a request that offers no tools.
+    expect(check(ctxFor({ promptSections: LISTED, disclosed: [] }))).toEqual([])
+    // Before the rules for run_code, when the session has them.
+    const code = contribute(
+      ctxFor({ promptSections: [...LISTED, 'code-doctrine'], disclosed: ['read', 'run_code'] }),
+    )
+    expect(code.map((s) => s.id).slice(-3)).toEqual(['coding-doctrine', 'delivery-check', 'code-doctrine'])
+    expect(code.map((s) => s.order)).toEqual([...code.map((s) => s.order)].sort((a, b) => a - b))
+  })
+
+  it('is contributed under the shipped recipes that write files, and under no other', () => {
+    const under = (name: string, disclosed = ['read', 'write']) =>
+      contribute({ ...ctxFor({ disclosed }), preset: readPreset(loadPreset(name), name) })
+    expect(under('standard').map((s) => s.id)).toEqual(LISTED)
+    expect(under('standard').at(-1)?.text).toBe(CHECK)
+    const ptc = under('ptc', ['read', 'write', 'run_code']).map((s) => s.id)
+    expect(ptc.slice(ptc.indexOf('delivery-check'))).toEqual(['delivery-check', 'code-doctrine', 'tools:sdk'])
+    for (const name of ['channel', 'minimal', 'minimal-code', 'minimal-rl'])
+      expect(
+        under(name).map((s) => s.id),
+        name,
+      ).not.toContain('delivery-check')
   })
 })
 

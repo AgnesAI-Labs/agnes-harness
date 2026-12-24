@@ -1,7 +1,7 @@
 import type { ContainerMemory } from './container-memory.js'
 
 /**
- * Bench build only (`tools.eval_tweaks` oom-notice). When the kernel kills a process at the
+ * When the kernel kills a process at the
  * container's memory limit, nothing in the command's output has to say so: the killed process may
  * be a child whose parent keeps waiting, or a background job whose wrapper still exits 0. The model
  * then waits out the call or reruns the same thing. This states the kill as a fact, once per kill,
@@ -99,7 +99,7 @@ export function createOomNotice(
 }
 
 /**
- * Bench build only (`tools.eval_tweaks` container-limits). One line with the limits that apply,
+ * One line with the limits that apply,
  * beside the host figures the usual tools print inside a container.
  */
 export function containerLimitsLine(

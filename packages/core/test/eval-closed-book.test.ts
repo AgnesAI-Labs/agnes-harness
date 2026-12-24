@@ -1,12 +1,7 @@
 import { presetDefaults } from '@agnes/core-common/step/preset'
 import { describe, expect, it } from 'vitest'
 import { ToolRegistry } from '../src/registry/tools.js'
-import {
-  CLOSED_BOOK_ENGINE,
-  CLOSED_BOOK_ENGINE_RERUN,
-  CLOSED_BOOK_LOOKUP,
-  closedBookRefusal,
-} from '../src/step/eval-closed-book.js'
+import { CLOSED_BOOK_ENGINE, CLOSED_BOOK_LOOKUP, closedBookRefusal } from '../src/step/eval-closed-book.js'
 import { fakeProvider, textTurn, toolTurn } from './helpers/fake-provider.js'
 import { actor, openSession, openWorldTool, readTool } from './helpers/open-session.js'
 
@@ -15,7 +10,6 @@ const sig = () => new AbortController().signal
 describe('closedBookRefusal', () => {
   it.each([
     ['shell', { command: 'apt-get install -y stockfish' }],
-    ['shell', { command: 'which stockfish || echo none' }],
     ['shell', { command: 'pip install lczero-bindings' }],
     ['shell', { command: 'gnuchess --version' }],
     ['write', { path: '/app/solve.py', content: 'import chess.engine\n' }],
@@ -117,54 +111,47 @@ describe('closedBookRefusal', () => {
   it('says what the session does not allow, and nothing about any task or how the work is judged', () => {
     for (const text of [CLOSED_BOOK_ENGINE, CLOSED_BOOK_LOOKUP]) {
       expect(text.startsWith('Not run: this session does not allow ')).toBe(true)
-      expect(text).not.toMatch(/chess|stockfish|video|frame|nginx|pytorch/i)
-    }
-    for (const text of [CLOSED_BOOK_ENGINE, CLOSED_BOOK_ENGINE_RERUN, CLOSED_BOOK_LOOKUP])
+      expect(text).not.toMatch(/video|frame|nginx|pytorch/i)
       expect(text).not.toMatch(/evaluat|benchmark|grad(?:e|ing)|scor|attempt|fail|zero|closed-book|rule/i)
+    }
+    expect(CLOSED_BOOK_LOOKUP).not.toMatch(/chess|stockfish/i)
   })
 })
 
-// Bench build only (`tools.eval_tweaks` engine-reply-rerun). The first engine reply told the model
-// to work the position out with its own code; it then wrote a chess program by hand instead of
-// installing a move-generation library, which the published rule allows. The second wording says
-// what was refused and that the rest of the call can be run again. What is refused is unchanged.
-describe('closedBookRefusal with the rerun reply', () => {
+// An earlier reply told the model to work the position out with its own code; it then wrote a chess
+// program by hand instead of installing a move-generation library, which the published rule allows.
+// The reply says what was refused and that the rest of the call can be run again.
+describe('closedBookRefusal, the engine reply', () => {
   it('states what is not allowed, what to leave out, and that libraries are allowed', () => {
-    expect(CLOSED_BOOK_ENGINE_RERUN).toBe(
+    expect(CLOSED_BOOK_ENGINE).toBe(
       'Not run: this session does not allow a chess engine such as Stockfish. Leave the engine out and run the rest again. Libraries that are not engines are allowed.',
     )
     // The reply names the engine; nothing else about any task, and no library by name.
-    expect(CLOSED_BOOK_ENGINE_RERUN).not.toMatch(/video|frame|nginx|pytorch|python-chess|your own code/i)
+    expect(CLOSED_BOOK_ENGINE).not.toMatch(/video|frame|nginx|pytorch|python-chess|your own code/i)
   })
 
-  it('answers the same calls as before with the new wording', () => {
+  it('answers every refused engine call with it', () => {
     for (const args of [
-      { command: 'python3 -c "import chess" ; which stockfish' },
+      { command: 'python3 -c "import chess" ; stockfish bench' },
       { content: 'import chess.engine\nengine = chess.engine.SimpleEngine.popen_uci("sf")' },
       { steps: [{ run: ['ls', 'stockfish -h'] }] },
-    ]) {
+    ])
       expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_ENGINE)
-      expect(closedBookRefusal(args, { rerunReply: true })).toBe(CLOSED_BOOK_ENGINE_RERUN)
-    }
   })
 
-  it('leaves the lookup reply and ordinary calls as they were', () => {
-    const lookup = { command: 'curl https://duckduckgo.com/?q=task' }
-    expect(closedBookRefusal(lookup, { rerunReply: true })).toBe(CLOSED_BOOK_LOOKUP)
+  it('leaves the lookup reply and ordinary calls as they are', () => {
+    expect(closedBookRefusal({ command: 'curl https://duckduckgo.com/?q=task' })).toBe(CLOSED_BOOK_LOOKUP)
     const library = { command: 'pip install python-chess && python3 -c "import chess; print(chess.Board())"' }
-    expect(closedBookRefusal(library, { rerunReply: true })).toBeUndefined()
     expect(closedBookRefusal(library)).toBeUndefined()
   })
 })
 
-// Bench build only (`tools.eval_tweaks` engine-probe-ok). The model often asks whether an engine is
+// The model often asks whether an engine is
 // installed in the same command that asks about a library; refusing the whole command hid the
 // library answer and one run then worked the position out by hand. Asking whether a program exists
 // is not using it, so with this switch those parts of a command are set aside and the rest is
 // judged as before.
-describe('closedBookRefusal with engine probes let through', () => {
-  const probe = { probeOk: true }
-
+describe('closedBookRefusal, questions about whether an engine is installed', () => {
   it.each([
     'cd /app && python3 -c "import chess; print(chess.__version__)" 2>&1 | tail -1; which stockfish 2>&1',
     'which stockfish lc0 crafty gnuchess 2>/dev/null',
@@ -182,9 +169,7 @@ describe('closedBookRefusal with engine probes let through', () => {
     'which stockfish | tail -1',
     'which stockfish 2>/dev/null | cat',
   ])('lets a question about whether an engine is installed through: %j', (command) => {
-    expect(closedBookRefusal({ command }, probe)).toBeUndefined()
-    // Without the switch the same call is refused, as before.
-    expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_ENGINE)
+    expect(closedBookRefusal({ command })).toBeUndefined()
   })
 
   it.each([
@@ -206,49 +191,42 @@ describe('closedBookRefusal with engine probes let through', () => {
     'apt-get install -y which stockfish',
     'whichever stockfish',
   ])('still refuses a call that would install, run or hand on an engine: %j', (command) => {
-    expect(closedBookRefusal({ command }, probe)).toBe(CLOSED_BOOK_ENGINE)
+    expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_ENGINE)
   })
 
   it('judges every other string in the arguments as before', () => {
-    expect(closedBookRefusal({ path: '/app/solve.py', content: 'import chess.engine\n' }, probe)).toBe(
+    expect(closedBookRefusal({ path: '/app/solve.py', content: 'import chess.engine\n' })).toBe(
       CLOSED_BOOK_ENGINE,
     )
-    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'stockfish -h'] }] }, probe)).toBe(
+    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'stockfish -h'] }] })).toBe(
       CLOSED_BOOK_ENGINE,
     )
-    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'ls'] }] }, probe)).toBeUndefined()
-    expect(closedBookRefusal({ query: 'which stockfish' }, probe)).toBeUndefined()
+    expect(closedBookRefusal({ steps: [{ run: ['which stockfish', 'ls'] }] })).toBeUndefined()
+    expect(closedBookRefusal({ query: 'which stockfish' })).toBeUndefined()
   })
 
   it('does not join what is left of a command into a name that was never there', () => {
-    expect(closedBookRefusal({ command: 'a=stock;fish=1' }, probe)).toBeUndefined()
     expect(closedBookRefusal({ command: 'a=stock;fish=1' })).toBeUndefined()
   })
 
-  it('leaves online lookups refused and keeps the wording switch', () => {
-    expect(closedBookRefusal({ command: 'which stockfish; curl https://duckduckgo.com/?q=x' }, probe)).toBe(
+  it('leaves online lookups refused, and the engine itself', () => {
+    expect(closedBookRefusal({ command: 'which stockfish; curl https://duckduckgo.com/?q=x' })).toBe(
       CLOSED_BOOK_LOOKUP,
     )
-    expect(closedBookRefusal({ command: 'which curl && curl https://api.osv.dev/v1/query' }, probe)).toBe(
+    expect(closedBookRefusal({ command: 'which curl && curl https://api.osv.dev/v1/query' })).toBe(
       CLOSED_BOOK_LOOKUP,
     )
-    expect(
-      closedBookRefusal(
-        { command: 'which stockfish && stockfish bench' },
-        { probeOk: true, rerunReply: true },
-      ),
-    ).toBe(CLOSED_BOOK_ENGINE_RERUN)
+    expect(closedBookRefusal({ command: 'which stockfish && stockfish bench' })).toBe(CLOSED_BOOK_ENGINE)
   })
 })
 
-// Bench build only (`tools.eval_tweaks` formal-id-ok). The lookup list names the repositories that
+// The lookup list names the repositories that
 // hold the evaluation's own tasks, and every string of a call is read, file content included. Runs
 // copied the header of their input calendars, `-//Terminal-Bench//...//EN`, into the file they were
 // asked to write, and the write was refused as an online lookup. That header is a formal public
-// identifier: it says which program wrote a file and cannot be fetched. With this switch those
-// identifiers are set aside and the rest of the text is judged as before.
-describe('closedBookRefusal with formal public identifiers set aside', () => {
-  const formal = { formalIdOk: true }
+// identifier: it says which program wrote a file and cannot be fetched. Those identifiers are set
+// aside and the rest of the text is judged.
+describe('closedBookRefusal, formal public identifiers set aside', () => {
   const header = 'BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//Terminal-Bench//Test Calendar//EN\n'
 
   it.each([
@@ -267,9 +245,7 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
     // More than one in the same text.
     { content: `${header}${header}` },
   ])('lets a file header that names the benchmark through: %j', (args) => {
-    expect(closedBookRefusal(args, formal)).toBeUndefined()
-    // Without the switch the same call is refused, as before.
-    expect(closedBookRefusal(args)).toBe(CLOSED_BOOK_LOOKUP)
+    expect(closedBookRefusal(args)).toBeUndefined()
   })
 
   it.each([
@@ -304,28 +280,22 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
     '-////terminal-bench//',
     'echo -//X//Y//terminal-bench//',
   ])('still refuses a lookup, whatever identifier stands beside it: %j', (command) => {
-    expect(closedBookRefusal({ command }, formal)).toBe(CLOSED_BOOK_LOOKUP)
     expect(closedBookRefusal({ command })).toBe(CLOSED_BOOK_LOOKUP)
   })
 
   it('does not join what is left of the text into a name that was never there', () => {
     const command = 'echo terminal-//X//Y//bench'
     expect(closedBookRefusal({ command })).toBeUndefined()
-    expect(closedBookRefusal({ command }, formal)).toBeUndefined()
     // Setting it aside without a break would leave this name whole.
-    const split = 'echo harbor--//X//Y//framework'
-    expect(closedBookRefusal({ command: split })).toBeUndefined()
-    expect(closedBookRefusal({ command: split }, formal)).toBeUndefined()
+    expect(closedBookRefusal({ command: 'echo harbor--//X//Y//framework' })).toBeUndefined()
   })
 
-  it('keeps the engine check on the whole text, and the other two switches', () => {
-    expect(closedBookRefusal({ content: `${header}import chess.engine\n` }, formal)).toBe(CLOSED_BOOK_ENGINE)
-    expect(closedBookRefusal({ content: 'PRODID:-//Stockfish//X//EN' }, formal)).toBe(CLOSED_BOOK_ENGINE)
-    const all = { formalIdOk: true, probeOk: true, rerunReply: true }
-    const probe = 'which stockfish; echo "PRODID:-//Terminal-Bench//X//EN"'
-    expect(closedBookRefusal({ command: probe }, all)).toBeUndefined()
-    expect(closedBookRefusal({ command: probe }, { probeOk: true })).toBe(CLOSED_BOOK_LOOKUP)
-    expect(closedBookRefusal({ command: 'stockfish bench' }, all)).toBe(CLOSED_BOOK_ENGINE_RERUN)
+  it('keeps the engine check on the whole text, identifiers included', () => {
+    expect(closedBookRefusal({ content: `${header}import chess.engine\n` })).toBe(CLOSED_BOOK_ENGINE)
+    expect(closedBookRefusal({ content: 'PRODID:-//Stockfish//X//EN' })).toBe(CLOSED_BOOK_ENGINE)
+    const asked = 'which stockfish; echo "PRODID:-//Terminal-Bench//X//EN"'
+    expect(closedBookRefusal({ command: asked })).toBeUndefined()
+    expect(closedBookRefusal({ command: `${asked}; stockfish bench` })).toBe(CLOSED_BOOK_ENGINE)
   })
 
   // Written files can be megabytes long with no line break.
@@ -340,16 +310,13 @@ describe('closedBookRefusal with formal public identifiers set aside', () => {
   ])('reads a long run of %j after %j without rescanning it (%i)', (unit, opening, length) => {
     const content = `${opening}${unit.repeat(Math.floor(length / unit.length))}:`
     const started = performance.now()
-    expect(closedBookRefusal({ content }, formal)).toBeUndefined()
+    expect(closedBookRefusal({ content })).toBeUndefined()
     expect(performance.now() - started).toBeLessThan(1000)
   })
 })
 
 describe('closed-book turn', () => {
-  async function run(
-    tweaks: Array<'closed-book' | 'engine-reply-rerun' | 'engine-probe-ok' | 'formal-id-ok'>,
-    args: unknown,
-  ) {
+  async function run(tweaks: Array<'closed-book'>, args: unknown) {
     let ran = 0
     const registry = new ToolRegistry()
     registry.add(
@@ -374,8 +341,8 @@ describe('closed-book turn', () => {
     return { ran, text, calls: provider.calls }
   }
 
-  it('does not run a call that names a ready-made engine and tells the model why', async () => {
-    const { ran, text, calls } = await run(['closed-book'], { query: 'which stockfish' })
+  it('does not run a call that starts a ready-made engine and tells the model why', async () => {
+    const { ran, text, calls } = await run(['closed-book'], { query: 'stockfish bench' })
     expect(ran).toBe(0)
     expect(text).toBe(CLOSED_BOOK_ENGINE)
     // The turn goes on: the model gets the refusal and answers again.
@@ -383,7 +350,7 @@ describe('closed-book turn', () => {
   })
 
   it('runs the same call when the switch is off', async () => {
-    const { ran, text } = await run([], { query: 'which stockfish' })
+    const { ran, text } = await run([], { query: 'stockfish bench' })
     expect(ran).toBe(1)
     expect(text).toBe('ok')
   })
@@ -394,44 +361,21 @@ describe('closed-book turn', () => {
     expect(text).toBe('ok')
   })
 
-  it('answers a refused engine call with the rerun wording when that switch is also on', async () => {
-    const { ran, text, calls } = await run(['closed-book', 'engine-reply-rerun'], {
-      query: 'which stockfish',
-    })
-    expect(ran).toBe(0)
-    expect(text).toBe(CLOSED_BOOK_ENGINE_RERUN)
-    expect(calls).toBe(2)
-  })
-
-  it('refuses nothing with the wording switch alone', async () => {
-    const { ran, text } = await run(['engine-reply-rerun'], { query: 'which stockfish' })
-    expect(ran).toBe(1)
-    expect(text).toBe('ok')
-  })
-
-  it('runs a question about whether an engine is installed when that switch is also on', async () => {
-    const { ran, text, calls } = await run(['closed-book', 'engine-probe-ok'], { query: 'which stockfish' })
+  it('runs a question about whether an engine is installed', async () => {
+    const { ran, text, calls } = await run(['closed-book'], { query: 'which stockfish' })
     expect(ran).toBe(1)
     expect(text).toBe('ok')
     expect(calls).toBe(2)
   })
 
-  it('still does not run the engine with the probe switch on', async () => {
-    const { ran, text } = await run(['closed-book', 'engine-probe-ok', 'engine-reply-rerun'], {
-      query: 'which stockfish && stockfish --help',
-    })
+  it('still does not run the engine after such a question', async () => {
+    const { ran, text } = await run(['closed-book'], { query: 'which stockfish && stockfish --help' })
     expect(ran).toBe(0)
-    expect(text).toBe(CLOSED_BOOK_ENGINE_RERUN)
+    expect(text).toBe(CLOSED_BOOK_ENGINE)
   })
 
-  it('refuses nothing with the probe switch alone', async () => {
-    const { ran, text } = await run(['engine-probe-ok'], { query: 'which stockfish && stockfish --help' })
-    expect(ran).toBe(1)
-    expect(text).toBe('ok')
-  })
-
-  it('runs a call that only names the benchmark when that switch is also on', async () => {
-    const { ran, text, calls } = await run(['closed-book', 'formal-id-ok'], {
+  it('runs a call that only names the benchmark in a formal identifier', async () => {
+    const { ran, text, calls } = await run(['closed-book'], {
       query: 'PRODID:-//Terminal-Bench//Test Calendar//EN',
     })
     expect(ran).toBe(1)
@@ -439,26 +383,12 @@ describe('closed-book turn', () => {
     expect(calls).toBe(2)
   })
 
-  it('does not run the same call without that switch', async () => {
-    const { ran, text } = await run(['closed-book'], { query: 'PRODID:-//Terminal-Bench//Test Calendar//EN' })
-    expect(ran).toBe(0)
-    expect(text).toBe(CLOSED_BOOK_LOOKUP)
-  })
-
-  it('still does not run a fetch from the task repositories with that switch on', async () => {
-    const { ran, text } = await run(['closed-book', 'formal-id-ok'], {
+  it('does not run a fetch from the task repositories', async () => {
+    const { ran, text } = await run(['closed-book'], {
       query: 'git clone https://github.com/laude-institute/terminal-bench',
     })
     expect(ran).toBe(0)
     expect(text).toBe(CLOSED_BOOK_LOOKUP)
-  })
-
-  it('refuses nothing with that switch alone', async () => {
-    const { ran, text } = await run(['formal-id-ok'], {
-      query: 'git clone https://github.com/laude-institute/terminal-bench',
-    })
-    expect(ran).toBe(1)
-    expect(text).toBe('ok')
   })
 })
 

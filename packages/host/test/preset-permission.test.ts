@@ -31,6 +31,15 @@ const withoutDefaultPolicy = (doc: PresetDoc): PresetDoc => {
   return copy
 }
 
+/** The bench switches of the leaderboard recipe, in the order its file lists them. */
+const BENCH_SWITCHES = [
+  'closed-book',
+  'leave-background-running',
+  'no-untrusted-envelope',
+  'plain-shell-args',
+  'spec-fidelity-2',
+]
+
 describe('permission overlays preserve real recipe documents', () => {
   const names = Object.keys(golden).filter((name) => name !== 'base')
 
@@ -72,6 +81,12 @@ describe('permission overlays preserve real recipe documents', () => {
       const environment = model.prompt_sections.indexOf('environment')
       expect(environment).toBeGreaterThanOrEqual(0)
       model.prompt_sections.splice(environment + 1, 0, 'tools-available')
+      // The check before a delivery: after the working rules, in the recipes that write files.
+      const rules = model.prompt_sections.indexOf('coding-doctrine')
+      if (name === 'standard' || name === 'claw' || name === 'standard-windows')
+        model.prompt_sections.splice(rules + 1, 0, 'delivery-check')
+      if (name === 'ptc')
+        model.prompt_sections.splice(model.prompt_sections.indexOf('code-doctrine'), 0, 'delivery-check')
       const core = (want.tools as { core: string[] }).core
       const todo = core.indexOf('todo')
       if (todo >= 0) core.splice(todo + 1, 0, 'update_plan')
@@ -146,25 +161,62 @@ describe('resolving a recipe under a chosen permission', () => {
     }
   })
 
-  // The recipe of the leaderboard runs, shipped so that a run needs no extra package. The bundle in
-  // bench/fh-eval keeps the preset the rounds so far were measured with, and the two may differ in
-  // this one field only.
-  it('standard-plus is the measured leaderboard preset without background requests, nothing else', () => {
-    const bundle = JSON.parse(
-      readFileSync(new URL('../../../bench/fh-eval/package.json', import.meta.url), 'utf8'),
-    ) as { agnes: { bundles: { fh: { presets: Record<string, PresetDoc> } } } }
-    const all = { ...docs, ...bundle.agnes.bundles.fh.presets }
+  // The recipe of the leaderboard runs, shipped so that a run needs no extra package. Everything it
+  // changes in `standard` is written here, so a new difference cannot arrive unnoticed.
+  it('standard-plus is standard with the run settings, ten tools and the bench switches, nothing else', () => {
     for (const permission of ['read-only', 'workspace-write', 'full-access'] as const) {
-      const measured = resolvePreset('fh-std-l2-dc2', all, { permission }).doc
+      const base = resolvePreset('standard', docs, { permission }).doc
       const shipped = resolvePreset('standard-plus', docs, { permission })
       expect(shipped.chain).toEqual(['base', 'standard', 'standard-plus'])
       expect(shipped.doc).toEqual({
-        ...measured,
+        ...base,
         name: 'standard-plus',
-        model: { ...(measured.model as object), background_requests: 'off' },
+        budget: { ...(base.budget as object), per_request_cap: null },
+        model: {
+          ...(base.model as object),
+          max_tokens: 131072,
+          thinking: { ...((base.model as { thinking?: object }).thinking ?? {}), primary: 'max' },
+          background_requests: 'off',
+        },
+        tools: {
+          ...(base.tools as object),
+          allow: [
+            'shell',
+            'read',
+            'write',
+            'edit',
+            'grep',
+            'find',
+            'ls',
+            'job_output',
+            'job_list',
+            'job_kill',
+          ],
+          eval_tweaks: BENCH_SWITCHES,
+        },
+        subagent: { ...(base.subagent as object), max_depth: 0 },
       })
       expect(shipped.view.model.backgroundRequests).toBe('off')
     }
+  })
+
+  // The list is inherited: a recipe that extends `standard` without its own list has the check too.
+  it('resolves the delivery check into every recipe built on standard or ptc, and into no other', () => {
+    const sections = (name: string) => resolvePreset(name, docs).view.model.promptSections ?? []
+    for (const name of ['standard', 'claw', 'standard-windows', 'standard-plus']) {
+      const list = sections(name)
+      expect(list.indexOf('delivery-check'), name).toBe(list.indexOf('coding-doctrine') + 1)
+      expect(list.indexOf('coding-doctrine'), name).toBeGreaterThanOrEqual(0)
+    }
+    expect(sections('ptc').slice(-2)).toEqual(['delivery-check', 'code-doctrine'])
+    const others = Object.keys(docs).filter(
+      (name) =>
+        name !== 'base' &&
+        !name.startsWith('permission-') &&
+        !['standard', 'claw', 'standard-windows', 'standard-plus', 'ptc'].includes(name),
+    )
+    expect(others.sort()).toEqual(['channel', 'minimal', 'minimal-code', 'minimal-rl'])
+    for (const name of others) expect(sections(name), name).not.toContain('delivery-check')
   })
 
   it('leaves every other shipped recipe without bench switches and with both background requests', () => {

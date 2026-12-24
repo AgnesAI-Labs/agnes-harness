@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { containerMemory, ownCgroupDir } from '../src/container-memory.js'
 
-// Bench build only (`tools.eval_tweaks` oom-notice, container-limits): the cgroup v2 files of the
+// The cgroup v2 files of the
 // container this process runs in, read from a directory the test fills in.
 
 const dirs: string[] = []

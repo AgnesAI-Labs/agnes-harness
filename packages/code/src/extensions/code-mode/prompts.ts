@@ -224,22 +224,14 @@ export function createPromptOperation(deps: PromptDeps): Operation {
       // Bench switches that ask for a section: each is placed by its registered order, and because
       // a switch asks for it, a preset's own section list does not filter it out. `spec-fidelity`
       // and `spec-fidelity-2` are two wordings of one section; the second wins when a preset names
-      // both. `delivery-check-2` sends a second wording of the delivery check, in place of the
-      // first when the preset's list also names that section. No section is ever sent twice.
+      // both. No section is ever sent twice.
       const tweaks = ctx.preset.tools?.evalTweaks
       const wording = tweaks?.includes('spec-fidelity-2')
         ? 'spec-fidelity-2'
         : tweaks?.includes('spec-fidelity')
           ? 'spec-fidelity'
           : undefined
-      const asked = ctx.disclosed.length
-        ? [
-            ...(tweaks?.includes('delivery-check-2')
-              ? [section('delivery-check', loadPrompt('delivery-check-2'))]
-              : []),
-            ...(wording ? [section('spec-fidelity', loadPrompt(wording))] : []),
-          ]
-        : []
+      const asked = ctx.disclosed.length && wording ? [section('spec-fidelity', loadPrompt(wording))] : []
       const placed = asked.reduce((list, extra) => {
         const rest = list.filter((s) => s.id !== extra.id)
         const at = rest.findIndex((s) => s.order > extra.order)

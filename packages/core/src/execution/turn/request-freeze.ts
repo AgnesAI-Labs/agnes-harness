@@ -28,11 +28,10 @@ import {
 import type { RequestHeaderData } from '../../request/derive.js'
 import { renderImage } from '../../request/image-rendition.js'
 import {
-  burstImageLimits,
-  keptImageLimits,
+  inlineImageMediaSurface,
+  STEP_IMAGES,
+  stepImageLimits,
   toolImageBudget,
-  toolImageDelivery,
-  toolImageSurface,
 } from '../../request/inline-images.js'
 import { originalToolNode } from '../../request/legacy-image-surface.js'
 import { finishAborted } from '../../step/control.js'
@@ -133,11 +132,7 @@ export async function freezeRequestMedia(
 > {
   let requestMedia: LedgerPreparedRequestMedia
   let auxiliaryVision: AuxiliaryVisionDerivedText | undefined
-  const delivery = toolImageDelivery(s.preset.tools.evalTweaks)
-  const mediaLimits = burstImageLimits(
-    keptImageLimits(toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits), delivery.keep),
-    delivery.burst,
-  )
+  const mediaLimits = stepImageLimits(toolMediaLimits(inlineImageModel, mediaRuntime.mediaLimits))
   const render = (bytes: Uint8Array, mimeType: string, signal: AbortSignal) =>
     renderImage(s, { bytes, mimeType }, resolveImageDeliveryLimits(inlineImageModel, 'tool'), signal)
   const preflightBinding = {
@@ -179,8 +174,8 @@ export async function freezeRequestMedia(
       try {
         requestMedia = await prepareRequestMediaFromSurface({
           sessionKey: s.key,
-          surface: toolImageSurface(s.preset.tools.evalTweaks, surface, requiredImageSeqs),
-          ...(delivery.nodeWindow ? { nodeWindow: delivery.nodeWindow } : {}),
+          surface: inlineImageMediaSurface(surface, requiredImageSeqs),
+          nodeWindow: STEP_IMAGES,
           ...toolImageBudget(surface, requiredImageSeqs, inlineImageModel),
           lookupToolCalls: async (seqs) => {
             const rows = await Promise.all(

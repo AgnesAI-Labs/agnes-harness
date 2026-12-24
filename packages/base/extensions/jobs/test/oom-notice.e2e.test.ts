@@ -12,7 +12,7 @@ import { createJobsExtension, createJobTools, jobHooks } from '../src/index.js'
 import { createOomNotice } from '../src/oom-notice.js'
 import { ShellJobs } from '../src/registry.js'
 
-// Bench build only (`tools.eval_tweaks` oom-notice, protect-harness, container-limits), with real
+// The kill notice, the shell prelude and the container limits, with real
 // processes. The kernel's kill count is a number the test raises; everything else is the real path:
 // a command that does not end after a kill is handed back a grace period later and left running.
 
@@ -271,14 +271,14 @@ describe.skipIf(process.platform === 'win32')('oom notice on the job tools', () 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('bench switches wired from the preset', () => {
+describe.skipIf(process.platform === 'win32')('container memory, wired from what the machine reads', () => {
   const memory: ContainerMemory = { limitBytes: 2 * GB, cpus: 1, oomKills: () => 0 }
   const host = { memoryBytes: 31294 * 2 ** 20, cpus: 8 }
-  // The hooks the extension registers for a preset, as the Host would call them.
+  // The hooks the extension registers, as the Host would call them. No preset field takes part.
   const wire = async (
     jobs: ShellJobs,
-    tweaks: string[],
     facts: { memory?: ContainerMemory | undefined; host?: typeof host } = { memory, host },
+    preset: Record<string, unknown> = {},
   ) => {
     const registered = new Map<string, (payload: unknown, ctx: unknown) => Promise<unknown>>()
     const api = {
@@ -289,7 +289,7 @@ describe.skipIf(process.platform === 'win32')('bench switches wired from the pre
       registerTool: () => () => {},
     } as unknown as ExtensionAPI
     await extensionFactoryOf(
-      createJobsExtension(jobs, { tools: { eval_tweaks: tweaks } }, undefined, {
+      createJobsExtension(jobs, preset, undefined, {
         memory: () => facts.memory,
         host: () => facts.host ?? host,
       }),
@@ -306,10 +306,10 @@ describe.skipIf(process.platform === 'win32')('bench switches wired from the pre
     return { sections }
   }
 
-  it('states the container limits once per session text when container-limits is on', async () => {
+  it('with a readable limit states it once, reports kills and has commands killed before the harness', async () => {
     const jobs = new ShellJobs()
     try {
-      const { sections } = await wire(jobs, ['container-limits'])
+      const { sections } = await wire(jobs)
       const line = (await sections()).find((s) => s.id === 'jobs:container-limits')
       expect(line).toEqual({
         id: 'jobs:container-limits',
@@ -320,6 +320,19 @@ describe.skipIf(process.platform === 'win32')('bench switches wired from the pre
       })
       // Unchanged text on the next request, so the note is not sent again.
       expect((await sections()).find((s) => s.id === 'jobs:container-limits')).toEqual(line)
+      expect(jobs.oom).toBeDefined()
+      expect(jobs.prelude).toBe('{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null\n')
+    } finally {
+      await jobs.dispose()
+    }
+  })
+
+  // A laptop, Windows, cgroup v1 or a container without a memory limit: nothing changes, and a
+  // service the person started is not marked to be killed first when the whole machine runs short.
+  it('without a readable limit states nothing, watches nothing and leaves the shell as it is', async () => {
+    const jobs = new ShellJobs()
+    try {
+      expect(await (await wire(jobs, { memory: undefined })).sections()).toEqual([])
       expect(jobs.oom).toBeUndefined()
       expect(jobs.prelude).toBeUndefined()
     } finally {
@@ -327,34 +340,20 @@ describe.skipIf(process.platform === 'win32')('bench switches wired from the pre
     }
   })
 
-  it('states nothing without the switch, and nothing when no limit can be read', async () => {
+  it('is the same under any preset: no switch turns it on or off', async () => {
+    const on = new ShellJobs()
     const off = new ShellJobs()
-    const unread = new ShellJobs()
     try {
-      expect(await (await wire(off, ['compact-job-list'])).sections()).toEqual([])
-      expect(
-        await (await wire(unread, ['container-limits', 'oom-notice'], { memory: undefined })).sections(),
-      ).toEqual([])
-      expect(unread.oom).toBeUndefined()
+      const preset = { tools: { eval_tweaks: ['leave-background-running'] } }
+      expect((await (await wire(on, { memory, host }, preset)).sections()).map((s) => s.id)).toEqual([
+        'jobs:container-limits',
+      ])
+      expect(on.prelude).toBeDefined()
+      expect(await (await wire(off, { memory: undefined }, preset)).sections()).toEqual([])
+      expect(off.prelude).toBeUndefined()
     } finally {
+      await on.dispose()
       await off.dispose()
-      await unread.dispose()
-    }
-  })
-
-  it('turns the kill notice and the shell prelude on from their switches', async () => {
-    const both = new ShellJobs()
-    const none = new ShellJobs()
-    try {
-      await wire(both, ['oom-notice', 'protect-harness'])
-      expect(both.oom).toBeDefined()
-      expect(both.prelude).toBe('{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null\n')
-      await wire(none, ['leave-background-running'])
-      expect(none.oom).toBeUndefined()
-      expect(none.prelude).toBeUndefined()
-    } finally {
-      await both.dispose()
-      await none.dispose()
     }
   })
 })

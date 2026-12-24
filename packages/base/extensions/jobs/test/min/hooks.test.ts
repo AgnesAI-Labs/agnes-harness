@@ -434,7 +434,7 @@ describe('jobs registration under the minimal-harness switch', () => {
   })
 
   it('registers the standard job tools, unchanged, without it', async () => {
-    for (const preset of [{}, { tools: { eval_tweaks: ['compact-job-list'] } }]) {
+    for (const preset of [{}, { tools: { eval_tweaks: ['closed-book'] } }]) {
       const off = await registered(preset)
       expect(off.tools).toEqual(['job_list', 'job_output', 'job_kill', ...PTY])
       expect(off.hooks).toEqual(['context', 'turn_stopping', 'shutdown'])

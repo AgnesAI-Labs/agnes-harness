@@ -72,10 +72,14 @@ export const copy = (job: Job) => {
   view.incompleteStreams = incompleteStreams(job.view, view)
   return view
 }
+/** When the job behind a summary started: a summary carries no clock, and its structured form must not change. */
+const startedAtOf = new WeakMap<ShellJobView, number>()
+export const startedAt = (view: ShellJobView): number | undefined => startedAtOf.get(view)
 export const copySummary = (outputLimit?: number) => (job: Job) => {
   const view = job.capture.summary(job.view, outputLimit)
   const capture = captureBounds(job)
   if (capture) view.capture = capture
+  startedAtOf.set(view, job.startedAt)
   return view
 }
 

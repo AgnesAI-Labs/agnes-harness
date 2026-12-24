@@ -422,8 +422,10 @@ describe.skipIf(process.platform === 'win32')('session shell jobs', () => {
         pid = Number(readFileSync(join(dir, 'a.pid'), 'utf8'))
         expect(pid).toBeGreaterThan(0)
       })
-      expect(await stops({ tools: { eval_tweaks: ['leave-background-running'] } })).toEqual({ action: 'stop' })
-      expect(await stops({ tools: { eval_tweaks: ['compact-job-list'] } })).toMatchObject({ action: 'continue' })
+      expect(await stops({ tools: { eval_tweaks: ['leave-background-running'] } })).toEqual({
+        action: 'stop',
+      })
+      expect(await stops({ tools: { eval_tweaks: ['closed-book'] } })).toMatchObject({ action: 'continue' })
     } finally {
       if (pid)
         try {

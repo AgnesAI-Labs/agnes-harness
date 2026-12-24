@@ -64,9 +64,9 @@ export class ShellJobs {
   private readonly closing = new Set<string>()
   /** Jobs an unattended turn listed as left running: session close lets them go (see KeptJobs). */
   readonly kept = new KeptJobs()
-  /** Bench build only (`tools.eval_tweaks` oom-notice): set by the jobs extension when the switch is on. */
+  /** Set by the jobs extension when a cgroup v2 memory limit can be read. */
   oom?: OomNotice
-  /** Bench build only (`tools.eval_tweaks` protect-harness): first line of each command's shell. */
+  /** Set with `oom`: the first line of each command's shell. */
   prelude?: string
   private readonly starting = new Map<string, Set<Promise<SandboxProcess>>>()
   private disposed = false

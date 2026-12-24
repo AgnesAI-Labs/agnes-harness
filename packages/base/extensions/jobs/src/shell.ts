@@ -102,7 +102,7 @@ type ShellJobArgs = {
 }
 
 /**
- * Runs one shell call. With the bench switch `oom-notice` (`jobs.oom`) the call also reports what
+ * Runs one shell call. With a readable memory limit (`jobs.oom`) the call also reports what
  * the kernel killed at the container's memory limit: kills from before the command as earlier ones,
  * kills during a foreground command with the time into it, each once, after the command's result.
  */
@@ -190,7 +190,7 @@ async function runShellCall(
     noteShellActivity(ctx.session.key)
     const hint = jobToolsHint(ctx, id)
     if (job.status === 'running' && job.foregroundCode === undefined) {
-      // Bench build (`oom-notice`): the kernel killed a process and a grace period later the command
+      // With a readable memory limit: the kernel killed a process and a grace period later the command
       // has not ended. It is handed back as it is, still running, rather than waited out or killed.
       if (watch?.fired()) {
         jobs.yieldForeground(ctx, id)

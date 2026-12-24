@@ -22,7 +22,7 @@ export function oneShotArgv(command: string, shell: ShellName | undefined, posix
 const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'"
 
 /**
- * Bench build only (`tools.eval_tweaks` protect-harness): the first line of every shell a command
+ * The first line of every shell a command
  * runs in. It raises that shell's `oom_score_adj` to the maximum, which its children inherit, so
  * when the container reaches its memory limit the kernel picks one of the command's processes and
  * not the harness. Raising the value needs no privilege; where the file is missing the line does
@@ -46,7 +46,7 @@ export class PersistentShell {
   constructor(
     private readonly process: SandboxProcess,
     private readonly shell: PersistentShellName,
-    /** Run once, before the first command (bench build: `protect-harness`). POSIX shells only. */
+    /** Run once, before the first command (where a memory limit can be read). POSIX shells only. */
     private readonly prelude = '',
   ) {
     void process.exited.then((exit) => {

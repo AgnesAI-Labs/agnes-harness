@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
- * Bench build only (`tools.eval_tweaks` oom-notice, container-limits). The cgroup v2 limits of the
+ * The cgroup v2 limits of the
  * container this process runs in. Inside a container `free`, `nproc` and `/proc/meminfo` report the
  * host, so a process killed at the limit looks unexplained from there; these files hold the limit
  * that applies and how many processes the kernel has killed at it.

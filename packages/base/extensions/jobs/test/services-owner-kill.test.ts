@@ -763,7 +763,9 @@ it('projects list truncation across UTF-8/UTF-16 boundaries without decoding cap
       { session: tool.session, unattended: true } as never,
     )
     expect(previewSpy).not.toHaveBeenCalled()
-    expect(JSON.parse((jobListRes.content[0] as { text: string }).text)).toHaveLength(3)
+    const lines = (jobListRes.content[0] as { text: string }).text.split('\n')
+    expect(lines).toHaveLength(3)
+    for (const line of lines) expect(line).toMatch(/^\S+ pty running exit=- for \d+m\d\ds bash$/)
     expect(JSON.parse((ptyListRes.content[0] as { text: string }).text)).toHaveLength(3)
     expect(stopHook.action).toBe('continue')
     expect(jobs.list(tool).map((row) => row.truncated)).toEqual([false, false, false])

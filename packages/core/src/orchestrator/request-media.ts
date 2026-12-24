@@ -8,7 +8,7 @@ import { decodeSafeImageBytes, resolveImageDeliveryLimits, SafeImageError } from
 
 /** Hermes keeps the newest operation-before/during/after image-bearing tool result nodes. */
 export const REQUEST_MEDIA_NODE_WINDOW = 3
-/** A caller may name a wider window (bench build, keep-first-images); anything else is the product one. */
+/** A caller may name a wider window, as a step of read images does; anything else is the product one. */
 export const requestMediaNodeWindow = (value: number | undefined): number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : REQUEST_MEDIA_NODE_WINDOW
 /** The provider compatibility floor frozen by the reference design. */
