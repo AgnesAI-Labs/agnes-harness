@@ -42,8 +42,8 @@
 
     /* Typography */
     --agnes-text-primary: #191c1d;
-    --agnes-text-secondary: #6b7280;
-    --agnes-text-tertiary: #888a94;
+    --agnes-text-secondary: #595e69;
+    --agnes-text-tertiary: #60636f;
     --agnes-text-disabled: #b2bcd0;
     --agnes-text-inverse: #ffffff;
     --agnes-text-emphasis: #3248af;
@@ -79,7 +79,7 @@
     --agnes-input-surface: #ffffff;
     --agnes-input-surface-focus: #ffffff;
     --agnes-input-content-strong: #191c1d;
-    --agnes-input-placeholder: var(--agnes-text-tertiary);
+    --agnes-input-placeholder: #888a94;
     --agnes-input-border: #ced1e0;
     --agnes-input-border-emphasis: #ced1e0;
     --agnes-input-border-focus: #3248af;
@@ -158,6 +158,23 @@
       #000 calc(100% - 2.5rem),
       transparent
     );
+    --agnes-composer-picker-border: color-mix(
+      in srgb,
+      var(--agnes-text-primary) 13%,
+      var(--agnes-bg-popover)
+    );
+    --agnes-composer-tooltip-surface: #1f2329;
+    --agnes-composer-tooltip-text: #ffffff;
+    --shadow-composer-picker: 0 6px 14px -4px rgb(0 0 0 / 10%);
+
+    --agnes-bg-hover: rgb(103 109 131 / 12%);
+    --agnes-brand-mark-content: #ffffff;
+    --agnes-button-disabled-content: #888a94;
+    --agnes-button-disabled-bg: #f1f1f2;
+    --agnes-new-conversation-canvas: #f7f7f7;
+    --agnes-new-conversation-input-line: #bdeaff;
+    --agnes-new-conversation-placeholder: var(--agnes-button-disabled-content);
+    --agnes-new-conversation-send-disabled: var(--agnes-button-disabled-bg);
     --agnes-text-sidebar: #424656;
     --agnes-icon-muted: #b1b1b1;
     --agnes-bg-composer-frame: #eff0f3;
@@ -168,6 +185,12 @@
 
   .dark {
     /* Graphite Dark (Default) — obsidian stone surfaces, quiet cool-silver emphasis */
+    --agnes-bg-hover: rgb(255 255 255 / 8%);
+    --agnes-button-disabled-content: var(--agnes-text-tertiary);
+    --agnes-button-disabled-bg: var(--agnes-bg-subtle);
+    --agnes-new-conversation-input-line: var(--agnes-input-border);
+    --agnes-new-conversation-placeholder: var(--agnes-text-tertiary);
+    --agnes-new-conversation-send-disabled: var(--agnes-bg-fill);
     --agnes-brand-mark: #aab7ff;
     --agnes-brand-flow-blue: #82aaff;
     --agnes-brand-flow-azure: #71baff;
@@ -181,7 +204,7 @@
     /* Typography */
     --agnes-text-primary: #f2f3ee;
     --agnes-text-secondary: #b8bdb5;
-    --agnes-text-tertiary: #9da39a;
+    --agnes-text-tertiary: #9fa59c;
     --agnes-text-disabled: var(--agnes-text-tertiary);
     --agnes-text-inverse: #202524;
     --agnes-text-emphasis: #dce3e6;

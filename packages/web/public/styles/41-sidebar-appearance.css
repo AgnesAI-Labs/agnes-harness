@@ -95,7 +95,7 @@
       width: 1.25rem;
       height: 1.25rem;
       translate: none;
-      background: white;
+      background: var(--agnes-brand-mark-content);
       mask-size: 80%;
       -webkit-mask-size: 80%;
     }
