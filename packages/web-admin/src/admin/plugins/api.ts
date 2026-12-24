@@ -12,6 +12,7 @@ import type {
   PackageDocsGetParams,
   PackageDocsGetResult,
   PackageListResult,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationReceipt,
   PackagePinsInspectResult,
@@ -72,9 +73,11 @@ const METHOD_BY_PATH = {
   'candidates/approve': '_agnes/v1/plugins.candidates.approve',
   'candidates/reject': '_agnes/v1/plugins.candidates.reject',
   'catalog/list': '_agnes/v1/packages.catalog.list',
+  'catalog/refresh': '_agnes/v1/packages.catalog.refresh',
   'catalog/get': '_agnes/v1/packages.catalog.get',
   list: '_agnes/v1/packages.list',
   provenance: '_agnes/v1/packages.provenance',
+  'model-usage': '_agnes/v1/packages.modelUsage',
   'source-policy': '_agnes/v1/packages.sourcePolicy',
   generations: '_agnes/v1/plugins.generations',
   'publication-status': '_agnes/v1/plugins.publicationStatus',
@@ -388,6 +391,10 @@ export class PluginAdminApi {
     )
   }
 
+  async modelUsage(id: string): Promise<PackageModelUsageResult> {
+    return this.#post('model-usage', { profile: this.#context.profile, id })
+  }
+
   async generations(): Promise<PluginGenerationStatus> {
     return this.#post('generations', { profile: this.#context.profile })
   }
@@ -548,21 +555,20 @@ export class PluginAdminApi {
     return result
   }
 
-  async catalog(query?: string, cursor?: string): Promise<AdminCatalogPage> {
+  #communityVersion(): 2 | 3 | undefined {
     const features = this.#context.features
-    const version = features?.includes('packages.community-discovery.v3')
+    return features?.includes('packages.community-discovery.v3')
       ? 3
       : features?.includes('packages.community-discovery.v2')
         ? 2
         : undefined
-    const legacy = version === undefined && features?.includes('packages.community-discovery.v1')
-    const result = await this.#post<PackageCatalogPage>('catalog/list', {
-      profile: this.#context.profile,
-      ...(query ? { query } : {}),
-      ...(cursor ? { cursor } : {}),
-      limit: 50,
-      ...(version !== undefined ? { communityVersion: version } : legacy ? { includeCommunity: true } : {}),
-    })
+  }
+
+  #decodeCatalogPage(
+    result: PackageCatalogPage,
+    version: 2 | 3 | undefined,
+    legacy: boolean,
+  ): AdminCatalogPage {
     const { community, communityIndex, ...page } = result
     if (version !== undefined && communityIndex) {
       // An old overview does not prevent the BFF from downgrading against its live daemon.
@@ -575,6 +581,29 @@ export class PluginAdminApi {
       throw invalidSelection()
     }
     return legacy && community ? { ...page, community } : page
+  }
+
+  async catalog(query?: string, cursor?: string): Promise<AdminCatalogPage> {
+    const version = this.#communityVersion()
+    const legacy =
+      version === undefined && !!this.#context.features?.includes('packages.community-discovery.v1')
+    const result = await this.#post<PackageCatalogPage>('catalog/list', {
+      profile: this.#context.profile,
+      ...(query ? { query } : {}),
+      ...(cursor ? { cursor } : {}),
+      limit: 50,
+      ...(version !== undefined ? { communityVersion: version } : legacy ? { includeCommunity: true } : {}),
+    })
+    return this.#decodeCatalogPage(result, version, legacy)
+  }
+
+  async refreshCatalog(): Promise<AdminCatalogPage> {
+    const version = this.#communityVersion()
+    const result = await this.#post<PackageCatalogPage>('catalog/refresh', {
+      profile: this.#context.profile,
+      ...(version !== undefined ? { communityVersion: version } : {}),
+    })
+    return this.#decodeCatalogPage(result, version, false)
   }
 
   async catalogGet(id: string, version?: string): Promise<PackageCatalogDescriptor> {

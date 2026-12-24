@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./companion-models": "./src/declarative-ui/companion-models.ts",
     "./server": "./src/serve.ts",
     "./dev": "./tools/dev.ts",
     "./presentation-renderers": "./src/presentation-renderers.ts"

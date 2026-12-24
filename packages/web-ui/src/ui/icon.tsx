@@ -30,7 +30,9 @@ export const Icon = forwardRef<SVGSVGElement, IconProps>(function Icon(
     >
       {name.startsWith('nav-') ? (
         <NavigationGlyph name={name as NavigationIconName} />
-      ) : icons[name].map(([tag, attributes], index) => createElement(tag, { ...attributes, key: index }))}
+      ) : (
+        icons[name].map(([tag, attributes], index) => createElement(tag, { ...attributes, key: index }))
+      )}
     </svg>
   )
 })

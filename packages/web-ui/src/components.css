@@ -1744,7 +1744,9 @@
         agh-completion-exit var(--motion-feedback-exit) var(--ease-fluid-in) var(--motion-feedback-hold)
         forwards;
     }
-    :is(.agh-completion[data-animated], .settings-save-feedback > .agh-completion) > .agh-icon :is(path, polyline) {
+    :is(.agh-completion[data-animated], .settings-save-feedback > .agh-completion)
+      > .agh-icon
+      :is(path, polyline) {
       stroke-dasharray: 24;
       animation: agh-completion-stroke var(--motion-base) var(--ease-fluid-out);
     }
@@ -1882,7 +1884,9 @@
   .agnes-ui-tabs > .ant-tabs-nav::before {
     border-bottom: 1px solid var(--agnes-line-subtle);
   }
-  .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom):not(.backend-session-tabs) > .ant-tabs-nav .ant-tabs-tab {
+  .agnes-ui-tabs:is(.ant-tabs-top, .ant-tabs-bottom):not(.backend-session-tabs)
+    > .ant-tabs-nav
+    .ant-tabs-tab {
     min-inline-size: 40px;
     min-block-size: 54px;
     justify-content: center;

@@ -1,12 +1,7 @@
 @layer app {
-  /* Reference palette roles. Dark themes keep their own readable counterparts. */
-  :root:not(.dark) {
-    --agnes-button-disabled-content: #888a94;
-    --agnes-button-disabled-bg: #f1f1f2;
-  }
   :root:not(.dark) .automation-run-action {
-    --agnes-button-primary-bg: var(--agnes-color-brand-blue-600);
-    --agnes-button-primary-content: var(--agnes-color-gray-0);
+    --agnes-button-primary-bg: var(--agnes-brand-mark);
+    --agnes-button-primary-content: var(--agnes-brand-mark-content);
     --agnes-button-primary-bg-hover: color-mix(
       in srgb,
       var(--agnes-button-primary-bg) 88%,
@@ -14,7 +9,7 @@
     );
   }
   :root:not(.dark) .automation-history-action {
-    --agnes-action-soft-text: var(--agnes-color-brand-blue-600);
+    --agnes-action-soft-text: var(--agnes-brand-mark);
     /* The reference fill uses 13/255 alpha. */
     --agnes-action-soft-bg: color-mix(in srgb, var(--agnes-action-soft-text) 5.098%, transparent);
   }
@@ -61,10 +56,6 @@
     color: var(--agnes-text-primary);
   }
   :root:not(.dark) #main-content:not([data-home-page]):has(#empty-state:not([hidden])) {
-    --agnes-new-conversation-canvas: #f7f7f7;
-    --agnes-new-conversation-input-line: #bdeaff;
-    --agnes-new-conversation-placeholder: var(--agnes-button-disabled-content);
-    --agnes-new-conversation-send-disabled: var(--agnes-button-disabled-bg);
     background: var(--agnes-new-conversation-canvas);
   }
   #main-content:has(#empty-state:not([hidden])) .composer-example-hint,

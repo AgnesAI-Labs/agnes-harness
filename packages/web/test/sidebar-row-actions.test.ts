@@ -170,6 +170,8 @@ describe('sidebar row actions', () => {
     for (const selector of ['.workspace-heading-row .workspace-row-actions', SECTION_TOOLS, LIST_TOOLS])
       expect(block).toContain(selector)
     expect(block).toMatch(/opacity: 1;/)
-    expect(css).toMatch(/@media \(max-width: 720px\), \(hover: none\) \{\s*\.session-menu \{/)
+    expect(css).toMatch(
+      /@media \(max-width: 720px\), \(hover: none\) \{\s*:where\(html:not\(\[data-agh-desktop-chrome="mac"\]\)\) \.session-menu \{[^}]*opacity: 1;/,
+    )
   })
 })

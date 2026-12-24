@@ -401,7 +401,9 @@ describe('voice handle', () => {
     }
     act(() => handle.render(view))
     expect(host.querySelector('#session-action-slot')).toBeTruthy()
-    expect(host.querySelector('#send')?.previousElementSibling?.id).toBe('voice-slot')
+    expect(host.querySelector('#send')?.closest('.agh-tooltip-anchor')?.previousElementSibling?.id).toBe(
+      'voice-slot',
+    )
     act(() => handle.render({ ...view, readOnly: true }))
     expect(host.querySelector('#voice-slot')).toBeNull()
   })

@@ -285,7 +285,10 @@
     transform: none;
     background: transparent;
   }
-  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(:hover, [aria-expanded="true"]) {
+  :is(#composer-attach, #model, #composer-permission.composer-picker-trigger):is(
+    :hover,
+    [aria-expanded="true"]
+  ) {
     background: transparent;
   }
   #composer-attach {

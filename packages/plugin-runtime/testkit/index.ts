@@ -20,6 +20,7 @@ export { type ModelReply, scriptedModel } from './model.js'
 export { type ModelAdapterTestOptions, runModelAdapter } from './model-adapter.js'
 export { createPluginTestHost, type PluginTestOptions } from './plugin.js'
 export type { PluginTestRegistration } from './registration.js'
+export { type FakeSideCall, fakeSideCall, type SideCallReply } from './side-call.js'
 
 export interface VerifiedTestSnapshotRef {
   readonly packageId: string

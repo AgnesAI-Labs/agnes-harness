@@ -37,8 +37,8 @@ Voice, send, workspace, sidebar search, and sidebar collapse also use the 12px h
 | Inputs | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
 | User message bubble | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
 | Text | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
-| Secondary text | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
-| Muted text | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
+| Secondary text | `--agnes-text-secondary` | `#595E69` | `#B8BDB5` |
+| Muted text | `--agnes-text-tertiary` | `#60636F` | `#9FA59C` |
 | Line | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
 | Accent | `--agnes-brand-primary` | `#373E43` | `#6983FC` |
 | Brand mark and wordmark | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |

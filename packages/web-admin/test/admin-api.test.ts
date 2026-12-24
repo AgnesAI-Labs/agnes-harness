@@ -599,6 +599,39 @@ it('reads publication reports and migrates a session through the scoped BFF cont
   await expect(api.publicationStatus()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
 })
 
+it('reads the background model usage of one plugin and refuses an invalid answer', async () => {
+  const usage = {
+    days: 30,
+    models: [
+      {
+        route: 'gateway',
+        model: 'chat-1',
+        calls: 2,
+        input: 10,
+        output: 4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        usdMicros: 700,
+        unpricedCalls: 1,
+      },
+    ],
+  }
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(usage))
+    .mockResolvedValueOnce(Response.json({ days: 30, models: [{ route: 'gateway' }] }))
+  const api = new PluginAdminApi({ ...context, permissions: ['packages.read'] }, fetcher)
+  await expect(api.modelUsage('@acme/paa')).resolves.toEqual(usage)
+  expect(fetcher.mock.calls[0]?.[0]).toBe('/admin/plugins/api/model-usage')
+  expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+    profile: 'local-dev',
+    id: '@acme/paa',
+  })
+  await expect(api.modelUsage('@acme/paa')).rejects.toMatchObject({
+    details: { code: 'ADMIN_RESPONSE_INVALID' },
+  })
+})
+
 it('notifies the workbench only after validated default and bundle saves', async () => {
   const events = new EventTarget()
   const notified = vi.fn()
@@ -829,4 +862,102 @@ it('accepts an actual v2 downgrade, follows refreshed context, and refuses v3 da
   await expect(upgraded.catalog()).resolves.toMatchObject({ community: latest, communityVersion: 3 })
   ignoreOptIn = true
   await expect(v2.catalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+})
+
+it('refreshes the community catalog through catalog/refresh with v3/v2 negotiation and strict validation', async () => {
+  const source: PackageSource = {
+    type: 'git',
+    ref: `git:https://github.com/acme/fixture.git#${'b'.repeat(40)}`,
+  }
+  const release = { version: '2.0.0', source }
+  const row = { id: 'acme/fixture', fullName: 'acme/fixture', description: 'Fixture' }
+  const v2Snapshot = {
+    state: 'ready',
+    lastSuccessAt: '2026-12-23T00:00:00.000Z',
+    nextAttemptAt: null,
+    error: null,
+    totalReported: 1,
+    items: [{ ...row, versions: [release] }],
+  } satisfies NonNullable<PackageCatalogPage['communityIndex']>
+  const v3Snapshot: NonNullable<PackageCatalogPage['communityIndex']> = {
+    ...v2Snapshot,
+    items: [
+      {
+        ...row,
+        versions: [
+          {
+            ...release,
+            provides: ['tool'],
+            publishTimestamp: 1_700_000_000,
+            compatibility: { kind: 'declared-compatible', range: '>=1.0.0' },
+          },
+        ],
+      },
+    ],
+  }
+
+  let responseBody: unknown = { items: [], nextCursor: null, communityIndex: v3Snapshot }
+  const calls: Array<{ url: string; body: unknown }> = []
+  const fetcher: typeof fetch = async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) })
+    return Response.json(responseBody)
+  }
+
+  const v3Api = new PluginAdminApi(
+    {
+      ...context,
+      features: [
+        'packages.community-discovery.v2',
+        'packages.community-discovery.v3',
+        ADMIN_FEATURES.communityRefresh,
+      ],
+    },
+    fetcher,
+  )
+  await expect(v3Api.refreshCatalog()).resolves.toEqual({
+    items: [],
+    nextCursor: null,
+    community: v3Snapshot,
+    communityVersion: 3,
+  })
+  expect(calls.at(-1)).toEqual({
+    url: '/admin/plugins/api/catalog/refresh',
+    body: { profile: 'local-dev', communityVersion: 3 },
+  })
+
+  responseBody = { items: [], nextCursor: null, communityIndex: v2Snapshot }
+  await expect(v3Api.refreshCatalog()).resolves.toMatchObject({
+    community: v2Snapshot,
+    communityVersion: 2,
+  })
+
+  const v2Api = new PluginAdminApi(
+    {
+      ...context,
+      features: ['packages.community-discovery.v2', ADMIN_FEATURES.communityRefresh],
+    },
+    fetcher,
+  )
+  await expect(v2Api.refreshCatalog()).resolves.toMatchObject({
+    community: v2Snapshot,
+    communityVersion: 2,
+  })
+  expect(calls.at(-1)).toEqual({
+    url: '/admin/plugins/api/catalog/refresh',
+    body: { profile: 'local-dev', communityVersion: 2 },
+  })
+
+  responseBody = { items: [], nextCursor: null, communityIndex: v3Snapshot }
+  await expect(v2Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+
+  responseBody = { items: [], nextCursor: null, communityIndex: { state: 'ready', unexpected: true } }
+  await expect(v3Api.refreshCatalog()).rejects.toMatchObject({ details: { code: 'ADMIN_RESPONSE_INVALID' } })
+
+  const bareApi = new PluginAdminApi({ ...context, features: [ADMIN_FEATURES.communityRefresh] }, fetcher)
+  responseBody = { items: [], nextCursor: null }
+  await expect(bareApi.refreshCatalog()).resolves.toEqual({ items: [], nextCursor: null })
+  expect(calls.at(-1)).toEqual({
+    url: '/admin/plugins/api/catalog/refresh',
+    body: { profile: 'local-dev' },
+  })
 })

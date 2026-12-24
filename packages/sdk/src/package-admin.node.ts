@@ -3,12 +3,14 @@ import type {
   PackageCatalogGetParams,
   PackageCatalogListParams,
   PackageCatalogPage,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
   PackageInstallParams,
   PackageListParams,
   PackageListResult,
+  PackageModelUsageResult,
   PackageOperation,
   PackageOperationCancelParams,
   PackageOperationGetParams,
@@ -17,6 +19,7 @@ import type {
   PackagePinsInspectResult,
   PackagePinsReleaseParams,
   PackagePinsReleaseResult,
+  PackageProvenanceParams,
   PackageRemoveParams,
   PackageRollbackParams,
   PackageTrustParams,
@@ -52,11 +55,14 @@ export type PackageAdminClient = Readonly<{
   skillImport(params: SkillImportParams): Promise<SkillImportResult>
   catalog: Readonly<{
     list(params: PackageCatalogListParams): Promise<PackageCatalogPage>
+    refresh(params: PackageCatalogRefreshParams): Promise<PackageCatalogPage>
     get(params: PackageCatalogGetParams): Promise<PackageCatalogDescriptor>
   }>
   publicationStatus(params: PackageListParams): Promise<PluginPublicationStatusResult>
   migrateSession(params: SessionGenerationMigrationParams): Promise<SessionGenerationMigrationResult>
   generations(params: PackageListParams): Promise<PluginGenerationStatus>
+  /** What background model calls of one plugin used in the last 30 days, by model. */
+  modelUsage(params: PackageProvenanceParams): Promise<PackageModelUsageResult>
   list(params: PackageListParams): Promise<PackageListResult>
   inspect(params: PackageInspectParams): Promise<PackageOperationReceipt>
   install(params: PackageInstallParams): Promise<PackageOperationReceipt>
@@ -129,6 +135,8 @@ export function createPackageAdminClient(client: PackageAdminRpc): PackageAdminC
     catalog: Object.freeze({
       list: (params: PackageCatalogListParams): Promise<PackageCatalogPage> =>
         client.call('_agnes/v1/packages.catalog.list', params),
+      refresh: (params: PackageCatalogRefreshParams): Promise<PackageCatalogPage> =>
+        client.call('_agnes/v1/packages.catalog.refresh', params, { timeoutMs: 30_000 }),
       get: (params: PackageCatalogGetParams): Promise<PackageCatalogDescriptor> =>
         client.call('_agnes/v1/packages.catalog.get', params),
     }),
@@ -138,6 +146,8 @@ export function createPackageAdminClient(client: PackageAdminRpc): PackageAdminC
       client.call('_agnes/v1/sessions.migrate', params),
     generations: (params: PackageListParams): Promise<PluginGenerationStatus> =>
       client.call('_agnes/v1/plugins.generations', params),
+    modelUsage: (params: PackageProvenanceParams): Promise<PackageModelUsageResult> =>
+      client.call('_agnes/v1/packages.modelUsage', params),
     list: (params: PackageListParams): Promise<PackageListResult> =>
       client.call('_agnes/v1/packages.list', params),
     inspect: (params: PackageInspectParams): Promise<PackageOperationReceipt> =>

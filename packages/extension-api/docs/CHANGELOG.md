@@ -62,6 +62,48 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.35.0
+
+Introduce an opt-in desktop companion contract for host-reviewed releases. The Host
+checks the installed row against its own approved source, revision, tree and capabilities.
+Only the approved managed service receives `ProfileManagedInit.companion.stateDirectory`,
+an owner-only directory stable across restarts in that profile. Use `init.assertCurrent()`
+to verify the release before starting work. During a stream, `init.companion.assertActive()`
+checks the current instance and activation without rereading the release. Register cleanup
+with `init.onShutdown()` to release running resources after revocation.
+The same grant exposes `init.companion.models.catalog()` and `infer(input, signal)`
+for the profile's configured image and tool models. The Host keeps the credentials,
+isolates requests from sessions and cancels calls when the model profile changes.
+Existing plugins and bundled applications require no migration.
+
+## 5.34.0
+
+- Tools and hooks of any installed plugin may use `ctx.sideCall` and `ctx.self.sideModels`. The row
+  injects `sideCall` and declares `model: true`; trusting the plugin is the grant. Calls stop in every
+  open session once the plugin is disabled, updated or no longer trusted (`E_CLOSED`,
+  `plugin-inactive`).
+- That grant covers a row that only a bundle or a preset enables, and enabling the same version again
+  restores it. A failing hook of a plugin whose grant was withdrawn does not block. When the Host
+  cannot read the plugin's state, it refuses only that call (`E_CLOSED`, `plugin-state-unknown`).
+- The hooks of such a plugin may ask for a longer time limit with `timeoutMs`, up to the existing caps:
+  15,000 ms for `turn_stopping` and `tool_result`, 3,500 ms for `tool_call`.
+- Session side calls report `finishReason`, except on a replayed result, and the unparsed `text` of an
+  `invalid-output` failure.
+
+See [Model calls from tools and hooks](../../../docs/extend/tool-models.md).
+
+## 5.33.0
+
+- Added `ProfileModelsPort` as `ProfileManagedInit.models`: a profile-scoped, in-process managed
+  service whose plugin declares `model: true` lists the owner's configured models and calls them
+  with no session open. The Host keeps the credentials, records the usage of each call for the
+  plugin's detail page, runs at most 16 calls of one plugin at once and never retries.
+- `SideModelEntry` may carry `default`, `unavailable`, `contextWindow` and `maxOutputTokens`.
+- `SideCallResult` may carry `finishReason`, the unparsed `text` of an `invalid-output` failure, and
+  `usage.unpriced`. Only `ProfileModelsPort.invoke` reports them; session side calls are unchanged.
+
+See [Background model calls](../../../docs/extend/background-models.md).
+
 ## 5.32.0
 
 - Extended read-only inline navigation cards to accept declared read-only custom Intelligent UI

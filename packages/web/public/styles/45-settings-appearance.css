@@ -75,7 +75,9 @@
   #config .settings-shell .settings-nav-item:disabled {
     background: transparent;
   }
-  #config .settings-shell :is(.config-card, .agnes-settings-card, .agnes-settings-list, .agnes-settings-group) {
+  #config
+    .settings-shell
+    :is(.config-card, .agnes-settings-card, .agnes-settings-list, .agnes-settings-group) {
     border-color: var(--agnes-line-subtle);
     border-radius: var(--radius-card);
     background: transparent;
@@ -96,7 +98,10 @@
   #config .settings-shell .agh-push-crumb {
     border-radius: var(--radius-control);
   }
-  :root:not(.dark) #config .settings-shell .settings-nav-item:not([aria-current="page"]):not(:disabled):not(:hover) {
+  :root:not(.dark)
+    #config
+    .settings-shell
+    .settings-nav-item:not([aria-current="page"]):not(:disabled):not(:hover) {
     color: var(--agnes-text-sidebar);
   }
   .dark #config #config-form.settings-shell .settings-rail {
@@ -179,8 +184,10 @@
     }
   }
   @media (max-width: 767px) {
-    #config .settings-shell .agnes-settings-subpage-main-header
-    > .agnes-settings-page-top:not(:has(> .agnes-settings-actions > *)) {
+    #config
+      .settings-shell
+      .agnes-settings-subpage-main-header
+      > .agnes-settings-page-top:not(:has(> .agnes-settings-actions > *)) {
       min-height: 0;
       padding-block: 0;
     }
@@ -243,20 +250,26 @@
     gap: var(--s8);
     margin-inline-end: calc(-1 * var(--s8));
   }
-  #config #model-settings-pane :is(
-    .config-accounts-demo .agnes-ui-button,
-    #settings-primary-default-model .model-field-trigger
-  ) {
+  #config
+    #model-settings-pane
+    :is(
+      .config-accounts-demo .agnes-ui-button,
+      .config-accounts-welcome #config-add-account,
+      #settings-primary-default-model .model-field-trigger
+    ) {
     min-height: calc(var(--s24) + var(--s2));
     padding: 0 var(--s8);
     border: 0;
     border-radius: var(--radius-control);
     line-height: var(--line-sm);
   }
-  #config #model-settings-pane :is(
-    .config-accounts-demo .agnes-ui-button,
-    #settings-primary-default-model .model-field-trigger
-  ):not(:disabled, [aria-disabled="true"]):is(:hover, :active, [aria-expanded="true"]) {
+  #config
+    #model-settings-pane
+    :is(
+      .config-accounts-demo .agnes-ui-button,
+      .config-accounts-welcome #config-add-account,
+      #settings-primary-default-model .model-field-trigger
+    ):not(:disabled, [aria-disabled="true"]):is(:hover, :active, [aria-expanded="true"]) {
     background: var(--agnes-bg-hover);
     box-shadow: none;
   }
@@ -279,11 +292,14 @@
   #config .specialized-models-section .agnes-settings-chevron {
     transform: rotate(-90deg);
   }
-  #config .settings-shell :is(
-    #config-close .icon,
-    .config-accounts-welcome #config-add-account .icon,
-    .specialized-models-section .agnes-settings-chevron
-  ) > * {
+  #config
+    .settings-shell
+    :is(
+      #config-close .icon,
+      .config-accounts-welcome #config-add-account .icon,
+      .specialized-models-section .agnes-settings-chevron
+    )
+    > * {
     visibility: hidden;
   }
   #config .specialized-models-section .agnes-settings-drill {

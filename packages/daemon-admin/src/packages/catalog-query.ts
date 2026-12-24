@@ -1,11 +1,20 @@
+import type { Semver } from '@agnes/extension-api'
 import {
   type PackageCatalogDescriptor,
   type PackageCatalogListParams,
   type PackageCatalogPage,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
+import {
+  type CommunitySnapshot,
+  projectCatalogCollections,
+  projectCommunitySnapshot,
+} from './community-catalog.js'
 
-export function validCatalogProjection(params: PackageCatalogListParams, page: PackageCatalogPage): boolean {
+export function validCatalogProjection(
+  params: Pick<PackageCatalogListParams, 'includeCommunity' | 'communityVersion'>,
+  page: PackageCatalogPage,
+): boolean {
   if (page.community !== undefined && params.includeCommunity !== true) return false
   if (page.communityIndex === undefined) return true
   if (params.communityVersion === 2) return validatePackageCatalogSnapshotVersion(page, 2)
@@ -48,4 +57,42 @@ export function queryCatalog(entries: readonly PackageCatalogDescriptor[], query
       .toLowerCase()
       .includes(needle)
   })
+}
+
+export function buildCatalogListPage(
+  entries: readonly PackageCatalogDescriptor[],
+  params: PackageCatalogListParams,
+  community: CommunitySnapshot | undefined,
+  daemonVersion: Semver | null,
+): PackageCatalogPage {
+  const visible = queryCatalog(entries, params.query)
+  const start = params.cursor
+    ? visible.findIndex((entry) => `${entry.id}@${entry.version}` === params.cursor) + 1
+    : 0
+  const limit = params.limit ?? 50
+  const items = visible.slice(Math.max(0, start), Math.max(0, start) + limit)
+  const last = items.at(-1)
+  const collections = projectCatalogCollections(visible)
+  return {
+    items,
+    nextCursor: last && start + items.length < visible.length ? `${last.id}@${last.version}` : null,
+    ...(collections?.length ? { collections } : {}),
+    ...(community && params.communityVersion !== undefined
+      ? { communityIndex: projectCommunitySnapshot(community, params.communityVersion, daemonVersion) }
+      : {}),
+  }
+}
+
+export function buildCatalogRefreshPage(
+  community: CommunitySnapshot | undefined,
+  version: 2 | 3 | undefined,
+  daemonVersion: Semver | null,
+): PackageCatalogPage {
+  return {
+    items: [],
+    nextCursor: null,
+    ...(community && version !== undefined
+      ? { communityIndex: projectCommunitySnapshot(community, version, daemonVersion) }
+      : {}),
+  }
 }

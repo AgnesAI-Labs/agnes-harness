@@ -3,14 +3,31 @@ import { rowApiFixture } from './fixtures/row-api.js'
 
 const models = [
   { route: 'jev', model: 'model-a', api: 'jev', endpoint: 'https://private.invalid', apiKey: 'private' },
-  { route: 'chat', model: 'small', api: 'responses', credentialRef: 'secret://hidden' },
+  {
+    route: 'chat',
+    model: 'small',
+    api: 'responses',
+    credentialRef: 'secret://hidden',
+    default: true as const,
+    unavailable: 'no-credential' as const,
+    contextWindow: 128_000,
+    maxOutputTokens: 8192,
+  },
 ]
-it('lists route, model and api without endpoint or credentials', async () => {
+it('lists what a plugin needs to choose a model, without endpoint or credentials', async () => {
   const f = rowApiFixture({ sideCall: true }, { sideCallDeclared: true, sideModels: () => models })
   const entries = await f.api.ctx.sideModels!.list()
   expect(entries).toEqual([
     { route: 'jev', model: 'model-a', api: 'jev' },
-    { route: 'chat', model: 'small', api: 'responses' },
+    {
+      route: 'chat',
+      model: 'small',
+      api: 'responses',
+      default: true,
+      unavailable: 'no-credential',
+      contextWindow: 128_000,
+      maxOutputTokens: 8192,
+    },
   ])
   expect(Object.isFrozen(entries)).toBe(true)
   expect(Object.isFrozen(entries[0])).toBe(true)

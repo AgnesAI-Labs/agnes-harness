@@ -180,6 +180,7 @@ it('refuses legacy public-owner mode and relays key-owner CORS, canonical redire
     host: string | undefined
     origin: string | undefined
     site: string | string[] | undefined
+    companion: string | string[] | undefined
     path: string | undefined
     body: string
   }[] = []
@@ -191,6 +192,7 @@ it('refuses legacy public-owner mode and relays key-owner CORS, canonical redire
       host: req.headers.host,
       origin: req.headers.origin,
       site: req.headers['sec-fetch-site'],
+      companion: req.headers['x-agnes-companion-local'],
       path: req.url,
       body,
     })
@@ -249,6 +251,7 @@ it('refuses legacy public-owner mode and relays key-owner CORS, canonical redire
         origin: 'http://computer-a:4177',
         'content-type': 'application/json',
         'x-forwarded-host': 'evil.example',
+        'x-agnes-companion-local': '1',
       },
       body: '{"packageId":"fixture"}',
     })
@@ -259,6 +262,7 @@ it('refuses legacy public-owner mode and relays key-owner CORS, canonical redire
         host: new URL(origin).host,
         origin,
         site: 'same-origin',
+        companion: undefined,
         path: '/admin/packages/api/remove',
         body: '{"packageId":"fixture"}',
       },

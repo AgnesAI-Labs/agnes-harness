@@ -231,7 +231,7 @@
   }
   /* A bound channel already has a conversation identity before its first message. */
   main:not([data-home-page]):has(> .workbench-split > #conversation-shell:empty)
-    :is(.topbar .task-heading, .session-tabs-bar),
+  :is(.topbar .task-heading, .session-tabs-bar),
   body:has(#empty-state:not([hidden])) .topbar .task-heading:not(:has(> .session-channel-mark)),
   body:has(#empty-state:not([hidden])) .session-tabs-bar {
     display: none;
@@ -1366,7 +1366,8 @@
     color: var(--agnes-text-inverse);
     background: var(--agnes-text-primary);
   }
-  #composer[data-busy="true"] #cancel:not([hidden]):has(~ .agh-tooltip-anchor:has(> #send:disabled)):hover:not(:disabled) {
+  #composer[data-busy="true"]
+    #cancel:not([hidden]):has(~ .agh-tooltip-anchor:has(> #send:disabled)):hover:not(:disabled) {
     color: var(--agnes-text-inverse);
     background: color-mix(in srgb, var(--agnes-text-primary) 85%, var(--agnes-bg-surface));
   }

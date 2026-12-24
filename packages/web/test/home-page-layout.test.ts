@@ -76,9 +76,7 @@ describe('home page layout', () => {
 
   it('shares pill search geometry across plugins and agents', () => {
     for (const toolbar of ['.plugins-page-panel [data-testid="plugin-toolbar"]', '.agents-search']) {
-      expect(ruleBody(`${toolbar} .agh-search-bar-field > svg`)).toContain(
-        'inset-inline-end: var(--s12)',
-      )
+      expect(ruleBody(`${toolbar} .agh-search-bar-field > svg`)).toContain('inset-inline-end: var(--s12)')
       const input = ruleBody(`${toolbar} .agh-search-bar-field > input`)
       expect(input).toContain('padding-inline: var(--s12) calc(var(--s12) * 2 + var(--s16))')
       expect(input).toContain('border-radius: var(--radius-pill)')

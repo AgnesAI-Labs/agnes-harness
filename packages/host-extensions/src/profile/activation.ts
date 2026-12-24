@@ -23,6 +23,10 @@ export class ProfileActivations {
       if (!set.size) listeners.delete(this.scope)
     }
   }
+  /** Has every holder check its grant again, for a change that publishes no epoch. */
+  recheck(): void {
+    for (const listener of [...(listeners.get(this.scope) ?? [])]) listener()
+  }
   publish(rows: readonly { owner: string; revision: string; integrity?: string }[]): void {
     this.store.transaction(() => {
       const next = new Map(rows.map((row) => [row.owner, row]))
@@ -42,7 +46,7 @@ export class ProfileActivations {
           })
       }
     })
-    for (const listener of [...(listeners.get(this.scope) ?? [])]) listener()
+    this.recheck()
   }
   require(owner: string, integrity: string, expected?: string, revision?: string): string {
     const row = this.store.get(owner) as Activation | undefined

@@ -133,6 +133,7 @@ it('operates the React settings pane and account dialog without losing native fo
   expect([...everyday].map((item) => item.getAttribute('data-settings-section'))).toEqual([
     'general',
     'model',
+    'models',
     'security',
     'application',
   ])
@@ -148,7 +149,7 @@ it('operates the React settings pane and account dialog without losing native fo
         ?.dispatchEvent(new CustomEvent('agnes:settings-route', { detail: id, bubbles: true })),
     )
     expect(dialog.querySelector('#config-form')?.getAttribute('data-settings-section')).toBe('model')
-    expect(dialog.querySelectorAll('#settings-section-tabs [role="tab"]')).toHaveLength(2)
+    expect(dialog.querySelector<HTMLElement>('#settings-section-tabs')?.hidden).toBe(true)
   }
   expect(moved).toEqual([
     { kind: 'page', page: 'plugins', tab: 'mcp' },
@@ -167,9 +168,7 @@ it('operates the React settings pane and account dialog without losing native fo
     ),
   ).toEqual(['diagnostics'])
   flushSync(() =>
-    dialog
-      .querySelector<HTMLButtonElement>('#settings-section-tabs [data-settings-section="models"]')
-      ?.click(),
+    dialog.querySelector<HTMLButtonElement>('#settings-everyday [data-settings-section="models"]')?.click(),
   )
   expect(onPage.mock.calls[0]?.[0].detail).toBe('models')
   const paneSlot = dialog.querySelector<HTMLElement>('#settings-pane-slot-model')
@@ -995,7 +994,7 @@ it('opens the application adoption page in its stable group independently of the
       expect(settingsRoute(old)).toEqual({ id: 'models', anchor: `settings-subsection-${anchor}` })
     for (const id of ['bundles', 'agent-fde', 'additional-combinations'])
       expect(settingsRoute(id)).toEqual({ id: 'diagnostics', anchor: 'settings-subsection-bundles' })
-    expect(settingsSections.get('models')?.group).toBe('accounts')
+    expect(settingsSections.get('models')?.group).toBe('run-configuration')
     expect(settingsSections.get('diagnostics')?.group).toBe('advanced')
   } finally {
     await act(async () => root.unmount())

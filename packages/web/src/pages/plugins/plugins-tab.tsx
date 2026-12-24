@@ -162,6 +162,7 @@ export function PluginToolbar({
   t,
   onQuery,
   leading,
+  trailing,
   searchId = 'plugin-search',
   unknownKind,
 }: {
@@ -170,6 +171,7 @@ export function PluginToolbar({
   onQuery(): void
   /** A filter the tab owns, shown before the shared one. */
   leading?: ReactNode
+  trailing?: ReactNode
   searchId?: string
   unknownKind?: { label: string; selected: boolean; setSelected(selected: boolean): void } | undefined
 }) {
@@ -214,6 +216,7 @@ export function PluginToolbar({
               view.render()
             }}
           />
+          {trailing}
         </>
       }
     />

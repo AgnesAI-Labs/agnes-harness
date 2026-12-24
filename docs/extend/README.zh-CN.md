@@ -6,7 +6,7 @@
 
 插件是完全受信任的代码，以用户权限运行。能力声明用于准入审核，不限制任意 JavaScript，也不强制 hook 白名单。`ctx.hooks.register` 接受受支持的 observe、transform、intercept hooks，不按声明的 `hooks` 列表限制注册。只授权你愿意执行的代码。
 
-[插件托管会话](managed-sessions.zh-CN.md) · [让插件服务接收渠道私聊](channel-targets.zh-CN.md) · [工具运行时与权限策略](tool-runtime.zh-CN.md) · [循环事件](loop-events.zh-CN.md) · [业务工作流](workflow-loops.zh-CN.md)
+[插件托管会话](managed-sessions.zh-CN.md) · [后台模型调用](background-models.zh-CN.md) · [在工具和钩子里调用模型](tool-models.zh-CN.md) · [让插件服务接收渠道私聊](channel-targets.zh-CN.md) · [工具运行时与权限策略](tool-runtime.zh-CN.md) · [循环事件](loop-events.zh-CN.md) · [业务工作流](workflow-loops.zh-CN.md)
 
 选择负责目标行为的最小模板。六个[模板](../../templates/)（`tool`、`tool-with-panel`、`mcp-skills`、`model-adapter`、`loop`、`channel`）都是独立包，提供构建与测试脚本，只通过公开包出口导入。SDK 目前仍为源码预览；入门指南提供正式包发布前的本地 SDK 连接方式。
 
