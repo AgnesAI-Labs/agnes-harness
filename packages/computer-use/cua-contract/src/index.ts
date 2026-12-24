@@ -11,7 +11,7 @@ export type {
   DeviceSource,
 } from './ports.js'
 export type * from './visual.js'
-export const policyVersion = 'agh-native.v1.5' as const
+export const policyVersion = 'agh-native.v1.6' as const
 export type Mode = 'app' | 'step'
 export type Way = 'background' | 'restore' | 'focus' | 'system_input'
 export type Ref = string
@@ -105,6 +105,8 @@ export type MethodCall = Partial<ActionBinding> & {
   allowReopen?: true
   /** This move may reveal AX alternate UI only. No pointer event is authorized. */
   semanticHover?: true
+  /** Only an independently verified plain-text menu command may run. */
+  menuPaste?: true
   toolUseId: string
   request: string
   grantRevision: number

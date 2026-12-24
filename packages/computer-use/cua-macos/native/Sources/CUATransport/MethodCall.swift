@@ -13,6 +13,7 @@ package struct MethodCall {
   package let stateBytes: Int?
   package let allowReopen: Bool
   package let semanticHover: Bool
+  package let menuPaste: Bool
   package let actionRef: String?
   package let schemaRevision: String?
 
@@ -31,7 +32,7 @@ package struct MethodCall {
 
   package init(_ payload: Object, connection: String, lease: String, key: SymmetricKey) throws {
     try payload.fields(["toolUseId", "request", "grantRevision", "cancelEpoch", "operationId", "permit"],
-      ["destination", "stateBytes", "allowReopen", "semanticHover", "actionRef", "schemaRevision"])
+      ["destination", "stateBytes", "allowReopen", "semanticHover", "menuPaste", "actionRef", "schemaRevision"])
     let destination = try payload["destination"] == nil ? "client" : payload.string("destination")
     history = destination == "history"
     sample = destination == "sample"
@@ -64,6 +65,7 @@ package struct MethodCall {
     }
     allowReopen = try signedFlag("allowReopen")
     semanticHover = try signedFlag("semanticHover")
+    menuPaste = try signedFlag("menuPaste")
     if payload["actionRef"] != nil || payload["schemaRevision"] != nil {
       let reference = try payload.string("actionRef")
       let revision = try payload.string("schemaRevision")
@@ -89,6 +91,7 @@ package struct MethodCall {
     try demand(stateBytes == nil || kind == .getState)
     try demand(!allowReopen || (kind == .show && params["windowId"] == nil))
     try demand(!semanticHover || (kind == .mouseMove && params["useSystemInput"] as? Bool != true))
+    try demand(!menuPaste || (kind == .paste && (params["format"] as? String ?? "text") == "text"))
     try demand((actionRef != nil) == (destination == "client" && kind == .performAction))
     try demand(!sample || [.getState, .invoke, .performAction, .click].contains(kind))
     self.kind = kind

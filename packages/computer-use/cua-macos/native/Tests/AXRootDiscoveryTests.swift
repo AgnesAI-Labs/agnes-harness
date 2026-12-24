@@ -97,14 +97,19 @@ final class AXRootDiscoveryTests: XCTestCase {
         }
       }, count: { (.success, edges[$0]?.count ?? 0) },
       range: { (.success, Array((edges[$0] ?? [])[$1])) })
-    func find(receiver: Int = 1, roots: [Int] = [1], limit: Int = 12, listed: Bool = true,
+    func find(key: String = "n", receiver: Int = 1, roots: [Int] = [1], limit: Int = 12, listed: Bool = true,
       check: @escaping () throws -> Void = {}) throws -> Int {
       let scope = AXReadScope(roots: roots, listed: listed, menu: 2, receiver: receiver)
-      return try scope.commandItem("n", in: reader, depth: 8, limit: limit,
+      return try scope.commandItem(key, in: reader, depth: 8, limit: limit,
         budget: AXReadBudget(recoveryCalls: limit, check: check),
         pressable: { _ in action })
     }
     XCTAssertEqual(try find(), 7)
+    XCTAssertEqual(try find(key: "v"), 8)
+    XCTAssertThrowsError(try find(key: "v", limit: 4))
+    keys[7] = "V"
+    XCTAssertThrowsError(try find(key: "v")) { XCTAssertEqual($0 as? Refusal, .ambiguous) }
+    keys[7] = "N"
     XCTAssertEqual(titleReads, 0)
     XCTAssertThrowsError(try find(receiver: 9))
     XCTAssertThrowsError(try find(roots: [1, 9]))
@@ -121,6 +126,7 @@ final class AXRootDiscoveryTests: XCTestCase {
     modifiers = 0
     enabled = false
     XCTAssertThrowsError(try find())
+    XCTAssertThrowsError(try find(key: "v"))
     enabled = true
     owner = false
     XCTAssertThrowsError(try find())

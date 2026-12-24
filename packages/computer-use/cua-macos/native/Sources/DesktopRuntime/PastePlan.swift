@@ -1,21 +1,54 @@
 import AppKit
 
+// The menu belongs to the receiving app. The frontmost app and real
+// pointer belong to the user and must stay unchanged across the command.
+struct PasteMenuState: Equatable {
+  let pid: pid_t
+  let launched: UInt64
+  let point: CGPoint
+
+  static func current() -> Self? {
+    guard let front = NSWorkspace.shared.frontmostApplication,
+      let started = ProcessRef.started(front.processIdentifier),
+      let point = CGEvent(source: nil)?.location, point.x.isFinite, point.y.isFinite,
+      front == NSWorkspace.shared.frontmostApplication else { return nil }
+    return .init(pid: front.processIdentifier, launched: started, point: point)
+  }
+
+  func perform<Node>(_ item: Node, current: () -> Self?, ready: () -> Bool,
+    press: (Node) -> AXError
+  ) -> KeyGuardian.Result {
+    guard ready(), current() == self else { return .refused }
+    guard press(item) == .success, current() == self else { return .interrupted }
+    return .completed
+  }
+}
+
+private enum PasteRoute: Equatable {
+  case key(CGKeyCode)
+  case menu(AXUIElement, PasteMenuState)
+
+  func unchanged(_ pid: pid_t) -> Bool {
+    switch self {
+    case .key: return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    case .menu(_, let state): return PasteMenuState.current() == state
+    }
+  }
+}
+
 extension Observation {
   // A writable field by itself says nothing about submission. Restrict the
   // signed local-document choice to a verified new editor or an unambiguous
   // file document. Never interpret a label as proof of a local draft.
-  func pasteCode(_ el: ElementState, activity: Int) throws -> CGKeyCode {
+  fileprivate func pasteRoute(_ el: ElementState, activity: Int, menu: Bool,
+    budget: AXReadBudget
+  ) throws -> PasteRoute {
     let control = el.control
     let owner = control.window.owner
     guard allowsPaste, submission == nil, control.role == kAXTextAreaRole, el.text?.purpose != nil,
       el.insertionPoint != nil, el.insertionPoint == control.insertionPoint,
       context.window == control.window.ax, context.focus == control.node,
-      control.node.read(kAXFocusedAttribute) as? Bool == true,
-      try owner.validate().isActive,
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
-      try WindowLayer.visibility(WindowLayer.current(), pid: owner.pid, bounds: window.rect)
-        == .visible,
-      CGPreflightPostEventAccess()
+      control.node.read(kAXFocusedAttribute) as? Bool == true, !control.window.readOnly
     else { throw Refusal.unavailable }
     if restrictedWrite {
       guard let editor, editor.matches(el, revision), editor.current(activity) else {
@@ -34,42 +67,84 @@ extension Observation {
       else { throw Refusal.forbidden }
     }
     try context.check(control.window)
-    let layout = try KeyboardPlan(nil, el, self).layout
-    let code = try layout.commandCode("v")
+    let keyboard = try KeyboardPlan(nil, el, self)
+    if menu {
+      guard let front = PasteMenuState.current() else { throw Refusal.unavailable }
+      let scope = try control.window.validateTreeRoot(includeMenus: true, budget: budget)
+      let item = try scope.pressableCommand("v", in: control.window, budget: budget)
+      guard try control.window.validateTreeRoot(includeMenus: true, budget: budget) == scope,
+        PasteMenuState.current() == front else { throw Refusal.stale }
+      try context.check(control.window)
+      try el.validate(editing: true)
+      try budget.spend(0)
+      return .menu(item, front)
+    }
+    guard try owner.validate().isActive,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
+      try WindowLayer.visibility(WindowLayer.current(), pid: owner.pid, bounds: window.rect) == .visible,
+      CGPreflightPostEventAccess() else { throw Refusal.unavailable }
+    let code = try keyboard.layout.commandCode("v")
     try KeyboardPlan.released(code)
-    return code
+    return .key(code)
   }
 }
 
 extension InputContext {
   func paste(
     _ content: String, into el: ElementState, action id: String,
-    validate: () throws -> Void
+    menu: Bool, validate: () throws -> Void
   ) throws -> KeyGuardian.Result {
     guard !Thread.isMainThread, let value = el.value, let caret = el.insertionPoint,
       let marker = fence.pressMarker
     else { throw Refusal.forbidden }
     let expected = try TextWrite.inserting(content, into: value, at: caret, multiline: true)
     let selection = NSRange(location: caret + content.utf16.count, length: 0)
-    let code = try observation.pasteCode(el, activity: activity)
     let owner = KeyGuardian.Owner(lease: lease, action: id, epoch: epoch)
     let target = el.control.window.owner
-    let paste = KeyStroke(code: code, flags: .maskCommand)
     let live = {
       !Task.isCancelled && deadline > .now && target.isCurrent && fence.holding(owner, activity: activity)
     }
     guard live() else { return .refused }
+    let budget = AXReadBudget(recoveryCalls: observation.limit, deadline: deadline) {
+      guard live() else { throw Refusal.stale }
+    }
+    func resolve() throws -> PasteRoute {
+      try observation.pasteRoute(el, activity: activity, menu: menu, budget: budget)
+    }
+    let route = try resolve()
+    guard live() else { return .refused }
     let clipboard = try ClipboardWatch.start()
-    return PastePlan.run(deadline: deadline, live: live, validate: {
+    func current() -> Bool {
+      guard live() else { return false }
+      if case .menu = route, !route.unchanged(target.pid) {
+        fence.takeover()
+        return false
+      }
+      return live()
+    }
+    return PastePlan.run(deadline: deadline, live: current, validate: {
       try validate()
       // Starting the watcher and materializing the backup can outlive the
       // original foreground, visibility and layout evidence.
-      guard try observation.pasteCode(el, activity: activity) == code else { throw Refusal.stale }
+      guard try resolve() == route else { throw Refusal.stale }
       guard Clipboard.permitted, live() else { throw Refusal.forbidden }
     }, publish: { check in
       try clipboard.begin(content, validate: check)
     }, owned: clipboard.owned, send: {
-      return try paste.send(to: target, in: fence, owner: owner, marker: marker,
+      if case .menu(let item, let front) = route {
+        return front.perform(item, current: {
+          let state = PasteMenuState.current()
+          if state != front { fence.takeover() }
+          return live() ? state : nil
+        }, ready: {
+          live() && Clipboard.permitted && desktopAvailable() && Permissions.probe().ready
+            && (try? validate()) != nil && (try? KeyboardSource.current()) == observation.inputSource
+            && (try? observation.context.check(el.control.window)) != nil && clipboard.owned() && live()
+        }, press: { AXUIElementPerformAction($0, kAXPressAction as CFString) })
+      }
+      guard case .key(let code) = route else { return .refused }
+      return try KeyStroke(code: code, flags: .maskCommand).send(
+        to: target, in: fence, owner: owner, marker: marker,
         alive: live, ready: {
           Clipboard.permitted && target.isCurrent && desktopAvailable()
             && Permissions.probe().ready
@@ -80,13 +155,13 @@ extension InputContext {
         })
     }, read: {
       guard Clipboard.permitted, desktopAvailable(), Permissions.probe().ready,
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+        route.unchanged(target.pid),
         (try? observation.context.check(el.control.window)) != nil,
         (try? observation.window.check()) != nil, live()
       else { throw Refusal.stale }
       guard let after = try? el.control.readEditor(expected: expected, selection: selection)
       else { return false }
-      guard after.document == el.text?.document else { throw Refusal.stale }
+      guard after.document == el.text?.document, route.unchanged(target.pid) else { throw Refusal.stale }
       return true
     }, finish: clipboard.finish, takeover: fence.takeover, isolate: fence.invalidate).result
   }

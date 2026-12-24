@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { createRuntime } from '@agnes/cua'
+import { createRuntime, interactionLimits, interactionPlan } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it } from 'vitest'
 
@@ -1445,6 +1445,43 @@ it('derives capabilities locally and re-evaluates the view for each call', async
   expect(state.opens).toBe(0)
   expect(state.operations).toEqual([])
   await service.close()
+})
+
+it('requires independent live menu evidence and one approval for a background paste', async () => {
+  const { service, state, probe, helper, prepare } = fixture()
+  const paste = { method: 'paste', params: { ...window, text: 'sample' } } as const
+  state.facts.allowClipboard = true
+  const full = probe.live.features
+  const limits = interactionLimits('粘贴「sample」')
+  expect(interactionPlan(paste, 'darwin', full, limits).way).toBe('background')
+  expect(interactionPlan(paste, 'win32', full, limits).way).toBe('focus')
+  const { operate } = helper
+  const routes: unknown[] = []
+  helper.operate = async (lease, request, abort) => {
+    routes.push(request.menuPaste)
+    return operate(lease, request, abort)
+  }
+  try {
+    for (const denied of ['menus', 'menuPaste']) {
+      probe.live.features = full.filter((name) => name !== denied)
+      expect(interactionPlan(paste, 'darwin', probe.live.features, limits).way).toBe('focus')
+      expect(await service.prepare(call, paste, signal)).toMatchObject({ kind: 'deny', code: 'UNSUPPORTED' })
+    }
+    probe.live.features = full
+    const ready = await prepare(paste)
+    expect(ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+    probe.live.features = full.filter((name) => name !== 'menuPaste')
+    await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toThrow()
+    expect(routes).toEqual([])
+    probe.live.features = full
+    await service.invokeOnce(call, proof(await prepare(paste)), signal)
+    Object.assign(state.facts, { way: 'focus' })
+    await service.invokeOnce(call, proof(await prepare(paste)), signal)
+    expect(routes).toEqual([true, undefined])
+    expect(state.operations).toEqual([paste, paste])
+  } finally {
+    await service.close()
+  }
 })
 
 it('denies a call when an admitted method lacks live support', async () => {

@@ -221,6 +221,37 @@ it('reviews the foreground condition and the same close effect for commands and 
   }
 })
 
+it.each(['app', 'step'] as const)(
+  'preserves the approved menu paste route and never substitutes keys in %s mode',
+  async (mode) => {
+    const { prepare, review, invoke, probe, device } = session(mode)
+    if (!device.connection) throw Error('missing connection')
+    const operate = vi.spyOn(device.connection, 'operate')
+    async function approved() {
+      const send = await prepare('paste', { ...window, text: 'hello' }, '请粘贴「hello」')
+      expect(send.ready).toMatchObject({ kind: 'write', approval: 'human_once' })
+      const local = await send.present()
+      expect(local.displayed).toMatchObject({ action: 'paste', source: 'user', content: 'hello' })
+      local.click()
+      expect(await local.verify()).toBe(true)
+      return send
+    }
+    try {
+      const pending = await approved()
+      probe.live.features = probe.live.features.filter((f) => f !== 'menuPaste')
+      await expect(pending.run()).rejects.toThrow()
+      expect(operate).not.toHaveBeenCalled()
+      probe.live.features.push('menuPaste')
+      const current = await approved()
+      await expect(current.run()).resolves.toEqual({ dispatched: true })
+      expect(operate.mock.calls[0]?.[1].menuPaste).toBe(true)
+      expect(invoke).toHaveBeenCalledOnce()
+    } finally {
+      await review.close()
+    }
+  },
+)
+
 it('binds an approved semantic hover without granting directed gestures or changing pointer position', async () => {
   const { prepare, review, invoke, probe, device } = session('step')
   if (!device.connection) throw Error('missing connection')

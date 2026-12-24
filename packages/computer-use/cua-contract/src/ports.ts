@@ -17,6 +17,7 @@ export type DeviceFeature =
   | 'backgroundPointer'
   | 'semanticClick'
   | 'semanticHover'
+  | 'menuPaste'
   | 'dynamicActions'
   | 'expandedState'
   | 'statePages'

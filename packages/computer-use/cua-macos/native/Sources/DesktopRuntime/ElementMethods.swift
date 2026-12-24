@@ -174,7 +174,10 @@ extension Desktop {
       if method == .paste {
         try demand(clipboard && (p["format"] as? String ?? "text") == "text")
         let device = input.plan("NSPasteboard")
-        perform = { try requireDelivery(device.paste(text, into: el, action: action, validate: verify)) }
+        perform = {
+          try requireDelivery(device.paste(text, into: el, action: action,
+            menu: input.call.menuPaste, validate: verify))
+        }
       } else if el.text?.unicodeOnly == true {
         try obs.checkUnicodeTarget(el)
         let device = try input.plan("CGEventToPid", keyboard: KeyboardPlan(nil, el, obs))

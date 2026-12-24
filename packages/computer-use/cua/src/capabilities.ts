@@ -5,6 +5,7 @@ import type {
   DeviceFeature,
   DeviceInspection,
 } from '@agnes/cua-contract'
+import { menuPasteSupported } from './interaction.js'
 import {
   type CuaCapabilities,
   type CuaMethod,
@@ -176,7 +177,11 @@ function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof
     return false
   if (facts.platform !== 'darwin' && facts.platform !== 'win32') return false
   if (!acceptsVariant(op, facts.view, { ...options, platform: facts.platform })) return false
-  if (method === 'paste' && params.format === 'html' && !has('html')) return false
+  if (method === 'paste') {
+    if (params.format === 'html' && !has('html')) return false
+    if (facts.way === 'background') return menuPasteSupported(op, facts.platform, has)
+    if (facts.way !== 'focus') return false
+  }
   if (
     method === 'getState' &&
     'includeMenus' in params &&

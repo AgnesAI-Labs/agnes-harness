@@ -54,7 +54,7 @@ export function syntheticDevice(call: Call, platform: Platform, fixture: DeviceF
           'heldInput',
           'html',
           'menus',
-          ...(platform === 'darwin' ? ['expandedState', 'statePages', 'semanticHover'] : []),
+          ...(platform === 'darwin' ? ['expandedState', 'statePages', 'semanticHover', 'menuPaste'] : []),
         ] as DeviceFeature[]),
   } satisfies DeviceCapabilities<Method>
   const lifetime = new AbortController()

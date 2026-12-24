@@ -155,6 +155,7 @@ const requests: Record<Method, Rule> = {
       stateBytes: int(1, 1_048_576),
       allowReopen: bool,
       semanticHover: one(true),
+      menuPaste: one(true),
       actionRef: hex,
       schemaRevision: ref,
     },
@@ -257,6 +258,7 @@ export function assertWireFrame(
       (x.payload.stateBytes !== undefined ||
         x.payload.allowReopen !== undefined ||
         x.payload.semanticHover !== undefined ||
+        x.payload.menuPaste !== undefined ||
         x.payload.actionRef !== undefined ||
         x.payload.schemaRevision !== undefined)
     ) {
@@ -264,6 +266,12 @@ export function assertWireFrame(
       const request = parseJson(Buffer.from(x.payload.request))
       requireWire(object(request))
       if (x.payload.stateBytes !== undefined) requireWire(request.method === 'getState')
+      if (x.payload.menuPaste !== undefined)
+        requireWire(
+          request.method === 'paste' &&
+            object(request.params) &&
+            (request.params.format === undefined || request.params.format === 'text'),
+        )
       if (x.payload.semanticHover !== undefined)
         requireWire(
           request.method === 'mouseMove' && object(request.params) && request.params.useSystemInput !== true,

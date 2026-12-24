@@ -104,6 +104,20 @@ function effectOf(op: CuaOperation, denied: readonly string[]): CuaMethod {
   return op.method
 }
 
+export function menuPasteSupported(
+  op: CuaOperation,
+  platform: string,
+  has: (feature: 'menus' | 'menuPaste') => boolean,
+) {
+  return (
+    op.method === 'paste' &&
+    platform === 'darwin' &&
+    op.params.format !== 'html' &&
+    has('menus') &&
+    has('menuPaste')
+  )
+}
+
 export function interactionPlan(
   op: CuaOperation,
   platform: string,
@@ -126,7 +140,7 @@ export function interactionPlan(
     way = platform === 'darwin' ? 'focus' : 'restore'
   else if (
     effect === 'activate' ||
-    effect === 'paste' ||
+    (effect === 'paste' && !menuPasteSupported(op, platform, (name) => features.includes(name))) ||
     effect === 'toggleMouse' ||
     effect === 'drag' ||
     (platform === 'win32' && (effect === 'getApp' || effect === 'launchApp')) ||

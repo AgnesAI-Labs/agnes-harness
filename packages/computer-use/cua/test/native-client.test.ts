@@ -225,6 +225,55 @@ describe('private native client', () => {
     }
   })
 
+  it.each(['preserve', 'add', 'strip', 'retarget', 'windows'])(
+    'checks the original menu paste authorization before the wire boundary (%s)',
+    async (mode) => {
+      const target = mode === 'windows' ? ({ ...spec, platform: 'win32' } as const) : mac
+      const peer = nativePeer(target, (_, reply) => reply({ result: { dispatched: true } }))
+      const conn = await peer.dial(target, signal)
+      try {
+        const lease = await conn.open(ctx, signal)
+        const trace = trackWrite(lease, write.operationId)
+        const operation = {
+          method: 'paste',
+          params: { appHandle: 'a', windowId: 'w', text: 'body' },
+        } as const
+        const result = dispatchMethod(
+          {
+            ...conn,
+            operate(owner, request, abort, view) {
+              const changed = { ...request, permit: 'signed-once' }
+              if (mode === 'strip') delete changed.menuPaste
+              if (mode === 'add') changed.menuPaste = true
+              if (mode === 'retarget')
+                changed.request = JSON.stringify({
+                  ...operation,
+                  params: { ...operation.params, windowId: 'b' },
+                })
+              return conn.operate(owner, changed, abort, view)
+            },
+          },
+          lease,
+          operation,
+          { ...write, ...(mode !== 'add' && { menuPaste: true as const }) },
+          signal,
+          { platform: target.platform },
+          trace,
+        )
+        if (mode === 'preserve') {
+          await expect(result).resolves.toEqual({ dispatched: true })
+          expect(peer.requests.at(-1)?.payload).toMatchObject({ menuPaste: true, permit: 'signed-once' })
+        } else {
+          await expect(result).rejects.toThrow()
+          expect(peer.seen).not.toContain('operate')
+          expect(trace.finish(false).dispatch).toBe('not_sent')
+        }
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
+
   it('discards a late hover refusal without taking down the sibling lease', async () => {
     const peer = nativePeer(mac, vi.fn(), { code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' })
     const conn = await peer.dial(mac, signal)

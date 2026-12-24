@@ -40,6 +40,22 @@ struct AXRootSources<Node: Hashable> {
   }
 }
 
+extension AXReadScope where Node == AXUIElement {
+  func pressableCommand(_ key: String, in window: WindowRef, budget: AXReadBudget) throws -> AXUIElement {
+    let options = try StateOptions([:])
+    let reader = window.reader
+    return try commandItem(key, in: reader, depth: options.depth, limit: options.limit,
+      budget: budget) { candidate in
+        let result = try reader.request(candidate, budget: budget) { () -> (AXError, CFArray?) in
+          var names: CFArray?
+          let status = AXUIElementCopyActionNames(candidate, &names)
+          return (status, names)
+        }
+        return try AXActionCatalog.strings(result.0, result.1).contains(kAXPressAction)
+      }
+  }
+}
+
 // Pin read evidence to the observation, including subsequent cursor reads.
 // No menu or sheet is a second writable window.
 struct AXReadScope<Node: Hashable>: Equatable {

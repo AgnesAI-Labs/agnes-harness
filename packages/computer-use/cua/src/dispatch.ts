@@ -217,6 +217,12 @@ export async function dispatch(
     await recheck()
     check(active)
     commitObservation = observations(lease, p)
+    const menuPaste = op.method === 'paste' && p.facts.way === 'background'
+    if (menuPaste)
+      check(
+        !destination && ready.kind === 'write' && ready.approval === 'human_once' && p.facts.allowClipboard,
+        'BLOCKED',
+      )
     started = true
     receipt = await dispatchMethod(
       conn,
@@ -230,6 +236,7 @@ export async function dispatch(
         permit: commit.permit,
         ...(destination ? { destination } : {}),
         ...(stateBytes === undefined ? {} : { stateBytes }),
+        ...(menuPaste && { menuPaste: true as const }),
         ...(op.method === 'mouseMove' &&
           !destination &&
           p.facts.semanticHover && { semanticHover: true as const }),

@@ -490,8 +490,22 @@ function session(
       const trace = nativeWrites.get(state.lease)?.active
       // The launcher replaces only the one-use permit with its signature.
       // Do not let a wrapper substitute the reviewed target, action or binding.
-      if (trace && (trace.call.actionRef !== undefined || op.actionRef !== undefined))
+      if (
+        trace &&
+        (trace.call.actionRef !== undefined ||
+          op.actionRef !== undefined ||
+          trace.call.menuPaste !== undefined ||
+          op.menuPaste !== undefined)
+      )
         requireWire(lease === state.lease && equal({ ...op, permit: trace.call.permit }, trace.call))
+      if (op.menuPaste !== undefined)
+        requireWire(
+          op.menuPaste === true &&
+            spec.platform === 'darwin' &&
+            operation.method === 'paste' &&
+            (operation.params.format ?? 'text') === 'text' &&
+            !op.destination,
+        )
       let axAction: string | undefined
       if (spec.platform === 'darwin' && operation.method === 'performAction' && !op.destination) {
         requireWire(

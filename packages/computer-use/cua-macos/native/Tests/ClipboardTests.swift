@@ -436,6 +436,30 @@ final class ClipboardTests: XCTestCase {
     }
   }
 
+  func testMenuPasteKeepsTheOriginalCommandAndStopsOnFocusOrPointerChanges() throws {
+    let context = PasteMenuState(pid: 42, launched: 12, point: CGPoint(x: 4, y: 6))
+    for outcome in ["ok", "menu", "focus", "pointer", "restart", "busy", "unknown", "ignored"] {
+      let board = SimulatedPaste()
+      var presses = [Int]()
+      var current = context
+      let result = board.run(validate: {
+        if board.generation == 1 && outcome == "menu" { throw Refusal.stale }
+      }, send: {
+        context.perform(7, current: { current }, ready: { outcome != "busy" }, press: {
+          presses.append($0)
+          if outcome == "focus" { current = .init(pid: 43, launched: 12, point: context.point) }
+          if outcome == "restart" { current = .init(pid: 42, launched: 13, point: context.point) }
+          if outcome == "pointer" { current = .init(pid: 42, launched: 12, point: .zero) }
+          return outcome == "unknown" ? .cannotComplete : .success
+        })
+      }, read: { outcome != "ignored" })
+      XCTAssertEqual(result.result, outcome == "ok" ? .completed : .interrupted, outcome)
+      XCTAssertEqual(presses, ["menu", "busy"].contains(outcome) ? [] : [7], outcome)
+      XCTAssertEqual(result.cleanup, .restored)
+      XCTAssertEqual(board.text, "old")
+    }
+  }
+
   func testPasteWaitsForTheOriginalEditorAndFinalizesOnce() {
     let delayed = SimulatedPaste()
     let success = delayed.run(read: { delayed.elapsed >= .milliseconds(750) })

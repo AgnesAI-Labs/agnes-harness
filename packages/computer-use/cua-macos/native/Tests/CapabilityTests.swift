@@ -142,6 +142,21 @@ final class CapabilityTests: XCTestCase {
     XCTAssertThrowsError(try signedCall("performAction", params.merging(binding) { $1 }))
   }
 
+  func testMenuPasteRequiresTheSignedTextRoute() throws {
+    let params: Object = ["appHandle": "a", "windowId": "w", "text": "draft"]
+    let flag: Object = ["menuPaste": true]
+    let fields = ["menuPaste", "true"]
+    XCTAssertTrue(try signedPayload("paste", params, binding: flag, signed: fields).menuPaste)
+    XCTAssertFalse(try signedCall("paste", params).menuPaste)
+    XCTAssertThrowsError(try signedPayload("paste", params, binding: flag))
+    XCTAssertThrowsError(try signedPayload("paste", params, binding: [:], signed: fields))
+    XCTAssertThrowsError(try signedPayload("paste", params, binding: flag, signed: fields, destination: "sample"))
+    XCTAssertThrowsError(try signedPayload("paste", params.merging(["format": "html"]) { $1 },
+      binding: flag, signed: fields))
+    XCTAssertThrowsError(try signedPayload("typeText", params, binding: flag, signed: fields))
+    XCTAssertThrowsError(try signedPayload("paste", params, binding: ["menuPaste": 1], signed: fields))
+  }
+
   func testHoverProofIsScopedToOneOrdinaryMouseMove() throws {
     let params: Object = ["appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e"]
     let hover: Object = ["semanticHover": true]

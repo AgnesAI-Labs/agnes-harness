@@ -89,7 +89,14 @@ describe('native IPC v2', () => {
     const move = { method: 'mouseMove', params: { appHandle: 'a', snapshotId: 's', elementId: 'e' } }
     const hover = { ...request.payload, request: JSON.stringify(move), semanticHover: true }
     assertWireFrame({ ...request, payload: hover }, 'operate')
+    const paste = { method: 'paste', params: { appHandle: 'a', windowId: 'w', text: 'draft' } }
+    const menu = { ...request.payload, request: JSON.stringify(paste), menuPaste: true }
+    assertWireFrame({ ...request, payload: menu }, 'operate')
     for (const invalid of [
+      { ...menu, menuPaste: false },
+      { ...menu, destination: 'sample' },
+      { ...menu, request: hover.request },
+      { ...menu, request: JSON.stringify({ ...paste, params: { ...paste.params, format: 'html' } }) },
       { ...hover, semanticHover: false },
       { ...hover, destination: 'sample' },
       { ...hover, request: reopen.request },

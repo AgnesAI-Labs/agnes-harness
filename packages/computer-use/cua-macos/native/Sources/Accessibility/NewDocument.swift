@@ -69,17 +69,7 @@ struct NewDocument {
 
   private static func menuItem(_ window: WindowRef, budget: AXReadBudget) throws -> (AXUIElement, String) {
     let scope = try window.validateTreeRoot(includeMenus: true, budget: budget)
-    let options = try StateOptions([:])
-    let reader = window.reader
-    let item = try scope.commandItem("n", in: reader, depth: options.depth, limit: options.limit,
-      budget: budget) { candidate in
-        let result = try reader.request(candidate, budget: budget) { () -> (AXError, CFArray?) in
-          var names: CFArray?
-          let status = AXUIElementCopyActionNames(candidate, &names)
-          return (status, names)
-        }
-        return try AXActionCatalog.strings(result.0, result.1).contains(kAXPressAction)
-      }
+    let item = try scope.pressableCommand("n", in: window, budget: budget)
     // Cmd+N can create other kinds of content. Independently check the approved consequence.
     guard let name = try item.checkedRead(kAXTitleAttribute, budget: budget) as? String,
       try matches(role: kAXMenuItemRole, label: name,
