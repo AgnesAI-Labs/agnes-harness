@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 // The signed method authorizes a screenshot or a pixel wait. A paired
 // terminal session can inspect controls, but cannot read arbitrary pixels.
@@ -12,27 +13,74 @@ enum PixelAccess {
   }
 }
 
-// Shared by screenshot and wait. Invalidating targets must not reset the rate limit.
-struct PixelBudget {
-  private var captures = [ContinuousClock.Instant]()
+// All Desktop sessions in this device owner share one rolling hour.
+final class PixelBudget: Sendable {
+  static let shared = PixelBudget()
+  enum Kind: Sendable { case screenshot, wait }
+  private static let hourlyLimit = 120
+  private struct Hour {
+    var screenshots = [ContinuousClock.Instant]()
+    var samples = [ContinuousClock.Instant]()
+  }
+  private let captures = OSAllocatedUnfairLock(initialState: Hour())
+  private let sampleLimit: Int
 
-  mutating func reserve(now: ContinuousClock.Instant = .now) throws {
-    captures.removeAll { $0 + .seconds(3600) <= now }
-    try demand(captures.count < 120)
-    captures.append(now)
+  // One explicit baseline per two samples allowed by WindowWait.run.
+  // Only the native owner can tune this split. Screenshots can use idle capacity.
+  init(screenshotReserve: Int = PixelBudget.hourlyLimit / 3) {
+    sampleLimit = (1...Self.hourlyLimit).contains(screenshotReserve)
+      ? Self.hourlyLimit - screenshotReserve : 0
+  }
+
+  func reserve(_ kind: Kind = .screenshot, now: ContinuousClock.Instant? = nil) throws {
+    try captures.withLock { entries in
+      try Task.checkCancellation()
+      let instant = now ?? .now
+      let cutoff = instant - .seconds(3600)
+      entries.screenshots.removeAll { $0 <= cutoff }
+      entries.samples.removeAll { $0 <= cutoff }
+      try demand(entries.screenshots.count + entries.samples.count < Self.hourlyLimit)
+      switch kind {
+      case .screenshot:
+        entries.screenshots.append(instant)
+      case .wait:
+        try demand(entries.samples.count < sampleLimit)
+        entries.samples.append(instant)
+      }
+    }
+  }
+
+  // Charge the attempt once, before it can touch the provider. Never refund
+  // a late or discarded frame. No callback runs under the accounting lock.
+  func capture<T>(_ kind: Kind, check: () throws -> Void, _ read: () throws -> T) throws -> T {
+    try check()
+    try reserve(kind)
+    let result = try read()
+    try Task.checkCancellation()
+    try check()
+    return result
   }
 }
 
 extension Desktop {
   func screenshotFrame(
-    _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int = 1456, check: @escaping () throws -> Void
+    _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int = 1456,
+    kind: PixelBudget.Kind = .screenshot, check: @escaping () throws -> Void
   ) throws -> (Frame, PixelInspection?) {
-    let source: CaptureSource
-    let inspection: PixelInspection?
     let access = try PixelAccess(authorizedDesktop: authorizedDesktop, ownedSample: ownedSample)
     try check()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
-    try pixelBudget.reserve()
+    return try pixelBudget.capture(kind, check: check) {
+      try inspectedFrame(identity, nodes: nodes, maxEdge: maxEdge, access: access, check: check)
+    }
+  }
+
+  private func inspectedFrame(
+    _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int, access: PixelAccess,
+    check: @escaping () throws -> Void
+  ) throws -> (Frame, PixelInspection?) {
+    let source: CaptureSource
+    let inspection: PixelInspection?
     switch access {
     case .desktop:
       guard identity.screenCurrent else { throw Refusal.stale }

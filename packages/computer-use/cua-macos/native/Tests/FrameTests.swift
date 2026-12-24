@@ -1,5 +1,6 @@
 import ApplicationServices
 import CoreGraphics
+import os
 import XCTest
 
 @testable import CUAFeatures
@@ -35,15 +36,120 @@ extension FrameTests {
   func testPixelAccessCannotBeGrantedByTheCaller() {
     let params: Object = ["appHandle": "a", "windowId": "w"]
     XCTAssertNoThrow(try signedCall("screenshot", params))
-    for field in ["scopes", "readPixels", "publishModel", "historyScreenshots", "imageByteLimit"] {
+    for field in ["scopes", "readPixels", "publishModel", "historyScreenshots", "imageByteLimit",
+      "screenshotReserve", "pixelBudget", "captureKind"] {
       XCTAssertThrowsError(try signedCall("screenshot", params.merging([field: true]) { $1 }))
     }
     XCTAssertThrowsError(try PixelAccess(authorizedDesktop: false, ownedSample: false))
-    var budget = PixelBudget()
+    let budget = PixelBudget()
     let start = ContinuousClock.now
     for _ in 0..<120 { XCTAssertNoThrow(try budget.reserve(now: start)) }
     XCTAssertThrowsError(try budget.reserve(now: start + .seconds(3599)))
     XCTAssertNoThrow(try budget.reserve(now: start + .seconds(3600)))
+
+    // Giving the same device budget to a second session must not fork the counter.
+    let secondSession = budget
+    for _ in 0..<119 { XCTAssertNoThrow(try secondSession.reserve(now: start + .seconds(3601))) }
+    XCTAssertThrowsError(try budget.reserve(now: start + .seconds(3602)))
+    XCTAssertNoThrow(try budget.reserve(now: start + .seconds(7200)))
+    XCTAssertThrowsError(try secondSession.reserve(now: start + .seconds(7200)))
+  }
+
+  func testPixelWaitSharesOneRollingBudgetWithExplicitCaptures() throws {
+    let call = try signedCall("wait", [
+      "appHandle": "a", "windowId": "w", "after": "base", "condition": "stable",
+      "source": "pixels", "quietMs": 80, "timeoutMs": 300,
+    ])
+    let wait = try WindowWait(call.params)
+    let budget = PixelBudget()
+    let bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+    var now = ContinuousClock.now
+    var reads = 0
+    func read(_ window: CGWindowID = 7, value: UInt8 = 1) -> Frame {
+      reads += 1
+      return Frame(window: window, bounds: bounds, captured: now, png: Data([value]),
+        width: 32, height: 32, regions: [bounds], thumbnail: nil)
+    }
+    let frame = try budget.capture(.screenshot, check: {}) { read() }
+    let pixels = try PixelBaseline(observation: wait.after, frame: frame)
+    // Delivery, a comparison baseline and repeated reads of one authorized
+    // frame do not acquire another frame. Identical new samples do.
+    for _ in 0..<3 {
+      XCTAssertEqual(frame.result(wait.binding)["windowId"] as? String, "w")
+      XCTAssertEqual(try pixels.compare(frame), pixels.digest)
+    }
+    func sample() throws -> Object {
+      try wait.run(baseline: pixels.digest, check: {}, now: { now },
+        pause: { now += .milliseconds($0) }) { validate in
+        let next = try budget.capture(.wait, check: validate) { read() }
+        return try pixels.compare(next)
+      }
+    }
+    for _ in 0..<39 { XCTAssertEqual(try sample()["matched"] as? Bool, true) }
+    // A different session brings its own authorized baseline and window.
+    // A change on its first sample leaves just one sample for the original wait.
+    let other = try signedCall("wait", [
+      "appHandle": "b", "windowId": "next", "after": "second", "condition": "pixels",
+      "timeoutMs": 300,
+    ], lease: "other")
+    let change = try WindowWait(other.params)
+    let second = try budget.capture(.screenshot, check: {}) { read(8) }
+    let baseline = try PixelBaseline(observation: change.after, frame: second)
+    let result = try change.run(baseline: baseline.digest, check: {}, now: { now },
+      pause: { now += .milliseconds($0) }) { validate in
+      try baseline.compare(budget.capture(.wait, check: validate) { read(8, value: 2) })
+    }
+    XCTAssertEqual(result["matched"] as? Bool, true)
+    XCTAssertEqual(reads, 81)
+    XCTAssertThrowsError(try sample()) { XCTAssertEqual($0 as? Refusal, .forbidden) }
+    XCTAssertEqual(reads, 82)
+    for _ in 0..<38 { _ = try budget.capture(.screenshot, check: {}) { read() } }
+    XCTAssertThrowsError(try budget.capture(.screenshot, check: {}) { read() })
+    XCTAssertEqual(reads, 120)
+
+    // Independent expiry. A screenshot leaving the window does not free
+    // another wait sample, and denied attempts do not move either cutoff.
+    let strict = PixelBudget(screenshotReserve: 119)
+    try strict.reserve(.screenshot, now: now)
+    try strict.reserve(.wait, now: now + .seconds(1))
+    for _ in 0..<118 { try strict.reserve(.screenshot, now: now + .seconds(2)) }
+    XCTAssertThrowsError(try strict.reserve(.screenshot, now: now + .seconds(3599)))
+    XCTAssertThrowsError(try strict.reserve(.wait, now: now + .seconds(3600)))
+    try strict.reserve(.screenshot, now: now + .seconds(3600))
+    try strict.reserve(.wait, now: now + .seconds(3601))
+    XCTAssertThrowsError(try strict.reserve(.screenshot, now: now + .seconds(3601)))
+  }
+
+  func testPixelReservationIsAtomicAcrossSessionsAndCancellation() throws {
+    let budget = PixelBudget()
+    let admitted = OSAllocatedUnfairLock(initialState: 0)
+    DispatchQueue.concurrentPerform(iterations: 240) { i in
+      do {
+        try budget.capture(.wait, check: {
+          if i.isMultiple(of: 2) { throw CancellationError() }
+        }) {
+          admitted.withLock { $0 += 1 }
+        }
+      } catch is CancellationError {
+        XCTAssertTrue(i.isMultiple(of: 2))
+      } catch {
+        XCTAssertEqual(error as? Refusal, .forbidden)
+      }
+    }
+    XCTAssertEqual(admitted.withLock { $0 }, 80)
+    // An attempt that has reached the provider stays charged even if its
+    // reply is discarded. A cancellation before admission costs nothing.
+    var cancelled = false
+    XCTAssertThrowsError(try budget.capture(.screenshot, check: {
+      if cancelled { throw CancellationError() }
+    }) { cancelled = true }) { XCTAssertTrue($0 is CancellationError) }
+    DispatchQueue.concurrentPerform(iterations: 80) { _ in
+      do {
+        try budget.reserve()
+        admitted.withLock { $0 += 1 }
+      } catch { XCTAssertEqual(error as? Refusal, .forbidden) }
+    }
+    XCTAssertEqual(admitted.withLock { $0 }, 119)
   }
 
   func testVisibilityRequiresOneExactOwnerAndAnUnobstructedWindow() throws {

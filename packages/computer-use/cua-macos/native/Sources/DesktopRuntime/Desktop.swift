@@ -116,7 +116,7 @@ final class Desktop {
     evidence.retain(WindowStore())
   }
   let evidence = EvidenceStore()
-  var pixelBudget = PixelBudget()
+  let pixelBudget = PixelBudget.shared
   var createdEditor: CreatedEditor?
   var needsCreatedEditor = false
 

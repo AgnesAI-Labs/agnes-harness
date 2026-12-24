@@ -128,7 +128,7 @@ extension Desktop {
     else { throw Refusal.stale }
     return try request.run(baseline: pixels.digest, check: live) { validate in
       try identity.check()
-      let (frame, _) = try screenshotFrame(identity, nodes: [], check: validate)
+      let (frame, _) = try screenshotFrame(identity, nodes: [], kind: .wait, check: validate)
       try validate()
       return try pixels.compare(frame)
     }
