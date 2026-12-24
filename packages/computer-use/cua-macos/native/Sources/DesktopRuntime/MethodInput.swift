@@ -16,9 +16,7 @@ extension Desktop {
     guard let id, let el = obs.elements.first(where: { $0.id == id }) else { throw Refusal.stale }
     try obs.checkTreePath(el)
     try el.validate()
-    let command =
-      !obs.restrictedWrite && el.enabled && el.id != obs.submission?.element.id
-      ? el.catalog.command : nil
+    let command = obs.permitsElement(el) ? el.catalog.command : nil
     if call.kind == .getActionSchema {
       guard let command, command.name == call.params["action"] as? String else { throw Refusal.stale }
       return [
@@ -124,7 +122,7 @@ extension Desktop {
       !PixelControl.sensitive(el.label) else { throw Refusal.forbidden }
     let approved = try confirmLocal(call, observation: obs, element: el, deadline: deadline)
     try apply(input(), element: el, shortcut: shortcut, approvalClick: approved)
-    if obs.editor != nil && obs.restrictedWrite { finishDocumentWrite() }
+    if obs.editor != nil && obs.requiresCreatedEditor { finishDocumentWrite() }
     return ["dispatched": true]
   }
 }

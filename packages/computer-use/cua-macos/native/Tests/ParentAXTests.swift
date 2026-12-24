@@ -123,6 +123,53 @@ final class ParentAXTests: XCTestCase {
     XCTAssertTrue(ambiguous.controls.compactMap { $0 }.isEmpty)
   }
 
+  func testPartialWindowKeepsOnlyIndependentlyProvenToolbarAndEditorTargets() throws {
+    let roles = [0: kAXWindowRole, 1: kAXToolbarRole, 2: kAXGroupRole,
+      3: kAXTextAreaRole, 4: kAXButtonRole, 5: kAXCheckBoxRole]
+    var secure = false
+    var tree = reader(fallback: false, children: [
+      0: [1, 2, 3], 1: [4, 5], 2: Array(10...5010),
+    ]) { node, name in
+      if name == kAXRoleAttribute, let role = roles[node] { return (.success, role) }
+      if name == kAXSubroleAttribute && node == 1 && secure { return (.success, kAXSecureTextFieldSubrole) }
+      if name == kAXParentAttribute, node > 9 { return (.success, 2) }
+      return nil
+    }
+    for limit in [6, 5000] {
+      let snapshot = try tree.project(depth: 2, limit: limit, budget: AXReadBudget(), focusPath: [3]) {
+        row, depth, position in (row: row, depth: depth, position: position)
+      }
+      XCTAssertFalse(snapshot.complete)
+      let button = try XCTUnwrap(snapshot.controls.first { $0.row.node == 4 })
+      let field = try XCTUnwrap(snapshot.controls.first { $0.row.node == 3 })
+      XCTAssertTrue(field.row.independentTarget(field.position, root: 0, depth: 1))
+      XCTAssertFalse(button.row.independentTarget(nil, root: 0, depth: 2))
+      XCTAssertFalse(button.row.independentTarget(button.position, root: 99, depth: 2))
+      XCTAssertFalse(button.row.independentTarget(field.position, root: 0, depth: 2))
+      let range = tree.range
+      var dispatched = 0
+      func send() throws {
+        guard button.row.independentTarget(button.position, root: 0, depth: button.depth),
+          let position = button.position,
+          NewDocument.matches(role: button.row.role, label: "New Document") else { throw Refusal.stale }
+        try tree.revalidate(position, node: 4, role: button.row.role, depth: 2, budget: AXReadBudget())
+        dispatched += 1
+      }
+      try send()
+      for children in [[5, 4], [7, 5], [4, 4]] {
+        tree.range = { parent, indices in
+          parent == 1 ? (.success, Array(children[indices])) : range(parent, indices)
+        }
+        XCTAssertThrowsError(try send())
+      }
+      tree.range = range
+      secure = true
+      XCTAssertThrowsError(try send())
+      secure = false
+      XCTAssertEqual(dispatched, 1)
+    }
+  }
+
   func testSnapshotPositionsFitLinearBudgetAndReplayAcrossPages() throws {
     let width = 99_999
     let nodes = Array(1...width)

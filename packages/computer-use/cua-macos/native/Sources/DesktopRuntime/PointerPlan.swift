@@ -98,7 +98,7 @@ struct PointerPlan {
     func check(_ observation: Observation, unchanged: Bool, flags: CGEventFlags = []) throws {
       let control = element.control
       if !observation.elements.isEmpty {
-        guard observation.complete else { throw Refusal.stale }
+        guard observation.complete || observation.permitsElement(element) else { throw Refusal.stale }
         if element.folder != nil && !unchanged {
           try observation.checkFolderSelection(element, flags: flags)
         } else {
@@ -192,6 +192,7 @@ struct PointerPlan {
     try obs.context.check(identity.window)
     guard obs.context.window == identity.window.ax, !PixelControl.sensitive(identity.title),
       !obs.restrictedWrite || (obs.elements.isEmpty && obs.visual?.inspection != nil)
+        || (!obs.requiresCreatedEditor && obs.visual == nil && Self.plainClick(r))
     else { throw Refusal.forbidden }
     let visual = obs.visual
     if let visual {
@@ -218,6 +219,7 @@ struct PointerPlan {
         try obs.requireDelivered(id)
         guard let item = obs.elements.first(where: { $0.id == id })
         else { throw Refusal.stale }
+        guard obs.complete || obs.permitsElement(item) else { throw Refusal.stale }
         point = try Self.elementPoint(item, in: obs)
         el = item
       case .point(let x, let y):

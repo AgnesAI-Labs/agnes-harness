@@ -31,6 +31,27 @@ struct TreeIdentity<Node: Hashable>: Equatable {
     node == other.node && role == other.role && rowID == other.rowID
   }
 
+  // A cutoff below a different branch says nothing about this receiver.
+  // Only complete, ordered sibling groups have positions. A recycled row,
+  // selection container or sheet still needs its own wider proof.
+  func independentTarget(_ position: AXPosition<Node>?, root: Node, depth: Int) -> Bool {
+    guard let position, position.matches(node, root: root, depth: depth),
+      parent == position.siblings.parent, role != kAXRowRole, role != kAXSheetRole,
+      selectionAttribute(role) == nil else { return false }
+    var edge: AXPosition<Node>? = position
+    var child = node
+    while let current = edge {
+      let group = current.siblings
+      guard group.nodes.indices.contains(current.index), group.nodes[current.index] == child,
+        group.role != kAXRowRole, group.role != kAXSheetRole, selectionAttribute(group.role) == nil
+      else { return false }
+      if group.path == nil { return group.parent == root && group.role == kAXWindowRole }
+      child = group.parent
+      edge = group.path
+    }
+    return false
+  }
+
   static func compatible(_ before: [Self], _ after: [Self]) -> Bool {
     guard reliable(before), reliable(after), before.first?.node == after.first?.node else {
       return false

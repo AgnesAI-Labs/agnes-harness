@@ -141,7 +141,7 @@ struct Observation {
   let revision: [String: Int]
   let expires: ContinuousClock.Instant
   let editor: CreatedEditor?
-  let restrictedWrite: Bool
+  let requiresCreatedEditor: Bool
   let context: AXContext
   let complete: Bool
   var submission: Submission?
@@ -150,6 +150,21 @@ struct Observation {
   var windowBaseline: WindowSnapshot?
   var allowsPaste = false
   var pages: StatePages?
+
+  // Whole-document, focus traversal, submission and raw input still require
+  // complete coverage. Only explicitly addressed controls use the narrower test.
+  var restrictedWrite: Bool { requiresCreatedEditor || !complete }
+
+  func permitsElement(_ element: ElementState) -> Bool {
+    guard !requiresCreatedEditor, visual == nil, element.enabled,
+      !PixelControl.sensitive(element.label), element.id != submission?.element.id else { return false }
+    if complete { return true }
+    let control = element.control
+    guard let identity = control.identity, identity.node == control.node,
+      identity.role == control.role, control.window.binding == window.window.binding
+    else { return false }
+    return identity.independentTarget(control.position, root: window.window.ax, depth: control.depth)
+  }
 
   func requireDelivered(_ id: String) throws {
     guard let index = elements.firstIndex(where: { $0.id == id }),

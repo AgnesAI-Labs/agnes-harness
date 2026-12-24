@@ -8,13 +8,19 @@ extension Desktop {
     let p = input.call.params
     let action = input.call.operation
     let verify = {
-      if obs.restrictedWrite {
+      if obs.requiresCreatedEditor {
         guard self.needsCreatedEditor, [.typeText, .setValue, .paste].contains(method),
           let editor = obs.editor, editor.matches(el, obs.revision),
           editor.current(input.activity, approvalClick: approvalClick)
         else { throw Refusal.forbidden }
       } else {
-        try demand(obs.complete)
+        try demand(obs.permitsElement(el))
+        if !obs.complete {
+          guard p["elementId"] as? String == el.id,
+            [.invoke, .performAction, .click, .setValue, .selectText, .typeText].contains(method)
+          else { throw Refusal.forbidden }
+          try obs.requireDelivered(el.id)
+        }
       }
       try obs.checkTreePath(el)
       try el.validate(editing: el.text != nil)

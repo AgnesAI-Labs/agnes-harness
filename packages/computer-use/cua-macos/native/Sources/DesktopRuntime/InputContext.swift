@@ -33,6 +33,9 @@ struct InputDispatch {
     try demand(.now < deadline)
     try observation.window.check()
     try observation.context.check(observation.window.window)
+    if let pages = observation.pages, try observation.window.documentStamp() != pages.document {
+      throw Refusal.stale
+    }
     try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
   }
 

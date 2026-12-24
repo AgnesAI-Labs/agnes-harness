@@ -132,7 +132,7 @@ extension Desktop {
       target: target, window: identity, elements: screenshot ? SnapshotRows() : tree.controls,
       depth: options.depth, limit: options.limit, revision: revision,
       expires: .now + .milliseconds(duration), editor: verified ? editor : nil,
-      restrictedWrite: !complete || needsCreatedEditor, context: context, complete: complete)
+      requiresCreatedEditor: needsCreatedEditor, context: context, complete: complete)
     observation.allowsPaste = clipboard && !screenshot
     if complete {
       observation.submission = Submission.capture(
@@ -234,13 +234,14 @@ extension Desktop {
 extension Observation {
   func stateRow(_ index: Int, details: Bool) -> Object {
     let el = elements[index]
+    let addressable = permitsElement(el)
     var node: Object = [
       "elementId": el.id, "role": el.control.role, "label": el.label,
       "enabled": el.enabled, "depth": el.control.depth,
     ]
     if let text = el.text {
       node["hasValue"] = !(el.value ?? "").isEmpty
-      if !restrictedWrite || editor?.matches(el, revision) == true {
+      if addressable || editor?.matches(el, revision) == true {
         node["editable"] = text.edit != nil
       }
     }
@@ -248,8 +249,8 @@ extension Observation {
     if let command = el.catalog.command, command.disclosure { node["expanded"] = command.before }
     if case .toggle(let checked) = el.catalog.setting { node["checked"] = checked }
     if details {
-      if !restrictedWrite, let setting = el.catalog.setting { node["setting"] = setting.schema() }
-      node["actions"] = !restrictedWrite && el.enabled && submission?.element.id != el.id
+      if addressable, let setting = el.catalog.setting { node["setting"] = setting.schema() }
+      node["actions"] = addressable
         ? el.catalog.command.map { [$0.name] } ?? [] : []
       if let rect = el.frame { node["bounds"] = methodBounds(rect) }
     }

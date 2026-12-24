@@ -33,19 +33,19 @@ extension Desktop {
         if shortcut { return $0.control.node == obs.context.focus || $0.control.node == obs.window.window.ax }
         return $0.id == call.params["elementId"] as? String
       }) else { throw Refusal.forbidden }
-    // A locally reviewed Notes window may truncate unrelated branches.
-    // Only an independently verified table and selected row can establish
-    // this narrower creation proof. Never extend it to shortcuts or a grant.
+    // A local creation needs independent evidence of the original document.
+    // A partial list is not proof of command uniqueness or of a new editor.
     let rows: DocumentRows?
     if obs.complete && !obs.restrictedWrite {
       rows = nil
     } else {
       guard !authorizedDesktop, !ownedSample, !model, !shortcut, !obs.complete,
-        process.bundle == "com.apple.Notes", anchor.control.role == kAXButtonRole,
-        obs.elements.filter({ NewDocument.matches(role: $0.control.role, label: $0.label) }).count == 1,
-        let prior = DocumentRows.before(obs)
+        obs.permitsElement(anchor), anchor.control.role == kAXButtonRole,
+        obs.elements.filter({ NewDocument.matches(role: $0.control.role, label: $0.label) }).count == 1
       else { throw Refusal.forbidden }
-      rows = prior
+      try obs.requireDelivered(anchor.id)
+      rows = obs.pages?.document == nil ? DocumentRows.before(obs) : nil
+      guard obs.pages?.document != nil || rows != nil else { throw Refusal.forbidden }
     }
     func resolve() throws -> NewDocument {
       try check()
@@ -53,6 +53,8 @@ extension Desktop {
       try obs.window.check()
       try obs.context.check(obs.window.window)
       try obs.checkTreePath(anchor)
+      if let pages = obs.pages, try obs.window.documentStamp() != pages.document { throw Refusal.stale }
+      if !shortcut { try anchor.validate() }
       if let rows, !rows.current(in: obs.window.window) { throw Refusal.stale }
       return try shortcut ? NewDocument.menuCommand(anchor, in: obs) : NewDocument(anchor, shortcut: false)
     }
