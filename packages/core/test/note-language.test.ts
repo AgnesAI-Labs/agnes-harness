@@ -225,54 +225,24 @@ describe('Core notes keep the model in the language of the task', () => {
     expect(timed).toEqual([false, false, true])
     for (const request of texts) expect(request.some((text) => /\ncore:turn-limits\n/.test(text))).toBe(true)
   })
-  // FrontierHarness bench build: the opening limit note tells the model that finishing early is
-  // expected and that the time left is no budget for extra checks, which works against a prompt
-  // asking for a last check of every requirement. fh-lean states the limits and nothing else, up to
-  // the half-way mark; the later notes, sent when time really is short, are unchanged.
-  it('states the limits without the finish-early advice when plain is asked for', () => {
-    const limits = { time: { timeLimitMs: 840_000, deadlineAt: T0 + 840_000 } }
-    const all = 'a time limit of 14m00s (until 2025-09-07 00:14:00 UTC)'
-    expect(limitNoteText(limits, { level: 0, kind: 'time' }, undefined, true)).toBe(
-      `Turn limits\nThis turn has limits: ${all}. When one is reached the turn ends, and what is finished and checked by then is the result.${ENDING}`,
-    )
-    expect(limitNoteText(limits, { level: 1, kind: 'time' }, undefined, true)).toBe(
-      `Turn limits\n50% of this turn's time limit is used: about 7m00s left (until 2025-09-07 00:14:00 UTC).\nLimits for this turn: ${all}.${ENDING}`,
-    )
-    for (const level of [2, 3])
-      expect(limitNoteText(limits, { level, kind: 'time' }, undefined, true)).toBe(
-        limitNoteText(limits, { level, kind: 'time' }),
-      )
-    // Not asked for: the standard wording stays.
-    expect(limitNoteText(limits, { level: 0, kind: 'time' })).toContain('Finishing early is expected')
-    expect(limitNoteText(limits, { level: 1, kind: 'time' })).toContain('not a budget for extra checks')
+  it('a limited turn gets the finish-early advice with its opening limit note', async () => {
+    const provider = fakeProvider([textTurn('done')])
+    const { session } = await openSession({
+      provider,
+      registry: new ToolRegistry(),
+      clock: () => T0,
+    })
+    await session.enqueue('next-turn', {
+      content: [{ type: 'text', text: 'Check the files' }],
+      actor: { ...actor, attrs: { interaction: 'unattended' } },
+      timeLimitMs: 840_000,
+    })
+    await session.acceptInput()
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    const note = provider.requests[0]?.messages
+      .flatMap((message) => message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])))
+      .find((text) => /\ncore:turn-limits\n/.test(text))
+    expect(note).toContain('This turn has limits: a time limit of 14m00s')
+    expect(note).toContain('Finishing early is expected')
   })
-  it.each([
-    [[], true],
-    [['plain-turn-limits' as const], false],
-  ])(
-    'a limited turn gets the finish-early advice unless eval_tweaks %j drops it',
-    async (evalTweaks, sent) => {
-      const provider = fakeProvider([textTurn('done')])
-      const base = presetDefaults()
-      const preset = { ...base, tools: { ...base.tools, evalTweaks } }
-      const { session } = await openSession({
-        provider,
-        registry: new ToolRegistry(),
-        preset,
-        clock: () => T0,
-      })
-      await session.enqueue('next-turn', {
-        content: [{ type: 'text', text: 'Check the files' }],
-        actor: { ...actor, attrs: { interaction: 'unattended' } },
-        timeLimitMs: 840_000,
-      })
-      await session.acceptInput()
-      expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-      const note = provider.requests[0]?.messages
-        .flatMap((message) => message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])))
-        .find((text) => /\ncore:turn-limits\n/.test(text))
-      expect(note).toContain('This turn has limits: a time limit of 14m00s')
-      expect(note?.includes('Finishing early is expected')).toBe(sent)
-    },
-  )
 })
