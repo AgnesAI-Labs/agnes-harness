@@ -49,6 +49,7 @@
         call = request
       } else { call = nil }
       let trace = call.map(InputDiagnostic.init)
+      let invocation = call.flatMap(AXInvocation.init)
       do {
         // Only a verified release may bypass the scheduler's input pin.
         if let ticket, let context, call?.releasesInput != true {
@@ -93,9 +94,11 @@
           stateBytes = try AuthenticatedLane.resultByteLimit(
             requestID: h.string("requestId"), sequence: h.number("seq"))
         } else { stateBytes = nil }
-        let value = try StatePages.$textByteLimit.withValue(call.stateBytes) {
-          try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
-            admission: admission, stateBytes: stateBytes, check: check)
+        let value = try AXInvocation.$current.withValue(invocation) {
+          try StatePages.$textByteLimit.withValue(call.stateBytes) {
+            try execute(call, lease: lease, deadline: limit, tracker: arbiter.tracker,
+              admission: admission, stateBytes: stateBytes, check: check)
+          }
         }
         // A projected page only grants references if the final delivery checks succeed.
         var accepted = false
@@ -109,7 +112,7 @@
           throw error
         }
         try call.validateReply(value)
-        let payload: Object = ["result": value]
+        let payload = try invocation?.payload(value) ?? ["result": value]
         let size = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes]).count
         guard size < 190 * 1024 else { throw Refusal.unavailable }
         // App and metadata-only results have no tree rows to split across pages.
@@ -122,6 +125,10 @@
         trace?.record(dispatched: (value as? Object)?["dispatched"] as? Bool)
         return payload
       } catch {
+        if let failure = invocation?.failure(error) {
+          trace?.record(error: failure)
+          throw failure
+        }
         trace?.record(error: error)
         throw error
       }

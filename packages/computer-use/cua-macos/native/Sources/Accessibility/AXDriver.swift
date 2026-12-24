@@ -342,9 +342,7 @@ struct Control {
     try validate()
     guard node.actions().contains(kAXPressAction) else { throw Refusal.forbidden }
     try beforeSend()
-    guard AXUIElementPerformAction(node, kAXPressAction as CFString) == .success else {
-      throw Refusal.unconfirmed
-    }
+    try AXInvocation.perform { AXUIElementPerformAction(node, kAXPressAction as CFString) }
     // AX acceptance is delivery only. The caller must independently observe the effect.
   }
 

@@ -345,9 +345,10 @@ export async function dispatchMethod(
   if (native) {
     check(!native.active, 'RESOURCE_BUSY')
     native.active = {
-      operationId: proof.operationId,
+      call,
       sending: trace.sending,
       cleanupFailed: trace.cleanupFailed,
+      axReturned: trace.axReturned,
     }
   } else {
     // An opaque provider has no observable boundary beyond entering operate.
@@ -369,8 +370,9 @@ export async function dispatchMethod(
     if ('dispatched' in result) trace?.acknowledged(result.dispatched)
     return result
   } catch (error) {
-    trace?.rejected(error)
-    const refusal = failure(error, signal)
+    const cause = trace?.axFailure ?? error
+    trace?.rejected(cause)
+    const refusal = failure(cause, signal)
     if (
       write &&
       ['CONTROL_LOST', 'UNAVAILABLE', 'INVALID_RESULT', 'TIMEOUT', 'CANCELLED'].includes(refusal.code)

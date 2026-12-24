@@ -97,6 +97,7 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
 type Pending = {
   writeId?: string
   refusalFor?: 'semanticHover' | 'selectText'
+  onAX?: (code: number, ok: boolean) => void
   method: Method
   channel: Channel
   sequence: number
@@ -218,6 +219,15 @@ function session(
         assertWireFrame(x, p.method)
         // The codec enforces packet order. RPC sequences echo requests, which can finish out of order.
         requireWire((x.kind === 'response' || x.kind === 'cancelAck') && x.seq === p.sequence)
+        if (x.kind === 'response' && p.method === 'operate') {
+          // Wire validates the envelope and AXError domain. Only this pending
+          // request knows which operation the authenticated peer answered.
+          const body = x.ok ? x.payload : x
+          if (body && typeof body === 'object' && 'axCode' in body && Object.hasOwn(body, 'axCode')) {
+            requireWire(p.onAX && typeof body.axCode === 'number')
+            p.onAX(body.axCode, x.ok)
+          }
+        }
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
@@ -262,6 +272,7 @@ function session(
       actionId?: string
       writeId?: string
       refusalFor?: Pending['refusalFor']
+      onAX?: Pending['onAX']
       onSend?: () => void
       decode?: (data: unknown) => T
     },
@@ -331,6 +342,7 @@ function session(
         channel,
         ...(writeId !== undefined ? { writeId } : {}),
         ...(options.refusalFor && { refusalFor: options.refusalFor }),
+        ...(options.onAX && { onAX: options.onAX }),
         sequence: header.seq,
         deadline,
         ...(leaseId !== undefined ? { leaseId } : {}),
@@ -475,6 +487,12 @@ function session(
       if (view && view.platform !== spec.platform) throw new Error('INVALID_REQUEST')
       const scope = structuredClone(view)
       const operation = validateOperation(parseJson(Buffer.from(op.request)), 'vision', scope)
+      const trace = nativeWrites.get(state.lease)?.active
+      // The launcher replaces only the one-use permit with its signature.
+      // Do not let a wrapper substitute the reviewed target, action or binding.
+      if (trace && (trace.call.actionRef !== undefined || op.actionRef !== undefined))
+        requireWire(lease === state.lease && equal({ ...op, permit: trace.call.permit }, trace.call))
+      let axAction: string | undefined
       if (spec.platform === 'darwin' && operation.method === 'performAction' && !op.destination) {
         requireWire(
           typeof op.actionRef === 'string' &&
@@ -482,6 +500,7 @@ function session(
             typeof op.schemaRevision === 'string' &&
             !!op.schemaRevision.trim(),
         )
+        if (!Object.hasOwn(operation.params, 'argument')) axAction = operation.params.action
       } else requireWire(op.actionRef === undefined && op.schemaRevision === undefined)
       if (op.semanticHover !== undefined)
         requireWire(
@@ -510,30 +529,37 @@ function session(
       state.busy = true
       let sent = false
       let received = false
+      let axCode: number | undefined
+      const current = () =>
+        active(lease) === state &&
+        state.epoch === op.cancelEpoch &&
+        !signal.aborted &&
+        t.grantCurrent(state.lease, op.grantRevision) === true
       try {
         const reply = await rpc<{ result: unknown }>('operate', op, {
           signal,
           leaseId: lease.id,
           timeoutMs: 10000,
           ...(write ? { writeId: op.operationId } : {}),
+          ...(axAction && {
+            onAX(code: number, ok: boolean) {
+              requireWire(!ok || code === 0 || axAction === 'AXZoomWindow')
+              axCode = code
+            },
+          }),
           ...(op.semanticHover && { refusalFor: 'semanticHover' as const }),
           ...(spec.platform === 'darwin' &&
             operation.method === 'selectText' &&
             !op.destination && { refusalFor: 'selectText' as const }),
           onSend() {
             sent = true
-            const trace = nativeWrites.get(state.lease)?.active
-            if (write && trace?.operationId === op.operationId) trace.sending()
+            if (write && trace?.call.operationId === op.operationId) trace.sending()
           },
         })
         received = true
-        requireWire(
-          active(lease) === state &&
-            state.epoch === op.cancelEpoch &&
-            !signal.aborted &&
-            t.grantCurrent(state.lease, op.grantRevision) === true,
-        )
+        requireWire(current())
         const result = validateActionResult(operation, reply.result, scope)
+        if (axCode !== undefined) trace?.axReturned(axCode)
         if (op.stateBytes !== undefined)
           requireWire(Buffer.byteLength(JSON.stringify(result)) <= op.stateBytes)
         if (finishInput) {
@@ -542,6 +568,16 @@ function session(
         }
         return result
       } catch (error) {
+        if (!received && axCode !== undefined) {
+          // A cancelled or superseded request can still drain a valid frame.
+          // It can no longer supply evidence for this or any later operation.
+          try {
+            requireWire(current() && error instanceof Error)
+          } catch {
+            throw Error('UNKNOWN_OUTCOME')
+          }
+          trace?.axReturned(axCode, error)
+        }
         if (finishInput) {
           if (!sent || refusedBeforeSend(error, state.lease, op.operationId)) finishInput(false)
           else if (!disposed && !state.stopped) {
@@ -552,8 +588,8 @@ function session(
               inputIsolation.abort()
               return undefined
             })
-            const trace = nativeWrites.get(state.lease)?.active
-            if (stop?.cleanup === 'failed' && trace?.operationId === op.operationId) trace.cleanupFailed()
+            if (stop?.cleanup === 'failed' && trace?.call.operationId === op.operationId)
+              trace.cleanupFailed()
           }
         }
         const lost =

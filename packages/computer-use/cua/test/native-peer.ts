@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream'
-import type { LaunchSpec, Method, WireFrame } from '@agnes/cua-contract'
+import type { Failure, LaunchSpec, Method, WireFrame } from '@agnes/cua-contract'
 import { assertWireFrame, packet, parseJson } from '@agnes/cua-contract/wire'
 import { expect, vi } from 'vitest'
 import { binding, codec, proof } from '../src/native-client/codec.js'
@@ -13,7 +13,7 @@ type Request = Extract<WireFrame, { kind: 'request' }>
 export function nativePeer(
   spec: LaunchSpec,
   respond: (request: Request, reply: (data: unknown) => void) => void,
-  fault: string | { code: 'UNSUPPORTED' | 'AMBIGUOUS' | 'UNKNOWN_OUTCOME'; detail?: string } = '',
+  fault: string | { code: Failure; detail?: string; axCode?: unknown } = '',
 ) {
   const work = new PassThrough(),
     control = new PassThrough()

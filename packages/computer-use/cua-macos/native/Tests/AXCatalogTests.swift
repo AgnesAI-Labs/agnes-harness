@@ -4,6 +4,54 @@ import XCTest
 @testable import CUAFeatures
 
 final class AXCatalogTests: XCTestCase {
+  func testNativeCallEvidenceStaysWithOneSignedActionAcrossReadbackFailure() throws {
+    let params: Object = ["appHandle": "app", "windowId": "w", "snapshotId": "s",
+      "elementId": "e", "action": "AXPress"]
+    let request = try signedCall("performAction", params)
+    let next = try signedCall("performAction", params)
+    let setter = try signedCall("performAction", params.merging([
+      "action": "AXCheckBox.AXValue.Set", "argument": true,
+    ]) { $1 })
+    XCTAssertNil(AXInvocation(setter))
+    XCTAssertNil(AXInvocation(try signedCall("invoke", params.filter { $0.key != "action" })))
+    let untouched = try XCTUnwrap(AXInvocation(request))
+    XCTAssertNil(untouched.failure(Refusal.stale))
+    XCTAssertNil(try untouched.payload(["dispatched": false])["axCode"])
+
+    for status: AXError in [.success, .actionUnsupported, .invalidUIElement, .cannotComplete, .attributeUnsupported] {
+      let receipt = try XCTUnwrap(AXInvocation(request))
+      var invoked = 0
+      try AXInvocation.$current.withValue(receipt) {
+        func issue() throws {
+          try AXInvocation.perform { invoked += 1; return status }
+        }
+        if status == .success {
+          try issue()
+          let payload = try receipt.payload(["dispatched": true])
+          XCTAssertEqual(payload["axCode"] as? Int32, status.rawValue)
+          XCTAssertEqual(try payload.object("result").keys.sorted(), ["dispatched"])
+          XCTAssertThrowsError(try receipt.payload(["dispatched": false]))
+        } else {
+          XCTAssertThrowsError(try issue())
+          XCTAssertThrowsError(try receipt.payload(["dispatched": true]))
+        }
+        XCTAssertThrowsError(try issue())
+        XCTAssertEqual(invoked, 1)
+      }
+      let problem = try XCTUnwrap(receipt.failure(Refusal.unconfirmed))
+      let reply = DiagnosticSession.failureFields(problem, method: "operate") { request }
+      XCTAssertEqual(reply["code"] as? String, status == .success ? "READBACK_FAILED" : "UNKNOWN_OUTCOME")
+      XCTAssertEqual(reply["axCode"] as? Int32, status.rawValue)
+      XCTAssertNil(reply["detail"])
+      XCTAssertNil(DiagnosticSession.failureFields(problem, method: "operate") { next }["axCode"])
+      XCTAssertNil(DiagnosticSession.failureFields(problem, method: "open") { request }["axCode"])
+      let cleanup = try XCTUnwrap(receipt.failure(Refusal.cleanupFailed))
+      let stopped = DiagnosticSession.failureFields(cleanup, method: "operate") { request }
+      XCTAssertEqual(stopped["code"] as? String, "CLEANUP_FAILED")
+      XCTAssertEqual(stopped["axCode"] as? Int32, status.rawValue)
+    }
+  }
+
   func testLiveNamesAreIndependentOfLegacyRoleAndNeverGrantPermission() throws {
     let names = ["AXPress", "VendorPreview", "AXPick", "AXPress", "VendorPreview", "AXZoomWindow"]
     let catalog = try AXActionCatalog(role: "AXVendorPanel", actions: names + ["AXVendorPanel.AXExpanded.Set"],

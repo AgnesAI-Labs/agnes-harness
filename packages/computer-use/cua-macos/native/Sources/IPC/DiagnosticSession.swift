@@ -49,6 +49,14 @@
       var fields: Object = [
         "ok": false, "phase": method, "retryableRead": false, "code": failureCode(error),
       ]
+      if let failure = error as? AXInvocation.Failure {
+        fields["code"] = "UNKNOWN_OUTCOME"
+        guard method == "operate", let call = try? verifiedCall(),
+          AXInvocation.Binding(call) == failure.binding else { return fields }
+        fields["code"] = failure.code
+        fields["axCode"] = failure.status
+        return fields
+      }
       // Only typed pre-dispatch failures can attest to an unsent write.
       // Authenticate the original request again before attaching a detail.
       if let hover = error as? AXHoverUnavailable {

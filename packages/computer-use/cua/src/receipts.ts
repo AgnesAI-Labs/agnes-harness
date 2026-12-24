@@ -1,4 +1,4 @@
-import type { Failure, Lease, StopResult } from '@agnes/cua-contract'
+import type { Failure, Lease, MethodCall, StopResult } from '@agnes/cua-contract'
 import type { createHeldInputs } from './inputs.js'
 import type { verifySend } from './policy.js'
 
@@ -10,6 +10,8 @@ export type WriteReceipt = Readonly<{
   dispatch: 'not_sent' | 'may_have_sent' | 'partial' | 'sent'
   effect: 'not_attempted' | 'effect_verified' | 'effect_mismatch' | 'effect_unconfirmed'
   cleanup: StopResult['cleanup']
+  /** Non-enumerable. Only an authenticated AXUIElementPerformAction return sets this. */
+  axCode?: number
   detail?: 'HOVER_UNAVAILABLE' | 'TEXT_NOT_FOUND' | 'AMBIGUOUS_TEXT'
   evidence?: ReturnType<typeof verifySend>
 }>
@@ -20,7 +22,12 @@ export const nativeWrites = new WeakMap<
   Lease,
   {
     check: ReturnType<typeof createHeldInputs>['check']
-    active?: { operationId: string; sending(): void; cleanupFailed(): void }
+    active?: {
+      call: Readonly<MethodCall>
+      sending(): void
+      cleanupFailed(): void
+      axReturned(code: number, failure?: Error): void
+    }
   }
 >()
 
@@ -57,15 +64,28 @@ export function trackWrite(lease: Lease, operationId: string) {
   let cleanup: WriteReceipt['cleanup'] = 'clear'
   let evidence: WriteReceipt['evidence']
   let detail: WriteReceipt['detail']
+  let axCode: number | undefined
+  let axFailure: Error | undefined
   return {
     sending() {
-      dispatch = 'may_have_sent'
+      if (axCode === undefined) dispatch = 'may_have_sent'
+    },
+    axReturned(code: number, failure?: Error) {
+      // A returned AXError attests to a call, never to its effect. A wrapper
+      // cannot turn an authenticated failure into a successful acknowledgement.
+      axCode = code
+      axFailure = failure
+      dispatch = 'sent'
+    },
+    get axFailure() {
+      return axFailure
     },
     cleanupFailed() {
       cleanup = 'failed'
     },
     rejected(error: unknown) {
       const refusal = refusalFor(error, lease, operationId)
+      if (axCode !== undefined && refusal?.code !== 'CLEANUP_FAILED') return
       if (beforeSend(refusal)) {
         dispatch = 'not_sent'
         detail = refusal?.detail
@@ -84,6 +104,8 @@ export function trackWrite(lease: Lease, operationId: string) {
       }
     },
     acknowledged(sent: boolean) {
+      if (axFailure) throw axFailure
+      if (axCode !== undefined && !sent) throw Error('INVALID_RESULT')
       dispatch = sent ? 'sent' : 'not_sent'
     },
     verified(result: NonNullable<WriteReceipt['evidence']>) {
@@ -98,7 +120,7 @@ export function trackWrite(lease: Lease, operationId: string) {
             : evidence === 'not_applied'
               ? 'effect_mismatch'
               : 'effect_unconfirmed'
-      return Object.freeze({
+      const receipt: WriteReceipt = {
         operationId,
         connection: lease.connection,
         epoch: lease.epoch,
@@ -107,7 +129,11 @@ export function trackWrite(lease: Lease, operationId: string) {
         cleanup: isolated && cleanup === 'clear' ? 'unknown' : cleanup,
         ...(detail && { detail }),
         ...(evidence && { evidence }),
-      })
+      }
+      // recordReceipt can inspect the code. Spreads (including MethodError
+      // details), serialization and structured clones must not propagate it.
+      if (axCode !== undefined) Object.defineProperty(receipt, 'axCode', { value: axCode })
+      return Object.freeze(receipt)
     },
   }
 }

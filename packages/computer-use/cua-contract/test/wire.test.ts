@@ -212,6 +212,31 @@ describe('native IPC v2', () => {
       expect(() => assertWireFrame({ ...frame, payload }, 'operate')).toThrow()
     const failed = { ...frame, ok: false, phase: 'operate', retryableRead: false, code: 'CLEANUP_FAILED' }
     assertWireFrame(failed, 'operate')
+    const ax = (axCode: unknown, dispatched = true) => ({
+      ...frame,
+      payload: { result: { dispatched }, axCode },
+    })
+    for (const axCode of [0, -25205]) assertWireFrame(ax(axCode), 'operate')
+    for (const axCode of [0, -25214, -25206, -25204, -25202, -25200]) {
+      for (const code of ['UNKNOWN_OUTCOME', 'READBACK_FAILED', 'CLEANUP_FAILED'])
+        assertWireFrame({ ...failed, code, axCode }, 'operate')
+      expect(() => assertWireFrame(ax(axCode, false), 'operate')).toThrow()
+    }
+    for (const axCode of [1, -25199, -25215, -25204.5, '0', null, true]) {
+      expect(() => assertWireFrame({ ...failed, axCode }, 'operate')).toThrow()
+      expect(() => assertWireFrame(ax(axCode), 'operate')).toThrow()
+    }
+    for (const invalid of [
+      ax(-25206),
+      { ...failed, axCode: 0, phase: 'open' },
+      { ...failed, axCode: 0, code: 'DENIED' },
+      { ...failed, axCode: 0, detail: 'TEXT_NOT_FOUND' },
+      { ...failed, axCode: 0, payload: {} },
+      { ...frame, axCode: 0, payload: { result: { dispatched: true } } },
+    ])
+      expect(() => assertWireFrame(invalid, 'operate')).toThrow()
+    expect(() => assertWireFrame(ax(0), 'open')).toThrow()
+    expect(() => assertWireFrame({ ...failed, axCode: 0 }, 'open')).toThrow()
     for (const patch of [{ retryableRead: true }, { code: 'EXPIRED_PLAN' }, { code: 'untrusted' }])
       expect(() => assertWireFrame({ ...failed, ...patch }, 'operate')).toThrow()
     const hover = { ...failed, code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' }

@@ -236,8 +236,7 @@ extension ElementState {
         try validate()
         guard try AXCatalog.live(self).defaultCommand() == command else { throw Refusal.stale }
         try beforeSend()
-        guard AXUIElementPerformAction(control.node, kAXPickAction as CFString) == .success
-        else { throw Refusal.unconfirmed }
+        try AXInvocation.perform { AXUIElementPerformAction(control.node, kAXPickAction as CFString) }
       },
       write: { try control.node.write($0, NSNumber(value: $1), beforeSend: beforeSend) },
       readBack: {

@@ -174,7 +174,15 @@ const requests: Record<Method, Rule> = {
 const replies: Record<Method, Rule> = {
   hello: either(shape({ challenge: hex, proof: hex }), shape({ proof: hex })),
   open: lease,
-  operate: shape({ result: (value) => object(value) || Array.isArray(value) }),
+  operate: either(
+    shape({ result: (value) => object(value) || Array.isArray(value) }),
+    // AXErrorSuccess or AXZoomWindow's independently verified resize.
+    // The execution client verifies the original action and platform.
+    shape({
+      result: shape({ dispatched: one(true) }, { foregroundChanged: one(true, false, null) }),
+      axCode: one(0, -25205),
+    }),
+  ),
   cancel: () => false,
   revoke: () => false,
   close: stop,
@@ -306,6 +314,11 @@ export function assertWireFrame(
           (method === 'operate' &&
             either(
               shape({ ...operation, code: one('UNSUPPORTED'), detail: one('HOVER_UNAVAILABLE') }),
+              shape({
+                ...operation,
+                code: one('UNKNOWN_OUTCOME', 'READBACK_FAILED', 'CLEANUP_FAILED'),
+                axCode: either(one(0), int(-25214, -25200)),
+              }),
               shape({
                 ...operation,
                 code: one('AMBIGUOUS'),
