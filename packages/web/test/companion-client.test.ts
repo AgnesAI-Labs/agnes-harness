@@ -99,7 +99,7 @@ it('reconciles unconfirmed operations without replay and treats rejection as ter
 })
 
 it('rejects mismatched, incomplete and cancelled receipts', async () => {
-  receipts(
+  const sent = receipts(
     { state: 'completed', operationId: 'other', output: { action: 'launched' } },
     { state: 'completed', output: { action: 'stopped' } },
     { state: 'cancelled', output: { action: 'launched' } },
@@ -108,6 +108,9 @@ it('rejects mismatched, incomplete and cancelled receipts', async () => {
   await expect(client.launch()).rejects.toThrow('unknown')
   await expect(client.launch()).rejects.toThrow('unknown')
   await expect(client.launch()).rejects.toThrow('refused')
+  expect(sent[1]).toEqual({ ...sent[0], read: true })
+  expect(sent[2]).not.toHaveProperty('read')
+  expect(sent[2]?.operationId).not.toBe(sent[0]?.operationId)
 })
 
 it('checks live state after a terminal unknown read and only starts a new operation on a later click', async () => {

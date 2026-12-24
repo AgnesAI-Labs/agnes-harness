@@ -111,13 +111,13 @@ export function companionClient(
       delete pending[service]
       throw new Error('refused')
     }
+    delete pending[service]
     const { output } = receipt
     const action =
       output && typeof output === 'object' && !Array.isArray(output)
         ? actions.find((item) => item === output.action)
         : undefined
     if (!action) throw new Error('unknown')
-    delete pending[service]
     return { action }
   }
   return {
