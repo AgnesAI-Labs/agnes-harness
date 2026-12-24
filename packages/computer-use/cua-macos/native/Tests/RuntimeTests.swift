@@ -164,6 +164,48 @@ final class RuntimeTests: XCTestCase {
       name == kAXChildrenAttribute ? (.noValue, nil) : nil
     }
     XCTAssertThrowsError(try missing.windowChildren(budget: AXReadBudget()))
+    let wide = tree(children: [0: Array(1...5000)])
+    XCTAssertEqual(try wide.windowChildren(budget: AXReadBudget()), Array(1...5000))
+    let oversized = tree(children: [0: Array(1...100_001)])
+    XCTAssertThrowsError(try oversized.windowChildren(budget: AXReadBudget()))
+  }
+
+  func testAXPathRechecksUniquePositionAcrossPagesBeforeWriting() throws {
+    let siblings = Array(1...5000)
+    var reader = tree(children: [0: siblings])
+    func position() throws -> Int {
+      try reader.verifiedPosition(of: 5000, in: 0, budget: AXReadBudget())
+    }
+    reader.range = { _, indices in
+      guard indices.count <= 500 else { return (.cannotComplete, nil) }
+      return (.success, Array(siblings[indices]))
+    }
+    XCTAssertEqual(try position(), 4999)
+    reader = tree(children: [0: [5000] + siblings])
+    XCTAssertThrowsError(try position())
+    reader = tree(children: [0: Array(1...100_001)])
+    XCTAssertThrowsError(try position())
+    reader = tree(children: [0: siblings])
+    var reordered = siblings
+    reader.range = { _, indices in
+      defer { if indices.upperBound == siblings.count { reordered.swapAt(0, 1) } }
+      return (.success, Array(reordered[indices]))
+    }
+    XCTAssertThrowsError(try position())
+    reader.range = { _, indices in (.success, Array(siblings[indices].dropLast())) }
+    XCTAssertThrowsError(try position())
+    reader.range = { _, _ in (.apiDisabled, nil) }
+    XCTAssertThrowsError(try position()) { XCTAssertTrue($0 is AXPermissionDenied) }
+    reader = tree(children: [0: siblings])
+    var cancelled = false
+    reader.range = { _, indices in
+      cancelled = true
+      return (.success, Array(siblings[indices]))
+    }
+    let budget = AXReadBudget { if cancelled { throw CancellationError() } }
+    XCTAssertThrowsError(try reader.verifiedPosition(of: 5000, in: 0, budget: budget)) {
+      XCTAssertTrue($0 is CancellationError)
+    }
   }
 
   func testAXRecoverySharesBudgetAndHonorsCancellation() throws {
@@ -373,12 +415,70 @@ extension RuntimeTests {
     XCTAssertFalse(result.complete)
     let strict = try reader.snapshot(depth: 3, limit: 4, focusPath: path) { n, _, _ in n }
     XCTAssertEqual(strict.controls, [0, 200, 201, 202])
-    XCTAssertThrowsError(try reader.snapshot(depth: 12, limit: 201) { n, _, _ in n })
-    XCTAssertThrowsError(try reader.snapshot(depth: 13, limit: 200) { n, _, _ in n })
+    XCTAssertEqual(try reader.snapshot(depth: 12, limit: 201) { n, _, _ in n }.controls.count, 201)
+    XCTAssertEqual(try reader.snapshot(depth: 13, limit: 200) { n, _, _ in n }.controls.count, 200)
+    for (depth, limit) in [(12, 100_001), (513, 200), (0, 1), (1, 0), (-1, 1), (1, -1)] {
+      XCTAssertThrowsError(try reader.snapshot(depth: depth, limit: limit) { n, _, _ in n })
+    }
     let small = tree(children: [0: [1, 2], 1: [3], 2: [4]])
     let ordered = try small.snapshot(depth: 3, limit: 5, focusPath: [2, 4]) { n, _, _ in n }
     XCTAssertEqual(ordered.controls, [0, 1, 2, 3, 4])
     XCTAssertTrue(ordered.complete)
+  }
+
+  func testAXWideTreeHonorsExactCapacityWithoutChargingRepeatedObjects() throws {
+    for count in [200, 5000, 10_000, 100_000] {
+      let children = [0: Array(1..<count)]
+      let reader = tree(children: children) { _, name in
+        name == kAXParentAttribute ? (.success, 0) : nil
+      }
+      let snapshot = try reader.snapshot(depth: 50, limit: count,
+        budget: AXReadBudget(deadline: .now + .seconds(20))) { n, _, _ in n }
+      XCTAssertTrue(snapshot.complete)
+      XCTAssertEqual(snapshot.controls.count, count)
+      let delta = TreeDelta.compare(snapshot.controls, Array(snapshot.controls.reversed()),
+        completeBefore: true, completeAfter: true) { i, j in
+        i == count - 1 && j == 0 ? "tail" : nil
+      }
+      XCTAssertTrue(delta.reordered)
+      XCTAssertEqual(delta.updated, ["tail"])
+      XCTAssertEqual(delta.added + delta.removed, 0)
+      for index in [199, 200, 201, 4998, 4999, 10_000, 99_999] where index < count {
+        XCTAssertEqual(snapshot.controls.dropFirst(index).first, index)
+      }
+    }
+    let repeated = tree(children: [0: [1, 1, 2, 3]])
+    let compact = try repeated.snapshot(depth: 1, limit: 4) { n, _, _ in n }
+    XCTAssertEqual(compact.controls, [0, 1, 2, 3])
+    XCTAssertTrue(compact.hasUnreadableElements)
+    XCTAssertTrue(compact.limits.isEmpty)
+    let cut = try repeated.snapshot(depth: 1, limit: 3) { n, _, _ in n }
+    XCTAssertEqual(cut.controls, [0, 1, 2])
+    XCTAssertEqual(cut.limits, ["elements"])
+    let cycle = tree(children: [0: [1, 2], 1: [0, 3]])
+    let visited = try cycle.snapshot(depth: 3, limit: 4) { n, _, _ in n }
+    XCTAssertEqual(visited.controls, [0, 1, 2, 3])
+    XCTAssertTrue(visited.hasUnreadableElements)
+    XCTAssertTrue(visited.limits.isEmpty)
+  }
+
+  func testAXInclusiveDepthAndRevalidationBeyondTheOldAncestorLimit() throws {
+    for depth in [8, 50, 100, 512] {
+      var children = Dictionary(uniqueKeysWithValues: (0..<depth).map { ($0, [$0 + 1]) })
+      let sample = try tree(children: children).project(depth: depth, limit: depth + 1,
+        budget: AXReadBudget(), focusPath: []) { entry, _ in entry }
+      XCTAssertTrue(sample.complete)
+      XCTAssertEqual(sample.controls.map(\.node), Array(0...depth))
+      try TreeIdentity.checkPath(depth, in: sample.controls) { $0 }
+      XCTAssertThrowsError(try TreeIdentity.checkPath(depth, in: sample.controls) { row in
+        if row.node == 1 { throw Refusal.stale }
+        return row
+      })
+      children[depth] = [depth + 1]
+      let cut = try tree(children: children).snapshot(depth: depth, limit: depth + 2) { _, _, d in d }
+      XCTAssertEqual(cut.controls.last, depth)
+      XCTAssertEqual(cut.limits, ["depth"])
+    }
   }
 
   func testFocusedTableSelectsVerifiedTailWithinThreeSlots() throws {
@@ -492,6 +592,12 @@ extension RuntimeTests {
       sent.append(4)
     }
     try attempt(original)
+    let duplicateParent = original + [original[1]]
+    let ambiguous = Entry.delta(original, duplicateParent, complete: false,
+      reference: { "old-\($0)" }) { i, _ in i == 4 ? "editor" : nil }
+    XCTAssertTrue(ambiguous.partial)
+    XCTAssertTrue(ambiguous.updated.isEmpty)
+    XCTAssertThrowsError(try Entry.checkPath(4, in: duplicateParent) { $0 })
     var next = original
     next[1].selection = [3]
     XCTAssertEqual(compare(next).updated, ["old-1"])

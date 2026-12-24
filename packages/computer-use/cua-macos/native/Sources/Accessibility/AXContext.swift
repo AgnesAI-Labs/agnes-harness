@@ -1,16 +1,17 @@
 import AppKit
 
 extension WindowRef {
-  func focusPath(budget: AXReadBudget) throws -> [AXUIElement] {
+  func focusPath(depth: Int, budget: AXReadBudget) throws -> [AXUIElement] {
     let app = AXUIElementCreateApplication(owner.pid)
     try budget.spend(4)
     guard app.same(kAXFocusedWindowAttribute, ax),
       var current = app.element(kAXFocusedUIElementAttribute)
     else { return [] }
     var reversed = [AXUIElement]()
+    var visited = Set<AXUIElement>()
     while !CFEqual(current, ax) {
       try budget.spend(5)
-      guard reversed.count < 32, !reversed.contains(current),
+      guard reversed.count < depth, visited.insert(current).inserted,
         current.belongs(to: owner.pid), current.same(kAXWindowAttribute, ax),
         let parent = current.element(kAXParentAttribute)
       else { return [] }
@@ -67,6 +68,49 @@ struct AXContext {
   }
 }
 
+extension AXTreeReader {
+  // Check every sibling, including later pages that could contain a second
+  // occurrence. Replay in order to catch recycling without a count change.
+  func verifiedPosition(of child: Node, in parent: Node, budget: AXReadBudget) throws -> Int {
+    try budget.spend()
+    let siblings: [Node]
+    if let size = try axValue(count(parent)) {
+      guard (1...AXTraversal.maxElements).contains(size) else { throw Refusal.stale }
+      var first = [Node]()
+      first.reserveCapacity(size)
+      for start in stride(from: 0, to: size, by: 256) {
+        let indices = start..<min(start + 256, size)
+        try budget.spend()
+        guard let page = try axValue(range(parent, indices)), page.count == indices.count
+        else { throw Refusal.stale }
+        first.append(contentsOf: page)
+      }
+      for start in stride(from: 0, to: size, by: 256) {
+        let indices = start..<min(start + 256, size)
+        try budget.spend()
+        guard let page = try axValue(range(parent, indices)), first[indices].elementsEqual(page)
+        else { throw Refusal.stale }
+      }
+      try budget.spend()
+      guard try axValue(count(parent)) == size else { throw Refusal.stale }
+      siblings = first
+    } else {
+      // Some providers expose AXChildren only as a single attribute.
+      try budget.spend()
+      guard let first = try axValue(attribute(parent, kAXChildrenAttribute)) as? [Node],
+        first.count <= AXTraversal.maxElements else { throw Refusal.stale }
+      try budget.spend()
+      guard try axValue(attribute(parent, kAXChildrenAttribute)) as? [Node] == first
+      else { throw Refusal.stale }
+      siblings = first
+    }
+    try budget.spend(0)
+    guard let index = siblings.firstIndex(of: child), index == siblings.lastIndex(of: child)
+    else { throw Refusal.stale }
+    return index
+  }
+}
+
 // A row can be recycled without changing its AX object. Bind the ordered
 // parent chain as well as the receiver. Never search by label on mismatch.
 struct AXPath: Equatable {
@@ -77,14 +121,19 @@ struct AXPath: Equatable {
     var parents = [AXUIElement]()
     var positions = [Int]()
     var child = control.node
+    let reader = control.window.reader
+    let budget = AXReadBudget()
+    var visited = Set<AXUIElement>()
+    guard (0...AXTraversal.maxDepth).contains(control.depth) else { throw Refusal.stale }
     for _ in 0..<control.depth {
-      guard let parent = child.element(kAXParentAttribute),
+      guard visited.insert(child).inserted, child != control.window.ax,
+        let parent = try child.checkedElement(kAXParentAttribute, budget: budget),
         parent.belongs(to: control.window.owner.pid),
         parent == control.window.ax || parent.same(kAXWindowAttribute, control.window.ax),
-        try parent.subrole() != kAXSecureTextFieldSubrole,
-        let siblings = try parent.checkedRead(kAXChildrenAttribute) as? [AXUIElement],
-        siblings.count <= 200, let index = siblings.firstIndex(of: child),
-        index == siblings.lastIndex(of: child)
+        try parent.subrole() != kAXSecureTextFieldSubrole
+      else { throw Refusal.stale }
+      let index = try reader.verifiedPosition(of: child, in: parent, budget: budget)
+      guard try child.checkedElement(kAXParentAttribute, budget: budget) == parent
       else { throw Refusal.stale }
       parents.append(parent)
       positions.append(index)

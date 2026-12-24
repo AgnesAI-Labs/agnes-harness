@@ -1,4 +1,5 @@
 import AppKit
+import MacPrivateAPI
 
 enum WindowDiscovery {
   struct Conflict: Error {}
@@ -42,16 +43,34 @@ enum WindowDiscovery {
     throw Refusal.unavailable
   }
 
+  // A missing AX value can leave verified CG metadata, never proof of an
+  // empty application. Revocation and replacement must escape this fallback.
+  static func exposed<Window>(catalog: [WindowLayer.Record]?, check: () throws -> Void,
+    read: () throws -> [Window]?) throws -> [Window]
+  {
+    do {
+      guard let windows = try read(), !windows.isEmpty || catalog != nil else { throw Refusal.unavailable }
+      return windows
+    } catch Refusal.unavailable {
+      try check()
+      guard let catalog, !catalog.isEmpty else { throw Refusal.unavailable }
+      return []
+    }
+  }
+
   // Occlusion does not take a window off screen. Only report a positive
   // match when the AX window and the owner's normal layer are unambiguous.
   static func isOnScreen(
     pid: pid_t, bounds: CGRect, peers: [CGRect?], layers: [WindowLayer]?,
     hidden: Bool, minimized: Bool
   ) -> Bool {
-    guard !hidden, !minimized, let layers, peers.filter({ $0 == bounds }).count == 1
+    guard !hidden, !minimized, let layers,
+      peers.allSatisfy({ $0?.isFiniteRect == true && $0?.isEmpty == false }),
+      peers.filter({ $0 == bounds }).count == 1
     else { return false }
     let matches = layers.filter { $0.pid == pid && $0.layer == 0 && $0.bounds == bounds }
-    return matches.count == 1 && matches[0].onScreen
+    return matches.count == 1 && matches[0].onScreen && matches[0].id != kCGNullWindowID
+      && layers.filter({ $0.id == matches[0].id }).count == 1
   }
 
   // WindowServer can enumerate a parked window that AX does not expose.
@@ -68,9 +87,10 @@ enum WindowDiscovery {
 
   // A normal layer omitted by AX vetoes complete enumeration, even when
   // parked at different bounds. Never use CG alone to select a window.
-  static func inventoryMatches(_ layers: [WindowLayer]?, pid: pid_t, count: Int) -> Bool {
+  static func inventoryMatches(_ layers: [WindowLayer]?, pid: pid_t, associated: Set<CGWindowID>) -> Bool {
     guard let layers else { return false }
-    return layers.filter { $0.pid == pid && $0.layer == 0 }.count <= count
+    let ids = layers.filter { $0.pid == pid && $0.layer == 0 }.map(\.id)
+    return ids.count == associated.count && !associated.contains(kCGNullWindowID) && Set(ids) == associated
   }
 
   // Use the unfiltered AXWindows array. A filtered-out sibling could be
@@ -125,7 +145,8 @@ struct WindowStore {
   let minimized: Set<String>
   private(set) var published: [Object]
   private(set) var snapshot: WindowSnapshot?
-  private(set) var catalog = [CGWindowID: String]()
+  private var metadataRows = [CGWindowID: (token: String, layer: WindowLayer)]()
+  var catalog: [CGWindowID: String] { metadataRows.mapValues { $0.token } }
   // Evidence only. Never index a retired identity by a writable target.
   var lastMinimized: WindowIdentity?
 
@@ -145,37 +166,46 @@ struct WindowStore {
     return values
   }
 
-  // Deduplication is for presentation only. A CG-only token can never
-  // become an AX token, even when a title and frame happen to match.
+  // CG metadata alone has no lifetime witness. A recycled number can have
+  // identical attributes, so each publication needs fresh read-only tokens.
   mutating func supplement(_ records: [(WindowLayer, String)], pid: pid_t, app: String,
-    previous: WindowStore, stageManager: Bool = true,
+    associated: [CGWindowID: Object] = [:], stageManager: Bool = true, hidden: Bool = false,
     space: (CGWindowID) -> WindowSpace = { _ in WindowSpace(current: nil, orderedIn: nil) }) throws
   {
-    var seen = Set<CGWindowID>()
-    for (layer, name) in records where layer.pid == pid && layer.layer == 0 {
-      guard layer.id != kCGNullWindowID, seen.insert(layer.id).inserted else {
-        throw Refusal.ambiguous
-      }
-      // AppKit also parks anonymous backing surfaces during transitions.
-      // Do not append them to an existing AX inventory as extra documents.
-      if !identities.isEmpty && !layer.onScreen && name.isEmpty { continue }
-      guard !layer.bounds.isEmpty, !identities.values.contains(where: {
-        if let id = $0.screenID { return id == layer.id }
-        return $0.rect == layer.bounds
-      }) else { continue }
-      guard published.count < 128 else { throw Refusal.unavailable }
-      let token = previous.catalog[layer.id] ?? ref()
-      catalog[layer.id] = token
-      let status = space(layer.id)
+    let documents = Set(records.compactMap { layer, _ in
+      layer.pid == pid && layer.layer == 0 ? layer.id : nil
+    })
+    guard documents.isSuperset(of: associated.keys) else { throw WindowDiscovery.Conflict() }
+    let metadata = try WindowLayer.metadata(records, pid: pid, associated: Set(associated.keys), space: space)
+    guard published.count + associated.count + metadata.count <= 128 else { throw Refusal.unavailable }
+    // A mixed list may retain per-window state. windowBaseline rejects a
+    // membership wait whenever the metadata catalog is nonempty.
+    if identities.isEmpty && !metadata.isEmpty { snapshot = nil }
+    var byID = associated
+    for (layer, name, status) in metadata {
+      let token = ref()
+      metadataRows[layer.id] = (token, layer)
       var row = WindowDiscovery.row(token, app: app, title: name, bounds: layer.bounds,
-        onScreen: layer.onScreen, currentSpace: status.current)
+        onScreen: !hidden && layer.onScreen, currentSpace: status.current)
       row["metadataOnly"] = true
-      if layer.alpha == 1 && status.displayed(onScreen: layer.onScreen, stageManager: stageManager) {
+      if !hidden && layer.layer == 0 && layer.alpha == 1
+        && status.displayed(onScreen: layer.onScreen, stageManager: stageManager) {
         row["displayedOnSpace"] = true
       }
-      published.append(row)
-      if identities.isEmpty { snapshot = nil }
+      byID[layer.id] = row
     }
+    // Preserve WindowServer order, then append independent AX-only rows.
+    published = records.compactMap { $0.0.pid == pid ? byID[$0.0.id] : nil } + published
+  }
+
+  // Compare adjacent samples of the validated process only. Matching CG
+  // records justify a fresh metadata read, never a durable identity or AX access.
+  func refreshedMetadata(_ token: String, after prior: WindowStore) throws -> String {
+    guard let old = prior.metadataRows.values.first(where: { $0.token == token }),
+      let fresh = metadataRows[old.layer.id], fresh.layer == old.layer,
+      fresh.token != token, identities[fresh.token] == nil
+    else { throw Refusal.stale }
+    return fresh.token
   }
 
   func readable(_ target: String) throws -> WindowIdentity {
@@ -196,12 +226,14 @@ struct WindowStore {
 
 extension Desktop {
   func listWindows(
-    baseline: String, deadline: ContinuousClock.Instant, check: () throws -> Void
+    baseline: String, deadline: ContinuousClock.Instant, axIdentity: PrivateAcceptance? = nil,
+    check: () throws -> Void
   ) throws -> [Object] {
     try access.windowActivity?.select(nil)
     if tracksObservations { try access.observeActivity(access.activity) }
     let root = AXUIElementCreateApplication(process.pid)
     func validate() throws {
+      try Task.checkCancellation()
       try check()
       _ = try process.validate()
       guard .now < deadline, desktopAvailable(), Permissions.probe().ready else {
@@ -210,21 +242,31 @@ extension Desktop {
     }
     do {
       return try WindowDiscovery.sample(deadline: deadline, check: validate) { retry in
+        try validate()
+        let catalog = authorizedDesktop ? try? WindowLayer.catalog(pid: process.pid) : nil
+        try validate()
         // The second sample gets one AX read, never another empty-list loop.
-        let found: [AXUIElement]
-        if retry {
-          guard let rows = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
-            !rows.isEmpty else { throw WindowDiscovery.Conflict() }
-          found = rows
-        } else {
-          found = try WindowDiscovery.read(
+        let found: [AXUIElement] = try WindowDiscovery.exposed(catalog: catalog, check: validate) {
+          if retry { return try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement] }
+          if let catalog, !catalog.isEmpty {
+            return try root.applicationWindows(deadline: deadline, check: validate)
+          }
+          var initial = true
+          return try WindowDiscovery.read(
             instance: instance, requested: instance, deadline: deadline,
             check: validate, invalidate: withdrawWindows
           ) {
-            try root.applicationWindows(deadline: deadline, check: validate)
+            if initial {
+              initial = false
+              return try root.applicationWindows(deadline: deadline, check: validate)
+            }
+            guard let list = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement]
+            else { throw Refusal.unavailable }
+            return list
           }
         }
-        return try enumerate(found, root: root, baseline: baseline, validate: validate)
+        return try enumerate(found, catalog: catalog, root: root, baseline: baseline,
+          axIdentity: authorizedDesktop ? axIdentity : nil, validate: validate)
       }
     } catch {
       if process.isCurrent { withdrawWindows() } else { invalidateWindows() }
@@ -233,23 +275,30 @@ extension Desktop {
   }
 
   private func enumerate(
-    _ found: [AXUIElement], root: AXUIElement, baseline: String, validate: () throws -> Void
+    _ found: [AXUIElement], catalog: [WindowLayer.Record]?, root: AXUIElement,
+    baseline: String, axIdentity: PrivateAcceptance?, validate: () throws -> Void
   ) throws -> [Object] {
     try validate()
     let previousStore = priorWindows ?? windowStore
+    var associated = [CGWindowID: Object]()
     func publish(_ result: WindowStore) throws -> [Object] {
       var next = result
       if authorizedDesktop {
-        // Losing CG metadata cannot take away an independently verified
-        // AX window. An empty AX result, however, needs positive CG evidence.
-        let inventory: [(WindowLayer, String)]
-        if next.identities.isEmpty { inventory = try WindowLayer.catalog(pid: process.pid) }
-        else { inventory = (try? WindowLayer.catalog(pid: process.pid)) ?? [] }
+        try validate()
+        let inventory: [WindowLayer.Record]
+        if let catalog {
+          inventory = try WindowLayer.catalog(pid: process.pid)
+          guard WindowLayer.unchanged(catalog, inventory) else { throw WindowDiscovery.Conflict() }
+        } else {
+          // A missing inventory cannot prove that the application has no windows.
+          guard !next.identities.isEmpty else { throw Refusal.unavailable }
+          inventory = []
+        }
         let hidden = try process.validate().isHidden
-        try next.supplement(inventory, pid: process.pid, app: label, previous: previousStore,
-          stageManager: WindowSpace.stageManager || hidden, space: WindowSpace.read)
+        try next.supplement(inventory, pid: process.pid, app: label, associated: associated,
+          stageManager: WindowSpace.stageManager, hidden: hidden, space: WindowSpace.read)
         // Never authorize a process-wide reopen from an AX omission.
-        if next.published.isEmpty && (!found.isEmpty || inventory.contains(where: { $0.0.layer == 0 })) {
+        if next.published.isEmpty && (!found.isEmpty || !inventory.isEmpty) {
           throw WindowDiscovery.NoExposedWindow()
         }
       }
@@ -258,6 +307,10 @@ extension Desktop {
       return next.published
     }
     if found.isEmpty {
+      if catalog?.isEmpty == true {
+        guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
+          final.isEmpty else { throw WindowDiscovery.Conflict() }
+      }
       let empty = WindowSnapshot(
         id: baseline, instance: instance, rows: [:], inventoryConsistent: authorizedDesktop)
       return try publish(WindowStore(snapshot: empty))
@@ -273,37 +326,58 @@ extension Desktop {
     let front = NSWorkspace.shared.frontmostApplication
     let hidden = app.isHidden
     let previous = previousStore.previous
-    var candidates = [(Int, WindowIdentity, Bool)]()
-    for (index, ax) in found.enumerated() {
+    let refs = try found.map { ax -> WindowRef? in
       try validate()
-      let w = WindowRef(owner: process, ax: ax)
-      guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
-        !authorizedDesktop || ax.read(kAXModalAttribute) as? Bool == false,
+      guard ax.belongs(to: process.pid), ax.read(kAXRoleAttribute) as? String == kAXWindowRole
+      else { return nil }
+      return WindowRef(owner: process, ax: ax, accepted: axIdentity)
+    }
+    let peers = try refs.map { peer -> CGRect? in
+      try validate()
+      return peer?.ax.bounds
+    }
+    let associations = try WindowLayer.associations(catalog, pid: process.pid, peers: peers,
+      numbers: refs.map { $0?.binding.number })
+    try validate()
+    let layers = authorizedDesktop ? try? WindowLayer.current(includingOffscreenFor: process.pid) : nil
+    let inventory = authorizedDesktop ? catalog?.map { $0.0 } : try? WindowLayer.inventory(pid: process.pid)
+    var bound = Set<CGWindowID>()
+    for (index, ref) in refs.enumerated() {
+      try validate()
+      guard let w = ref else { continue }
+      let record: WindowLayer?
+      let catalogID: CGWindowID?
+      switch associations[index] {
+      case .metadataOnly: continue
+      case .axOnly:
+        catalogID = nil
+        record = nil
+      case .presentation(let id):
+        catalogID = id
+        record = nil
+      case .bound(let layer):
+        catalogID = layer.id
+        record = layer
+      }
+      guard !authorizedDesktop || w.ax.read(kAXModalAttribute) as? Bool == false,
         let isMinimized = w.ax.read(kAXMinimizedAttribute) as? Bool,
         !isMinimized || authorizedDesktop,
-        let identity = try? WindowIdentity(w, previous: isMinimized || hidden ? previous : [])
+        var identity = try? WindowIdentity(w, catalogID: catalogID,
+          previous: isMinimized || hidden ? previous : [])
       else { continue }
       do {
         try w.validate(minimized: isMinimized, knownStandard: identity.knownStandard)
       } catch Refusal.stale {
+        try validate()
         continue
       }
-      candidates.append((index, identity, isMinimized))
-    }
-    let peers = try found.map { peer -> CGRect? in
-      try validate()
-      return peer.belongs(to: process.pid) ? peer.bounds : nil
-    }
-    let layers = authorizedDesktop ? try? WindowLayer.discover(pid: process.pid, check: validate) : nil
-    let inventory = authorizedDesktop ? layers : try? WindowLayer.inventory(pid: process.pid)
-    for (index, candidate, isMinimized) in candidates {
-      var identity = candidate
-      let w = identity.window
-      guard peers[index] == identity.rect, w.ax.read(kAXTitleAttribute) as? String == identity.title
-      else { throw WindowDiscovery.Conflict() }
+      guard peers[index] == identity.rect else { throw WindowDiscovery.Conflict() }
+      if let record { bound.insert(record.id) }
       let placement = WindowPlacement(
         hidden: hidden, minimized: isMinimized, pid: process.pid, bounds: identity.rect,
-        index: index, peers: peers, layers: layers, singleDisplay: identity.pointerDisplay != nil)
+        index: index, peers: peers, layers: record == nil ? nil : layers,
+        singleDisplay: identity.pointerDisplay != nil)
+      if let id = placement.id, id != record?.id { throw WindowDiscovery.Conflict() }
       identity.placement = placement
       identity.layout = authorizedDesktop && !ownedSample
       let token = previousStore.token(for: identity, minimized: isMinimized, activity: access.windowActivity)
@@ -320,17 +394,36 @@ extension Desktop {
       states[token] = .init(
         identity: identity, state: .init(bounds: identity.rect, visibility: state), focus: focus)
       try demand(identity.rect.isFiniteRect)
-      let onScreen = WindowDiscovery.isOnScreen(
+      let onScreen = record.map { !hidden && !isMinimized && $0.onScreen } ?? WindowDiscovery.isOnScreen(
         pid: process.pid, bounds: identity.rect, peers: peers, layers: inventory,
         hidden: hidden, minimized: isMinimized)
-      let current = placement.id.map { WindowSpace.read($0).current ?? true }
-      rows.append(WindowDiscovery.row(token, app: label, title: identity.title, bounds: identity.rect,
-        onScreen: onScreen, currentSpace: current))
+      let current = record.flatMap { WindowSpace.read($0.id).current }
+      let row = WindowDiscovery.row(token, app: label, title: identity.title, bounds: identity.rect,
+        onScreen: onScreen, currentSpace: current)
+      if let id = identity.catalogID {
+        guard associated.updateValue(row, forKey: id) == nil else { throw WindowDiscovery.Conflict() }
+      } else {
+        rows.append(row)
+      }
     }
     try validate()
     guard let final = try root.checkedRead(kAXWindowsAttribute) as? [AXUIElement],
       try WindowSnapshot.membership(final) == membership, app.isHidden == hidden
     else { throw WindowDiscovery.Conflict() }
+    for (index, peer) in refs.enumerated() {
+      try validate()
+      guard let w = peer else { continue }
+      guard w.ax.belongs(to: process.pid), w.numberIsCurrent,
+        w.ax.read(kAXRoleAttribute) as? String == kAXWindowRole,
+        w.ax.bounds == peers[index] else { throw WindowDiscovery.Conflict() }
+    }
+    for (token, identity) in next {
+      try validate()
+      let ax = identity.window.ax
+      guard !authorizedDesktop || ax.read(kAXModalAttribute) as? Bool == false,
+        ax.read(kAXMinimizedAttribute) as? Bool == minimized.contains(token),
+        ax.read(kAXTitleAttribute) as? String == identity.title else { throw WindowDiscovery.Conflict() }
+    }
     // Focus is a wait baseline, not a requirement for a window inventory.
     if active != app.isActive || front == nil || active != (app == front)
       || front != NSWorkspace.shared.frontmostApplication
@@ -339,10 +432,10 @@ extension Desktop {
     }
     try validate()
     var snapshot: WindowSnapshot?
-    if authorizedDesktop && states.count == found.count {
-      let consistent = WindowDiscovery.inventoryMatches(layers, pid: process.pid, count: states.count)
+    if authorizedDesktop && states.count == found.count,
+      WindowDiscovery.inventoryMatches(inventory, pid: process.pid, associated: bound) {
       snapshot = WindowSnapshot(
-        id: baseline, instance: instance, rows: states, inventoryConsistent: consistent)
+        id: baseline, instance: instance, rows: states, inventoryConsistent: true)
     }
     guard authorizedDesktop || !rows.isEmpty else { throw Refusal.unavailable }
     return try publish(WindowStore(

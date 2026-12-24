@@ -108,8 +108,13 @@ extension Desktop {
     if !minimized, identity.screenID != nil {
       var current = identity
       let activating = action == "activate" && !app.isActive
-      guard try current.locate(after: identity, single: activating), current.placement == listed
+      guard try current.locate(after: identity, single: activating), let placement = current.placement,
+        let id = placement.id
       else { throw Refusal.stale }
+      if action == "show" {
+        guard WindowSpace.read(id).satisfiesShow(listed: listed, current: placement,
+          stageManager: WindowSpace.stageManager) else { throw Refusal.unavailable }
+      } else if placement != listed { throw Refusal.stale }
       onCurrentSpace = true
     }
     if let layout = WindowLayout(rawValue: action) {
@@ -135,7 +140,8 @@ extension Desktop {
   }
 
   func performWindowAction(
-    _ plan: WindowCommand, actionID: String, activity: Int, attempt: WindowAttempt
+    _ plan: WindowCommand, actionID: String, activity: Int, attempt: WindowAttempt,
+    checkShow: () throws -> Void
   ) throws {
     if let recovery = WindowRecovery(rawValue: plan.mechanism.rawValue) {
       guard try windowOperation(plan.action, target: plan.target) == plan.mechanism else {
@@ -143,7 +149,7 @@ extension Desktop {
       }
       let rebound = try recovery.perform(
         desktop: self, target: plan.target, selected: windows[plan.target], lease: plan.lease, epoch: plan.epoch,
-        action: actionID, activity: activity, deadline: plan.deadline, attempt: attempt)
+        action: actionID, activity: activity, deadline: plan.deadline, attempt: attempt, checkShow: checkShow)
       attempt.feedback = rebound.window
       attempt.receiver = rebound.receiver
       return
@@ -178,6 +184,7 @@ extension Desktop {
         priorFocus = previous
       }
       try check()
+      if plan.mechanism == .restore { try checkShow() }
       if access.windowActivity != nil, !InputAdmission(plan.mechanism).ready { throw InputYield() }
       attempt.dispatch = .pending
       access.windowActivity?.didDispatch(plan.target)

@@ -1,8 +1,26 @@
 import AppKit
 
+// A repeated object is ambiguous even when one occurrence happens to have
+// the expected parent. Keep other branches available for partial comparisons.
+struct TreePositions<Key: Hashable> {
+  private var positions = [Key: Int]()
+  private var repeated = Set<Key>()
+  var ambiguous: Bool { !repeated.isEmpty }
+
+  init(_ keys: [Key]) {
+    for (index, key) in keys.enumerated() {
+      if positions.updateValue(index, forKey: key) != nil { repeated.insert(key) }
+    }
+  }
+
+  subscript(key: Key) -> Int? {
+    repeated.contains(key) ? nil : positions[key]
+  }
+}
+
 // Private comparison evidence only. Do not serialize parent handles, selection
 // handles or provider identifiers. Never resolve a target by title or index.
-struct TreeIdentity<Node: Equatable>: Equatable {
+struct TreeIdentity<Node: Hashable>: Equatable {
   let node: Node
   let role: String
   let parent: Node?
@@ -17,10 +35,12 @@ struct TreeIdentity<Node: Equatable>: Equatable {
     guard reliable(before), reliable(after), before.first?.node == after.first?.node else {
       return false
     }
+    let current = Dictionary(uniqueKeysWithValues: after.map { ($0.node, $0) })
+    let keys = Set(after.compactMap(\.rowID))
     return before.allSatisfy { old in
-      if let new = after.first(where: { $0.node == old.node }) { return old.sameObject(as: new) }
+      if let new = current[old.node] { return old.sameObject(as: new) }
       // A stable key reappearing on another handle is ambiguous too.
-      return old.rowID == nil || !after.contains { $0.rowID == old.rowID }
+      return old.rowID.map { !keys.contains($0) } ?? true
     }
   }
 
@@ -29,19 +49,25 @@ struct TreeIdentity<Node: Equatable>: Equatable {
       return false
     }
     var keys = Set<Data>()
+    var indices = [Node: Int]()
     for (index, row) in rows.enumerated() {
-      guard !rows[..<index].contains(where: { $0.node == row.node }) else { return false }
+      if index > 0 {
+        guard let parent = row.parent, indices[parent] != nil else { return false }
+      }
+      guard indices.updateValue(index, forKey: row.node) == nil else { return false }
       if row.role == kAXRowRole {
         guard let key = row.rowID, !key.isEmpty, keys.insert(key).inserted else { return false }
       }
+    }
+    for row in rows {
       if let selection = row.selection {
         guard selection.count <= 1,
           selection.allSatisfy({ selected in
-            rows.contains { $0.node == selected && $0.parent == row.node }
+            guard let index = indices[selected] else { return false }
+            return rows[index].parent == row.node
           })
         else { return false }
       }
-      if index > 0 && !rows[..<index].contains(where: { $0.node == row.parent }) { return false }
     }
     return true
   }
@@ -53,29 +79,34 @@ struct TreeIdentity<Node: Equatable>: Equatable {
     update: (Int, Int) throws -> String?
   ) rethrows -> TreeDelta {
     let full = complete && compatible(before, after)
+    let oldNodes = before.map(\.node)
+    let newNodes = after.map(\.node)
+    let oldPositions = TreePositions(full ? [] : oldNodes)
+    let newPositions = TreePositions(full ? [] : newNodes)
+    let oldKeys = TreePositions(full ? [] : before.compactMap(\.rowID))
+    let newKeys = TreePositions(full ? [] : after.compactMap(\.rowID))
     return try TreeDelta.compare(
-      before.map(\.node), after.map(\.node),
+      oldNodes, newNodes,
       completeBefore: full, completeAfter: full
     ) { i, j in
       if !full {
         var a = before[i]
         var b = after[j]
-        for depth in 0...12 {
-          guard a.sameObject(as: b), a.parent == b.parent,
-            a.role != kAXRowRole
-              || (a.rowID?.isEmpty == false
-                && before.filter({ $0.rowID == a.rowID }).count == 1
-                && after.filter({ $0.rowID == b.rowID }).count == 1)
-          else { return nil }
+        for depth in 0...AXTraversal.maxDepth {
+          guard a.sameObject(as: b), a.parent == b.parent else { return nil }
+          if a.role == kAXRowRole {
+            guard let id = a.rowID, !id.isEmpty, oldKeys[id] != nil, newKeys[id] != nil
+            else { return nil }
+          }
           guard let parent = a.parent else {
             guard a.role == kAXWindowRole else { return nil }
             break
           }
-          guard depth < 12, let old = before.first(where: { $0.node == parent }),
-            let new = after.first(where: { $0.node == parent })
+          guard depth < AXTraversal.maxDepth, let old = oldPositions[parent],
+            let new = newPositions[parent]
           else { return nil }
-          a = old
-          b = new
+          a = before[old]
+          b = after[new]
         }
       }
       let changed = try update(i, j)
@@ -85,11 +116,14 @@ struct TreeIdentity<Node: Equatable>: Equatable {
 
   // Also recheck ancestors: a recycled table row can retain its editor object.
   static func checkPath(_ leaf: Node, in rows: [Self], current: (Self) throws -> Self) throws {
-    var next: Node? = leaf
-    for _ in 0...12 {
-      guard let row = rows.first(where: { $0.node == next }),
-        try current(row) == row
+    let indices = TreePositions(rows.map(\.node))
+    var next = leaf
+    var visited = Set<Node>()
+    for _ in 0...AXTraversal.maxDepth {
+      guard let index = indices[next], visited.insert(next).inserted
       else { throw Refusal.stale }
+      let row = rows[index]
+      guard try current(row) == row else { throw Refusal.stale }
       guard let parent = row.parent else {
         guard row.node == rows.first?.node else { throw Refusal.stale }
         return

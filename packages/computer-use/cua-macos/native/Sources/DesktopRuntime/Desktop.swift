@@ -169,12 +169,12 @@ final class Desktop {
 
   func readTree(
     _ identity: WindowIdentity, context: AXContext, options: StateOptions,
-    check: @escaping () throws -> Void, validate: () throws -> Void
+    deadline: ContinuousClock.Instant, check: @escaping () throws -> Void, validate: () throws -> Void
   ) throws -> AXSnapshot<ElementState> {
     // AX checks cancellation and lease ownership at every attribute. Probe
     // desktop and screen access at the traversal boundaries and per control.
     let tree = try identity.window.snapshotResult(
-      depth: options.depth, limit: options.limit, check: check)
+      depth: options.depth, limit: options.limit, deadline: deadline, check: check)
     let nodes = try tree.controls.map { control in
       try validate()
       if authorizedDesktop {

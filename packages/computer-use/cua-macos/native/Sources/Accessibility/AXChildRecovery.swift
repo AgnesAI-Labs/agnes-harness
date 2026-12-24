@@ -43,7 +43,7 @@ final class AXReadBudget {
   let check: () throws -> Void
 
   init(
-    calls: Int = 4096, deadline: ContinuousClock.Instant = .now + .seconds(2),
+    calls: Int = .max, deadline: ContinuousClock.Instant = .now + .seconds(2),
     check: @escaping () throws -> Void = {}
   ) {
     self.calls = calls
@@ -64,7 +64,17 @@ final class AXReadBudget {
   struct Exhausted: Error {}
 }
 
-struct AXTreeReader<Node: Equatable> {
+enum AXTraversal {
+  static let maxElements = 100_000
+  static let maxDepth = 512
+
+  static func validate(depth: Int, limit: Int) throws {
+    guard (1...maxDepth).contains(depth), (1...maxElements).contains(limit)
+    else { throw Refusal.forbidden }
+  }
+}
+
+struct AXTreeReader<Node: Hashable> {
   let root: Node
   let verify: (Node) -> AXError
   let attribute: (Node, String) -> (AXError, Any?)
@@ -86,10 +96,10 @@ struct AXTreeReader<Node: Equatable> {
 
   private func children(
     _ node: Node, room: Int, budget: AXReadBudget, required: Bool = false, preferred: Node? = nil,
-    collection: Bool = false
+    collection: Bool = false, excluding seen: Set<Node>? = nil
   )
     throws
-    -> (nodes: [Node], total: Int)
+    -> (nodes: [Node], total: Int, repeated: Bool)
   {
     // Prefer slices on virtualized collections. Never materialize a whole large
     // list just to verify the selected child or a depth cutoff.
@@ -112,15 +122,28 @@ struct AXTreeReader<Node: Equatable> {
     guard raw.0 == .failure || raw.0 == .cannotComplete else {
       guard let list = try value(raw) else {
         if required || (knownSize ?? 0) > 0 { throw BranchFailure() }
-        return ([], 0)
+        return ([], 0, false)
       }
       guard let nodes = list as? [Node] else { throw BranchFailure() }
       if let knownSize, knownSize != nodes.count { throw BranchFailure() }
-      var chosen = Array(nodes.prefix(room))
-      if let preferred, room > 0, !chosen.contains(preferred), nodes.contains(preferred) {
+      guard let seen else { return (Array(nodes.prefix(room)), nodes.count, false) }
+      var siblings = Set<Node>()
+      var repeated = false
+      var chosen = [Node]()
+      for (offset, child) in nodes.enumerated() {
+        if offset.isMultiple(of: 256) { try budget.spend(0) }
+        if seen.contains(child) || !siblings.insert(child).inserted {
+          repeated = true
+          continue
+        }
+        if chosen.count == room { break }
+        chosen.append(child)
+      }
+      if let preferred, room > 0, chosen.count == room, !seen.contains(preferred), !chosen.contains(preferred),
+        nodes.contains(preferred) {
         chosen[room - 1] = preferred
       }
-      return (chosen, nodes.count)
+      return (chosen, siblings.count, repeated)
     }
 
     func size() throws -> Int {
@@ -200,12 +223,12 @@ struct AXTreeReader<Node: Equatable> {
       try budget.spend()
       guard try value(range(node, indices)) == nodes else { throw BranchFailure() }
     }
-    return (chosen, total)
+    return (chosen, total, false)
   }
 
   func windowChildren(budget: AXReadBudget) throws -> [Node] {
     do {
-      let list = try children(root, room: 500, budget: budget, required: true)
+      let list = try children(root, room: AXTraversal.maxElements, budget: budget, required: true)
       guard list.nodes.count == list.total else { throw Refusal.unavailable }
       return list.nodes
     } catch let failure as BranchFailure {
@@ -222,22 +245,35 @@ struct AXTreeReader<Node: Equatable> {
     }
   }
 
+  // Schedule a focused child ahead of its siblings without copying the
+  // complete ancestor path into every entry or changing its published order.
+  private struct Visit {
+    let node: Node
+    let parent: Int?
+    let depth: Int
+    var children = 0..<0
+    var evidence: TreeIdentity<Node>?
+  }
+
   func project<Element>(
     depth: Int, limit: Int, budget: AXReadBudget, focusPath: [Node],
     make: (TreeIdentity<Node>, Int) -> Element
   ) throws -> AXSnapshot<Element> {
-    guard (0...12).contains(depth), (1...200).contains(limit) else { throw Refusal.forbidden }
+    try AXTraversal.validate(depth: depth, limit: limit)
     // Reserve slots only for the chain back to this root. Every edge must
     // still occur in the actual children of a fully verified parent.
     let path = Array(focusPath.prefix(min(depth, limit - 1)))
     var reserved = path.count
-    var queue = [(root, [Int](), Node?.none)]
-    var output = [(path: [Int], evidence: TreeIdentity<Node>)]()
+    var visits = [Visit(node: root, parent: nil, depth: 0)]
+    var seen: Set<Node> = [root]
+    var queue = [0]
     var result = AXSnapshot<Element>()
     var index = 0
     while index < queue.count {
-      let (node, address, parent) = queue[index]
-      let level = address.count
+      let slot = queue[index]
+      let node = visits[slot].node
+      let level = visits[slot].depth
+      let parent = visits[slot].parent.map { visits[$0].node }
       index += 1
       func read(_ name: String) throws -> Any? {
         try budget.spend()
@@ -291,7 +327,7 @@ struct AXTreeReader<Node: Equatable> {
         let borrow = preferred != nil && room == 0 && level < depth && index < queue.count
         let list = try children(
           node, room: borrow ? 1 : room, budget: budget, preferred: preferred,
-          collection: selection != nil)
+          collection: selection != nil, excluding: seen)
         if let selection, let selected = evidence.selection, preferred != nil,
           try read(selection) as? [Node] != selected
         {
@@ -307,37 +343,48 @@ struct AXTreeReader<Node: Equatable> {
           let reason = level == depth ? "depth" : "elements"
           if !result.limits.contains(reason) { result.limits.append(reason) }
         }
-        if list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
-        for (offset, child) in list.nodes.enumerated() where !borrow || found {
-          if queue.contains(where: { $0.0 == child }) {
+        if list.repeated || list.nodes.count < min(room, list.total) { result.hasUnreadableElements = true }
+        let start = visits.count
+        for child in list.nodes where !borrow || found {
+          if !seen.insert(child).inserted {
             result.hasUnreadableElements = true
           } else {
             // Reserve time as well as node slots for the verified focus chain.
-            let entry = (child, address + [offset], Optional(node))
+            let entry = visits.count
+            visits.append(Visit(node: child, parent: slot, depth: level + 1))
             if child == preferred { queue.insert(entry, at: index) } else { queue.append(entry) }
           }
         }
+        visits[slot].children = start..<visits.count
       } catch let failure as BranchFailure {
         if level == 0 { throw failure.reason }
         result.hasUnreadableElements = true
         // The receiver can become invalid even after its role was verified.
         if failure.reason == .stale { continue }
       } catch is AXReadBudget.Exhausted {
-        guard !output.isEmpty else { throw Refusal.unavailable }
+        guard visits[0].evidence != nil else { throw Refusal.unavailable }
         result.hasUnreadableElements = true
         break
       }
-      if let verified { output.append((address, verified)) }
+      visits[slot].evidence = verified
     }
     try Task.checkCancellation()
     try budget.check()
     // Scheduling must not turn a focus change into a sibling reorder.
-    output.sort { a, b in
-      a.path.count == b.path.count
-        ? a.path.lexicographicallyPrecedes(b.path) : a.path.count < b.path.count
+    var order = [0]
+    index = 0
+    while index < order.count {
+      let visit = visits[order[index]]
+      index += 1
+      guard let evidence = visit.evidence else { continue }
+      if index.isMultiple(of: 256) {
+        try Task.checkCancellation()
+        try budget.check()
+      }
+      result.controls.append(make(evidence, visit.depth))
+      order.append(contentsOf: visit.children)
     }
-    result.controls = output.map { make($0.evidence, $0.path.count) }
-    if !TreeIdentity.reliable(output.map(\.evidence)) { result.hasUnreadableElements = true }
+    if !TreeIdentity.reliable(order.compactMap { visits[$0].evidence }) { result.hasUnreadableElements = true }
     result.limits.sort()
     return result
   }

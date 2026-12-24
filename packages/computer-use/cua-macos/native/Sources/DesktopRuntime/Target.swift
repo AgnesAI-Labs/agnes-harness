@@ -21,20 +21,23 @@ struct WindowIdentity {
   var layout = false
   var placement: WindowPlacement?
   var screenID: CGWindowID? { placement?.id }
+  // A changed catalog entry vetoes reuse even without a usable placement.
+  let catalogID: CGWindowID?
   // Negative evidence only. A prior CG number never authorizes a screen operation.
   var priorID: CGWindowID?
   let pointerDisplay: PointerDisplay?
   let knownStandard: Bool
-  init(_ window: WindowRef, previous: [WindowIdentity] = []) throws {
+  init(_ window: WindowRef, catalogID: CGWindowID? = nil, previous: [WindowIdentity] = []) throws {
     guard let rect = window.ax.bounds, let title = window.ax.read(kAXTitleAttribute) as? String
     else { throw Refusal.unavailable }
     self.rect = rect
     pointerDisplay = PointerDisplay(rect)
     self.title = title
     self.window = window
+    self.catalogID = catalogID
     let previousMatch = previous.first {
-      $0.window.owner.pid == window.owner.pid && $0.window.owner.launched == window.owner.launched
-        && CFEqual($0.window.ax, window.ax) && $0.rect == rect && $0.title == title
+      $0.window.binding == window.binding && $0.catalogID == catalogID
+        && $0.rect == rect && $0.title == title
     }
     knownStandard = previousMatch != nil
     priorID = previousMatch?.screenID ?? previousMatch?.priorID
@@ -42,9 +45,7 @@ struct WindowIdentity {
   // The AX object identifies the document window. Its current page and frame
   // are evidence for a particular observation, never a way to identify a peer.
   func sameWindow(as other: WindowIdentity) -> Bool {
-    guard window.owner.pid == other.window.owner.pid,
-      window.owner.launched == other.window.owner.launched,
-      CFEqual(window.ax, other.window.ax) else { return false }
+    guard window.binding == other.window.binding, catalogID == other.catalogID else { return false }
     if let expected = screenID ?? priorID, let actual = other.screenID {
       return expected == actual
     }
@@ -263,14 +264,17 @@ extension Observation {
     guard window.rect.contains(point), AXUIElementSetMessagingTimeout(app, 0.25) == .success,
       AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success
     else { throw Refusal.stale }
-    for _ in 0...12 {
-      guard let node = hit, node.belongs(to: pid),
+    var visited = Set<AXUIElement>()
+    guard (1...AXTraversal.maxDepth).contains(depth) else { throw Refusal.stale }
+    for _ in 0...depth {
+      try Task.checkCancellation()
+      guard let node = hit, visited.insert(node).inserted, node.belongs(to: pid),
+        node.same(kAXWindowAttribute, window.window.ax),
         let role = node.read(kAXRoleAttribute) as? String, role != kAXWindowRole,
         try node.subrole() != kAXSecureTextFieldSubrole
       else { throw Refusal.stale }
       if role == kAXScrollAreaRole {
-        guard node.same(kAXWindowAttribute, window.window.ax),
-          let observed = elements.first(where: { CFEqual($0.control.node, node) }),
+        guard let observed = elements.first(where: { CFEqual($0.control.node, node) }),
           observed.frame?.contains(point) == true
         else { throw Refusal.stale }
         return observed

@@ -14,6 +14,15 @@ extension Frame {
   }
 }
 
+extension WindowStore {
+  func metadataState(app: String, requested: String, after prior: WindowStore) throws -> Object {
+    _ = try refreshedMetadata(requested, after: prior)
+    // Echo the request for correlation. Only windows publishes current references.
+    return ["appHandle": app, "windowId": requested, "snapshotId": ref(),
+      "tree": "", "windows": published, "truncated": true, "hasUnreadableElements": true]
+  }
+}
+
 extension Desktop {
   func observe(
     _ call: MethodCall, lease: String, deadline limit: ContinuousClock.Instant,
@@ -58,10 +67,12 @@ extension Desktop {
     if call.kind == .getState, windowStore.catalog.values.contains(target) {
       // Refresh ownership and discard vanished references. Never fabricate
       // controls, an actionable snapshot or a selected sibling from metadata.
-      let rows = try listWindows(baseline: ref(), deadline: deadline, check: check)
-      guard windowStore.catalog.values.contains(target) else { throw Refusal.stale }
-      return ["appHandle": instance, "windowId": target, "snapshotId": ref(),
-        "tree": "", "windows": rows, "truncated": true, "hasUnreadableElements": true]
+      guard params["cursor"] == nil else { throw Refusal.stale }
+      let prior = windowStore
+      _ = try listWindows(baseline: ref(), deadline: deadline, check: check)
+      try check()
+      try access.check(lease, call.epoch)
+      return try windowStore.metadataState(app: instance, requested: target, after: prior)
     }
     if let prior = (priorWindows ?? windowStore).identities[target],
       priorWindows != nil || !prior.attributesCurrent {
@@ -73,14 +84,15 @@ extension Desktop {
     let identity = try windowStore.readable(target)
     try identity.check()
     let options = try StateOptions(params)
+    let readDeadline = screenshot ? deadline : limit
     let checkLease = { [access] in
       try Task.checkCancellation()
       try check()
       try access.check(lease, call.epoch)
+      guard .now < readDeadline else { throw Refusal.unavailable }
     }
     let validate = {
       try checkLease()
-      guard !screenshot || .now < deadline else { throw Refusal.unavailable }
       try demand(desktopAvailable() && Permissions.probe().ready)
     }
     try validate()
@@ -88,7 +100,9 @@ extension Desktop {
     // Real screenshots always use the independent privacy traversal. The
     // isolated sample needs a private tree to locate its single safe checkbox.
     let tree = screenshot && !ownedSample ? AXSnapshot<ElementState>() :
-      try readTree(identity, context: context, options: options, check: checkLease, validate: validate)
+      try readTree(
+        identity, context: context, options: options, deadline: readDeadline, check: checkLease,
+        validate: validate)
     let frame: Frame?
     let inspection: PixelInspection?
     if screenshot {

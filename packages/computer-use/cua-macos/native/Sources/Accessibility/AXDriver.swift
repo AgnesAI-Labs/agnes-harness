@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import MacPrivateAPI
 
 extension AXUIElement {
   func applicationWindows(deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> [AXUIElement] {
@@ -22,7 +23,11 @@ extension AXUIElement {
     try? checkedRead(attr)
   }
   func element(_ attr: String) -> AXUIElement? {
-    guard let value = read(attr), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    try? checkedElement(attr)
+  }
+  func checkedElement(_ attr: String, budget: AXReadBudget? = nil) throws -> AXUIElement? {
+    guard let value = try checkedRead(attr, budget: budget),
+      CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return (value as! AXUIElement)
   }
 
@@ -112,13 +117,12 @@ struct ProcessRef {
     for attempt in 0...2 {
       try Task.checkCancellation()
       guard current() else { throw Refusal.stale }
-      if let app = lookup() {
-        guard current() else { throw Refusal.stale }
-        return app
-      }
+      let app = lookup()
+      guard current() else { throw Refusal.stale }
+      if let app { return app }
       if attempt < 2 { pause() }
     }
-    throw Refusal.stale
+    throw Refusal.unavailable
   }
   func validate() throws -> NSRunningApplication {
     let app = try Self.resolve(current: { isCurrent }) { NSRunningApplication(processIdentifier: pid) }
@@ -162,9 +166,33 @@ struct ProcessRef {
   }
 }
 
+// A number can be recycled within one process. Keep the original AX object
+// even when the window moves, is parked, or has no usable screen placement.
+struct AXWindowBinding<Element: Equatable>: Equatable {
+  let pid: pid_t
+  let launched: UInt64
+  let element: Element
+  let number: CGWindowID?
+}
+
 struct WindowRef {
   let owner: ProcessRef
-  let ax: AXUIElement
+  let binding: AXWindowBinding<AXUIElement>
+  var ax: AXUIElement { binding.element }
+  private let accepted: PrivateAcceptance?
+  private static let server = WindowServerAPI()
+
+  init(owner: ProcessRef, ax: AXUIElement, accepted: PrivateAcceptance? = nil) {
+    self.owner = owner
+    self.accepted = accepted
+    let number = accepted.flatMap { Self.server.windowID(ax, accepted: $0) }
+    binding = .init(pid: owner.pid, launched: owner.launched, element: ax, number: number)
+  }
+
+  var numberIsCurrent: Bool {
+    binding.number == accepted.flatMap { Self.server.windowID(ax, accepted: $0) }
+  }
+
   // AppKit can temporarily report a miniaturized document as AXDialog.
   // Only a previously validated, non-modal document may use this exception.
   static func acceptsSubrole(
@@ -174,19 +202,27 @@ struct WindowRef {
       || (minimized && knownStandard && role == kAXDialogSubrole && modal == false)
   }
 
+  private func validateAttributes(
+    minimized: Bool, knownStandard: Bool, budget: AXReadBudget
+  ) throws {
+    guard numberIsCurrent,
+      let role = try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String,
+      Self.acceptsSubrole(
+        role, minimized: minimized, knownStandard: knownStandard,
+        modal: role == kAXDialogSubrole && minimized && knownStandard
+          ? try ax.checkedRead(kAXModalAttribute, budget: budget) as? Bool : nil),
+      try ax.checkedRead(kAXMinimizedAttribute, budget: budget) as? Bool == minimized
+    else { throw Refusal.stale }
+  }
+
   func validate(
     minimized: Bool = false, knownStandard: Bool = false, budget: AXReadBudget = AXReadBudget()
   ) throws {
     do {
       try budget.spend(0)
-      guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) }),
-        let role = try ax.checkedRead(kAXSubroleAttribute, budget: budget) as? String,
-        Self.acceptsSubrole(
-          role, minimized: minimized, knownStandard: knownStandard,
-          modal: role == kAXDialogSubrole && minimized && knownStandard
-            ? try ax.checkedRead(kAXModalAttribute, budget: budget) as? Bool : nil),
-        try ax.checkedRead(kAXMinimizedAttribute, budget: budget) as? Bool == minimized
+      guard try owner.windows(budget: budget).contains(where: { CFEqual($0.ax, ax) })
       else { throw Refusal.stale }
+      try validateAttributes(minimized: minimized, knownStandard: knownStandard, budget: budget)
       // Partial reads cannot rule out a modal sheet.
       for child in try reader.windowChildren(budget: budget) {
         guard let role = try child.checkedRead(kAXRoleAttribute, budget: budget) as? String,
@@ -199,24 +235,46 @@ struct WindowRef {
       throw Refusal.unavailable
     }
   }
+
+  private func validateTreeRoot(budget: AXReadBudget) throws {
+    do {
+      try budget.spend(0)
+      guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
+      _ = try owner.validate()
+      let roots = try treeRoots(budget: budget)
+      // The current projector can only represent a single non-modal document.
+      // Never publish the underlying controls as a complete tree under a sheet.
+      guard roots == [ax] else { throw Refusal.stale }
+      try validateAttributes(minimized: false, knownStandard: false, budget: budget)
+      try budget.spend(0)
+      guard AXIsProcessTrusted() else { throw AXPermissionDenied() }
+      guard owner.isCurrent else { throw Refusal.stale }
+    } catch is AXReadBudget.Exhausted {
+      throw Refusal.unavailable
+    }
+  }
+
   func snapshot(depth: Int, limit: Int) throws -> [Control] {
     try snapshotResult(depth: depth, limit: limit).controls
   }
-  func snapshotResult(depth: Int, limit: Int, check: @escaping () throws -> Void = {}) throws
+  func snapshotResult(
+    depth: Int, limit: Int, deadline: ContinuousClock.Instant = .now + .seconds(2),
+    check: @escaping () throws -> Void = {}
+  ) throws
     -> AXSnapshot<Control>
   {
-    guard (0...12).contains(depth), (1...200).contains(limit) else { throw Refusal.forbidden }
-    let budget = AXReadBudget(check: check)
+    try AXTraversal.validate(depth: depth, limit: limit)
+    let budget = AXReadBudget(deadline: deadline, check: check)
     let initial = budget.calls
-    try validate(budget: budget)
+    try validateTreeRoot(budget: budget)
     // Leave room for the same mandatory window checks after traversal.
     budget.reserved = initial - budget.calls
-    let path = try focusPath(budget: budget)
+    let path = try focusPath(depth: depth, budget: budget)
     let result = try reader.project(depth: depth, limit: limit, budget: budget, focusPath: path) {
       Control(window: self, node: $0.node, role: $0.role, depth: $1, identity: $0)
     }
     budget.reserved = 0
-    try validate(budget: budget)
+    try validateTreeRoot(budget: budget)
     return result
   }
 }

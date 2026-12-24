@@ -1,17 +1,6 @@
 import AppKit
 
-// WindowServer returns front-to-back metadata. Only the target can supply pixels.
-// Never use another window's title, application name or AX contents as evidence.
-struct WindowLayer: Equatable {
-  let id: CGWindowID
-  let pid: pid_t
-  let bounds: CGRect
-  let layer: Int
-  let alpha: CGFloat
-  var onScreen = true
-
-  enum Visibility: String { case visible, occluded, unknown }
-
+extension WindowLayer {
   // Additional off-screen rows can veto an ambiguous binding or a reopen.
   // They cannot establish a Space, shelf membership or occlusion.
   static func current(includingOffscreenFor pid: pid_t) throws -> [WindowLayer] {
@@ -36,11 +25,13 @@ struct WindowLayer: Equatable {
       try check()
       let (inventory, ordered) = try sample()
       try check()
-      let shown = ordered.filter { $0.pid == pid && $0.layer == 0 }
-      let reported = inventory.filter { $0.onScreen && $0.layer == 0 }
-      if shown.count == reported.count, shown.allSatisfy(reported.contains) {
-        return ordered + inventory.filter { !$0.onScreen && $0.layer == 0 }
-      }
+      let documents = inventory.filter { $0.layer == 0 }
+      let ids = Set(documents.map(\.id))
+      let combined = ordered + documents.filter { !$0.onScreen }
+      // Include every use of an owner's number, even a conflicting owner
+      // or level in the stacking sample. A parked twin cannot mask reuse.
+      let candidates = combined.filter { ($0.pid == pid && $0.layer == 0) || ids.contains($0.id) }
+      if sameLayers(documents, candidates) { return combined }
       if attempt < retries { Thread.sleep(forTimeInterval: 0.025) }
     }
     throw Refusal.unavailable

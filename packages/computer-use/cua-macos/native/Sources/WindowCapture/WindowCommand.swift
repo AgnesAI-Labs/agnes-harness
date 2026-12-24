@@ -13,12 +13,15 @@ struct WindowCommand {
     try access.check(lease, epoch)
     try access.checkInput(activity)
     try Task.checkCancellation()
+    if action == "show" {
+      guard [.satisfied, .restore, .unhide, .reopen].contains(mechanism) else { throw Refusal.forbidden }
+    }
     guard try resolve() == mechanism, deadline > .now else { throw Refusal.stale }
     if mechanism == .satisfied {
       try access.check(lease, epoch)
       try access.checkInput(activity)
       attempt.focusChanged = false
-      attempt.onCurrentSpace = true
+      if action != "show" { attempt.onCurrentSpace = true }
       return attempt
     }
     try access.dispatch(lease, epoch: epoch, action: operation, activity: activity) {

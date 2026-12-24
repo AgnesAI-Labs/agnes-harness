@@ -66,22 +66,16 @@ struct TreeDelta {
     return result
   }
 
-  static func compare<Node: Equatable>(
+  static func compare<Node: Hashable>(
     _ before: [Node], _ after: [Node], completeBefore: Bool, completeAfter: Bool,
     update: (Int, Int) throws -> String?
   ) rethrows -> Self {
-    func unique(_ values: [Node], _ node: Node) -> Int? {
-      guard let index = values.firstIndex(of: node), index == values.lastIndex(of: node)
-      else { return nil }
-      return index
-    }
-    let ambiguous =
-      before.contains { unique(before, $0) == nil }
-      || after.contains { unique(after, $0) == nil }
-    var result = Self(partial: !completeBefore || !completeAfter || ambiguous)
+    let old = TreePositions(before)
+    let new = TreePositions(after)
+    var result = Self(partial: !completeBefore || !completeAfter || old.ambiguous || new.ambiguous)
     var last = -1
-    for (i, old) in before.enumerated() {
-      guard unique(before, old) != nil, let j = unique(after, old) else {
+    for (i, node) in before.enumerated() {
+      guard old[node] != nil, let j = new[node] else {
         if !result.partial { result.removed += 1 }
         continue
       }

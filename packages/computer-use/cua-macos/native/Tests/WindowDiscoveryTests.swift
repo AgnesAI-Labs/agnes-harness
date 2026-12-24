@@ -24,8 +24,15 @@ final class WindowDiscoveryTests: XCTestCase {
     XCTAssertThrowsError(try ProcessRef.resolve(current: { current }, pause: {}) { () -> Int? in
       reads += 1
       return nil
-    }) { XCTAssertEqual(DiagnosticSession.failureCode($0), "STALE_TARGET") }
+    }) { XCTAssertEqual(DiagnosticSession.failureCode($0), "UNAVAILABLE") }
     XCTAssertEqual(reads, 3)
+    XCTAssertThrowsError(try ProcessRef.resolve(current: { current }, pause: {
+      XCTFail("process already changed during the lookup")
+    }) { () -> Int? in
+      current = false
+      return nil
+    }) { XCTAssertEqual($0 as? Refusal, .stale) }
+    current = true
     XCTAssertThrowsError(try ProcessRef.resolve(current: { current }, pause: {}) {
       current = false
       return 7
@@ -75,6 +82,23 @@ final class WindowDiscoveryTests: XCTestCase {
       })
       XCTAssertEqual(reads, status == .cannotComplete ? 3 : 1)
     }
+    let layer = WindowLayer(id: 7, pid: 1, bounds: CGRect(x: 1, y: 2, width: 3, height: 4), layer: 0, alpha: 1)
+    let catalog = [(layer, "Lab")]
+    func exposed(_ records: [WindowLayer.Record]?, _ read: () throws -> [Int]?) throws -> [Int] {
+      try WindowDiscovery.exposed(catalog: records, check: {}, read: read)
+    }
+    XCTAssertEqual(try exposed(catalog) { [] }, [])
+    XCTAssertEqual(try exposed(catalog) { nil }, [])
+    XCTAssertEqual(try exposed(catalog) { throw Refusal.unavailable }, [])
+    XCTAssertThrowsError(try exposed(nil) { [] })
+    XCTAssertEqual(try exposed([]) { [] }, [])
+    XCTAssertEqual(try exposed(nil) { [12] }, [12])
+    XCTAssertThrowsError(try exposed(catalog) { throw Refusal.stale }) { XCTAssertEqual($0 as? Refusal, .stale) }
+    XCTAssertThrowsError(try exposed(catalog) { throw AXPermissionDenied() }) { XCTAssertTrue($0 is AXPermissionDenied) }
+    for missing in [nil, []] as [[WindowLayer.Record]?] {
+      XCTAssertThrowsError(try exposed(missing) { nil })
+      XCTAssertThrowsError(try exposed(missing) { throw Refusal.unavailable })
+    }
   }
 
   func testApplicationWindowReadStopsAtRevocationOrDeadline() {
@@ -94,6 +118,56 @@ final class WindowDiscoveryTests: XCTestCase {
       XCTFail("read after deadline")
       return (.success, [])
     })
+  }
+
+  func testDisplayedMetadataRefreshesWithoutTransferringWindowAuthority() throws {
+    let bounds = CGRect(x: 10, y: 40, width: 300, height: 200)
+    let layer = WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 1)
+    func sample(_ row: WindowLayer) throws -> WindowStore {
+      var store = WindowStore()
+      try store.supplement([(row, "Document")], pid: row.pid, app: "Lab",
+        stageManager: false, space: { _ in WindowSpace(current: true, orderedIn: true) })
+      return store
+    }
+    let preflight = try sample(layer)
+    let first = try preflight.displayedForShow()
+    let shown = try sample(layer)
+    let second = try shown.displayedForShow(after: preflight)
+    XCTAssertNotEqual(first, second)
+    XCTAssertThrowsError(try shown.metadataShow(first))
+    let result = try shown.metadataShow(second)
+    XCTAssertEqual(try result.string("windowId"), second)
+    XCTAssertEqual(result["dispatched"] as? Bool, false)
+    XCTAssertEqual(result["foregroundChanged"] as? Bool, false)
+    let latest = try sample(layer)
+    let state = try latest.metadataState(app: "app", requested: result.string("windowId"), after: shown)
+    let third = try XCTUnwrap((state["windows"] as? [Object])?.first).string("windowId")
+    XCTAssertEqual(try state.string("windowId"), second)
+    XCTAssertNotEqual(third, second)
+    XCTAssertNotEqual(third, first)
+    XCTAssertThrowsError(try latest.metadataShow(second))
+    XCTAssertEqual(state["tree"] as? String, "")
+    XCTAssertEqual(state["truncated"] as? Bool, true)
+    XCTAssertEqual(state["hasUnreadableElements"] as? Bool, true)
+    XCTAssertNil(state["nextCursor"])
+    XCTAssertThrowsError(try latest.readable(first))
+    XCTAssertThrowsError(try latest.readable(second))
+    XCTAssertThrowsError(try latest.readable(third)) { XCTAssertTrue($0 is WindowDiscovery.NoExposedWindow) }
+    XCTAssertThrowsError(try latest.metadataState(app: "app", requested: first, after: shown))
+    for replacement in [
+      WindowLayer(id: 8, pid: 42, bounds: bounds, layer: 0, alpha: 1),
+      WindowLayer(id: 7, pid: 43, bounds: bounds, layer: 0, alpha: 1),
+      WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 3, alpha: 1),
+      WindowLayer(id: 7, pid: 42, bounds: bounds.offsetBy(dx: 1, dy: 0), layer: 0, alpha: 1),
+      WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 0.5),
+      WindowLayer(id: 7, pid: 42, bounds: bounds, layer: 0, alpha: 1, onScreen: false),
+    ] {
+      let stale = try sample(replacement)
+      XCTAssertThrowsError(try stale.displayedForShow(after: shown))
+      XCTAssertThrowsError(try stale.metadataState(app: "app", requested: second, after: shown))
+    }
+    let missing = WindowStore()
+    XCTAssertThrowsError(try missing.metadataState(app: "app", requested: second, after: shown))
   }
 
   func testParkedSiblingVetoesHandoffWithoutHidingVisibleTarget() throws {
@@ -118,7 +192,7 @@ final class WindowDiscoveryTests: XCTestCase {
       id: "old", instance: "app", rows: [:], inventoryConsistent: true))
     let outside = WindowLayer(id: 9, pid: 43, bounds: bounds, layer: 0, alpha: 1)
     try store.supplement([(other, "Password"), (shown, "Document"), (outside, "unrelated")],
-      pid: 42, app: "Lab", previous: WindowStore())
+      pid: 42, app: "Lab")
     XCTAssertEqual(store.published.count, 2)
     XCTAssertNil(store.snapshot)
     XCTAssertTrue(store.identities.isEmpty)
@@ -132,28 +206,51 @@ final class WindowDiscoveryTests: XCTestCase {
       XCTAssertEqual(DiagnosticSession.failureCode($0), "WINDOW_NOT_EXPOSED")
     }
     var next = WindowStore()
-    try next.supplement([(other, "New title")], pid: 42, app: "Lab", previous: store,
+    try next.supplement([(other, "New title")], pid: 42, app: "Lab",
       stageManager: false, space: { _ in remote })
-    XCTAssertEqual(try next.published[0].string("windowId"), token)
+    let nextToken = try next.published[0].string("windowId")
+    XCTAssertNotEqual(nextToken, token)
     XCTAssertEqual(next.published[0]["onCurrentSpace"] as? Bool, false)
     XCTAssertEqual(next.published[0]["displayedOnSpace"] as? Bool, true)
-    XCTAssertThrowsError(try next.readable(token))
+    XCTAssertEqual(try next.displayedForShow(), nextToken)
+    XCTAssertThrowsError(try store.displayedForShow())
+    var twins = WindowStore()
+    try twins.supplement([(other, "A"), (shown, "B")], pid: 42, app: "Lab", stageManager: false,
+      space: { id in WindowSpace(current: id == shown.id, orderedIn: true) })
+    XCTAssertThrowsError(try twins.displayedForShow())
+    XCTAssertThrowsError(try next.readable(token)) { XCTAssertEqual($0 as? Refusal, .stale) }
+    XCTAssertThrowsError(try next.readable(nextToken)) { XCTAssertTrue($0 is WindowDiscovery.NoExposedWindow) }
+    var changed = WindowStore()
+    let reused = WindowLayer(id: other.id, pid: 42, bounds: bounds, layer: 3, alpha: 1)
+    try changed.supplement([(reused, "New title")], pid: 42, app: "Lab",
+      stageManager: false, space: { _ in WindowSpace(current: true, orderedIn: true) })
+    XCTAssertNotEqual(try changed.published[0].string("windowId"), nextToken)
+    XCTAssertNil(changed.published[0]["displayedOnSpace"])
+    XCTAssertThrowsError(try changed.readable(nextToken)) { XCTAssertEqual($0 as? Refusal, .stale) }
+    var hidden = WindowStore()
+    try hidden.supplement([(shown, "Document")], pid: 42, app: "Lab",
+      stageManager: false, hidden: true, space: { _ in WindowSpace(current: true, orderedIn: true) })
+    XCTAssertEqual(hidden.published[0]["isOnScreen"] as? Bool, false)
+    XCTAssertNil(hidden.published[0]["displayedOnSpace"])
+    XCTAssertThrowsError(try hidden.displayedForShow())
     XCTAssertThrowsError(try next.readable(store.published[1].string("windowId"))) {
       XCTAssertEqual($0 as? Refusal, .stale)
     }
     var ambiguous = WindowStore()
     XCTAssertThrowsError(try ambiguous.supplement([(shown, "A"), (shown, "B")],
-      pid: 42, app: "Lab", previous: next))
+      pid: 42, app: "Lab"))
     let placement = WindowPlacement(hidden: false, minimized: false, pid: 42, bounds: bounds,
       index: 0, peers: [bounds], layers: layers)
     XCTAssertEqual(placement.state, "visible")
-    XCTAssertFalse(WindowDiscovery.inventoryMatches(layers, pid: 42, count: 1))
-    XCTAssertFalse(WindowDiscovery.inventoryMatches(nil, pid: 42, count: 1))
-    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 42, count: 2))
-    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 43, count: 0))
+    XCTAssertFalse(WindowDiscovery.inventoryMatches(layers, pid: 42, associated: [7]))
+    XCTAssertFalse(WindowDiscovery.inventoryMatches(nil, pid: 42, associated: [7]))
+    XCTAssertFalse(WindowDiscovery.inventoryMatches(layers, pid: 42, associated: [7, 9]))
+    XCTAssertFalse(WindowDiscovery.inventoryMatches([shown, shown], pid: 42, associated: [7]))
+    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 42, associated: [7, 8]))
+    XCTAssertTrue(WindowDiscovery.inventoryMatches(layers, pid: 43, associated: []))
 
     let baseline = WindowSnapshot(id: "fresh", instance: "instance", rows: [:],
-      inventoryConsistent: WindowDiscovery.inventoryMatches([other], pid: 42, count: 0))
+      inventoryConsistent: WindowDiscovery.inventoryMatches([other], pid: 42, associated: []))
     XCTAssertFalse(baseline.inventoryConsistent)
   }
 
@@ -191,6 +288,32 @@ final class WindowDiscoveryTests: XCTestCase {
   }
 
   func testWindowCommandsDistinguishNoInputFromLostReplyAndFailedReadback() throws {
+    let initial = ShowContext(front: 1, receiver: "original", spaces: ["display": 3])
+    XCTAssertNoThrow(try initial.check(initial))
+    let unknown = ShowContext(front: 1, receiver: "original", spaces: [:])
+    XCTAssertThrowsError(try unknown.check(unknown))
+    let invalid = ShowContext(front: 1, receiver: "original", spaces: ["display": 0])
+    XCTAssertThrowsError(try invalid.check(invalid))
+    let empty = ShowContext<Int, String>(front: 1, receiver: nil, spaces: ["display": 3])
+    XCTAssertThrowsError(try empty.check(initial))
+    XCTAssertNoThrow(try empty.check(initial, restored: "original"))
+    XCTAssertThrowsError(try empty.check(initial, restored: "other"))
+    for changed in [
+      ShowContext(front: 2, receiver: "original", spaces: ["display": 3]),
+      ShowContext(front: 1, receiver: "other", spaces: ["display": 3]),
+      ShowContext(front: 1, receiver: "original", spaces: ["display": 4]),
+    ] {
+      XCTAssertThrowsError(try initial.check(changed)) { XCTAssertEqual($0 as? Refusal, .stale) }
+    }
+    for forbidden in [WindowOperation.activate, .raise, .restoreSelected] {
+      let fence = SessionFence(activity: { 0 })
+      try fence.open("lab", 1)
+      let command = WindowCommand(lease: "lab", operation: ref(), action: "show", target: "selected",
+        epoch: 1, mechanism: forbidden, deadline: .now + .seconds(5))
+      XCTAssertThrowsError(try command.run(access: fence, activity: 0, resolve: { forbidden }) { _ in
+        XCTFail("show cannot dispatch a focus or layout command")
+      }) { XCTAssertEqual($0 as? Refusal, .forbidden) }
+    }
     for fault in ["satisfied", "changed", "yield", "takeover", "notSent", "pending", "sent", "verified"] {
       let fence = SessionFence(activity: { 0 })
       try fence.open("lab", 1)
@@ -214,7 +337,9 @@ final class WindowDiscoveryTests: XCTestCase {
         }
       }
       if fault == "satisfied" || fault == "verified" {
-        XCTAssertEqual(try run().dispatch, fault == "satisfied" ? .notSent : .sent)
+        let result = try run()
+        XCTAssertEqual(result.dispatch, fault == "satisfied" ? .notSent : .sent)
+        if fault == "satisfied" { XCTAssertNil(result.onCurrentSpace) }
       } else {
         XCTAssertThrowsError(try run()) {
           let expected = ["yield", "takeover"].contains(fault) ? "USER_BUSY"
@@ -452,15 +577,15 @@ final class WindowDiscoveryTests: XCTestCase {
         let initial = try list()
         let id = try initial.string("windowId")
         let original = desktop.windowStore
-        var mixed = original
         let offscreen = WindowLayer(id: UInt32.max, pid: process.pid,
           bounds: CGRect(x: 0, y: 0, width: 120, height: 90), layer: 0, alpha: 1, onScreen: false)
-        try mixed.supplement([(offscreen, "")], pid: process.pid, app: "Lab", previous: original)
-        XCTAssertEqual(mixed.published.count, original.published.count)
-        try mixed.supplement([(offscreen, "Parked")], pid: process.pid, app: "Lab", previous: original)
-        XCTAssertEqual(mixed.published.count, original.published.count + 1)
-        XCTAssertNotNil(try mixed.readable(id))
-        XCTAssertNotNil(mixed.snapshot?.rows[id])
+        for title in ["", "Parked"] {
+          var mixed = original
+          try mixed.supplement([(offscreen, title)], pid: process.pid, app: "Lab")
+          XCTAssertEqual(mixed.published.count, original.published.count + 1)
+          XCTAssertNotNil(try mixed.readable(id))
+          XCTAssertNotNil(mixed.snapshot?.rows[id])
+        }
         func readRepeatedly() throws {
           for _ in 0..<20 {
             try access.heartbeat()
@@ -608,6 +733,22 @@ extension WindowDiscoveryTests {
       return ([changing ? opening : final], [final])
     }
     XCTAssertEqual(rows, [final])
+    let peer = WindowLayer(id: 8, pid: 1, bounds: rect, layer: 0, alpha: 1)
+    XCTAssertThrowsError(try WindowLayer.consistent(pid: 1, retries: 0, check: {}) {
+      ([final, peer], [final, final])
+    })
+    XCTAssertThrowsError(try WindowLayer.consistent(pid: 1, retries: 0, check: {}) {
+      ([final, final], [final, final])
+    })
+    XCTAssertEqual(try WindowLayer.consistent(pid: 1, retries: 0, check: {}) {
+      ([final, peer], [peer, final])
+    }, [peer, final])
+    let foreign = WindowLayer(id: 7, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    var parked = final
+    parked.onScreen = false
+    for (all, ordered) in [([final, parked], [final]), ([parked], [foreign]), ([final], [foreign, final])] {
+      XCTAssertThrowsError(try WindowLayer.consistent(pid: 1, retries: 0, check: {}) { (all, ordered) })
+    }
     XCTAssertThrowsError(try WindowLayer.consistent(pid: 1, check: {}) { ([opening], [final]) })
     changing = true
     XCTAssertThrowsError(try WindowLayer.consistent(pid: 1, check: {
@@ -632,6 +773,17 @@ extension WindowDiscoveryTests {
     }
     XCTAssertEqual(place().id, 7)
     XCTAssertEqual(place(layers: [other, window]).state, "occluded")
+    let covered = place(layers: [other, window])
+    let local = WindowSpace(current: true, orderedIn: true)
+    XCTAssertTrue(local.satisfiesShow(listed: place(), current: covered, stageManager: false))
+    XCTAssertTrue(local.satisfiesShow(listed: covered, current: place(), stageManager: false))
+    XCTAssertFalse(local.satisfiesShow(listed: place(), current: covered, stageManager: true))
+    XCTAssertFalse(local.satisfiesShow(listed: place(), current: place(hidden: true), stageManager: false))
+    XCTAssertFalse(local.satisfiesShow(listed: place(), current: place(minimized: true), stageManager: false))
+    for facts in [WindowSpace(current: nil, orderedIn: true), WindowSpace(current: true, orderedIn: nil),
+                  WindowSpace(current: false, orderedIn: true), WindowSpace(current: true, orderedIn: false)] {
+      XCTAssertFalse(facts.satisfiesShow(listed: place(), current: covered, stageManager: false))
+    }
     XCTAssertEqual(place(hidden: true).state, "hidden")
     XCTAssertEqual(place(minimized: true).state, "minimized")
     var parked = WindowLayer(id: 12, pid: 1, bounds: rect, layer: 0, alpha: 1)
@@ -656,6 +808,10 @@ extension WindowDiscoveryTests {
     XCTAssertThrowsError(try WindowRecovery.select(hidden: false, active: false,
       windowCount: 0, exact: false, minimized: false, hasWindowLayer: true))
     let reused = WindowLayer(id: 7, pid: 2, bounds: rect, layer: 0, alpha: 1)
+    XCTAssertFalse(onScreen([window, reused]))
+    XCTAssertFalse(onScreen([WindowLayer(id: 0, pid: 1, bounds: rect, layer: 0, alpha: 1)]))
+    XCTAssertFalse(WindowDiscovery.isOnScreen(pid: 1, bounds: rect, peers: [rect, nil],
+      layers: [window], hidden: false, minimized: false))
     XCTAssertEqual(place(layers: [window, other]).state, "visible")
     for unknown in [
       WindowPlacement(hidden: false, minimized: false, pid: 1, bounds: rect, index: 0,

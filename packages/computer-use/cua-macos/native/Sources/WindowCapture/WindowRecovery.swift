@@ -161,7 +161,8 @@ enum WindowRecovery: String {
   // Called inside the signed plan's dispatch slot, on the AX worker.
   func perform(
     desktop: Desktop, target: String, selected: WindowIdentity?, lease: String, epoch: Int,
-    action: String, activity: Int, deadline: ContinuousClock.Instant, attempt: WindowAttempt
+    action: String, activity: Int, deadline: ContinuousClock.Instant, attempt: WindowAttempt,
+    checkShow: () throws -> Void
   ) throws -> Readback {
     let owner = desktop.process
     guard desktop.authorizedDesktop, !desktop.ownedSample,
@@ -174,6 +175,7 @@ enum WindowRecovery: String {
       if desktop.access.windowActivity != nil, attempt.dispatch == .notSent,
         !InputAdmission.show.ready { throw InputYield() }
       try desktop.access.checkDispatch(lease, epoch: epoch, action: action, activity: activity)
+      if attempt.dispatch == .notSent { try checkShow() }
       guard .now < deadline, desktopAvailable(), Permissions.probe().ready else {
         throw Refusal.stale
       }
