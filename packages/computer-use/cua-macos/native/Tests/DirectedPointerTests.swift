@@ -133,9 +133,102 @@ final class DirectedPointerTests: XCTestCase {
     }
   }
 
+  func testTrackingBindsForegroundReceiptsWithoutGrantingWindowRouting() throws {
+    for directed in [false, true] {
+      for number: CGWindowID? in [nil, 72, 73] {
+        let binding = AXWindowBinding(pid: 42, launched: 1, element: "original", number: number)
+        func resolve(_ screen: CGWindowID?, _ catalog: CGWindowID?) throws -> PointerDelivery.Target {
+          try .resolve(binding, screen: screen, catalog: catalog, directed: directed)
+        }
+        XCTAssertThrowsError(try resolve(nil, 72))
+        XCTAssertThrowsError(try resolve(0, 0))
+        XCTAssertThrowsError(try resolve(72, nil))
+        XCTAssertThrowsError(try resolve(72, 73))
+        if number == 73 || (directed && number == nil) {
+          XCTAssertThrowsError(try resolve(72, 72))
+          continue
+        }
+        let target = try resolve(72, 72)
+        XCTAssertTrue(target.matches(pid: 42, under: 72, handler: 72))
+        XCTAssertFalse(target.matches(pid: 42, under: 72, handler: 73))
+        XCTAssertFalse(target.matches(pid: 42, under: 0, handler: 0))
+        XCTAssertFalse(target.matches(pid: 43, under: 72, handler: 72))
+      }
+    }
+  }
+
+  func testPIDReleaseRequiresTheSameSoleWindowEvenAfterDisconnect() throws {
+    func layer(_ id: CGWindowID, _ level: Int = 0, _ pid: pid_t = 42) -> WindowLayer {
+      .init(id: id, pid: pid, bounds: window.bounds, layer: level, alpha: 1)
+    }
+    let target = layer(72)
+    let original = try PIDPointerReceiver(pid: 42, peers: [1], layers: [target])
+    XCTAssertEqual(original.window, window)
+    let changed = WindowLayer(id: 72, pid: 42, bounds: target.bounds.offsetBy(dx: 1, dy: 0), layer: 0, alpha: 1)
+    func disconnect(_ peers: [Int], _ layers: [WindowLayer], safe: Bool, missing: Bool = false) throws {
+      let pair = PointerPair(button: .left, flags: 0, clicks: 1, start: start, end: nil,
+        foreground: original.window)
+      let receipt = PointerReceipt(pair, sender: 77, tag: 13, pid: 42)
+      // A tagged down with missing window fields requires cleanup but
+      // cannot certify delivery, even if the original window survives.
+      receipt.observeTagged(.leftMouseDown, pid: 77, point: start, destination: 42,
+        under: missing ? 0 : 72, handler: missing ? 0 : 72)
+      var sockets: [Int32] = [-1, -1]
+      try demand(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+      let link = try WatchLink(sockets[0]), parent = try WatchLink(sockets[1])
+      try parent.beginPost()
+      parent.end()
+      var releases = [CGPoint]()
+      let ok = KeyWatch.monitor(link, hold: KeyWatch.heldLimit, receipt: receipt, onFailure: { _ in },
+        canRelease: { (try? PIDPointerReceiver(pid: 42, peers: peers, layers: layers)) == original }) {
+          releases.append(receipt.position)
+          receipt.observeTagged(.leftMouseUp, pid: getpid(), point: receipt.position,
+            destination: 42, under: 72, handler: 72)
+        }
+      XCTAssertEqual(releases, safe ? [start] : [])
+      XCTAssertEqual(ok, safe && !missing)
+      XCTAssertEqual(receipt.received(), safe && !missing)
+    }
+    try disconnect([1], [target], safe: true)
+    try disconnect([1], [target], safe: true, missing: true)
+    try disconnect([1], [layer(73, 0, 55), target], safe: true)
+    try disconnect([2], [target], safe: false)
+    try disconnect([1, 2], [target], safe: false)
+    for layers in [[layer(73)], [changed], [target, layer(73, 1)], [target, layer(73)],
+      [layer(72, 0, 55)], [target, layer(72, 1, 55)], []] {
+      try disconnect([1], layers, safe: false)
+    }
+  }
+
   func testMisdirectedOrSkippedStepCannotAdvanceOrCertifyRelease() throws {
     let config = try binding(.middle, drag: true)
     let pair = try XCTUnwrap(config.pointer)
+    // A PID-local tap must not certify a different receiver in the same app.
+    var foreground = pair
+    foreground.foreground = window
+    XCTAssertFalse(foreground.valid)
+    foreground.window = nil
+    XCTAssertTrue(foreground.valid)
+    XCTAssertLessThanOrEqual(try JSONEncoder().encode(KeyWatch.Binding(parent: 77, target: 42,
+      launched: 1, tag: 13, code: 0, hold: 400, pointer: foreground)).count, 512)
+    XCTAssertFalse(PointerDelivery.Target(pid: 42, window: 0).matches(pid: 42, under: 0, handler: 0))
+    XCTAssertFalse(PointerDelivery.Target(pid: 0, window: 72).matches(pid: 0, under: 72, handler: 72))
+    for fault in ["down", "window", "move", "up", "none"] {
+      let receipt = PointerReceipt(foreground, sender: 77, tag: 13, pid: 42)
+      receipt.observeTagged(.otherMouseDown, pid: 77, point: start,
+        destination: fault == "down" ? 43 : 42, under: fault == "window" ? 73 : 72, handler: 72)
+      XCTAssertEqual(receipt.held, fault != "down" && fault != "window")
+      let path = try XCTUnwrap(PointerDragPath(from: start, to: end, drag: timing))
+      for step in 1...path.steps {
+        receipt.observeTagged(.otherMouseDragged, pid: 77, point: path.point(step),
+          destination: 42, under: 72, handler: fault == "move" && step == 2 ? 73 : 72)
+      }
+      if fault == "move" { XCTAssertEqual(receipt.position, path.point(1)) }
+      receipt.observeTagged(.otherMouseUp, pid: getpid(), point: receipt.position,
+        destination: 42, under: fault == "up" ? 73 : 72, handler: 72)
+      XCTAssertEqual(receipt.received(), fault == "none", fault)
+      XCTAssertEqual(receipt.complete(hold: config.hold), fault == "none", fault)
+    }
     for fault in ["process", "under", "handler", "skip", "up", "lost"] {
       let receipt = PointerReceipt(pair, sender: 77, tag: 13, pid: 42,
         acknowledgeMove: { fault != "lost" })

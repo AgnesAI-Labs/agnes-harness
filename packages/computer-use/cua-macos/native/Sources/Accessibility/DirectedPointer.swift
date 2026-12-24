@@ -200,6 +200,11 @@ extension PointerPlan {
           feedback.post(stream, point: CGPoint(x: box.midX, y: box.midY), event: .click)
         }
       } else if let press = input.press {
+        let identity = observation.window
+        let target = try PointerDelivery.Target.resolve(identity.window.binding,
+          screen: identity.screenID, catalog: identity.catalogID, directed: pressWindow != nil)
+        let foreground = PointerWindow(number: target.window, bounds: identity.rect)
+        guard pressWindow == nil || pressWindow == foreground else { return .refused }
         let interval = press.count == 2 ? NSEvent.doubleClickInterval : 0
         guard press.permitsTiming(interval: interval),
           .now + .milliseconds(press.minimumTime) < plan.deadline else { return .refused }
@@ -210,7 +215,8 @@ extension PointerPlan {
         for index in 1...press.count {
           let pair = PointerPair(
             button: press.button, flags: press.flags.rawValue, clicks: index,
-            start: start.point, end: end?.point, drag: press.drag, window: pressWindow)
+            start: start.point, end: end?.point, drag: press.drag, window: pressWindow,
+            foreground: pressWindow == nil ? foreground : nil)
           guard pair.acceptsAtomicHold(press.duration) else { return .refused }
           let config = KeyWatch.Binding(
             parent: getpid(), target: process.pid, launched: process.launched,
@@ -275,12 +281,13 @@ extension PointerPlan {
       } else {
         let identity = observation.window
         let window = identity.window
-        let number = directedTracking ? try window.binding.trackingNumber(identity.screenID) : nil
-        let tracking = try PointerTracking(input, at: start.point,
-          target: number.map { .init(pid: process.pid, window: $0) })
+        let target = try PointerDelivery.Target.resolve(window.binding,
+          screen: identity.screenID, catalog: identity.catalogID, directed: directedTracking)
+        let tracking = try PointerTracking(input, at: start.point, target: target)
         // Prepare both copies before the first post. Once selected, this
         // route cannot fall back to a process-only event.
-        let prepared = try number.map { try window.prepareTracking(tracking.events, window: $0, bounds: identity.rect) }
+        let prepared = directedTracking
+          ? try window.prepareTracking(tracking.events, window: target.window, bounds: identity.rect) : nil
         let outcome = tracking.send { delivery, index, markSent in
           // Let the receiver establish its tracking area. Recheck the hit,
           // scroll positions and authority after the move receipt.
@@ -363,8 +370,19 @@ final class PointerDelivery {
     let pid: pid_t
     let window: CGWindowID
 
+    // The foreground route can lack a private AX mapping. It still has
+    // to bind every receipt to the original catalog and screen window.
+    static func resolve<Node>(_ binding: AXWindowBinding<Node>, screen: CGWindowID?,
+      catalog: CGWindowID?, directed: Bool) throws -> Self {
+      guard binding.pid > 1, binding.launched > 0, let screen, screen != kCGNullWindowID,
+        catalog == screen, binding.number == nil || binding.number == screen
+      else { throw Refusal.stale }
+      return Self(pid: binding.pid, window: directed ? try binding.trackingNumber(screen) : screen)
+    }
+
     func matches(pid: Int64, under: Int64, handler: Int64) -> Bool {
-      pid == Int64(self.pid) && under == Int64(window) && handler == Int64(window)
+      self.pid > 1 && window != kCGNullWindowID && pid == Int64(self.pid)
+        && under == Int64(window) && handler == Int64(window)
     }
   }
   private let target: Target?
@@ -411,7 +429,8 @@ final class PointerDelivery {
   var delivered: Bool { !failed && matches == 1 }
 
   func receive(_ pid: pid_t, post: () throws -> Void) throws -> Bool {
-    guard !Thread.isMainThread,
+    guard let target, target.pid == pid, pid > 1, target.window != kCGNullWindowID,
+      !Thread.isMainThread,
       let port = CGEvent.tapCreateForPid(
         pid: pid, place: .tailAppendEventTap, options: .listenOnly,
         eventsOfInterest: 1 << type.rawValue,
