@@ -1,0 +1,15 @@
+[
+  ["allow", {"method":"getState","params":{"appHandle":"a","maxElements":100000,"maxDepth":512}}],
+  ["allow", {"method":"getState","params":{"appHandle":"a","windowId":"w","cursor":"p2"}}],
+  ["allow", {"method":"getState","params":{"appHandle":"a","cursor":"p3"}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","maxElements":100001}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","maxDepth":513}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":""}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":"p","maxDepth":10}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":"p","maxElements":10}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":"p","details":false}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":"p","includeMenus":false}}],
+  ["deny", {"method":"getState","params":{"appHandle":"a","cursor":"p","showDiff":false}}],
+  ["deny", {"method":"scroll","params":{"appHandle":"a","windowId":"w","x":1,"y":2,"deltaLinesX":1,"deltaLinesY":0,"useSystemInput":false}}],
+  ["deny", {"method":"scroll","params":{"appHandle":"a","windowId":"w","x":1,"y":2,"relative":true,"deltaLinesX":1,"deltaLinesY":0,"useSystemInput":true}}]
+]

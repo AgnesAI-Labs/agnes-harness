@@ -104,11 +104,19 @@ export type MethodCall = {
   operationId: string
   permit: string
 }
+/** Local validation scope for one reviewed call. Never part of MethodCall or the signed frame. */
+export type OperationView<M extends string = string> = Readonly<{
+  platform: 'darwin' | 'win32'
+  systemInput?: readonly M[]
+  directedScroll?: boolean
+  expandedState?: boolean
+  statePages?: boolean
+}>
 export interface Connection {
   /** Only a verified execution handshake can supply a live peer. */
   readonly peer?: ConnectionPeer
   readonly device?: DeviceSource
-  operate(lease: Lease, op: MethodCall, signal: AbortSignal): Promise<unknown>
+  operate(lease: Lease, op: MethodCall, signal: AbortSignal, view?: OperationView): Promise<unknown>
   feedback?(lease: Lease, control: FeedbackControl): Promise<void>
   open(ctx: Call, signal: AbortSignal): Promise<Lease>
   interrupt(

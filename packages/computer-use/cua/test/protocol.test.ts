@@ -52,7 +52,7 @@ const examples = {
 } satisfies { [M in P.CuaMethod]: P.CuaParameters<M> }
 
 it('separates portable, system-input and native-only methods', () => {
-  const system = new Set(['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag'])
+  const system = new Set(['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag', 'scroll'])
   for (const [method, params] of Object.entries(examples)) {
     const operation = { method, params }
     expect(Check(P.Request, operation), method).toBe(true)
@@ -104,12 +104,78 @@ it('validates coordinate variants and keeps host limits out of public requests',
     expect(Check(P.SystemInputRequest, { method, params }), String(method)).toBe(false)
   const limits = P.NativeResourceParameters
   expect(Check(limits.getState, { maxDepth: 100, maxElements: 10000 })).toBe(true)
-  expect(Check(limits.getState, { maxDepth: 101, maxElements: 10000 })).toBe(false)
+  const clipboard = { maxClipboardBytes: 1024, pasteReadTimeoutMs: 1 }
+  expect(Check(limits.paste, { ...clipboard, maxDepth: 100, maxElements: 10000 })).toBe(true)
+  expect(Check(limits.paste, { ...clipboard, maxDepth: 101, maxElements: 10000 })).toBe(false)
+  expect(Check(limits.paste, { ...clipboard, maxDepth: 100, maxElements: 10001 })).toBe(false)
   expect(Check(limits.drag, { durationMs: 5000, steps: 240 })).toBe(true)
   expect(Check(limits.findApps, { maxAppMatches: 1001 })).toBe(false)
   expect(
     Check(limits.paste, { maxClipboardBytes: 1024, pasteReadTimeoutMs: 1, maxDepth: 1, maxElements: 1 }),
   ).toBe(true)
+})
+
+it('bounds initial reads independently of strict continuation requests', () => {
+  const method = 'getState'
+  const continuation = { method, params: { ...window, cursor: 'opaque' } } as const
+  expectTypeOf(continuation).toMatchTypeOf<P.CuaOperation<'getState'>>()
+  expectTypeOf<P.CuaResult<'getState'>['nextCursor']>().toEqualTypeOf<string | undefined>()
+  expectTypeOf({ ...examples.scroll, useSystemInput: true }).toMatchTypeOf<Tool.CuaParameters<'scroll'>>()
+  expectTypeOf<P.CuaParameters<'getState'>>().toEqualTypeOf<Tool.CuaParameters<'getState'>>()
+  for (const [maxElements, maxDepth, valid] of [
+    [1, 1, true],
+    [5000, 50, true],
+    [100000, 512, true],
+    [100001, 512, false],
+    [100000, 513, false],
+    [0, 1, false],
+    [1, 0, false],
+  ] as const) {
+    const limits = { maxElements, maxDepth }
+    expect(Check(P.NativeResourceParameters.getState, limits)).toBe(valid)
+    expect(Check(P.Request, { method, params: { ...window, ...limits } })).toBe(valid)
+  }
+  for (const surface of [app, window]) {
+    const params = { ...surface, cursor: 'opaque' }
+    expect(Check(P.Request, { method, params })).toBe(true)
+    for (const extra of [
+      { cursor: '' },
+      { cursor: null },
+      { maxDepth: 1 },
+      { maxElements: 1 },
+      { includeMenus: false },
+      { details: false },
+      { showDiff: false },
+    ])
+      expect(Check(P.SystemInputRequest, { method, params: { ...params, ...extra } })).toBe(false)
+  }
+})
+
+it('requires a partial result for every delivered page including the last', () => {
+  const op = { method: 'getState', params: window } as const
+  const page = { ...window, snapshotId: 's', tree: '', windows: [], truncated: true }
+  const next = { ...op, params: { ...window, cursor: 'p2' } }
+  const mac = { platform: 'darwin', statePages: true } as const
+  expect(P.validateActionResult(op, { ...page, nextCursor: 'p2' }, mac).nextCursor).toBe('p2')
+  expect(() => P.validateActionResult(op, { ...page, nextCursor: 'p2' })).toThrow('INVALID_RESULT')
+  expect(P.validateActionResult(next, page)).toEqual(page)
+  expect(() => P.validateActionResult(next, { ...page, truncated: false })).toThrow('INVALID_RESULT')
+  for (const extra of [{ nextCursor: '' }, { nextCursor: 'p2', truncated: false }])
+    expect(() => P.validateActionResult(op, { ...page, ...extra }, mac)).toThrow('INVALID_RESULT')
+})
+
+it('accepts both coordinate variants for an explicit system wheel and rejects a zero delta', () => {
+  for (const target of [position, examples.scroll]) {
+    const params = { ...target, deltaLinesX: 1, deltaLinesY: 0, useSystemInput: true }
+    expect(Check(P.SystemInputRequest, { method: 'scroll', params })).toBe(true)
+    expect(Check(P.Request, { method: 'scroll', params })).toBe(false)
+  }
+  expect(() =>
+    P.validateOperation({
+      method: 'scroll',
+      params: { ...position, deltaLinesX: 0, deltaLinesY: 0 },
+    }),
+  ).toThrow('INVALID_REQUEST')
 })
 
 it('checks wait scopes, handoff reasons and native window geometry', () => {
@@ -150,6 +216,26 @@ it('distinguishes wait outcomes, user handoff and window readback', () => {
   expect(Check(P.WaitResult, { ...match, timedOut: true })).toBe(false)
   expect(Check(P.WaitResult, { ...timeout, changed: true })).toBe(false)
   expect(Check(P.WaitResult, { ...match, delta: { ...delta, added: -1 } })).toBe(false)
+  const tree = P.validateOperation({ method: 'wait', params: examples.wait })
+  expect(P.validateActionResult(tree, match)).toEqual(match)
+  expect(() => P.validateActionResult(tree, { ...timeout, delta })).toThrow('INVALID_RESULT')
+  expect(P.validateActionResult(tree, { ...timeout, delta: { ...delta, updated: [] } })).toEqual({
+    ...timeout,
+    delta: { ...delta, updated: [] },
+  })
+  for (const change of [{ added: 1 }, { removed: 1 }, { reordered: true }]) {
+    expect(() => P.validateActionResult(tree, { ...match, delta: { ...delta, ...change } })).toThrow(
+      'INVALID_RESULT',
+    )
+  }
+  for (const params of [
+    { ...app, ...baseline, condition: 'windows' },
+    ...['state', 'pixels', 'focus'].map((condition) => ({ ...examples.wait, condition })),
+    { ...examples.wait, condition: 'stable', source: 'pixels', quietMs: 1 },
+  ])
+    expect(() => P.validateActionResult(P.validateOperation({ method: 'wait', params }), match)).toThrow(
+      'INVALID_RESULT',
+    )
   const handoff = { handoffId: 'h', state: 'waiting_for_user' }
   expect(P.parseResult(P.HandoffResult, handoff)).toEqual(handoff)
   expect(Check(P.HandoffResult, { ...handoff, state: 'done' })).toBe(false)
@@ -301,10 +387,15 @@ it('executes every method with its own parameters and exact native result', asyn
     restoreWindow: withBounds,
     closeWindow: layout,
   } satisfies { [M in P.CuaMethod]: P.CuaResult<M> }
-  const api = createCuaApi(async (op) => {
-    expect(op).toEqual({ method: op.method, params: examples[op.method] })
-    return result[op.method]
-  })
+  const options = { platform: 'darwin', expandedState: true } as const
+  const api = createCuaApi(
+    async (op) => {
+      expect(op).toEqual({ method: op.method, params: examples[op.method] })
+      return result[op.method]
+    },
+    'vision',
+    options,
+  )
   expectTypeOf(api).toEqualTypeOf<Tool.CuaActionApi>()
   expectTypeOf(api.listWindows).returns.resolves.toEqualTypeOf<P.CuaWindowInfo[]>()
   expectTypeOf(api.getCapabilities).returns.resolves.toEqualTypeOf<P.CuaCapabilities>()
@@ -314,7 +405,11 @@ it('executes every method with its own parameters and exact native result', asyn
     const invoke = api[method] as (params: unknown) => Promise<unknown>
     expect(await invoke(examples[method])).toBe(result[method])
     await expect(invoke({ ...examples[method], legacy: true })).rejects.toThrow('INVALID_REQUEST')
-    const invalid = P.createActionApi(async () => ({ v: 1, ok: true, data: result[method] }))
+    const invalid = P.createActionApi(
+      async () => ({ v: 1, ok: true, data: result[method] }),
+      'vision',
+      options,
+    )
     await expect(
       (invalid[method] as (params: unknown) => Promise<unknown>)(examples[method]),
     ).rejects.toThrow('INVALID_RESULT')

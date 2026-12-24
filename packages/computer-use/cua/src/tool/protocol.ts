@@ -1,4 +1,4 @@
-// 协议已冻结，禁止修改本文件。 DO NOT EDIT.
+// Wire v2. Regenerate and verify both native validators when revising this contract.
 import { type TProperties, type TSchema, Type } from '@sinclair/typebox'
 import type { CuaAppHandle, CuaSnapshotId } from './types.js'
 
@@ -12,8 +12,8 @@ const windowId = nonempty
 const pixelDimension = integer(1, 2 ** 32 - 1)
 const point = Type.Number({ minimum: 0 })
 const relativePoint = integer(0, 999)
-const traversalLimit = { minimum: 1, multipleOf: 1 }
-const nativeTraversalLimits = strict({ maxElements: integer(1, 10000), maxDepth: integer(1, 100) })
+const stateLimits = strict({ maxElements: integer(1, 100000), maxDepth: integer(1, 512) })
+export const WindowsStateLimits = strict({ maxElements: integer(1, 10000), maxDepth: integer(1, 100) })
 const app = { appHandle: nonempty }
 const window = { ...app, windowId }
 const surface = { ...app, windowId: optional(windowId) }
@@ -146,6 +146,36 @@ const handoffReason = Type.Union([
 const windowPosition = integer(-65535, 65535)
 const windowSize = integer(1, 65535)
 
+function initialState(limits: typeof stateLimits) {
+  return strict({
+    ...surface,
+    includeMenus: optional(Type.Boolean({ description: 'Expand menu contents beyond menu-bar entries.' })),
+    details: optional(Type.Boolean({ description: 'Include identifiers, native bounds and action names.' })),
+    showDiff: optional(Type.Boolean({ description: 'Request changes since the previous comparable tree.' })),
+    maxElements: optional(limits.properties.maxElements),
+    maxDepth: optional(limits.properties.maxDepth),
+  })
+}
+
+const continuation = strict({ ...surface, cursor: nonempty })
+const initial = initialState(stateLimits)
+const bounded = initialState(WindowsStateLimits)
+export function stateRequest(expanded: boolean, pages: boolean) {
+  const first = expanded ? initial : bounded
+  return operation('getState', pages ? Type.Union([first, continuation]) : first)
+}
+
+function scrollRequest<I extends TProperties>(input: I) {
+  return operation(
+    'scroll',
+    Type.Union([
+      strict({ ...absoluteCoordinate, ...scroll, ...input }),
+      strict({ ...relativeCoordinate, ...scroll, ...input }),
+    ]),
+  )
+}
+export const SystemOnlyScroll = scrollRequest({ useSystemInput: Type.Literal(true) })
+
 function requestSchema<I extends TProperties>(input: I) {
   return Type.Union([
     operation('getCapabilities', strict({})),
@@ -156,40 +186,7 @@ function requestSchema<I extends TProperties>(input: I) {
     operation('activate', strict(app)),
     operation('show', strict(surface)),
     operation('listWindows', strict(app)),
-    operation(
-      'getState',
-      strict({
-        ...surface,
-        includeMenus: optional(
-          Type.Boolean({
-            description: 'Expand menu contents; omitted or false shows menu-bar entries only.',
-          }),
-        ),
-        details: optional(
-          Type.Boolean({
-            description: 'Include identifiers, global native bounds and complete action names.',
-          }),
-        ),
-        showDiff: optional(
-          Type.Boolean({
-            description:
-              'Request changes since the previous comparable tree. Omit or pass false to request the full tree.',
-          }),
-        ),
-        maxElements: optional(
-          Type.Number({
-            ...traversalLimit,
-            description: 'Maximum nodes to visit on this read. Omission uses the provider setting.',
-          }),
-        ),
-        maxDepth: optional(
-          Type.Number({
-            ...traversalLimit,
-            description: 'Maximum depth to traverse on this read. Omission uses the provider setting.',
-          }),
-        ),
-      }),
-    ),
+    operation('getState', Type.Union([initial, continuation])),
     operation('listActions', strict(snapshot)),
     operation('getActionSchema', strict({ action: nonempty })),
     operation(
@@ -233,13 +230,7 @@ function requestSchema<I extends TProperties>(input: I) {
       strict({ ...surface, ...input, key: nonempty, modifiers: optional(Type.Array(Type.String())) }),
     ),
     operation('sendKeyEvent', strict({ ...surface, ...input, key: nonempty, direction })),
-    operation(
-      'scroll',
-      Type.Union([
-        strict({ ...absoluteCoordinate, ...scroll }),
-        strict({ ...relativeCoordinate, ...scroll }),
-      ]),
-    ),
+    scrollRequest(input),
     operation(
       'drag',
       Type.Union([
@@ -263,12 +254,13 @@ export const Request = requestSchema({})
 export const SystemInputRequest = requestSchema(systemInputOption)
 
 export const NativeResourceParameters = {
-  getState: nativeTraversalLimits,
+  getState: stateLimits,
   drag: strict({ durationMs: integer(1, 5000), steps: integer(1, 240) }),
   paste: strict({
     maxClipboardBytes: integer(1024),
     pasteReadTimeoutMs: integer(1, 2 ** 31 - 1),
-    ...nativeTraversalLimits.properties,
+    maxElements: integer(1, 10000),
+    maxDepth: integer(1, 100),
   }),
   findApps: strict({ maxAppMatches: integer(1, 1000) }),
 }
@@ -328,6 +320,7 @@ export const StateResult = strict({
   tree: Type.String(),
   windows: WindowsResult,
   truncated: Type.Boolean(),
+  nextCursor: optional(nonempty),
   hasUnreadableElements: optional(Type.Boolean()),
 })
 

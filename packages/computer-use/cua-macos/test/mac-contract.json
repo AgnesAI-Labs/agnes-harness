@@ -1,5 +1,12 @@
 [
   [
+    "deny",
+    {
+      "method": "scroll",
+      "params": { "appHandle": "a", "windowId": "w", "x": 1, "y": 1, "deltaLinesX": 0, "deltaLinesY": 0 }
+    }
+  ],
+  [
     "allow",
     {
       "method": "getCapabilities",

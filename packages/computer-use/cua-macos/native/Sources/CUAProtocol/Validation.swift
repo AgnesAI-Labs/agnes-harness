@@ -49,6 +49,7 @@ extension Method {
       default: return true
       }
     case .wait: return (p["quietMs"] as? Int ?? 0) <= (p["timeoutMs"] as? Int ?? 0)
+    case .scroll: return p["deltaLinesX"] as? Int != 0 || p["deltaLinesY"] as? Int != 0
     case .click: return p["clickCount"] as? Int != 2 || (p["mouseButton"] as? String ?? "left") == "left"
     case .drag:
       return p["fromX"] as? Double != p["toX"] as? Double || p["fromY"] as? Double != p["toY"] as? Double

@@ -79,8 +79,13 @@ package enum Method: String, CaseIterable, Sendable {
         "includeMenus": .optional(.boolean),
         "details": .optional(.boolean),
         "showDiff": .optional(.boolean),
-        "maxElements": .optional(.number(1, nil, true)),
-        "maxDepth": .optional(.number(1, nil, true)),
+        "maxElements": .optional(.number(1, 100000, true)),
+        "maxDepth": .optional(.number(1, 512, true)),
+      ]) { return true }
+      if matches(params, [
+        "appHandle": .nonempty,
+        "windowId": .optional(.nonempty),
+        "cursor": .nonempty,
       ]) { return true }
       return false
     case .listActions:

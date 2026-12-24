@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import {
   actionSchema,
   createActionApi,
@@ -10,6 +11,50 @@ import { expect, it, vi } from 'vitest'
 
 const window = { appHandle: 'app', windowId: 'window' }
 const text = actionSchema('text')
+it('projects only approved per-method variants into the tool and typed client', async () => {
+  const wheel = { method: 'scroll', params: { ...window, x: 1, y: 2, deltaLinesX: 0, deltaLinesY: 1 } }
+  const key = { method: 'pressKey', params: { ...window, key: 'a' } }
+  const win = { platform: 'win32', systemInput: ['scroll'] } as const
+  const mac = { platform: 'darwin', systemInput: ['pressKey', 'scroll'] } as const
+  expect(text.anyOf).toHaveLength(31)
+  expect(actionSchema('vision').anyOf).toHaveLength(32)
+  for (const useSystemInput of [false, true]) {
+    const op = { ...wheel, params: { ...wheel.params, useSystemInput } }
+    const press = { ...key, params: { ...key.params, useSystemInput } }
+    expect(Check(actionSchema('text', win), op)).toBe(true)
+    expect(Check(actionSchema('text', win), press)).toBe(false)
+    expect(Check(actionSchema('vision', mac), press)).toBe(true)
+    expect(Check(actionSchema('vision', mac), op)).toBe(false)
+    expect(() => validateOperation(op, 'vision', mac)).toThrow('INVALID_REQUEST')
+    expect(() => validateOperation(press, 'text', win)).toThrow('INVALID_REQUEST')
+    const invoke = vi.fn(async () => ({ dispatched: true }))
+    await expect(createActionApi(invoke, 'text', mac).scroll(op.params)).rejects.toThrow('INVALID_REQUEST')
+    expect(invoke).not.toHaveBeenCalled()
+    await createActionApi(invoke, 'text', win).scroll(op.params)
+    expect(invoke).toHaveBeenCalledWith(op)
+  }
+  const only = { ...win, directedScroll: false }
+  for (const extra of [{}, { useSystemInput: false }, { useSystemInput: true }]) {
+    const op = { ...wheel, params: { ...wheel.params, ...extra } }
+    expect(Check(actionSchema('text', only), op)).toBe(extra.useSystemInput === true)
+    if (!extra.useSystemInput) expect(() => validateOperation(op, 'text', only)).toThrow('INVALID_REQUEST')
+  }
+  expect(actionSchema('text', { ...only, systemInput: [] }).anyOf).toHaveLength(30)
+})
+
+it('shares Mac read limits and cursor vectors with Swift while keeping the portable view bounded', () => {
+  const vectors = JSON.parse(
+    readFileSync(new URL('../../cua-testkit/test/mac-read.json', import.meta.url), 'utf8'),
+  )
+  const mac = { platform: 'darwin', expandedState: true, statePages: true } as const
+  for (const [decision, op] of vectors) {
+    expect(Check(actionSchema('vision', mac), op)).toBe(decision === 'allow')
+    if (decision === 'allow') expect(validateOperation(op, 'vision', mac)).toEqual(op)
+    else expect(() => validateOperation(op, 'vision', mac)).toThrow('INVALID_REQUEST')
+    expect(Check(actionSchema('vision', { ...mac, platform: 'win32' }), op)).toBe(false)
+    expect(() => validateOperation(op)).toThrow('INVALID_REQUEST')
+  }
+})
 it.each([
   { method: 'screenshot', params: window },
   { method: 'wait', params: { ...window, after: 'frame', condition: 'pixels', timeoutMs: 1 } },

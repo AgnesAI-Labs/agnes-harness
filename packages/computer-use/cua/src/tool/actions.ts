@@ -1,5 +1,7 @@
+import type { OperationView } from '@agnes/cua-contract'
 import { CloneType, type Static, type TSchema, Type } from '@sinclair/typebox'
 import { Check } from '@sinclair/typebox/value'
+import type { SystemInputMethod } from '../provider.js'
 import * as P from './protocol.js'
 import type { CuaMethod, CuaOperation, CuaParameters } from './types.js'
 
@@ -63,11 +65,30 @@ export function operationKind(method: CuaMethod) {
 }
 
 type View = 'text' | 'vision'
-export function actionSchema(view: View, systemInput = false) {
-  const all = systemInput ? P.SystemInputRequest : P.Request
-  const branches = all.anyOf
-    .filter((s) => view === 'vision' || s.properties.method.const !== 'screenshot')
-    .map((s) => (view === 'text' && s.properties.method.const === 'wait' ? P.TextWait : s))
+export type ActionOptions = OperationView<SystemInputMethod>
+
+const ordinary = new Map(P.Request.anyOf.map((s) => [s.properties.method.const, s]))
+const explicit = new Map(P.SystemInputRequest.anyOf.map((s) => [s.properties.method.const, s]))
+function branchFor(method: CuaMethod, view: View, options?: OperationView) {
+  if (view === 'text' && method === 'screenshot') return
+  if (view === 'text' && method === 'wait') return P.TextWait
+  if (method === 'getState') {
+    const mac = options?.platform === 'darwin'
+    return P.stateRequest(mac && options.expandedState === true, mac && options.statePages === true)
+  }
+  const system = options?.systemInput?.some((m) => m === method)
+  if (method === 'scroll') {
+    const open = options?.platform === 'win32' && system
+    if (options?.directedScroll === false) return open ? P.SystemOnlyScroll : undefined
+    if (!open) return ordinary.get(method)
+  }
+  return (system ? explicit : ordinary).get(method)
+}
+
+export function actionSchema(view: View, options?: ActionOptions) {
+  const branches = Array.from(ordinary.keys(), (method) => branchFor(method, view, options)).filter(
+    (s) => s !== undefined,
+  )
   return CloneType(
     Type.Union(branches, {
       type: 'object',
@@ -105,16 +126,13 @@ function data(x: unknown, depth = 0): boolean {
   return true
 }
 
-export function validateOperation(raw: unknown, view: View = 'vision', systemInput = false): CuaOperation {
-  if (!data(raw) || !Check(systemInput ? P.SystemInputRequest : P.Request, raw)) return invalid()
+function candidate(raw: unknown): CuaOperation {
+  if (!data(raw) || !Check(P.SystemInputRequest, raw)) return invalid()
   const op = raw as CuaOperation
-  if (view !== 'vision' && view !== 'text') invalid()
-  if (op.method === 'screenshot' && view !== 'vision') invalid()
+  if (op.method === 'scroll' && !op.params.deltaLinesX && !op.params.deltaLinesY) invalid()
   if (op.method === 'wait') {
     const p = op.params
     if (p.condition === 'stable' && p.quietMs > p.timeoutMs) invalid()
-    if (view === 'text' && (p.condition === 'pixels' || (p.condition === 'stable' && p.source === 'pixels')))
-      invalid()
   }
   if (op.method === 'drag' && op.params.fromX === op.params.toX && op.params.fromY === op.params.toY)
     invalid()
@@ -132,7 +150,27 @@ export function validateOperation(raw: unknown, view: View = 'vision', systemInp
   return op
 }
 
-export function validateActionResult<M extends CuaMethod>(op: CuaOperation<M>, value: unknown): CuaResult<M> {
+export function validateOperation(
+  raw: unknown,
+  view: View = 'vision',
+  options?: OperationView,
+): CuaOperation {
+  const op = candidate(raw)
+  if (!acceptsVariant(op, view, options)) invalid()
+  return op
+}
+
+export function acceptsVariant(op: CuaOperation, view: View, options?: OperationView) {
+  if (view !== 'vision' && view !== 'text') return false
+  const branch = branchFor(op.method, view, options)
+  return !!branch && Check(branch, op)
+}
+
+export function validateActionResult<M extends CuaMethod>(
+  op: CuaOperation<M>,
+  value: unknown,
+  options?: OperationView,
+): CuaResult<M> {
   const fail = (): never => {
     throw Error('INVALID_RESULT')
   }
@@ -144,12 +182,22 @@ export function validateActionResult<M extends CuaMethod>(op: CuaOperation<M>, v
       if (Object.keys(item).some((key) => !Object.hasOwn(branch.properties, key))) return fail()
     }
   }
-  if (
-    op.method === 'wait' &&
-    Object.keys(value as object).some((key) => !Object.hasOwn(P.WaitResult.anyOf[0].properties, key))
-  )
-    return fail()
+  if (op.method === 'wait') {
+    const wait = value as CuaResult<'wait'>
+    if (Object.keys(wait).some((key) => !Object.hasOwn(P.WaitResult.anyOf[0].properties, key))) return fail()
+    const delta = wait.delta
+    if (delta && 'condition' in op.params && op.params.condition !== 'tree') return fail()
+    if (delta?.partial && (delta.added || delta.removed || delta.reordered)) return fail()
+    if (delta && !wait.changed && (delta.added || delta.removed || delta.reordered || delta.updated.length))
+      return fail()
+  }
   const p = op.params
+  if (op.method === 'getState') {
+    const state = value as CuaResult<'getState'>
+    if (state.nextCursor !== undefined && (options?.platform !== 'darwin' || options.statePages !== true))
+      return fail()
+    if (('cursor' in p || state.nextCursor !== undefined) && !state.truncated) return fail()
+  }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     if ('appHandle' in value && 'appHandle' in p && value.appHandle !== p.appHandle) return fail()
     if ('windowId' in value && 'windowId' in p && value.windowId !== p.windowId) return fail()
@@ -165,8 +213,20 @@ export function validateActionResult<M extends CuaMethod>(op: CuaOperation<M>, v
 
 // Validate first so cloning never evaluates an accessor or hides a non-JSON field.
 // Neither the original caller nor an asynchronous reviewer may retarget the call.
-export function snapshotOperation(raw: unknown, view: View = 'vision', systemInput = false): CuaOperation {
-  const op = validateOperation(raw, view, systemInput)
+export function snapshotOperation(
+  raw: unknown,
+  view: View = 'vision',
+  options?: ActionOptions,
+): CuaOperation {
+  return frozenCopy(validateOperation(raw, view, options))
+}
+
+// Internal admission only. The reviewer must still check the current device and session view.
+export function snapshotCandidate(raw: unknown): CuaOperation {
+  return frozenCopy(candidate(raw))
+}
+
+function frozenCopy(op: CuaOperation) {
   function freeze(value: unknown) {
     if (!value || typeof value !== 'object' || Object.isFrozen(value)) return
     Object.freeze(value)
@@ -180,7 +240,7 @@ export function snapshotOperation(raw: unknown, view: View = 'vision', systemInp
 export function createActionApi(
   invoke: (operation: CuaOperation) => Promise<unknown>,
   view: View = 'vision',
-  systemInput = false,
+  options?: ActionOptions,
 ): CuaActionApi {
   if (typeof invoke !== 'function') invalid()
   const methods = Object.keys(actionResults) as CuaMethod[]
@@ -189,8 +249,8 @@ export function createActionApi(
       methods.map((method) => [
         method,
         async (params: unknown) => {
-          const op = snapshotOperation({ method, params }, view, systemInput)
-          return validateActionResult(op, await invoke(op))
+          const op = snapshotOperation({ method, params }, view, options)
+          return validateActionResult(op, await invoke(op), options)
         },
       ]),
     ),

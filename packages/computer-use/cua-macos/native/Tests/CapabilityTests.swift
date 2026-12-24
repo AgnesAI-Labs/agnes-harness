@@ -29,9 +29,13 @@ extension Desktop {
 
 final class CapabilityTests: XCTestCase {
   func testSharedContract() throws {
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("../../test/mac-contract.json")
-    let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [[Any]])
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let vectors = try ["../../test/mac-contract.json", "../../../cua-testkit/test/mac-read.json"]
+      .flatMap { path in
+        let data = try Data(contentsOf: root.appendingPathComponent(path))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[Any]])
+      }
+    XCTAssertGreaterThanOrEqual(vectors.count, 64)
     var seen = Set<String>()
     for vector in vectors {
       let op = try XCTUnwrap(vector[1] as? Object)
