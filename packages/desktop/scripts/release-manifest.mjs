@@ -127,6 +127,7 @@ export async function buildSignedManifestAndChecksums({
   privateKeyPem,
   baseDownloadUrl = null,
   requireBuiltinKey = false,
+  builtinPublicKeys = DESKTOP_UPDATE_PUBLIC_KEYS,
 }) {
   if (!isStrictSemver(version)) {
     throw new Error(`Invalid version "${String(version)}". Expected strict 3-part SemVer.`)
@@ -218,10 +219,10 @@ export async function buildSignedManifestAndChecksums({
   }
 
   if (requireBuiltinKey) {
-    const builtinKey = resolvePublicKey(DESKTOP_UPDATE_PUBLIC_KEYS, keyId)
+    const builtinKey = resolvePublicKey(keyId, builtinPublicKeys)
     if (!builtinKey.ok) {
       throw new Error(
-        `Built-in public key check failed for keyId "${keyId}": ${builtinKey.message} Configure packages/desktop/src/updater/keys.mjs before publishing a production release.`,
+        `Built-in public key check failed (${builtinKey.code}) for keyId "${keyId}": ${builtinKey.message} Configure packages/desktop/src/updater/keys.mjs before publishing a production release.`,
       )
     }
     const derivedDer = publicKey.export({ type: 'spki', format: 'der' })

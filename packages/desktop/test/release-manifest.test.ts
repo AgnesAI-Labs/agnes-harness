@@ -134,9 +134,10 @@ describe('desktop release-manifest generator', () => {
       buildSignedManifestAndChecksums({
         version: '0.1.2',
         commit,
-        outDir: join(work, 'require-key'),
+        outDir: join(work, 'require-key-unconfigured'),
         privateKeyPem: keys.privatePem,
         requireBuiltinKey: true,
+        builtinPublicKeys: { [DEFAULT_KEY_ID]: null },
         metadataEntries: [
           {
             platformKey: 'darwin-x64',
@@ -147,6 +148,46 @@ describe('desktop release-manifest generator', () => {
           },
         ],
       }),
-    ).rejects.toThrow(/Built-in public key check failed|does not match built-in public key/)
+    ).rejects.toThrow(/signing-key-unconfigured/)
+
+    const otherKeys = generateSigningKeypair(DEFAULT_KEY_ID)
+    await expect(
+      buildSignedManifestAndChecksums({
+        version: '0.1.2',
+        commit,
+        outDir: join(work, 'require-key-mismatch'),
+        privateKeyPem: keys.privatePem,
+        requireBuiltinKey: true,
+        builtinPublicKeys: { [DEFAULT_KEY_ID]: otherKeys.publicPem },
+        metadataEntries: [
+          {
+            platformKey: 'darwin-x64',
+            filename: 'Agnes-Harness-macos-x64.dmg',
+            sha256: 'c'.repeat(64),
+            size: 1024,
+            format: 'dmg',
+          },
+        ],
+      }),
+    ).rejects.toThrow(/does not match built-in public key/)
+
+    const matched = await buildSignedManifestAndChecksums({
+      version: '0.1.2',
+      commit,
+      outDir: join(work, 'require-key-match'),
+      privateKeyPem: keys.privatePem,
+      requireBuiltinKey: true,
+      builtinPublicKeys: { [DEFAULT_KEY_ID]: keys.publicPem },
+      metadataEntries: [
+        {
+          platformKey: 'darwin-x64',
+          filename: 'Agnes-Harness-macos-x64.dmg',
+          sha256: 'c'.repeat(64),
+          size: 1024,
+          format: 'dmg',
+        },
+      ],
+    })
+    expect(matched.payload.version).toBe('0.1.2')
   })
 })

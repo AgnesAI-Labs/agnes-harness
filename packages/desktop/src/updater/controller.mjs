@@ -75,6 +75,7 @@ export function createUpdaterController({
   let activeCheckPromise = null
   let activeDownloadController = null
   let installing = false
+  let checkGeneration = 0
   let initialTimer
   let periodicTimer
   const listeners = new Set()
@@ -192,6 +193,8 @@ export function createUpdaterController({
     if (installing || snapshot.state.kind === 'checking-busy' || snapshot.state.kind === 'installing') {
       return snapshot
     }
+    const myGeneration = checkGeneration
+    const isStale = () => disposed || installing || myGeneration !== checkGeneration
     const previousReady = readyArtifact
     const checkedAt = now()
 
@@ -231,7 +234,7 @@ export function createUpdaterController({
       loopbackOrigin: config.loopbackOrigin,
       fetchImpl,
     })
-    if (disposed || installing) return snapshot
+    if (isStale()) return snapshot
 
     if (!fetched.ok) {
       if (background && previousReady) return snapshot
@@ -285,7 +288,7 @@ export function createUpdaterController({
     const versionDir = join(verifiedRoot, payload.version)
     const cachedPath = join(versionDir, asset.filename)
     const alreadyVerified = await verifyFile(cachedPath, asset.size, asset.sha256)
-    if (disposed || installing) return snapshot
+    if (isStale()) return snapshot
     if (alreadyVerified.ok) {
       const artifact = {
         version: payload.version,
@@ -297,7 +300,9 @@ export function createUpdaterController({
         releaseUrl: payload.releaseUrl,
       }
       await writeVerifiedMetadata(versionDir, artifact)
+      if (isStale()) return snapshot
       await removeOtherVerifiedVersions(payload.version)
+      if (isStale()) return snapshot
       readyArtifact = artifact
       return transition({
         type: 'ready',
@@ -335,11 +340,11 @@ export function createUpdaterController({
         signal: downloadController.signal,
         fetchImpl,
         onProgress: ({ receivedBytes, totalBytes }) => {
-          if (disposed || installing || downloadController.signal.aborted) return
+          if (isStale() || downloadController.signal.aborted) return
           transition({ type: 'download-progress', receivedBytes, totalBytes })
         },
       })
-      if (disposed || installing) return snapshot
+      if (isStale()) return snapshot
       if (!result.ok) {
         if (result.code === 'aborted') {
           if (previousReady) {
@@ -376,7 +381,9 @@ export function createUpdaterController({
         releaseUrl: payload.releaseUrl,
       }
       await writeVerifiedMetadata(versionDir, artifact)
+      if (isStale()) return snapshot
       await removeOtherVerifiedVersions(payload.version)
+      if (isStale()) return snapshot
       readyArtifact = artifact
       return transition({
         type: 'ready',
@@ -419,6 +426,7 @@ export function createUpdaterController({
     }
     const artifact = readyArtifact
     installing = true
+    checkGeneration += 1
     activeDownloadController?.abort()
     let stagedMac = null
     let stoppedForInstall = false
