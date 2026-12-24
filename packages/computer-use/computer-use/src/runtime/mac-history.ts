@@ -17,9 +17,21 @@ function privateFile(path: string) {
 
 type Charge = 'screenshot' | 'wait' | 'history' | 'reuse'
 const hourlyLimit = 120
-// Match the native split of one explicit baseline per two wait samples.
-// Optional history recaptures must also leave the explicit share available.
-const backgroundLimit = hourlyLimit - hourlyLimit / (1 + pixelWaitSamples)
+// Only the trusted owner can tighten the compatibility limits. No fields
+// from the tool, receipt or captured page participate in quota selection.
+type HistoryLimits = Readonly<{
+  captures?: number
+  screenshots?: number
+  waitSamples?: number
+  writes?: number
+  retainedBytes?: number
+}>
+
+function limit(value: number | undefined, ceiling: number) {
+  if (value === undefined) return ceiling
+  requireSafe(Number.isSafeInteger(value) && value >= 0)
+  return Math.min(value, ceiling)
+}
 
 function transaction(db: DatabaseSync, run: () => void) {
   try {
@@ -34,7 +46,21 @@ function transaction(db: DatabaseSync, run: () => void) {
   }
 }
 
-function captureBudget(db: DatabaseSync, key: Buffer, visible: (owner: Principal) => boolean) {
+function captureBudget(
+  db: DatabaseSync,
+  key: Buffer,
+  visible: (owner: Principal) => boolean,
+  limits: HistoryLimits,
+) {
+  const total = limit(limits.captures, hourlyLimit)
+  // Preserve one explicit baseline per two wait samples, even when
+  // optional history recaptures compete for the remaining capacity.
+  const backgroundShare = (n: number) => n - Math.ceil(n / (1 + pixelWaitSamples))
+  const background = backgroundShare(total)
+  const screenshots = limit(limits.screenshots, total)
+  const recaptures = backgroundShare(screenshots)
+  const samples = limit(limits.waitSamples, background)
+  const writes = limit(limits.writes, hourlyLimit)
   // Preserve all unexpired reservations when upgrading a two-column store.
   // An old entry could have used either a sample or a history slot.
   const classified = () => db.prepare("SELECT 1 FROM pragma_table_info('captures') WHERE name='kind'").get()
@@ -47,12 +73,16 @@ function captureBudget(db: DatabaseSync, key: Buffer, visible: (owner: Principal
   const usage = db.prepare(`SELECT
     count(*) FILTER (WHERE kind!='reuse') AS total,
     count(*) FILTER (WHERE kind!='reuse' AND session=?) AS chat,
+    count(*) FILTER (WHERE kind NOT IN ('wait','reuse')) AS screenshots,
+    count(*) FILTER (WHERE kind NOT IN ('screenshot','wait','reuse')) AS recaptures,
+    count(*) FILTER (WHERE kind NOT IN ('screenshot','history','reuse')) AS samples,
     count(*) FILTER (WHERE kind NOT IN ('screenshot','reuse')) AS background,
     count(*) FILTER (WHERE kind NOT IN ('screenshot','wait')) AS writes
     FROM captures`)
   const add = db.prepare('INSERT INTO captures(session,at,kind) VALUES (?,?,?)')
   return (owner: Principal, maximum = hourlyLimit, kind: Charge = 'screenshot') => {
     requireSafe(visible(owner) && Number.isSafeInteger(maximum) && maximum > 0 && maximum <= hourlyLimit)
+    requireSafe(['screenshot', 'wait', 'history', 'reuse'].includes(kind))
     const scope = createHmac('sha256', key)
       .update(JSON.stringify([owner.actor, owner.profile, owner.session]))
       .digest('hex')
@@ -65,9 +95,12 @@ function captureBudget(db: DatabaseSync, key: Buffer, visible: (owner: Principal
       const counts = usage.get(scope)
       requireSafe(counts)
       if (
-        (frames && (Number(counts.total) + frames > hourlyLimit || Number(counts.chat) + frames > maximum)) ||
-        ((kind === 'wait' || kind === 'history') && Number(counts.background) + frames > backgroundLimit) ||
-        ((kind === 'reuse' || kind === 'history') && Number(counts.writes) >= hourlyLimit)
+        (frames && (Number(counts.total) + frames > total || Number(counts.chat) + frames > maximum)) ||
+        ((kind === 'screenshot' || kind === 'history') && Number(counts.screenshots) >= screenshots) ||
+        (kind === 'history' && Number(counts.recaptures) >= recaptures) ||
+        (kind === 'wait' && Number(counts.samples) + frames > samples) ||
+        ((kind === 'wait' || kind === 'history') && Number(counts.background) + frames > background) ||
+        ((kind === 'reuse' || kind === 'history') && Number(counts.writes) >= writes)
       )
         throw Error('RESOURCE_BUSY')
       for (let i = 0; i < Math.max(1, frames); i++) add.run(scope, now, kind)
@@ -111,7 +144,11 @@ function consent(home: string, principal: Principal, id: unknown, app: unknown) 
 
 // The Host supplies authenticated session visibility even when the helper is
 // offline. Never open this store from a renderer-supplied principal or path.
-export function openMacHistory(home: string, visible: (owner: Principal) => boolean) {
+export function openMacHistory(
+  home: string,
+  visible: (owner: Principal) => boolean,
+  limits: HistoryLimits = {},
+) {
   directory(home)
   const dir = join(home, 'mac-history')
   if (!present(dir)) mkdirSync(dir, { mode: 0o700 })
@@ -131,10 +168,16 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
     db.exec(`PRAGMA trusted_schema=OFF;
       CREATE TABLE IF NOT EXISTS captures (session TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS captures_at ON captures(at)`)
+    const reserve = captureBudget(db, key, visible, limits)
     const store = createDesktopEvidence({
       db,
       key,
       visible,
+      reserve(owner, source) {
+        requireSafe(source === 'history' || source === 'reuse')
+        reserve(owner, hourlyLimit, source)
+      },
+      retainedBytes: limits.retainedBytes,
       authorize: (p, step: EvidenceStep & { consentId?: string; consentApp?: string }) =>
         consent(home, p, step.consentId, step.consentApp),
     })
@@ -142,7 +185,7 @@ export function openMacHistory(home: string, visible: (owner: Principal) => bool
     return {
       ...store,
       index: historyIndex(db, key),
-      reserve: captureBudget(db, key, visible),
+      reserve,
       close() {
         store.dispose()
         key.fill(0)
@@ -162,10 +205,11 @@ export function macHistoryPorts(
   receipt: () => string | undefined,
   authorized: (app: string) => boolean,
   selectedApp: () => string | undefined,
+  limits: HistoryLimits = {},
 ) {
   let db: ReturnType<typeof openMacHistory> | undefined
   function open() {
-    db ??= openMacHistory(home, visible)
+    db ??= openMacHistory(home, visible, limits)
     return db
   }
   function current(owner: Principal) {
@@ -197,23 +241,7 @@ export function macHistoryPorts(
       validate?.()
     }
     open().index.remember(owner)
-    await open().recordChecked(
-      owner,
-      privateStep,
-      async (checkConsent) => {
-        const check = () => {
-          checkConsent()
-          live()
-        }
-        check()
-        // recordChecked has claimed the unique slot and verified its grant.
-        // Reusing an authorized frame still requires a separate history write.
-        reserve(owner, source)
-        return take(check)
-      },
-      signal,
-      live,
-    )
+    await open().recordChecked(owner, privateStep, take, signal, live, source)
   }
   const evidence: EvidenceStore = {
     record,

@@ -7,21 +7,22 @@ import { expect, it, vi } from 'vitest'
 import { macHistoryPorts, openMacHistory } from '../../src/runtime/mac-history.js'
 import { epochFor, home, png } from '../fixtures/history.js'
 
+const step = {
+  toolUseId: 'tool',
+  operationId: 'op',
+  actionId: 'action',
+  phase: 'before',
+  observation: 'obs',
+  geometryRevision: 1,
+  grantRevision: 1,
+  controlEpoch: 0,
+  appIdentity: 'fixture',
+  targetDigest: 'target',
+} as const
+
 it('separates history from publishing, protects the hourly budget and retires in-flight tickets offline', async () => {
   const dir = home()
   const owner = syntheticCall
-  const step = {
-    toolUseId: 'tool',
-    operationId: 'op',
-    actionId: 'action',
-    phase: 'before',
-    observation: 'obs',
-    geometryRevision: 1,
-    grantRevision: 1,
-    controlEpoch: 0,
-    appIdentity: 'fixture',
-    targetDigest: 'target',
-  } as const
   const id = 'a'.repeat(64)
   const file = join(dir, 'desktop-history.json')
   let receipt: string | undefined
@@ -62,15 +63,31 @@ it('separates history from publishing, protects the hourly budget and retires in
     await record(owner, step, take, signal)
     await record(owner, step, take, signal)
     expect(take).toHaveBeenCalledTimes(1)
+    // A cancelled recapture still costs its attempt and write, but never
+    // publishes the late buffer.
+    const late = png()
+    const controller = new AbortController()
+    const pending = store.record(
+      owner,
+      { ...step, toolUseId: 'late' },
+      async () => late,
+      controller.signal,
+      undefined,
+      'history',
+    )
+    controller.abort(Error('cancelled'))
+    await expect(pending).rejects.toThrow('cancelled')
+    expect(late.every((byte) => byte === 0)).toBe(true)
+    expect(await store.evidence.list(owner, 'late')).toMatchObject([{ state: 'failed' }])
     // History of an existing frame consumes a write, even if no new pixels
     // are requested. A duplicate slot must not spend another write.
-    for (let i = 1; i < 120; i++) await record(owner, { ...step, toolUseId: `history-${i}` }, take, signal)
+    for (let i = 2; i < 120; i++) await record(owner, { ...step, toolUseId: `history-${i}` }, take, signal)
     await expect(record(owner, { ...step, toolUseId: 'overflow' }, take, signal)).rejects.toThrow(
       'RESOURCE_BUSY',
     )
-    expect(take).toHaveBeenCalledTimes(120)
+    expect(take).toHaveBeenCalledTimes(119)
     expect(() => store.reserve(owner, 'history')).toThrow('RESOURCE_BUSY')
-    for (let i = 0; i < 120; i++) store.reserve(owner)
+    for (let i = 1; i < 120; i++) store.reserve(owner)
   } finally {
     store.close()
   }
@@ -152,22 +169,117 @@ it('retains old capture debt and refuses a competing SQLite writer without a par
   }
 })
 
+it('keeps screenshot, wait and write limits independent inside the shared capture allowance', () => {
+  const dir = home()
+  const a = syntheticCall
+  const b = { ...a, session: 'second' }
+  const open = () =>
+    openMacHistory(dir, () => true, { captures: 9, screenshots: 3, waitSamples: 2, writes: 2 })
+  const first = open()
+  const second = open()
+  const tighter = openMacHistory(dir, () => true, { captures: 5, screenshots: 3 })
+  const start = Date.now()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+  try {
+    first.reserve(a, 120, 'history')
+    second.reserve(b, 120, 'wait')
+    expect(() => first.reserve(a, 120, 'wait')).toThrow('RESOURCE_BUSY')
+    second.reserve(b, 120, 'reuse')
+    expect(() => first.reserve(a, 120, 'history')).toThrow('RESOURCE_BUSY')
+    first.reserve(a)
+    second.reserve(b)
+    expect(() => first.reserve(a)).toThrow('RESOURCE_BUSY')
+    tighter.reserve(a, 120, 'reuse')
+    now.mockReturnValue(start + 3599999)
+    expect(() => second.reserve(b, 120, 'reuse')).toThrow('RESOURCE_BUSY')
+    now.mockReturnValue(start + 3600000)
+    first.reserve(a, 120, 'history')
+    tighter.reserve(b, 120, 'history')
+    expect(() => tighter.reserve(a, 120, 'history')).toThrow('RESOURCE_BUSY')
+    tighter.reserve(a)
+    second.reserve(b, 120, 'wait')
+    expect(() => tighter.reserve(a)).toThrow('RESOURCE_BUSY')
+  } finally {
+    now.mockRestore()
+    tighter.close()
+    first.close()
+    second.close()
+  }
+})
+
+it('bounds sealed history across chats, rechecks concurrent saves and frees only retired bytes', async () => {
+  const dir = home()
+  const a = syntheticCall
+  const b = { ...a, session: 'second' }
+  const id = 'a'.repeat(64)
+  const receipt = (owner: typeof a, token: string) => ({
+    ...epochFor(dir, owner.profile, owner),
+    id: token,
+    revision: 1,
+    duration: 3600000,
+    until: Date.now() + 3600000,
+  })
+  const other = 'c'.repeat(64)
+  writeFileSync(join(dir, 'desktop-history.json'), JSON.stringify([receipt(a, id), receipt(b, other)]), {
+    mode: 0o600,
+  })
+  const open = (token: string, limits?: Parameters<typeof macHistoryPorts>[5]) =>
+    macHistoryPorts(
+      dir,
+      () => true,
+      () => token,
+      (app) => app === 'fixture',
+      () => 'b'.repeat(64),
+      limits,
+    )
+  const signal = new AbortController().signal
+  const take = async () => png()
+  const seed = open(id)
+  try {
+    await seed.record(a, step, take, signal)
+  } finally {
+    seed.close()
+  }
+  const db = new DatabaseSync(join(dir, 'mac-history', 'history.sqlite'), { readOnly: true })
+  const retained = () =>
+    Number(db.prepare('SELECT sum(length(pixels)) AS bytes FROM desktop_history').get()?.bytes)
+  const size = retained()
+  const short = open(other, { retainedBytes: 2 * size - 1 })
+  const first = open(id, { retainedBytes: 2 * size })
+  const second = open(other, { retainedBytes: 2 * size })
+  try {
+    await short.record(b, step, take, signal)
+    expect(await short.evidence.list(b, 'tool')).toMatchObject([{ state: 'failed' }])
+    const next = { ...step, toolUseId: 'parallel' }
+    await Promise.all([first.record(a, next, take, signal), second.record(b, next, take, signal)])
+    const rows = [
+      ...(await first.evidence.list(a, 'parallel')),
+      ...(await second.evidence.list(b, 'parallel')),
+    ]
+    expect(rows.map((row) => row.state).sort()).toEqual(['available', 'failed'])
+    expect(retained()).toBe(2 * size)
+    const skipped = vi.fn(take)
+    await expect(
+      second.record(b, { ...step, toolUseId: 'full' }, skipped, signal, undefined, 'history'),
+    ).rejects.toThrow('RESOURCE_BUSY')
+    expect(skipped).not.toHaveBeenCalled()
+    await first.evidence.invalidate(a, 1)
+    await second.record(b, { ...step, toolUseId: 'again' }, take, signal)
+    expect(await second.evidence.list(b, 'again')).toMatchObject([{ state: 'available' }])
+    for (let i = 0; i < 120; i++) second.reserve(b)
+    expect(() => second.reserve(b)).toThrow('RESOURCE_BUSY')
+  } finally {
+    short.close()
+    first.close()
+    second.close()
+    db.close()
+  }
+})
+
 it('rejects a history receipt from another chat in the same profile', async () => {
   const dir = home()
   const owner = syntheticCall
   const other = { ...owner, session: `${owner.session}-other` }
-  const step = {
-    toolUseId: 'tool',
-    operationId: 'op',
-    actionId: 'action',
-    phase: 'before',
-    observation: 'obs',
-    geometryRevision: 1,
-    grantRevision: 1,
-    controlEpoch: 0,
-    appIdentity: 'fixture',
-    targetDigest: 'target',
-  } as const
   const id = 'a'.repeat(64)
   const epoch = epochFor(dir, owner.profile, owner)
   const app = 'b'.repeat(64)

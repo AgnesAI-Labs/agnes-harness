@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { EvidenceStep, EvidenceStore, Principal, Shot, ShotState } from '@agnes/cua-contract'
 
 const day = 86400000
-const budget = 64 * 1024 * 1024
+const maxRetainedBytes = 64 * 1024 * 1024
 type Grant = {
   /** Monotonic history consent revision scoped to the session. */
   revision: number
@@ -18,6 +18,8 @@ export interface EvidenceAuthority {
   /** Dedicated private Host database. The key must persist separately from it. */
   db: DatabaseSync
   key: Uint8Array
+  retainedBytes?: number | undefined
+  reserve?(owner: Principal, source: 'history' | 'reuse'): void
   now?(): number
   visible(owner: Principal): boolean
   authorize(owner: Principal, step: EvidenceStep): Grant | undefined
@@ -68,7 +70,9 @@ function smallPng(bytes: Uint8Array) {
 }
 
 export function createDesktopEvidence(authority: EvidenceAuthority) {
-  const { db, now = Date.now } = authority
+  const { db, now = Date.now, retainedBytes = maxRetainedBytes } = authority
+  check(Number.isSafeInteger(retainedBytes) && retainedBytes >= 0)
+  const budget = Math.min(retainedBytes, maxRetainedBytes)
   check(authority.key.length === 32 && authority.key.some(Boolean))
   const key = Buffer.from(authority.key)
   function derive(...parts: unknown[]) {
@@ -90,6 +94,11 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     CREATE INDEX IF NOT EXISTS desktop_history_tool ON desktop_history(bucket,tool,seq);
     CREATE INDEX IF NOT EXISTS desktop_history_session ON desktop_history(session,expires);
     CREATE TABLE IF NOT EXISTS desktop_denials (session TEXT PRIMARY KEY, revision INTEGER NOT NULL)`)
+  // One private store spans all chats and lanes. Count the sealed pixels
+  // (including any markers) once, even when both variants are requested.
+  const retained =
+    'SELECT coalesce(sum(length(pixels)),0) AS bytes FROM desktop_history WHERE pixels IS NOT NULL'
+  const hasRoom = db.prepare(`SELECT 1 FROM (${retained}) WHERE bytes < ?`)
   function grant(s: Scope, step: EvidenceStep) {
     if (!authority.visible(s.owner)) return
     const g = authority.authorize(s.owner, structuredClone(step))
@@ -144,6 +153,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     signal: AbortSignal,
     requested?: Shot,
     validate?: () => void,
+    source: 'history' | 'reuse' = requested ? 'reuse' : 'history',
   ) {
     signal.throwIfAborted()
     const s = scope(input)
@@ -183,14 +193,21 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     if (!written.changes || initial !== 'pending') return
     let pixels: Uint8Array | undefined
     try {
-      pixels = await take(() => {
+      const checkConsent = () => {
         signal.throwIfAborted()
         const row = db.prepare('SELECT state FROM desktop_history WHERE id=?').get(id)
         check(
           row?.state === 'pending' &&
             state(s, { id, meta, expires, consent, state: 'pending' }, binding) === 'pending',
         )
-      })
+        validate?.()
+      }
+      checkConsent()
+      // Claim a write only for a unique, authorized slot. A full store
+      // cannot start another capture. The exact size is known after sealing.
+      if (!hasRoom.get(budget)) throw Error('RESOURCE_BUSY')
+      authority.reserve?.(s.owner, source)
+      pixels = await take(checkConsent)
       signal.throwIfAborted()
       const status = state(s, { id, meta, expires, consent, state: 'pending' }, binding)
       if (status !== 'pending') return clear(id, status)
@@ -204,11 +221,11 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       // changing pending to available. A rejected frame never becomes readable.
       validate?.()
       signal.throwIfAborted()
+      // Other connections can fill the store during capture. Publish atomically.
       const updated = db
         .prepare(`UPDATE desktop_history SET state='available',pixels=?
-        WHERE id=? AND state='pending' AND expires>? AND
-          (SELECT coalesce(sum(length(pixels)),0) FROM desktop_history WHERE session=?)<=?`)
-        .run(blob, id, now(), s.session, budget - blob.length)
+        WHERE id=? AND state='pending' AND expires>? AND (${retained})<=?`)
+        .run(blob, id, now(), budget - blob.length)
       if (!updated.changes) clear(id, 'failed')
     } catch (error) {
       clear(id, 'failed')
@@ -277,7 +294,7 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
       throw error
     }
   }
-  const store: EvidenceStore = {
+  const store: Required<EvidenceStore> = {
     record: (owner, step, take, signal) => save(owner, step, take, signal),
     async append(owner, meta, bytes) {
       check(meta.session === owner.session && meta.state === 'available' && /^[0-9a-f-]{36}$/.test(meta.id))
@@ -357,8 +374,9 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
     take: Parameters<typeof save>[2],
     signal: AbortSignal,
     validate: () => void,
+    source: 'history' | 'reuse' = 'history',
   ) {
-    return save(owner, step, take, signal, undefined, validate)
+    return save(owner, step, take, signal, undefined, validate, source)
   }
   function deliver(owner: Principal, id: string, variant: Variant, signal: AbortSignal) {
     return redeem(owner, issue(owner, id, variant), signal)
@@ -366,7 +384,6 @@ export function createDesktopEvidence(authority: EvidenceAuthority) {
   return {
     ...store,
     deliver,
-    record: store.record!,
     recordChecked,
     issue,
     redeem,
