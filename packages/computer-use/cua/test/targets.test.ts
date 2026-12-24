@@ -9,6 +9,7 @@ const list = { method: 'listWindows', params: app } as const
 const target = { ...app, windowId: 'w' }
 const state = { method: 'getState', params: target } as const
 const show = { method: 'show', params: target } as const
+const appShow = { method: 'show', params: app } as const
 const shown = { windowId: 'w', dispatched: false, foregroundChanged: false }
 
 function row(windowId: string): CuaResult<'listWindows'>[number] {
@@ -117,7 +118,6 @@ describe('connection window targets', () => {
 
   it('rotates displayed metadata on an app-only no-op and again on a limited state read', () => {
     const { refs, remembered } = fixture()
-    const appShow = { method: 'show', params: app } as const
     refs.resolve('show', [displayed])
     const complete = refs.begin(appShow)
     complete({ ...shown, windowId: 'fresh' })
@@ -143,10 +143,21 @@ describe('connection window targets', () => {
 
   it('never grants an unknown show result the authority of an existing window', () => {
     const { refs, remembered } = fixture()
-    const appShow = { method: 'show', params: app } as const
     const changed = { ...shown, windowId: 'fresh' }
-    refs.resolve('show', [row('w')])
-    expect(() => refs.begin(appShow)(changed)).toThrow('STALE_TARGET')
+    for (const dispatched of [false, true]) {
+      for (const result of [
+        changed,
+        { ...shown, windowId: null },
+        { ...shown, foregroundChanged: true },
+        { ...shown, foregroundChanged: null },
+      ]) {
+        refs.resolve('show', [row('w')])
+        const finish = refs.begin(appShow)
+        expect(() => finish({ ...result, dispatched })).toThrow('STALE_TARGET')
+        expect(() => finish(shown)).toThrow('STALE_TARGET')
+        expect(refs.has('w')).toBe(false)
+      }
+    }
     for (const rows of [
       [row('w'), displayed],
       [displayed, metadata],
@@ -170,6 +181,82 @@ describe('connection window targets', () => {
     expect(() => refs.begin({ method: 'show', params: { ...app, windowId: 'd' } })(changed)).toThrow()
     expect(remembered).toEqual(['d'])
     expect(refs.has('fresh')).toBe(false)
+  })
+
+  it('keeps a private show preflight separate from public write authority', () => {
+    const { refs, remembered } = fixture()
+    const candidate = row('w')
+    refs.resolve('show', [candidate])
+    expect(refs.has('w')).toBe(false)
+    expect(() => refs.require('w', 'click')).toThrow('STALE_TARGET')
+    expect(() => refs.begin(show)).toThrow('STALE_TARGET')
+    expect(remembered).toEqual([])
+    refs.resolve('show', [candidate])
+    candidate.windowId = 'forged'
+    refs.begin(appShow)(shown)
+    refs.require('w', 'getState')
+    for (const method of ['show', 'click', 'pressKey', 'handoff'] as const)
+      expect(() => refs.require('w', method)).toThrow('WINDOW_NOT_EXPOSED')
+    expect(refs.has('forged')).toBe(false)
+    refs.begin(state)(observed('w', [row('w')]))
+    refs.require('w', 'click')
+    refs.resolve('show', [row('w')])
+    refs.begin(appShow)({ ...shown, dispatched: true })
+    expect(refs.has('w')).toBe(false)
+    expect(() => refs.begin(appShow)).toThrow('STALE_TARGET')
+  })
+
+  it('retires a private show on replacement, failed preflight, or loss of its scope', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin', statePages: true })
+    const twins = [row('w'), row('twin')]
+    refs.resolve('show', [row('w')])
+    expect(() => refs.resolve('show', twins)).toThrow('AMBIGUOUS')
+    expect(() => refs.begin(appShow)).toThrow('STALE_TARGET')
+    for (const method of ['activate', 'show'] as const) {
+      expect(() => refs.resolve(method, twins)).toThrow('AMBIGUOUS')
+      expect(() => refs.resolve(method, [row('w'), displayed])).toThrow('WINDOW_NOT_EXPOSED')
+    }
+    for (const dispatched of [false, true]) {
+      refs.resolve('show', [row('w')])
+      const late = refs.begin(appShow)
+      refs.resolve('show', [row('other')])
+      expect(() => late({ ...shown, dispatched })).toThrow('STALE_TARGET')
+      const superseded = refs.begin(appShow)
+      expect(() => refs.resolve('show', twins)).toThrow('AMBIGUOUS')
+      expect(() => superseded({ ...shown, windowId: 'other', dispatched })).toThrow('STALE_TARGET')
+      refs.clear()
+      expect(() => refs.begin(appShow)).toThrow('STALE_TARGET')
+    }
+    refs.resolve('show', [])
+    expect(() => refs.begin(appShow)({ ...shown, dispatched: true })).toThrow('STALE_TARGET')
+    refs.resolve('show', [])
+    expect(() => refs.begin(appShow)({ ...shown, windowId: null })).toThrow('STALE_TARGET')
+    refs.resolve('show', [])
+    refs.begin(appShow)({ ...shown, dispatched: true, windowId: null })
+    expect(refs.has('w')).toBe(false)
+  })
+
+  it('rejects a Mac reopen receipt for an existing-window-only review without losing the send', async () => {
+    const { connection, state, ports } = syntheticDesktop()
+    const receipts: unknown[] = []
+    const service = createRuntimeFor({ platform: 'darwin', backends: ['macos'] })(
+      { ...ports, recordReceipt: (_call, receipt) => receipts.push(receipt) },
+      connection,
+    )
+    const signal = new AbortController().signal
+    state.subject.effects = ['show']
+    state.result = { ...shown, dispatched: true, windowId: null }
+    try {
+      const ready = await service.prepare(syntheticCall, appShow, signal)
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      const commit = proof(ready)
+      await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow('READBACK_FAILED')
+      await expect(service.invokeOnce(syntheticCall, commit, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([appShow])
+      expect(receipts).toMatchObject([{ dispatch: 'sent', effect: 'effect_unconfirmed' }])
+    } finally {
+      await service.close()
+    }
   })
 
   it('rejects an actionable state, alias or reused writable token for a metadata target', () => {
@@ -359,7 +446,7 @@ describe('connection window targets', () => {
 
   it('restores only a matching prior target on a verified no-dispatch show', () => {
     const { refs, remembered } = fixture()
-    refs.resolve('show', [row('w')])
+    refs.begin(list)([row('w')])
     const finish = refs.begin(show)
     expect(refs.has('w')).toBe(false)
     finish(shown)
@@ -374,7 +461,7 @@ describe('connection window targets', () => {
     refs.require('replacement', 'show')
     refs.begin(list)([])
     expect(() => refs.begin(show)).toThrow('STALE_TARGET')
-    expect(remembered).toEqual(['w', 'replacement'])
+    expect(remembered).toEqual(['w', 'w', 'replacement'])
   })
 
   it('rejects duplicate or malformed evidence atomically and binds state to the original request', () => {
@@ -396,7 +483,7 @@ describe('connection window targets', () => {
     const pending = refs.begin(list)
     refs.clear()
     expect(() => pending([row('retired')])).toThrow('STALE_TARGET')
-    refs.resolve('show', [row('w')])
+    refs.begin(list)([row('w')])
     const read = refs.begin(list)
     const refresh = refs.begin(state)
     const restore = refs.begin(show)
@@ -407,7 +494,7 @@ describe('connection window targets', () => {
     expect(() => restore(shown)).toThrow('STALE_TARGET')
     refs.require('new', 'click')
     expect(refs.has('w')).toBe(false)
-    expect(remembered).toEqual([])
+    expect(remembered).toEqual(['w'])
 
     const retiring = createWindowTargets(() => retiring.clear())
     expect(() => retiring.begin(list)([row('w')])).toThrow('STALE_TARGET')

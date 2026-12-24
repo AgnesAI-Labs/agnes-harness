@@ -15,7 +15,7 @@ import {
 import { check, digest, type Pending } from './review.js'
 
 type Baseline = { app: string; window: string | undefined; id: string; expires: number }
-type WindowScope = 'metadata' | 'displayed' | 'window'
+type WindowScope = 'metadata' | 'displayed' | 'shown' | 'window'
 type WindowStamp = { bounds: string; version?: string }
 type Coverage = { version: string; through: number; seen: Uint8Array; incomplete: boolean }
 type Pages = {
@@ -224,6 +224,22 @@ export function createObservations(now: () => number) {
     const { call, op, facts, grantRevision, device } = pending
     if (operationKind(op.method) === 'write') {
       observations.delete(lease)
+      if (op.method === 'show' && facts.platform === 'darwin') {
+        // The Mac helper returns a null ID only for a separately approved reopen.
+        const reopen =
+          !('windowId' in op.params) &&
+          facts.allowReopen === true &&
+          facts.existingWindowOnly === false &&
+          pending.ready.kind === 'write' &&
+          pending.ready.approval === 'human_once'
+        return (result: CuaResult<CuaMethod>) => {
+          const { dispatched, foregroundChanged, windowId } = validateActionResult<'show'>(op, result)
+          check(
+            foregroundChanged === false && (windowId !== null || (dispatched && reopen)),
+            dispatched ? 'READBACK_FAILED' : 'STALE_TARGET',
+          )
+        }
+      }
       return
     }
     const active = observations.get(lease)
@@ -354,9 +370,10 @@ export function createObservations(now: () => number) {
 
 function windowScope(row: CuaWindowInfo, prior?: ReadonlyMap<string, WindowScope>): WindowScope {
   if (row.metadataOnly) return row.displayedOnSpace ? 'displayed' : 'metadata'
-  // Discovering a writable identity requires a separate reference.
+  // A CG-only token cannot become writable. A show receipt can name an
+  // AX window before its first public listWindows or getState observation.
   const old = prior?.get(row.windowId)
-  check(old === undefined || old === 'window', 'INVALID_RESULT')
+  check(old === undefined || old === 'shown' || old === 'window', 'INVALID_RESULT')
   return 'window'
 }
 
@@ -375,9 +392,9 @@ const invalidating: ReadonlySet<CuaMethod> = new Set([
 export function createWindowTargets(remember: (id: string) => void, options?: ActionOptions) {
   // Replacing the map also retires outstanding completions, even if it was already empty.
   let known = new Map<string, WindowScope>()
-  let displayedPreflight = false
+  let showPreflight: 'displayed' | ReadonlySet<string> | undefined
   function clear() {
-    displayedPreflight = false
+    showPreflight = undefined
     known = new Map()
   }
 
@@ -390,7 +407,10 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
 
   /** Resolve a signed app-only preflight read without publishing its private references. */
   function resolve(method: 'show' | 'activate', rows: unknown) {
-    displayedPreflight = false
+    showPreflight = undefined
+    // Even a rejected replacement retires pending completions. Preserve
+    // already published references until the entire new sample validates.
+    known = new Map(known)
     if (!Check(WindowsResult, rows)) throw Error('INVALID_RESULT')
     const found = new Map<string, WindowScope>()
     for (const row of rows) {
@@ -398,22 +418,35 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       found.set(row.windowId, windowScope(row, known))
     }
     const scopes = new Set(found.values())
-    displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
+    const displayedPreflight = method === 'show' && found.size === 1 && scopes.has('displayed')
     if (scopes.has('metadata') || (scopes.has('displayed') && !displayedPreflight))
       throw Error('WINDOW_NOT_EXPOSED')
+    // A list alone attests neither the focus at review nor its continuity.
     if (found.size > 1 || (method === 'activate' && !found.size)) throw Error('AMBIGUOUS')
-    known = found
+    if (method === 'activate') {
+      known = found
+      return
+    }
+    showPreflight = displayedPreflight ? 'displayed' : new Set(found.keys())
+    // A private read can withdraw a public reference, never create or upgrade one.
+    for (const id of known.keys()) {
+      const fresh = found.get(id)
+      if (!fresh) known.delete(id)
+      else if (fresh !== 'window') known.set(id, fresh)
+    }
   }
 
   /** Call immediately before sending. Commit once, only after validating the live connection and grant. */
   function begin(op: CuaOperation): (result: CuaResult<CuaMethod>) => void {
     const prior = known
-    const appDisplay = displayedPreflight && op.method === 'show' && !('windowId' in op.params)
-    displayedPreflight = false
+    const appShow = op.method === 'show' && !('windowId' in op.params)
+    const candidates = appShow ? showPreflight : undefined
+    showPreflight = undefined
+    if (appShow) check(candidates, 'STALE_TARGET')
     if (op.method === 'show' && op.params.windowId) require(op.params.windowId, 'show')
     const target = op.method === 'getState' && op.params.windowId
     if (target) require(target, 'getState')
-    const limited = !!target && prior.get(target) !== 'window'
+    const limited = !!target && prior.get(target) !== 'window' && prior.get(target) !== 'shown'
     // A limited read replaces the CG inventory even when the reply is lost.
     // Retire its read references before sending. Keep independent AX siblings.
     if (limited) {
@@ -432,18 +465,21 @@ export function createWindowTargets(remember: (id: string) => void, options?: Ac
       const updates = new Map<string, WindowScope>()
       if (request.method === 'show') {
         const { dispatched, windowId, foregroundChanged } = validateActionResult<'show'>(request, result)
-        if (appDisplay) {
+        check(foregroundChanged === false, 'STALE_TARGET')
+        if (candidates === 'displayed') {
           // Only the peer can correlate successive CG samples. A no-op can
           // publish a fresh read reference, never inherit window authority.
-          check(!dispatched && windowId !== null && foregroundChanged === false, 'STALE_TARGET')
+          check(!dispatched && windowId !== null, 'STALE_TARGET')
           updates.set(windowId, 'metadata')
+        } else if (candidates?.size === 0) {
+          check(dispatched && windowId === null, 'STALE_TARGET')
+          return
         } else {
-          if (dispatched || windowId === null) return
-          // An already displayed window keeps its old scope. A restore needs a fresh enumeration.
-          const scope = prior.get(windowId)
-          if (!scope) throw Error('STALE_TARGET')
-          if (scope !== 'window') throw Error('WINDOW_NOT_EXPOSED')
-          updates.set(windowId, scope)
+          check(windowId !== null && (!candidates || candidates.has(windowId)), 'STALE_TARGET')
+          if (dispatched) return
+          // A newly disclosed ID can be inspected. Only an independent public
+          // observation can establish its scope for subsequent writes.
+          updates.set(windowId, prior.get(windowId) === 'window' ? 'window' : 'shown')
         }
       } else if (request.method === 'listWindows') {
         for (const row of validateActionResult<'listWindows'>(request, result))
