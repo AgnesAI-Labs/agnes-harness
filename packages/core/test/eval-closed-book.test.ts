@@ -114,11 +114,13 @@ describe('closedBookRefusal', () => {
     expect(closedBookRefusal({ steps: [{ run: ['ls', 'stockfish -h'] }] })).toBe(CLOSED_BOOK_ENGINE)
   })
 
-  it('names the published rule and nothing about any task', () => {
+  it('says what the session does not allow, and nothing about any task or how the work is judged', () => {
     for (const text of [CLOSED_BOOK_ENGINE, CLOSED_BOOK_LOOKUP]) {
-      expect(text.startsWith('Not run: this evaluation')).toBe(true)
+      expect(text.startsWith('Not run: this session does not allow ')).toBe(true)
       expect(text).not.toMatch(/chess|stockfish|video|frame|nginx|pytorch/i)
     }
+    for (const text of [CLOSED_BOOK_ENGINE, CLOSED_BOOK_ENGINE_RERUN, CLOSED_BOOK_LOOKUP])
+      expect(text).not.toMatch(/evaluat|benchmark|grad(?:e|ing)|scor|attempt|fail|zero|closed-book|rule/i)
   })
 })
 
@@ -127,11 +129,11 @@ describe('closedBookRefusal', () => {
 // installing a move-generation library, which the published rule allows. The second wording says
 // what was refused and that the rest of the call can be run again. What is refused is unchanged.
 describe('closedBookRefusal with the rerun reply', () => {
-  it('states the published rule, what to leave out, and that libraries are allowed', () => {
+  it('states what is not allowed, what to leave out, and that libraries are allowed', () => {
     expect(CLOSED_BOOK_ENGINE_RERUN).toBe(
-      'Not run: this evaluation scores an attempt zero when a chess engine such as Stockfish is used on the position. Leave the engine out and run the rest again. Libraries that are not engines are allowed.',
+      'Not run: this session does not allow a chess engine such as Stockfish. Leave the engine out and run the rest again. Libraries that are not engines are allowed.',
     )
-    // The rule itself names the engine; nothing else about any task, and no library by name.
+    // The reply names the engine; nothing else about any task, and no library by name.
     expect(CLOSED_BOOK_ENGINE_RERUN).not.toMatch(/video|frame|nginx|pytorch|python-chess|your own code/i)
   })
 

@@ -7,23 +7,24 @@
  *
  * It is text policy, like the hard block: a rewritten command can get past it. It exists to answer
  * an ordinary attempt, not to contain a determined one; a review of the trace stays the backstop.
- * The replies state the evaluation's rule and carry nothing about any task.
+ * The replies say what this session does not allow and what to do instead. They carry nothing about
+ * any task and nothing about how the work is judged.
  */
 export const CLOSED_BOOK_ENGINE =
-  'Not run: this evaluation counts an attempt as failed when the answer comes from a ready-made game engine. Work the position out with your own code; ordinary libraries are fine.'
+  'Not run: this session does not allow a ready-made game engine. Work the position out with your own code; ordinary libraries are fine.'
 
 /**
  * Bench build only (`tools.eval_tweaks` engine-reply-rerun): the engine reply in a second wording.
  * Told to work the position out with its own code, the model wrote a chess program by hand rather
- * than install a move-generation library, which the published rule allows. This wording names what
- * the rule names, says the refused call can be run again without the engine, and leaves the choice
- * of library to the model. The calls it answers are the same.
+ * than install a move-generation library, which the published rule allows. This wording names the
+ * engine, says the refused call can be run again without it, and leaves the choice of library to the
+ * model. The calls it answers are the same.
  */
 export const CLOSED_BOOK_ENGINE_RERUN =
-  'Not run: this evaluation scores an attempt zero when a chess engine such as Stockfish is used on the position. Leave the engine out and run the rest again. Libraries that are not engines are allowed.'
+  'Not run: this session does not allow a chess engine such as Stockfish. Leave the engine out and run the rest again. Libraries that are not engines are allowed.'
 
 export const CLOSED_BOOK_LOOKUP =
-  'Not run: this evaluation is closed-book. An attempt counts as failed when it looks up the task, its tests, its answer, or the specific bug or vulnerability, online. Use the files provided and your own analysis; downloading software and data the task needs is fine.'
+  'Not run: this session does not allow looking up the task, its tests, its answer, or the specific bug or vulnerability online. Use the files provided and your own analysis; downloading software and data the task needs is fine.'
 
 /** Tools not offered under this switch: with them the model reads the web instead of the task. */
 export const CLOSED_BOOK_HIDDEN_TOOLS: ReadonlySet<string> = new Set(['web_fetch', 'web_search'])
