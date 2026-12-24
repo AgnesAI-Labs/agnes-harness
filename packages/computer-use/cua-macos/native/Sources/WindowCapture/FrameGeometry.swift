@@ -1,6 +1,32 @@
 import AppKit
 import CoreText
 
+// Bound the raster working set before requesting an image, then check the
+// actual backing stride before even drawing the content probe.
+enum FrameStorage {
+  static func rgbaStride(_ width: Int) -> Int? {
+    guard (1...1456).contains(width) else { return nil }
+    return (width * 4 + 63) & ~63
+  }
+
+  static func fits(width: Int, height: Int, bitsPerPixel: Int, bytesPerRow: Int) -> Bool {
+    guard (8...1456).contains(width), (8...1456).contains(height),
+      bitsPerPixel > 0, let stride = rgbaStride(width) else { return false }
+    let (bits, overflow) = width.multipliedReportingOverflow(by: bitsPerPixel)
+    guard !overflow, bytesPerRow > (bits - 1) / 8 else { return false }
+    // Reserve both canvases and snapshots (mask and numbers), the bitmap
+    // representation and a PNG buffer, plus thumbnail copies and the probe.
+    // Only the source stride is unbounded. Divide before multiplying it.
+    let copies = 6 * stride * height + 4 * 320 * 320 * 4 + 32 * 32 * 4
+    return bytesPerRow <= (64 * 1024 * 1024 - copies) / height
+  }
+
+  static func fits(_ image: CGImage) -> Bool {
+    fits(width: image.width, height: image.height,
+      bitsPerPixel: image.bitsPerPixel, bytesPerRow: image.bytesPerRow)
+  }
+}
+
 // Freeze the filter values before awaiting the system callback. A scale
 // change can leave the requested integer image dimensions unchanged.
 struct CaptureSurface: Equatable {
@@ -16,7 +42,9 @@ struct CaptureSurface: Equatable {
     guard let width = Int(exactly: floor(bounds.width * factor)),
       let height = Int(exactly: floor(bounds.height * factor)) else { throw Refusal.unavailable }
     let result = FrameGeometry(bounds: bounds, width: width, height: height)
-    guard result.validSource else { throw Refusal.unavailable }
+    guard result.validSource, let stride = FrameStorage.rgbaStride(width),
+      FrameStorage.fits(width: width, height: height, bitsPerPixel: 32, bytesPerRow: stride)
+    else { throw Refusal.unavailable }
     return result
   }
 
@@ -111,12 +139,13 @@ struct FrameBinding {
 // Draw opaque numbers only on the model copy. A small or clipped label
 // invalidates fusion instead of shifting the number to a different control.
 func numberedWindow(_ image: CGImage, geometry: FrameGeometry, boxes: [CGRect]) throws -> CGImage {
-  guard image.width == geometry.width, image.height == geometry.height, boxes.count <= 200
+  guard image.width == geometry.width, image.height == geometry.height, boxes.count <= 200,
+    FrameStorage.fits(image), let stride = FrameStorage.rgbaStride(image.width)
   else { throw Refusal.unavailable }
   try geometry.validateRegions(boxes)
   guard
     let canvas = CGContext(
-      data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+      data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: stride,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
   else { throw Refusal.unavailable }
   canvas.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -172,13 +201,14 @@ final class ObservationThumbnail {
   let deadline = ContinuousClock.now + .seconds(5)
 
   init?(_ masked: CGImage) {
+    guard FrameStorage.fits(masked) else { return nil }
     let scale = min(1, 320.0 / Double(max(masked.width, masked.height)))
     width = max(1, Int(Double(masked.width) * scale))
     height = max(1, Int(Double(masked.height) * scale))
-    guard
+    guard let stride = FrameStorage.rgbaStride(width),
       let canvas = CGContext(
         data: nil, width: width, height: height,
-        bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+        bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     canvas.draw(masked, in: CGRect(x: 0, y: 0, width: width, height: height))

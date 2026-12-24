@@ -10,13 +10,17 @@ struct Frame {
   let regions: [CGRect]
   let thumbnail: ObservationThumbnail?
 
+  static func fresh(_ start: ContinuousClock.Instant, now: ContinuousClock.Instant = .now) -> Bool {
+    start <= now && start > now - .seconds(3)
+  }
+
   // The image came from a desktop-independent filter. Recheck its binding
   // at delivery without applying the foreground pointer hit-test policy.
   func checkDelivery(id: CGWindowID?, bounds: CGRect, current: Bool,
     now: ContinuousClock.Instant = .now) throws
   {
     guard window != kCGNullWindowID, window == id, self.bounds == bounds, current,
-      captured <= now, now < captured + .seconds(3) else { throw Refusal.stale }
+      Self.fresh(captured, now: now) else { throw Refusal.stale }
   }
 }
 
@@ -117,7 +121,7 @@ extension WindowRef {
       contentFilter: filter, configuration: config)
     func live() throws {
       try check()
-      guard ContinuousClock.now < start + .seconds(3) else { throw Refusal.stale }
+      guard Frame.fresh(start) else { throw Refusal.stale }
     }
     func revalidate() async throws {
       let after = try await resolve(policy, check: live)
@@ -150,13 +154,13 @@ extension Frame {
     guard originalEdge <= 1456, (1...(4 * 1024 * 1024)).contains(maxBytes) else {
       throw Refusal.forbidden
     }
-    guard window != kCGNullWindowID,
+    guard window != kCGNullWindowID, FrameStorage.fits(image),
       FrameGeometry(bounds: bounds, width: image.width, height: image.height).validSource
     else { throw Refusal.unavailable }
     func validate() throws {
       try Task.checkCancellation()
       try check()
-      guard ContinuousClock.now < start + .seconds(3) else { throw Refusal.stale }
+      guard fresh(start) else { throw Refusal.stale }
     }
 
     // Retry only a byte overflow. Keep the same capture, deadline and AX rectangles.
@@ -193,7 +197,7 @@ extension Frame {
 }
 
 func hasContent(_ image: CGImage) -> Bool {
-  guard
+  guard FrameStorage.fits(image),
     let context = CGContext(
       data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -209,6 +213,7 @@ func hasContent(_ image: CGImage) -> Bool {
 // system capture. Its eventual completion cannot be consumed by another call.
 final class CaptureGate {
   static let shared = CaptureGate()
+  static let limit: Double = 3
   private let slot = DispatchSemaphore(value: 1)
   private final class ResultBox {
     var result: Result<Frame, Error>?
@@ -216,10 +221,18 @@ final class CaptureGate {
   }
 
   func run(
-    timeout: Double = 3.5, check: @escaping () throws -> Void,
+    timeout: Double = CaptureGate.limit, deadline: DispatchTime = .distantFuture,
+    check: @escaping () throws -> Void,
     work: @escaping () async throws -> Frame
   ) throws -> Frame {
-    try check()
+    guard timeout.isFinite, timeout > 0 else { throw Refusal.unavailable }
+    let end = min(deadline, DispatchTime.now() + min(timeout, Self.limit))
+    func validate() throws {
+      try Task.checkCancellation()
+      try check()
+      guard DispatchTime.now() < end else { throw Refusal.unavailable }
+    }
+    try validate()
     guard slot.wait(timeout: .now()) == .success else { throw Refusal.unavailable }
     let box = ResultBox()
     let task = Task.detached { [slot] in
@@ -229,19 +242,18 @@ final class CaptureGate {
       }
       do {
         try Task.checkCancellation()
+        guard DispatchTime.now() < end else { throw Refusal.unavailable }
         box.result = .success(try await work())
       } catch {
         box.result = .failure(error)
       }
     }
     defer { task.cancel() }
-    let end = DispatchTime.now() + timeout
     while box.done.wait(timeout: min(end, .now() + .milliseconds(40))) != .success {
-      try check()
-      guard DispatchTime.now() < end else { throw Refusal.unavailable }
+      try validate()
     }
-    try check()
-    guard DispatchTime.now() < end, let result = box.result else { throw Refusal.unavailable }
+    try validate()
+    guard let result = box.result else { throw Refusal.unavailable }
     return try result.get()
   }
 }
@@ -249,14 +261,18 @@ final class CaptureGate {
 extension WindowRef {
   func captureBlocking(
     maxEdge: Int, policy: CaptureSource, numbered: Bool, thumbnail: Bool,
-    maxBytes: Int = 4 * 1024 * 1024, check: @escaping () throws -> Void
+    maxBytes: Int = 4 * 1024 * 1024, deadline: DispatchTime, check: @escaping () throws -> Void
   ) throws -> Frame {
-    try CaptureGate.shared.run(check: check) {
+    // The worker must observe the same cutoff even if the caller is still
+    // inside a permission check and has not yet cancelled the detached task.
+    let end = min(deadline, DispatchTime.now() + CaptureGate.limit)
+    return try CaptureGate.shared.run(deadline: end, check: check) {
       try await self.capture(
         maxEdge: maxEdge, policy: policy, numbered: numbered, thumbnail: thumbnail, maxBytes: maxBytes
       ) {
         try Task.checkCancellation()
         try check()
+        guard DispatchTime.now() < end else { throw Refusal.unavailable }
       }
     }
   }
@@ -270,10 +286,10 @@ func maskedWindow(_ image: CGImage, bounds: CGRect, reveal: CGRect) throws -> CG
 private func maskedWindow(_ image: CGImage, geometry: FrameGeometry, regions: [CGRect]) throws
   -> CGImage
 {
-  guard !regions.isEmpty,
+  guard !regions.isEmpty, FrameStorage.fits(image), let stride = FrameStorage.rgbaStride(geometry.width),
     let canvas = CGContext(
       data: nil, width: geometry.width, height: geometry.height,
-      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+      bitsPerComponent: 8, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
   else { throw Refusal.forbidden }
   let extent = CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height)

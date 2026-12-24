@@ -29,6 +29,44 @@ final class FrameTests: XCTestCase {
     XCTAssertThrowsError(try encode(bounds, 7, [bounds, bounds]))
     let stretched = CGRect(x: -12, y: 4, width: 64, height: 32)
     XCTAssertThrowsError(try encode(stretched, 7, [stretched]))
+    XCTAssertThrowsError(try Frame.encode(
+      image, window: 7, bounds: bounds, captured: .now + .seconds(1), reveals: [bounds],
+      numbered: false, thumbnail: false, check: {})) { XCTAssertEqual($0 as? Refusal, .stale) }
+  }
+
+  func testPaddedCaptureMustFitAlongsideItsMaskedCopiesBeforeDrawing() throws {
+    func fits(_ row: Int, width: Int = 1024, height: Int = 1024, bits: Int = 32) -> Bool {
+      FrameStorage.fits(width: width, height: height, bitsPerPixel: bits, bytesPerRow: row)
+    }
+    // The 1024-square workspace leaves exactly 39,356 bytes per source row.
+    XCTAssertTrue(fits(39356))
+    XCTAssertFalse(fits(39357))
+    XCTAssertTrue(fits(4096))
+    XCTAssertFalse(fits(4095))
+    XCTAssertFalse(fits(4096, bits: 64))
+    for invalid in [Int.min, -1, 0, Int.max] {
+      XCTAssertFalse(fits(invalid))
+      XCTAssertFalse(fits(4096, width: invalid))
+      XCTAssertFalse(fits(4096, height: invalid))
+      XCTAssertFalse(fits(4096, bits: invalid))
+    }
+    let edge = 1456
+    let bounds = CGRect(x: 0, y: 0, width: edge, height: edge)
+    func image(stride: Int) throws -> CGImage {
+      let bytes = Data(repeating: 255, count: stride * edge)
+      let provider = try XCTUnwrap(CGDataProvider(data: bytes as CFData))
+      return try XCTUnwrap(CGImage(width: edge, height: edge, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    }
+    XCTAssertTrue(hasContent(try image(stride: 6144)))
+    let padded = try image(stride: 12288)
+    XCTAssertEqual(padded.bytesPerRow, 12288)
+    XCTAssertFalse(hasContent(padded))
+    XCTAssertThrowsError(try Frame.encode(
+      padded, window: 7, bounds: bounds, captured: .now, reveals: [bounds],
+      numbered: true, thumbnail: true, check: {})) { XCTAssertEqual($0 as? Refusal, .unavailable) }
   }
 }
 
@@ -186,6 +224,8 @@ extension FrameTests {
     XCTAssertThrowsError(try frame.checkDelivery(id: 7, bounds: bounds, current: true))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: other.bounds, current: true))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: capture([conflict, target])))
+    XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: true,
+      now: frame.captured - .nanoseconds(1)))
     XCTAssertThrowsError(try frame.checkDelivery(id: 6, bounds: bounds, current: true,
       now: frame.captured + .seconds(3)))
     for percent in [10, 50, 90, 100] {
@@ -381,6 +421,31 @@ extension FrameTests {
     // The capture itself can finish on time while the final permission check runs late.
     let ready = Frame(window: 7, bounds: CGRect(x: 0, y: 0, width: 40, height: 40),
       captured: .now, png: Data([1]), width: 40, height: 40, regions: [], thumbnail: nil)
+    let cancelled = expectation(description: "cancelled admission checked")
+    Task.detached {
+      defer { cancelled.fulfill() }
+      withUnsafeCurrentTask { $0?.cancel() }
+      do {
+        _ = try CaptureGate().run(check: {}) {
+          XCTFail("cancelled caller started a detached capture")
+          return ready
+        }
+        XCTFail("cancelled admission returned a frame")
+      } catch { XCTAssertTrue(error is CancellationError) }
+    }
+    wait(for: [cancelled], timeout: 2)
+    XCTAssertThrowsError(try CaptureGate().run(deadline: .now(), check: {}) {
+      XCTFail("an expired frame deadline must override the capture allowance")
+      return ready
+    }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
+    var firstCheck = true
+    XCTAssertThrowsError(try CaptureGate().run(timeout: 0.05, check: {
+      if firstCheck { Thread.sleep(forTimeInterval: 0.06) }
+      firstCheck = false
+    }) {
+      XCTFail("expired preflight started a capture")
+      return ready
+    }) { XCTAssertEqual($0 as? Refusal, .unavailable) }
     var checkingResult = false
     XCTAssertThrowsError(try CaptureGate().run(timeout: 0.1, check: {
       if checkingResult { Thread.sleep(forTimeInterval: 0.12) }

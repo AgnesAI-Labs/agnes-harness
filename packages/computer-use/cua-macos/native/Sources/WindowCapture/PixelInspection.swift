@@ -67,17 +67,25 @@ extension Desktop {
     _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int = 1456,
     kind: PixelBudget.Kind = .screenshot, check: @escaping () throws -> Void
   ) throws -> (Frame, PixelInspection?) {
+    // The initial privacy scan and final checks share the frame's deadline.
+    let deadline = DispatchTime.now() + .seconds(5)
+    func validate() throws {
+      try Task.checkCancellation()
+      try check()
+      guard DispatchTime.now() < deadline else { throw Refusal.unavailable }
+    }
     let access = try PixelAccess(authorizedDesktop: authorizedDesktop, ownedSample: ownedSample)
-    try check()
+    try validate()
     guard CGPreflightScreenCaptureAccess() else { throw Refusal.forbidden }
-    return try pixelBudget.capture(kind, check: check) {
-      try inspectedFrame(identity, nodes: nodes, maxEdge: maxEdge, access: access, check: check)
+    return try pixelBudget.capture(kind, check: validate) {
+      try inspectedFrame(identity, nodes: nodes, maxEdge: maxEdge, access: access,
+        deadline: deadline, check: validate)
     }
   }
 
   private func inspectedFrame(
     _ identity: WindowIdentity, nodes: [ElementState], maxEdge: Int, access: PixelAccess,
-    check: @escaping () throws -> Void
+    deadline: DispatchTime, check: @escaping () throws -> Void
   ) throws -> (Frame, PixelInspection?) {
     let source: CaptureSource
     let inspection: PixelInspection?
@@ -104,14 +112,14 @@ extension Desktop {
     // Both the PNG and the authenticated envelope use Base64 in a 256 KiB frame.
     let frame = try identity.window.captureBlocking(
       maxEdge: maxEdge, policy: source, numbered: false, thumbnail: false,
-      maxBytes: 128 * 1024, check: check)
+      maxBytes: 128 * 1024, deadline: deadline, check: check)
     try identity.check()
     for node in nodes {
       try check()
       try node.validate()
     }
     try check()
-    guard frame.captured + .seconds(3) > .now, frame.bounds == identity.rect,
+    guard Frame.fresh(frame.captured), frame.bounds == identity.rect,
       CGPreflightScreenCaptureAccess() else { throw Refusal.stale }
     return (frame, inspection)
   }
