@@ -3,7 +3,7 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Commit, ComputerUseService, Ready, Review } from '@agnes/cua'
 import { digest } from '@agnes/cua'
 import { snapshotOperation } from '@agnes/cua/protocol'
-import type { Call } from '@agnes/cua-contract'
+import type { Call, LaunchSpec } from '@agnes/cua-contract'
 import type {
   ActionPermitProof,
   ActionReady,
@@ -11,9 +11,11 @@ import type {
   ActionReviewPort,
 } from '@agnes/extension-api/action-review'
 import type { JsonValue } from '@agnes/protocol'
+import { readOptions } from '../read-options.js'
 import type { ViewBinding } from '../service.js'
 
 export interface DesktopAdmissionOptions {
+  target: LaunchSpec
   integrity: string
   generation: string
   instanceId: string
@@ -31,7 +33,7 @@ export interface DesktopAdmissionOptions {
 }
 type Entry = {
   call: Call
-  view: ViewBinding
+  identity: string
   ready: ActionReady
   review: Ready
   input: string
@@ -83,7 +85,7 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
     const entry = reviews.get(id)
     requireCurrent(entry && Date.parse(entry.ready.expiresAt) > Date.now())
     const { call, view } = binding(id)
-    requireCurrent(equal(call, entry.call) && equal(view, entry.view) && options.current(call, entry.review))
+    requireCurrent(entry.identity === digest({ id, call, view }) && options.current(call, entry.review))
     return entry
   }
   return {
@@ -91,8 +93,9 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
     generation,
     instanceId,
     async prepare(id, input, signal) {
+      reviews.delete(id)
       const { call, view } = binding(id)
-      const request = snapshotOperation(input, id.imageInput ? 'vision' : 'text')
+      const request = snapshotOperation(input, id.imageInput ? 'vision' : 'text', readOptions(options.target.platform))
       signal.throwIfAborted()
       const key = call.toolUseId
       const identity = digest({ id, call, view })
@@ -106,6 +109,8 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
       }
       const review = await service.prepare(call, request, signal)
       if (review.kind === 'deny') return review
+      // A delayed review must never sign the caller's newer text or purpose.
+      requireCurrent(operation === digest(input) && identity === digest({ id, call, view }))
       if (review.kind === 'access') {
         signal.throwIfAborted()
         requireCurrent(!pending && !accesses.has(key) && accesses.size < 1024)
@@ -135,10 +140,11 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
               risk: review.subject.risk,
               mode: call.permissionMode,
               approval: review.approval,
+              ...(review.subject.localPreview && { localPreview: true as const }),
               summary: options.summary(call, structuredClone(review)),
             }
           : { ...common, kind: review.kind, operationId: review.operationId }
-      reviews.set(id, { call, view, review, ready, input: digest(input), issued: false })
+      reviews.set(id, { call, identity, review, ready, input: operation, issued: false })
       get(id)
       return structuredClone(ready)
     },
@@ -169,7 +175,8 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
         entry.ready.reviewId === reviewId &&
           equal(await service.recheck(entry.call, reviewId, signal), entry.review),
       )
-      return structuredClone(get(id).ready)
+      requireCurrent(get(id) === entry)
+      return structuredClone(entry.ready)
     },
     commitCheck(id, ready) {
       try {
@@ -178,7 +185,9 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
         return false
       }
     },
-    async issuePermit(id, proof, signal) {
+    async issuePermit(id, supplied, signal) {
+      signal.throwIfAborted()
+      const proof = Object.freeze({ ...supplied })
       const entry = get(id)
       requireCurrent(
         !entry.issued &&
@@ -192,7 +201,7 @@ export function createDesktopAdmission(options: DesktopAdmissionOptions): Action
       )
       entry.issued = true
       const token = await options.issue(entry.call, proof, signal)
-      requireCurrent(token && !signal.aborted && get(id) === entry)
+      requireCurrent(token && !signal.aborted && equal(supplied, proof) && get(id) === entry)
       const { actionId, effectId, operationId, subjectRevision, reviewId, cancelEpoch, intentSeq, attempt } =
         proof
       const commit: Commit = {

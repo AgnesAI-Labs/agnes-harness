@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { actionDescription, actionSchema, validateOperation } from '@agnes/cua/protocol'
 import type { ProfileManagedInit } from '@agnes/extension-api'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
+import { readOptions } from '../read-options.js'
 import { applicationCatalog, type Candidate } from './catalog.js'
 import { writeGuard } from './input.js'
 
@@ -13,6 +14,7 @@ export type BindingOptions = {
   writes: ReturnType<typeof writeGuard>
   catalog?: ReturnType<typeof applicationCatalog>
   candidate?: Candidate
+  selectionCurrent?: () => boolean
   ensureRunning?: boolean
   drained(unknown: boolean): void
 }
@@ -22,6 +24,7 @@ function namespace() {
     local: undefined as Row | undefined,
     writes: writeGuard(),
     catalog: applicationCatalog(),
+    selections: new Map<string, Row>(),
     bindings: new Map<string, Row>(),
     schemaRow: undefined as Row | undefined,
     denied: new Map<string, number>(),
@@ -38,8 +41,10 @@ export function desktopOwners(
   current: () => boolean,
   retire: () => void,
   create: (options: BindingOptions) => Row,
+  platform: 'darwin' | 'win32',
   diagnostics?: { local: boolean; sample: string },
 ): Row {
+  const scope = readOptions(platform)
   const instanceId = randomUUID()
   const owners = new Map<string, ReturnType<typeof namespace>>()
   const calls = new WeakMap<ActionReviewCall, Row>()
@@ -52,13 +57,14 @@ export function desktopOwners(
   function lookup(id: ActionReviewCall) {
     const row = calls.get(id)
     if (!row || !enabled()) throw Error('STALE_REVIEW')
-    return row.review
+    return row
   }
   function forget(owner: ReturnType<typeof namespace>, row: Row) {
     owner.children.delete(row)
     if (owner.local === row) owner.local = undefined
     if (owner.schemaRow === row) owner.schemaRow = undefined
-    for (const [key, item] of owner.bindings) if (item === row) owner.bindings.delete(key)
+    for (const entries of [owner.selections, owner.bindings])
+      for (const [key, item] of entries) if (item === row) entries.delete(key)
     for (const [key, item] of permits) if (item.row === row) permits.delete(key)
   }
   async function close(
@@ -105,14 +111,14 @@ export function desktopOwners(
     instanceId,
     generation,
     integrity,
-    textModelParameters: () => actionSchema('text'),
+    textModelParameters: () => actionSchema('text', scope),
     textModelDescription: () => actionDescription('text'),
     async prepare(id, input, signal, source, report) {
       if (!enabled() || id.generation !== generation || id.name !== 'computer_use')
         return { kind: 'deny', code: 'NOT_CURRENT' }
       if (!source) return { kind: 'deny', code: 'DIRECT_INPUT_REQUIRED' }
       signal.throwIfAborted()
-      const op = validateOperation(input, id.imageInput ? 'vision' : 'text')
+      const op = validateOperation(input, id.imageInput ? 'vision' : 'text', scope)
       const key = JSON.stringify([id.org, id.actor, id.session, id.lane, id.definitionFingerprint])
       const now = performance.now()
       for (const [k, value] of owners) {
@@ -136,7 +142,7 @@ export function desktopOwners(
           : op.method === 'getActionSchema'
             ? owner.schemaRow
             : candidate
-              ? owner.bindings.get(candidate.app)
+              ? owner.selections.get(candidate.app)
               : undefined
       if (!row) {
         if (!summary && !discovery && !candidate) return { kind: 'deny', code: 'STALE_TARGET' }
@@ -152,11 +158,15 @@ export function desktopOwners(
             if (row) forget(owner, row)
           },
           ...(discovery ? { catalog: owner.catalog } : {}),
-          ...(candidate ? { candidate, ensureRunning: !candidate.running } : {}),
+          ...(candidate && {
+            candidate,
+            ensureRunning: !candidate.running,
+            selectionCurrent: () => owner.catalog.resolve(candidate.app)?.binding === candidate.binding,
+          }),
         })
         owner.children.add(row)
         if (useLocal) owner.local = row
-        if (candidate) owner.bindings.set(candidate.app, row)
+        if (candidate) owner.selections.set(candidate.app, row)
         await row.lifecycle.open(lifetime.signal)
       }
       calls.set(id, row)
@@ -201,16 +211,18 @@ export function desktopOwners(
       }
     },
     async present(id, ready, decision, signal) {
-      const review = lookup(id)
+      const { review } = lookup(id)
       if (!review.present) throw Error('UNVERIFIED')
       return review.present(id, ready, decision, signal)
     },
-    recheck: (id, ...args) => lookup(id).recheck(id, ...args),
+    recheck: (id, ...args) => lookup(id).review.recheck(id, ...args),
     commitCheck: (id, ready) => enabled() && !!calls.get(id)?.review.commitCheck(id, ready),
     async issuePermit(id, proof, signal) {
-      const handle = await lookup(id).issuePermit(id, proof, signal)
+      const row = lookup(id)
+      const handle = await row.review.issuePermit(id, proof, signal)
+      if (lookup(id) !== row) throw Error('STALE_REVIEW')
       for (const [k, item] of permits) if (item.expires <= Date.now()) permits.delete(k)
-      permits.set(handle, { row: calls.get(id)!, expires: Date.parse(proof.expiresAt) })
+      permits.set(handle, { row, expires: Date.parse(proof.expiresAt) })
       return handle
     },
     invocation(handle) {
@@ -223,7 +235,7 @@ export function desktopOwners(
       const call = row.review.invocation(handle)
       return {
         async invoke(...args) {
-          const op = validateOperation(args[1])
+          const op = validateOperation(args[1], 'vision', scope)
           try {
             const value = await call.invoke(...args)
             if (enabled() && owner.children.has(row)) {
@@ -239,9 +251,15 @@ export function desktopOwners(
             }
             return value
           } finally {
+            // A selector expires independently of the original app handle.
+            // Keep the bound lease across discovery and new-instance launches.
+            const abandoned =
+              op.method === 'getApp' &&
+              !owner.catalog.resolve(op.params.selector) &&
+              !Array.from(owner.bindings.values()).includes(row)
             if (
               owner.local !== row &&
-              ['listApps', 'findApps', 'getCapabilities', 'launchApp'].includes(op.method)
+              (abandoned || ['listApps', 'findApps', 'getCapabilities'].includes(op.method))
             )
               await close(owner, row)
           }

@@ -6,11 +6,13 @@ import {
   type CuaCapabilities,
   type CuaOperation,
   operationKind,
-  validateOperation,
+  snapshotOperation,
 } from '@agnes/cua/protocol'
 import type { Call, Connection, LaunchSpec } from '@agnes/cua-contract'
 import type { ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
-import { approvedBody, submissionRequest, type writeGuard } from './input.js'
+import { readOptions } from '../read-options.js'
+import type { desktopApproval } from './desktop-approval.js'
+import { submissionRequest, textBody, type writeGuard } from './input.js'
 import { bindService, type Prepared } from './service-binding.js'
 
 type Report = Parameters<ActionReviewPort['prepare']>[4]
@@ -46,6 +48,7 @@ export interface MethodDevice {
   selected?: boolean
   signedLaunch?: boolean
   sample?: SampleReview
+  presentEdit?: ReturnType<typeof desktopApproval>['releasePresenter']
   epoch: number
   revision(): number
   current(): boolean
@@ -76,13 +79,16 @@ export function methodReview(
     sourceSeq: number,
   ) => Promise<MethodDevice>,
   current: () => boolean,
+  platform: LaunchSpec['platform'],
 ): ActionReviewPort & { close(): Promise<void> } {
+  const viewOptions = readOptions(platform)
   let active: Prepared | undefined
   let runtime: ReturnType<typeof bindService> | undefined
   let busy = false
   function live() {
     const r = active
-    check(r)
+    check(r && equal(r.id, r.reviewedId))
+    if (r.decision) check(r.decision.expires > Date.now())
     check(
       current() && r.device.current() && r.device.revision() === r.revision && performance.now() < r.deadline,
     )
@@ -99,7 +105,7 @@ export function methodReview(
     },
     ...identity,
     textModelDescription: () => actionDescription('text'),
-    textModelParameters: () => actionSchema('text'),
+    textModelParameters: () => actionSchema('text', viewOptions),
     async prepare(id, input, signal, source, report) {
       if (
         !current() ||
@@ -109,10 +115,14 @@ export function methodReview(
         !source
       )
         return { kind: 'deny', code: 'NOT_CURRENT' }
+      // A replacement attempt retires the old scope even if rejected locally.
+      active = undefined
       busy = true
       try {
         signal.throwIfAborted()
-        const op = structuredClone(validateOperation(input, id.imageInput ? 'vision' : 'text'))
+        const op = snapshotOperation(input, id.imageInput ? 'vision' : 'text', viewOptions)
+        const reviewedId = { ...id }
+        const seq = source.seq
         const submission =
           submissionRequest(source) &&
           !['listApps', 'findApps', 'listWindows', 'getCapabilities', 'handoff'].includes(op.method)
@@ -125,21 +135,11 @@ export function methodReview(
           (op.method === 'toggleMouse' || op.method === 'sendKeyEvent') && op.params.direction === 'up'
         if (kind === 'write' && !writes.allowed(id.session, source.seq))
           return { kind: 'deny', code: 'VERIFY_REQUIRED' }
-        if (
-          op.method === 'paste' ||
-          op.method === 'typeText' ||
-          (op.method === 'setValue' && typeof op.params.value === 'string')
-        ) {
-          const content = approvedBody(source)
-          if (
-            !content ||
-            content.paste !== (op.method === 'paste') ||
-            content.value !== (op.method === 'setValue' ? op.params.value : op.params.text)
-          )
-            return { kind: 'deny', code: 'NO_DRAFT' }
-        }
-        active = undefined
-        const device = await open(id, op, signal, report, source.seq)
+        const body = textBody(op, source)
+        if (body === false) return { kind: 'deny', code: 'NO_DRAFT' }
+        const request = digest(op)
+        const device = await open(id, op, signal, report, seq)
+        check(device.target.platform === platform)
         const sample = submission && device.mode === 'step' ? device.sample?.prepare(op, source) : undefined
         if (submission && !sample && !(op.method === 'getApp' && device.sample && device.selected))
           return { kind: 'deny', code: 'UNVERIFIED' }
@@ -147,17 +147,32 @@ export function methodReview(
         const revision = device.revision()
         await device.authorize(op, id, signal)
         signal.throwIfAborted()
-        check(current() && device.current() && revision === device.revision())
+        check(current() && device.current() && revision === device.revision() && equal(id, reviewedId))
+        check(seq === source.seq && equal(body, textBody(op, source)) && digest(input) === request)
+        const deadline = performance.now() + 12000
+        const preview =
+          body && (body.fields.source === 'proposal' || device.mode === 'step' || op.method === 'paste')
         active = {
           id,
+          reviewedId,
           op,
           revision,
           device,
           sample,
-          seq: source.seq,
-          scope: digest({ id, op, revision, sourceSeq: source.seq, draft: source.draft?.seq }),
+          seq,
+          scope: digest({
+            id,
+            request,
+            revision,
+            sourceSeq: seq,
+            contentSeq: body?.sourceSeq,
+            identity: device.identity,
+            epoch: device.epoch,
+            deadline,
+          }),
+          ...(preview && { edit: Object.freeze(body.fields) }),
           ordinary: releasing || (op.method === 'getApp' && device.selected === true),
-          deadline: performance.now() + 12000,
+          deadline,
         }
         runtime ??= bindService(identity, device, live, writes)
         check(runtime.device === device)
@@ -171,7 +186,34 @@ export function methodReview(
     },
     async present(id, ready, decision, signal) {
       const r = live()
-      check(id === r.id && equal(ready, r.ready) && r.sample?.present)
+      check(id === r.id && equal(ready, r.ready))
+      if (r.edit) {
+        const fields = r.edit
+        check(ready.kind === 'write' && ready.localPreview && r.device.presentEdit && !r.decision)
+        const present = r.device.presentEdit(
+          r.device.owner,
+          {
+            preview: (_, plan, ticket) => ({ ...ticket, summary: plan.summary, fields }),
+          },
+          bound(),
+          () =>
+            active === r &&
+            current() &&
+            r.device.current() &&
+            r.device.revision() === r.revision &&
+            performance.now() < r.deadline,
+        )
+        const ticket = Object.freeze({ ...decision })
+        check(Number.isSafeInteger(ticket.expires) && ticket.expires <= Date.parse(ready.expiresAt))
+        const clicked = await present(id, ready, ticket, signal)
+        return async () => {
+          if (live() !== r || r.decision || signal.aborted || !(await clicked())) return false
+          if (live() !== r || r.decision || signal.aborted || ticket.expires <= Date.now()) return false
+          r.decision = { id: ticket.id, expires: ticket.expires }
+          return true
+        }
+      }
+      check(r.sample?.present)
       const clicked = await r.sample.present(id, ready, decision, signal)
       return async () => live() === r && (await clicked()) && live() === r
     },
@@ -181,12 +223,13 @@ export function methodReview(
     invocation(token) {
       const invocation = bound().invocation(token)
       return {
-        async invoke(toolUseId, input, signal, stage, turnSignal) {
+        async invoke(toolUseId, input, signal, stage, turnSignal, outputMaxBytes) {
           check(!busy)
           const r = live()
           busy = true
           r.stage = stage
           r.turnSignal = turnSignal
+          r.outputMaxBytes = outputMaxBytes
           try {
             return await invocation.invoke(toolUseId, input, signal, stage, turnSignal)
           } finally {

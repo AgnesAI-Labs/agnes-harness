@@ -27,6 +27,7 @@ export function createDesktopMount(profile: string, platform: DesktopPlatform) {
         () => authority.current(),
         () => rows.delete(key),
         (options) => createRow(platform, profile, authority, key, options),
+        platform.platform,
         platform.diagnostics?.select(),
       )
       rows.set(key, row)
@@ -151,6 +152,7 @@ function createRow(
       return active.methods
     },
     current,
+    platform.platform,
   )
   return {
     review: {

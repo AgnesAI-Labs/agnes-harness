@@ -1,3 +1,4 @@
+import type { CuaOperation } from '@agnes/cua/protocol'
 import type { ActionReviewPort } from '@agnes/extension-api/action-review'
 
 type Input = Parameters<ActionReviewPort['prepare']>[3]
@@ -6,23 +7,40 @@ const secret = /密码|验证码|密钥|口令|password|passcode|secret|token|ap
 // Accept a quoted value or one short word at the end of the instruction. Never derive content
 // from a tool argument, control label, retrieved context or an earlier turn.
 export function approvedBody(input: Input) {
-  if (!input || submissionRequest(input) || secret.test(input.text)) return
+  if (
+    !input ||
+    !Number.isSafeInteger(input.seq) ||
+    input.seq <= 0 ||
+    submissionRequest(input) ||
+    secret.test(input.text)
+  )
+    return
   // A suffix alone also matches negations and examples. Require a standalone
   // instruction, and never substitute an assistant draft for a rejected paste.
   const paste = /^(?:请?粘贴|(?:please\s+)?paste\b)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")[。.]?$/iu.exec(
     input.text.trim(),
   )
   if (!paste && /(?:粘贴|\bpaste\b)\s*[「“"]/iu.test(input.text)) return
-  const m =
-    paste ??
+  const typing =
     /(?:输入|填入|写入|\btype\s+)\s*(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)"|([\p{L}\p{N}]{1,32}))[。.]?\s*$/iu.exec(
       input.text,
     )
+  const m = paste ?? typing
+  if (!paste) {
+    const prefix = typing ? input.text.slice(0, typing.index) : input.text
+    // A negated or malformed instruction cannot be replaced with a draft.
+    if (
+      /(?:输入|填入|写入|\btype\b)\s*[「“"]|(?:不要|禁止|不许|请勿|别|勿|\bnot|\bnever|n['’]t)\s*$/iu.test(
+        prefix,
+      )
+    )
+      return
+  }
   const quoted = m?.slice(1).find(Boolean)
   const draft = input.draft
   const source = quoted
     ? { text: quoted, seq: input.seq }
-    : draft && draft.seq > input.seq
+    : draft && Number.isSafeInteger(draft.seq) && draft.seq > input.seq
       ? draft
       : undefined
   if (!source) return
@@ -35,6 +53,38 @@ export function approvedBody(input: Input) {
   )
     return { value, sourceSeq: source.seq, paste: !!paste }
 }
+
+// A visible proposal supplies bytes for a private preview, never consent.
+// Keep the actual source sequence internal. Explicit text takes precedence.
+export function textBody(op: CuaOperation, input: NonNullable<Input>) {
+  if (
+    op.method !== 'paste' &&
+    op.method !== 'typeText' &&
+    !(op.method === 'setValue' && typeof op.params.value === 'string')
+  )
+    return
+  const body = approvedBody(input)
+  if (
+    !body ||
+    body.paste !== (op.method === 'paste') ||
+    body.value !== (op.method === 'setValue' ? op.params.value : op.params.text)
+  )
+    return false
+  return {
+    sourceSeq: body.sourceSeq,
+    fields: {
+      kind: 'edit' as const,
+      app: op.params.appHandle,
+      window: op.params.windowId ?? null,
+      source: body.sourceSeq === input.seq ? ('user' as const) : ('proposal' as const),
+      action: op.method,
+      format: op.method === 'paste' ? (op.params.format ?? 'text') : 'text',
+      content: body.value,
+    },
+  }
+}
+
+export type TextBody = Exclude<ReturnType<typeof textBody>, false | undefined>
 
 // A negative guard only. Even an incomplete instruction must not turn an
 // assistant draft into ordinary typing when the submit parser refuses it.

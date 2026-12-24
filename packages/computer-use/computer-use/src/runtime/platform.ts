@@ -49,7 +49,15 @@ export interface DesktopPlatform {
 
 type Approval = Pick<
   ReturnType<typeof desktopApproval>,
-  'mode' | 'current' | 'preflight' | 'grantRevision' | 'clipboard' | 'launch' | 'confirm' | 'handoffViewer'
+  | 'mode'
+  | 'current'
+  | 'preflight'
+  | 'grantRevision'
+  | 'clipboard'
+  | 'launch'
+  | 'confirm'
+  | 'handoffViewer'
+  | 'releasePresenter'
 >
 export type SessionHandoffs = HandoffControlStore & Pick<HandoffStore, 'park'> & { close(): void }
 export type DesktopStatus = Parameters<typeof summarizeCapabilities>[1] & { ready: boolean }
@@ -63,7 +71,7 @@ export interface DesktopDevice {
   approval: Approval | undefined
   inspect(): DesktopStatus
   provider(authority: NativeAuthority, onExit: () => void): CuaProvider
-  catalog(query: string | null, signal: AbortSignal): Promise<CatalogEntry[]>
+  catalog(op: CuaOperation<'listApps' | 'findApps'>, signal: AbortSignal): Promise<CatalogEntry[]>
   feedback(channel: NativeChannel): {
     begin(lease: Lease, turn: AbortSignal): Promise<void>
     end(): void

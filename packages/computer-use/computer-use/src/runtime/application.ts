@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { type createWindowTargets, type NativeChannel, readsPixels } from '@agnes/cua'
 import { type CuaCapabilities, type CuaOperation, type CuaResult, operationKind } from '@agnes/cua/protocol'
 import type { Call } from '@agnes/cua-contract'
+import { validateCatalogQuery } from './catalog.js'
 import { historyRecorder, type SessionHistory } from './history.js'
 import type { MethodDevice } from './method-review.js'
 import type { DesktopDevice, SessionScope } from './platform.js'
@@ -52,16 +53,24 @@ export function applicationMethods(context: Application): MethodDevice {
   const { catalog, candidate } = scope.options
   const { approval, target } = device
   const clipboard = () => current() && approval?.clipboard?.() === true
-  const canLaunch = () => !!approval && candidate?.strong === true && current()
+  let launch = approval?.launch
+  function requireLaunch() {
+    if (!launch) throw Error('STALE_TARGET')
+    check(candidate?.strong && current())
+    return launch
+  }
+  function requireSelection() {
+    if (!scope.options.selectionCurrent?.()) throw Error('STALE_TARGET')
+  }
   let stopped = candidate?.running === false
   let selectedHandle: string | undefined
 
-  async function applications(query: string | null, signal: AbortSignal) {
+  async function applications(op: CuaOperation<'listApps' | 'findApps'>, signal: AbortSignal) {
     check(catalog && readable())
-    const rows = await device.catalog(query, signal)
+    const rows = await device.catalog(op, signal)
     signal.throwIfAborted()
     check(readable())
-    return catalog.apps(rows, query)
+    return catalog.apps(rows, op.method === 'findApps' ? op.params.query : null)
   }
 
   function checkCoordinates(op: CuaOperation) {
@@ -83,6 +92,7 @@ export function applicationMethods(context: Application): MethodDevice {
     mode: owner.permissionMode,
     selected: !!candidate,
     signedLaunch: !!approval && !!candidate,
+    ...(approval && candidate && { presentEdit: approval.releasePresenter }),
     epoch: owner.cancelEpoch,
     revision,
     current,
@@ -91,12 +101,15 @@ export function applicationMethods(context: Application): MethodDevice {
       if (op.method === 'getCapabilities') return
       if (op.method === 'listApps' || op.method === 'findApps') {
         check(catalog && readable())
+        if (op.method === 'findApps') validateCatalogQuery(op.params.query)
         return
       }
       check(approval && candidate && channel && readable())
-      if (op.method === 'getApp') check(op.params.selector === candidate.app)
-      else if ('appHandle' in op.params) check(selectedHandle && op.params.appHandle === selectedHandle)
-      if (op.method === 'launchApp') check(canLaunch())
+      if (op.method === 'getApp') {
+        check(op.params.selector === candidate.app)
+        requireSelection()
+      } else if ('appHandle' in op.params) check(selectedHandle && op.params.appHandle === selectedHandle)
+      if (op.method === 'launchApp') requireLaunch()
       if ('windowId' in op.params && op.params.windowId) {
         windows.require(op.params.windowId, op.method)
       } else if (op.method === 'show' || op.method === 'activate') {
@@ -117,8 +130,7 @@ export function applicationMethods(context: Application): MethodDevice {
       checkCoordinates(op)
     },
     async invoke(op, id, operationId, signal, send, stage, turnSignal) {
-      if (op.method === 'listApps') return applications(null, signal)
-      if (op.method === 'findApps') return applications(op.params.query, signal)
+      if (op.method === 'listApps' || op.method === 'findApps') return applications(op, signal)
       check(approval && channel && candidate && readable())
       if (op.method === 'handoff') return context.park(op, id.toolUseId, operationId, signal)
       const grantRevision = revision()
@@ -126,10 +138,12 @@ export function applicationMethods(context: Application): MethodDevice {
         signal.throwIfAborted()
         check(current() && revision() === grantRevision && readable())
       }
+      if (op.method === 'getApp') requireSelection()
       if (op.method === 'launchApp' || (op.method === 'getApp' && stopped)) {
-        check(canLaunch())
+        const requestLaunch = requireLaunch()
+        launch = undefined
         if (
-          !(await approval.launch(
+          !(await requestLaunch(
             createHash('sha256').update(operationId).digest('hex'),
             signal,
             op.method === 'launchApp',
@@ -172,6 +186,7 @@ export function applicationMethods(context: Application): MethodDevice {
         if (recordWrite) await record('before')
         const started = performance.now()
         check(send)
+        if (op.method === 'getApp') requireSelection()
         const commit = windows.begin(op)
         if (write) context.onWrite()
         const result = await send()

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { element, session, signal, window } from './fixtures/mac-windows.js'
 
 it('rechecks the paired Provider after review and before a Desktop write', async () => {
@@ -78,9 +78,203 @@ it.each(['typeText', 'paste', 'setValue'])('requires exact approved content for 
   const text = method === 'paste' ? '请粘贴「hello」' : 'type "hello"'
   const valid = await prepare(method, params, text)
   expect(valid.ready).toMatchObject({ approval: method === 'paste' ? 'human_once' : 'covered' })
+  if (method === 'paste') {
+    const view = await valid.present()
+    expect(view.displayed).toMatchObject({ source: 'user', action: method, content: 'hello' })
+    expect(await view.verify()).toBe(false)
+    view.click()
+    expect(await view.verify()).toBe(true)
+  }
   await expect(valid.run()).resolves.toEqual({ dispatched: true })
   expect(invoke).toHaveBeenCalledOnce()
 })
+it.each(['app', 'step'] as const)(
+  'reviews a new insertion separately after an unsent replacement in %s mode',
+  async (mode) => {
+    const { prepare, invoke, review } = session(mode)
+    const instruction = 'type "hello"'
+    const approval = mode === 'app' ? 'covered' : 'human_once'
+    try {
+      const replacement = await prepare('setValue', { ...element, value: 'hello' }, instruction)
+      expect(replacement.ready).toMatchObject({ kind: 'write', approval })
+      if (mode === 'step') {
+        const view = await replacement.present()
+        expect(view.displayed).toMatchObject({ action: 'setValue', content: 'hello' })
+        view.click()
+        expect(await view.verify()).toBe(true)
+      }
+      invoke.mockResolvedValueOnce({ dispatched: false })
+      await expect(replacement.run()).resolves.toEqual({ dispatched: false })
+      await expect(replacement.issue()).rejects.toThrow()
+      expect(invoke).toHaveBeenCalledOnce()
+
+      const observation = await prepare('getState', window, instruction)
+      invoke.mockResolvedValueOnce({
+        ...window,
+        snapshotId: 'new',
+        tree: 'editor',
+        windows: [],
+        truncated: false,
+      })
+      await expect(observation.run()).resolves.toMatchObject({ snapshotId: 'new' })
+      const insertion = await prepare('typeText', { ...window, text: 'hello' }, instruction)
+      expect(insertion.ready).toMatchObject({ kind: 'write', approval })
+      if (mode === 'step') {
+        const view = await insertion.present()
+        expect(view.displayed).toMatchObject({ action: 'typeText', content: 'hello' })
+        expect(await view.verify()).toBe(false)
+        view.click()
+        expect(await view.verify()).toBe(true)
+      }
+      await expect(insertion.run()).resolves.toEqual({ dispatched: true })
+      expect(invoke.mock.calls.map(([request]) => request)).toEqual([
+        replacement.op,
+        observation.op,
+        insertion.op,
+      ])
+      expect(new Set(invoke.mock.calls.map(([, , operationId]) => operationId)).size).toBe(3)
+    } finally {
+      await review.close()
+    }
+  },
+)
+it('retires the previous content approval even when a changed body is rejected', async () => {
+  const { prepare, invoke, review } = session('app')
+  const previous = await prepare('typeText', { ...window, text: 'original' }, 'type "original"')
+  expect(previous.ready).toMatchObject({ kind: 'write' })
+  const changed = await prepare('typeText', { ...window, text: 'different' }, 'type "original"')
+  expect(changed.ready).toEqual({ kind: 'deny', code: 'NO_DRAFT' })
+  await expect(previous.run()).rejects.toThrow()
+  expect(invoke).not.toHaveBeenCalled()
+  await review.close()
+})
+
+it.each(['app', 'step'] as const)(
+  'does not let visible proposals authorize themselves in %s mode',
+  async (mode) => {
+    const { prepare, invoke, review } = session(mode)
+    const draft = { seq: 6, text: '晨灯\n👩🏿‍🚀 on the quay' }
+    const proposed = await prepare('typeText', { ...window, text: draft.text }, 'write', 5, draft)
+    expect(proposed.ready).toMatchObject({ kind: 'write', approval: 'human_once', localPreview: true })
+    expect(JSON.stringify(proposed.ready)).not.toContain('晨灯')
+    await expect(proposed.issue()).rejects.toThrow('STALE_REVIEW')
+    expect(invoke).not.toHaveBeenCalled()
+    await review.close()
+  },
+)
+
+it('does not outlive the shorter preview deadline after the original click', async () => {
+  const { prepare, invoke, review } = session('step')
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const task = await prepare('typeText', { ...window, text: 'alpha' }, 'type "alpha"')
+    const view = await task.present(Date.now() + 250)
+    view.click()
+    expect(await view.verify()).toBe(true)
+    vi.setSystemTime(Date.now() + 251)
+    await expect(task.run()).rejects.toThrow('STALE_REVIEW')
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+    await review.close()
+  }
+})
+
+it('rejects a draft replaced during device authorization even if its text is unchanged', async () => {
+  const { prepare, invoke, review, device } = session('step')
+  const draft = { seq: 6, text: 'local draft' }
+  device.authorize = async () => {
+    draft.seq++
+  }
+  try {
+    await expect(prepare('typeText', { ...window, text: draft.text }, 'write', 5, draft)).rejects.toThrow(
+      'STALE_REVIEW',
+    )
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    await review.close()
+  }
+})
+
+it.each(['write', 'window', 'decision', 'purpose', 'text', 'revision', 'policy during dispatch'] as const)(
+  'binds a proposal to one witnessed decision, original receiver and purpose (%s)',
+  async (change) => {
+    const { prepare, invoke, review, live, device } = session('app')
+    const draft = { seq: 6, text: '俯瞰\n👩🏿‍🚀 harbour' }
+    const params = { ...window, text: draft.text }
+    const task = await prepare('typeText', params, 'write', 5, draft)
+    const view = await task.present()
+    expect(view.displayed).toMatchObject({
+      source: 'proposal',
+      content: draft.text,
+      action: 'typeText',
+      window: window.windowId,
+    })
+    view.click()
+    expect(await view.verify()).toBe(true)
+    expect(await view.verify()).toBe(false)
+    if (change === 'revision') live.revision++
+    if (change === 'policy during dispatch') {
+      const original = device.invoke
+      device.invoke = async (...args) => {
+        task.call.policyHash = 'changed'
+        return original(...args)
+      }
+    }
+    if (change === 'write') {
+      await expect(task.run()).resolves.toEqual({ dispatched: true })
+      expect(invoke).toHaveBeenCalledOnce()
+      await expect(task.issue()).rejects.toThrow()
+    } else {
+      if (change === 'decision') await expect(task.issue({ decisionId: 'other' })).rejects.toThrow()
+      else
+        await expect(
+          task.run({
+            method: change === 'purpose' ? 'paste' : 'typeText',
+            params: {
+              ...params,
+              ...(change === 'window' && { windowId: 'foreign' }),
+              ...(change === 'text' && { text: 'modified' }),
+            },
+          }),
+        ).rejects.toThrow()
+      expect(invoke).not.toHaveBeenCalled()
+    }
+    await review.close()
+  },
+)
+
+it.each(['before', 'transport', 'after', 'denied'] as const)(
+  'keeps pending writes scoped to the actual send boundary (%s)',
+  async (phase) => {
+    const { prepare, invoke, review, device } = session('app')
+    const original = device.invoke
+    try {
+      const first = await prepare('invoke', element)
+      if (phase === 'transport') invoke.mockRejectedValueOnce(Error('TIMEOUT'))
+      device.invoke = async (...args) => {
+        if (phase === 'denied') throw Error('DENIED')
+        if (phase === 'before') throw Error('TIMEOUT')
+        const response = await original(...args)
+        if (phase === 'after') throw Error('TIMEOUT')
+        return response
+      }
+      await expect(first.run()).rejects.toThrow()
+      device.invoke = original
+      const next = await prepare('invoke', { ...element, snapshotId: 'new' })
+      if (phase === 'before') {
+        expect(invoke).not.toHaveBeenCalled()
+        await expect(next.run()).resolves.toEqual({ dispatched: true })
+      } else {
+        expect(next.ready).toMatchObject({ kind: 'deny', code: 'VERIFY_REQUIRED' })
+      }
+      expect(invoke.mock.calls).toHaveLength(phase === 'denied' ? 0 : 1)
+    } finally {
+      await review.close()
+    }
+  },
+)
+
 it.each(['revision', 'device', 'newer', 'cancel', 'lost'])('invalidates input after %s', async (reason) => {
   const { prepare, live, invoke } = session()
   const action = await prepare('invoke', element)

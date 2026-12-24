@@ -10,6 +10,9 @@ it.each(['粘贴「hello」', 'Please paste "hello".', '请粘贴“hello”。'
 )
 it.each([
   '不要粘贴「hello」',
+  '不要输入「hello」',
+  'do not type "hello"',
+  'type "one" then type "two"',
   'paste text',
   '输入「密码」',
   'type "secret"',
@@ -28,6 +31,9 @@ it('only uses an explicit current instruction or a subsequent visible draft', ()
     value: draft.text,
   })
   expect(approvedBody({ ...input('write'), draft: { ...draft, seq: 5 } })).toBeUndefined()
+  expect(approvedBody({ ...input('write'), draft: { ...draft, seq: Infinity } })).toBeUndefined()
+  expect(approvedBody({ ...input('输入「」'), draft })).toBeUndefined()
+  expect(approvedBody({ ...input('do not type "hello"'), draft })).toBeUndefined()
   expect(approvedBody({ ...input('write'), draft: { ...draft, text: '界'.repeat(1400) } })).toBeUndefined()
   expect(approvedBody({ ...input('打开文本编辑，创建空白文档并输入「你好，世界」'), draft })).toEqual({
     value: '你好，世界',

@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
+import { Check } from '@sinclair/typebox/value'
 import { expect, it, vi } from 'vitest'
 import { createToolDefinition } from '../src/plugin.js'
 import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
@@ -56,7 +57,7 @@ vi.mock('../src/runtime/mac-approval.js', () => ({
 it('rejects a history receipt from another chat in the same profile', async () => {
   const dir = home()
   const owner = syntheticCall
-  const other = { ...owner, session: owner.session + '-other' }
+  const other = { ...owner, session: `${owner.session}-other` }
   const step = {
     toolUseId: 'tool',
     operationId: 'op',
@@ -104,7 +105,8 @@ it('rejects a history receipt from another chat in the same profile', async () =
       () => app,
     )
     try {
-      await store.evidence.record!(p, step, capture, signal)
+      if (!store.evidence.record) throw Error('missing history recorder')
+      await store.evidence.record(p, step, capture, signal)
       const rows = await store.evidence.list(p, 'tool')
       expect.soft(rows.some((x) => x.state === 'available')).toBe(p === owner)
     } finally {
@@ -132,14 +134,17 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   let unavailable = false
   let metadataOnly = true
   let remote = false
+  let token = 'parked'
+  let rotate = false
   const privateFrames: string[] = []
   let clickId = ''
+  const bounds = { x: 0, y: 1, width: 30, height: 40 }
   const windows = [
     {
       windowId: 'w',
       appName: 'Editor',
       title: 'Draft',
-      bounds: { x: 0, y: 1, width: 30, height: 40 },
+      bounds,
       isOnScreen: true,
       onCurrentSpace: null,
     },
@@ -150,23 +155,55 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       expect(install.consumeMethod?.(lease, method)).toBe(true)
       expect(install.consumeMethod?.(lease, method)).toBe(false)
       const op = JSON.parse(method.request)
+      expect(method.stateBytes).toBe(op.method === 'getState' ? 6144 : undefined)
       if (method.destination === 'history') {
         expect(op).toEqual({ method: 'screenshot', params: { appHandle: 'a', windowId: 'w' } })
         privateFrames.push(method.operationId)
       } else seen.push(op)
       if (op.method === 'getApp') return { appHandle: 'a', name: 'Editor', running: true }
-      if (op.method === 'show')
-        return { dispatched: false, windowId: remote ? 'parked' : 'w', foregroundChanged: false }
+      if (op.method === 'show') {
+        if (remote && rotate) token = 'parked-B'
+        return { dispatched: false, windowId: remote ? token : 'w', foregroundChanged: false }
+      }
+      const metadata = () =>
+        windows.map((row) => ({
+          ...row,
+          windowId: token,
+          metadataOnly: true,
+          ...(remote ? { displayedOnSpace: true, onCurrentSpace: false, isOnScreen: false } : {}),
+        }))
       if (op.method === 'listWindows') {
         if (unavailable) throw Error('UNAVAILABLE')
-        return metadataOnly
-          ? windows.map((row) => ({
-              ...row,
-              windowId: 'parked',
-              metadataOnly: true,
-              ...(remote ? { displayedOnSpace: true, onCurrentSpace: false, isOnScreen: false } : {}),
-            }))
-          : windows
+        return metadataOnly ? metadata() : windows
+      }
+      if (op.method === 'getState' && metadataOnly) {
+        expect(op.params.windowId).toBe(token)
+        token = rotate ? 'parked-C' : 'parked-A'
+        return {
+          ...op.params,
+          snapshotId: 'new',
+          tree: '',
+          truncated: true,
+          hasUnreadableElements: true,
+          windows: metadata(),
+        }
+      }
+      if (op.method === 'getState' && ('cursor' in op.params || 'maxElements' in op.params)) {
+        const next = 'cursor' in op.params
+        expect(op.params).toEqual({
+          appHandle: 'a',
+          windowId: 'w',
+          ...(next ? { cursor: 'second' } : { maxElements: 100000, maxDepth: 512 }),
+        })
+        return {
+          appHandle: 'a',
+          windowId: 'w',
+          snapshotId: 'paged',
+          tree: next ? 'second row' : 'first row',
+          windows,
+          truncated: true,
+          ...(next ? {} : { nextCursor: 'second' }),
+        }
       }
       if (op.method === 'getState')
         return { ...op.params, snapshotId: 'new', tree: '', truncated: false, windows: [] }
@@ -178,7 +215,7 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
           data: png().toString('base64'),
           pixelWidth: 1,
           pixelHeight: 1,
-          bounds: windows[0].bounds,
+          bounds,
         }
       if (op.method === 'click') return { dispatched: true }
       throw Error('unexpected operation')
@@ -215,10 +252,16 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     const permit = review.invocation(token)
     expect(() => review.invocation(token)).toThrow('STALE_REVIEW')
     if (revoke) fake.revision++
-    return permit.invoke(call.toolUseId, input, signal, stage)
+    return permit.invoke(call.toolUseId, input, signal, stage, undefined, 6144)
   }
   await lifecycle.open(signal)
   try {
+    expect(
+      Check(review.textModelParameters!(), {
+        method: 'getState',
+        params: { appHandle: 'a', windowId: 'w', cursor: 'next' },
+      }),
+    ).toBe(true)
     expect(await run('getCapabilities', {})).toMatchObject({ platform: 'darwin', browser: false })
     const apps = await run('findApps', { query: 'Editor' })
     if (!Array.isArray(apps) || typeof apps[0] !== 'object' || !apps[0] || !('id' in apps[0]))
@@ -231,12 +274,43 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
     expect(await run('show', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
     expect(await run('getState', { appHandle: 'a', windowId: 'parked' })).toMatchObject({ snapshotId: 'new' })
     remote = true
+    token = 'parked'
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'parked' })
     expect(await run('screenshot', { appHandle: 'a', windowId: 'parked' })).toMatchObject(noWindow)
+    rotate = true
+    token = 'parked-A'
+    expect(await run('show', { appHandle: 'a' })).toEqual({
+      dispatched: false,
+      windowId: 'parked-B',
+      foregroundChanged: false,
+    })
+    const at = (windowId: string) => ({ appHandle: 'a', windowId })
+    expect(await run('getState', at('parked-A'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('screenshot', at('parked-B'))).toMatchObject(noWindow)
+    expect(await run('show', at('parked-B'))).toMatchObject(noWindow)
+    expect(await run('getState', at('parked-B'))).toMatchObject({
+      windowId: 'parked-B',
+      tree: '',
+      truncated: true,
+      hasUnreadableElements: true,
+      windows: [{ windowId: 'parked-C', metadataOnly: true }],
+    })
+    expect(await run('getState', at('parked-B'))).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
+    expect(await run('click', { ...at('parked-C'), x: 1, y: 2 })).toMatchObject(noWindow)
+    expect(await run('screenshot', at('parked-C'))).toMatchObject(noWindow)
     remote = false
     metadataOnly = false
     expect(await run('show', { appHandle: 'a' })).toMatchObject({ dispatched: false, windowId: 'w' })
     const window = { appHandle: 'a', windowId: 'w' }
+    expect(await run('getState', { ...window, maxElements: 100000, maxDepth: 512 })).toMatchObject({
+      snapshotId: 'paged',
+      nextCursor: 'second',
+    })
+    expect(await run('getState', { ...window, cursor: 'second' })).toMatchObject({
+      snapshotId: 'paged',
+      tree: 'second row',
+      truncated: true,
+    })
     expect(await run('getState', window)).toMatchObject({ snapshotId: 'new' })
     expect(await run('getState', { ...window, windowId: 'other' })).toMatchObject({ kind: 'deny' })
     expect(await run('listWindows', { appHandle: 'other' })).toMatchObject({ kind: 'deny' })
@@ -293,6 +367,11 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
       { method: 'show', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'show', params: { appHandle: 'a' } },
+      { method: 'getState', params: at('parked-B') },
+      { method: 'listWindows', params: { appHandle: 'a' } },
+      { method: 'show', params: { appHandle: 'a' } },
+      { method: 'getState', params: { ...window, maxElements: 100000, maxDepth: 512 } },
+      { method: 'getState', params: { ...window, cursor: 'second' } },
       { method: 'getState', params: window },
       { method: 'listWindows', params: { appHandle: 'a' } },
       { method: 'listWindows', params: { appHandle: 'a' } },

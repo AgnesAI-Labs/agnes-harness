@@ -4,7 +4,6 @@ import { createComputerUseService, createRegistry } from '../service.js'
 import { createDesktopAdmission, type DesktopAdmissionOptions } from './admission.js'
 
 export interface DesktopExecution extends Omit<DesktopAdmissionOptions, 'service'> {
-  target: LaunchSpec
   provider: Provider
   ports: RuntimePorts
   overlay?: Overlay

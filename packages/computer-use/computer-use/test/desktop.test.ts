@@ -1,11 +1,28 @@
 import { createRuntime } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { checkToolDef, type ProfileManagedInit, type ToolDef } from '@agnes/extension-api'
-import { expect, it } from 'vitest'
+import { Check } from '@sinclair/typebox/value'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { createToolDefinition, main } from '../src/plugin.js'
 import { createDesktopGrants, createDesktopHandoffs } from '../src/runtime/index.js'
 
 import { metadata, setup } from './fixtures/desktop.js'
+
+it.each(['darwin', 'win32', 'linux'])('scopes registered read options to %s', (platform) => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: platform } }))
+  onTestFinished(() => vi.unstubAllGlobals())
+  const tools: ToolDef[] = []
+  main.apply({
+    tools: { register: (tool: ToolDef) => tools.push(tool) },
+    profileRuntime: { register: () => ({}) },
+  } as never)
+  const tool = tools[0]!
+  for (const params of [{ cursor: 'next' }, { maxElements: 100000, maxDepth: 512 }]) {
+    const op = { method: 'getState', params: { appHandle: 'a', windowId: 'w', ...params } }
+    expect(Check(tool.parameters, op)).toBe(platform === 'darwin')
+    expect(Check(tool.modelParameters!, op)).toBe(platform === 'darwin')
+  }
+})
 
 it('registers one ordinary tool and one managed resource, with no ambient input authority', async () => {
   const names: string[] = []
@@ -65,7 +82,8 @@ it('binds a verified Windows provider to the Windows runtime and keeps Linux out
   const target = probe.peer.spec
   expect(() => setup({ provider, target: { ...target, platform: 'linux' } })).toThrow('UNSUPPORTED_PLATFORM')
   const { assembly, origin, id } = setup({ provider, ports, target })
-  const mounted = assembly.nativeAction(origin)!
+  const mounted = assembly.nativeAction(origin)
+  if (!mounted) throw Error('Missing native action')
   const signal = AbortSignal.timeout(3000)
   await mounted.lifecycle.open(signal)
   try {
@@ -96,7 +114,9 @@ it('allows a fresh open after a failed connection and closes only the live sessi
       },
     },
   })
-  const { lifecycle } = assembly.nativeAction(origin)!
+  const mounted = assembly.nativeAction(origin)
+  if (!mounted) throw Error('Missing native action')
+  const { lifecycle } = mounted
   const signal = AbortSignal.timeout(3000)
   await expect(lifecycle.open(signal)).rejects.toThrow('NO_DEVICE')
   unavailable = false
@@ -113,6 +133,47 @@ it('refuses to open a native provider without verified legacy drain and explicit
     'NATIVE_UNAVAILABLE',
   )
 })
+it.each(['body', 'purpose', 'policy', 'decision', 'authorization'] as const)(
+  'rejects a changed %s while reviewing or issuing a text permit',
+  async (change) => {
+    const { origin, assembly, state, id } = setup()
+    const native = assembly.nativeAction(origin)
+    if (!native) throw Error('Missing native action')
+    const { review, lifecycle } = native
+    const signal = new AbortController().signal
+    await lifecycle.open(signal)
+    try {
+      const input = { method: 'typeText', params: { appHandle: 'app', windowId: 'window', text: 'draft' } }
+      const pending = review.prepare(id, input, signal)
+      if (change === 'body' || change === 'purpose') {
+        if (change === 'body') input.params.text = 'changed'
+        else input.method = 'paste'
+        await expect(pending).rejects.toThrow('STALE_REVIEW')
+      } else {
+        const ready = await pending
+        if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+        const proof = {
+          ...ready,
+          generation: id.generation,
+          attempt: 1 as const,
+          intentSeq: '1',
+          effectId: 'effect',
+          authorizationId: 'grant',
+          decisionId: 'human',
+        }
+        if (change === 'policy') id.policyHash = 'other'
+        const issuing = review.issuePermit(id, proof, signal)
+        if (change === 'decision') proof.decisionId = 'other'
+        if (change === 'authorization') proof.authorizationId = 'other'
+        await expect(issuing).rejects.toThrow('STALE_REVIEW')
+        await expect(review.issuePermit(id, proof, signal)).rejects.toThrow('STALE_REVIEW')
+      }
+      expect(state.operations).toEqual([])
+    } finally {
+      await lifecycle.close('exit')
+    }
+  },
+)
 it.each(['success', 'replaced', 'changed args', 'read', 'policy narrowed', 'old host resumed'])(
   'checks the full managed tool path for %s',
   async (scenario) => {
@@ -188,8 +249,7 @@ it.each(['persistent', 'session'] as const)(
     }
     const grants = createDesktopGrants(store, authority)
     const { ports, helper, state, clock } = syntheticDesktop()
-    ports.readGrant = grants.readGrant
-    const service = createRuntime(ports, helper, undefined, clock.now)
+    const service = createRuntime({ ...ports, readGrant: grants.readGrant }, helper, undefined, clock.now)
     const input = { method: 'getState', params: { appHandle: 'app', windowId: 'window' } } as const
     const card = await service.prepare(call, input, signal)
     if (card.kind !== 'access') throw new Error(card.kind)
@@ -232,6 +292,11 @@ it.each(['race', 'expire', 'pause', 'cancel'] as const)(
     const store = metadata()
     const { ports, helper, clock } = syntheticDesktop()
     let now = Date.now()
+    // Issue and resolve the handoff on the same wall clock even on a slow test worker.
+    const wallClock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    onTestFinished(() => {
+      wallClock.mockRestore()
+    })
     const signal = new AbortController().signal
     Object.assign(
       ports,
@@ -301,10 +366,57 @@ it('pins the app approval to the initial operation across independent prepare ca
   }
 })
 
+it('installs cleanup before checking the release and does not revive a failed profile', async () => {
+  let start!: (init: ProfileManagedInit) => Promise<unknown>
+  let shutdown!: Parameters<ProfileManagedInit['onShutdown']>[0]
+  const events: string[] = []
+  main.apply({
+    profileRuntime: {
+      register(def: { start: typeof start }) {
+        start = def.start
+      },
+    },
+    tools: { register: vi.fn() },
+  } as never)
+  const init = {
+    signal: new AbortController().signal,
+    onShutdown(handler: typeof shutdown) {
+      events.push('hook')
+      shutdown = handler
+    },
+    assertCurrent() {
+      events.push('current')
+    },
+    ready() {
+      events.push('ready')
+    },
+    get nativeActionLifecycle() {
+      events.push('release')
+      return {
+        async open() {
+          events.push('open')
+          throw Error('failed')
+        },
+        async close() {
+          events.push('close')
+          return { state: 'settled' }
+        },
+      }
+    },
+  } as unknown as ProfileManagedInit
+  await expect(start(init)).rejects.toThrow('failed')
+  await shutdown('exit')
+  expect(events).toEqual(['hook', 'release', 'current', 'open', 'close'])
+})
+
 it('uses only the current profile service and a live one-shot invocation', async () => {
   let tool!: ToolDef
   type Resource = { status(): unknown }
-  let start!: (init: ProfileManagedInit) => Promise<Resource>
+  type Init = Pick<
+    ProfileManagedInit,
+    'signal' | 'assertCurrent' | 'ready' | 'onShutdown' | 'nativeActionLifecycle'
+  >
+  let start!: (init: Init) => Promise<Resource>
   let current: Resource | undefined
   let shutdown!: Parameters<ProfileManagedInit['onShutdown']>[0]
   let closes = 0
@@ -350,7 +462,7 @@ it('uses only the current profile service and a live one-shot invocation', async
         return { state: 'settled' as const }
       },
     },
-  } as ProfileManagedInit
+  } satisfies Init
   let dispatched = 0
   const invoke = () =>
     tool.execute({ method: 'listApps', params: {} }, {
@@ -373,13 +485,27 @@ it('uses only the current profile service and a live one-shot invocation', async
   await shutdown('exit')
   expect(closes).toBe(1)
   expect(dispatched).toBe(1)
-  await expect(start({ ...init, nativeActionLifecycle: undefined } as ProfileManagedInit)).rejects.toThrow(
-    'NATIVE_LIFECYCLE_REQUIRED',
-  )
+  const { nativeActionLifecycle: _lifecycle, ...withoutLifecycle } = init
+  await expect(start(withoutLifecycle)).rejects.toThrow('NATIVE_LIFECYCLE_REQUIRED')
   current = await start(init)
   await invoke()
   expect(dispatched).toBe(2)
+  const pending = Promise.withResolvers<never[]>()
+  const entered = Promise.withResolvers<void>()
+  const late = tool.execute({ method: 'listApps', params: {} }, {
+    session: { toolUseId: 'late' },
+    signal: new AbortController().signal,
+    nativeActionInvocation: {
+      invoke() {
+        entered.resolve()
+        return pending.promise
+      },
+    },
+  } as never)
+  await entered.promise
   controller.abort()
+  pending.resolve([])
+  await expect(late).rejects.toMatchObject({ name: 'AbortError' })
   await expect(invoke()).rejects.toThrow()
   await shutdown('exit')
   expect(closes).toBe(2)

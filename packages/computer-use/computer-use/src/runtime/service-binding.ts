@@ -5,16 +5,19 @@ import type { CuaOperation } from '@agnes/cua/protocol'
 import type { Call, Connection, Provider } from '@agnes/cua-contract'
 import type { ActionReady, ActionReviewCall, ActionReviewPort } from '@agnes/extension-api/action-review'
 import { createDesktopExecution, desktopBackend } from './execution.js'
-import type { writeGuard } from './input.js'
+import type { TextBody, writeGuard } from './input.js'
 import type { MethodDevice, SampleReview } from './method-review.js'
 
 type Identity = Pick<ActionReviewPort, 'instanceId' | 'generation' | 'integrity'>
 export interface Prepared {
   device: MethodDevice
   id: ActionReviewCall
+  reviewedId: ActionReviewCall
   op: CuaOperation
   seq: number
   scope: string
+  edit?: TextBody['fields']
+  decision?: { id: string; expires: number }
   ordinary: boolean
   revision: number
   deadline: number
@@ -23,7 +26,9 @@ export interface Prepared {
   permit?: string
   stage?: Parameters<MethodDevice['invoke']>[5]
   turnSignal?: AbortSignal | undefined
+  outputMaxBytes?: number | undefined
   submitted?: string
+  finishWrite?: () => void
 }
 
 function check(ok: unknown): asserts ok {
@@ -41,6 +46,7 @@ function discoveryOnly(): Connection {
 function summary(r: Prepared, revision: string) {
   const { op, device } = r
   if (r.sample?.present) return r.sample.summary(revision)
+  if (r.edit) return `Computer Use · 本机核对正文 · ${revision}`
   return [
     device.label,
     op.method,
@@ -136,7 +142,11 @@ export function bindService(
       const common = { targetDigest: targetDigest(r), scopeDigest: r.scope, effects: [op.method] }
       const subject: Subject = r.sample?.present
         ? { ...common, risk: 'outward', evidence: r.sample.evidence }
-        : { ...common, risk: r.ordinary ? 'ordinary' : 'critical' }
+        : {
+            ...common,
+            risk: r.ordinary ? 'ordinary' : 'critical',
+            ...(r.edit && { localPreview: true as const }),
+          }
       return { kind: 'matched', subject }
     },
     async verifyCommit(call, proof) {
@@ -160,20 +170,48 @@ export function bindService(
     },
     async around(call, op, operationId, signal, send) {
       const r = state(call, op)
-      let finish: (() => void) | undefined
       if (r.ready?.kind === 'write') {
         check(writes.prepare(call.session, r.seq, call.toolUseId))
-        finish = writes.begin(call.toolUseId)
+        r.finishWrite = writes.begin(call.toolUseId)
       }
       if (r.sample) {
         await r.sample.invoke(() => send('sample'))
         if (r.sample.present) r.submitted = operationId
       } else {
-        await device.invoke(op, r.id, operationId, signal, send, r.stage, r.turnSignal)
+        const dispatch =
+          target.platform === 'darwin' && op.method === 'getState'
+            ? () => send(undefined, r.outputMaxBytes)
+            : send
+        await device.invoke(op, r.id, operationId, signal, dispatch, r.stage, r.turnSignal)
       }
       signal.throwIfAborted()
       state(call, op)
-      if (!r.sample?.approve) finish?.()
+    },
+    recordReceipt(call, receipt, failure) {
+      const r = state(call)
+      check(r.ready?.operationId === receipt.operationId && receipt.epoch === call.cancelEpoch)
+      check(connection?.peer?.connection === receipt.connection)
+      if (r.sample?.approve || receipt.cleanup !== 'clear') return
+      // A fresh review may follow an unsent technical failure. An error
+      // string alone cannot release the guard on an attempted write.
+      if (
+        failure &&
+        !(
+          receipt.dispatch === 'not_sent' &&
+          receipt.effect === 'not_attempted' &&
+          [
+            'TIMEOUT',
+            'USER_BUSY',
+            'DESKTOP_QUEUE_TIMEOUT',
+            'UNSUPPORTED',
+            'STALE_TARGET',
+            'WINDOW_NOT_EXPOSED',
+          ].includes(failure)
+        )
+      )
+        return
+      r.finishWrite?.()
+      delete r.finishWrite
     },
     async verifySubmission(call, evidence, operationId) {
       const r = state(call)
@@ -212,6 +250,7 @@ export function bindService(
     summary: (call, ready) => summary(state(call), ready.subjectRevision),
     async issue(call, proof, signal) {
       const r = state(call)
+      if (r.edit) check(r.decision && r.decision.id === proof.decisionId)
       if (r.sample?.approve) await r.sample.approve(proof.decisionId, signal)
       check(state(call) === r && !r.permit)
       r.permit = randomUUID()

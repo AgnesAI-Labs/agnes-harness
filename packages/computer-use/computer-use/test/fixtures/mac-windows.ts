@@ -47,11 +47,38 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
     writeGuard(),
     async () => device,
     () => live.current,
+    device.target.platform,
   )
-  const prepare = async (method: string, params: Record<string, JsonValue>, text = 'inspect', seq = 1) => {
+  const prepare = async (
+    method: string,
+    params: Record<string, JsonValue>,
+    text = 'inspect',
+    seq = 1,
+    draft?: { seq: number; text: string },
+  ) => {
     const call = { ...id, toolUseId: randomUUID(), imageInput: true }
     const op = { method, params }
-    const ready = await review.prepare(call, op, signal, { seq, text })
+    const ready = await review.prepare(call, op, signal, { seq, text, ...(draft && { draft }) })
+    const decisionId = randomUUID()
+    const present = async (expires?: number) => {
+      if (ready.kind !== 'write' || !ready.localPreview || !review.present) throw Error('not a local review')
+      const ticket = { id: decisionId, revision: 1, expires: expires ?? Date.parse(ready.expiresAt) }
+      let clicked = false
+      let displayed: unknown
+      device.presentEdit = (owner, outbox, port, current) => async (id, plan, decision) => {
+        if (plan.kind !== 'write' || !port.commitCheck(id, plan)) throw Error('STALE_REVIEW')
+        displayed = outbox.preview(owner, plan, decision).fields
+        return async () => clicked && current()
+      }
+      const verify = await review.present(call, ready, ticket, signal)
+      return {
+        displayed,
+        verify,
+        click() {
+          clicked = true
+        },
+      }
+    }
     const issue = (change: object = {}) => {
       if (!('reviewId' in ready)) throw Error('not approved')
       return review.issuePermit(
@@ -63,7 +90,7 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
           authorizationId: randomUUID(),
           effectId: randomUUID(),
           intentSeq: '1',
-          decisionId: randomUUID(),
+          decisionId,
           ...change,
         },
         signal,
@@ -73,7 +100,7 @@ export function session(mode: 'step' | 'app' = 'step', profile?: Parameters<type
       const token = await issue()
       return review.invocation(token).invoke(call.toolUseId, input, abort)
     }
-    return { call, op, ready, issue, run }
+    return { call, op, ready, issue, run, present }
   }
   return { live, device, review, prepare, invoke, probe }
 }

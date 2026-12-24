@@ -14,7 +14,6 @@ import { desktopBackend } from './execution.js'
 import { handoffReferences, parkSession, waitForExit } from './handoff-control.js'
 import { type SessionHistory, samePrincipal } from './history.js'
 import type {
-  DesktopDevice,
   DesktopPlatform,
   DesktopSession,
   DesktopStatus,
@@ -93,7 +92,12 @@ export async function connectDesktop(
     }
 
     const references = handoffReferences()
-    const windows = createWindowTargets(references.remember)
+    const windows = createWindowTargets(
+      references.remember,
+      target.platform === 'darwin'
+        ? { platform: target.platform, statePages: capabilities.features.includes('statePages') }
+        : undefined,
+    )
     const vision = createVision(approval, current, readable, revision)
     const parked = new AbortController()
     let parking: ReturnType<typeof parkSession> | undefined
@@ -113,6 +117,7 @@ export async function connectDesktop(
 
     if (candidate) {
       if (!approval) throw Error('DESKTOP_UNAVAILABLE')
+      if (!options.selectionCurrent?.()) throw Error('STALE_TARGET')
       // Refuse an ineligible desktop before prompting the user or opening a native lease.
       if (!ready(device.inspect())) throw Error('DEVICE_UNAVAILABLE')
       await approval.preflight(signal, async () => {
@@ -120,7 +125,7 @@ export async function connectDesktop(
       })
       await scope.report?.('verifying', candidate.name, !candidate.running && ensureRunning)
       signal.throwIfAborted()
-      if (!scope.current()) throw Error('STALE_TARGET')
+      if (!scope.current() || !options.selectionCurrent()) throw Error('STALE_TARGET')
       channel = await openNativeChannel(
         {
           owner,
