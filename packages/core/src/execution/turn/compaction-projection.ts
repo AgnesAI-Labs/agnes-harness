@@ -17,7 +17,6 @@ import {
   HOOK_CONTEXT_PREFIX,
   remintRequestWithMaxTokens,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { renderDurableSections } from '../../request/durable-context.js'
 import { wrapNoteData } from '../../request/envelope.js'
@@ -355,10 +354,10 @@ export async function freezePrimary(
     ...(memoryRevision === undefined ? {} : { memoryRevision }),
     ...(s.d.systemPrompt ? { systemPrompt: s.d.systemPrompt } : {}),
     ...(media?.requestMedia ? { media: media.requestMedia, mediaSessionKey: s.key } : {}),
-    ...(time ? { requestNotes: [{ prefix: TURN_TIME_PREFIX, text: time }] } : {}),
     notes: [
       { prefix: HOOK_CONTEXT_PREFIX, text: prefix.additionalContext, dedup: { kind: 'latest' } },
       ...(progress ? [progress] : []),
+      time,
       ...(preloaded
         ? [
             {

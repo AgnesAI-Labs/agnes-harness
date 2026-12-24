@@ -3752,6 +3752,36 @@ it('counts the session-rules note in the adopted threshold projection', async ()
   expect(await log.scan({ type: 'x/core/session-rules', limit: 2 })).toHaveLength(1)
 })
 
+it('counts the measured time of a last-minute request in the adopted threshold projection', async () => {
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  try {
+    const { s, turn, requests, log } = await isolatedSummary({ previousInput: 3900, repeats: 1100 })
+    await turn('请检查这份记录。')
+    s.preset.compaction.reserveTokens = 512
+    s.preset.model.contextWindow = { primary: 4096 }
+    await s.enqueue('next-turn', {
+      actor,
+      content: [{ type: 'text', text: '请继续检查。' }],
+      timeLimitMs: 100_000,
+    })
+    // The turn has used 95 s of its 100 s when it assembles its first request.
+    await s.acceptInput()
+    now += 95_000
+    const outcome = await s.run({ until: 'turn-end', signal })
+    expect(outcome.reason, JSON.stringify(outcome)).toBe('completed')
+    expect(requests.map((r) => r.kind)).toEqual(['inference', 'summary', 'inference'])
+    const wire = requests.at(-1)!
+    expect(JSON.stringify(wire.messages.at(-1))).toContain('[turn time]')
+    const [row] = await log.scan({ type: 'x/core/context-summary', limit: 2 })
+    expect(row!.data).toMatchObject({
+      primaryProjection: { wireStamp: projectionStamp(wire), input: offlineCount(wire) },
+    })
+  } finally {
+    vi.restoreAllMocks()
+  }
+})
+
 it('settles the structured compaction intent when Stop interrupts the rules checkpoint', async () => {
   const { s, turn, requests, log } = await isolatedSummary({
     receiptSpool: true,

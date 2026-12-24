@@ -307,9 +307,12 @@ const nodeSource = (node: UINode): string => {
   return node.kind
 }
 
-/** «[runtime context] {json}» reads as its label and the facts a person would look for. */
+/**
+ * «[runtime context] {json}» reads as its label and the facts a person would look for. The label may
+ * stand inside the frame that marks a note as harness context.
+ */
 export function contextLine(text: string): { label: string; detail: string } {
-  const match = /^\[([^\]]+)\]\s*([\s\S]*)$/.exec(text.trim())
+  const match = /^(?:<system-reminder>\n[^\n]*\n)?\[([^\]]+)\]\s*([\s\S]*)$/.exec(text.trim())
   if (!match) return { label: traceText('trace.badge.context'), detail: '' }
   const name = match[1] ?? ''
   const rest = match[2] ?? ''

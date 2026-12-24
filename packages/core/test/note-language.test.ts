@@ -158,7 +158,7 @@ describe('Core notes keep the model in the language of the task', () => {
             const live = /^\[live context [a-f0-9]{64}\]\n(core:[^\n]+)\n/.exec(block.text)
             const kind = live?.[1] ?? /^\[(progress check)\]\n/.exec(block.text)?.[1]
             if (kind) notes.set(block.text, kind)
-            // The request-only measured time is framed as harness context, with the line inside it.
+            // The measured time is framed as harness context, with the line inside it.
             if (block.text.startsWith(`${REQUEST_NOTE_OPEN}[turn time]\n`)) {
               expect(block.text.endsWith(REQUEST_NOTE_CLOSE)).toBe(true)
               notes.set(block.text.slice(0, -REQUEST_NOTE_CLOSE.length), 'turn time')
@@ -171,13 +171,8 @@ describe('Core notes keep the model in the language of the task', () => {
       for (const text of notes.keys()) expect(text.endsWith(ending), text).toBe(true)
       const unattended = [...notes].find(([, kind]) => kind === 'core:unattended-run')?.[0]
       expect(unattended?.endsWith(`\n${unattendedNote(language)}`)).toBe(true)
-      // Every request that carries a request-only note frames it as harness context, never bare.
-      const framed = provider.requests.filter((request) => (request.requestOnlyMessages ?? 0) > 0)
-      expect(framed.length).toBeGreaterThan(0)
-      for (const request of framed) {
-        const last = request.messages.at(-1)?.content[0]
-        expect(last?.type === 'text' && last.text.startsWith(REQUEST_NOTE_OPEN)).toBe(true)
-      }
+      // An unattended timed turn sends no note that the ledger lacks.
+      for (const request of provider.requests) expect(request.requestOnlyMessages).toBeUndefined()
     },
   )
   // FrontierHarness bench build: fh-lean states the unattended rules in its own prompt, and this
@@ -204,11 +199,10 @@ describe('Core notes keep the model in the language of the task', () => {
     )
     expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(sent)
   })
-  // FrontierHarness bench build: the per-request measured time is never written, so each request
-  // breaks the cached prefix at the previous one's note. Core already holds it back until the
-  // low-time window; fh-lean drops it there too and keeps the threshold notices, which are written
-  // once and re-sent only when they change. A 30 s limit with 10 s per step puts only the third
-  // request inside the window (10 s left, at most half the limit).
+  // FrontierHarness bench build: Core holds the measured time back until the low-time window;
+  // fh-lean drops it there too and keeps the threshold notices, which are written once and re-sent
+  // only when they change. A 30 s limit with 10 s per step puts only the third request inside the
+  // window (10 s left, at most half the limit).
   it.each([
     [[], true],
     [['no-turn-time-note' as const], false],

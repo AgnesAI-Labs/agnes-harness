@@ -77,7 +77,6 @@ import {
   remintRequestWithMaxTokens,
   requestMemoryRevision,
   SKILL_LOADED_PREFIX,
-  TURN_TIME_PREFIX,
 } from '../../request/derive.js'
 import { durableContextSections } from '../../request/durable-context.js'
 import {
@@ -666,6 +665,7 @@ export async function prepareInferenceRequest(
       ...(assembly ? [assembly.freshness] : []),
       { prefix: HOOK_CONTEXT_PREFIX, text: additionalContext, dedup: { kind: 'latest' } },
       ...(progressCheck ? [progressCheck] : []),
+      ...(turnTime ? [turnTime] : []),
       ...(preloaded
         ? [
             {
@@ -679,11 +679,7 @@ export async function prepareInferenceRequest(
     ],
     ...(requestMedia ? { media: requestMedia, mediaSessionKey: s.key } : {}),
     ...(auxiliaryVision ? { auxiliaryVision } : {}),
-    requestNotes: [
-      ...(turnTime ? [{ prefix: TURN_TIME_PREFIX, text: turnTime }] : []),
-      ...(planNote ? [planNote] : []),
-      ...(location ? [location] : []),
-    ],
+    requestNotes: [...(planNote ? [planNote] : []), ...(location ? [location] : [])],
     ...(tailNote ? { tailNote } : {}),
   }
   let out = deriveModelRequest(input, options.messages ? undefined : ctx)

@@ -4,7 +4,7 @@ import type { PromptSection } from './contribute.js'
 
 /** Reserved family of trusted, durable notes; identity is independent of the current text. */
 export const LIVE_CONTEXT_PREFIX = '[live context '
-const CLEARED = 'This context item no longer applies.'
+export const CLEARED = 'This context item no longer applies.'
 
 function notePrefix(section: Pick<PromptSection, 'source' | 'id'>) {
   return `${LIVE_CONTEXT_PREFIX}${sha256Hex(canonicalJson([section.source, section.id]))}]\n`

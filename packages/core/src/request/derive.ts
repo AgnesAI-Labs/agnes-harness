@@ -126,18 +126,20 @@ export type DeriveInput = {
    * Tail notes, persisted with the request and deduplicated against visible history. `text` is the
    * harness's own words and is trusted. `data`, allowed only on a task-experience note, is text from
    * outside the harness: it becomes a second block on a row written `untrusted`, and is enveloped
-   * under an id that does not depend on the row's sequence number (see `wrapNoteData`).
+   * under an id that does not depend on the row's sequence number (see `wrapNoteData`). `cleared` is
+   * what an empty `text` writes while history still shows an earlier note, `(none)` by default.
    */
   notes?: ReadonlyArray<{
     prefix: string
     text: string
+    cleared?: string
     data?: string
     dedup: { kind: 'latest' } | { kind: 'present'; key: string }
   }>
   /**
-   * Trusted Core notes for this request only, such as a timed turn's measured time: sent after every
-   * message that is written with the request and never written themselves, so a figure that changes
-   * at each request never accumulates in history. The request counts them in `requestOnlyMessages`.
+   * Trusted Core notes for this request only, such as the plan-mode reminder: sent after every
+   * message that is written with the request and never written themselves, so they never accumulate
+   * in history. The request counts them in `requestOnlyMessages`.
    * Each label is framed as harness context. Optional data travels in its own untrusted envelope.
    */
   requestNotes?: ReadonlyArray<{ prefix: string; text: string; quotedData?: string }>
@@ -390,19 +392,18 @@ const RUNTIME_CONTEXT_PREFIX = '[runtime context]\n'
 /** The first lines of the two per-request notes the default request path hands in through `notes`. */
 export const HOOK_CONTEXT_PREFIX = '[hook context]\n'
 export const SKILL_LOADED_PREFIX = '[skill loaded]\n'
+/** The label of the note stating a time-limited turn's measured time (see `turn-limits.ts`). */
+const TURN_TIME_PREFIX = '[turn time]\n'
 /**
- * The first line of the request-only note stating a time-limited turn's measured time (see
- * `turn-limits.ts`). Never written; reserved so no committed note can pass for one.
- */
-export const TURN_TIME_PREFIX = '[turn time]\n'
-/**
- * How a request-only note is framed. It is the request's newest user-role message, so a bare note
- * read as the user's latest turn: the model answered it, and named its language from it. Framed the
- * way mainstream harnesses frame runtime reminders, it reads as harness context the user did not
- * write. Request-only notes are never written, so the framing never reaches history.
+ * How a request-only note and the measured time are framed. Such a note is the request's newest
+ * user-role message, so a bare one read as the user's latest turn: the model answered it, and named
+ * its language from it. Framed the way mainstream harnesses frame runtime reminders, it reads as
+ * harness context the user did not write.
  */
 export const REQUEST_NOTE_OPEN = '<system-reminder>\nHarness runtime note, not a message from the user.\n'
 export const REQUEST_NOTE_CLOSE = '\n</system-reminder>'
+/** What the measured-time note begins with, frame included: it is written exactly as it is sent. */
+export const TURN_TIME_NOTE_PREFIX = `${REQUEST_NOTE_OPEN}${TURN_TIME_PREFIX}`
 /** The first line of a progress check in a limited or unattended turn (see `progress-check.ts`). */
 export const PROGRESS_CHECK_PREFIX = '[progress check]\n'
 /**
@@ -427,6 +428,7 @@ const NOTE_RANK: ReadonlyMap<string, number> = new Map([
   [SKILL_LOADED_PREFIX, 1],
   [EXPERIENCE_PREFIX, 3],
   [PROGRESS_CHECK_PREFIX, 4],
+  [TURN_TIME_NOTE_PREFIX, 5],
 ])
 
 /**
@@ -720,7 +722,8 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
     messages.push({ role: 'user', seq: 0, content: [{ type: 'text', text: runtimeContextText }] })
   }
   if (input.kind === 'turn') {
-    // A progress check goes after the live notes, the last of the notes written with the request.
+    // A progress check goes after the live notes. A timed turn's measured time comes last of all the
+    // notes written with the request, right before the model's next action.
     const rank = (prefix: string) => NOTE_RANK.get(prefix) ?? 2
     const candidates = [
       ...(input.notes ?? []),
@@ -746,7 +749,8 @@ export function deriveModelRequest(input: DeriveInput, view?: ToolOutputView): D
         )
           continue
       }
-      const body = note.text ? note.text : previous ? '(none)' : ''
+      const cleared = ('cleared' in note ? note.cleared : undefined) ?? '(none)'
+      const body = note.text ? note.text : previous ? cleared : ''
       if (!body) continue
       const raw = 'data' in note ? note.data : undefined
       if (raw !== undefined && note.prefix !== EXPERIENCE_PREFIX)

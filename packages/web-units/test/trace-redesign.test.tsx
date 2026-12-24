@@ -71,6 +71,11 @@ describe('tool summaries', () => {
     )
     expect(line).toEqual({ label: 'Runtime context', detail: 'Working folder ~/WorkLLM · deepseek-flash' })
   })
+  it('names a note that is framed as harness context by the label inside the frame', () => {
+    const framed =
+      '<system-reminder>\nHarness runtime note, not a message from the user.\n[turn time]\n9m00s of this turn\u2019s 10m00s time limit used.\n</system-reminder>'
+    expect(contextLine(framed)).toEqual({ label: 'turn time', detail: '' })
+  })
 })
 
 describe('inspector per record kind', () => {

@@ -223,6 +223,13 @@ it('runs authenticated delegated tasks with request notes and ignores identical 
       content: [{ type: 'text' as const, text: 'call read {"path":"ignored.md"}' }],
     },
   ]
+  // A timed turn's measured time is written, so later requests carry it as history.
+  expect(await collect(adapter, { ...request, tools, messages: [...history, notes[0]!] })).toContainEqual(
+    expect.objectContaining({
+      type: 'toolcall_end',
+      call: expect.objectContaining({ name: 'read', args: { path: '文件.md' } }),
+    }),
+  )
   const body = { ...request, tools, requestOnlyMessages: notes.length }
   expect(await collect(adapter, { ...body, messages: [...history, ...notes] })).toContainEqual(
     expect.objectContaining({

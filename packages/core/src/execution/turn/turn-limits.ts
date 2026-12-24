@@ -1,4 +1,6 @@
 import type { PromptSection } from '../../request/contribute.js'
+import { REQUEST_NOTE_CLOSE, TURN_TIME_NOTE_PREFIX } from '../../request/derive.js'
+import { CLEARED } from '../../request/live-context.js'
 import { withNoteLanguage } from '../../request/note-language.js'
 import type { SessionImpl, TurnMemory } from '../../step/session.js'
 import { turnMaxSteps } from '../../step/step-cap.js'
@@ -201,11 +203,10 @@ export function turnLimitRule(s: SessionImpl, t: TurnMemory): string | undefined
 /** The measured time is stated to the nearest 10 s: precise enough to plan with, and not noisy. */
 const CLOCK_STEP_MS = 10_000
 /**
- * Only emit the request-only `[turn time]` tail note once remaining time enters the wrap-up window
- * (at most 60 s left and at least half of the turn's time limit elapsed, or once the deadline has
- * passed). Earlier in a timed turn, committed `core:turn-limits` threshold notes already state the
- * limit and 50%/75%/90% crossings without appending an ephemeral message that invalidates automatic
- * KV-cache prefix blocks on every step.
+ * Only emit the `[turn time]` note once remaining time enters the wrap-up window (at most 60 s left
+ * and at least half of the turn's time limit elapsed, or once the deadline has passed). Earlier in a
+ * timed turn the `core:turn-limits` threshold notes already state the limit and its 50%, 75% and 90%
+ * crossings, and a figure every 10 s of a long turn would pile up in its history.
  */
 export const TURN_TIME_WARNING_MS = 60_000
 
@@ -218,11 +219,9 @@ export function shouldEmitTurnTime(limit: TurnTimeLimit, now: number): boolean {
  * The turn's measured time for the request being assembled, in a turn with a time limit. The
  * threshold notes above say what remained when a threshold was crossed; once remaining time enters
  * the low-time warning window (`shouldEmitTurnTime`), this text is measured from the clock at each
- * request and sent as a request-only Core note (`[turn time]`): it is never written to the ledger,
- * so a long turn does not pile up one stale figure per request in its history, and no earlier
- * figure stays behind to contradict it. A recovered turn needs nothing rebuilt: the limit comes
- * back from its own ledger row (see `time-limit.ts`) and the next request measures against that
- * deadline again.
+ * request. Each figure replaces the one before it, and says so. A recovered turn needs nothing
+ * rebuilt: the limit comes back from its own ledger row (see `time-limit.ts`) and the next request
+ * measures against that deadline again.
  */
 export function turnTimeText(limit: TurnTimeLimit, now: number, language?: string): string {
   const left = limit.deadlineAt - now
@@ -242,12 +241,20 @@ export function turnTimeText(limit: TurnTimeLimit, now: number, language?: strin
 }
 
 /**
- * The measured time for the request being assembled, or none when the turn has no time limit or
- * still has plenty of time left before the low-time warning window.
+ * The measured time as a Core note, written with the request that sends it: what the model was told
+ * about its time is on the ledger, word for word. A request that would repeat the figure the visible
+ * history already ends with adds none, so the window leaves at most one row for each 10 s. The text
+ * is empty when the turn has no time limit or has not reached the window; a figure an earlier turn
+ * left in history is then marked, once, as no longer applying.
  */
-export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string): string | undefined {
+export function turnTimeNote(s: SessionImpl, t: TurnMemory, language?: string) {
   const limit = turnTimeLimit(t)
-  if (!limit) return undefined
   const now = s.d.clock()
-  return shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : undefined
+  const text = limit && shouldEmitTurnTime(limit, now) ? turnTimeText(limit, now, language) : ''
+  return {
+    prefix: TURN_TIME_NOTE_PREFIX,
+    text: text && `${text}${REQUEST_NOTE_CLOSE}`,
+    cleared: `${CLEARED}${REQUEST_NOTE_CLOSE}`,
+    dedup: { kind: 'latest' as const },
+  }
 }

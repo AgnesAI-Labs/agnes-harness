@@ -68,15 +68,27 @@ const FRAMED = `${REQUEST_NOTE_OPEN}${TURN_TIME}`
 /** The prompts below are English ("do it"), so every note names English. */
 const ENGLISH = noteLanguageLine('English')
 
-/** Every measured-time note the ledger recorded, in order, without its prefix. */
+/** Every measured-time note the ledger recorded, in order, without its frame and prefix. */
 async function timeNotes(log: Log): Promise<string[]> {
   const rows = await log.scan({ type: 'user/message', limit: 1000 })
   return rows
     .map((row) => row.data as { kind?: string; content?: Array<{ text?: string }> })
     .filter((data) => data.kind === 'runtime_context')
     .map((data) => data.content?.[0]?.text ?? '')
-    .filter((text) => text.startsWith(TURN_TIME))
-    .map((text) => text.slice(TURN_TIME.length))
+    .filter((text) => text.startsWith(FRAMED))
+    .map((text) => text.slice(FRAMED.length, -REQUEST_NOTE_CLOSE.length))
+}
+
+/** Every text the model was sent as a user-side message, against the texts the ledger holds. */
+async function sentButNotWritten(log: Log, requests: readonly Request[]): Promise<string[]> {
+  const rows = await log.scan({ type: 'user/message', limit: 1000 })
+  const written = new Set(
+    rows.flatMap((row) => (row.data as { content: Array<{ text?: string }> }).content.map((b) => b.text)),
+  )
+  return requests
+    .flatMap((request) => request.messages)
+    .flatMap((message) => (message.role === 'user' ? message.content : []))
+    .flatMap((block) => (block.type === 'text' && !written.has(block.text) ? [block.text] : []))
 }
 
 /** How many Core notes the ledger holds in all: every `runtime_context` message row. */
@@ -141,7 +153,7 @@ describe('turn limits the model is told about', () => {
     expect(provider.requests.at(-1)?.system).toBe(provider.requests[0]?.system)
   })
 
-  it('tells requests of a timed turn its measured time only once in the low-time window, as a request-only note history never keeps', async () => {
+  it('tells requests of a timed turn its measured time only once in the low-time window, and writes every figure it sends', async () => {
     // Seconds into the 100 s limit at each request: 0, 30, 55, 60, 80, 95, 97.
     const { session, log, provider, seen } = await clocked([30_000, 25_000, 5_000, 20_000, 15_000, 2_000])
     await session.enqueue('next-turn', {
@@ -156,14 +168,10 @@ describe('turn limits the model is told about', () => {
     expect(seen).toHaveLength(6)
 
     expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    for (const [i, request] of provider.requests.entries()) {
-      if (MEASURED[i] === undefined) {
-        expect(request.requestOnlyMessages).toBeUndefined()
-        continue
-      }
-      // The figure is the request's last message, framed as harness context the user did not
-      // write, and the request says it is not history.
-      expect(request.messages.at(-1)).toMatchObject({
+    // A new figure is the request's last message, framed as harness context the user did not write.
+    // The seventh request would repeat the sixth's figure, which its history still shows.
+    for (const i of [2, 3, 4, 5])
+      expect(provider.requests[i]?.messages.at(-1)).toMatchObject({
         role: 'user',
         content: [
           {
@@ -173,26 +181,27 @@ describe('turn limits the model is told about', () => {
           },
         ],
       })
-      expect(request.requestOnlyMessages).toBe(1)
-    }
-    // Nothing of it is written: the only notes on the ledger are the threshold notes.
-    expect(await timeNotes(log)).toEqual([])
-    expect(await noteRows(log)).toBe((await limitNotes(log)).length)
-    // Before the low-time window, each request's whole message list is an exact prefix of the next
-    // one's; inside it, the history before the request-only note stays an exact prefix.
+    // Every figure is on the ledger once, in order, and so is every other text the model was sent.
+    expect(await timeNotes(log)).toEqual(MEASURED.slice(2, 6))
+    expect(await noteRows(log)).toBe((await limitNotes(log)).length + 4)
+    expect(await sentButNotWritten(log, provider.requests)).toEqual([])
+    // Written notes are history: each request's whole message list is an exact prefix of the next's.
     for (const [i, request] of provider.requests.entries()) {
       expect(request.system).toBe(provider.requests[0]?.system)
+      expect(request.requestOnlyMessages).toBeUndefined()
       const next = provider.requests[i + 1]
-      const history = request.messages.slice(0, request.messages.length - (request.requestOnlyMessages ?? 0))
-      if (next) expect(next.messages.slice(0, history.length)).toEqual(history)
+      if (next) expect(next.messages.slice(0, request.messages.length)).toEqual(request.messages)
     }
 
-    // A later turn without a time limit carries no figure at all, and nothing needs clearing.
+    // The figure stays in history, so a later turn says once that it no longer applies.
     await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and now?' }], actor })
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
-    expect(JSON.stringify(provider.requests.at(-1))).not.toContain('[turn time]')
-    expect(provider.requests.at(-1)?.requestOnlyMessages).toBeUndefined()
-    expect(await timeNotes(log)).toEqual([])
+    expect(lastTime(provider.requests.at(-1))).toBe('This context item no longer applies.')
+    expect(await timeNotes(log)).toEqual([...MEASURED.slice(2, 6), 'This context item no longer applies.'])
+    expect(await sentButNotWritten(log, provider.requests)).toEqual([])
+    await session.enqueue('next-turn', { content: [{ type: 'text', text: 'and then?' }], actor })
+    expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
+    expect(await timeNotes(log)).toHaveLength(5)
   })
 
   it('tells each tool call no more time than the turn has left, less a small margin', async () => {
@@ -215,9 +224,9 @@ describe('turn limits the model is told about', () => {
     await plain.session.close()
   })
 
-  it('a long timed turn adds no more history rows than its threshold notes', async () => {
+  it('a long timed turn writes its threshold notes and one row per figure of its last minute, no more', async () => {
     // Fifty requests 10 s apart in a 500 s limit: silent for the first 440 s (> 60 s left), then
-    // six distinct request-only countdown figures in the final minute (440 s .. 490 s).
+    // six distinct countdown figures in the final minute (440 s .. 490 s).
     const { session, log, provider } = await clocked(Array.from({ length: 49 }, () => 10_000))
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'do it' }],
@@ -227,7 +236,7 @@ describe('turn limits the model is told about', () => {
     await session.acceptInput()
     expect((await session.run({ until: 'turn-end', signal })).reason).toBe('completed')
     expect(provider.requests).toHaveLength(50)
-    // First 44 requests (0..430 s elapsed, > 60 s left) carry no ephemeral tail note at all.
+    // The first 44 requests (0..430 s elapsed, > 60 s left) carry no figure at all.
     for (let i = 0; i < 44; i++) {
       expect(lastTime(provider.requests[i])).toBeUndefined()
       expect(provider.requests[i]?.requestOnlyMessages).toBeUndefined()
@@ -238,9 +247,9 @@ describe('turn limits the model is told about', () => {
     const lowTime = provider.requests.slice(44).map(lastTime)
     expect(lowTime.every((text) => typeof text === 'string')).toBe(true)
     expect(new Set(lowTime).size).toBe(6)
-    // The opening note, then 50%, 75% and 90%: four rows for fifty requests.
-    expect(await noteRows(log)).toBe(4)
-    expect(await timeNotes(log)).toEqual([])
+    // The opening note, 50%, 75% and 90%, and the six figures: ten rows for fifty requests.
+    expect(await noteRows(log)).toBe(10)
+    expect(await timeNotes(log)).toEqual(lowTime)
   })
 
   it('says the time limit is reached only once the deadline has passed', async () => {
@@ -749,9 +758,9 @@ describe('turn limits the model is told about', () => {
       expect(turnTimeLimit(readTurn())).toEqual({ timeLimitMs: 100_000, deadlineAt: T0 + 100_000 })
     }
     // A rebuilt turn measures against the deadline read back from its own row: every request
-    // carries the same figures an unbroken turn sends, and none of them is written.
+    // carries the same figures an unbroken turn sends, and none of them is written twice.
     expect(provider.requests.map(lastTime)).toEqual(MEASURED)
-    expect(await timeNotes(log)).toEqual([])
+    expect(await timeNotes(log)).toEqual(MEASURED.slice(2, 6))
     const notes = await limitNotes(log)
     expect(notes.map((note) => /^Turn limits\n(\d+%|This turn)/.exec(note)?.[1])).toEqual([
       'This turn',

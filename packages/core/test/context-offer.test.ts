@@ -756,7 +756,7 @@ it('discovers and executes an image helper using the model of the selecting slot
   }
 })
 
-it('keeps consecutive layered requests exact byte-identical prefixes across a timed turn until the low-time window', async () => {
+it('keeps consecutive layered requests exact byte-identical prefixes across a timed turn, its low-time figure included', async () => {
   let now = 1_757_203_200_000
   const delays = [10_000, 10_000, 10_000, 220_000]
   const read = readTool(async () => {
@@ -803,6 +803,6 @@ it('keeps consecutive layered requests exact byte-identical prefixes across a ti
   }
   const finalReq = fake.requests[4]!
   expect(finalReq.system).toBe(fake.requests[0]!.system)
-  expect(finalReq.requestOnlyMessages).toBe(1)
+  expect(finalReq.requestOnlyMessages).toBeUndefined()
   expect(JSON.stringify(finalReq.messages.at(-1))).toContain('[turn time]')
 })

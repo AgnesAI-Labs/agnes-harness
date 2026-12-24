@@ -85,9 +85,8 @@ const MARKS: Readonly<Record<string, Marks>> = {
 
 /**
  * These wire libraries mark a prompt-cache breakpoint on the request's last message, and a cache
- * entry is only written at a breakpoint. When the last messages are for this request only (a
- * timed turn's measured time, a loop's uncommitted note), an entry written there is never matched
- * again, because the next request carries different ones; every request of such a turn would
+ * entry is only written at a breakpoint. When the last messages are for this request only (the
+ * plan-mode reminder, a loop's uncommitted note), an entry written there is never matched again, because the next request carries different ones; every request of such a turn would
  * rewrite the whole conversation's cache. So the mark moves to the last message of the history
  * before them, which the next request repeats unchanged. The provider payload is changed in place,
  * and only when its trailing messages are exactly the request-only ones the request names; anything
