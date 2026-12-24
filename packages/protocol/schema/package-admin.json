@@ -1013,7 +1013,8 @@
             "capability-change",
             "runtime-support-change",
             "dependency-change",
-            "service-grant-change"
+            "service-grant-change",
+            "side-call-undeclared"
           ]
         },
         "safeMessage": {

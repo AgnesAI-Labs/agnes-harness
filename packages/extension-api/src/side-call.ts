@@ -99,7 +99,7 @@ export type SideCallResult =
       invocationId: string
       text: string
       json?: JsonValue
-      /** Only `ProfileModelsPort.invoke` reports it. Added in 5.33. */
+      /** Absent on a replayed result. Added in 5.33; `ctx.sideCall` reports it since 5.34. */
       finishReason?: SideCallFinish
       usage: SideCallUsage
       latencyMs: number
@@ -123,11 +123,11 @@ export type SideCallResult =
        */
       retryAfterMs?: number
       dispatch: 'not-sent' | 'may-have-sent'
-      /** For `invalid-output` from `ProfileModelsPort.invoke` only. Added in 5.33. */
+      /** For `invalid-output` only, and absent on a replayed result. Added in 5.33; `ctx.sideCall` reports it since 5.34. */
       finishReason?: SideCallFinish
       /**
-       * The text that did not parse as JSON, for `invalid-output` from `ProfileModelsPort.invoke` only.
-       * Absent when the answer is longer than 1,048,576 UTF-16 code units. Added in 5.33.
+       * The text that did not parse as JSON, for `invalid-output` only. Absent when the answer is empty
+       * or longer than 1,048,576 UTF-16 code units. Added in 5.33; `ctx.sideCall` reports it since 5.34.
        */
       text?: string
       /**
@@ -185,6 +185,9 @@ export type SideCallStatus =
  *   different `requestHash` (`invocation-reused`) or is running in this process
  *   (`invocation-in-flight`); and `E_LANE_BUSY` (`CONTROL_PAUSED`) while the session is paused; the
  *   prepared call is not consumed and can be invoked again.
+ * - In a hook or tool of an installed plugin, `prepare` and `invoke` throw `E_CLOSED`
+ *   (`plugin-inactive`) once the owner disabled or updated the plugin or withdrew its trust, and a
+ *   call in flight ends as `cancelled`. A session that was already open is not exempt.
  * - Every method throws `E_CLOSED` once the session is closing or the loop's execution scope was
  *   revoked. This is the one error that can arrive after a call was sent: when the scope is revoked
  *   while a call is in flight, the call is still recorded (its intent, a late receipt and an

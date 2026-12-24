@@ -125,8 +125,8 @@ describe('supported API subset boundary cases', () => {
 })
 
 describe('5.x major API', () => {
-  it('admits ^5 ranges and refuses every ^4 range at the 5.33.0 API', () => {
-    expect(API_VERSION).toBe('5.33.0')
+  it('admits ^5 ranges and refuses every ^4 range at the 5.34.0 API', () => {
+    expect(API_VERSION).toBe('5.34.0')
     for (const range of [
       '^5.0.0',
       '^5.0',
@@ -140,6 +140,7 @@ describe('5.x major API', () => {
       '^5.31.0',
       '^5.32.0',
       '^5.33.0',
+      '^5.34.0',
     ])
       expect(satisfiesApiRange(range), range).toBe(true)
     for (const range of ['^4.0.0', '^4.0', '4.*']) expect(satisfiesApiRange(range), range).toBe(false)

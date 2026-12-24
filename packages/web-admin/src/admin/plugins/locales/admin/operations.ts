@@ -131,6 +131,8 @@ export const operationsCatalog: LocaleCatalog = {
     'review.warning.runtime-support-change': 'The package runtime support changed.',
     'review.warning.dependency-change': 'The package dependency set changed.',
     'review.warning.service-grant-change': 'The package service grants changed.',
+    'review.warning.side-call-undeclared':
+      'The plugin asks to call models but does not declare it, so its model calls will not work.',
     'review.checking': 'Checking…',
     'review.check-failed': 'Check failed: {reason}',
     'review.installed': 'Installed “{name}”',
@@ -357,6 +359,7 @@ export const operationsCatalog: LocaleCatalog = {
     'review.warning.runtime-support-change': '插件支持的运行环境有变化。',
     'review.warning.dependency-change': '插件的依赖有变化。',
     'review.warning.service-grant-change': '插件的服务授权有变化。',
+    'review.warning.side-call-undeclared': '插件想调用模型，但没有声明“模型访问”能力，它的模型调用不会生效。',
     'review.checking': '检查中…',
     'review.check-failed': '检查未通过：{reason}',
     'review.installed': '已安装「{name}」',

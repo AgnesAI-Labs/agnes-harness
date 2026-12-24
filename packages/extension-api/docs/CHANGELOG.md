@@ -62,6 +62,17 @@ system-input wake path, without owner-identity input or additional approval auth
   for owner text and start with fresh runtime data if it contains retired admissions.
 - Import the provider conformance runners from `@agnes/extension-api/testkit`.
 
+## 5.34.0
+
+- Tools and hooks of any installed plugin may use `ctx.sideCall` and `ctx.self.sideModels`. The row
+  injects `sideCall` and declares `model: true`; trusting the plugin is the grant. Calls stop in every
+  open session once the plugin is disabled, updated or no longer trusted (`E_CLOSED`,
+  `plugin-inactive`).
+- Session side calls report `finishReason`, except on a replayed result, and the unparsed `text` of an
+  `invalid-output` failure.
+
+See [Model calls from tools and hooks](../../../docs/extend/tool-models.md).
+
 ## 5.33.0
 
 - Added `ProfileModelsPort` as `ProfileManagedInit.models`: a profile-scoped, in-process managed

@@ -1,3 +1,4 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +14,7 @@ import {
   createPluginTestHost,
   driveLoop,
   fakeModel,
+  fakeSideCall,
   recordModelFixture,
   replayModelFixture,
   ScriptedProvider,
@@ -430,5 +432,89 @@ describe('public author testkit', () => {
     ])
     const plain = await driveLoop(loop, { inputs })
     expect(plain.events).toContainEqual({ type: 'side-call', data: { present: false } })
+  })
+})
+
+describe('author fixture for plugins that call models', () => {
+  const asker = defineAgnesPlugin({
+    inject: ['tools', 'self', 'sideCall'],
+    apply(ctx: Context) {
+      ctx.tools.register({
+        ...fixtureTool('ask'),
+        async execute(_args, call) {
+          const [model] = (await ctx.self.sideModels?.list()) ?? []
+          if (!call.sideCall || !model) return { content: [{ type: 'text', text: 'no model' }] }
+          const { route, model: id } = model
+          const prepared = await call.sideCall.prepare({
+            label: 'ask.score',
+            target: { route, model: id },
+            output: 'json',
+          })
+          const result = await call.sideCall.invoke(prepared, call.signal)
+          return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+        },
+      })
+    },
+  })
+  async function ask(capabilities: Record<string, unknown>, reply: string) {
+    const packageDir = mkdtempSync(join(tmpdir(), 'agnes-author-models-'))
+    writeFileSync(
+      join(packageDir, 'package.json'),
+      JSON.stringify({
+        name: '@test/plugin',
+        agnes: {
+          plugins: [
+            {
+              id: 'ext:test/plugin/main',
+              export: 'main',
+              runtime: 'in-process',
+              apiRange: '^5.0.0',
+              inject: ['tools', 'self', 'sideCall'],
+              capabilities,
+            },
+          ],
+        },
+      }),
+    )
+    const sideCall = fakeSideCall(() => reply)
+    const list = [{ route: 'gw', model: 'm1', api: 'openai-completions', default: true as const }]
+    const fixture = await createPluginTestHost(asker, { packageDir, models: { sideCall, list } })
+    try {
+      const { content } = await fixture.invoke('ask', {})
+      return { calls: sideCall.calls, text: content[0]?.type === 'text' ? content[0].text : '' }
+    } finally {
+      await fixture.dispose()
+      rmSync(packageDir, { recursive: true, force: true })
+    }
+  }
+
+  it('answers a declared plugin from the fake', async () => {
+    const good = await ask({ model: true }, '{"score":1}')
+    expect(JSON.parse(good.text)).toMatchObject({ status: 'ok', json: { score: 1 }, finishReason: 'stop' })
+    expect(good.calls).toMatchObject([{ label: 'ask.score', target: { route: 'gw', model: 'm1' } }])
+    const bad = await ask({ model: true }, 'not json')
+    expect(JSON.parse(bad.text)).toMatchObject({
+      status: 'failed',
+      reason: 'invalid-output',
+      text: 'not json',
+    })
+  })
+
+  it('withholds the fake from a plugin that forgot to declare model, as the Host does', async () => {
+    expect(await ask({}, '{}')).toEqual({ calls: [], text: 'no model' })
+  })
+
+  it('replays a repeated invocation id without asking again', async () => {
+    const port = fakeSideCall(() => 'once')
+    const options = { label: 'ask.score', target: { route: 'gw', model: 'm1' }, invocationId: 'a' }
+    const { signal } = new AbortController()
+    expect(await port.invoke(await port.prepare(options), signal)).toMatchObject({ replayed: false })
+    expect(await port.invoke(await port.prepare(options), signal)).toMatchObject({
+      status: 'ok',
+      text: 'once',
+      replayed: true,
+    })
+    expect(port.calls).toHaveLength(1)
+    expect(await port.status('b')).toEqual({ status: 'absent', invocationId: 'b' })
   })
 })

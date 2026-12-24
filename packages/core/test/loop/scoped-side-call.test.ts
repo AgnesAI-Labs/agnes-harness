@@ -98,6 +98,31 @@ describe('scoped side calls', () => {
       await b.close()
     })
   })
+  it('ends the calls of a plugin whose authority is withdrawn and refuses new ones', async () => {
+    const gate = gated()
+    await withSession({ script: gate.script }, async ({ session, provider, rows }) => {
+      const withdrawn = new AbortController()
+      const authority = { check: () => !withdrawn.signal.aborted, signal: withdrawn.signal }
+      const port = createScopedSideCallPort(session, { ...scope(), authority })
+      const early = await port.prepare(options({ invocationId: 'early' }))
+      const running = port.invoke(await port.prepare(options()), signal())
+      await gate.reached
+      withdrawn.abort()
+      expect(await running).toMatchObject({
+        status: 'failed',
+        reason: 'cancelled',
+        dispatch: 'may-have-sent',
+      })
+      const refused = { code: 'E_CLOSED', detail: { reason: 'plugin-inactive' } }
+      await expect(port.invoke(early, signal())).rejects.toMatchObject(refused)
+      await expect(port.prepare(options({ invocationId: 'late' }))).rejects.toMatchObject(refused)
+      expect(await port.status('call-1')).toMatchObject({ status: 'finished' })
+      expect(provider.calls).toHaveLength(1)
+      expect(sideCosts(await rows())).toHaveLength(1)
+      await port.close()
+      gate.open()
+    })
+  })
   it('bounds caller ids before prefixing', () => {
     expect(namespacedInvocationId('ext:sample/main', 'a'.repeat(112))).toMatch(/^c[0-9a-f]{8}:a{112}$/)
     expect(() => namespacedInvocationId('ext:sample/main', 'a'.repeat(113))).toThrow(/E_REQUEST/)
@@ -206,6 +231,7 @@ it.each(['returns', 'throws', 'times out', 'is cancelled'] as const)(
 it('closes a hook scope before reporting its return while the turn stays open', async () => {
   const { HookEngine } = await import('../../src/hooks/engine.js')
   const gate = gated()
+  const authority = { check: () => true, signal: signal() }
   await withSession({ script: gate.script }, async ({ session, rows }) => {
     let port: import('@agnes/extension-api').SideCallPort | undefined
     let pending: Promise<import('@agnes/extension-api').SideCallResult> | undefined
@@ -213,7 +239,10 @@ it('closes a hook scope before reporting its return while the turn stays open', 
       platform: { shell: 'posix', fs: { caseSensitive: true, pathSep: '/' }, terminal: { color: false } },
       onFailure() {},
       diag() {},
-      sideCallFor: (caller) => createScopedSideCallPort(session, scope(caller)),
+      sideCallFor: (caller, given) => {
+        expect(given).toBe(authority)
+        return createScopedSideCallPort(session, scope(caller))
+      },
     })
     engine.on(
       'turn_stopping',
@@ -223,7 +252,13 @@ it('closes a hook scope before reporting its return while the turn stays open', 
         await gate.reached
         return { action: 'stop' }
       },
-      { source: 'plugin/owner', trust: 'trusted', sideCall: true, pluginRowId: 'ext:sample/stop' },
+      {
+        source: 'plugin/owner',
+        trust: 'trusted',
+        sideCall: true,
+        sideCallAuthority: authority,
+        pluginRowId: 'ext:sample/stop',
+      },
     )
     await engine.dispatch('turn_stopping', () => ({ turn: 1, step: 0, proposedReason: 'completed' }), {
       session: { key: session.key, lane: session.lane, workspaceRoot: '/w' },
