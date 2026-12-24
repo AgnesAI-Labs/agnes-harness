@@ -305,6 +305,10 @@ describe('private native client', () => {
     let names = ['AXPress', 'AXPick']
     let revision = 'macos-ax-1'
     let whileListing: (() => void) | undefined
+    let writable = true
+    let replacement = true
+    let malformed = false
+    const setter = 'AXTextArea.AXValue.Set'
     const peer = nativePeer(mac, ({ payload }, reply) => {
       if (
         !payload ||
@@ -340,13 +344,21 @@ describe('private native client', () => {
             platform: 'darwin',
             providerBuild,
             ruleVersion: revision,
-            route: (name) => (name === 'AXPress' ? 'known' : name === 'VendorPreview' ? 'native' : undefined),
-            lookup: () => ({
-              type: 'object',
-              properties: { argument: { not: {} } },
-              required: [],
-              additionalProperties: false,
-            }),
+            route(name) {
+              if (name === setter) return 'attribute'
+              return name === 'AXPress' ? 'known' : name === 'VendorPreview' ? 'native' : undefined
+            },
+            acceptsArgument: (name, value) => writable && name === setter && typeof value === 'string',
+            effect: (name) => (name === setter && replacement ? 'setValue' : undefined),
+            lookup(name) {
+              const hasValue = name === setter
+              return {
+                type: 'object',
+                properties: { argument: hasValue || malformed ? { type: 'string' } : { not: {} } },
+                required: hasValue ? ['argument'] : [],
+                additionalProperties: false,
+              }
+            },
           }),
         }),
       },
@@ -363,6 +375,21 @@ describe('private native client', () => {
       expect(await channel.resolveAction(action, signal)).toEqual(valid)
       names.push('AXShowMenu')
       expect(await channel.resolveAction(action, signal)).not.toEqual(valid)
+      names.push(setter)
+      const edit = { ...action, params: { ...params, action: setter, argument: 'draft' } }
+      await expect(channel.resolveAction(edit, signal)).resolves.toMatchObject({ schemaRevision: revision })
+      whileListing = () => {
+        writable = false
+      }
+      await expect(channel.resolveAction(edit, signal)).rejects.toThrow('STALE_TARGET')
+      writable = true
+      whileListing = () => {
+        replacement = false
+      }
+      await expect(channel.resolveAction(edit, signal)).rejects.toThrow('STALE_TARGET')
+      malformed = true
+      await expect(channel.resolveAction(action, signal)).rejects.toThrow('INVALID_RESULT')
+      malformed = false
       whileListing = () => {
         revision = 'macos-ax-2'
       }

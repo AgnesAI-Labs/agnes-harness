@@ -10,9 +10,9 @@ import type {
   StopResult,
 } from '@agnes/cua-contract'
 import { dispatchMethod } from './dispatch.js'
-import { type CuaOperation, snapshotOperation, validateActionResult } from './protocol.js'
+import { type CuaOperation, snapshotOperation } from './protocol.js'
 import { type CuaProvider, type ProviderCapabilities, trustedRules } from './provider.js'
-import { digest } from './review.js'
+import { actionSchema, digest } from './review.js'
 
 export interface NativeAuthority {
   grantCurrent(lease: Lease, revision: number): boolean
@@ -49,18 +49,14 @@ async function bindAction(
     !provider.capabilities.methods.includes('listActions')
   )
     throw Error('UNSUPPORTED')
-  const definition = rules.lookup(action)
-  if (!definition) throw Error('UNSUPPORTED')
-  const schema = validateActionResult<'getActionSchema'>(
-    { method: 'getActionSchema', params: { action } },
-    definition,
-  )
+  const schema = actionSchema(rules, action)
   if (!!schema.required.length !== Object.hasOwn(op.params, 'argument')) throw Error('INVALID_REQUEST')
   if (schema.required.length && rules.acceptsArgument?.(action, op.params.argument) !== true)
     throw Error('INVALID_REQUEST')
   // A live name alone cannot establish a bounded effect or a separate
   // human decision. Only registered routes can use this ordinary binding.
   const route = rules.route?.(action)
+  const effect = rules.effect?.(action, op.params.argument)
   const schemaRevision = rules.ruleVersion
   const names: unknown = await dispatchMethod(
     connection,
@@ -91,6 +87,8 @@ async function bindAction(
     current.providerBuild !== target.helperBuild ||
     current.ruleVersion !== schemaRevision ||
     current.route?.(action) !== route ||
+    current.effect?.(action, op.params.argument) !== effect ||
+    (schema.required.length && current.acceptsArgument?.(action, op.params.argument) !== true) ||
     !equal(current.lookup(action), schema)
   )
     throw Error('STALE_TARGET')

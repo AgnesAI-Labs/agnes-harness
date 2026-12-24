@@ -211,9 +211,16 @@ function resolveSchema(ports: SchemaPorts, platform: Platform, op: CuaOperation<
   const catalog = ports.actionCatalog?.()
   check(trustedRules(catalog, platform), 'UNSUPPORTED')
   const { providerBuild, ruleVersion } = catalog
-  const result = catalog.lookup(op.params.action)
+  return { platform, providerBuild, ruleVersion, value: actionSchema(catalog, op.params.action) }
+}
+
+export function actionSchema(catalog: ActionCatalog, action: string) {
+  const result = catalog.lookup(action)
   check(result, 'UNSUPPORTED')
-  const value = validateActionResult<'getActionSchema'>(op, result)
+  const value = validateActionResult<'getActionSchema'>(
+    { method: 'getActionSchema', params: { action } },
+    result,
+  )
   const argument = value.properties.argument
   check(
     value.required.length
@@ -221,7 +228,7 @@ function resolveSchema(ports: SchemaPorts, platform: Platform, op: CuaOperation<
       : equal(argument, { not: {} }),
     'INVALID_RESULT',
   )
-  return { platform, providerBuild, ruleVersion, value: structuredClone(value) }
+  return structuredClone(value)
 }
 
 export function coversTarget(grant: GrantState, facts: TargetFacts) {
