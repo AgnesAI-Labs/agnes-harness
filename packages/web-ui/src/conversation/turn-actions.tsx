@@ -253,7 +253,9 @@ export function ConversationTurnActions({
 
   const model = latestModel(turn)
   const endTime = turn.endedAt
-    ? new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(new Date(turn.endedAt))
+    ? new Intl.DateTimeFormat(localeTag, { hour: '2-digit', minute: '2-digit' }).format(
+        new Date(turn.endedAt),
+      )
     : undefined
   // The bar names when and with which model; tokens, cost and time live in its panel.
   const duration = durationLabel(turn.durationMs, t)

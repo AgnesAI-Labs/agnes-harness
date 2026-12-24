@@ -408,9 +408,7 @@ it('opens files directly without changing the draft on cancel and still accepts 
     expect(add.title).toBe('')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
     await act(async () => add.focus())
-    await vi.waitFor(() =>
-      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('上传文件'),
-    )
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('上传文件'))
     expect(add.hasAttribute('aria-haspopup')).toBe(false)
     expect(add.hasAttribute('aria-expanded')).toBe(false)
     add.click()

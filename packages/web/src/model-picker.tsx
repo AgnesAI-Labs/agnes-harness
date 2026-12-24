@@ -73,7 +73,10 @@ export function ModelPickerControl(props: PickerProps): ReactElement {
   }
   return (
     <>
-      <Tooltip title={disabled && state.disabledReason ? state.disabledReason : accessibleName} disabled={disabled}>
+      <Tooltip
+        title={disabled && state.disabledReason ? state.disabledReason : accessibleName}
+        disabled={disabled}
+      >
         <Button
           ref={trigger}
           id="model"
