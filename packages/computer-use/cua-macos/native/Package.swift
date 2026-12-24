@@ -10,17 +10,18 @@ let package = Package(
     .target(name: "CUATransport", dependencies: ["CUADomain", "CUAProtocol", "Transfer"]),
     .target(name: "CUARuntime", dependencies: ["CUADomain"]),
     .target(name: "CUAMacOS", dependencies: ["CUADomain"]),
+    .target(name: "MacPrivateAPI"),
     .target(name: "CUAPresentation", dependencies: ["CUADomain"]),
     .target(
       name: "CUAFeatures",
       dependencies: [
-        "CUADomain", "CUAProtocol", "CUATransport", "CUARuntime", "CUAMacOS", "CUAPresentation", "Transfer",
+        "CUADomain", "CUAProtocol", "CUATransport", "CUARuntime", "CUAMacOS", "CUAPresentation", "Transfer", "MacPrivateAPI",
       ],
       path: "Sources",
       exclude: [
-        "AGHComputerUse", "CUADomain", "CUAProtocol", "CUATransport", "CUARuntime", "CUAMacOS", "CUAPresentation",
+        "AGHComputerUse", "CUADomain", "CUAProtocol", "CUATransport", "CUARuntime", "CUAMacOS", "CUAPresentation", "MacPrivateAPI",
       ]),
     .executableTarget(name: "AGHComputerUse", dependencies: ["CUAFeatures"]),
-    .testTarget(name: "DesktopRuntimeTests", dependencies: ["CUAFeatures", "Transfer"], path: "Tests")
+    .testTarget(name: "DesktopRuntimeTests", dependencies: ["CUAFeatures", "Transfer", "MacPrivateAPI"], path: "Tests")
   ]
 )

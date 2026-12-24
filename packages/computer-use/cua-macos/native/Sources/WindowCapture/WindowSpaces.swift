@@ -1,5 +1,5 @@
 import AppKit
-import Darwin
+import MacPrivateAPI
 
 // The same read-only WindowServer queries used by DSH WindowSpaces.swift
 // (DeepSeek, 9e7a095561). This bridge never switches Spaces or posts input.
@@ -11,6 +11,18 @@ struct WindowSpace {
   // A Stage Manager thumbnail needs separate full-size proof.
   func displayed(onScreen: Bool, stageManager: Bool) -> Bool {
     !stageManager && orderedIn == true && current == onScreen
+  }
+
+  // A cover may move between samples. Both placements must still identify
+  // the same full-size window, with independent ordering and Space evidence.
+  func satisfiesShow(listed: WindowPlacement, current: WindowPlacement, stageManager: Bool) -> Bool {
+    guard let id = listed.id, id == current.id else { return false }
+    return displayed(onScreen: true, stageManager: stageManager)
+  }
+
+  static func currentDisplays() throws -> [String: UInt64] {
+    guard let result = api.currentSpaces() else { throw Refusal.unavailable }
+    return result
   }
 
   static var stageManager: Bool {
@@ -32,56 +44,10 @@ struct WindowSpace {
   }
 
   static func read(_ id: CGWindowID) -> Self {
-    guard id != kCGNullWindowID, let api, let connection = api.connection?(), connection != 0 else {
-      return Self(current: nil, orderedIn: nil)
-    }
-    var ordered = false
-    let status = api.order?(connection, id, &ordered)
-    return Self(current: api.membership(connection, id), orderedIn: status == 0 ? ordered : nil)
+    let facts = api.facts(id)
+    let current = facts.current.flatMap { membership(facts.spaces, displaySpace: $0) }
+    return Self(current: current, orderedIn: facts.ordered)
   }
 
-  // Load functions once. Display and window facts must be sampled together on each use.
-  private static let api = SkyLight()
-}
-
-private final class SkyLight {
-  typealias Connection = @convention(c) () -> UInt32
-  typealias Order = @convention(c) (UInt32, CGWindowID, UnsafeMutablePointer<Bool>) -> Int32
-  typealias Spaces = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFTypeRef>?
-  typealias Display = @convention(c) (UInt32, CGWindowID) -> Unmanaged<CFTypeRef>?
-  typealias Current = @convention(c) (UInt32, CFString) -> UInt64
-
-  private let handle: UnsafeMutableRawPointer
-  let connection: Connection?
-  let order: Order?
-  private let spaces: Spaces?
-  private let display: Display?
-  private let current: Current?
-
-  init?() {
-    guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
-      RTLD_LOCAL | RTLD_LAZY) else { return nil }
-    self.handle = handle
-    func query<T>(_ suffix: String) -> T? {
-      guard let symbol = dlsym(handle, "SLS" + suffix) ?? dlsym(handle, "CGS" + suffix) else { return nil }
-      return unsafeBitCast(symbol, to: T.self)
-    }
-    connection = query("MainConnectionID")
-    order = query("WindowIsOrderedIn")
-    spaces = query("CopySpacesForWindows")
-    display = query("CopyManagedDisplayForWindow")
-    current = query("ManagedDisplayGetCurrentSpace")
-  }
-
-  deinit { dlclose(handle) }
-
-  func membership(_ connection: UInt32, _ id: CGWindowID) -> Bool? {
-    // The mask covers all Spaces. Passing multiple windows would union their memberships.
-    guard let current,
-      let key = display?(connection, id)?.takeRetainedValue(),
-      CFGetTypeID(key) == CFStringGetTypeID(), let name = key as? String, !name.isEmpty,
-      let list = spaces?(connection, 7, [NSNumber(value: id)] as CFArray)?.takeRetainedValue(),
-      CFGetTypeID(list) == CFArrayGetTypeID() else { return nil }
-    return WindowSpace.membership(list as? [NSNumber], displaySpace: current(connection, name as CFString))
-  }
+  private static let api = WindowServerAPI()
 }
