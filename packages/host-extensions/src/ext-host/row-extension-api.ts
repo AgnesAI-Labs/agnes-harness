@@ -54,6 +54,9 @@ export type RowExtensionApiInput = {
   sessionWorkDeclared?: boolean
   sessionWorkAuthority?: () => import('./ports.js').SessionWorkAuthority & { dispose(): void }
   sideCallDeclared?: boolean
+  sideCallAuthority?: () => NonNullable<import('@agnes/core').ToolSource['sideCallAuthority']> & {
+    dispose(): void
+  }
   sideModels?: () => readonly import('@agnes/extension-api').SideModelEntry[]
   subscribeSideModels?: (listener: () => void) => () => void
   store?: (assertInvocation?: () => void) => OwnedStore
@@ -134,19 +137,27 @@ export function reservedToolError(name: string, source: string, owner: string | 
 export function buildRowExtensionAPI(input: RowExtensionApiInput): RowExtensionApi {
   const { source, lease, signal } = input
   const grant = input.hostGrants?.()
-  const sideCall = input.sideCallDeclared && grant?.sideCall
+  // A grant that follows the owner's trust is worth nothing without the check of that trust.
+  const sideCallAuthority =
+    input.sideCallDeclared && grant?.sideCallByTrust ? input.sideCallAuthority?.() : undefined
+  const sideCall = input.sideCallDeclared && grant?.sideCall && (!grant.sideCallByTrust || sideCallAuthority)
+  if (sideCallAuthority) signal.addEventListener('abort', () => sideCallAuthority.dispose(), { once: true })
+  const sideCallMeta = {
+    ...(sideCall ? { sideCall: true as const } : {}),
+    ...(sideCallAuthority ? { sideCallAuthority } : {}),
+  }
   const meta: RegMeta = Object.freeze({
     source,
     trust: 'trusted',
     ...(input.rowId ? { pluginRowId: input.rowId } : {}),
-    ...(sideCall ? { sideCall: true as const } : {}),
+    ...sideCallMeta,
     ...(input.hookRank === undefined ? {} : { hookRank: input.hookRank }),
   })
   const toolMeta: RegMeta = Object.freeze({
     source,
     trust: 'trusted',
     ...(input.rowId ? { pluginRowId: input.rowId } : {}),
-    ...(sideCall ? { sideCall: true as const } : {}),
+    ...sideCallMeta,
     packageIdentity: input.packageIdentity,
     packageVersion: input.packageVersion,
     ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),

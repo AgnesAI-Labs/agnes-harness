@@ -30,6 +30,7 @@ import {
   type PackageCatalogDescriptor,
   type PackageCatalogListParams,
   type PackageCatalogPage,
+  type PackageCatalogRefreshParams,
   type PackageDocsGetParams,
   type PackageInstalledDescriptor,
   type PackageListResult,
@@ -53,7 +54,7 @@ import { pluginTreeActual, pluginTreeList } from '../plugin-tree-surface.js'
 import { AdditiveUi } from './additive-ui.js'
 import { type Applications, createApplications } from './applications.js'
 import { createAuthoringTestRunner, runAuthoringTests } from './authoring-tests.js'
-import { queryCatalog, sortCatalog } from './catalog-query.js'
+import { buildCatalogListPage, buildCatalogRefreshPage, sortCatalog } from './catalog-query.js'
 import {
   type ClientModuleRegistry,
   type ClientModuleRegistryOptions,
@@ -61,11 +62,7 @@ import {
   createClientModuleRegistry,
   defaultClientModuleSnapshotDirectory,
 } from './client-modules.js'
-import {
-  type CommunitySnapshot,
-  projectCatalogCollections,
-  projectCommunitySnapshot,
-} from './community-catalog.js'
+import type { CommunitySnapshot } from './community-catalog.js'
 import { assertDependentBaselines, reviewedUpdate, reviewedUpdatesApplied } from './dependent-updates.js'
 import { frontendPublicationOwner } from './frontend-publication-owner.js'
 import {
@@ -140,6 +137,8 @@ export type PackageActivationAdapter = Readonly<{
   /** Whether nothing of the package runs or is about to. Absent means the adapter cannot tell. */
   generations?(profile: string): Promise<PluginGenerationStatus>
   publicationStatus?(profile: string): Promise<import('@agnes/protocol').PluginPublicationStatusResult>
+  /** What background model calls of one plugin used; the running Host keeps the record. */
+  modelUsage?(profile: string, packageId: string): Promise<import('@agnes/protocol').PackageModelUsageResult>
   /** Coordinator checks authenticated ownership and excludes admission before changing the pin. */
   migrateSession?(
     profile: string,
@@ -409,6 +408,7 @@ type PackageAdminServiceOptions = {
   operations: PackageOperationStore
   catalog?: Catalog
   community?: (profile: string) => CommunitySnapshot | undefined
+  refreshCommunity?: (profile: string) => Promise<CommunitySnapshot | undefined>
   agnesVersion?: string
   activation?: PackageActivationAdapter
   runtimePins?: RuntimePinsAdapter
@@ -437,7 +437,11 @@ class Service implements PackageAdminService {
       PACKAGE_DOCS_FEATURE,
       ...(this.options.activation ? ['packages.additive-ui.v1'] : []),
       ...(this.options.community
-        ? ['packages.community-discovery.v2', 'packages.community-discovery.v3']
+        ? [
+            'packages.community-discovery.v2',
+            'packages.community-discovery.v3',
+            ...(this.options.refreshCommunity ? ['packages.community-discovery.refresh.v1'] : []),
+          ]
         : []),
       ...(this.options.skillImport ? ['packages.skill-import.v1'] : []),
     ]
@@ -730,6 +734,8 @@ class Service implements PackageAdminService {
         }
         if (method === '_agnes/v1/packages.catalog.list')
           return await this.catalogList(data as PackageCatalogListParams)
+        if (method === '_agnes/v1/packages.catalog.refresh')
+          return await this.catalogRefresh(data as PackageCatalogRefreshParams)
         if (method === '_agnes/v1/packages.catalog.get')
           return await this.catalogGet(data as { profile: string; id: string; version?: string })
         if (method === '_agnes/v1/plugins.publicationStatus') {
@@ -810,6 +816,14 @@ class Service implements PackageAdminService {
             await this.options.profileDirectory(data.profile as string),
             data.id as string,
           )
+        if (method === '_agnes/v1/packages.modelUsage') {
+          const { profile, id } = data as { profile: string; id: string }
+          await this.options.profileDirectory(profile)
+          const result = await this.options.activation?.modelUsage?.(profile, id)
+          if (!validatePackageAdminCall(method, 'result', result).ok)
+            throw new Error('E_PACKAGE_STATE: model usage unavailable')
+          return result
+        }
         if (method === '_agnes/v1/packages.sourcePolicy')
           return this.options.manager.sourcePolicy(
             await this.options.profileDirectory(data.profile as string),
@@ -1118,23 +1132,21 @@ class Service implements PackageAdminService {
   private async catalogList(params: PackageCatalogListParams): Promise<PackageCatalogPage> {
     await this.options.profileDirectory(params.profile)
     const read = this.options.catalog ? await this.options.catalog.read({ offline: true }) : { entries: [] }
-    const visible = queryCatalog(read.entries.map(projectCatalogDescriptor), params.query)
-    const cursor = params.cursor
-    const start = cursor ? visible.findIndex((entry) => `${entry.id}@${entry.version}` === cursor) + 1 : 0
-    const limit = params.limit ?? 50
-    const items = visible.slice(Math.max(0, start), Math.max(0, start) + limit)
-    const last = items.at(-1)
-    const version = params.communityVersion
-    const community = version === undefined ? undefined : this.options.community?.(params.profile)
-    const collections = projectCatalogCollections(visible)
-    return {
-      items,
-      nextCursor: last && start + items.length < visible.length ? `${last.id}@${last.version}` : null,
-      ...(collections?.length ? { collections } : {}),
-      ...(community && version !== undefined
-        ? { communityIndex: projectCommunitySnapshot(community, version, this.daemonVersion) }
-        : {}),
-    }
+    const community =
+      params.communityVersion === undefined ? undefined : this.options.community?.(params.profile)
+    return buildCatalogListPage(
+      read.entries.map(projectCatalogDescriptor),
+      params,
+      community,
+      this.daemonVersion,
+    )
+  }
+
+  private async catalogRefresh(params: PackageCatalogRefreshParams): Promise<PackageCatalogPage> {
+    await this.options.profileDirectory(params.profile)
+    if (!this.options.refreshCommunity) throw rpcError('CAPABILITY_DENIED')
+    const community = await this.options.refreshCommunity(params.profile)
+    return buildCatalogRefreshPage(community, params.communityVersion, this.daemonVersion)
   }
 
   private async catalogGet(params: {

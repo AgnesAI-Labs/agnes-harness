@@ -409,7 +409,10 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     // 侧栏品牌位与过程行头像用的位图：它必须被放行并以 image/png 提供，
     // 否则 /brand-mark.png 会静默 404，mask 拿不到图，logo 与头像就是空的。
     await writeFile(join(root, 'brand-mark.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(join(root, 'skypilot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(join(root, 'schedules-empty.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(join(root, 'favicon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await writeFile(join(root, 'welcome-brand-mark.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
     await writeFile(join(root, 'secret.png'), 'not an allowlisted asset\n')
     // Code splitting emits hashed chunks that every lazy pane imports at runtime; a 404 here would
     // break the admin panels only once the user opened them, so pin the route.
@@ -446,6 +449,15 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     const mark = await fetch(`${server.url}/brand-mark.png`)
     expect(mark.status).toBe(200)
     expect(mark.headers.get('content-type')).toBe('image/png; charset=utf-8')
+    const skyPilot = await fetch(`${server.url}/skypilot.png`)
+    expect(skyPilot.status).toBe(200)
+    expect(skyPilot.headers.get('content-type')).toBe('image/png; charset=utf-8')
+    const schedulesEmpty = await fetch(`${server.url}/schedules-empty.svg`)
+    expect(schedulesEmpty.status).toBe(200)
+    expect(schedulesEmpty.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')
+    const welcomeMark = await fetch(`${server.url}/welcome-brand-mark.svg`)
+    expect(welcomeMark.status).toBe(200)
+    expect(welcomeMark.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')
     // The tab icon is its own allowlisted file; the white mask cannot double as one.
     const legacyFavicon = await fetch(`${server.url}/favicon.ico`)
     expect(legacyFavicon.status).toBe(200)
@@ -454,6 +466,16 @@ it('serves esbuild shared and lazy entry chunks and still rejects arbitrary file
     const favicon = await fetch(`${server.url}/favicon.png`)
     expect(favicon.status).toBe(200)
     expect(favicon.headers.get('content-type')).toBe('image/png; charset=utf-8')
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" />'
+    for (const name of ['settings-close.svg', 'settings-chevron.svg', 'settings-add.svg']) {
+      await writeFile(join(root, name), svg)
+      const response = await fetch(`${server.url}/${name}`)
+      expect(response.status, name).toBe(200)
+      expect(response.headers.get('content-type')).toBe('image/svg+xml; charset=utf-8')
+      expect(await response.text()).toBe(svg)
+    }
+    await writeFile(join(root, 'secret.svg'), svg)
+    expect((await fetch(`${server.url}/secret.svg`)).status).toBe(404)
     // 白名单仍逐文件生效：同样后缀但未登记的文件不放行。
     expect((await fetch(`${server.url}/secret.png`)).status).toBe(404)
     // URL separators must stay portable even when disk paths use Windows backslashes.

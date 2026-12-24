@@ -30,7 +30,7 @@ export function cssLayerFindings(source: string, allowedLayers?: readonly string
         if (!layered && allowedLayers && !allowedLayers.includes(name)) findings.push(header)
         walk(next.index + 1, close - 1, true)
       } else if (/^@(media|supports|container|scope)\b/.test(header)) walk(next.index + 1, close - 1, layered)
-      else if (!layered) findings.push(header)
+      else if (!layered && !(start === 0 && /^@property\s+--[\w-]+$/.test(header))) findings.push(header)
       cursor = close
     }
   }

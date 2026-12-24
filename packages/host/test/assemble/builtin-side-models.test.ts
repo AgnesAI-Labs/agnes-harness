@@ -30,6 +30,13 @@ vi.mock('@agnes/package-manager', async (importOriginal) => {
   }
 })
 
+const GATEWAY_MODEL = expect.objectContaining({
+  route: 'gw',
+  model: 'm1',
+  api: 'openai-completions',
+  default: true,
+})
+
 it.each(['source', 'embedded'] as const)(
   'threads a release-granted %s builtin declaration into its actual self catalogue',
   async (representation) => {
@@ -100,15 +107,22 @@ it.each(['source', 'embedded'] as const)(
       })
       expect(self).toBeDefined()
       if (!self?.sideModels) throw new Error('granted builtin catalogue is missing')
-      expect(await initial).toContainEqual({ route: 'gw', model: 'm1', api: 'openai-completions' })
+      expect(await initial).toContainEqual(GATEWAY_MODEL)
       expect(notices).toEqual([])
       await h.host.applyModelProfile(structuredClone(h.host.profile))
       await Promise.resolve()
       expect(notices).toEqual([[]])
-      expect(await latest).toContainEqual({ route: 'gw', model: 'm1', api: 'openai-completions' })
+      expect(await latest).toContainEqual(GATEWAY_MODEL)
       const models = await self.sideModels.list()
-      expect(models).toContainEqual({ route: 'gw', model: 'm1', api: 'openai-completions' })
-      for (const model of models) expect(Object.keys(model).sort()).toEqual(['api', 'model', 'route'])
+      expect(models).toContainEqual(GATEWAY_MODEL)
+      // The test Host's other routes come from the catalog and have no credential.
+      expect(models.filter((model) => model.default)).toEqual([GATEWAY_MODEL])
+      expect(models.find((model) => model.route === 'openrouter')).toMatchObject({
+        unavailable: 'no-credential',
+        contextWindow: expect.any(Number),
+      })
+      const allowed = ['route', 'model', 'api', 'default', 'unavailable', 'contextWindow', 'maxOutputTokens']
+      for (const key of new Set(models.flatMap(Object.keys))) expect(allowed).toContain(key)
     } finally {
       await h?.host.close()
       rmSync(root, { recursive: true, force: true })
@@ -207,7 +221,7 @@ it('notifies an installed row that applied before provider readiness and closes 
     expect(self?.sideModels).toBeDefined()
     expect(await initial).toEqual([])
     expect(notices).toEqual([[]])
-    expect(await latest).toContainEqual({ route: 'gw', model: 'm1', api: 'openai-completions' })
+    expect(await latest).toContainEqual(GATEWAY_MODEL)
     await h.host.close()
     await expect(port!.list()).rejects.toThrow(/closed|expired/)
     expect(notices).toEqual([[]])

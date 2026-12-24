@@ -280,6 +280,7 @@ export function ResourcesTab({
         createPortal(
           <Menu
             label={actionText('tools')}
+            tone="text"
             trigger={
               <Button
                 ref={addControl}

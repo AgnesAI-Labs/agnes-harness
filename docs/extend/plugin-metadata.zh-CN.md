@@ -94,3 +94,5 @@ AGH 仅读取当前已校验的安装副本，不下载仓库文件，也不查�
 完整的身份、raster 资产、接管角色和显式采纳合同见[应用](applications.zh-CN.md)。安装只产生候选；展示选择在执行解析之外保存。
 
 作者清单定义 11 个 `agnes` 包封套键（含 `sharedTools`）、15 个 `agnes.plugins[]` 键（含 `optionalInject` 和 `uiEntries`）、2 个客户端绑定键与 6 个 `agnes.bundles.*` 键（含 `mainSkills` 和 `lockPreset`）。嵌套 metadata 与 launch 子字段不在该分母内。首个工具与首个 Loop 不增加必填步骤。
+
+针对已审核的桌面伴生程序，宿主可在 `_agnes/v1/clientModules.uiEntries` 的 `desktop-companion` 侧栏入口上返回 `companion` 标记。此字段仅用于响应，插件清单不能自行声明。本地界面据此显示设置旁的操作按钮和专项模型页。每次调用时本地启动器都会重新核对发行身份与当前 profile。远程发布的前端无法操作伴生程序。

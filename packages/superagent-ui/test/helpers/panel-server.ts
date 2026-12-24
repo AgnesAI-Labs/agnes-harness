@@ -57,6 +57,7 @@ export interface PanelServer {
   joined?: Record<string, string>
   joining?: Record<string, string>
   joinError?: string
+  sourceSaveError?: string
   settings: Settings
   revisions: Record<string, number>
   prompts: PromptsView
@@ -439,6 +440,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
           : refuse(400, 'Invalid settings: block')
       if (body.revision !== (server.revisions[block] ?? 0))
         return refuse(409, 'Settings changed. Reload before saving.')
+      if (source && server.sourceSaveError) return refuse(400, server.sourceSaveError)
       let restarting = false
       if (block === 'policy')
         server.settings = { ...server.settings, policy: PolicyConfigSchema.parse(body.value) }

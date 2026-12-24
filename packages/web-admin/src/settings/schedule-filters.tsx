@@ -1,5 +1,5 @@
 import type { SchedulesListParams } from '@agnes/protocol'
-import { Field, SettingsInput, SettingsSelect } from '@agnes/web-ui'
+import { Field, SettingsInput, SettingsPickerSelect } from '@agnes/web-ui'
 import type { ReactNode } from 'react'
 import type { ScheduleRow, SessionInfo, Workspace } from './schedule-model.js'
 import type { Text } from './schedule-text.js'
@@ -67,8 +67,8 @@ export function ScheduleFilters({
           onChange={(event) => onSearch(event.target.value)}
         />
       </Field>
-      <Field label={ux('taskStatus')}>
-        <SettingsSelect
+      <Field label={ux('taskStatus')} data-filtered={value !== 'all'}>
+        <SettingsPickerSelect
           data-testid="schedules-status-filter"
           aria-label={ux('taskStatus')}
           value={value}
@@ -92,7 +92,7 @@ export function ScheduleFilters({
               ))}
             </optgroup>
           )}
-        </SettingsSelect>
+        </SettingsPickerSelect>
       </Field>
       {children}
     </div>

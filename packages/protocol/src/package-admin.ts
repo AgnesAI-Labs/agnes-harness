@@ -523,6 +523,12 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
     'read',
     'packages.read',
   ),
+  '_agnes/v1/packages.catalog.refresh': contract(
+    P.PackageCatalogRefreshParams,
+    P.PackageCatalogPage,
+    'read',
+    'packages.read',
+  ),
   '_agnes/v1/packages.catalog.get': contract(
     P.PackageCatalogGetParams,
     P.PackageCatalogDescriptor,
@@ -538,6 +544,12 @@ export const PACKAGE_ADMIN_METHODS = Object.freeze({
   '_agnes/v1/packages.docs.get': contract(
     P.PackageDocsGetParams,
     P.PackageDocsGetResult,
+    'read',
+    'packages.read',
+  ),
+  '_agnes/v1/packages.modelUsage': contract(
+    P.PackageProvenanceParams,
+    P.PackageModelUsageResult,
     'read',
     'packages.read',
   ),

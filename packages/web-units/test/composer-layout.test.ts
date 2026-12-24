@@ -76,7 +76,7 @@ function type(prompt: HTMLTextAreaElement, value: string): void {
   prompt.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-function key(prompt: HTMLTextAreaElement, init: KeyboardEventInit): KeyboardEvent {
+function key(prompt: HTMLElement, init: KeyboardEventInit): KeyboardEvent {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
   prompt.dispatchEvent(event)
   return event
@@ -304,13 +304,19 @@ it('submits on Enter only: Shift+Enter and an active IME composition leave the d
   expect(props.onSubmit).toHaveBeenCalledTimes(2)
 })
 
-it('keeps the shortcut in the send tooltip when idle and shows the reason when sending is unavailable', () => {
+it('keeps the shortcut in the send tooltip when idle and shows the reason when sending is unavailable', async () => {
   const { host, handle } = mount()
   const hint = () => host.querySelector('#composer-hint')
   expect(hint()?.textContent).toBe('Enter 发送，Shift+Enter 换行')
   // No shortcut chips inside the card: the send button's tooltip carries the contract.
   expect(host.querySelector('#composer kbd')).toBeNull()
-  expect(host.querySelector('#send')?.getAttribute('title')).toBe('Enter 发送，Shift+Enter 换行')
+  const send = host.querySelector<HTMLButtonElement>('#send')!
+  key(send, { key: 'Tab' })
+  act(() => send.focus())
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('Enter 发送，Shift+Enter 换行'),
+  )
+  act(() => send.blur())
 
   handle.render({
     ...idle,
@@ -320,7 +326,12 @@ it('keeps the shortcut in the send tooltip when idle and shows the reason when s
   })
   expect(hint()?.getAttribute('data-kind')).toBe('state')
   expect(hint()?.textContent).toBe('这个会话在这里只读，无法发送消息。请新开会话继续工作。')
-  expect(host.querySelector('#send')?.getAttribute('title')).not.toBe('Enter 发送，Shift+Enter 换行')
+  const anchor = send.closest<HTMLElement>('.agh-tooltip-anchor')!
+  key(anchor, { key: 'Tab' })
+  act(() => anchor.focus())
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(idle.send.title),
+  )
   expect(host.querySelector<HTMLTextAreaElement>('#prompt')?.disabled).toBe(true)
   expect(host.querySelector<HTMLButtonElement>('#send')?.disabled).toBe(true)
 })
@@ -365,12 +376,16 @@ it('offers stop and pause while the agent runs and keeps their names for assisti
   expect(host.querySelector('[data-testid="composer-paused"]')?.getAttribute('role')).toBe('status')
 })
 
-it('opens the workspace chooser from the row and hides the chip for a session with a fixed workspace', () => {
+it('opens the workspace chooser from the row and hides the chip for a session with a fixed workspace', async () => {
   const { host, handle, props } = mount()
   const workspace = host.querySelector<HTMLButtonElement>('#composer-workspace')
   expect(workspace?.hidden).toBe(false)
   expect(workspace?.querySelector('[data-workspace-label]')?.textContent).toBe('agnes')
-  expect(workspace?.title).toBe('/workspace/agnes')
+  key(workspace!, { key: 'Tab' })
+  act(() => workspace?.focus())
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('/workspace/agnes'),
+  )
   workspace?.click()
   expect(props.onWorkspace).toHaveBeenCalledTimes(1)
   handle.render({ ...idle, workspace: { ...idle.workspace, visible: false } })
@@ -393,11 +408,7 @@ it('opens files directly without changing the draft on cancel and still accepts 
     expect(add.title).toBe('')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
     await act(async () => add.focus())
-    await vi.waitFor(() =>
-      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-        host.querySelector('#composer-image-hint')?.textContent,
-      ),
-    )
+    await vi.waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe('上传文件'))
     expect(add.hasAttribute('aria-haspopup')).toBe(false)
     expect(add.hasAttribute('aria-expanded')).toBe(false)
     add.click()

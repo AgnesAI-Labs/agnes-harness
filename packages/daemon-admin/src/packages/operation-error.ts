@@ -88,6 +88,8 @@ const safeWarningMessage = {
   'runtime-support-change': 'The package runtime support changed.',
   'dependency-change': 'The package dependency set changed.',
   'service-grant-change': 'The package service grants changed.',
+  'side-call-undeclared':
+    'A plugin row injects sideCall without declaring the model capability, so it cannot call models.',
 } as const
 
 export function safeBlockers(input: unknown): PackageAdminError['blockers'] {

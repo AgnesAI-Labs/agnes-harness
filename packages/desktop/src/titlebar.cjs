@@ -1,6 +1,7 @@
-const { ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
 const channel = 'agh:desktop:caption'
+const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
 const originArgument = '--agh-desktop-origin='
 const trustedOrigin = process.argv
   .find((argument) => argument.startsWith(originArgument))
@@ -48,7 +49,6 @@ function historyIcon(direction) {
 function mountCaption() {
   if (document.getElementById('agh-desktop-chrome')) return
   const root = document.documentElement
-  const mac = process.platform === 'darwin' // guards-allow-platform: macOS uses system menus and traffic lights.
   const header = document.createElement('header')
   header.id = 'agh-desktop-chrome'
   const caption = document.createElement('div')
@@ -142,7 +142,64 @@ function mountCaption() {
   updateHistory()
 }
 
+function installMhsReveal() {
+  const origin = 'https://agh.agnes-ai.cn'
+  const selector =
+    '#main-content .mhs-embed-page > iframe[name="agnes-harness-mhs"][src^="https://agh.agnes-ai.cn/"]'
+  const readyAttribute = 'data-agh-mhs-ready'
+
+  const pending = new WeakMap()
+
+  function reveal(frame) {
+    window.clearTimeout(pending.get(frame))
+    pending.delete(frame)
+    if (frame.isConnected && frame.matches(selector)) frame.setAttribute(readyAttribute, '')
+  }
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== origin) return
+    const frame = document.querySelector(selector)
+    if (!frame || event.source !== frame.contentWindow) return
+    if (event.data === 'agh:mhs-colors-applied') reveal(frame)
+    if (event.data !== 'agh:mhs-presentation-ready') return
+    // Astro uses a fixed light canvas even when the workbench is dark.
+    const colors = {
+      '--agnes-mhs-navigation': '#424656',
+      '--agnes-mhs-outline': '#e2e4ed',
+      '--agnes-mhs-control-icon': '#686f84',
+      '--agnes-mhs-indicator': '#000',
+      '--agnes-bg-subtle': '#f3f3f1',
+      '--agnes-bg-page': '#fff',
+      '--agnes-bg-surface': '#fff',
+      '--agnes-icon-secondary': '#4b4f58',
+      '--agnes-line-primary': '#e4e4e0',
+      '--agnes-text-primary': '#1b1d22',
+      '--agnes-text-secondary': '#4b4f58',
+      '--agnes-text-inverse': '#fff',
+    }
+    frame.contentWindow.postMessage({ type: 'agh:mhs-colors', colors }, origin)
+  })
+
+  window.addEventListener(
+    'load',
+    (event) => {
+      const frame = event.target
+      if (!(frame instanceof HTMLIFrameElement) || !frame.matches(selector)) return
+      // Fail open if the site could not load its expected markup or the injection failed.
+      if (frame.hasAttribute(readyAttribute)) return
+      window.clearTimeout(pending.get(frame))
+      pending.set(
+        frame,
+        window.setTimeout(() => reveal(frame), 750),
+      )
+    },
+    true,
+  )
+}
+
 if (process.isMainFrame && location.origin === trustedOrigin) {
+  if (mac) contextBridge.exposeInMainWorld('agnesMacDesktop', true)
+  installMhsReveal()
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', mountCaption, { once: true })
   else mountCaption()

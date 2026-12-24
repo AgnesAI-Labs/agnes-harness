@@ -299,6 +299,8 @@ const labels = {
   en: {
     source: 'Source',
     community: 'Community',
+    local: 'Local',
+    official: 'Official',
     capability: 'Capability',
     search: 'Search plugins',
     all: 'All capabilities',
@@ -319,6 +321,8 @@ const labels = {
   'zh-CN': {
     source: '来源',
     community: '社区',
+    local: '本地',
+    official: '官方',
     capability: '能力',
     search: '搜索插件',
     all: '全部能力',
@@ -363,7 +367,8 @@ async function openMarket(page: Page, runtime: Runtime, daemonProxy: DaemonProxy
   await expect(guide).toBeVisible()
   await page.getByTestId('first-run-skip').click()
   await expect(guide).toBeHidden()
-  await expect(page.locator('#composer-workspace')).toHaveAttribute('title', runtime.workspace)
+  await page.locator('#composer-workspace').hover()
+  await expect(page.getByRole('tooltip')).toHaveText(runtime.workspace)
   daemonProxy.beginMarketplace()
   await homePage(page, 'plugins', 'market')
 }
@@ -388,12 +393,11 @@ function actionRequestsSince(requests: string[], start: number, origin: string) 
 const pluginFilter = (page: Page) =>
   page.locator('[data-plugin-tab]:not([hidden])').getByTestId('plugin-filter')
 
-async function filterKind(page: Page, locale: Locale, name: string) {
-  const button = pluginFilter(page)
-  await button.click()
-  await page.getByRole('combobox', { name: labels[locale].capability, exact: true }).click()
-  await page.getByRole('option', { name, exact: true }).click()
-  await button.click()
+async function selectFilter(filter: Locator, name: string) {
+  await filter.click()
+  const listId = await filter.getAttribute('aria-controls')
+  if (!listId) throw new Error('Expected a filter option list')
+  await filter.page().locator(`[id="${listId}"]`).getByRole('option', { name, exact: true }).click()
 }
 
 async function commitFacts(drawer: Locator, repository: string, sha: string) {
@@ -498,42 +502,44 @@ for (const locale of ['en', 'zh-CN'] as const) {
         .getByTestId('market-card')
         .and(page.locator('[data-plugin-id="@agnes-examples/client-multi-panel"]'))
       await expect(official).toBeVisible()
-      await sourceFilter.selectOption('local')
+      await selectFilter(sourceFilter, text.local)
       await expect(local).toBeVisible()
       await expect(official).toHaveCount(0)
       await expect(cards).toHaveCount(0)
-      await sourceFilter.selectOption('official')
+      await selectFilter(sourceFilter, text.official)
       await expect(official).toBeVisible()
       await expect(local).toHaveCount(0)
       await expect(cards).toHaveCount(0)
-      await sourceFilter.selectOption('community')
+      await selectFilter(sourceFilter, text.community)
       await expect(names).toHaveText([observerTitle[locale], archiveTitle[locale], stationTitle[locale]])
       await expect(page.getByTestId('market-card')).toHaveCount(0)
       const browseStart = await beginInteraction()
-      await filterKind(page, locale, text.tool)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.tool)
       await expect(names).toHaveText([observerTitle[locale], stationTitle[locale]])
-      await filterKind(page, locale, text.ui)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.ui)
       await expect(names).toHaveText([observerTitle[locale]])
-      await filterKind(page, locale, text.mcp)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.mcp)
       await expect(cards).toHaveCount(0)
-      await filterKind(page, locale, text.unknownType)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.unknownType)
       await expect(names).toHaveText([archiveTitle[locale]])
       expect(
         actionRequestsSince(requests, browseStart, runtime.url),
         'Capability filters read only the displayed cache',
       ).toEqual([])
 
-      await filterKind(page, locale, text.tool)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.tool)
       const search = page.getByRole('searchbox', { name: text.search, exact: true })
       await search.fill(locale === 'en' ? 'Aurora' : '极光')
       await expect(names).toHaveText([observerTitle[locale]])
-      await sourceFilter.selectOption('official')
+      await search.press('Tab')
+      await selectFilter(sourceFilter, text.official)
       await expect(cards).toHaveCount(0)
-      await sourceFilter.selectOption('community')
+      await selectFilter(sourceFilter, text.community)
       await expect(names).toHaveText([observerTitle[locale]])
       await search.fill('')
       await expect(names).toHaveText([observerTitle[locale], stationTitle[locale]])
-      await filterKind(page, locale, text.all)
+      await search.press('Tab')
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.all)
       await expect(names).toHaveText([observerTitle[locale], archiveTitle[locale], stationTitle[locale]])
 
       await page.setViewportSize({ width: 390, height: 844 })
@@ -569,9 +575,9 @@ for (const locale of ['en', 'zh-CN'] as const) {
       await expect(drawer).toBeHidden()
       await expect(trigger).toBeFocused()
       await expect(card(observerTitle[locale])).toContainText(defaultVersion.version)
-      await filterKind(page, locale, text.mcp)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.mcp)
       await expect(cards).toHaveCount(0)
-      await filterKind(page, locale, text.all)
+      await selectFilter(pluginFilter(page).getByRole('combobox'), text.all)
       await expect(names).toHaveText([observerTitle[locale], archiveTitle[locale], stationTitle[locale]])
       for (const [title, compatibility] of [
         [archiveTitle, text.unknown],
@@ -615,12 +621,12 @@ for (const locale of ['en', 'zh-CN'] as const) {
         const { requests, checks, beginInteraction } = browserTraffic
         const cached = await readFile(cachePath(runtime.home), 'utf8')
         await openMarket(page, runtime, daemonProxy)
-        await page.getByRole('combobox', { name: text.source, exact: true }).selectOption('community')
+        await selectFilter(page.getByRole('combobox', { name: text.source, exact: true }), text.community)
         const card = page.getByTestId('community-card')
         await expect(card.getByRole('heading')).toHaveText(archiveTitle[locale])
         await page.setViewportSize({ width: 390, height: 844 })
         const start = await beginInteraction()
-        await filterKind(page, locale, text.unknownType)
+        await selectFilter(pluginFilter(page).getByRole('combobox'), text.unknownType)
         await card.getByRole('button', { name: text.view, exact: true }).click()
         const drawer = page.getByRole('dialog', { name: archiveTitle[locale], exact: true })
         await expect(drawer.getByText(text.unknown, { exact: true })).toBeVisible()

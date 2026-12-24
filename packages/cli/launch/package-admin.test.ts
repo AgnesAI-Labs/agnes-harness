@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
     }),
   )
   const catalogList = vi.fn(async (): Promise<PackageCatalogPage> => ({ items: [], nextCursor: null }))
+  const catalogRefresh = vi.fn(async (): Promise<PackageCatalogPage> => ({ items: [], nextCursor: null }))
   const initialize = vi.fn(async (): Promise<{ features?: string[] }> => ({}))
   const close = vi.fn(async () => undefined)
   const surfaceClose = vi.fn()
@@ -88,6 +89,7 @@ const mocks = vi.hoisted(() => {
     sessionSelection,
     request,
     catalogList,
+    catalogRefresh,
     initialize,
     close,
     surfaceClose,
@@ -133,7 +135,7 @@ vi.mock('@agnes/sdk', () => ({
       return () => receivers.delete(listener)
     },
     packages: {
-      catalog: { list: mocks.catalogList, get: vi.fn() },
+      catalog: { list: mocks.catalogList, refresh: mocks.catalogRefresh, get: vi.fn() },
       list: vi.fn(),
       inspect: vi.fn(),
       install: vi.fn(),
@@ -498,6 +500,33 @@ it('advertises exactly the frozen hot-update features and forwards catalog reads
   await expect(options?.invoke('catalog/list', { ...request, communityVersion: 2 })).rejects.toThrow(
     'invalid community catalog projection',
   )
+
+  const refreshV1 = 'packages.community-discovery.refresh.v1'
+  mocks.initialize.mockResolvedValueOnce({ features: [v2, v3] })
+  await expect(
+    options?.invoke('catalog/refresh', { profile: 'local-dev', communityVersion: 3 }),
+  ).rejects.toMatchObject({ rpc: { code: -32006, data: { code: 'CAPABILITY_DENIED' } } })
+  expect(mocks.catalogRefresh).not.toHaveBeenCalled()
+
+  mocks.initialize.mockResolvedValueOnce({ features: [v2, refreshV1] })
+  mocks.catalogRefresh.mockResolvedValueOnce(legacyPage)
+  await expect(
+    options?.invoke('catalog/refresh', { profile: 'local-dev', communityVersion: 3 }),
+  ).resolves.toEqual(legacyPage)
+  expect(mocks.catalogRefresh).toHaveBeenLastCalledWith({ profile: 'local-dev', communityVersion: 2 })
+
+  mocks.initialize.mockResolvedValueOnce({ features: [v2, v3, refreshV1] })
+  mocks.catalogRefresh.mockResolvedValueOnce(currentPage)
+  await expect(
+    options?.invoke('catalog/refresh', { profile: 'local-dev', communityVersion: 3 }),
+  ).resolves.toEqual(currentPage)
+  expect(mocks.catalogRefresh).toHaveBeenLastCalledWith({ profile: 'local-dev', communityVersion: 3 })
+
+  mocks.initialize.mockResolvedValueOnce({ features: [v2, v3, refreshV1] })
+  mocks.catalogRefresh.mockResolvedValueOnce(currentPage)
+  await expect(
+    options?.invoke('catalog/refresh', { profile: 'local-dev', communityVersion: 2 }),
+  ).rejects.toThrow('invalid community catalog projection')
 
   await options?.invoke('tree/list', { profile: 'local-dev' })
   expect(mocks.treeList).toHaveBeenCalledWith({ profile: 'local-dev' })

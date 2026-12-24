@@ -46,6 +46,8 @@ async function writeWebFixture(directory: string): Promise<void> {
       'vendor/interaction-renderer.js',
       'vendor/presentation-renderers.js',
       'brand-mark.png',
+      'welcome-brand-mark.svg',
+      'schedules-empty.svg',
     ].map((asset) => writeFile(join(directory, asset), '')),
   )
 }

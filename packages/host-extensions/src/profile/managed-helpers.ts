@@ -1,8 +1,36 @@
 import { createServer } from 'node:net'
 import { decisionSubjectDigest } from '@agnes/core'
-import type { OwnedStore, PreparedServiceEffect } from '@agnes/extension-api'
+import type { CompanionModels, OwnedStore, PreparedServiceEffect } from '@agnes/extension-api'
 import { type JsonValue, type ManagedServiceDescriptor, rpcError } from '@agnes/protocol'
+import { privateDirectory } from './bundled-app.js'
 import { managedMarkerBinding } from './managed-marker.js'
+import { pluginStateDirectory } from './plugin-state.js'
+
+export type CompanionProvision = {
+  stateRoot: string
+  profile: string
+  models(lifetime: AbortSignal, assertLive: (verifyRelease: boolean) => void): CompanionModels
+  current(): boolean
+}
+
+/** Each new instance must verify both directories even when a previous instance created them. */
+export function openCompanion(
+  { companion, packageId }: { companion?: CompanionProvision; packageId: string },
+  assertLive: (verifyRelease: boolean) => void,
+  lifetime: AbortSignal,
+) {
+  if (!companion) return
+  assertLive(true)
+  const { stateRoot, profile } = companion
+  const stateDirectory = pluginStateDirectory(stateRoot, profile, packageId)
+  privateDirectory(stateRoot)
+  privateDirectory(stateDirectory)
+  return Object.freeze({
+    stateDirectory,
+    models: companion.models(lifetime, assertLive),
+    assertActive: () => assertLive(false),
+  })
+}
 
 export type ActiveManagedResource<T> = {
   owner: string
@@ -23,6 +51,7 @@ export type ActiveResourceRow = {
   packageId: string
   integrity: string
   revision: string
+  companionCurrent?(verifyRelease?: boolean): boolean
   legacyChannelServices?: true
   channelMeta?: Readonly<{ providerId: string; platformName: string }>
   retired?: true

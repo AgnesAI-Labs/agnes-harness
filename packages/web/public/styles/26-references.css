@@ -23,7 +23,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: var(--s12);
     margin-bottom: 0.625rem;
     padding: 0.625rem;
     border-radius: 0.75rem;
@@ -34,54 +34,19 @@
     font-size: var(--font-size-sm);
   }
   .reference-popup-header p {
-    margin: 0.2rem 0 0;
+    margin: var(--s4) 0 0;
     color: var(--agnes-text-secondary);
     font-size: var(--font-size-xs);
-  }
-  .reference-layout-switch,
-  .reference-source-tabs {
-    display: flex;
-    gap: 0.125rem;
-    min-width: 0;
-    margin: 0;
-    padding: 0.2rem;
-    border: 0;
-    border-radius: 0.625rem;
-    background: var(--agnes-bg-fill);
   }
   .reference-layout-switch {
     flex: none;
   }
-  .reference-layout-switch button,
-  .reference-source-tabs button {
-    min-height: 1.9rem;
-    padding: 0.25rem 0.625rem;
-    border: 0;
-    border-radius: 0.5rem;
-    background: transparent;
-    color: var(--agnes-text-secondary);
-    font: inherit;
-    font-size: var(--font-size-xs);
-    cursor: pointer;
+  .reference-source-tabs.agh-segmented {
+    margin-bottom: var(--s8);
   }
-  .reference-layout-switch button[aria-pressed="true"],
-  .reference-source-tabs button[aria-pressed="true"] {
-    background: var(--agnes-bg-popover);
-    color: var(--agnes-text-emphasis);
-    box-shadow: var(--shadow-elevation-soft);
-    font-weight: 600;
-  }
-  .reference-layout-switch button:focus-visible,
-  .reference-source-tabs button:focus-visible,
   .reference-group-heading button:focus-visible {
     outline: 2px solid var(--agnes-brand-focus-ring);
     outline-offset: 2px;
-  }
-  .reference-source-tabs {
-    margin: 0 0.25rem 0.5rem;
-  }
-  .reference-source-tabs button {
-    flex: 1;
   }
   .reference-popup > ul {
     list-style: none;
@@ -136,7 +101,7 @@
   .reference-file {
     display: flex;
     align-items: center;
-    gap: 0.625rem;
+    gap: var(--s8);
     min-width: 0;
   }
   .reference-file svg {
@@ -152,7 +117,7 @@
   .reference-popup .reference-source-choice {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: var(--s12);
     margin: 0.5rem;
     padding: 0.875rem;
     border: 1px solid var(--agnes-line-primary);
@@ -167,13 +132,13 @@
     width: 2.75rem;
     height: 2.75rem;
     flex: none;
-    border-radius: 0.75rem;
+    border-radius: var(--radius-tile);
     background: var(--agnes-bg-fill);
     color: var(--agnes-text-emphasis);
-    font-size: 1.25rem;
   }
   .reference-source-arrow {
-    margin-left: auto;
+    flex: none;
+    margin-inline-start: auto;
     color: var(--agnes-text-emphasis);
   }
   .reference-popup .reference-source-all {
@@ -183,14 +148,8 @@
     color: var(--agnes-text-emphasis);
   }
   .reference-source-all .reference-source-icon {
-    width: 1.5rem;
-    height: 1.5rem;
+    height: var(--s24);
     background: transparent;
-    font-size: 1rem;
-  }
-  .reference-source-all strong {
-    color: var(--agnes-text-emphasis);
-    font-size: var(--font-size-xs);
   }
   .reference-popup small {
     display: block;
@@ -330,11 +289,11 @@
     .reference-popup-header {
       flex-wrap: wrap;
     }
-    .reference-layout-switch {
-      width: 100%;
+    .reference-layout-switch.agh-segmented {
+      inline-size: 100%;
     }
-    .reference-layout-switch button {
-      flex: 1;
+    .reference-layout-switch > .agh-segmented-option {
+      flex: 1 1 0;
     }
   }
 }

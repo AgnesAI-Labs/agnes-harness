@@ -7,6 +7,10 @@
     justify-content: space-between;
     gap: var(--s12);
   }
+  /* The page is lighter than the sidebar. Match the track contrast against each surface. */
+  :root:not(.dark) .plugins-page-panel[data-plugin-tab="skills"] .plugins-market-toolbar > .agh-segmented {
+    background: color-mix(in srgb, var(--agnes-segment-track) 50%, var(--agnes-bg-page));
+  }
   .plugins-market-toolbar-controls {
     display: flex;
     flex-wrap: wrap;
@@ -254,5 +258,16 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--s8);
+  }
+  .plugin-catalog-toolbar .agh-search-bar-filters > :has(.plugin-market-refresh),
+  .plugin-catalog-toolbar .agh-search-bar-filters > .plugin-market-refresh {
+    order: 2;
+  }
+  .plugin-catalog-toolbar .agh-search-bar-filters .plugin-market-refresh {
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    color: var(--agnes-icon-secondary);
   }
 }

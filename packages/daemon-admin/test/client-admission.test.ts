@@ -22,6 +22,7 @@ import { type ClientModulesChanged, createClientModuleRegistry } from '../src/pa
 import type { PackageActivationObservation } from '../src/packages/handler.js'
 import { createPackageAdminService } from '../src/packages/handler.js'
 import { FilePackageOperationStore } from '../src/packages/operations.js'
+import { projectPluginUiEntries } from '../src/packages/plugin-ui-entries.js'
 import { scopedPackageProfileDirectory } from '../src/packages/project.js'
 
 const roots: string[] = []
@@ -1048,6 +1049,50 @@ it('keeps the frontend publication owner private and independent of native admis
   } finally {
     service.closeClientModules()
   }
+})
+
+it('marks only a host-approved desktop companion and removes the marker on revocation', async () => {
+  const { row, inventory } = await fixture([])
+  const entry = {
+    id: 'desktop-companion',
+    placement: 'sidebar' as const,
+    title: { en: 'SkyPilot' },
+    markdown: { en: 'Guide' },
+  }
+  const owner = { ...entry, rowId: 'ext:acme/main' }
+  const other = { ...entry, rowId: 'ext:acme/other' }
+  const project = (current = row) =>
+    projectPluginUiEntries(inventory.profile, {
+      ...inventory,
+      packages: [{ ...current, uiEntries: [owner, other] }],
+    })
+  expect(validatePackageAdminData('PluginUiEntryDeclaration', { ...entry, companion: 'skypilot' }).ok).toBe(
+    false,
+  )
+  expect(project().entries[0]).not.toHaveProperty('companion')
+  const grant = vi.spyOn(packageManager, 'installedCompanionRelease').mockReturnValue({
+    packageId: row.id,
+    repository: 'acme/plugin',
+    commit: 'a'.repeat(40),
+    version: row.entry.version,
+    rowId: owner.rowId,
+    exportName: 'main',
+    integrity: row.entry.integrity,
+    treeIntegrity: row.entry.integrity,
+    capabilityHash: row.capabilityHash,
+    companion: 'skypilot',
+  })
+  try {
+    const result = project()
+    expect(result.entries[0]).toMatchObject({ ...owner, companion: 'skypilot' })
+    expect(result.entries[1]).not.toHaveProperty('companion')
+    expect(validatePackageAdminCall('_agnes/v1/clientModules.uiEntries', 'result', result).ok).toBe(true)
+    expect(project({ ...row, enabled: false }).entries).toEqual([])
+    expect(project({ ...row, trusted: false }).entries).toEqual([])
+  } finally {
+    grant.mockRestore()
+  }
+  expect(project().entries[0]).not.toHaveProperty('companion')
 })
 
 it('reads exact-profile annotations independently of old client admission and local failures', async () => {

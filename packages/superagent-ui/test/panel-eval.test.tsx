@@ -51,7 +51,7 @@ it('keeps a Policy draft across remounts, and merges another save into it sender
   await mount()
   await click(zh['tab.eval'])
   await click(find(zh['tab.settings'], '.dt-status-head button'))
-  expect(all('.dt-subtab').map((tab) => tab.textContent)).toEqual(['飞书', 'GitHub'])
+  expect(all('#dt-policy-sources [role="tab"]').map((tab) => tab.textContent)).toEqual(['飞书', 'GitHub'])
   await addUser()
   expect(text()).toContain(zh.draftKept)
   await remount()
@@ -96,7 +96,7 @@ it("keeps the Policy to its rules and each Source's part, in that Source's own i
   for (const gone of ['自动合并', '行数阈值', '成员', '计入策略版本']) expect(text()).not.toContain(gone)
   expect(all('.dt-lv').map((item) => item.textContent)[0]).toBe('策略版本 abcdef12')
   expect(text()).toContain('名单内的人 @ 机器人或私聊机器人，总是明确的请求')
-  await click(find(zh['source.github'], '.dt-subtab'))
+  await click(find(zh['source.github'], '#dt-policy-sources [role="tab"]'))
   expect(text()).toContain('能发起工作的 GitHub 账号')
   expect(text()).toContain('名单里的账号在 Issue 或评论里 @ 智能体的账号。')
   // A saved account shows as its id; only a row being added is a field.
@@ -269,7 +269,7 @@ it("lists each Source's bots next to its people and saves them, and sets the Git
   const bot = await add('消息可以成为候选的机器人')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="App ID 或 open_id"]')!, 'cli_reviewer')
   await type(bot.querySelector<HTMLInputElement>('input[aria-label="名字"]')!, '评审机器人')
-  await click(find(zh['source.github'], '.dt-subtab'))
+  await click(find(zh['source.github'], '#dt-policy-sources [role="tab"]'))
   expect(lists()).toEqual(['能发起工作的 GitHub 账号', '评论可以成为候选的机器人'])
   await type(
     (await add('评论可以成为候选的机器人')).querySelector<HTMLInputElement>('input[aria-label="账号"]')!,
@@ -326,7 +326,7 @@ it("shows the GitHub Source's switches for what it receives across the repositor
     observeCi: true,
   })
   await click(find(en['term.eval'], '.dt-settings-link'))
-  await click(find(en['source.github'], '.dt-subtab'))
+  await click(find(en['source.github'], '#dt-policy-sources [role="tab"]'))
   const rows = all('.dt-admission tbody tr').map((row) => [
     row.querySelector('.dt-admission-scope')!.firstChild?.textContent,
     row.querySelectorAll('select').length,

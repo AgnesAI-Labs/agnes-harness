@@ -1,6 +1,6 @@
 import type { ConfigModel, MediaKind, MediaWire } from '@agnes/protocol'
 import { tr } from '@agnes/web-foundation/locale-bridge'
-import { Button, renderRegion, SettingsCheckbox, SettingsSelect } from '@agnes/web-ui'
+import { Button, renderRegion, SettingsCheckbox, SettingsPickerSelect } from '@agnes/web-ui'
 
 import { modelInputChanges } from './model-input-changes.js'
 
@@ -149,7 +149,7 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
               ))}
               {mediaCaps.length > 0 && (
                 <div className="account-media-protocol-wrap">
-                  <SettingsSelect
+                  <SettingsPickerSelect
                     aria-label={zh ? '媒体生成协议' : 'Media protocol'}
                     value={mediaWire}
                     disabled={disabled}
@@ -168,7 +168,7 @@ export function accountModelInputs(host: HTMLElement | undefined, changed: () =>
                     <option value="openai-videos">
                       {zh ? 'OpenAI Videos 兼容（/v1/videos）' : 'OpenAI Videos (/v1/videos)'}
                     </option>
-                  </SettingsSelect>
+                  </SettingsPickerSelect>
                 </div>
               )}
               <p className="field-hint">

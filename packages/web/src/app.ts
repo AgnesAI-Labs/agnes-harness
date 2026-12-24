@@ -2383,6 +2383,9 @@ const startup = backendFrameStartup(async () => {
   const selected = currentAddress.get('session')
   // A link can restore a draft underneath a home page or the settings dialog.
   const startNew = currentAddress.get('new') === '1'
+  // The workbench canonicalizes the address before the startup lists finish loading.
+  const desktopDraft =
+    startupRequest.get('desktop') === '1' && !currentAddress.has('settings') && !homeNavigation.getSnapshot()
   if (startNew && !currentAddress.has('settings') && !homeNavigation.getSnapshot()) {
     requestNewSession()
     sessionPending = false
@@ -2444,16 +2447,17 @@ const startup = backendFrameStartup(async () => {
       notice.setText(() => t('app.session.notFound'))
       renderControls()
     }
-  } else if (first && !startNew) await open(first.sessionId)
+  } else if (first && !startNew && !desktopDraft) await open(first.sessionId)
   else if (
     empty ||
     startNew ||
+    desktopDraft ||
     (backendFrame() && !currentAddress.has('settings') && !homeNavigation.getSnapshot())
   ) {
     // Finishing or skipping the guide already starts a draft. Its Host catalogs must not
     // delay account setup; that draft still waits for the same catalogs before submission.
     if (!guided) {
-      if (backendFrame() && !startNew) requestNewSession()
+      if ((desktopDraft || backendFrame()) && !startNew) requestNewSession()
       if (startNew || (backendFrame() && !sessionBinding.targetId)) sessionPending = false
       await beginNewDraft(
         configured && !startupSection && !startupTerminal && !startupMoved && !homeNavigation.getSnapshot(),

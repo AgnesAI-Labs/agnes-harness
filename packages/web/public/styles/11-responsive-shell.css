@@ -3,8 +3,39 @@
   .sidebar-close {
     display: none;
   }
-  body.sidebar-collapsed {
-    grid-template-columns: 3.5rem minmax(0, 1fr);
+  body.sidebar-collapsed:not([data-sidebar-layout="drawer"]) {
+    grid-template-columns: 0px minmax(0, 1fr);
+
+    & > #app-root > :is(#main-content, .backend-cloud-stage) {
+      grid-area: 1 / 2;
+    }
+
+    & > #app-root > #main-content {
+      border-radius: 0;
+    }
+
+    &:not([data-sidebar-motion]) > #app-root > .sidebar {
+      display: none;
+    }
+  }
+  body[data-sidebar-motion] {
+    & > #app-root > .sidebar {
+      grid-area: 1 / 1;
+      width: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial));
+      pointer-events: none;
+    }
+
+    &:not(.sidebar-collapsed) > #app-root > #main-content {
+      box-shadow: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial)) 0
+        var(--agnes-bg-app-content);
+    }
+
+    & > #app-root > #main-content {
+      grid-area: 1 / 2;
+      will-change: translate;
+      overflow: clip;
+      overflow-clip-margin: var(--agh-desktop-sidebar-width, var(--agh-desktop-sidebar-width-initial));
+    }
   }
   @media (min-width: 768px) and (max-width: 900px) {
     body[data-agnes-region="app"]
@@ -35,40 +66,6 @@
     .sidebar {
       overflow-x: clip;
     }
-    /* The contents keep their left and top anchors as the track shrinks. */
-    body.sidebar-collapsed .sidebar {
-      overflow: hidden;
-    }
-    body.sidebar-collapsed
-      .sidebar
-      :is(#new, .home-entry, #session-search, .sidebar-footer button, .application-footer-item) {
-      width: 100%;
-      min-width: 0;
-      justify-content: flex-start;
-    }
-    body.sidebar-collapsed .sidebar-actions #new {
-      border-color: transparent;
-      background: transparent;
-      border-radius: var(--radius-control);
-      box-shadow: none;
-    }
-    body.sidebar-collapsed .sidebar-actions #new:hover:not(:disabled) {
-      background: var(--agnes-bg-hover);
-    }
-    body.sidebar-collapsed .sidebar-search #session-search {
-      background: transparent;
-    }
-    body.sidebar-collapsed .sidebar-section-heading,
-    body.sidebar-collapsed .sidebar-leading,
-    body.sidebar-collapsed #sessions {
-      display: none;
-    }
-    body.sidebar-collapsed .sidebar-footer {
-      min-height: 0;
-      margin: auto 0 0;
-      padding: var(--s8) 0 var(--s12);
-      border-top: 0;
-    }
     .sidebar
       :is(
         .brand-wordmark-text,
@@ -82,26 +79,10 @@
       opacity: 1;
       white-space: nowrap;
     }
-    body.sidebar-collapsed
-      .sidebar
-      :is(
-        .brand-wordmark-text,
-        .home-entry-label,
-        .home-entry-badge,
-        .application-footer-item > span,
-        .sidebar-footer button span,
-        #new :is(span, kbd),
-        #session-search :is(span, kbd)
-      ) {
-      display: none;
-      opacity: 0;
-      pointer-events: none;
-    }
   }
 
   @media (max-width: 900px) {
-    body,
-    body.sidebar-collapsed {
+    body {
       display: block;
     }
     .sidebar {
@@ -110,7 +91,9 @@
       inset: 0 auto 0 0;
       width: min(17rem, calc(100vw - 3.25rem));
       transform: translateX(-105%);
-      transition: transform var(--transition);
+      transition:
+        transform var(--transition-model),
+        visibility var(--transition-model);
       box-shadow: var(--shadow-dialog);
     }
     body:not(.sidebar-open) .sidebar {
@@ -128,14 +111,6 @@
     }
     body.sidebar-open .sidebar-backdrop {
       display: block;
-    }
-    body.sidebar-collapsed .sidebar {
-      display: flex;
-      width: min(17rem, calc(100vw - 3.25rem));
-      padding: var(--s20) var(--s12) var(--s12);
-      /* 与宽屏同口径：覆盖层也不做滚动容器，底部行不随列表滚走。 */
-      overflow: hidden;
-      border-right: 1px solid var(--agnes-line-primary);
     }
     .sidebar-close,
     .sidebar-toggle {
@@ -172,7 +147,7 @@
       width: calc(100% - 2rem);
     }
     #transcript-content {
-      padding-inline: var(--s16);
+      padding-inline: 0;
     }
   }
 
@@ -186,10 +161,7 @@
     .secondary-button.compact {
       min-height: 2.75rem;
     }
-    .sidebar-actions :where(#new),
-    .sidebar-footer button,
-    .application-footer-item,
-    .session,
+    :is(.sidebar-actions :where(#new), .sidebar-footer button, .application-footer-item, .session),
     .code-copy,
     .tool-detail {
       min-height: 2.75rem;
@@ -223,7 +195,7 @@
       width: calc(100% - 1.5rem);
     }
     #transcript-content {
-      padding-inline: var(--s12);
+      width: calc(100% - 1.5rem);
     }
     .dialog-heading {
       align-items: flex-start;
@@ -262,7 +234,7 @@
 @layer app {
   /* Narrow screens keep actions reachable while content owns its scrolling. */
   @media (max-width: 900px) {
-    /* Compact desktop headings must retain usable targets in the sidebar drawer. */
+    /* Keep headings and actions reachable in the drawer. */
     .sidebar .workspace-heading-row .workspace-heading,
     :is(.sidebar-section-heading, .sidebar-section-tools, .sidebar-section > .workspace-heading-row)
       .agh-btn--icon,

@@ -51,6 +51,7 @@ export type PackageAdminDataName =
   | 'PackageProvenance'
   | 'PackageDocsGetParams'
   | 'PackageDocsGetResult'
+  | 'PackageModelUsageResult'
   | 'FrontendPublicationOwnerResult'
   | 'SkinChoice'
   | 'SkinConfigSnapshot'
@@ -80,6 +81,7 @@ export type PackageAdminDataName =
   | 'SessionGenerationMigrationResult'
   | 'PackageListResult'
   | 'PackageCatalogListParams'
+  | 'PackageCatalogRefreshParams'
   | 'PackageCatalogGetParams'
   | 'PackageListParams'
   | 'PackageInspectParams'
@@ -161,6 +163,7 @@ const DATA_SCHEMAS: Record<PackageAdminDataName, TSchema> = {
   PackageProvenance: P.PackageProvenance,
   PackageDocsGetParams: P.PackageDocsGetParams,
   PackageDocsGetResult: P.PackageDocsGetResult,
+  PackageModelUsageResult: P.PackageModelUsageResult,
   FrontendPublicationOwnerResult: P.FrontendPublicationOwnerResult,
   SkinChoice: P.SkinChoice,
   SkinConfigSnapshot: P.SkinConfigSnapshot,
@@ -190,6 +193,7 @@ const DATA_SCHEMAS: Record<PackageAdminDataName, TSchema> = {
   SessionGenerationMigrationResult: P.SessionGenerationMigrationResult,
   PackageListResult: P.PackageListResult,
   PackageCatalogListParams: P.PackageCatalogListParams,
+  PackageCatalogRefreshParams: P.PackageCatalogRefreshParams,
   PackageCatalogGetParams: P.PackageCatalogGetParams,
   PackageListParams: P.PackageListParams,
   PackageInspectParams: P.PackageInspectParams,

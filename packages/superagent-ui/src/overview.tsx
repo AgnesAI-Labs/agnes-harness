@@ -18,9 +18,9 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
     hint?: string,
     actions?: ReactNode,
   ) => (
-    <li className="dt-row dt-link dt-att dt-att-error">
+    <li className={route ? 'dt-row dt-link dt-att' : 'dt-row dt-att'}>
       <div className="dt-row-main">
-        <div className="dt-att-what">
+        <div className="dt-row-title dt-att-what">
           {route ? (
             <button type="button" className="dt-open dt-open-wrap" onClick={() => navigate(route)}>
               {title}
@@ -36,25 +36,20 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
     </li>
   )
   const go = (label: string, route: Route) => (
-    <Button
-      variant="outline"
-      size="sm"
-      icon={<Icon name="settings" size={14} />}
-      onClick={() => navigate(route)}
-    >
+    <Button variant="outline" icon={<Icon name="settings" size={14} />} onClick={() => navigate(route)}>
       {label}
     </Button>
   )
-  const raw = (text: string | undefined) => text && <p className="dt-error dt-clamp dt-mono">{text}</p>
-  const worded = (text: string) => <p className="dt-error">{text}</p>
+  const raw = (text: string | undefined) => text && <p className="dt-hint dt-clamp dt-mono">{text}</p>
+  const worded = (text: string) => <Hint>{text}</Hint>
   switch (problem.kind) {
     // A failed Feishu bot check pauses only the Feishu Source; other setup problems halt the entire service.
     case 'setup':
       return row(
         t(problem.place === 'feishu' ? 'problemSetupFeishu' : 'problemSetup'),
-        <p className="dt-error">
+        <Hint>
           <SetupMessage problem={problem} />
-        </p>,
+        </Hint>,
         setupPage(problem.place),
         t(`problemSetupFix.${problem.place}`),
         <CheckSetupButton />,
@@ -122,7 +117,6 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
         <>
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="refresh" size={14} />}
             disabled={post.busy}
             onClick={() => {
@@ -133,7 +127,6 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
           </Button>
           <Button
             variant="outline"
-            size="sm"
             icon={<Icon name="dismiss" size={14} />}
             disabled={post.busy}
             onClick={() => {

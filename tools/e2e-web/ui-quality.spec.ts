@@ -118,6 +118,29 @@ for (const locale of ['zh-CN', 'en'])
           }
         }
         await screen('home-empty')
+        await expect(page.locator('#composer-permission')).toHaveCSS('font-size', '12px')
+        await expect(page.locator('#composer-permission')).toHaveCSS('font-weight', '400')
+        await expect(page.locator('#composer-workspace')).toHaveCSS('font-size', '12px')
+        await expect(page.locator('#new')).toHaveCSS('border-radius', '8px')
+        await expect(page.locator('#composer')).toHaveCSS('border-radius', '24px')
+        await expect(page.locator('.composer-meta')).toHaveCSS('border-bottom-right-radius', '24px')
+        const checkSendButton = async () => {
+          const send = page.locator('#send')
+          await expect(send).toHaveCSS('width', '40px')
+          await expect(send).toHaveCSS('height', '40px')
+          await expect(send).toHaveCSS('border-radius', '16px')
+        }
+        await checkSendButton()
+        if (await page.locator('.backend-session-tabs').isVisible()) {
+          await expect(page.locator('.backend-session-tabs .ant-tabs-nav-list')).toHaveCSS(
+            'border-radius',
+            '12px',
+          )
+          await expect(page.locator('.backend-session-tabs .ant-tabs-tab-active')).toHaveCSS(
+            'border-radius',
+            '12px',
+          )
+        }
         await expect(page.getByTestId('goal-bar')).toBeHidden()
         await advanced(page)
         await closeSettings(page, locale)
@@ -131,13 +154,35 @@ for (const locale of ['zh-CN', 'en'])
         await page.keyboard.press('Escape')
         await page.locator('#settings').click()
         await section(page, 'model')
+        await expect(page.locator('#config')).toHaveCSS('border-radius', '24px')
+        const railItems = page.locator('#config .settings-rail .settings-nav-item')
+        await expect(railItems.first()).toBeVisible()
+        for (const item of await railItems.all()) await expect(item).toHaveCSS('border-radius', '8px')
+        const defaultModel = page.locator('#settings-primary-default-model')
+        const specialized = page.getByTestId('specialized-models-group')
+        await expect(defaultModel.locator('.agnes-settings-group')).toHaveCSS('border-radius', '12px')
+        await expect(defaultModel.getByRole('combobox')).toHaveCSS('border-radius', '12px')
+        await expect(specialized).toHaveCSS('border-radius', '12px')
+        const specializedRows = specialized.locator('.agnes-settings-drill')
+        await expect(specializedRows.first()).toBeVisible()
+        for (const row of await specializedRows.all()) {
+          await expect(row).toHaveCSS('border-radius', '8px')
+          await expect(row.locator('.agh-icon-tile')).toHaveCSS('border-radius', '12px')
+        }
         // Provider choices mount only after opening Add account.
         const welcome = page.locator('.config-accounts-welcome')
         await expect(welcome).toBeVisible()
+        await expect(welcome).toHaveCSS('border-radius', '12px')
+        await expect(welcome.locator('.config-accounts-demo button')).toHaveCSS('border-radius', '12px')
+        await expect(welcome.getByTestId('accounts-add-primary')).toHaveCSS('border-radius', '8px')
         await screen('settings-model')
+        await expect(page.locator('#config')).toHaveCSS('width', '700px')
         await expect(page.locator('#config-provider-choices [data-provider]')).toHaveCount(0)
         await welcome.locator('#config-add-account').click()
-        await page.locator('#config-provider-choices [data-provider="openai"]').click()
+        const provider = page.locator('#config-provider-choices [data-provider="openai"]')
+        await expect(provider).toHaveCSS('border-radius', '8px')
+        await expect(provider.locator('.account-provider-badge')).toHaveCSS('border-radius', '12px')
+        await provider.click()
         await page.locator('#config-provider-change').click()
         await expect(page.locator('.account-dialog-body[data-page="add"]')).toHaveAttribute(
           'data-account-step',
@@ -146,6 +191,7 @@ for (const locale of ['zh-CN', 'en'])
         await screen('add-account')
         // Adding an account is a settings subpage; its header returns to Models & accounts.
         const back = page.getByTestId('settings-subpage-back')
+        await expect(back).toHaveCSS('border-radius', '12px')
         await expect(back).toHaveAccessibleName(
           locale === 'en' ? 'Back to Models & accounts' : '返回到 模型与账号',
         )
@@ -214,6 +260,9 @@ for (const locale of ['zh-CN', 'en'])
             await expect(page.getByTestId('general-agent')).toBeVisible()
             await expect(cards).toHaveCount(0)
             await section(page, 'discover')
+            const installOrCreate = page.getByTestId('plugin-add-more')
+            await expect(installOrCreate).toHaveCSS('font-size', '13px')
+            await expect(installOrCreate).toHaveCSS('font-weight', '400')
             // Before installation the marketplace does not advertise the teaching examples.
             await expect(
               page.locator('[data-testid="market-card"][data-plugin-id^="@agnes-fde/"]'),
@@ -253,6 +302,7 @@ for (const locale of ['zh-CN', 'en'])
         await submitTurn('UI quality demo')
         await submitTurn('call ls {"path":"."}')
         await screen('active-session')
+        await checkSendButton()
         const calls = [
           // job_list is a deferred tool: the model describes it before it may call it.
           'call tool_describe {"name":"job_list"}',

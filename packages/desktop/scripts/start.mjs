@@ -8,8 +8,12 @@ const userData =
   process.env.AGH_DESKTOP_USER_DATA ??
   fileURLToPath(new URL('../../../.agnes-scratch/desktop-user-data', import.meta.url))
 const cli = require.resolve('electron/cli.js')
+// An Electron-hosted terminal can inherit Node mode. Only the GUI child needs it cleared.
+const inherited = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'ELECTRON_RUN_AS_NODE'),
+)
 const child = spawn(process.execPath, [cli, appPath], {
-  env: { ...process.env, AGH_DESKTOP_NODE: process.execPath, AGH_DESKTOP_USER_DATA: userData },
+  env: { ...inherited, AGH_DESKTOP_NODE: process.execPath, AGH_DESKTOP_USER_DATA: userData },
   stdio: 'inherit',
 })
 child.once('error', (error) => {

@@ -7,7 +7,6 @@ import {
   IconButton,
   MetaText,
   reportSuccess,
-  Select,
   SettingsBlock,
   SettingsCode,
   SettingsDrill,
@@ -16,6 +15,7 @@ import {
   SettingsTechnicalDetails,
   StateSwitch,
   scopedResourceKey,
+  TextSelect,
   useResource,
   useSettingsSubpages,
   useUiText,
@@ -328,11 +328,10 @@ export function BundlesPanel({
           >
             <SettingsBlock>
               <SettingsItem label={settingsText('presets')}>
-                <Select<string>
+                <TextSelect<string>
                   aria-label={settingsText('presets')}
                   data-testid="config-dump-preset"
                   value={dumpPreset ?? ''}
-                  popupMatchSelectWidth={false}
                   onChange={(value) => setDumpPreset(value || undefined)}
                   options={[
                     { value: '', label: t('defaults.configured') },

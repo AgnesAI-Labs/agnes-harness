@@ -550,6 +550,7 @@ const AGNES_DEFS: Record<string, TSchema> = {
   PackageCatalogDescriptor: AgnesGen.PackageCatalogDescriptor,
   PackageCatalogGetParams: AgnesGen.PackageCatalogGetParams,
   PackageCatalogListParams: AgnesGen.PackageCatalogListParams,
+  PackageCatalogRefreshParams: AgnesGen.PackageCatalogRefreshParams,
   PackageCatalogPage: AgnesGen.PackageCatalogPage,
   PackageDisableParams: AgnesGen.PackageDisableParams,
   PackageEnableParams: AgnesGen.PackageEnableParams,
@@ -8442,6 +8443,7 @@ AGNES_SAMPLES.PackageAdminContext = PackageAdminSamples.PackageAdminContext as S
 AGNES_SAMPLES.PackageCatalogDescriptor = PackageAdminSamples.PackageCatalogDescriptor as Sample
 AGNES_SAMPLES.PackageCatalogGetParams = PackageAdminSamples.PackageCatalogGetParams as Sample
 AGNES_SAMPLES.PackageCatalogListParams = PackageAdminSamples.PackageCatalogListParams as Sample
+AGNES_SAMPLES.PackageCatalogRefreshParams = PackageAdminSamples.PackageCatalogRefreshParams as Sample
 AGNES_SAMPLES.PackageCatalogPage = PackageAdminSamples.PackageCatalogPage as Sample
 AGNES_SAMPLES.PackageDisableParams = PackageAdminSamples.PackageDisableParams as Sample
 AGNES_SAMPLES.PackageEnableParams = PackageAdminSamples.PackageEnableParams as Sample
@@ -10142,6 +10144,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     FrontendPublicationOwnerResult: PackageAdminGen.FrontendPublicationOwnerResult,
     PackageDocsGetParams: PackageAdminGen.PackageDocsGetParams,
     PackageDocsGetResult: PackageAdminGen.PackageDocsGetResult,
+    PackageModelUsageResult: PackageAdminGen.PackageModelUsageResult,
     ClientModuleServiceCallResult: PackageAdminGen.ClientModuleServiceCallResult,
     PackageAdminPermission: PackageAdminGen.PackageAdminPermission,
     PackageActivationTrust: PackageAdminGen.PackageActivationTrust,
@@ -10186,6 +10189,7 @@ const DEFS_BY_FILE: Record<string, Record<string, TSchema>> = {
     SessionGenerationMigrationResult: PackageAdminGen.SessionGenerationMigrationResult,
 
     PackageCatalogListParams: PackageAdminGen.PackageCatalogListParams,
+    PackageCatalogRefreshParams: PackageAdminGen.PackageCatalogRefreshParams,
     PackageCatalogGetParams: PackageAdminGen.PackageCatalogGetParams,
     PackageListParams: PackageAdminGen.PackageListParams,
     PackageInspectParams: PackageAdminGen.PackageInspectParams,
@@ -11063,6 +11067,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     params: 'PackageCatalogListParams',
     result: 'PackageCatalogPage',
   },
+  '_agnes/v1/packages.catalog.refresh': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'PackageCatalogRefreshParams',
+    result: 'PackageCatalogPage',
+  },
   '_agnes/v1/packages.catalog.get': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'PackageCatalogGetParams',
@@ -11087,6 +11096,11 @@ const METHOD_DEF: Record<MethodName, MethodDefRef> = {
     fileId: 'https://agnes.ai/schema/package-admin.json',
     params: 'PackageListParams',
     result: 'PackageListResult',
+  },
+  '_agnes/v1/packages.modelUsage': {
+    fileId: 'https://agnes.ai/schema/package-admin.json',
+    params: 'PackageProvenanceParams',
+    result: 'PackageModelUsageResult',
   },
   '_agnes/v1/packages.docs.get': {
     fileId: 'https://agnes.ai/schema/package-admin.json',
@@ -12438,12 +12452,14 @@ const METHOD_PARAMS_SAMPLE: Record<MethodName, Sample> = {
   '_agnes/v1/mcp.servers.oauth.status': ResourceControlSamples.McpServerGetParams,
   '_agnes/v1/mcp.servers.oauth.status.set': ResourceControlSamples.McpOAuthStatusSetParams,
   '_agnes/v1/packages.catalog.list': PackageAdminSamples.PackageCatalogListParams as Sample,
+  '_agnes/v1/packages.catalog.refresh': PackageAdminSamples.PackageCatalogRefreshParams as Sample,
   '_agnes/v1/packages.catalog.get': PackageAdminSamples.PackageCatalogGetParams as Sample,
   '_agnes/v1/plugins.publicationStatus': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/sessions.migrate': PackageAdminSamples.SessionGenerationMigrationParams as Sample,
   '_agnes/v1/plugins.generations': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/packages.list': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/packages.docs.get': PackageAdminSamples.PackageDocsGetParams as Sample,
+  '_agnes/v1/packages.modelUsage': PackageAdminSamples.PackageProvenanceParams as Sample,
   '_agnes/v1/skins.list': PackageAdminSamples.PackageListParams as Sample,
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadParams as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinSelectParams as Sample,
@@ -13374,6 +13390,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   '_agnes/v1/mcp.servers.oauth.status': ResourceControlSamples.McpOAuthStatusResult,
   '_agnes/v1/mcp.servers.oauth.status.set': ResourceControlSamples.McpOAuthStatusResult,
   '_agnes/v1/packages.catalog.list': PackageAdminSamples.PackageCatalogPage as Sample,
+  '_agnes/v1/packages.catalog.refresh': PackageAdminSamples.PackageCatalogPage as Sample,
   '_agnes/v1/packages.catalog.get': PackageAdminSamples.PackageCatalogDescriptor as Sample,
   '_agnes/v1/plugins.publicationStatus': PackageAdminSamples.PluginPublicationStatusResult as Sample,
   '_agnes/v1/sessions.migrate': PackageAdminSamples.SessionGenerationMigrationResult as Sample,
@@ -13384,6 +13401,7 @@ const METHOD_RESULT_SAMPLE: Partial<Record<MethodName, Sample>> = {
   },
   '_agnes/v1/packages.list': PackageAdminSamples.PackageListResult as Sample,
   '_agnes/v1/packages.docs.get': PackageAdminSamples.PackageDocsGetResult as Sample,
+  '_agnes/v1/packages.modelUsage': PackageAdminSamples.PackageModelUsageResult as Sample,
   '_agnes/v1/skins.list': PackageAdminSamples.SkinListResult as Sample,
   '_agnes/v1/skins.read': PackageAdminSamples.SkinReadResult as Sample,
   '_agnes/v1/skins.select': PackageAdminSamples.SkinConfigSnapshot as Sample,

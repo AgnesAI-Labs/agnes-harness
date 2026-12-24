@@ -431,6 +431,13 @@ describe('local package admin surface trust boundary', () => {
     invoke.mockResolvedValueOnce(result([enriched]))
     expect((await admin.request('catalog/list', { ...params, communityVersion: 2 })).status).toBe(502)
     expect((await admin.request('catalog/list', { profile: params.profile })).status).toBe(502)
+
+    expect((await admin.request('catalog/refresh', params)).status).toBe(200)
+    invoke.mockResolvedValueOnce(result([legacy, enriched]))
+    expect((await admin.request('catalog/refresh', params)).status).toBe(502)
+    invoke.mockResolvedValueOnce(result([enriched]))
+    expect((await admin.request('catalog/refresh', { ...params, communityVersion: 2 })).status).toBe(502)
+    expect((await admin.request('catalog/refresh', { profile: params.profile })).status).toBe(502)
   })
 
   it('returns one freshly verified inventory with the matching context and fails closed on recovery', async () => {
@@ -605,6 +612,10 @@ describe('local package admin surface trust boundary', () => {
     const reader = await server(undefined, undefined, { permissions: ['packages.read'] })
     await reader.login()
     expect((await reader.request('application/clear', clear)).status).toBe(403)
+    s.invoke.mockResolvedValueOnce({ items: [], nextCursor: null })
+    expect((await s.request('catalog/refresh', { profile: 'local-dev' })).status).toBe(200)
+    const noRead = await server(undefined, undefined, { permissions: [] })
+    expect((await noRead.request('catalog/refresh', { profile: 'local-dev' })).status).toBe(403)
     expect((await s.request('list', { profile: 'local-dev' })).status).toBe(200)
     expect(await (await s.request('context')).json()).toMatchObject({ readOnly: false })
   })
@@ -663,8 +674,10 @@ describe('local package admin surface trust boundary', () => {
       'candidates/approve',
       'candidates/reject',
       'catalog/list',
+      'catalog/refresh',
       'generations',
       'provenance',
+      'model-usage',
       'docs/get',
       'source-policy',
       'publication-status',

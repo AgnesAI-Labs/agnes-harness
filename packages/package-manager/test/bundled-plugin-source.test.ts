@@ -374,6 +374,15 @@ it('generates an executable tool plugin using the current owned registration por
     }
   }
   const guide = registered.get('plugin_helper_guide')!
+  for (const kind of ['tool', 'skill', 'skin', 'tool-with-panel']) {
+    const response = await guide.execute({ kind }, { pluginManage: {} } as never)
+    const part = response.content[0]
+    if (part?.type !== 'text') throw new Error('guide returned no text')
+    expect(Buffer.byteLength(part.text), kind).toBeLessThanOrEqual(32 * 1024)
+    const view = JSON.parse(part.text)
+    if (kind !== 'tool-with-panel') expect(response.structured).toMatchObject({ files: view.files })
+    if (kind === 'skin') expect(view.authoringPath).toContain('--agnes-brand-primary')
+  }
   // The guide is readable even when the invocation has no authoring capability.
   for (const context of [undefined, null, {}])
     for (const kind of ['tool', 'skill', 'skin'])

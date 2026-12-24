@@ -1,7 +1,7 @@
-import type { PackageAdminService } from '@agnes/daemon-admin/packages/index'
+import { APPROVED_COMPANION_RELEASES, type PackageAdminService } from '@agnes/daemon-admin/packages/index'
 import type { BoundWakeService } from '@agnes/daemon-foundation/jobs/bound-wakes'
 import type { CallContext, LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
-import type { AdditiveServiceAdmission, Host } from '@agnes/host'
+import { type AdditiveServiceAdmission, type Host, pluginRowSource } from '@agnes/host'
 import {
   type ProfileDecisionAnswerParams,
   type ProfileServiceCallParams,
@@ -49,9 +49,16 @@ export function registerProfileServices(
   authorizeClient?: (
     input: Omit<Parameters<NonNullable<PackageAdminService['authorizeAdditiveClient']>>[0], 'profile'>,
   ) => Promise<AdditiveServiceAdmission>,
+  companionOwners: ReadonlySet<string> = new Set(
+    APPROVED_COMPANION_RELEASES.map((release) => pluginRowSource(release.rowId)),
+  ),
 ): void {
   const serviceCredential = (call: CallContext, params: { extension: string; service: string }) => {
     const { conn } = call
+    // A published frontend can forward the WebSocket as local Web. Companion operations
+    // enter through the launcher's local relay on the Unix socket only.
+    if (companionOwners.has(params.extension) && (conn.authKind !== 'local' || conn.localListener !== 'unix'))
+      throw rpcError('CAPABILITY_DENIED')
     if (conn.authKind === 'surface' && conn.surface && conn.credential)
       return {
         kind: 'surface-service',

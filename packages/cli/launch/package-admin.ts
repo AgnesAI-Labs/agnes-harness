@@ -11,6 +11,7 @@ import type {
   DaemonNotice,
   PackageCatalogGetParams,
   PackageCatalogListParams,
+  PackageCatalogRefreshParams,
   PackageDisableParams,
   PackageEnableParams,
   PackageInspectParams,
@@ -20,6 +21,7 @@ import type {
   PackageOperationGetParams,
   PackagePinsInspectParams,
   PackagePinsReleaseParams,
+  PackageProvenanceParams,
   PackageRemoveParams,
   PackageRollbackParams,
   PackageTrustParams,
@@ -37,6 +39,7 @@ import {
   METHODS,
   normalizeRpcError,
   type RpcError,
+  rpcError,
   validatePackageAdminCall,
   validatePackageCatalogSnapshotVersion,
 } from '@agnes/protocol'
@@ -310,13 +313,37 @@ export function localPackageAdmin(
           throw new Error('The backend returned an invalid community catalog projection.')
         return result
       }
+      case 'catalog/refresh': {
+        const { communityVersion, profile } = params as PackageCatalogRefreshParams
+        const features = (await client.initialize()).features ?? []
+        if (!features.includes('packages.community-discovery.refresh.v1')) {
+          const denied = rpcError('CAPABILITY_DENIED')
+          throw Object.assign(new Error(denied.message), {
+            code: denied.code,
+            data: denied.data,
+            rpc: denied,
+          })
+        }
+        const version =
+          communityVersion === 3 && features.includes('packages.community-discovery.v3')
+            ? 3
+            : communityVersion !== undefined && features.includes('packages.community-discovery.v2')
+              ? 2
+              : undefined
+        const result = await client.packages.catalog.refresh({
+          profile,
+          ...(version !== undefined ? { communityVersion: version } : {}),
+        })
+        if (version !== undefined && !validatePackageCatalogSnapshotVersion(result, version))
+          throw new Error('The backend returned an invalid community catalog projection.')
+        return result
+      }
       case 'catalog/get':
         return client.packages.catalog.get(params as PackageCatalogGetParams)
       case 'provenance':
-        return client.request(
-          '_agnes/v1/packages.provenance',
-          params as import('@agnes/protocol').PackageProvenanceParams,
-        )
+        return client.request('_agnes/v1/packages.provenance', params as PackageProvenanceParams)
+      case 'model-usage':
+        return client.packages.modelUsage(params as PackageProvenanceParams)
       case 'source-policy':
         return client.request('_agnes/v1/packages.sourcePolicy', params as PackageListParams)
       case 'publication-status':
@@ -666,6 +693,7 @@ export function localPackageAdmin(
       if (
         await profileServiceRelay({
           client,
+          dataDir: backend.scope.dataDir,
           origin,
           profile: backend.scope.profile,
           initialize,

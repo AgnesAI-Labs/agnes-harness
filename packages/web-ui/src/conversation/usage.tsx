@@ -11,6 +11,8 @@ export type ConversationUsageProps = {
 }
 const compact = (n: number) =>
   n < 1000 ? String(n) : `${(n / (n >= 1e6 ? 1e6 : 1000)).toFixed(1)}${n >= 1e6 ? 'M' : 'K'}`
+const tooltipCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 })
+const formatTooltipCount = (n: number) => tooltipCount.format(n).replace('K', 'k')
 const count = (n: number) => n.toLocaleString('en-US')
 
 /** The host owns visibility; the open state belongs to the reader until usage clears. */
@@ -32,9 +34,8 @@ export function ConversationUsage({ usage, connected, t = fallbackT }: Conversat
     : ''
   const summary = usage
     ? t('usage.summary', {
-        used: compact(usage.context.tokens),
-        window: compact(usage.context.window),
-        pct,
+        used: formatTooltipCount(usage.context.tokens),
+        remaining: formatTooltipCount(Math.max(0, usage.context.window - usage.context.tokens)),
         stale,
       })
     : ''
@@ -56,21 +57,14 @@ export function ConversationUsage({ usage, connected, t = fallbackT }: Conversat
       dismissible
       hidden={!usage}
       data-pressure={usage ? (Number(pct) > 90 ? 'high' : Number(pct) > 70 ? 'medium' : 'normal') : undefined}
+      summaryTooltip={usage ? summary : undefined}
       summaryProps={{
         'aria-label': usage
           ? `${t('usage.viewAria', { summary })}. ${t('usage.estimate')}`
           : t('usage.viewAriaFallback'),
-        title: usage ? `${summary}. ${t('usage.estimate')}` : t('usage.title'),
       }}
       summary={
-        <>
-          <span className="usage-ring" aria-hidden="true" style={{ '--usage-pct': fill } as CSSProperties} />
-          {/* The gauge shows the share only; the tooltip and the popover carry the token counts. */}
-          <span className="usage-percent" aria-hidden="true">
-            {usage ? `${Math.round(Number(pct))}%` : ''}
-          </span>
-          <span className="usage-summary-label">{summary}</span>
-        </>
+        <span className="usage-ring" aria-hidden="true" style={{ '--usage-pct': fill } as CSSProperties} />
       }
     >
       <div className="usage-popover">

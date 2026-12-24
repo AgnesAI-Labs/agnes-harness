@@ -14,7 +14,7 @@ import {
   WEB_UI_LOCALE_NAMESPACE,
   webUiLocaleCatalog,
 } from '@agnes/web-ui'
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { optionalElement } from './dialog.js'
 import {
   getMediaSettingsBinding,
@@ -45,7 +45,7 @@ function modelLabel(
   return model?.name || target.model
 }
 
-function SpecializedModelsInner() {
+function SpecializedModelsInner({ children }: { children?: ReactNode }) {
   const { t, locale } = useUiText(WEB_UI_LOCALE_NAMESPACE, webUiLocaleCatalog)
   const zh = locale.toLowerCase().startsWith('zh')
   const binding = useSyncExternalStore(subscribeMediaSettingsBinding, getMediaSettingsBinding)
@@ -174,11 +174,11 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="auxiliary-models"
           data-testid="specialized-drill-auxiliary"
-          icon="sliders-horizontal"
+          icon="agnes-settings-auxiliary"
           label={zh ? '辅助模型' : 'Auxiliary models'}
           hint={auxiliaryHint}
           value={
-            <SettingsTag tone={auxiliaryExplicit ? 'ok' : 'muted'}>
+            <SettingsTag tone={auxiliaryExplicit ? 'ok' : 'brand'}>
               {auxiliaryExplicit ? (zh ? '已配置' : 'Configured') : zh ? '自动' : 'Auto'}
             </SettingsTag>
           }
@@ -189,7 +189,7 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="decision-models"
           data-testid="specialized-drill-decision"
-          icon="code"
+          icon="agnes-settings-decision"
           label={zh ? '决策模型' : 'Decision models'}
           hint={decisionHint}
           value={
@@ -213,7 +213,7 @@ function SpecializedModelsInner() {
         <SettingsDrill
           id="voice-models"
           data-testid="specialized-drill-voice"
-          icon="mic"
+          icon="agnes-settings-voice"
           label={zh ? '语音模型' : 'Voice models'}
           hint={voiceHint}
           value={
@@ -239,6 +239,7 @@ function SpecializedModelsInner() {
         </SettingsDrill>
 
         {binding && <MediaModelsPanel {...binding} embedded />}
+        {children}
       </SettingsGroup>
     </SettingsBlock>
   )
@@ -248,11 +249,11 @@ function SpecializedModelsInner() {
  * Unified Specialized models section rendered inside Settings → Models (`模型` tab),
  * consolidating Auxiliary, Decision, Voice (full voice settings), Image and Video models.
  */
-export function SettingsModelExtras() {
+export function SettingsModelExtras({ children }: { children?: ReactNode }) {
   documentLocale ??= createDocumentLocaleSource({}).source
   return (
     <UiLocaleProvider source={documentLocale}>
-      <SpecializedModelsInner />
+      <SpecializedModelsInner>{children}</SpecializedModelsInner>
     </UiLocaleProvider>
   )
 }

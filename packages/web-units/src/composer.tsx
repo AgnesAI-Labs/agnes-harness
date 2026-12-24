@@ -31,6 +31,7 @@ import { FileMentionLayer, mentionTokens, useFileMentions } from './composer/fil
 import { useComposerHint } from './composer/hint.js'
 import type { ComposerAttachment } from './composer/image-files.js'
 import { renderComposerQueue } from './composer/queue.js'
+import { ComposerSendControls } from './composer/send-controls.js'
 import { SideQuestionCard } from './composer/side-question.js'
 import { SkillMentionLayer, skillMentionTokens } from './composer/skill-mentions.js'
 import { SlashPicker } from './composer/slash-picker.js'
@@ -140,6 +141,17 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onAttachmentsChange,
     onError,
   })
+
+  const hasDraft = draft.length > 0
+  const [outlineSettled, setOutlineSettled] = useState(false)
+  useEffect(() => {
+    if (!hasDraft) {
+      setOutlineSettled(false)
+      return
+    }
+    const timeout = window.setTimeout(() => setOutlineSettled(true), 3000)
+    return () => window.clearTimeout(timeout)
+  }, [hasDraft])
 
   const hasAttachments = attachments.length + pendingCount + uploads.chips.length > 0
   const slashCommands = !view.readOnly && !view.input.disabled && !view.loading && view.input.commands
@@ -414,7 +426,15 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     fileInput.current?.click()
   }
   const addButton = (
-    <Tooltip title={imageHint}>
+    <Tooltip
+      title={
+        imageDisabled
+          ? imageHint
+          : attachmentsFull
+            ? t('composer.attachment.tooMany', { count: USER_MESSAGE_ATTACHMENT_LIMITS.maxCount })
+            : t('composer.attachment.add')
+      }
+    >
       <Button
         id="composer-attach"
         htmlType="button"
@@ -425,7 +445,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         aria-disabled={imageDisabled || attachmentsFull}
         onClick={chooseFiles}
       >
-        <Icon name="plus" size={18} />
+        <span className="icon composer-attach-icon" aria-hidden="true" />
       </Button>
     </Tooltip>
   )
@@ -479,6 +499,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         data-agnes-region-owner="builtin"
         data-agnes-region-unit="composer"
         data-example-hint={example.visible || undefined}
+        data-has-draft={hasDraft || undefined}
+        data-outline-settled={(hasDraft && outlineSettled) || undefined}
         data-busy={view.send.mode === 'busy'}
         onDragOver={(event: DragEvent<HTMLFormElement>) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault()
@@ -663,7 +685,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     <span className="composer-session-controls">{slots.sessionControls}</span>
                   )}
                 {slots?.model}
-                {/* Context use sits with the model it measures: a ring and a share, details on hover. */}
                 <section id="session-usage" aria-label={t('composer.usage.label')} hidden={!showUsage}>
                   <dependencies.UsagePanel usage={view.usage} connected={view.connected} t={t} />
                 </section>
@@ -707,34 +728,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                     />
                   </Tooltip>
                 ) : null}
-                <Button
-                  data-testid="composer-cancel"
-                  id="cancel"
-                  appearance="secondary"
-                  htmlType="button"
-                  hidden={view.cancel.hidden}
-                  disabled={view.cancel.disabled}
-                  aria-label={view.cancel.label}
-                  title={view.cancel.label}
-                  onClick={onCancel}
-                >
-                  <span className="visually-hidden">{view.cancel.label}</span>
-                </Button>
-                {!view.readOnly && slots?.beforeSend}
-                <Button
-                  id="send"
-                  hidden={view.readOnly}
-                  appearance="primary"
-                  htmlType="submit"
-                  disabled={view.send.disabled}
-                  data-mode={view.send.mode}
-                  aria-label={view.send.label}
-                  // The keyboard contract lives in the button's tooltip, not as chips inside the card.
-                  title={view.hint.kind === 'shortcut' ? view.hint.text : view.send.title}
-                >
-                  <span className="visually-hidden">{view.send.label}</span>
-                  <Icon name="arrow-up" size={18} />
-                </Button>
+                <ComposerSendControls view={view} onCancel={onCancel} beforeSend={slots?.beforeSend} />
               </div>
             }
           />
@@ -792,23 +786,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               {...(onWorkspaceRemove ? { onRemove: onWorkspaceRemove } : {})}
             />
           ) : (
-            <Button
-              id="composer-workspace"
-              className="composer-workspace"
-              appearance="ghost"
-              size="small"
-              hidden={!(view.workspace.visible ?? !view.hasSession)}
-              htmlType="button"
-              aria-haspopup="dialog"
-              title={view.workspace.title}
-              disabled={view.workspace.disabled}
-              onClick={onWorkspace}
+            <Tooltip
+              title={view.workspace.title || view.workspace.label}
+              disabled={view.workspace.disabled && (view.workspace.visible ?? !view.hasSession)}
             >
-              <Icon name="folder" />
-              <span data-workspace-label={true}>{view.workspace.label}</span>
-              {view.workspace.path && <span data-workspace-path={true}>{view.workspace.path}</span>}
-              <Icon name="chevron-down" className="model-chevron" />
-            </Button>
+              <Button
+                id="composer-workspace"
+                className="composer-workspace"
+                appearance="ghost"
+                size="small"
+                hidden={!(view.workspace.visible ?? !view.hasSession)}
+                htmlType="button"
+                aria-haspopup="dialog"
+                disabled={view.workspace.disabled}
+                onClick={onWorkspace}
+              >
+                <Icon name="folder" />
+                <span data-workspace-label={true}>{view.workspace.label}</span>
+                <Icon name="agnes-picker-chevron" className="model-chevron" />
+              </Button>
+            </Tooltip>
           )}
         </div>
         <div className="composer-meta-end">{slots?.dock}</div>

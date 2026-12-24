@@ -4,6 +4,7 @@
  * saw that the panel rendered as unstyled HTML when its stylesheet was an inline <style> the CSP refused.
  */
 import { expect, type Page, test } from '@playwright/test'
+import { SETTINGS_GROUPS } from '../src/route.js'
 import { openPanel, panelBundle, type Scenario } from './helpers/browser.js'
 
 const feishuSettings: Scenario = {
@@ -45,7 +46,7 @@ for (const theme of ['light', 'dark'] as const)
     await expect(page.locator('#dt-source-feishu')).toBeVisible()
     expect(opened.violations).toEqual([])
     // The page column, the outlined source card and the settings side list come from the panel's stylesheet.
-    expect((await box(page, '.dt-page')).maxWidth).toBe('960px')
+    expect((await box(page, '.dt-column')).maxWidth).toBe('776px')
     const card = await box(page, '#dt-source-feishu')
     expect(card.borderWidth).toBe('1px')
     expect(card.borderRadius).toBeGreaterThanOrEqual(12)
@@ -69,6 +70,23 @@ for (const theme of ['light', 'dark'] as const)
     expect(help.tag).not.toBe('BUTTON')
     expect(help.borderWidth).toBe('0px')
     expect(help.width).toBeLessThanOrEqual(20)
+    const feishu = page.locator('#dt-source-feishu')
+    const receive = feishu.getByRole('combobox', { name: '接收', exact: true }).first()
+    if (!(await receive.isVisible())) await feishu.getByRole('button', { name: '添加', exact: true }).click()
+    await receive.click()
+    const list = page.locator(`[id="${await receive.getAttribute('aria-controls')}"]`)
+    const selected = list.getByRole('option', { name: '仅 @', selected: true })
+    await expect(list).toHaveCSS('padding', '8px')
+    await expect(list).toHaveCSS('min-width', '170px')
+    await expect(list).toHaveCSS('max-width', '320px')
+    await expect(selected).toHaveCSS('height', '36px')
+    if (theme === 'light') {
+      await expect(list).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+      await expect(selected).toHaveCSS('background-color', 'rgb(241, 241, 242)')
+    }
+    await list.getByRole('option', { name: '全部消息', exact: true }).click()
+    await expect(receive).toHaveText('全部消息')
+    expect(opened.violations).toEqual([])
   })
 
 /** The size AGH's own settings switch takes from its tokens: track width and height, and the knob. */
@@ -141,12 +159,28 @@ for (const theme of ['light', 'dark'] as const)
   })
 
 test('a narrow panel replaces the settings side list with one picker', async ({ page }) => {
-  await page.setViewportSize({ width: 400, height: 900 })
+  await page.setViewportSize({ width: 390, height: 900 })
   const opened = await openPanel(page, feishuSettings)
   await expect(page.locator('#dt-source-feishu')).toBeVisible()
   expect(opened.violations).toEqual([])
   await expect(page.locator('.dt-settings-nav')).toBeHidden()
-  await expect(page.locator('.dt-settings-picker')).toBeVisible()
+  const picker = page.locator('.dt-settings-picker[role="combobox"]')
+  await expect(picker).toBeVisible()
+  await expect(picker).toHaveCSS('min-height', '44px')
+  await picker.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect(picker).toHaveAttribute('aria-expanded', 'true')
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeFocused()
+  await expect(picker).toHaveAttribute('aria-expanded', 'false')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  const matrix = page.locator('.dt-table-scroll')
+  await expect(matrix).toBeVisible()
+  await matrix.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => matrix.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0)
   // Nothing spills past the right edge of the page.
   const overflow = await page.evaluate(() => {
     const host = document.getElementById('home-page-host')
@@ -177,5 +211,152 @@ test('the offline state is the AGH empty state', async ({ page }) => {
   await expect(empty).toBeVisible()
   expect(opened.violations).toEqual([])
   expect((await box(page, '.dt-empty .agh-empty-state-icon')).width).toBeGreaterThan(0)
-  expect((await box(page, '.dt-page')).maxWidth).toBe('960px')
+  expect((await box(page, '.dt-column')).maxWidth).toBe('776px')
 })
+
+for (const [group, tablist, lastTab] of [
+  ['prompts', '查看方式', '历史'],
+  ['eval', '在各来源上', 'GitHub'],
+] as const)
+  for (const width of [1280, 390])
+    test(`${group} detail tabs match the shared page tabs at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await openPanel(page, { route: { page: 'settings', query: { group } }, language: 'zh-CN' })
+      const details = page.getByRole('group', { name: tablist, exact: true })
+      const tabs = details.getByRole('tablist')
+      await expect(tabs.getByRole('tab', { selected: true })).toBeVisible()
+      await tabs.getByRole('tab', { selected: true }).focus()
+      await page.keyboard.press('End')
+      const tab = tabs.getByRole('tab').filter({ hasText: lastTab })
+      await expect(tab).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
+
+      const panelId = await tab.getAttribute('aria-controls')
+      await expect(page.locator(`[id="${panelId}"][role="tabpanel"]`)).toBeVisible()
+      const primary = await box(page, '#dt .ant-tabs-tab-active')
+      const detail = await box(page, '.dt-detail-tabs .ant-tabs-tab-active')
+      expect(detail.height).toBe(primary.height)
+      await expect(details.locator('.ant-tabs-ink-bar')).toHaveCSS('height', '1px')
+    })
+
+for (const width of [1280, 390]) {
+  test(`source save and setup retry use AGH action sizes and spacing at ${width}px`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 900 })
+    const recoveryHint = 'Set the CLI path and try again.'
+    await openPanel(page, {
+      ...feishuSettings,
+      setupProblem: 'repositoryUnset',
+      sourceSaveError: [
+        'GitHub CLI probe failed.',
+        'Checked the configured executable.',
+        'Checked the default install locations.',
+        'No executable was found.',
+        recoveryHint,
+      ].join('\n'),
+    })
+    const feishu = page.locator('#dt-source-feishu')
+    const github = page.locator('#dt-source-github')
+    await feishu.getByRole('switch', { name: '运行来源：飞书', exact: true }).click()
+    const savebar = feishu.locator('.dt-savebar')
+    const save = savebar.getByRole('button', { name: '保存', exact: true })
+    const discard = savebar.getByRole('button', { name: '放弃修改', exact: true })
+    const notice = github.getByRole('alert')
+    const retry = notice.getByRole('button', { name: '重新检查', exact: true })
+    await expect(notice).toContainText('GitHub 来源没有设置监听的仓库')
+    for (const button of [save, discard, retry]) {
+      await expect(button).toBeEnabled()
+      await expect(button).toHaveCSS('height', '36px')
+      await expect(button).toHaveCSS('border-radius', '12px')
+      await expect(button).toHaveCSS('box-shadow', 'none')
+      await expect(button).toHaveCSS('font-weight', '400')
+    }
+    await expect(savebar.locator('.dt-savebar-actions')).toHaveCSS('gap', '12px')
+    await expect(savebar).toHaveCSS('padding', '16px')
+    await expect(notice).toHaveCSS('gap', '12px')
+    const current = await feishu.boundingBox()
+    const next = await github.boundingBox()
+    expect(current && next && next.y - current.y - current.height).toBeCloseTo(28, 0)
+    const row = feishu.locator('.dt-rows-item').first()
+    const field = await row.getByRole('combobox').boundingBox()
+    const remove = await row.getByRole('button').boundingBox()
+    expect(field && remove && field.x + field.width < remove.x).toBe(true)
+    expect(
+      field && remove && Math.abs(field.y + field.height / 2 - remove.y - remove.height / 2),
+    ).toBeLessThan(1)
+    if (process.env.AGH_SUPERAGENT_SCREENSHOTS === '1') {
+      await notice.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath('source-actions.png'), animations: 'disabled' })
+    }
+
+    await github.getByRole('textbox', { name: '智能体的 GitHub CLI', exact: true }).fill('gh-broken-long')
+    const githubSavebar = github.locator('.dt-savebar')
+    const githubSave = githubSavebar.getByRole('button', { name: '保存', exact: true })
+    await githubSave.click()
+    const diagnostic = githubSavebar.getByRole('alert')
+    await expect(diagnostic).toContainText(recoveryHint)
+    const clipped = await diagnostic.evaluate((node) => node.scrollHeight > node.clientHeight)
+    expect(clipped).toBe(false)
+    const errorBox = await diagnostic.boundingBox()
+    const saveBox = await githubSave.boundingBox()
+    expect(errorBox && saveBox && errorBox.y + errorBox.height < saveBox.y).toBe(true)
+    await expect(githubSave).toBeEnabled()
+  })
+}
+
+const routes: { name: string; route: Scenario['route']; content: string }[] = [
+  { name: 'overview', route: { page: 'overview' }, content: '.dt-section' },
+  { name: 'source', route: { page: 'source' }, content: '.dt-status-head' },
+  { name: 'trigger', route: { page: 'trigger' }, content: '.dt-status-head' },
+  { name: 'eval', route: { page: 'eval' }, content: '.dt-status-head' },
+  { name: 'execution', route: { page: 'execution' }, content: '.dt-status-head' },
+  ...SETTINGS_GROUPS.map((group) => ({
+    name: `settings-${group}`,
+    route: { page: 'settings' as const, query: { group } },
+    content: '.dt-settings-body > :not(h2)',
+  })),
+  { name: 'thread', route: { page: 'trigger', id: 'feishu:oc_1:om_root' }, content: '.dt-page-head h2' },
+  { name: 'ticket', route: { page: 'execution', id: 't1' }, content: '.dt-page-head h2' },
+]
+
+for (const { name, route, content } of routes)
+  for (const language of ['en', 'zh-CN'] as const)
+    for (const theme of ['light', 'dark'] as const)
+      for (const width of [1280, 390]) {
+        test(`AGH layout / ${name} / ${language} / ${theme} / ${width}`, async ({ page }, info) => {
+          await page.setViewportSize({ width, height: 900 })
+          const opened = await openPanel(
+            page,
+            { route, language, ...(route.page === 'overview' && { setupProblem: 'repositoryUnset' }) },
+            { theme },
+          )
+          await expect(page.locator(`.dt-main ${content}`).first()).toBeVisible()
+          const title = page.locator('.dt-head h1')
+          await expect(title).toHaveCSS('font-size', '20px')
+          await expect(title).toHaveCSS('font-weight', '600')
+          await expect(page.locator('.dt-column')).toHaveCSS('max-width', '776px')
+          await expect(page.locator('.dt-btn.agh-btn--sm:not(.agh-btn--icon)')).toHaveCount(0)
+          if (route.page === 'overview') {
+            const problem = page.locator('.dt-att').first()
+            const list = page.locator('.dt-list').filter({ has: page.locator('.dt-att') })
+            await expect(problem.locator('.dt-att-what')).toHaveCSS('font-size', '14px')
+            await expect(problem.locator('.dt-att-what')).toHaveCSS('font-weight', '500')
+            await expect(problem.locator('.dt-hint').first()).toHaveCSS('font-size', '12px')
+            await expect(problem.getByRole('button', { name: /重新检查|check again/i })).toHaveCSS(
+              'height',
+              '36px',
+            )
+            await expect(list).toHaveCSS('padding-inline', '16px')
+          }
+          const overflows = await page
+            .locator('#home-page-host, .dt-main')
+            .evaluateAll((nodes) => nodes.map((node) => node.scrollWidth - node.clientWidth))
+          expect(Math.max(...overflows)).toBeLessThanOrEqual(1)
+          expect(opened.violations).toEqual([])
+          if (process.env.AGH_SUPERAGENT_SCREENSHOTS === '1') {
+            await page.screenshot({ path: info.outputPath('panel.png'), animations: 'disabled' })
+          }
+        })
+      }

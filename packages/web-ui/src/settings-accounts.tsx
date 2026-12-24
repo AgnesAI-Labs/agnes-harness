@@ -280,14 +280,15 @@ export function SettingsAccounts({
               {onDemo && (
                 <span className="config-accounts-demo">
                   <Button appearance="ghost" title={t('accounts.demoHelp')} onClick={onDemo}>
-                    <Icon name="play" />
+                    <Icon name="agnes-settings-demo" />
                     {t('accounts.demo')}
                   </Button>
                 </span>
               )}
               <Button
                 id="config-add-account"
-                appearance="primary"
+                appearance="secondary"
+                size="small"
                 data-testid="accounts-add-primary"
                 disabled={disabled}
                 onClick={onAdd}

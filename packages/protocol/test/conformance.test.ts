@@ -43,9 +43,9 @@ const COUNTS = {
   migrate: 1,
   sequences: 4,
   workerRuntimeTarget: 8,
-  packageAdmin: 757,
+  packageAdmin: 776,
 } as const
-const ALL_FIXTURE_COUNT = 1682
+const ALL_FIXTURE_COUNT = 1701
 
 describe('conformance fixtures', () => {
   it('all checked-in fixtures across the complete fixture tree pass', () => {

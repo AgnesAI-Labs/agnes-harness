@@ -10,7 +10,7 @@ import {
   SettingsBlock,
   SettingsInput,
   SettingsItem,
-  SettingsSelect,
+  SettingsPickerSelect,
   useAutosave,
   useUiText,
 } from '@agnes/web-ui'
@@ -279,7 +279,7 @@ function VoiceFields(props: {
         onRetry={autosave.retry}
       >
         <SettingsItem label={t('voice.account')} info={t('voice.account.hint')}>
-          <SettingsSelect
+          <SettingsPickerSelect
             id="voice-account"
             data-testid="voice-account"
             aria-label={t('voice.account')}
@@ -297,7 +297,7 @@ function VoiceFields(props: {
                 {account.label}
               </option>
             ))}
-          </SettingsSelect>
+          </SettingsPickerSelect>
         </SettingsItem>
         <SettingsItem
           label={t('voice.privacy.title')}

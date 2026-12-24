@@ -177,6 +177,7 @@ const TARGETS: Array<{
           'SessionGenerationMigrationResult',
           'PackageListResult',
           'PackageCatalogListParams',
+          'PackageCatalogRefreshParams',
           'PackageCatalogGetParams',
           'PackageListParams',
           'SkinReadParams',

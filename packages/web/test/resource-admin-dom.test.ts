@@ -652,7 +652,7 @@ it('uses shared pickers for transport, permitted credentials and headers, then r
   byId('mcp-secret-kind-trigger').click()
   expect(
     [...document.querySelectorAll('#mcp-secret-kind-listbox [role="option"]')].map(
-      (option) => option.querySelector('span')?.textContent,
+      (option) => option.textContent,
     ),
   ).toEqual(['No credentials', 'HTTP Bearer', 'HTTP API Key', 'OAuth'])
   byId('mcp-secret-kind-listbox-2').click()

@@ -1,12 +1,14 @@
-import { fallbackT, type Translate } from './locales/index.js'
-import { getOverlayContainer } from './overlay-policy.js'
-import { listboxIntent, positionPopover } from './popover.js'
+import { fallbackT, type Translate } from '../locales/index.js'
+import { getOverlayContainer } from '../overlay-policy.js'
+import { listboxIntent, positionPopover } from '../popover.js'
 
 const optionLabel = (item: HTMLOptionElement): string => item.getAttribute('label') || item.textContent || ''
 
 export type SelectPicker = { sync(): void; close(): void; destroy(): void }
 export type SelectPickerOptions = {
-  label: string
+  label?: string | undefined
+  triggerClassName?: string | undefined
+  onTriggerFocus?: (() => void) | undefined
   includeEmpty?: boolean
   formatOption?: (label: string) => string
   /** Locale-bound translate for the empty-selection placeholder; defaults to a readable fallback. */
@@ -20,7 +22,7 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
   const trigger = doc.createElement('button')
   trigger.type = 'button'
   trigger.id = `${select.id}-trigger`
-  trigger.className = 'select-picker-trigger'
+  trigger.className = ['select-picker-trigger', options.triggerClassName].filter(Boolean).join(' ')
   trigger.setAttribute('role', 'combobox')
   trigger.setAttribute('aria-haspopup', 'listbox')
   trigger.setAttribute('aria-expanded', 'false')
@@ -33,9 +35,37 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
   const wasHidden = select.hidden
   select.hidden = true
   select.after(trigger)
-  const field = select.closest('label')
-  const originalFor = field?.getAttribute('for')
-  if (field) field.htmlFor = trigger.id
+  const labels = Array.from(select.labels ?? [])
+  const originalLabels = labels.map((field) => [field, field.getAttribute('for')] as const)
+  for (const field of labels) field.htmlFor = trigger.id
+  const fieldLabel = () => {
+    const referenced = (select.getAttribute('aria-labelledby') ?? '')
+      .split(/\s+/)
+      .map((id) => doc.getElementById(id)?.textContent?.trim())
+      .filter(Boolean)
+      .join(' ')
+    return (
+      options.label ??
+      (referenced ||
+        select.getAttribute('aria-label') ||
+        labels
+          .map((field) => {
+            const copy = field.cloneNode(true) as HTMLElement
+            for (const control of copy.querySelectorAll(
+              'select, button, input, textarea, .agnes-ui-field-error',
+            )) {
+              control.remove()
+            }
+            return copy.textContent?.trim()
+          })
+          .filter(Boolean)
+          .join(' '))
+    )
+  }
+  const validation = doc.createElement('span')
+  validation.id = `${select.id}-validation`
+  validation.className = 'agnes-ui-field-error'
+  validation.setAttribute('role', 'alert')
   let panel: HTMLElement | undefined
   let choices: HTMLOptionElement[] = []
   let active = 0
@@ -45,12 +75,10 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
   let syncedValue: string | undefined
   let anchor: DOMRect | undefined
   let openedAt = 0
+  const visible = (item: HTMLOptionElement) =>
+    (options.includeEmpty !== false || !!item.value) && !item.hidden && !item.closest('optgroup')?.hidden
   const available = (item: HTMLOptionElement) =>
-    (options.includeEmpty !== false || !!item.value) &&
-    !item.hidden &&
-    !item.disabled &&
-    !item.closest('optgroup')?.disabled &&
-    !item.closest('optgroup')?.hidden
+    visible(item) && !item.disabled && !item.closest('optgroup')?.disabled
 
   function close(): void {
     panel?.remove()
@@ -64,14 +92,19 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
   }
 
   function sync(): void {
+    const name = fieldLabel()
+    if (validation.isConnected && select.validity.valid) validation.remove()
     const state = JSON.stringify([
+      name,
       select.disabled,
+      select.required,
+      validation.isConnected,
       select.getAttribute('aria-invalid'),
       select.getAttribute('aria-readonly'),
       select.getAttribute('aria-describedby'),
       Array.from(select.options).map((item) => {
         const group = item.closest('optgroup')
-        return [item.value, optionLabel(item), item.selected, available(item), group?.label]
+        return [item.value, optionLabel(item), item.selected, visible(item), available(item), group?.label]
       }),
     ])
     if (state === syncedState) return
@@ -79,31 +112,41 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     // A late read can replace the options while the menu is open. Keep it open and current when
     // the value stayed; a programmatic value change still closes it.
     const reopen = !!panel && select.value === syncedValue && !select.disabled
+    const activeValue = reopen ? choices[active]?.value : undefined
+    const keyboard = reopen && panel?.dataset.keyboard === 'true'
     syncedValue = select.value
     close()
     const selected = select.options[select.selectedIndex]
     const selectedLabel = selected ? optionLabel(selected) : undefined
     const text = selectedLabel
       ? (options.formatOption?.(selectedLabel) ?? selectedLabel)
-      : (options.translate ?? fallbackT)('settings.selectPicker.fallback', { label: options.label })
+      : (options.translate ?? fallbackT)('settings.selectPicker.fallback', { label: name })
     label.textContent = text
     trigger.title = text
     // The separator between label and current value varies by locale (a fullwidth colon in Chinese), so use the catalog.
     trigger.setAttribute(
       'aria-label',
-      (options.translate ?? fallbackT)('settings.selectPicker.ariaJoin', {
-        label: options.label,
-        value: text,
-      }),
+      options.label && name
+        ? (options.translate ?? fallbackT)('settings.selectPicker.ariaJoin', { label: name, value: text })
+        : name || text,
     )
-    const invalid = select.getAttribute('aria-invalid') === 'true' || !!selected?.disabled
+    const invalid =
+      validation.isConnected ||
+      select.getAttribute('aria-invalid') === 'true' ||
+      !!selected?.disabled ||
+      !!selected?.closest('optgroup')?.disabled
     trigger.setAttribute('aria-invalid', String(invalid))
     trigger.setAttribute('aria-readonly', select.getAttribute('aria-readonly') ?? 'false')
+    trigger.setAttribute('aria-required', String(select.required))
     const description = select.getAttribute('aria-describedby')
-    if (description) trigger.setAttribute('aria-describedby', description)
+    const describedBy = [description, validation.isConnected && validation.id].filter(Boolean).join(' ')
+    if (describedBy) trigger.setAttribute('aria-describedby', describedBy)
     else trigger.removeAttribute('aria-describedby')
     trigger.disabled = select.disabled || !Array.from(select.options).some(available)
-    if (reopen) open()
+    if (reopen) {
+      open(activeValue)
+      if (panel && keyboard) panel.dataset.keyboard = 'true'
+    }
   }
 
   function outside(event: Event): void {
@@ -128,13 +171,16 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
   function placePanel(): void {
     if (!panel) return
     positionPopover(trigger, panel, {
-      preferredWidth: Math.max(trigger.getBoundingClientRect().width, 300),
+      preferredWidth: 170,
       preferredHeight: 360,
-      gap: 6,
+      width: 'content',
+      viewportPadding: 8,
+      gap: 4,
     })
-    const bottom = trigger.getBoundingClientRect().bottom + 6
-    if (view && view.innerHeight - bottom - 12 >= panel.getBoundingClientRect().height) {
+    const bottom = trigger.getBoundingClientRect().bottom + 4
+    if (view && view.innerHeight - bottom - 8 >= Math.min(panel.scrollHeight, 360)) {
       panel.style.top = `${bottom}px`
+      panel.style.maxHeight = `${Math.min(360, view.innerHeight - bottom - 8)}px`
       panel.dataset.placement = 'below'
     }
     anchor = trigger.getBoundingClientRect()
@@ -142,7 +188,7 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
 
   function highlight(index: number): void {
     active = Math.max(0, Math.min(index, choices.length - 1))
-    const rows = panel?.querySelectorAll<HTMLElement>('[role="option"]')
+    const rows = panel?.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled="true"])')
     rows?.forEach((row, i) => {
       row.dataset.active = String(i === active)
     })
@@ -169,7 +215,7 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     if (changed && view) select.dispatchEvent(new view.Event('change', { bubbles: true }))
   }
 
-  function open(): void {
+  function open(activeValue?: string): void {
     if (trigger.disabled || select.getAttribute('aria-readonly') === 'true' || panel) return
     choices = Array.from(select.options).filter(available)
     if (!choices.length) return
@@ -177,14 +223,14 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     typed = ''
     panel = doc.createElement('div')
     panel.id = `${select.id}-listbox`
-    panel.className = 'select-picker-panel'
+    panel.className = 'select-picker-panel agnes-ui-text-menu'
     panel.setAttribute('role', 'listbox')
-    panel.setAttribute('aria-label', options.label)
+    panel.setAttribute('aria-label', fieldLabel() || trigger.getAttribute('aria-label') || '')
     // Keep focus on the combobox while pointer selection delivers its click.
     panel.addEventListener('mousedown', (event) => event.preventDefault())
     let previousGroup: Element | null | undefined
     let container = panel
-    for (const [index, choice] of choices.entries()) {
+    for (const [index, choice] of Array.from(select.options).filter(visible).entries()) {
       const group = choice.closest('optgroup')
       if (group !== previousGroup) {
         previousGroup = group
@@ -207,14 +253,11 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
       row.className = 'select-picker-option'
       row.setAttribute('role', 'option')
       row.setAttribute('aria-selected', String(choice.selected))
-      const copy = doc.createElement('span')
-      copy.textContent = options.formatOption?.(optionLabel(choice)) ?? optionLabel(choice)
-      const check = doc.createElement('span')
-      check.className = 'select-picker-check'
-      check.setAttribute('aria-hidden', 'true')
-      check.textContent = choice.selected ? '✓' : ''
-      row.append(copy, check)
-      row.addEventListener('click', () => choose(index))
+      row.textContent = options.formatOption?.(optionLabel(choice)) ?? optionLabel(choice)
+      row.title = row.textContent
+      const choiceIndex = choices.indexOf(choice)
+      if (choiceIndex < 0) row.setAttribute('aria-disabled', 'true')
+      else row.addEventListener('click', () => choose(choiceIndex))
       container.append(row)
     }
     // Keep the popup in the modal's subtree; native popover escapes its scroll clipping.
@@ -227,11 +270,14 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     placePanel()
     trigger.setAttribute('aria-expanded', 'true')
     trigger.setAttribute('aria-controls', panel.id)
+    const previous = choices.findIndex((item) => item.value === activeValue)
     highlight(
-      Math.max(
-        0,
-        choices.findIndex((item) => item.selected),
-      ),
+      previous >= 0
+        ? previous
+        : Math.max(
+            0,
+            choices.findIndex((item) => item.selected),
+          ),
     )
     doc.addEventListener('pointerdown', outside, true)
     doc.addEventListener('scroll', onScroll, true)
@@ -243,6 +289,7 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     if (panel) close()
     else open()
   })
+  if (options.onTriggerFocus) trigger.addEventListener('focus', options.onTriggerFocus)
   trigger.addEventListener('blur', close)
   trigger.addEventListener('keydown', (event) => {
     const intent = listboxIntent(event)
@@ -276,11 +323,23 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     if (match >= 0) highlight(match)
   })
   select.closest('dialog')?.addEventListener('close', close)
-  select.addEventListener('change', sync)
+  const onChange = () => {
+    validation.remove()
+    sync()
+  }
+  const onInvalid = (event: Event) => {
+    event.preventDefault()
+    validation.textContent = select.validationMessage
+    trigger.after(validation)
+    sync()
+    trigger.focus()
+  }
+  select.addEventListener('change', onChange)
+  select.addEventListener('invalid', onInvalid)
   const onReset = () =>
     queueMicrotask(() => {
       close()
-      sync()
+      onChange()
     })
   select.form?.addEventListener('reset', onReset)
   sync()
@@ -290,12 +349,14 @@ export function createSelectPicker(select: HTMLSelectElement, options: SelectPic
     destroy: () => {
       close()
       trigger.remove()
+      validation.remove()
       select.hidden = wasHidden
-      if (field) {
+      for (const [field, originalFor] of originalLabels) {
         if (originalFor === null) field.removeAttribute('for')
         else if (originalFor !== undefined) field.setAttribute('for', originalFor)
       }
-      select.removeEventListener('change', sync)
+      select.removeEventListener('change', onChange)
+      select.removeEventListener('invalid', onInvalid)
       select.form?.removeEventListener('reset', onReset)
       select.closest('dialog')?.removeEventListener('close', close)
     },

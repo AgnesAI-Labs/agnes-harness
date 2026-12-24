@@ -13,19 +13,42 @@ import {
   Segmented,
   SettingsDetails,
   SettingsList,
+  StatusDot,
   StatusMessage,
   Tag,
   useUiText,
 } from '@agnes/web-ui'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { captureRequest, useRequestScope } from './async-request.js'
 import { AUTOMATION_NAMESPACE, automationCatalog } from './automation-locale.js'
 import { SETTINGS_NAMESPACE, settingsCatalog } from './locales.js'
+import type { ScheduleRun } from './schedule-model.js'
 import { describeSchedule, moment, reasonText, runDuration, type Text } from './schedule-text.js'
 
 export type ScheduleRecordsApi = {
   history?(query: SchedulesHistoryParams): Promise<SchedulesHistoryResult>
   receipt?(query: SchedulesReceiptParams): Promise<{ updated: boolean }>
+}
+
+/** Exceptions are tags; a run that went through is a quiet dot and a word. */
+export function OutcomeTag({ run, ux }: { run: ScheduleRun; ux: Text }) {
+  const label = ux(`outcome.${run.outcome}`)
+  if (run.needsAttention || ['failed', 'waiting_approval', 'needs_attention'].includes(run.outcome))
+    return (
+      <Tag
+        tone={run.outcome === 'failed' ? 'bad' : 'warn'}
+        data-testid="schedules-outcome"
+        data-outcome={run.outcome}
+      >
+        {label}
+      </Tag>
+    )
+  return (
+    <span className="automation-status" data-testid="schedules-outcome" data-outcome={run.outcome}>
+      <StatusDot tone="success" />
+      {label}
+    </span>
+  )
 }
 
 /** History and the result inbox read the same persisted receipts; neither changes approval state. */
@@ -150,8 +173,10 @@ export function ScheduleRecords({
     }
   }
   return (
-    <section data-testid={id ? 'schedule-history-page' : 'schedule-results'} className="schedule-records">
-      {/* The filter, the note and the refresh sit on one row above the records they act on. */}
+    <section
+      data-testid={id ? 'schedule-history-page' : 'schedule-results'}
+      className={id ? 'schedule-records' : 'schedule-records schedule-inbox'}
+    >
       {(!id || rows.length > 0 || !!error || invalidCursor) && (
         <div className="schedule-records-toolbar">
           {!id && (
@@ -165,9 +190,10 @@ export function ScheduleRecords({
               ]}
             />
           )}
-          <MetaText>{ux('historyRetained')}</MetaText>
+          {id && <MetaText className="schedule-records-note">{ux('historyRetained')}</MetaText>}
           <Button
-            size="small"
+            appearance="secondary"
+            icon={<Icon name="refresh-cw" size={16} />}
             data-testid="schedule-records-refresh"
             disabled={loading || !!pending}
             onClick={() => {
@@ -177,6 +203,7 @@ export function ScheduleRecords({
           >
             {ux('refreshRecords')}
           </Button>
+          {!id && <MetaText className="schedule-records-note">{ux('historyRetained')}</MetaText>}
         </div>
       )}
       {(error || invalidCursor) && (
@@ -193,22 +220,30 @@ export function ScheduleRecords({
         (id ? (
           <MetaText>{ux('noRunHistory')}</MetaText>
         ) : (
-          <EmptyState icon={<Icon name="clock" size={20} />} title={ux('recordsEmpty')} />
-        ))}
-      <SettingsList>
-        {rows.map((run) => (
-          <RunReceipt
-            key={run.id}
-            run={run}
-            canMark={!!api.receipt}
-            disabled={!!pending || loading}
-            onMark={() => void mark(run)}
-            ux={ux}
+          <EmptyState
+            className="schedule-inbox-empty"
+            icon={<Icon name="clock" size={20} />}
+            title={ux('recordsEmpty')}
           />
         ))}
-      </SettingsList>
+      {rows.length > 0 && (
+        <SettingsList className="schedule-receipt-list">
+          {rows.map((run) => (
+            <RunReceipt
+              key={run.id}
+              run={run}
+              canMark={!!api.receipt}
+              disabled={!!pending || loading}
+              onMark={() => void mark(run)}
+              ux={ux}
+            />
+          ))}
+        </SettingsList>
+      )}
       {cursor && !invalidCursor && (
         <Button
+          className="schedule-records-more"
+          appearance="secondary"
           data-testid="schedule-records-more"
           disabled={loading || !!pending}
           onClick={() => {
@@ -227,23 +262,30 @@ export function ScheduleHistory({
   api,
   id,
   refreshKey,
+  actions,
 }: {
   api: ScheduleRecordsApi
   id: string
   refreshKey?: unknown
+  actions?: ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const { t } = useUiText(AUTOMATION_NAMESPACE, automationCatalog)
   return (
     <>
-      <Button
-        size="small"
-        data-testid="schedule-history-open"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-      >
-        {t('viewHistory')}
-      </Button>
+      <div className="automation-task-buttons">
+        <Button
+          appearance="secondary"
+          size="small"
+          className="automation-history-action"
+          data-testid="schedule-history-open"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          {t('viewHistory')}
+        </Button>
+        {actions}
+      </div>
       {open && <ScheduleRecords api={api} id={id} refreshKey={refreshKey} />}
     </>
   )
@@ -264,15 +306,34 @@ function RunReceipt({
 }) {
   const { t } = useUiText(SETTINGS_NAMESPACE, settingsCatalog)
   const duration = runDuration(run, ux)
+  const markButton = canMark && ['ran', 'failed', 'delivered'].includes(run.outcome) && (
+    <Button appearance="secondary" data-testid="schedule-record-mark" disabled={disabled} onClick={onMark}>
+      {ux(run.read ? 'markUnread' : 'markRead')}
+    </Button>
+  )
+  const resultHref = run.sessionKey ? `/?session=${encodeURIComponent(run.sessionKey)}` : undefined
+  const outcome = ux(`outcome.${run.outcome}`)
+  const needsAttention = run.outcome === 'needs_attention' || run.outcome === 'waiting_approval'
   return (
     <ListRow
       title={run.title}
+      className="schedule-receipt"
+      icon={<Icon name="clock" size={16} />}
       data-testid="schedule-record"
       data-unread={!run.read}
       status={
         <>
-          <Tag tone={run.outcome === 'failed' ? 'bad' : 'info'}>{ux(`outcome.${run.outcome}`)}</Tag>
-          {!run.read && <Tag tone="warn">{ux('unreadResult')}</Tag>}
+          <Tag
+            className={run.outcome === 'ran' ? 'schedule-receipt-success' : undefined}
+            tone={run.outcome === 'failed' ? 'bad' : needsAttention ? 'warn' : 'info'}
+          >
+            {outcome}
+          </Tag>
+          {!run.read && (
+            <Tag tone="info" className="schedule-receipt-unread">
+              {ux('unreadResult')}
+            </Tag>
+          )}
         </>
       }
       description={
@@ -281,27 +342,31 @@ function RunReceipt({
           {duration && <> · {duration}</>}
         </>
       }
-      actions={
-        canMark &&
-        ['ran', 'failed', 'delivered'].includes(run.outcome) && (
-          <Button size="small" data-testid="schedule-record-mark" disabled={disabled} onClick={onMark}>
-            {ux(run.read ? 'markUnread' : 'markRead')}
-          </Button>
+      footer={
+        (markButton || resultHref) && (
+          <div className="schedule-receipt-actions">
+            {markButton}
+            {resultHref && (
+              <Button appearance="primary" data-testid="schedule-record-session" href={resultHref}>
+                {ux('openFullResult')}
+              </Button>
+            )}
+          </div>
         )
       }
     >
-      <p data-testid="schedule-record-summary">
+      <p className="schedule-receipt-summary" data-testid="schedule-record-summary">
         {run.summary ?? reasonText(run.reason, ux) ?? run.detail ?? ux('summaryUnavailable')}
       </p>
       {run.reason && run.summary && (
         <MetaText>{reasonText(run.reason, ux) ?? run.detail ?? run.reason}</MetaText>
       )}
-      {run.sessionKey && (
-        <a data-testid="schedule-record-session" href={`/?session=${encodeURIComponent(run.sessionKey)}`}>
-          {ux('openFullResult')}
-        </a>
-      )}
-      <SettingsDetails compact title={ux('runInstructions')}>
+      <SettingsDetails
+        compact
+        title={ux('runInstructions')}
+        className="schedule-receipt-details"
+        data-testid="schedule-record-details"
+      >
         {run.snapshot ? (
           <>
             <p data-testid="schedule-record-prompt">{run.snapshot.prompt}</p>

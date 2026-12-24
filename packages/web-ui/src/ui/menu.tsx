@@ -39,7 +39,8 @@ export type MenuProps = {
   items: readonly MenuItem[]
   triggerMode?: 'click' | 'contextMenu'
   /** Neutral action lists retain text/danger colors and use a visible keyboard focus ring. */
-  tone?: 'default' | 'neutral'
+  tone?: 'default' | 'neutral' | 'text'
+  popupClassName?: string
   /** Read after a checked item's label, e.g. 「Selected」. */
   selectedLabel?: string
 }
@@ -119,6 +120,7 @@ export function Menu({
   items,
   triggerMode = 'click',
   tone = 'default',
+  popupClassName,
   selectedLabel,
 }: MenuProps) {
   const [open, setOpen] = useState(false)
@@ -240,7 +242,9 @@ export function Menu({
       transitionName={reduce ? '' : 'ant-slide-up'}
       rootClassName={[
         'agh-menu-popup',
-        tone === 'neutral' && 'agh-menu-popup--neutral',
+        popupClassName,
+        tone === 'text' && 'agnes-ui-text-menu',
+        tone !== 'default' && 'agh-menu-popup--neutral',
         pointerMotion && 'agh-menu-popup--pointer',
       ]
         .filter(Boolean)

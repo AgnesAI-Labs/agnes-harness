@@ -63,6 +63,7 @@ import {
 } from '@agnes/web-units/shell'
 import { traceCatalog } from '@agnes/web-units/trace-locale'
 import { beginClientUiPreparation } from '../client-ui-preparation.js'
+import { bindCompanion } from '../declarative-ui/companion.js'
 import { LoopPicker } from '../loop-picker.js'
 import { businessAgentSuggestions } from '../pages/business-agents.js'
 import { saveRefinementEntry } from '../refine-save.js'
@@ -198,6 +199,7 @@ export async function startClientModules(options: {
   const pref = readThemePreference(safeThemeStorage())
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)')
   const attention = createProfileAttention()
+  const stopCompanion = bindCompanion(attention)
   const theme = new ThemeService(ctx, resolveTheme(pref, prefersDark.matches))
   const session = new SessionService(ctx, undefined, options.agnes)
   new AgnesClientService(
@@ -636,6 +638,7 @@ export async function startClientModules(options: {
     dispose: async () => {
       stopAttentionPage()
       stopAttentionSession()
+      stopCompanion()
       attention.dispose()
       conversationChildrenGeneration++
       for (const root of panelRoots) root.unmount()

@@ -87,9 +87,13 @@ describe('refinement stylesheet', () => {
 
   it('keeps translucency to menus and option lists', () => {
     const rules = [
-      ...refinement.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*backdrop-filter:[^{}]*\}/g),
-    ].map((match) => match[1]?.replace(/\s+/g, ' ').trim())
-    expect(rules).toEqual(['.agh-menu-popup .agh-menu, .ant-select-dropdown'])
+      ...refinement
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .matchAll(/([^{}]+)\{[^{}]*backdrop-filter:\s*([^;}]+)[^{}]*\}/g),
+    ]
+      .filter((match) => match[2]?.trim() !== 'none')
+      .map((match) => match[1]?.replace(/\s+/g, ' ').trim())
+    expect(rules).toEqual(['.agh-menu-popup .agh-menu, .ant-select-dropdown:not(.agnes-ui-text-select)'])
   })
 
   it('declares every animation and spring transition under prefers-reduced-motion: no-preference', () => {

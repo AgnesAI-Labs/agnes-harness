@@ -30,7 +30,8 @@
   }
   .agnes-runtime-version-identity strong {
     color: var(--agnes-text-primary);
-    font-weight: var(--font-weight-semibold, 600);
+    font-size: var(--font-size-sm, 13px);
+    font-weight: var(--font-weight-regular, 400);
   }
   .agnes-runtime-version-identity code {
     color: var(--agnes-text-tertiary);

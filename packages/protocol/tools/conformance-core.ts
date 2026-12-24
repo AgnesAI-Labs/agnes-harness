@@ -188,6 +188,7 @@ const CONFIG_VALIDATORS: Record<string, (x: unknown) => ValidationResult<unknown
   PackageProvenanceParams: (x) => validatePackageAdminData('PackageProvenanceParams', x),
   PackageDocsGetParams: (x) => validatePackageAdminData('PackageDocsGetParams', x),
   PackageDocsGetResult: (x) => validatePackageAdminData('PackageDocsGetResult', x),
+  PackageModelUsageResult: (x) => validatePackageAdminData('PackageModelUsageResult', x),
   FrontendPublicationOwnerResult: (x) => validatePackageAdminData('FrontendPublicationOwnerResult', x),
   PluginUiEntryDeclaration: (x) => validatePackageAdminData('PluginUiEntryDeclaration', x),
   PluginUiEntry: (x) => validatePackageAdminData('PluginUiEntry', x),
@@ -223,6 +224,8 @@ const CONFIG_VALIDATORS: Record<string, (x: unknown) => ValidationResult<unknown
   PackageListResult: (x) => validatePackageAdminData('PackageListResult' satisfies PackageAdminDataName, x),
   PackageCatalogListParams: (x) =>
     validatePackageAdminData('PackageCatalogListParams' satisfies PackageAdminDataName, x),
+  PackageCatalogRefreshParams: (x) =>
+    validatePackageAdminData('PackageCatalogRefreshParams' satisfies PackageAdminDataName, x),
   PackageCatalogGetParams: (x) =>
     validatePackageAdminData('PackageCatalogGetParams' satisfies PackageAdminDataName, x),
   PackageListParams: (x) => validatePackageAdminData('PackageListParams' satisfies PackageAdminDataName, x),

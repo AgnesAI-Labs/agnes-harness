@@ -293,7 +293,7 @@ it('never leaks UI-only details and turns tool failure into an error frame', asy
     result: { id: 'run-1', status: 'interrupted' },
   })
 })
-it('returns the text of a search tool whose structured result lists only paths', async () => {
+it('returns the text of a result whose structured part only notes paths, a source or a page', async () => {
   const { bridge, ctx } = setup()
   ctx.tools.invoke = async () => ({
     content: [{ type: 'text', text: 'src/a.ts:1:hit' }],
@@ -309,10 +309,40 @@ it('returns the text of a search tool whose structured result lists only paths',
   ).toMatchObject({
     result: 'src/a.ts:1:hit',
   })
-  ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: 'x' }], structured: { rows: 2 } })
-  expect(await bridge(request('bridge.tools.invoke', { name: 'harness_propose', args: {} }))).toMatchObject({
-    result: { rows: 2 },
-  })
+  const observation = { captureComplete: true, viewComplete: true, version: 'sha256:1' }
+  const page = { total_bytes: 9000, offset: 0, length: 4096, next_cursor: 4096, artifact_uri: 'artifact://a' }
+  for (const [name, structured] of [
+    ['read', { sourceObservation: observation }],
+    ['memory_recall', { sourceObservation: observation }],
+    ['memory_recall', { ...page, sourceObservation: observation, truncation: { totalBytes: 9000 } }],
+    ['read', { pagedSource: true }],
+    ['read', { pagedSource: true, ...page }],
+    ['web_fetch', { ...page, truncation: { totalBytes: 9000 } }],
+    ['web_fetch', { truncation: { totalBytes: 9000 } }],
+  ] as const) {
+    ctx.tools.invoke = async () => ({ content: [{ type: 'text', text: '1\talpha' }], structured })
+    expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({
+      result: '1\talpha',
+    })
+  }
+  for (const [name, content, structured] of [
+    ['harness_propose', [{ type: 'text', text: 'x' }], { rows: 2 }],
+    ['custom', [{ type: 'text', text: '120 characters' }], { length: 120 }],
+    ['custom', [{ type: 'text', text: 'matched' }], { offset: 32, length: 9 }],
+    ['custom', [], { length: 120 }],
+    ['custom', [{ type: 'text', text: '120 characters' }], { length: 120, unit: 'chars' }],
+    ['custom', [], page],
+    ['custom', [{ type: 'text', text: 'x' }], { ...page, artifact_uri: 'https://example.com/a' }],
+    ['custom', [{ type: 'text', text: 'x' }], { pagedSource: false }],
+    ['custom', [{ type: 'text', text: 'x' }], { truncation: true }],
+    ['custom', [{ type: 'text', text: 'x' }], { sourceObservation: { note: 'custom' } }],
+    ['custom', [{ type: 'text', text: 'x' }], { ...page, sourceObservation: observation, exitCode: 0 }],
+  ] as const) {
+    ctx.tools.invoke = async () => ({ content: [...content], structured })
+    expect(await bridge(request('bridge.tools.invoke', { name, args: {} }))).toMatchObject({
+      result: structured,
+    })
+  }
 })
 it('falls back to public text when a tool has no structured result', async () => {
   const { bridge, ctx } = setup()

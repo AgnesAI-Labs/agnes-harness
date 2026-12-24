@@ -10,7 +10,6 @@ import {
   fallbackT,
   ModelFieldSelect,
   reportSuccess,
-  Select,
   SettingsBlock,
   SettingsChoice,
   SettingsDrill,
@@ -19,6 +18,7 @@ import {
   SettingsTag,
   scopedResourceKey,
   setResource,
+  TextSelect,
   useAutosave,
   useResource,
   useUiText,
@@ -170,11 +170,10 @@ export function SessionDefaultsPanel({
         info={entries.length > 1 ? t('defaults.slot-fixed') : undefined}
       >
         {entries.length > 1 && !fixedTag ? (
-          <Select<string>
+          <TextSelect<string>
             aria-label={choiceText(`provider.${kind}`)}
             value={identity(active)}
             disabled
-            popupMatchSelectWidth={false}
             options={entries.map((entry) => ({ value: identity(entry), label: providerName(entry) }))}
           />
         ) : (
@@ -350,12 +349,11 @@ export function SessionDefaultsPanel({
         >
           <SettingsItem label={t('defaults.adapter')} info={t('defaults.adapter-hint')}>
             {staleAdapter && staleTag}
-            <Select<string>
+            <TextSelect<string>
               aria-label={t('defaults.adapter')}
               data-testid="session-default-adapter"
               value={value.adapter}
               disabled={locked}
-              popupMatchSelectWidth={false}
               onChange={(next) => {
                 const adapter = catalog.adapters.find((entry) => identity(entry) === next)
                 set({ adapter: next, model: adapter?.models[0]?.id ?? '' })

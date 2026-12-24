@@ -65,7 +65,7 @@ test('forking a recovered conversation preserves earlier file deliveries', async
   const delivery = page.getByTestId('turn-deliverables').filter({ hasText: 'fork-evidence.bin' })
   await expect(delivery).toBeVisible()
   const downloaded = page.waitForEvent('download')
-  await delivery.locator('.agh-list-row-title').click()
+  await delivery.getByTestId('deliverable-download').click()
   const download = await downloaded
   expect(download.suggestedFilename()).toBe('fork-evidence.bin')
   const path = await download.path()
@@ -208,7 +208,7 @@ test('v3 local package install and enable requires consent and disable/uninstall
   await homePage(page, 'plugins')
   await installPluginFromSource(page)
   const source = page.getByRole('dialog', { name: 'Check a plugin source', exact: true })
-  await source.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('file')
+  await selectValue(page, 'source-type', 'file')
   await source
     .getByRole('textbox', { name: 'Source reference', exact: true })
     .fill(`file:${resolve('examples/packages/hot-tool-plugin')}`)

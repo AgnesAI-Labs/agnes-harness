@@ -134,7 +134,7 @@ try {
 
 同一入口保留 `driveLoop`、`scriptedModel` 和 `runModelAdapter`。`driveLoop(factory, { inputs, replies, checkpoint, maxSteps })` 创建/恢复实际 driver，记录请求、事件和 checkpoint，并在完成/失败时 dispose；超过 `maxSteps` 会失败。缺失受控 ledger 端口会拒绝访问，持久审批、恢复和 effect 使用完整会话 fixture。`scriptedModel` 暴露 `requests` 和 `remaining`。
 
-测试调用 `ctx.sideCall` 的 Loop 时，给 `driveLoop(factory, { sideCall })` 传入由测试编写的假 `LoopSideCallPort`；不传时 `ctx.sideCall` 是 `undefined`。要在真实执行路径上检查同一个 Loop，调用 `verifyLoopExecutionContract(factory, { sideCall: true })`，它会增加五项旁路调用检查；不传该选项时报告不变（见[执行契约套件](workflow-loops.zh-CN.md#执行契约套件)）。
+测试调用 `ctx.sideCall` 的 Loop 时，给 `driveLoop(factory, { sideCall })` 传入替身，例如 `fakeSideCall((options) => '回复')`；不传时 `ctx.sideCall` 是 `undefined`。要在真实执行路径上检查同一个 Loop，调用 `verifyLoopExecutionContract(factory, { sideCall: true })`，它会增加五项旁路调用检查；不传该选项时报告不变（见[执行契约套件](workflow-loops.zh-CN.md#执行契约套件)）。会调用模型的工具见[在工具和钩子里调用模型](tool-models.zh-CN.md#测试)。
 
 `driveLoop` 支持 `ctx.tools.execute` 和 `ctx.tools.batch` 的 `announce` 选项：它把这次调用（或这一批）在 `events` 里记成一个 `assistant/message` 事件，并把选项连同每次调用传给测试编写的 `tools.execute`。它不模拟被公告调用的重放（见[公告一次工具调用](../develop/plugins.zh-CN.md#公告一次工具调用)）。
 

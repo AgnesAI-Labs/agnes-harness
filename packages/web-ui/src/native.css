@@ -63,15 +63,10 @@
     outline: none;
   }
 
-  /* An outline doubles up with form-control borders, looking heavy and cluttered.
-     Use a changed border color plus a soft brand ring for a restrained but visible focus state. */
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible {
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible {
     outline: none;
-    border-color: var(--agnes-input-border-focus);
-    /* The border carries the focus colour; the halo is soft so a focused field is not a 4px band. */
-    box-shadow: 0 0 0 3px var(--agnes-focus-ring-soft);
+    border-color: var(--agnes-brand-primary);
+    box-shadow: none;
   }
   button:disabled,
   button.ant-btn:disabled {
@@ -125,15 +120,13 @@
   }
 
   @media (max-width: 540px) {
-    button,
-    input,
-    select {
+    :is(button, input, select):not(:where(html[data-agh-desktop-chrome="mac"] .sidebar *)) {
       min-height: 2.75rem;
     }
   }
 
   @media (max-width: 540px) {
-    .icon-button {
+    .icon-button:not(:where(html[data-agh-desktop-chrome="mac"] .sidebar *)) {
       width: 2.75rem;
       min-width: 2.75rem;
       height: 2.75rem;
@@ -142,7 +135,10 @@
   }
 
   @media (max-width: 900px) {
-    body[data-agnes-region="app"] :is(button, select, .agh-disclosure-summary) {
+    body[data-agnes-region="app"]
+      :is(button, select, .agh-disclosure-summary):not(
+        :where(html[data-agh-desktop-chrome="mac"] .sidebar *)
+      ) {
       min-width: 32px;
       min-height: 32px;
     }

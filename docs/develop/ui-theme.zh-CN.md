@@ -16,6 +16,14 @@
 
 组件和插件只读取语义 token。具体色值只写在基础色一处；样式测试会拒绝其他位置出现的裸色值和对基础色的直接引用。
 
+## 悬停与提示浮层
+
+- 中性按钮、图标按钮、菜单项和可操作行使用 `--agnes-bg-hover`。浅色在当前表面叠加 12% 灰蓝，深色叠加 8% 白色。悬停跟随控件圆角，避免改变尺寸或移动内容。加号、权限和模型统一使用 40px 高、12px 圆角的悬停层。加号为 40×40px，文字按钮的宽度随内容增长，文字两侧各留 8px。键盘焦点继续使用焦点环，选中态使用 `--agnes-bg-selected`，强调操作和危险操作使用各自的语义色。
+- 简短的控件提示使用共享 `Tooltip` 或 `IconButton`。浮层使用深色底、白字、8px 圆角、纵向 8px 和横向 12px 内边距，以及同色箭头。文字为 12px，行高 20px，长文本在视口内换行。
+- 指针悬停 500ms 后显示提示，键盘移入焦点时立即显示。指针移出、失焦、按 Escape 或展开控件时关闭。含选项或操作的浮层使用 `Popover` 或 `Menu`。
+
+输入区的语音、发送与工作区控件，以及侧栏顶部的搜索与收起按钮，也使用 12px 悬停圆角和标准提示浮层。提示以对应按钮为定位锚点，空间不足时翻转。禁用的发送按钮仍可显示快捷键或状态提示。
+
 ## 颜色角色
 
 | 角色 | Token | 浅色 | 深色 |
@@ -29,12 +37,12 @@
 | 输入框 | `--agnes-input-surface` | `#F8F8F8` | `#292C29` |
 | 用户消息气泡 | `--agnes-bg-user-bubble` | `#F1F1F2` | `#2A2D2A` |
 | 正文 | `--agnes-text-primary` | `#191C1F` | `#F2F3EE` |
-| 次要文字 | `--agnes-text-secondary` | `#47484B` | `#B8BDB5` |
-| 弱化文字 | `--agnes-text-tertiary` | `#62656A` | `#9DA39A` |
+| 次要文字 | `--agnes-text-secondary` | `#595E69` | `#B8BDB5` |
+| 弱化文字 | `--agnes-text-tertiary` | `#60636F` | `#9FA59C` |
 | 分隔线 | `--agnes-line-primary` | `#DEDFE1` | `#444842` |
-| 强调色 | `--agnes-brand-primary` | `#373E43` | `#C4CDD1` |
-| 商标 | `--agnes-brand-mark` | `#3248AF` | `#AAB7FF` |
-| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#2C3133` |
+| 强调色 | `--agnes-brand-primary` | `#373E43` | `#6983FC` |
+| 商标 | `--agnes-brand-mark` | `#3248AF` | `#6983FC` |
+| 强调色软底 | `--agnes-brand-emphasis-soft` | `#EDEEEE` | `#252E49` |
 | 成功 | `--agnes-status-success-solid` | `#446E52` | `#8EB390` |
 | 警告 | `--agnes-status-warning-solid` | `#9E6E2B` | `#CFA863` |
 | 危险 | `--agnes-status-danger-solid` | `#A84D44` | `#D48E84` |
@@ -54,7 +62,7 @@
 | 字号 | `--font-size-xs` … `--font-size-2xl`、`--font-size-caption`、`--font-size-title` | 12、13、14（基准）、16、18、20、24 px；分组标签与行说明 12.5px；页面标题 26px 粗体（`--font-weight-bold`、`--tracking-title`，中日韩文字不收紧字距）。 |
 | 阅读 | `--font-size-prose`、`--line-height-prose`、`--measure-prose` | 对话正文 14px、行高 1.7、行宽 72ch；代码与表格使用整行宽度。 |
 | 正文行高 | `--line-height-body` | 1.6，中文正文的下限。 |
-| 圆角 | `--radius-chip`、`--radius-control`、`--radius-segmented`、`--radius-tile`、`--radius-card`、`--radius-surface`、`--radius-modal`、`--radius-popover`、`--radius-menu-item`、`--radius-composer`、`--radius-pill` | 尺度为 8 / 10 / 14 / 20。小标签、按钮、输入框、弹出按钮、菜单行与导航项 8px；分段轨道与图标块 10px；分组卡片、面板、菜单与浮层 14px；弹窗 20px；输入卡 24px；胶囊形只用于徽标和开关。浏览器支持 `corner-shape: squircle` 时，共享表面使用连续圆角，并按 `--corner-scale`（1.3）放大半径；不支持时保持普通圆角。 |
+| 圆角 | `--radius-*` | 规格、用例与验收见[圆角规格](ui-consistency.zh-CN.md#圆角规格)。 |
 | 控件尺寸 | `--control-height`、`--control-height-sm`、`--control-height-xs`、`--control-height-form`、`--control-height-touch`、`--menu-item-height`、`--row-min-height`、`--switch-width`、`--switch-height`、`--switch-knob` | 按钮、弹出按钮与图标按钮 28px；紧凑按钮与分段 24px；文本输入框 32px，手机宽度下升到 44px 的触控目标；菜单行 26px；设置行最小高 46px；开关 38×22，旋钮 18px。 |
 | 节奏 | `--space-section`、`--space-page-top`、`--hairline` | 节与节之间 28px，页面标题上方 36px；分隔线和控件描边在高分屏上为一个物理像素（2x 下 0.5px），其余为 1px。 |
 | 图标 | `--icon-stroke`、`--icon-stroke-strong` | 所有 16px 线性图标 1.5；主按钮内、选中的导航项或页签上 1.75。 |
@@ -75,7 +83,7 @@
 | --- | --- |
 | 页头（`PageHeader`、`.agh-page-title`、`.agh-page-description`） | 26px 粗体标题，一行 13px 说明，页面操作在右侧。 |
 | 分组标签（`SettingsSection` 标题、`.agh-group-label`） | 12.5px 半粗体，次级灰，贴在分组左上方。 |
-| 按钮 | 高 28px，圆角 8px。次按钮是带发丝描边的凸起中性表面；主按钮顶部有高光；图标按钮是圆角方形。 |
+| 按钮 | 按钮高度随尺寸变化，功能按钮圆角为 12px。次按钮是带发丝描边的凸起中性表面；主按钮顶部有高光；图标按钮是圆角方形。 |
 | 开关（`StateSwitch`、`LabeledSwitch`、`Switch`） | 38×22 轨道，18px 旋钮，带回弹。 |
 | 分段控件（`Segmented`） | 圆角矩形轨道，选中项是浮起的块；内部是原生单选，方向键与表单语义不变。用于 2–5 个短选项。 |
 | 弹出按钮（`Select`、`SettingsSelect`、设置选择器） | 凸起表面，右端是带上下箭头的强调色块：表示从一组里选一个。可搜索或多选的 `Select` 仍是输入框。 |
