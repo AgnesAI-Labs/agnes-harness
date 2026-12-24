@@ -69,6 +69,68 @@ final class AXRootDiscoveryTests: XCTestCase {
     XCTAssertThrowsError(try roots(edges: [1: [2]]))
   }
 
+  func testMenuChordNeedsOneVerifiedReceiverAndACompleteSearch() throws {
+    // No creation button, no assumed menu headings, and a nested menu.
+    let roles = [2: kAXMenuBarRole, 3: kAXMenuBarItemRole, 4: kAXMenuRole,
+      5: kAXMenuItemRole, 6: kAXMenuRole, 7: kAXMenuItemRole, 8: kAXMenuItemRole]
+    let edges = [2: [3], 3: [4], 4: [5, 8], 5: [6], 6: [7]]
+    let parent = [3: 2, 4: 3, 5: 4, 6: 5, 7: 6, 8: 4]
+    let request = try signedCall("pressKey", ["appHandle": "a", "key": "n", "modifiers": ["command"]])
+    XCTAssertEqual(try Shortcut(params: request.params), .newDocument)
+    var keys = [7: "N", 8: "v"]
+    var modifiers: Any = 0
+    var enabled = true
+    var owner = true
+    var action = true
+    var titleReads = 0
+    let reader = AXTreeReader<Int>(root: 1, verify: { $0 == 7 && !owner ? .invalidUIElement : .success },
+      attribute: { node, name in
+        switch name {
+        case kAXChildrenAttribute: return (.success, edges[node] ?? [])
+        case kAXRoleAttribute: return (.success, roles[node])
+        case kAXParentAttribute: return (.success, parent[node])
+        case kAXMenuItemCmdCharAttribute: return keys[node].map { (.success, $0) } ?? (.noValue, nil)
+        case kAXMenuItemCmdModifiersAttribute: return (.success, modifiers)
+        case kAXEnabledAttribute: return (.success, enabled)
+        case kAXTitleAttribute: titleReads += 1; return (.success, "Renamed menu")
+        default: return (.attributeUnsupported, nil)
+        }
+      }, count: { (.success, edges[$0]?.count ?? 0) },
+      range: { (.success, Array((edges[$0] ?? [])[$1])) })
+    func find(receiver: Int = 1, roots: [Int] = [1], limit: Int = 12, listed: Bool = true,
+      check: @escaping () throws -> Void = {}) throws -> Int {
+      let scope = AXReadScope(roots: roots, listed: listed, menu: 2, receiver: receiver)
+      return try scope.commandItem("n", in: reader, depth: 8, limit: limit,
+        budget: AXReadBudget(recoveryCalls: limit, check: check),
+        pressable: { _ in action })
+    }
+    XCTAssertEqual(try find(), 7)
+    XCTAssertEqual(titleReads, 0)
+    XCTAssertThrowsError(try find(receiver: 9))
+    XCTAssertThrowsError(try find(roots: [1, 9]))
+    XCTAssertThrowsError(try find(listed: false))
+    XCTAssertThrowsError(try find(limit: 4))
+    XCTAssertThrowsError(try find(check: { throw CancellationError() })) { XCTAssertTrue($0 is CancellationError) }
+    keys[8] = "n"
+    XCTAssertThrowsError(try find()) { XCTAssertEqual($0 as? Refusal, .ambiguous) }
+    keys[8] = nil
+    modifiers = false
+    XCTAssertThrowsError(try find())
+    modifiers = 1
+    XCTAssertThrowsError(try find())
+    modifiers = 0
+    enabled = false
+    XCTAssertThrowsError(try find())
+    enabled = true
+    owner = false
+    XCTAssertThrowsError(try find())
+    owner = true
+    action = false
+    XCTAssertThrowsError(try find())
+    keys.removeAll()
+    XCTAssertThrowsError(try find())
+  }
+
   func testWindowAndMenuProjectionShareBoundsAndKeepReadEvidenceSeparate() throws {
     let roles = [1: kAXWindowRole, 2: kAXWindowRole, 3: kAXSheetRole, 4: kAXSheetRole,
       5: kAXButtonRole, 6: kAXMenuBarRole, 7: kAXMenuBarItemRole, 8: kAXMenuRole, 9: kAXMenuItemRole]

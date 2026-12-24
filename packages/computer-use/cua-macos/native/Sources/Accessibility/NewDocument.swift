@@ -17,7 +17,7 @@ struct NewDocument {
       .contains(label)
   }
 
-  init(_ anchor: ElementState, shortcut: Bool) throws {
+  init(_ anchor: ElementState, shortcut: Bool, budget: AXReadBudget = AXReadBudget()) throws {
     let control = anchor.control
     let window = control.window
     let app = AXUIElementCreateApplication(window.owner.pid)
@@ -31,7 +31,7 @@ struct NewDocument {
         CFEqual(control.node, window.ax) || (CFEqual(focus, control.node) && anchor.enabled)
       else { throw Refusal.stale }
       focused = focus
-      (node, label) = try Self.menuItem(app, pid: window.owner.pid)
+      (node, label) = try Self.menuItem(window, budget: budget)
       role = kAXMenuItemRole
     } else {
       guard anchor.pressed, let title = anchor.rawLabel,
@@ -53,42 +53,32 @@ struct NewDocument {
 
   // Cmd+N is a semantic AXPress on the exact menu item, never a keystroke.
   // Recheck this on capability lookup, prepare and commit, including under IMEs.
-  static func menuCommand(_ anchor: ElementState, in obs: Observation) throws -> Self {
+  static func menuCommand(_ anchor: ElementState, in obs: Observation, budget: AXReadBudget) throws -> Self {
     guard !KeyboardPlan.sensitive(obs.window.title),
       !KeyboardPlan.sensitive(anchor.rawLabel ?? ""), desktopAvailable()
     else { throw Refusal.forbidden }
     try KeyboardPlan.released(nil)
-    return try Self(anchor, shortcut: true)
+    return try Self(anchor, shortcut: true, budget: budget)
   }
 
-  private static func menuItem(_ app: AXUIElement, pid: pid_t) throws -> (AXUIElement, String) {
-    guard let bar = app.element(kAXMenuBarAttribute), bar.belongs(to: pid),
-      let menus = bar.read(kAXChildrenAttribute) as? [AXUIElement], menus.count <= 40
-    else { throw Refusal.unavailable }
-    let files = menus.filter { item in
-      guard let name = item.read(kAXTitleAttribute) as? String else { return false }
-      return ["File", "文件", "档案", "檔案"].contains(name)
-    }
-    guard files.count == 1, let file = files.first, file.belongs(to: pid),
-      let children = file.read(kAXChildrenAttribute) as? [AXUIElement], children.count == 1,
-      let menu = children.first, menu.belongs(to: pid),
-      menu.read(kAXRoleAttribute) as? String == kAXMenuRole,
-      let items = menu.read(kAXChildrenAttribute) as? [AXUIElement], items.count <= 128
-    else { throw Refusal.forbidden }
-    let candidates = items.filter { item in
-      guard let key = item.read(kAXMenuItemCmdCharAttribute) as? String,
-        ["n", "N"].contains(key),
-        let mods = item.read(kAXMenuItemCmdModifiersAttribute) as? NSNumber,
-        CFGetTypeID(mods) != CFBooleanGetTypeID(), mods == 0
-      else { return false }
-      return true
-    }
-    guard candidates.count == 1, let item = candidates.first, item.belongs(to: pid),
-      item.read(kAXRoleAttribute) as? String == kAXMenuItemRole,
-      let name = item.read(kAXTitleAttribute) as? String,
-      matches(
-        role: kAXMenuItemRole, label: name, identifier: item.read(kAXIdentifierAttribute) as? String
-      )
+  private static func menuItem(_ window: WindowRef, budget: AXReadBudget) throws -> (AXUIElement, String) {
+    let scope = try window.validateTreeRoot(includeMenus: true, budget: budget)
+    let options = try StateOptions([:])
+    let reader = window.reader
+    let item = try scope.commandItem("n", in: reader, depth: options.depth, limit: options.limit,
+      budget: budget) { candidate in
+        let result = try reader.request(candidate, budget: budget) { () -> (AXError, CFArray?) in
+          var names: CFArray?
+          let status = AXUIElementCopyActionNames(candidate, &names)
+          return (status, names)
+        }
+        return try AXActionCatalog.strings(result.0, result.1).contains(kAXPressAction)
+      }
+    // Cmd+N can create other kinds of content. Independently check the approved consequence.
+    guard let name = try item.checkedRead(kAXTitleAttribute, budget: budget) as? String,
+      try matches(role: kAXMenuItemRole, label: name,
+        identifier: item.checkedRead(kAXIdentifierAttribute, budget: budget) as? String),
+      try window.validateTreeRoot(includeMenus: true, budget: budget) == scope
     else { throw Refusal.forbidden }
     return (item, name)
   }

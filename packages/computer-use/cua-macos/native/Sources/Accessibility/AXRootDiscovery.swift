@@ -77,6 +77,40 @@ struct AXReadScope<Node: Hashable>: Equatable {
     return result
   }
 
+  // Resolve the chord, not its business effect. A disabled or ambiguous
+  // command must never fall through to an unrelated item with a similar title.
+  func commandItem(_ key: String, in reader: AXTreeReader<Node>, depth: Int, limit: Int,
+    budget: AXReadBudget, pressable: (Node) throws -> Bool
+  ) throws -> Node {
+    guard listed, roots == [reader.root], receiver == reader.root, menu != nil else { throw Refusal.stale }
+    try AXTraversal.validate(depth: depth, limit: limit)
+    let tree = try menuRows(reader, depth: depth, room: limit, budget: budget)
+    guard tree.complete else { throw Refusal.unavailable }
+    var target: Node?
+    do {
+      for (row, _) in tree.controls where row.role == kAXMenuItemRole {
+        guard let raw = try reader.read(row.node, kAXMenuItemCmdCharAttribute, budget: budget) else { continue }
+        guard let character = raw as? String else { throw Refusal.unavailable }
+        guard TextWrite.matches(character, key) || TextWrite.matches(character, key.uppercased()) else { continue }
+        guard let flags = try reader.read(row.node, kAXMenuItemCmdModifiersAttribute, budget: budget) as? NSNumber,
+          CFGetTypeID(flags) == CFNumberGetTypeID(), let mask = Int(exactly: flags)
+        else { throw Refusal.unavailable }
+        guard mask == 0 else { continue }
+        guard target == nil else { throw Refusal.ambiguous }
+        target = row.node
+      }
+      guard let target else { throw Refusal.unavailable }
+      try reader.checkOwner(target, budget: budget)
+      guard let enabled = try reader.read(target, kAXEnabledAttribute, budget: budget) as? NSNumber,
+        CFGetTypeID(enabled) == CFBooleanGetTypeID(), enabled.boolValue, try pressable(target)
+      else { throw Refusal.forbidden }
+      try budget.spend(0)
+      return target
+    } catch let failure as AXTreeReader<Node>.BranchFailure {
+      throw failure.reason
+    }
+  }
+
   // App menus have no AXWindow. Require the real reverse parent at every
   // step and a menu-only role chain. Never synthesize document ancestry.
   private func menuRows(_ reader: AXTreeReader<Node>, depth: Int, room: Int, budget: AXReadBudget)

@@ -26,7 +26,7 @@ extension Desktop {
   }
 
   func createDocument(_ call: MethodCall, observation obs: Observation, lease: String,
-    deadline: ContinuousClock.Instant, check: () throws -> Void) throws -> Object {
+    deadline: ContinuousClock.Instant, check: @escaping () throws -> Void) throws -> Object {
     let shortcut = call.kind == .pressKey
     guard !needsCreatedEditor, !ownedSample || !shortcut,
       let anchor = obs.elements.first(where: {
@@ -56,7 +56,9 @@ extension Desktop {
       if let pages = obs.pages, try obs.window.documentStamp() != pages.document { throw Refusal.stale }
       if !shortcut { try anchor.validate() }
       if let rows, !rows.current(in: obs.window.window) { throw Refusal.stale }
-      return try shortcut ? NewDocument.menuCommand(anchor, in: obs) : NewDocument(anchor, shortcut: false)
+      if !shortcut { return try NewDocument(anchor, shortcut: false) }
+      let budget = AXReadBudget(recoveryCalls: obs.limit, deadline: min(deadline, obs.expires), check: check)
+      return try NewDocument.menuCommand(anchor, in: obs, budget: budget)
     }
     let command = try resolve()
     try confirmLocal(call, observation: obs, element: anchor, deadline: deadline,
