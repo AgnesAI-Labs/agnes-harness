@@ -9,7 +9,7 @@ import { memoryCollector } from '../testkit/index.js'
 
 vi.mock('node:fs/promises', async (original) => ({ ...(await original<typeof fs>()) }))
 
-const { mkdtemp, readFile, rename, rm, stat, utimes, writeFile } = fs
+const { copyFile, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } = fs
 
 it('saves private settings, applies them live, and probes all collector signals without session content', async () => {
   const home = await mkdtemp(join(tmpdir(), 'agh-otlp-admin-'))
@@ -77,6 +77,38 @@ describe('live exporter polling', () => {
     const lease = acquireObservability(home, settings)
     leases.push(lease)
     return lease
+  }
+
+  async function pauseConfigRead() {
+    // Keep the old bytes in a separate file so Windows can replace the live path while the read waits.
+    const snapshot = `${file}.snapshot`
+    await copyFile(file, snapshot)
+    let markReading!: () => void
+    let resume!: () => void
+    const reading = new Promise<void>((resolve) => {
+      markReading = resolve
+    })
+    const hold = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    const open = fs.open
+    vi.spyOn(fs, 'open').mockImplementationOnce(async (_path, ...args) => {
+      const handle = await open(snapshot, ...args)
+      markReading()
+      await hold
+      return handle
+    })
+    const pending = poll()
+    await Promise.race([
+      reading,
+      pending.then(() => {
+        throw new Error('Poll completed before opening the configuration snapshot')
+      }),
+    ])
+    return async () => {
+      resume()
+      await pending
+    }
   }
 
   beforeEach(async () => {
@@ -211,18 +243,17 @@ describe('live exporter polling', () => {
     expect(lease.health?.().status).toBe('idle')
   })
 
-  it('does not associate an off read with a replacement installed while the file is open', async () => {
+  it('does not associate an off read with a replacement installed during the read', async () => {
     await writeFile(file, JSON.stringify({ enabled: false }))
     const lease = acquire()
     const replacement = `${file}.next`
     await writeFile(replacement, JSON.stringify(enabled))
-    const open = fs.open
-    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
-      const handle = await open(...args)
+    const finishRead = await pauseConfigRead()
+    try {
       await rename(replacement, file)
-      return handle
-    })
-    await poll()
+    } finally {
+      await finishRead()
+    }
     expect(lease.health?.().status).toBe('disabled')
     await poll()
     expect(lease.health?.().status).toBe('idle')
@@ -232,32 +263,16 @@ describe('live exporter polling', () => {
     const old = acquire()
     await poll(2)
     await writeFile(file, JSON.stringify(enabled))
-    let markOpened!: () => void
-    let resume!: () => void
-    const opened = new Promise<void>((resolve) => {
-      markOpened = resolve
-    })
-    const hold = new Promise<void>((resolve) => {
-      resume = resolve
-    })
-    const open = fs.open
-    vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
-      const handle = await open(...args)
-      markOpened()
-      await hold
-      return handle
-    })
-    const pending = poll()
+    const finishRead = await pauseConfigRead()
     let current = old
     try {
-      await opened
       if (action === 'dispose') await old.dispose()
       await administerObservability({ settings: { enabled: false } }, home)
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ enabled: false })
       if (action === 'dispose') current = acquire()
       expect(current.health?.().status).toBe('disabled')
     } finally {
-      resume()
-      await pending
+      await finishRead()
     }
     expect(current.health?.().status).toBe('disabled')
     expect(old.health?.().status).toBe('disabled')

@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rename,
   rm,
@@ -428,32 +429,45 @@ it.each([
   const read = spyOnReadChunk()
   const cancellation = new AbortController()
   const reason = new Error('final authority check cancelled')
-  const changesBody = change === 'atomic replacement' || change === 'same-length rewrite'
-  let checkedAfterBody = false
+  const windows = process.platform === 'win32'
+  const replacesFile = change === 'atomic replacement'
+  const rewritesFile = change === 'same-length rewrite'
+  const swapsDirectory = change === 'same-dir symlink'
+  const replacement = join(root, 'replacement.txt')
+  const renameFixture = () => (swapsDirectory ? rename(dir, movedDir) : rename(replacement, path))
+  const linkMovedDirectory = () => symlink(movedDir, dir, windows ? 'junction' : 'dir')
+  let fileAtFinalStat: fs.Stats | undefined
+  let completedFinalStat = false
+  let renameError: NodeJS.ErrnoException | undefined
   try {
     await mkdir(dir)
     await writeFile(path, original)
     await utimes(path, 0, 0)
-    const replacement = join(root, 'replacement.txt')
-    if (change === 'atomic replacement') await writeFile(replacement, updated)
+    const { dev, ino, size } = await lstat(path)
+    const originalIdentity = { dev, ino }
+    if (replacesFile) await writeFile(replacement, updated)
     const authority = {
       async stat(authorizedPath: string) {
         const info = await lstat(authorizedPath)
-        if (!checkedAfterBody && read.mock.calls.length > 0) {
-          checkedAfterBody = true
-          if (change === 'atomic replacement') await rename(replacement, path)
-          if (change === 'same-length rewrite') await writeFile(path, updated)
-          if (change === 'same-dir symlink') {
-            await rename(dir, movedDir)
-            await symlink(movedDir, dir, 'dir')
+        const firstRead = read.mock.calls[0]
+        if (!fileAtFinalStat && firstRead) {
+          fileAtFinalStat = fs.fstatSync(firstRead[0])
+          if (replacesFile || swapsDirectory) {
+            await renameFixture().catch((error: NodeJS.ErrnoException) => {
+              renameError = error
+              throw error
+            })
           }
+          if (rewritesFile) await writeFile(path, updated)
+          if (swapsDirectory) await linkMovedDirectory()
           if (change === 'cancellation') cancellation.abort(reason)
+          completedFinalStat = true
         }
         return info
       },
     }
     const pending = readWorkspace(root, relativePath, authority, cancellation.signal)
-    if (changesBody || change === 'same-dir symlink') {
+    if (replacesFile || rewritesFile || swapsDirectory) {
       await expect(pending).rejects.toMatchObject({ data: { code: 'WORKSPACE_PATH_DENIED' } })
     } else if (change === 'cancellation') {
       await expect(pending).rejects.toBe(reason)
@@ -461,12 +475,50 @@ it.each([
       await expect(pending).resolves.toMatchObject({ text: original })
     }
     const fd = read.mock.calls[0]?.[0] ?? -1
+    expect(fileAtFinalStat).toMatchObject(originalIdentity)
+    expect(fd).toBeGreaterThanOrEqual(0)
     expect(() => fs.fstatSync(fd)).toThrow(/EBADF/)
-    if (change === 'same-dir symlink') {
-      await rm(dir)
+    expect(completedFinalStat).toBe(renameError === undefined)
+
+    if (renameError) {
+      // The Windows canonical read handle does not share delete access. Verify the refused move
+      // left both paths intact, then retry the same move once the read has closed its descriptor.
+      expect(windows).toBe(true)
+      expect(renameError.syscall).toBe('rename')
+      expect(['EACCES', 'EBUSY', 'EPERM']).toContain(renameError.code)
+      expect(await lstat(path)).toMatchObject(originalIdentity)
+      expect(await readFile(path, 'utf8')).toBe(original)
+      if (replacesFile) {
+        expect(await readFile(replacement, 'utf8')).toBe(updated)
+      } else {
+        await expect(lstat(movedDir)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+      await renameFixture()
+      if (swapsDirectory) await linkMovedDirectory()
+    }
+
+    if (replacesFile) {
+      await expect(lstat(replacement)).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await lstat(path)).not.toMatchObject(originalIdentity)
+      expect(await readFile(path, 'utf8')).toBe(updated)
+    }
+    if (rewritesFile) {
+      expect(await lstat(path)).toMatchObject({ ...originalIdentity, size })
+      expect(await readFile(path, 'utf8')).toBe(updated)
+    }
+    if (swapsDirectory) {
+      expect((await lstat(dir)).isSymbolicLink()).toBe(true)
+      expect(await realpath(dir)).toBe(movedDir)
+      expect(await lstat(join(movedDir, 'note.txt'))).toMatchObject(originalIdentity)
+      await expect(readWorkspace(root, relativePath, authority)).rejects.toMatchObject({
+        data: { code: 'WORKSPACE_PATH_DENIED' },
+      })
+      await rm(dir, { recursive: true })
       await rename(movedDir, dir)
     }
-    expect((await readWorkspace(root, relativePath, authority)).text).toBe(changesBody ? updated : original)
+    expect((await readWorkspace(root, relativePath, authority)).text).toBe(
+      replacesFile || rewritesFile ? updated : original,
+    )
   } finally {
     read.mockRestore()
     await rm(root, { recursive: true, force: true })

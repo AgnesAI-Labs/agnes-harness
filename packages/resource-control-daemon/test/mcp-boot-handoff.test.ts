@@ -282,7 +282,12 @@ it.each([
   'same-version remount',
 ])('refuses a handoff with %s without dispatching an apply against the old proof', async (mode) => {
   const f = await fixture()
-  if (mode === 'expired budget') vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000)
+  const expiredBudget = mode === 'expired budget'
+  let clockOffsetMs = 0
+  if (expiredBudget) {
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + clockOffsetMs)
+  }
   f.command.mockImplementation(async () => {
     if (mode === 'same-version remount')
       throw Object.assign(new Error('MCP boot confirmation refused'), { code: 'E_MCP_BOOT_CONFIRM_REFUSED' })
@@ -290,6 +295,8 @@ it.each([
     if (mode === 'missing status frame')
       return { rows: f.registration.rows.map((row, index) => ({ ...row, sequence: index + 3 })) }
     const reply = f.confirm()
+    // Dispatch has already captured its timestamp. Advance the clock before delivering the reply.
+    if (expiredBudget) clockOffsetMs = 10_000
     return mode === 'one mismatched installation'
       ? {
           rows: reply.rows.map((row, index) =>
@@ -299,9 +306,15 @@ it.each([
       : reply
   })
   try {
-    await expect(f.start()).rejects.toThrow(/MCP boot/)
+    await expect(f.start()).rejects.toThrow(
+      expiredBudget ? 'MCP boot observations did not confirm the current recovery batch' : /MCP boot/,
+    )
     expect(f.command.mock.calls.map(([method]) => method)).toEqual(['resourceMcpConfirmBoot'])
     expect(f.acquireSharedWorker).not.toHaveBeenCalled()
+    if (expiredBudget) {
+      expect(await f.status('slow')).toEqual(f.state('slow', 'connecting'))
+      expect(await f.status('offline')).toEqual(f.state('offline', 'unavailable'))
+    }
     if (mode === 'missing status frame' || mode === 'same-version remount')
       expect(await f.status('slow')).toMatchObject({ lastSafeError: { code: 'MCP_RESTART_REQUIRED' } })
     if (mode === 'one mismatched installation' || mode === 'malformed reply') expect(f.link.alive).toBe(false)

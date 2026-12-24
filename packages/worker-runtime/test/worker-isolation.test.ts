@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { Duplex } from 'node:stream'
 import type { Host, HostSession, Prompter } from '@agnes/host'
 import { rpcError } from '@agnes/protocol'
@@ -153,10 +153,10 @@ describe('shared worker: one session’s frame error stays with that session', (
       root: workspace,
       documentReadScope: () => ({ root: workspace }),
       fs: () => ({
-        async stat(path: string) {
+        async stat(absolutePath: string) {
           if (denied.has(key)) throw new Error('fixture authorization revoked')
-          if (!path.includes('/file-')) return
-          const dir = path.split('/').at(-2) ?? ''
+          if (!basename(absolutePath).startsWith('file-')) return
+          const dir = basename(dirname(absolutePath))
           scanned.set(dir, (scanned.get(dir) ?? 0) + 1)
           if (dir === 'a-slow') {
             slowStatStarted.resolve()
@@ -331,7 +331,9 @@ describe('shared worker: one session’s frame error stays with that session', (
     )
     await expectFullListing('same', 'a-fast')
     await expectFullListing('other', 'b-fast')
-    expect(await replyTo(fromWorker, 'same-read')).toMatchObject({ result: { text: 'synthetic' } })
+    expect(await replyTo(fromWorker, 'same-read')).toMatchObject({
+      result: { path: 'a-fast/file-0', text: 'synthetic' },
+    })
     expect(scanned.get('a-fast')).toBe(size + 3)
     expect(scanned.get('b-fast')).toBe(size)
     expect(fromWorker).not.toContainEqual(expect.objectContaining({ kind: 'reply', requestId: 'slow' }))

@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { presets as basePresets } from '@agnes/base'
 import { operations } from '@agnes/code'
 import { LocalEndpoint } from '@agnes/daemon-foundation/local/endpoint'
+import { SHELL_SENTINEL } from '@agnes/extension-api'
 import { baseSeamFactories, createTestHost } from '@agnes/host/testkit'
 import type { Actor, InferenceEvent } from '@agnes/protocol'
 import { createClient, memoryJournal } from '@agnes/sdk'
@@ -28,7 +29,7 @@ const toolCall = (command = 'echo restart-safe'): InferenceEvent[] => [
 describe('durable approval restart', () => {
   const modes = ['allowed', 'activation failure', 'run receipt loss', 'rejected'] as const
   it.each(modes)('reopens the original SDK decision without a ticket index (%s)', async (mode) => {
-    const root = mkdtempSync(join(tmpdir(), 'agnes-decision-restart-'))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agnes-decision-restart-')))
     const marker = join(root, 'restart-effect.txt')
     const shellCommand = 'echo restart-safe >> restart-effect.txt'
     const { host } = await createTestHost({
@@ -37,6 +38,17 @@ describe('durable approval restart', () => {
       packages: { '@agnes/code': { operations } },
       seams: {
         approval: { ask: async () => ({ verdict: 'unavailable', reason: 'no-handler' }) },
+        // The test Host has no Windows process port, so shell uses the sandbox exec seam there.
+        // Give that seam a real append for the exact approved command in this workspace.
+        sandbox: {
+          exec: async (argv, { cwd, signal }) => {
+            signal?.throwIfAborted()
+            expect(argv).toEqual([SHELL_SENTINEL, shellCommand])
+            expect(realpathSync.native(cwd)).toBe(root)
+            appendFileSync(marker, 'restart-safe\n')
+            return { code: 0, stdout: '', stderr: '', truncated: false }
+          },
+        },
         principals: {
           resolve: async (_credential, surface) => (surface === 'approval' ? APPROVER : REQUESTER),
         },
@@ -71,6 +83,7 @@ describe('durable approval restart', () => {
       expect(original.request.spec.subject).toMatchObject({
         call: { name: 'shell', args: { command: shellCommand } },
       })
+      expect(existsSync(marker)).toBe(false)
       await client.close()
       client = createClient({
         transport: { kind: 'inproc', endpoint: createLocalEndpoint(host, { workspaces }) },
@@ -127,7 +140,7 @@ describe('durable approval restart', () => {
       }
       if (mode === 'run receipt loss') {
         await vi.waitFor(() => expect(diagnostic).toHaveBeenCalledTimes(1))
-        expect(readFileSync(marker, 'utf8').trim()).toBe('restart-safe')
+        expect(readFileSync(marker, 'utf8')).toBe('restart-safe\n')
         await expect(client.approval.decide(command)).resolves.toEqual(receipt)
       }
       await expect(
@@ -151,15 +164,17 @@ describe('durable approval restart', () => {
         const [end] = await backend.scan({ type: 'turn/end', order: 'desc', limit: 1 })
         expect(end?.data).toMatchObject({ reason: 'completed' })
       })
+      const results = await backend.scan({ type: 'tool/result', toSeq: backend.lastSeq })
       if (option === 'allowed-once') {
         expect((await backend.decisions.get(original.handle)).consumption?.effectId).toEqual(
           expect.any(String),
         )
         expect(await backend.scan({ type: 'tool/call', toSeq: backend.lastSeq })).toHaveLength(1)
+        expect(results).toMatchObject([{ data: { isError: false, providerExecuted: true, exitCode: 0 } }])
+        expect(readFileSync(marker, 'utf8')).toBe('restart-safe\n')
       } else {
-        expect(await backend.scan({ type: 'tool/result', toSeq: backend.lastSeq })).toMatchObject([
-          { data: { code: 'APPROVAL_REJECTED' } },
-        ])
+        expect(results).toMatchObject([{ data: { isError: true, code: 'APPROVAL_REJECTED' } }])
+        expect(existsSync(marker)).toBe(false)
       }
       const queued = await reopened.followUp('continue normally')
       await vi.waitFor(async () => {
@@ -173,7 +188,7 @@ describe('durable approval restart', () => {
         expect(end?.data).toMatchObject({ reason: 'completed' })
       })
       if (option === 'rejected') expect(existsSync(marker)).toBe(false)
-      else expect(readFileSync(marker, 'utf8').trim()).toBe('restart-safe')
+      else expect(readFileSync(marker, 'utf8')).toBe('restart-safe\n')
       expect(diagnostic.mock.calls).toEqual(
         mode === 'activation failure'
           ? [failure('activation'), failure('activation')]
