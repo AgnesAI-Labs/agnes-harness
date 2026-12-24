@@ -207,6 +207,8 @@ Explore the [hackathon project archive](docs/community/hackathons/README.md). Ea
 
 ## Public benchmark
 
+The optional [minimal-code evaluation notes](bench/README.md) describe the shared rules refined after failure analysis, the four tools, the engine and online answer-search checks, and how to verify the system prompt and runtime context against a run log.
+
 On the public [Agents' Last Exam (ALE) leaderboard](https://agents-last-exam.org/leaderboard), which evaluates complete agent systems (model, harness and tools) on professional tasks, Agnes Harness with Agnes 2.5 Pro Beta reaches a 21.7% overall pass rate and a 42.7 overall score.
 
 <p align="center">

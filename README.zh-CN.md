@@ -207,6 +207,8 @@ node "$AGH_SOURCE/agnes.mjs" --new -p 'call plugin_hello_tool {"message":"hello"
 
 ## 公开评测
 
+可选的 `minimal-code` 预设根据公开评测中的失败记录完善了通用交付规范，所有任务使用相同规则。预设只提供四个工具，并在执行前拦截可识别的外部求解引擎和在线答案搜索。[评测与审计说明](bench/README.md) 记录了规则来源、实际拦截范围、时限、日志缺口以及系统提示词和轨迹的核验方法。
+
 在公开的 [Agents' Last Exam（ALE）排行榜](https://agents-last-exam.org/leaderboard)上（评测对象是完整的 Agent 系统：模型 + Harness + 工具，任务来自真实的专业工作场景），Agnes Harness 搭配 Agnes 2.5 Pro Beta 的总通过率为 21.7%，总得分 42.7。
 
 <p align="center">
