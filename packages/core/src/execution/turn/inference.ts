@@ -313,8 +313,7 @@ export async function assembleRequestPrefix(
     })
   // A live note rather than a stable section: it changes with each turn's trigger, so the system
   // prompt stays cacheable and an attended turn after it clears the note instead of rebuilding.
-  // A bench preset whose own prompt states the unattended rules drops this note (`eval_tweaks`).
-  if (isUnattended(t) && !s.preset.tools.evalTweaks.includes('no-unattended-note'))
+  if (isUnattended(t))
     contribs.push({
       op: 'core:unattended',
       promptSections: [

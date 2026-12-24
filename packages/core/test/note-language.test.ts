@@ -175,17 +175,10 @@ describe('Core notes keep the model in the language of the task', () => {
       for (const request of provider.requests) expect(request.requestOnlyMessages).toBeUndefined()
     },
   )
-  // FrontierHarness bench build: fh-lean states the unattended rules in its own prompt, and this
-  // note ("stop and report", "never guess") contradicts it; the preset can drop just this note.
-  it.each([
-    [[], true],
-    [['no-unattended-note' as const], false],
-  ])('sends the unattended-run note unless eval_tweaks %j drops it', async (evalTweaks, sent) => {
+  it('sends the unattended-run note on an unattended turn', async () => {
     const registry = new ToolRegistry()
     const provider = fakeProvider([textTurn('done')])
-    const base = presetDefaults()
-    const preset = { ...base, tools: { ...base.tools, evalTweaks } }
-    const { session } = await openSession({ provider, registry, preset })
+    const { session } = await openSession({ provider, registry })
     await session.enqueue('next-turn', {
       content: [{ type: 'text', text: 'Check the files' }],
       actor: { ...actor, attrs: { interaction: 'unattended' } },
@@ -197,7 +190,7 @@ describe('Core notes keep the model in the language of the task', () => {
         message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])),
       ),
     )
-    expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(sent)
+    expect(texts.some((text) => /\ncore:unattended-run\n/.test(text))).toBe(true)
   })
   // FrontierHarness bench build: Core holds the measured time back until the low-time window;
   // fh-lean drops it there too and keeps the threshold notices, which are written once and re-sent

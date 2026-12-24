@@ -139,7 +139,6 @@
               "uniqueItems": true,
               "items": {
                 "enum": [
-                  "no-unattended-note",
                   "no-retry-hint",
                   "arg-aliases",
                   "short-shell-text",

@@ -51,6 +51,7 @@ describe('merged preset production validation', () => {
       'formal-id-ok',
       'one-shot-images',
       'keep-first-images',
+      'no-unattended-note',
     ]
     for (const name of [
       ...retired,
