@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { proof, syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { describe, expect, it } from 'vitest'
 import { createRuntimeFor, createWindowTargets } from '../src/index.js'
@@ -47,7 +48,12 @@ describe('connection window targets', () => {
     explicit: boolean
     metadata: boolean
     allowed: boolean
-  }[] = JSON.parse(readFileSync(new URL('../../cua-macos/test/window-show.json', import.meta.url), 'utf8'))
+  }[] = JSON.parse(
+    readFileSync(
+      createRequire(import.meta.url).resolve('@agnes/cua-testkit/vectors/window-show.json'),
+      'utf8',
+    ),
+  )
 
   it.each(scenarios)('reviews show against the original reference for $name', async (scenario) => {
     const { refs } = fixture()

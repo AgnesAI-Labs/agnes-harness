@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { createNativeProvider, createRuntimeFor, localMethods } from '@agnes/cua'
 import { actionResults, actionSchema, validateOperation } from '@agnes/cua/protocol'
 import { wireMethods } from '@agnes/cua-contract/wire'
@@ -7,7 +8,7 @@ import { Check } from '@sinclair/typebox/value'
 import { expect, it } from 'vitest'
 
 const vectors = JSON.parse(
-  readFileSync(new URL('../../cua-macos/test/mac-contract.json', import.meta.url), 'utf8'),
+  readFileSync(createRequire(import.meta.url).resolve('@agnes/cua-testkit/vectors/methods.json'), 'utf8'),
 ) as ['allow' | 'deny', { method: string; params: object }][]
 const schema = actionSchema('vision')
 it('covers every published method in the shared native corpus', () => {

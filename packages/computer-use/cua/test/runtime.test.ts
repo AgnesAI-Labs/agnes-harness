@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { createRuntime, createRuntimeFor, interactionLimits, interactionPlan } from '@agnes/cua'
 import { syntheticCall as call, proof, syntheticDesktop } from '@agnes/cua-testkit'
 import { describe, expect, it } from 'vitest'
@@ -279,7 +280,9 @@ const waits: {
   removed: number
   updates: number
   reordered: boolean
-}[] = JSON.parse(readFileSync(new URL('../../cua-macos/test/tree-wait.json', import.meta.url), 'utf8'))
+}[] = JSON.parse(
+  readFileSync(createRequire(import.meta.url).resolve('@agnes/cua-testkit/vectors/tree-wait.json'), 'utf8'),
+)
 
 it.each(waits)(
   'accepts the native $kind delta for $n controls and requires a fresh observation',

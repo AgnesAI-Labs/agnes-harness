@@ -148,7 +148,7 @@ it('only a native resume notification can wait beyond ordinary pairing, never be
 
 it('covers the full method contract and rejects malformed requests before native dispatch', () => {
   const vectors: ['allow' | 'deny', { method: string; params: object }][] = JSON.parse(
-    readFileSync(new URL('./mac-contract.json', import.meta.url), 'utf8'),
+    readFileSync(new URL('../../cua-testkit/vectors/methods.json', import.meta.url), 'utf8'),
   )
   const methods = new Set<string>()
   for (const [outcome, request] of vectors) {

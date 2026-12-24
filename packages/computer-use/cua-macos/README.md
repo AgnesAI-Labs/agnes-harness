@@ -292,7 +292,7 @@ AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/compu
 
 - 视觉视图包含 32 个方法。纯文本视图不包含 `screenshot`，也不允许像素等待。模型能请求某个方法不代表已经取得执行许可。
 - 遇到 `STALE_TARGET` 时丢弃旧引用。收到 `VERIFY_REQUIRED` 时查证上次结果，禁止直接重发写入。
-- [共享样例](test/mac-contract.json) 用于校验请求。插件在本地处理 `getCapabilities`、`listApps`、`findApps`、`handoff`。其余 28 个方法通过原生调用契约传递。
+- [共享样例](../cua-testkit/vectors/methods.json) 用于校验请求。插件在本地处理 `getCapabilities`、`listApps`、`findApps`、`handoff`。其余 28 个方法通过原生调用契约传递。
 
 ## Desktop 纯文本粘贴
 

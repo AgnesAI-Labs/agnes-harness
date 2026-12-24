@@ -30,7 +30,7 @@ final class WindowWaitTests: XCTestCase {
       let partial, changed, reordered: Bool
     }
     let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("../../test/tree-wait.json")
+      .appendingPathComponent("../../../cua-testkit/vectors/tree-wait.json")
     let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file))
     XCTAssertFalse(samples.isEmpty)
     for sample in samples {

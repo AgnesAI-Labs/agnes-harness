@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "private": true,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./vectors/*.json": "./vectors/*.json"
   },
   "scripts": {
     "typecheck": "tsc -b"

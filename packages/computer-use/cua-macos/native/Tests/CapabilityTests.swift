@@ -30,7 +30,7 @@ extension Desktop {
 final class CapabilityTests: XCTestCase {
   func testSharedContract() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    let vectors = try ["../../test/mac-contract.json", "../../../cua-testkit/test/mac-read.json"]
+    let vectors = try ["../../../cua-testkit/vectors/methods.json", "../../../cua-testkit/vectors/state-read.json"]
       .flatMap { path in
         let data = try Data(contentsOf: root.appendingPathComponent(path))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[Any]])

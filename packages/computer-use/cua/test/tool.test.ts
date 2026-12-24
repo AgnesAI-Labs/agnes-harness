@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import {
   actionSchema,
   createActionApi,
@@ -44,7 +45,10 @@ it('projects only approved per-method variants into the tool and typed client', 
 
 it('shares Mac read limits and cursor vectors with Swift while keeping the portable view bounded', () => {
   const vectors = JSON.parse(
-    readFileSync(new URL('../../cua-testkit/test/mac-read.json', import.meta.url), 'utf8'),
+    readFileSync(
+      createRequire(import.meta.url).resolve('@agnes/cua-testkit/vectors/state-read.json'),
+      'utf8',
+    ),
   )
   const mac = { platform: 'darwin', expandedState: true, statePages: true } as const
   for (const [decision, op] of vectors) {

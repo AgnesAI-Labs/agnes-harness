@@ -178,7 +178,7 @@ final class WindowDiscoveryTests: XCTestCase {
       let explicit, metadata, allowed: Bool
     }
     let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-      .appendingPathComponent("../../test/window-show.json")
+      .appendingPathComponent("../../../cua-testkit/vectors/window-show.json")
     let cases = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: file))
     XCTAssertFalse(cases.isEmpty)
     for sample in cases {
