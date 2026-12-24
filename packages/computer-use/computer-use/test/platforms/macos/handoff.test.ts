@@ -8,30 +8,30 @@ import { duplexPair } from 'node:stream'
 import { macControlStamp, macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { computerAccess } from '../../../desktop/src/computer-access.mjs'
-import { computerTransport } from '../../../desktop/src/computer-transport.mjs'
-import { bindHandoffs } from '../../../desktop/src/handoff.mjs'
-import { readCatalog } from '../src/runtime/mac-catalog.js'
-import { chooseHandoff } from '../src/runtime/mac-handoff-control.js'
-import { macNativeAction } from '../src/runtime/mac-row.js'
-import { setup } from './fixtures/desktop.js'
-import { activeMacPermissions, mockMacConnection } from './fixtures/mac-connection.js'
+import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
+import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
+import { bindHandoffs } from '../../../../../desktop/src/handoff.mjs'
+import { readCatalog } from '../../../src/runtime/mac-catalog.js'
+import { chooseHandoff } from '../../../src/runtime/mac-handoff-control.js'
+import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { setup } from '../../fixtures/desktop.js'
+import { activeMacPermissions, mockMacConnection } from '../../fixtures/mac-connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
   macDevelopmentDial: vi.fn(),
   macControlStamp: vi.fn(),
 }))
-vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
-  ...(await load<typeof import('../src/runtime/mac-catalog.js')>()),
+vi.mock('../../../src/runtime/mac-catalog.js', async (load) => ({
+  ...(await load<typeof import('../../../src/runtime/mac-catalog.js')>()),
   readCatalog: vi.fn(),
 }))
-vi.mock('../src/runtime/mac-handoff-control.js', async (load) => ({
-  ...(await load<typeof import('../src/runtime/mac-handoff-control.js')>()),
+vi.mock('../../../src/runtime/mac-handoff-control.js', async (load) => ({
+  ...(await load<typeof import('../../../src/runtime/mac-handoff-control.js')>()),
   chooseHandoff: vi.fn(),
 }))
-vi.mock('../src/runtime/mac-device.js', async (load) => ({
-  ...(await load<typeof import('../src/runtime/mac-device.js')>()),
+vi.mock('../../../src/runtime/mac-device.js', async (load) => ({
+  ...(await load<typeof import('../../../src/runtime/mac-device.js')>()),
   acquireMacDevice: async () => ({
     verified: {
       app: '/fixture',
@@ -43,7 +43,7 @@ vi.mock('../src/runtime/mac-device.js', async (load) => ({
     release() {},
   }),
 }))
-vi.mock('../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
 
 // Real Desktop Unix socket, session gate, admission, SQLite and runtime.
 // The UI, visibility, activation, TCC, control stamp and helper peer are synthetic.

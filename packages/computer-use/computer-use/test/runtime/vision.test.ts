@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
-import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
-import { epochFor, home, png } from './fixtures/mac-history.js'
+import { macHistoryPorts, openMacHistory } from '../../src/runtime/mac-history.js'
+import { epochFor, home, png } from '../fixtures/mac-history.js'
 
 it('separates history from publishing, protects the hourly budget and retires in-flight tickets offline', async () => {
   const dir = home()
@@ -149,4 +150,66 @@ it('retains old capture debt and refuses a competing SQLite writer without a par
     db.close()
     store.close()
   }
+})
+
+it('rejects a history receipt from another chat in the same profile', async () => {
+  const dir = home()
+  const owner = syntheticCall
+  const other = { ...owner, session: `${owner.session}-other` }
+  const step = {
+    toolUseId: 'tool',
+    operationId: 'op',
+    actionId: 'action',
+    phase: 'before',
+    observation: 'obs',
+    geometryRevision: 1,
+    grantRevision: 1,
+    controlEpoch: 0,
+    appIdentity: 'fixture',
+    targetDigest: 'target',
+  } as const
+  const id = 'a'.repeat(64)
+  const epoch = epochFor(dir, owner.profile, owner)
+  const app = 'b'.repeat(64)
+  const scope = createHash('sha256')
+    .update(JSON.stringify([epoch.owner, owner.actor, owner.session, app]))
+    .digest('hex')
+  writeFileSync(
+    join(dir, 'desktop-history.json'),
+    JSON.stringify([
+      {
+        ...epoch,
+        id,
+        app,
+        scope,
+        revision: 1,
+        duration: 3600000,
+        until: Date.now() + 3600000,
+      },
+    ]),
+    { mode: 0o600 },
+  )
+  const capture = vi.fn(async (check: () => void) => {
+    check()
+    return png()
+  })
+  const signal = new AbortController().signal
+  for (const p of [owner, other]) {
+    const store = macHistoryPorts(
+      dir,
+      (x) => x.session === p.session,
+      () => id,
+      (x) => x === 'fixture',
+      () => app,
+    )
+    try {
+      if (!store.evidence.record) throw Error('missing history recorder')
+      await store.evidence.record(p, step, capture, signal)
+      const rows = await store.evidence.list(p, 'tool')
+      expect.soft(rows.some((x) => x.state === 'available')).toBe(p === owner)
+    } finally {
+      store.close()
+    }
+  }
+  expect(capture).toHaveBeenCalledTimes(1)
 })

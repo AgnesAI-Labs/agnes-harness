@@ -6,12 +6,12 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { computerAccess } from '../../../desktop/src/computer-access.mjs'
-import { computerTransport } from '../../../desktop/src/computer-transport.mjs'
-import { desktopHistoryRoute } from '../src/runtime/history-view.js'
-import { macHistoryPorts } from '../src/runtime/mac-history.js'
-import { ownerRef } from '../src/runtime/mac-registry.js'
-import { epochFor, home, png } from './fixtures/mac-history.js'
+import { computerAccess } from '../../../../../desktop/src/computer-access.mjs'
+import { computerTransport } from '../../../../../desktop/src/computer-transport.mjs'
+import { desktopHistoryRoute } from '../../../src/runtime/history-view.js'
+import { macHistoryPorts } from '../../../src/runtime/mac-history.js'
+import { ownerRef } from '../../../src/runtime/mac-registry.js'
+import { epochFor, home, png } from '../../fixtures/mac-history.js'
 
 it.skipIf(process.platform !== 'darwin')(
   'checks the visible owner and ledger on the loopback stream and removes withdrawn or deleted evidence',

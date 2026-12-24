@@ -371,7 +371,7 @@ AX 投递不代表接收成功。`receipt.business` 为 `confirmed` 表示隔离
 私有观测扩展使用已有协议的 `getState` 和 `listActions`，仅供 Host 校验，不改变模型参数。契约摘要变化后须成套重建 Helper 和 Host。可在仓库根目录运行以下隔离回归，无需登录。
 
 ```sh
-mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/mac-submission-row.test.ts packages/computer-use/computer-use/test/mac-sample-review.test.ts packages/computer-use/computer-use/src/runtime/mac-submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
+mise exec -- node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/diagnostics/submission.test.ts packages/computer-use/computer-use/test/mac-sample-review.test.ts packages/computer-use/computer-use/src/diagnostics/submission.test.ts packages/computer-use/cua-contract/test/wire.test.ts --maxWorkers=1
 swift test --package-path packages/computer-use/cua-macos/native --scratch-path "$(mktemp -d)" --filter 'SubmissionTests|SubmissionActivityTests'
 ```
 

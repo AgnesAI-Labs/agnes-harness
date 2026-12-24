@@ -1,16 +1,15 @@
-import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import { Check } from '@sinclair/typebox/value'
 import { expect, it, vi } from 'vitest'
-import { createToolDefinition } from '../src/plugin.js'
-import { macHistoryPorts, openMacHistory } from '../src/runtime/mac-history.js'
-import { macNativeAction } from '../src/runtime/mac-row.js'
-import { setup } from './fixtures/desktop.js'
-import { mockMacConnection } from './fixtures/mac-connection.js'
-import { epochFor, home, png } from './fixtures/mac-history.js'
+import { createToolDefinition } from '../../../src/plugin.js'
+import { openMacHistory } from '../../../src/runtime/mac-history.js'
+import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { setup } from '../../fixtures/desktop.js'
+import { mockMacConnection } from '../../fixtures/mac-connection.js'
+import { epochFor, home, png } from '../../fixtures/mac-history.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
@@ -20,8 +19,8 @@ const fake = vi.hoisted(() => ({ screen: false, revision: 1, confirm: vi.fn(), h
 function inspectMac() {
   return { locked: false, screen: fake.screen, accessibility: true }
 }
-vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
-  ...(await load<typeof import('../src/runtime/mac-catalog.js')>()),
+vi.mock('../../../src/runtime/mac-catalog.js', async (load) => ({
+  ...(await load<typeof import('../../../src/runtime/mac-catalog.js')>()),
   readCatalog: async () => [
     {
       name: 'Editor',
@@ -33,15 +32,15 @@ vi.mock('../src/runtime/mac-catalog.js', async (load) => ({
     },
   ],
 }))
-vi.mock('../src/runtime/mac-device.js', () => ({
+vi.mock('../../../src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: { helperBuild: 'fixture', manifestDigest: 'a'.repeat(64) },
     inspect: inspectMac,
     release() {},
   }),
 }))
-vi.mock('../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
-vi.mock('../src/runtime/mac-approval.js', () => ({
+vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('../../../src/runtime/mac-approval.js', () => ({
   macApproval: () => ({
     mode: 'app',
     preflight: async () => {},
@@ -53,68 +52,6 @@ vi.mock('../src/runtime/mac-approval.js', () => ({
     close() {},
   }),
 }))
-
-it('rejects a history receipt from another chat in the same profile', async () => {
-  const dir = home()
-  const owner = syntheticCall
-  const other = { ...owner, session: `${owner.session}-other` }
-  const step = {
-    toolUseId: 'tool',
-    operationId: 'op',
-    actionId: 'action',
-    phase: 'before',
-    observation: 'obs',
-    geometryRevision: 1,
-    grantRevision: 1,
-    controlEpoch: 0,
-    appIdentity: 'fixture',
-    targetDigest: 'target',
-  } as const
-  const id = 'a'.repeat(64)
-  const epoch = epochFor(dir, owner.profile, owner)
-  const app = 'b'.repeat(64)
-  const scope = createHash('sha256')
-    .update(JSON.stringify([epoch.owner, owner.actor, owner.session, app]))
-    .digest('hex')
-  writeFileSync(
-    join(dir, 'desktop-history.json'),
-    JSON.stringify([
-      {
-        ...epoch,
-        id,
-        app,
-        scope,
-        revision: 1,
-        duration: 3600000,
-        until: Date.now() + 3600000,
-      },
-    ]),
-    { mode: 0o600 },
-  )
-  const capture = vi.fn(async (check: () => void) => {
-    check()
-    return png()
-  })
-  const signal = new AbortController().signal
-  for (const p of [owner, other]) {
-    const store = macHistoryPorts(
-      dir,
-      (x) => x.session === p.session,
-      () => id,
-      (x) => x === 'fixture',
-      () => app,
-    )
-    try {
-      if (!store.evidence.record) throw Error('missing history recorder')
-      await store.evidence.record(p, step, capture, signal)
-      const rows = await store.evidence.list(p, 'tool')
-      expect.soft(rows.some((x) => x.state === 'available')).toBe(p === owner)
-    } finally {
-      store.close()
-    }
-  }
-  expect(capture).toHaveBeenCalledTimes(1)
-})
 
 it('binds direct methods to the reviewed app, session, grant and one-use permit', async () => {
   const { origin, id } = setup()
@@ -266,8 +203,9 @@ it('binds direct methods to the reviewed app, session, grant and one-use permit'
   }
   await lifecycle.open(signal)
   try {
+    if (!review.textModelParameters) throw Error('Missing text model schema')
     expect(
-      Check(review.textModelParameters!(), {
+      Check(review.textModelParameters(), {
         method: 'getState',
         params: { appHandle: 'a', windowId: 'w', cursor: 'next' },
       }),

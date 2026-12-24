@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FeedbackControl, Lease } from '@agnes/cua-contract'
 import { expect, it, vi } from 'vitest'
-import { macFeedback } from '../src/runtime/mac-feedback.js'
+import { macFeedback } from '../../src/runtime/mac-feedback.js'
 
 it('sends local preferences only during the current turn and drops late aborts', async () => {
   vi.useFakeTimers()

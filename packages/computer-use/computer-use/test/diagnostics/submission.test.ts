@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { sampleReview } from '../src/runtime/mac-sample.js'
-import { element, session, window } from './fixtures/mac-windows.js'
+import { sampleReview } from '../../src/runtime/mac-sample.js'
+import { element, session, window } from '../fixtures/mac-windows.js'
 
 const intent = '账号「sender」向个人「recipient-42」发送「Hello」版本1'
 it.each([
