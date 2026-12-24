@@ -79,10 +79,14 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
-  it('exposes a signed semantic hover refusal on the original private error and write receipt', async () => {
+  it.each([
+    ['mouseMove', 'UNSUPPORTED', 'HOVER_UNAVAILABLE', 'stop'],
+    ['selectText', 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'handoff'],
+    ['selectText', 'AMBIGUOUS', 'AMBIGUOUS_TEXT', 'handoff'],
+  ] as const)('binds %s %s/%s to the receipt', async (method, code, detail, next) => {
     const { ports, probe } = syntheticDesktop(ctx)
     const operate = vi.fn()
-    const peer = nativePeer(probe.peer.spec, operate, { code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' })
+    const peer = nativePeer(probe.peer.spec, operate, { code, detail })
     const conn = await peer.dial(probe.peer.spec, signal)
     if (!conn.peer) throw Error('missing authenticated peer')
     probe.change({ connection: conn.peer.connection })
@@ -91,8 +95,8 @@ describe('private native client', () => {
       {
         ...ports,
         resolveTarget: async () => ({
-          ...(await ports.resolveTarget(ctx, { method: 'mouseMove' })),
-          semanticHover: true as const,
+          ...(await ports.resolveTarget(ctx, { method })),
+          ...(method === 'mouseMove' && { semanticHover: true as const }),
         }),
         recordReceipt: (_, receipt) => receipts.push(receipt),
       },
@@ -100,7 +104,11 @@ describe('private native client', () => {
     )
     try {
       const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e' }
-      const ready = await runtime.prepare(ctx, { method: 'mouseMove', params }, signal)
+      const ready = await runtime.prepare(
+        ctx,
+        { method, params: { ...params, ...(method === 'selectText' && { text: 'aa' }) } },
+        signal,
+      )
       if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
       const commit = proof(ready, ctx)
       const receipt = {
@@ -110,17 +118,18 @@ describe('private native client', () => {
         dispatch: 'not_sent',
         effect: 'not_attempted',
         cleanup: 'clear',
-        detail: 'HOVER_UNAVAILABLE',
+        detail,
       }
       await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toMatchObject({
-        code: 'UNSUPPORTED',
-        next: 'stop',
+        code,
+        next,
         details: { ...receipt, actionId: commit.actionId, effectId: commit.effectId },
       })
       expect(receipts).toEqual([receipt])
       await expect(runtime.invokeOnce(ctx, commit, signal)).rejects.toThrow()
       expect(peer.seen).toEqual(['open', 'operate'])
-      expect(peer.requests.at(-1)?.payload).toMatchObject({ semanticHover: true })
+      if (method === 'mouseMove') expect(peer.requests.at(-1)?.payload).toMatchObject({ semanticHover: true })
+      else expect(peer.requests.at(-1)?.payload).not.toHaveProperty('semanticHover')
       expect(operate).not.toHaveBeenCalled()
     } finally {
       await runtime.close()
@@ -176,6 +185,45 @@ describe('private native client', () => {
       }
     },
   )
+
+  it.each([
+    ['selectText', mac, 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'AMBIGUOUS'],
+    ['selectText', mac, 'AMBIGUOUS', undefined, 'AMBIGUOUS'],
+    ['selectText', mac, 'UNKNOWN_OUTCOME', undefined, 'UNKNOWN_OUTCOME'],
+    ['selectText', mac, 'UNKNOWN_OUTCOME', 'TEXT_NOT_FOUND', 'UNKNOWN_OUTCOME'],
+    ['selectText', mac, 'UNSUPPORTED', 'HOVER_UNAVAILABLE', 'UNKNOWN_OUTCOME'],
+    ['typeText', mac, 'AMBIGUOUS', 'AMBIGUOUS_TEXT', 'UNKNOWN_OUTCOME'],
+    ['selectText', spec, 'AMBIGUOUS', 'TEXT_NOT_FOUND', 'UNKNOWN_OUTCOME'],
+  ] as const)('checks %s on %o for %s/%s', async (method, target, code, detail, expected) => {
+    const peer = nativePeer(target, vi.fn(), { code, ...(detail && { detail }) })
+    const conn = await peer.dial(target, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const params = { appHandle: 'a', windowId: 'w', snapshotId: 's', elementId: 'e', text: 'aa' }
+      const request = method === 'selectText' ? JSON.stringify({ method, params }) : write.request
+      const result = conn.operate(lease, { ...write, request }, signal)
+      await expect(result).rejects.toThrow(expected)
+      const error = await result.catch((reason) => reason)
+      function receipt(cause: unknown, owner = lease, id = write.operationId) {
+        const trace = trackWrite(owner, id)
+        trace.sending()
+        trace.rejected(cause)
+        return trace.finish(false)
+      }
+      const forged = Object.assign(Error('AMBIGUOUS'), { detail: 'TEXT_NOT_FOUND' })
+      const uncertain = [receipt(forged), receipt(error, { ...lease }), receipt(error, lease, 'other')]
+      if (expected === 'AMBIGUOUS' && detail)
+        expect(receipt(error)).toMatchObject({ dispatch: 'not_sent', effect: 'not_attempted', detail })
+      else uncertain.push(receipt(error))
+      for (const item of uncertain) {
+        expect(item).toMatchObject({ dispatch: 'may_have_sent', effect: 'effect_unconfirmed' })
+        expect(item).not.toHaveProperty('detail')
+      }
+      expect(peer.seen).toEqual(['open', 'operate'])
+    } finally {
+      await conn.dispose()
+    }
+  })
 
   it('discards a late hover refusal without taking down the sibling lease', async () => {
     const peer = nativePeer(mac, vi.fn(), { code: 'UNSUPPORTED', detail: 'HOVER_UNAVAILABLE' })

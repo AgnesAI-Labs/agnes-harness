@@ -13,7 +13,7 @@ type Request = Extract<WireFrame, { kind: 'request' }>
 export function nativePeer(
   spec: LaunchSpec,
   respond: (request: Request, reply: (data: unknown) => void) => void,
-  fault: string | { code: 'UNSUPPORTED'; detail?: string } = '',
+  fault: string | { code: 'UNSUPPORTED' | 'AMBIGUOUS' | 'UNKNOWN_OUTCOME'; detail?: string } = '',
 ) {
   const work = new PassThrough(),
     control = new PassThrough()

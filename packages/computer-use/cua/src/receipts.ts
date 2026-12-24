@@ -10,7 +10,7 @@ export type WriteReceipt = Readonly<{
   dispatch: 'not_sent' | 'may_have_sent' | 'partial' | 'sent'
   effect: 'not_attempted' | 'effect_verified' | 'effect_mismatch' | 'effect_unconfirmed'
   cleanup: StopResult['cleanup']
-  detail?: 'HOVER_UNAVAILABLE'
+  detail?: 'HOVER_UNAVAILABLE' | 'TEXT_NOT_FOUND' | 'AMBIGUOUS_TEXT'
   evidence?: ReturnType<typeof verifySend>
 }>
 
@@ -30,9 +30,11 @@ type Refusal = { code: Failure; operationId: string; lease: Lease; detail: Write
 const refusals = new WeakMap<Error, Refusal>()
 export function nativeRefusal(code: Failure, operationId: string, lease: Lease, detail?: Refusal['detail']) {
   const error = new Error(code)
-  const hover = code === 'UNSUPPORTED' && detail === 'HOVER_UNAVAILABLE' ? detail : undefined
-  if (hover) Object.defineProperty(error, 'detail', { value: hover })
-  refusals.set(error, { code, operationId, lease, detail: hover })
+  const trusted =
+    (code === 'UNSUPPORTED' && detail === 'HOVER_UNAVAILABLE') ||
+    (code === 'AMBIGUOUS' && (detail === 'TEXT_NOT_FOUND' || detail === 'AMBIGUOUS_TEXT'))
+  if (trusted) Object.defineProperty(error, 'detail', { value: detail })
+  refusals.set(error, { code, operationId, lease, detail: trusted ? detail : undefined })
   return error
 }
 
@@ -41,9 +43,9 @@ function refusalFor(error: unknown, lease: Lease, operationId: string) {
   if (refusal && refusal.lease === lease && refusal.operationId === operationId) return refusal
 }
 
-// A generic UNSUPPORTED or USER_BUSY does not prove a pre-dispatch refusal.
+// Generic errors, including AMBIGUOUS, do not prove a pre-dispatch refusal.
 function beforeSend(refusal?: Refusal) {
-  return refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail === 'HOVER_UNAVAILABLE'
+  return refusal?.code === 'DESKTOP_QUEUE_TIMEOUT' || refusal?.detail !== undefined
 }
 
 export function refusedBeforeSend(error: unknown, lease: Lease, operationId: string) {

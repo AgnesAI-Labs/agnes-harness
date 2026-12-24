@@ -12,22 +12,49 @@ final class HoverFailureTests: XCTestCase {
     XCTAssertEqual(DiagnosticSession.failureCode(Refusal.unavailable), "UNAVAILABLE")
   }
 
-  func testOnlyVerifiedSemanticMoveCanCarryTheDetail() throws {
+  private func call(_ method: String, semantic: Bool = false, signed: Bool = false) throws -> MethodCall {
     let key = SymmetricKey(size: .bits256)
     let op = ref()
-    func call(_ method: String, semantic: Bool, signed: Bool) throws -> MethodCall {
-      let params = ["appHandle": "app", "windowId": "w", "elementId": "e", "snapshotId": "s"]
-      let body = try JSONSerialization.data(withJSONObject: ["method": method, "params": params] as Object)
-      var fields = ["agh-method-v2", "client", "c", "lease", op, "t", "1", "2", sha(body)]
-      if signed { fields += ["semanticHover", "true"] }
-      let mac = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
-      var payload: Object = [
-        "request": String(decoding: body, as: UTF8.self), "toolUseId": "t", "operationId": op,
-        "permit": Data(mac).base64EncodedString(), "grantRevision": 1, "cancelEpoch": 2,
-      ]
-      if semantic { payload["semanticHover"] = true }
-      return try MethodCall(payload, connection: "c", lease: "lease", key: key)
+    var params = ["appHandle": "app", "windowId": "w", "elementId": "e", "snapshotId": "s"]
+    if method == "selectText" { params["text"] = "aa" }
+    let body = try JSONSerialization.data(withJSONObject: ["method": method, "params": params] as Object)
+    var fields = ["agh-method-v2", "client", "c", "lease", op, "t", "1", "2", sha(body)]
+    if signed { fields += ["semanticHover", "true"] }
+    let mac = HMAC<SHA256>.authenticationCode(for: Data(fields.joined(separator: "\u{0}").utf8), using: key)
+    var payload: Object = [
+      "request": String(decoding: body, as: UTF8.self), "toolUseId": "t", "operationId": op,
+      "permit": Data(mac).base64EncodedString(), "grantRevision": 1, "cancelEpoch": 2,
+    ]
+    if semantic { payload["semanticHover"] = true }
+    return try MethodCall(payload, connection: "c", lease: "lease", key: key)
+  }
+
+  func testOnlyVerifiedSelectTextCanAttestToLiteralMatchFailure() throws {
+    let request = try call("selectText")
+    for (value, detail) in [("AA", "TEXT_NOT_FOUND"), ("aaa", "AMBIGUOUS_TEXT")] {
+      XCTAssertThrowsError(try TextWrite.selection(request.params, in: value)) { error in
+        let fields = DiagnosticSession.failureFields(error, method: "operate") { request }
+        XCTAssertEqual(Set(fields.keys), ["ok", "phase", "retryableRead", "code", "detail"])
+        XCTAssertEqual(fields["phase"] as? String, "operate")
+        XCTAssertEqual(fields["retryableRead"] as? Bool, false)
+        XCTAssertEqual(fields["ok"] as? Bool, false)
+        XCTAssertEqual(fields["code"] as? String, "AMBIGUOUS")
+        XCTAssertEqual(fields["detail"] as? String, detail)
+        XCTAssertNil(DiagnosticSession.failureFields(error, method: "open") { request }["detail"])
+        XCTAssertNil(DiagnosticSession.failureFields(error, method: "operate") { try self.call("click") }["detail"])
+        XCTAssertNil(DiagnosticSession.failureFields(error, method: "operate") {
+          try self.call("selectText", signed: true)
+        }["detail"])
+      }
     }
+    for cause in [Refusal.ambiguous, .stale, .unconfirmed, .forbidden] {
+      let fields = DiagnosticSession.failureFields(cause, method: "operate") { request }
+      XCTAssertNil(fields["detail"])
+      XCTAssertEqual(fields["code"] as? String, DiagnosticSession.failureCode(cause))
+    }
+  }
+
+  func testOnlyVerifiedSemanticMoveCanCarryTheDetail() throws {
     let error = AXHoverUnavailable()
     let refusal = DiagnosticSession.failureFields(error, method: "operate") {
       try call("mouseMove", semantic: true, signed: true)

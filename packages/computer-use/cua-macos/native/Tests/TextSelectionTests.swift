@@ -16,9 +16,13 @@ final class TextSelectionTests: XCTestCase {
     }
     for patch: Object in [["text": "é\r\n👩🏽‍💻"], ["text": "E\u{301}\r\n👩🏽‍💻"],
       ["prefix": "!"], ["suffix": "!"], ["prefix": "😀"]] {
-      XCTAssertThrowsError(try TextWrite.selection(params.merging(patch) { $1 }, in: value))
+      XCTAssertThrowsError(try TextWrite.selection(params.merging(patch) { $1 }, in: value)) {
+        XCTAssertEqual($0 as? TextMatchFailure, .notFound)
+      }
     }
-    XCTAssertThrowsError(try TextWrite.selection(["text": "😀😀"], in: "😀😀😀"))
+    XCTAssertThrowsError(try TextWrite.selection(["text": "😀😀"], in: "😀😀😀")) {
+      XCTAssertEqual($0 as? TextMatchFailure, .ambiguous)
+    }
     XCTAssertEqual(try TextWrite.selection(["text": "😀😀", "prefix": "😀"], in: "😀😀😀"),
       NSRange(location: 2, length: 4))
 
@@ -35,6 +39,28 @@ final class TextSelectionTests: XCTestCase {
       XCTAssertThrowsError(try resolve(0, offset))
     }
     XCTAssertThrowsError(try resolve(27, 1))
+  }
+
+  func testInvalidSelectionsAndNonSelectionCommandsKeepTheirOriginalRefusals() {
+    let oversized = String(repeating: "a", count: 65537)
+    let rejected: [(Object, String, Refusal)] = [
+      (["text": ""], "abc", .forbidden),
+      (["text": "x", "selectionType": "other"], "abc", .forbidden),
+      (["text": "x"], oversized, .ambiguous),
+      (["text": oversized], "abc", .ambiguous),
+      (["text": "👩"], "👩🏽‍💻", .ambiguous),
+      (["text": "e"], "e\u{301}e\u{301}", .ambiguous),
+      (["text": "e", "suffix": "\u{301}"], "e\u{301}", .stale),
+      (["text": "e", "suffix": "\u{301}"], "e\u{301}e\u{301}", .ambiguous),
+    ]
+    for (params, value, cause) in rejected {
+      XCTAssertThrowsError(try TextWrite.selection(params, in: value)) {
+        XCTAssertEqual($0 as? Refusal, cause)
+      }
+    }
+    XCTAssertThrowsError(try selectionRange("aa", in: "aaa", selection: .text)) {
+      XCTAssertEqual($0 as? Refusal, .ambiguous)
+    }
   }
 
   func testSelectionConfirmsOnlyTheSameDocumentLiteralAndBothEndpoints() throws {

@@ -231,5 +231,24 @@ describe('native IPC v2', () => {
       expect(() => assertWireFrame({ ...hover, ...patch }, 'operate')).toThrow()
     for (const method of ['open', 'ping', 'cancel', 'close'] as const)
       expect(() => assertWireFrame(hover, method)).toThrow()
+    const ambiguous = { ...failed, code: 'AMBIGUOUS' }
+    assertWireFrame(ambiguous, 'operate')
+    for (const detail of ['TEXT_NOT_FOUND', 'AMBIGUOUS_TEXT']) {
+      const selection = { ...ambiguous, detail }
+      assertWireFrame(selection, 'operate')
+      expect(() => assertWireFrame(selection, 'open')).toThrow()
+      for (const patch of [
+        { code: 'UNSUPPORTED' },
+        { code: 'STALE_TARGET' },
+        { code: 'UNKNOWN_OUTCOME' },
+        { code: detail },
+        { phase: detail },
+        { detail: 'HOVER_UNAVAILABLE' },
+        { detail: 'untrusted text' },
+        { retryableRead: true },
+        { text: 'private' },
+      ])
+        expect(() => assertWireFrame({ ...selection, ...patch }, 'operate')).toThrow()
+    }
   })
 })

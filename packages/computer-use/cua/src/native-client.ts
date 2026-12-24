@@ -5,7 +5,7 @@ import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
 import { createHeldInputs } from './inputs.js'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
-import { nativeRefusal, nativeWrites, refusedBeforeSend } from './receipts.js'
+import { nativeRefusal, nativeWrites, refusedBeforeSend, type WriteReceipt } from './receipts.js'
 import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
@@ -96,7 +96,7 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
 
 type Pending = {
   writeId?: string
-  semanticHover?: true
+  refusalFor?: 'semanticHover' | 'selectText'
   method: Method
   channel: Channel
   sequence: number
@@ -221,10 +221,13 @@ function session(
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
           const lease = p.leaseId && leases.get(p.leaseId)?.lease
-          let detail: 'HOVER_UNAVAILABLE' | undefined
+          let detail: WriteReceipt['detail']
           if ('detail' in x && Object.hasOwn(x, 'detail')) {
             requireWire(
-              p.semanticHover && p.writeId && x.code === 'UNSUPPORTED' && x.detail === 'HOVER_UNAVAILABLE',
+              p.writeId &&
+                ((p.refusalFor === 'semanticHover' && x.detail === 'HOVER_UNAVAILABLE') ||
+                  (p.refusalFor === 'selectText' &&
+                    (x.detail === 'TEXT_NOT_FOUND' || x.detail === 'AMBIGUOUS_TEXT'))),
             )
             detail = x.detail
           }
@@ -258,7 +261,7 @@ function session(
       timeoutMs?: number
       actionId?: string
       writeId?: string
-      semanticHover?: true
+      refusalFor?: Pending['refusalFor']
       onSend?: () => void
       decode?: (data: unknown) => T
     },
@@ -327,7 +330,7 @@ function session(
         method,
         channel,
         ...(writeId !== undefined ? { writeId } : {}),
-        ...(options.semanticHover && { semanticHover: true }),
+        ...(options.refusalFor && { refusalFor: options.refusalFor }),
         sequence: header.seq,
         deadline,
         ...(leaseId !== undefined ? { leaseId } : {}),
@@ -513,7 +516,10 @@ function session(
           leaseId: lease.id,
           timeoutMs: 10000,
           ...(write ? { writeId: op.operationId } : {}),
-          ...(op.semanticHover && { semanticHover: true }),
+          ...(op.semanticHover && { refusalFor: 'semanticHover' as const }),
+          ...(spec.platform === 'darwin' &&
+            operation.method === 'selectText' &&
+            !op.destination && { refusalFor: 'selectText' as const }),
           onSend() {
             sent = true
             const trace = nativeWrites.get(state.lease)?.active

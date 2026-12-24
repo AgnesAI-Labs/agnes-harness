@@ -37,7 +37,7 @@
       case Refusal.stale: return "STALE_TARGET"
       case Refusal.controlLost: return "CONTROL_LOST"
       case Refusal.invalidRequest: return "INVALID_REQUEST"
-      case Refusal.ambiguous: return "AMBIGUOUS"
+      case Refusal.ambiguous, is TextMatchFailure: return "AMBIGUOUS"
       case Refusal.forbidden: return "DENIED"
       default: return "UNAVAILABLE"
       }
@@ -49,8 +49,8 @@
       var fields: Object = [
         "ok": false, "phase": method, "retryableRead": false, "code": failureCode(error),
       ]
-      // Only this typed, pre-dispatch failure can attest to a hover refusal.
-      // Authenticate the original request again before attaching its detail.
+      // Only typed pre-dispatch failures can attest to an unsent write.
+      // Authenticate the original request again before attaching a detail.
       if let hover = error as? AXHoverUnavailable {
         guard method == "operate", let call = try? verifiedCall(),
           call.kind == .mouseMove, call.semanticHover
@@ -59,6 +59,9 @@
           return fields
         }
         fields["detail"] = hover.detail
+      } else if let match = error as? TextMatchFailure,
+        method == "operate", let call = try? verifiedCall(), call.kind == .selectText {
+        fields["detail"] = match.rawValue
       }
       return fields
     }
