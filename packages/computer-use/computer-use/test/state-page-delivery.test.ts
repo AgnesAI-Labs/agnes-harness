@@ -7,7 +7,7 @@ import type { MethodCall } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
 import { nativePeer } from '../../cua/test/native-peer.js'
 import { createToolDefinition } from '../src/plugin.js'
-import { session, signal } from './fixtures/mac-windows.js'
+import { session, signal } from './fixtures/windows.js'
 
 const page = JSON.parse(readFileSync(new URL('./fixtures/state-page.json', import.meta.url), 'utf8'))
 const read = (cursor?: string) => ({

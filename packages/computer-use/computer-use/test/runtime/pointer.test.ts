@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { createVision } from '../../src/runtime/vision.js'
-import { png } from '../fixtures/mac-history.js'
-import { session, signal, window } from '../fixtures/mac-windows.js'
+import { png } from '../fixtures/history.js'
+import { session, signal, window } from '../fixtures/windows.js'
 
 it.each([
   ['click', { ...window, x: 1, y: 2 }],

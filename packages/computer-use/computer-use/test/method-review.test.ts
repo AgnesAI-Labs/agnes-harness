@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { element, session, signal } from './fixtures/mac-windows.js'
+import { element, session, signal } from './fixtures/windows.js'
 
 it.each([
   { platform: 'darwin', backend: 'macos' },

@@ -5,7 +5,7 @@ import type { Lease, MethodCall } from '@agnes/cua-contract'
 import { expect, it } from 'vitest'
 import { nativePeer } from '../../cua/test/native-peer.js'
 import { createToolDefinition } from '../src/plugin.js'
-import { session, signal, window } from './fixtures/mac-windows.js'
+import { session, signal, window } from './fixtures/windows.js'
 
 async function connected() {
   const fixture = session('app')

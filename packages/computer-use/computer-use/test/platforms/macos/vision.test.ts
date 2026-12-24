@@ -8,8 +8,8 @@ import { createToolDefinition } from '../../../src/plugin.js'
 import { openMacHistory } from '../../../src/runtime/mac-history.js'
 import { macNativeAction } from '../../../src/runtime/mac-row.js'
 import { setup } from '../../fixtures/desktop.js'
-import { mockMacConnection } from '../../fixtures/mac-connection.js'
-import { epochFor, home, png } from '../../fixtures/mac-history.js'
+import { epochFor, home, png } from '../../fixtures/history.js'
+import { mockMacConnection } from './fixtures/connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),

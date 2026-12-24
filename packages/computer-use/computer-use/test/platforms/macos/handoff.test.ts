@@ -15,7 +15,7 @@ import { readCatalog } from '../../../src/runtime/mac-catalog.js'
 import { chooseHandoff } from '../../../src/runtime/mac-handoff-control.js'
 import { macNativeAction } from '../../../src/runtime/mac-row.js'
 import { setup } from '../../fixtures/desktop.js'
-import { activeMacPermissions, mockMacConnection } from '../../fixtures/mac-connection.js'
+import { activeMacPermissions, mockMacConnection } from './fixtures/connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { syntheticCall } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
 import { macHistoryPorts, openMacHistory } from '../../src/runtime/mac-history.js'
-import { epochFor, home, png } from '../fixtures/mac-history.js'
+import { epochFor, home, png } from '../fixtures/history.js'
 
 it('separates history from publishing, protects the hourly budget and retires in-flight tickets offline', async () => {
   const dir = home()

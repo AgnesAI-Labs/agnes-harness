@@ -7,11 +7,7 @@ import {
   macHistoryPorts,
   openMacHistory,
 } from '../../computer-use/computer-use/src/runtime/mac-history.js'
-import {
-  epochFor,
-  home as historyHome,
-  png,
-} from '../../computer-use/computer-use/test/fixtures/mac-history.js'
+import { epochFor, home as historyHome, png } from '../../computer-use/computer-use/test/fixtures/history.js'
 import { syntheticCall } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'
 

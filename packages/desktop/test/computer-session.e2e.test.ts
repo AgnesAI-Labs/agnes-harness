@@ -13,7 +13,7 @@ import { setup } from '../../computer-use/computer-use/test/fixtures/desktop.js'
 import {
   activeMacPermissions,
   mockMacConnection,
-} from '../../computer-use/computer-use/test/fixtures/mac-connection.js'
+} from '../../computer-use/computer-use/test/platforms/macos/fixtures/connection.js'
 import { macDevelopmentDial } from '../../computer-use/cua-macos/src/index.js'
 import { syntheticDesktop } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'

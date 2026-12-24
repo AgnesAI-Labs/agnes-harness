@@ -11,7 +11,7 @@ import { computerTransport } from '../../../../../desktop/src/computer-transport
 import { desktopHistoryRoute } from '../../../src/runtime/history-view.js'
 import { macHistoryPorts } from '../../../src/runtime/mac-history.js'
 import { ownerRef } from '../../../src/runtime/mac-registry.js'
-import { epochFor, home, png } from '../../fixtures/mac-history.js'
+import { epochFor, home, png } from '../../fixtures/history.js'
 
 it.skipIf(process.platform !== 'darwin')(
   'checks the visible owner and ledger on the loopback stream and removes withdrawn or deleted evidence',

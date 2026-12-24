@@ -1,6 +1,6 @@
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it, vi } from 'vitest'
-import { element, session, signal, window } from './fixtures/mac-windows.js'
+import { element, session, signal, window } from './fixtures/windows.js'
 
 const app = { appHandle: window.appHandle }
 const point = { ...window, x: 25, y: 40, relative: true }

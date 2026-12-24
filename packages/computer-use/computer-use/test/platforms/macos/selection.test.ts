@@ -3,7 +3,7 @@ import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
 import { macNativeAction } from '../../../src/runtime/mac-row.js'
 import { setup } from '../../fixtures/desktop.js'
-import { mockMacConnection } from '../../fixtures/mac-connection.js'
+import { mockMacConnection } from './fixtures/connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
