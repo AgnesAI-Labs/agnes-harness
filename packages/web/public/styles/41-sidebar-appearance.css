@@ -57,7 +57,7 @@
     display: none;
   }
 
-  @media (min-width: 901px) {
+  @media (width > 900px) {
     body:is(:not(.sidebar-collapsed), [data-sidebar-motion]):not([data-sidebar-layout="drawer"]) {
       & .sidebar {
         position: relative;

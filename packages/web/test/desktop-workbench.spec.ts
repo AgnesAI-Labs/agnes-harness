@@ -357,7 +357,10 @@ test('shares sidebar motion and drawer behavior across browser and desktop windo
   await expect(page.locator('body')).toHaveAttribute('data-sidebar-layout', 'drawer')
   await expect(page.locator('.sidebar')).toBeHidden()
   await expect(page.locator('.sidebar')).toHaveCSS('position', 'fixed')
-  const drawerInset = await page.locator('body').evaluate((body) => parseFloat(getComputedStyle(body).paddingTop))
+  const drawerInset = await page
+    .locator('body')
+    .evaluate((body) => parseFloat(getComputedStyle(body).paddingTop))
+  expect(drawerInset).toBe(46)
   expect(await sheet.boundingBox()).toEqual({
     x: 0,
     y: drawerInset,
