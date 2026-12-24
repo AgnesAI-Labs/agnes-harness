@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { Connection, Lease, MethodCall } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
 import { accessFor, verifySend } from './policy.js'
-import { type ActionOptions, type CuaOperation, operationKind, validateActionResult } from './protocol.js'
+import {
+  type ActionOptions,
+  type CuaOperation,
+  operationKind,
+  stateResultText,
+  validateActionResult,
+} from './protocol.js'
 import { nativeWrites, trackWrite } from './receipts.js'
 import { type Commit, check, coversTarget, isCatalog, type Pending, type RuntimePorts } from './review.js'
 import type { createObservations } from './targets.js'
@@ -323,8 +329,9 @@ export async function dispatchMethod(
     signal.throwIfAborted()
     check(!peer?.closed.aborted, 'CONTROL_LOST')
     const result = validateActionResult(op, raw, options)
-    if (proof.stateBytes !== undefined)
-      check(Buffer.byteLength(JSON.stringify(result)) <= proof.stateBytes, 'INVALID_RESULT')
+    // The transport bounds the raw reply. Before granting any cursor or
+    // reference, also verify the exact escaped text delivered to the model.
+    if (proof.stateBytes !== undefined) stateResultText(result, proof.stateBytes)
     if ('dispatched' in result) trace?.acknowledged(result.dispatched)
     return result
   } catch (error) {

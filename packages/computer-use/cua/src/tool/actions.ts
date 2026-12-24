@@ -166,6 +166,15 @@ export function acceptsVariant(op: CuaOperation, view: View, options?: Operation
   return !!branch && Check(branch, op)
 }
 
+// Keep application text from opening a tag across JSON fields when Core
+// sanitizes the result. The escaped spelling decodes to the original value.
+export function stateResultText(value: unknown, stateBytes?: number): string {
+  const text = JSON.stringify(value).replaceAll('<', '\\u003c')
+  if (stateBytes !== undefined && new TextEncoder().encode(JSON.stringify(text)).byteLength > stateBytes)
+    throw Error('INVALID_RESULT')
+  return text
+}
+
 export function validateActionResult<M extends CuaMethod>(
   op: CuaOperation<M>,
   value: unknown,

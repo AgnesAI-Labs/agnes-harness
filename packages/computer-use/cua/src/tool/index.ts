@@ -10,6 +10,7 @@ export {
   createActionApi,
   operationKind,
   snapshotOperation,
+  stateResultText,
   validateActionResult,
   validateOperation,
 } from './actions.js'

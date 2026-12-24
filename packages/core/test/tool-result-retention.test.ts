@@ -1275,9 +1275,12 @@ it('bounds an oversized one-time observation to fixed outputMaxBytes even when c
   const observe = toolTurn('read', {})
   const usage = observe.find((e) => e.type === 'usage')!.tokens
   usage.input = 25000
-  const { records, requests } = await run(onceTool(), [observe, textTurn('done')], {
+  const tool = onceTool()
+  const execute = vi.fn(tool.execute)
+  const { records, requests } = await run({ ...tool, execute }, [observe, textTurn('done')], {
     preset: { ...preset, model: { ...preset.model, contextWindow: { primary: 32000 } } },
   })
+  expect(execute.mock.calls[0]?.[1].outputMaxBytes).toBe(preset.tools.outputMaxBytes)
   const receipt = requests[1]!.messages.find((m) => m.role === 'tool_result')!
   expect(Buffer.byteLength(JSON.stringify(receipt))).toBeLessThanOrEqual(preset.tools.outputMaxBytes)
   expect(Buffer.byteLength(JSON.stringify(receipt))).toBeGreaterThan(16000)

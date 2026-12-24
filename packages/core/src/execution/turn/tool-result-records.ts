@@ -22,10 +22,11 @@ import { bundledHistoryTool, historyToolKind } from '@agnes/protocol/bundled-his
 import { requestMediaRoute } from '../../orchestrator/request-media.js'
 import type { ContextHistory } from '../../request/context-history.js'
 import { sanitize, wrapNoteData } from '../../request/envelope.js'
+import { primaryOutputLimit } from '../../request/model-limits.js'
 import { textOf } from '../../request/render-history.js'
-import { resolvedModelInput } from '../../step/model-tools.js'
+import { resolvedModelInput, resolvedModelRecord } from '../../step/model-tools.js'
 import type { SessionImpl } from '../../step/session.js'
-import { contextTokens, contextWindowFor } from './gate.js'
+import { compactionTriggerTokens, contextTokens, contextWindowFor } from './gate.js'
 import { resolveModel } from './inference.js'
 import { denseToolInput } from './tool-planning.js'
 import type { PlannedCall } from './tools.js'
@@ -145,14 +146,38 @@ export function receiptWireCost(s: SessionImpl, toolUseId: string, name: string,
  * a single step's parallel batch or an oversized `outputMaxBytes` against the
  * static primary context window so the retained final step still fits after compaction.
  */
-function stepResultCap(s: SessionImpl): number {
+function stepResultLimits(s: SessionImpl) {
   const configured = s.preset.tools.outputMaxBytes
   const target = s.turn?.lastPrefix?.model ?? resolveModel(s, 'primary')
   const window = contextWindowFor(s, target.route, target.model)
   const phase = s.op()?.phase
   const batchSize = phase?.kind === 'tools' ? Math.max(1, phase.batch.calls.length) : 1
   const ceiling = batchSize > 1 ? Math.floor((window * 2) / batchSize) : Math.floor(window * 2.5)
-  return Math.min(configured, ceiling)
+  return { maxBytes: Math.min(configured, ceiling), window, batchSize, target }
+}
+
+// A native reader must be able to paginate before publishing references. Reserve
+// one token per encoded UTF-8 byte for new data and share the remaining window
+// across the batch. Ordinary tools retain their fixed per-result cap.
+function nativeReadTextLimit(
+  s: SessionImpl,
+  attempt: RetentionAttempt,
+  { window, batchSize, target }: ReturnType<typeof stepResultLimits>,
+  untrusted: boolean,
+) {
+  const model = resolvedModelRecord(s.d.provider, target)
+  const capacity = Math.min(window, model?.contextWindow ?? window)
+  const used = Math.max(contextTokens(s), compactionTriggerTokens(s))
+  // An implicit response limit can shrink at the next primary admission.
+  const output = primaryOutputLimit(s.preset.model.maxTokens ?? 1, model) ?? 1
+  const frame = Math.min(attempt.maxBytes, Math.floor((capacity - used - output) / batchSize))
+  const room = frame - retentionCost([{ type: 'text', text: '' }], attempt)
+  if (room < 0) return 0
+  // The untrusted wrapper carries the raw UTF-8 length in decimal. Escaping
+  // never reduces that length. Find the largest safe payload at digit changes.
+  let payload = room
+  if (untrusted) while (payload + String(payload).length - 1 > room) payload--
+  return payload + 2 // Include the two JSON string delimiters already in the empty frame.
 }
 
 export function jobRetention(
@@ -164,7 +189,7 @@ export function jobRetention(
 ) {
   const attempt: CallRetention = {
     policy,
-    maxBytes: stepResultCap(s),
+    maxBytes: stepResultLimits(s).maxBytes,
     sourceKey,
     wireCost: receiptWireCost(s, toolUseId, 'job', untrusted),
     refresh: null,
@@ -282,9 +307,11 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
           normalizedReadArgs: role.args,
         }
       : null
+  const limits = stepResultLimits(s)
+  const untrusted = call.resolvedPolicy.isOpenWorld !== false
   const attempt: CallRetention = {
     policy,
-    maxBytes: stepResultCap(s),
+    maxBytes: limits.maxBytes,
     trustedSource,
     lookup:
       def?.source.trust === 'builtin' &&
@@ -296,7 +323,7 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
         (call.name === 'tool_describe' &&
           def.source.source === 'agnes/mcp-search' &&
           def.packageIdentity === '@agnes/base')),
-    wireCost: receiptWireCost(s, call.toolUseId, call.name, call.resolvedPolicy.isOpenWorld !== false),
+    wireCost: receiptWireCost(s, call.toolUseId, call.name, untrusted),
     archiveDisplay: !!s.d.contextArtifactApproval?.withSettlement,
     sourceKey,
     refresh,
@@ -308,6 +335,8 @@ async function retentionForCall(s: SessionImpl, call: PlannedCall) {
     archiveFailed: false,
     now: () => new Date(s.d.clock()).toISOString(),
   }
+  if (call.executionDomain === 'host-native-action' && call.resolvedPolicy.isReadOnly)
+    attempt.nativeReadTextBytes = nativeReadTextLimit(s, attempt, limits, untrusted)
   turnCalls(s).set(call.toolUseId, attempt)
   return attempt
 }
@@ -360,7 +389,7 @@ export function boundedDiagnostic(
   if (s.d.log.contextIdentity?.metadata.contextPipeline.results !== 'typed') return {}
   const attempt = receiptAttempt(s, id)
   const measure = receiptWireCost(s, id, name ?? s.state.toolCalls.get(id)?.name ?? 'tool', untrusted)
-  const cap = stepResultCap(s)
+  const cap = stepResultLimits(s).maxBytes
   let deliveredBytes = Math.max(
     measure(result.content),
     Buffer.byteLength(JSON.stringify(toLedgerContent(result.content))),

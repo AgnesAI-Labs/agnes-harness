@@ -235,6 +235,45 @@ it.each(waits)(
   },
 )
 
+it('does not grant a cursor from a page that only fits the native wire budget', async () => {
+  const { state, ports, helper } = syntheticDesktop()
+  const page = {
+    ...window,
+    snapshotId: 's',
+    tree: '界🪶"\n\\<',
+    windows: [],
+    truncated: true,
+    nextCursor: 'more',
+  }
+  const encoded = JSON.stringify(JSON.stringify(page).replaceAll('<', '\\u003c'))
+  const exact = Buffer.byteLength(encoded)
+  let limit = exact - 1
+  const service = createRuntime(
+    {
+      ...ports,
+      around: (_call, _op, _id, _abort, send) => send(undefined, limit),
+    },
+    helper,
+  )
+  const run = async (input: unknown) => {
+    const ready = await service.prepare(call, input, signal)
+    if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+    return service.invokeOnce(call, proof(ready, call), signal)
+  }
+  try {
+    state.result = page
+    await expect(run(read)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+    await expect(run({ method: 'getState', params: { ...window, cursor: 'more' } })).rejects.toMatchObject({
+      code: 'STALE_TARGET',
+    })
+    expect(state.operations).toEqual([read])
+    limit = exact
+    await expect(run(read)).resolves.toEqual(page)
+  } finally {
+    await service.close()
+  }
+})
+
 const comparisonFaults = [
   'truncated',
   'unreadable',

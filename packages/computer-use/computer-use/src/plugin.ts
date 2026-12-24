@@ -3,6 +3,7 @@ import {
   actionDescription,
   actionSchema,
   operationKind,
+  stateResultText,
   validateActionResult,
   validateOperation,
 } from '@agnes/cua/tool'
@@ -44,6 +45,8 @@ export function createToolDefinition(
       const ref = ctx.nativeActionInvocation
       if (!ref || ctx.signal.aborted) throw new Error('NATIVE_INVOCATION_REQUIRED')
       const op = validateOperation(input, view, scope)
+      const page = op.method === 'getState' && scope?.platform === 'darwin'
+      if (page && ctx.outputMaxBytes < 2) throw new Error('UNAVAILABLE')
       const reply = await ref.invoke(
         ctx.session.toolUseId,
         input as Parameters<typeof ref.invoke>[1],
@@ -55,7 +58,9 @@ export function createToolDefinition(
       const text =
         op.method === 'screenshot' && 'pixelWidth' in value
           ? `Window captured (${value.pixelWidth} × ${value.pixelHeight}). If the image is missing, observe again.`
-          : JSON.stringify(value)
+          : page
+            ? stateResultText(value, ctx.outputMaxBytes)
+            : JSON.stringify(value)
       return { content: [{ type: 'text', text }], isError: false }
     },
   }
