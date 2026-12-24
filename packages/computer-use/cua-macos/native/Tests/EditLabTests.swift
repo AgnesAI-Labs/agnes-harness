@@ -380,17 +380,22 @@ final class EditLabTests: XCTestCase {
     let call = try signedCall("listActions", params)
     let actions = try XCTUnwrap(desktop.operate(call, lease: "lab", deadline: .now + .seconds(3),
       check: {}) as? [String])
-    let name = try XCTUnwrap(actions.first)
+    let name = try XCTUnwrap(actions.first { $0 == kAXPressAction })
     let schema = try signedCall("getActionSchema", ["action": name])
     let spec = try XCTUnwrap(desktop.operate(schema, lease: "lab", deadline: .now + .seconds(3),
       check: {}) as? Object)
     XCTAssertTrue(try spec.object("properties").object("argument").object("not").isEmpty)
     let bad = try signedCall("listActions", params.merging(["elementId": ref()]) { _, value in value })
     XCTAssertThrowsError(try desktop.operate(bad, lease: "lab", deadline: .now + .seconds(3), check: {}))
-    // A failed listing must not leave a previous element's schema available.
-    XCTAssertThrowsError(try desktop.operate(schema, lease: "lab", deadline: .now + .seconds(3), check: {}))
+    // A failed listing cannot bind a schema to a different element or revive it after a write.
+    let afterFailure = try XCTUnwrap(desktop.operate(schema, lease: "lab", deadline: .now + .seconds(3),
+      check: {}) as? Object)
+    XCTAssertEqual(afterFailure as NSDictionary, spec as NSDictionary)
+    let forged = try signedCall("getActionSchema", ["action": "AXWindow.AXUnknown.Set"])
+    XCTAssertThrowsError(try desktop.operate(forged, lease: "lab", deadline: .now + .seconds(3), check: {}))
     params["action"] = name
     try desktop.perform("performAction", params)
+    XCTAssertNoThrow(try desktop.operate(schema, lease: "lab", deadline: .now + .seconds(3), check: {}))
     XCTAssertThrowsError(try desktop.perform("performAction", params))
     let delta = try desktop.perform("wait", ["windowId": original.target, "after": original.id, "timeoutMs": 1500])
     XCTAssertEqual(delta["changed"] as? Bool, true)

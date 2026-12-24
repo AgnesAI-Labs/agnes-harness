@@ -9,24 +9,24 @@ func methodKey(_ key: String) -> String {
   }
 }
 
+extension MethodCall {
+  func actionSchema() throws -> Object {
+    guard kind == .getActionSchema else { throw Refusal.invalidRequest }
+    return try AXCatalog.schema(for: params.string("action"))
+  }
+}
+
 extension Desktop {
-  // A schema lookup is scoped to the last successful listing. A failed
-  // refresh must not silently select the previous element.
-  private func actions(_ call: MethodCall, _ obs: Observation, _ id: String?) throws -> Any {
+  private func actions(_ obs: Observation, _ id: String?, check: () throws -> Void) throws -> [String] {
     guard let id, let el = obs.elements.first(where: { $0.id == id }) else { throw Refusal.stale }
     try obs.checkTreePath(el)
     try el.validate()
-    let command = obs.permitsElement(el) ? el.catalog.command : nil
-    if call.kind == .getActionSchema {
-      guard let command, command.name == call.params["action"] as? String else { throw Refusal.stale }
-      return [
-        // These commands accept no argument, including explicit null.
-        "type": "object", "properties": ["argument": ["not": Object()]],
-        "required": [String](), "additionalProperties": false,
-      ] as Object
-    }
-    listedAction = (obs.target, obs.id, id)
-    return command.map { [$0.name] } ?? []
+    let names = try AXCatalog.live(el).names
+    try check()
+    try obs.context.check(obs.window.window)
+    try obs.checkTreePath(el)
+    try el.validate()
+    return names
   }
 
   func operateInput(
@@ -35,11 +35,8 @@ extension Desktop {
   ) throws -> Any {
     let p = call.params
     let method = call.kind
-    let schema = method == .getActionSchema
-    if schema && listedAction == nil { throw Refusal.stale }
-    let snapshot = schema ? listedAction?.snapshot : p["snapshotId"] as? String
-    let target = try evidence.target(window: schema ? listedAction?.target : p["windowId"] as? String,
-      snapshot: snapshot)
+    let snapshot = p["snapshotId"] as? String
+    let target = try evidence.target(window: p["windowId"] as? String, snapshot: snapshot)
     try access.windowActivity?.select(target)
     let held: HeldInputs.Input?
     switch method {
@@ -68,9 +65,10 @@ extension Desktop {
     }
     try obs.context.check(obs.window.window)
     try access.requireControl()
-    let id = schema ? listedAction?.element : p["elementId"] as? String
+    let id = p["elementId"] as? String
     if let id { try obs.requireDelivered(id) }
-    if method == .listActions || schema { return try actions(call, obs, id) }
+    if method == .listActions { return try actions(obs, id, check: check) }
+    guard !obs.window.window.readOnly else { throw Refusal.forbidden }
     let element = obs.elements.first { el in
       if let id { return el.id == id }
       return obs.context.focus == el.control.node

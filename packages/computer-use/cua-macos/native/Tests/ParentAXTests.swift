@@ -4,6 +4,54 @@ import XCTest
 @testable import CUAFeatures
 
 final class ParentAXTests: XCTestCase {
+  func testSignedActionSchemaNeedsNoWindowOrListingAndCannotAuthorizeAnAction() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../test/action-schema.json")
+    let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: String]])
+    var covered = Set<String>()
+    for row in rows {
+      let name = try XCTUnwrap(row["action"])
+      let kind = try XCTUnwrap(row["kind"])
+      covered.insert(kind)
+      let read = { try signedCall("getActionSchema", ["action": name]).actionSchema() }
+      if kind == "reject" {
+        XCTAssertThrowsError(try read(), name)
+        continue
+      }
+      let schema = try read()
+      XCTAssertEqual(schema["type"] as? String, "object", name)
+      XCTAssertEqual(schema["additionalProperties"] as? Bool, false, name)
+      XCTAssertEqual(schema["required"] as? [String], kind == "none" ? [] : ["argument"], name)
+      let argument = try schema.object("properties").object("argument")
+      switch kind {
+      case "none":
+        XCTAssertEqual(argument.count, 1)
+        XCTAssertTrue(try argument.object("not").isEmpty, name)
+      case "point", "size", "range":
+        let fields = kind == "point" ? ["x", "y"] : kind == "size" ? ["width", "height"] : ["location", "length"]
+        XCTAssertEqual(argument["type"] as? String, "object", name)
+        XCTAssertEqual(argument["required"] as? [String], fields, name)
+        XCTAssertEqual(argument["additionalProperties"] as? Bool, false, name)
+        for field in fields {
+          let part = try argument.object("properties").object(field)
+          // Dynamic layout actions inherit the dedicated methods' integer bounds.
+          let lower = kind == "point" ? -65535 : kind == "size" ? 1 : 0
+          let upper = kind == "range" ? 9_007_199_254_740_991 : 65535
+          XCTAssertEqual(part["type"] as? String, "integer", name)
+          XCTAssertEqual(part["minimum"] as? Int, lower, name)
+          XCTAssertEqual(part["maximum"] as? Int, upper, name)
+        }
+      default: XCTAssertEqual(argument["type"] as? String, kind, name)
+      }
+      XCTAssertThrowsError(try signedCall("performAction", ["action": name]))
+    }
+    XCTAssertEqual(covered, ["none", "boolean", "string", "number", "size", "range", "point", "reject"])
+    let action = try signedCall("performAction", [
+      "appHandle": "a", "windowId": "w", "snapshotId": "s", "elementId": "e", "action": "AXPress",
+    ])
+    XCTAssertThrowsError(try action.actionSchema())
+  }
+
   func testStepChordUsesOnlyBoundReviewActivity() {
     let fence = SessionFence()
     XCTAssertNil(fence.reviewedKeyActivity(original: 8))

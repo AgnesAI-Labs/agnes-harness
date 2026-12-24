@@ -1,6 +1,6 @@
 import AppKit
 
-// No request string is ever interpreted as an AX attribute or action.
+// The existing command and scalar executors use only fixed AX operations.
 enum AXSetting: Equatable {
   case toggle(Bool)
   case range(Double, Double, Double)
@@ -115,6 +115,38 @@ struct AXCatalog: Equatable {
   var subrole: String?
   var command: AXCommand?
   var setting: AXSetting?
+
+  // Discovery is on demand. Building a tree must not probe every attribute
+  // of every node or turn a transient AX failure into an empty action list.
+  static func live(
+    _ element: ElementState,
+    admission: (String, AXActionCatalog.Route) -> AXActionCatalog.Admission = { _, _ in .unverified }
+  ) throws -> AXActionCatalog {
+    let node = element.control.node
+    guard !PixelControl.sensitive(element.label), try node.subrole() != kAXSecureTextFieldSubrole
+    else { throw Refusal.forbidden }
+    guard let role = try node.checkedRead(kAXRoleAttribute) as? String,
+      TextWrite.matches(role, element.control.role) else { throw Refusal.stale }
+
+    var actions: CFArray?
+    var attributes: CFArray?
+    let actionStatus = AXUIElementCopyActionNames(node, &actions)
+    let names = try AXActionCatalog.strings(actionStatus, actions)
+    let attributeStatus = AXUIElementCopyAttributeNames(node, &attributes)
+    let keys = try AXActionCatalog.strings(attributeStatus, attributes)
+    return try AXActionCatalog(
+      role: role, actions: names, attributes: keys, enabled: element.enabled,
+      command: element.catalog.command, setting: element.catalog.setting, text: element.value,
+      writable: { key in
+        var flag = DarwinBoolean(false)
+        try requireAXSuccess(AXUIElementIsAttributeSettable(node, key as CFString, &flag))
+        return flag.boolValue
+      }, admission: admission)
+  }
+
+  static func schema(for action: String) throws -> Object {
+    try AXActionCatalog.schema(for: action)
+  }
 
   init(_ control: Control, enabled: Bool, pressed: Bool, label: String) {
     let node = control.node

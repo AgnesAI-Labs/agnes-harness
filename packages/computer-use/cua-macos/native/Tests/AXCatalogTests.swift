@@ -1,0 +1,137 @@
+import AppKit
+import XCTest
+
+@testable import CUAFeatures
+
+final class AXCatalogTests: XCTestCase {
+  func testLiveNamesAreIndependentOfLegacyRoleAndNeverGrantPermission() throws {
+    let names = ["AXPress", "VendorPreview", "AXPick", "AXPress", "VendorPreview", "AXZoomWindow"]
+    let catalog = try AXActionCatalog(role: "AXVendorPanel", actions: names + ["AXVendorPanel.AXExpanded.Set"],
+      attributes: ["AXExpanded", "AXTitle"], writable: { _ in true })
+    XCTAssertThrowsError(try AXCatalog.schema(for: "AXVendorPanel.AXExpanded.Set"))
+    XCTAssertThrowsError(try catalog.resolve("AXVendorPanel.AXExpanded.Set", argument: true))
+    XCTAssertEqual(catalog.names, ["AXPress", "VendorPreview", "AXPick", "AXZoomWindow"])
+    for name in ["AXPress", "AXPick", "AXZoomWindow"] {
+      XCTAssertEqual(try catalog.resolve(name).route, .known)
+    }
+    let preview = try catalog.resolve("VendorPreview")
+    XCTAssertEqual(preview.route, .native)
+    XCTAssertFalse(preview.canRequest)
+    XCTAssertFalse(preview.canExecute)
+    XCTAssertThrowsError(try catalog.resolve("VendorPreview", argument: NSNull()))
+    XCTAssertThrowsError(try catalog.resolve("vendorpreview"))
+    XCTAssertThrowsError(try catalog.resolve("AXRaise"))
+    let updated = try AXActionCatalog(role: "AXVendorPanel", actions: ["NewAfterUpgrade"])
+    XCTAssertNotEqual(catalog, updated)
+    XCTAssertThrowsError(try updated.resolve("VendorPreview"))
+    XCTAssertEqual(try updated.resolve("NewAfterUpgrade").route, .native)
+    let conflict = try AXActionCatalog(role: "AXVendorPanel", actions: ["NewAfterUpgrade", "newafterupgrade"])
+    XCTAssertThrowsError(try conflict.resolve("NewAfterUpgrade"))
+    XCTAssertThrowsError(try conflict.resolve("newafterupgrade"))
+    let shadow = try AXActionCatalog(role: "AXVendorPanel", actions: ["VendorPreview"],
+      attributes: ["vendorPreview"])
+    XCTAssertTrue(shadow.names.isEmpty)
+  }
+
+  func testProtectedSpellingsNeverFallThroughToNative() throws {
+    let invalid = ["", " AXPress", "axpress", "AXPre\u{0455}s", "ＡＸPress", "AXPre\u{200B}ss",
+      "AXCloseButton", "AXSend", "AXDelete", "Submit", "closeWindow", "AXActivate", "SetValue",
+      "AXCloseWindow", "Close", "AXMoveWindow", "AXRestoreWindow", "AXInvoke",
+      "AXValue", "AXSelectedTextRange", "AXMinimized", "AXCloseButton.AXPress", "AXSetValue",
+      "AXWindow..Set", ".AXSize.Set", "AXWindow.AXSize.set", "AXWindow.AXSize.Set.more",
+      "AXWindow.AXMystery.Set", "AXButton.AXPosition.Set", "AXButton.AXValue.Set", "AXPress\n"]
+    let catalog = try AXActionCatalog(role: "AXButton", actions: invalid + ["AXShowMenu"])
+    XCTAssertEqual(catalog.names, ["AXShowMenu"])
+    for name in invalid {
+      XCTAssertThrowsError(try AXCatalog.schema(for: name), name)
+      XCTAssertThrowsError(try catalog.resolve(name), name)
+    }
+  }
+
+  func testNativeListingCannotForgeASetterOrLegacyCommand() throws {
+    let setter = "AXGroup.AXExpanded.Set"
+    let advertised = [setter, "expand", "collapse", "AXValue", "AXPress"]
+    let readOnly = try AXActionCatalog(role: "AXGroup", actions: advertised,
+      attributes: ["AXExpanded"], writable: { _ in false })
+    XCTAssertEqual(readOnly.names, ["AXPress"])
+    XCTAssertThrowsError(try readOnly.resolve(setter, argument: true))
+    let command = AXCommand.read(role: "AXGroup", pressed: false, value: nil,
+      read: { _ in false }, writable: { _ in true })
+    let group = try AXActionCatalog(role: "AXGroup", actions: advertised, attributes: ["AXExpanded", "AXExpanded"],
+      command: command, writable: { _ in true })
+    XCTAssertEqual(try group.resolve("expand").route, .known)
+    XCTAssertThrowsError(try group.resolve("collapse"))
+    XCTAssertEqual(try group.resolve(setter, argument: true).route, .attribute(role: "AXGroup", name: "AXExpanded"))
+    XCTAssertEqual(group.names.filter { $0 == setter }.count, 1)
+    for value: Any? in [nil, NSNull(), 1, "true"] {
+      XCTAssertThrowsError(try group.resolve(setter, argument: value))
+    }
+  }
+
+  func testLiveSetterTypesAndBoundsAreCheckedBeforeResolution() throws {
+    let window = try AXActionCatalog(role: "AXWindow", actions: [],
+      attributes: ["AXPosition", "AXSize", "AXMinimized", "AXUnknown"], writable: { _ in true })
+    XCTAssertEqual(window.names, ["AXWindow.AXPosition.Set", "AXWindow.AXSize.Set", "AXWindow.AXMinimized.Set"])
+    for (action, first, second) in [("AXWindow.AXPosition.Set", "x", "y"), ("AXWindow.AXSize.Set", "width", "height")] {
+      let fields = try AXCatalog.schema(for: action).object("properties").object("argument").object("properties")
+      for key in [first, second] {
+        let schema = try fields.object(key)
+        XCTAssertEqual(schema["type"] as? String, "integer")
+        let lower = try XCTUnwrap(schema["minimum"] as? Int)
+        let upper = try XCTUnwrap(schema["maximum"] as? Int)
+        let other = key == first ? second : first
+        XCTAssertNoThrow(try window.resolve(action, argument: [key: lower, other: upper]))
+        XCTAssertThrowsError(try window.resolve(action, argument: [key: lower - 1, other: upper]))
+        XCTAssertThrowsError(try window.resolve(action, argument: [key: upper + 1, other: lower]))
+      }
+    }
+    XCTAssertNoThrow(try window.resolve("AXWindow.AXPosition.Set", argument: ["x": -65535, "y": 0]))
+    XCTAssertThrowsError(try window.resolve("AXWindow.AXPosition.Set", argument: ["x": 65536, "y": 0]))
+    XCTAssertThrowsError(try window.resolve("AXWindow.AXPosition.Set", argument: ["x": 1, "y": false]))
+    XCTAssertThrowsError(try window.resolve("AXWindow.AXPosition.Set", argument: ["x": 1, "y": 2, "windowId": "w"]))
+    XCTAssertNoThrow(try window.resolve("AXWindow.AXSize.Set", argument: ["width": 1, "height": 65535]))
+    for invalid: Object in [["width": true, "height": 1], ["width": 3.1, "height": 5],
+      ["width": 1, "height": 0], ["width": 65536, "height": 5], ["width": 1, "height": 1, "x": 1]] {
+      XCTAssertThrowsError(try window.resolve("AXWindow.AXSize.Set", argument: invalid))
+    }
+    let slider = try AXActionCatalog(role: "AXSlider", actions: [], attributes: ["AXValue"],
+      setting: .range(-1, 3, 0), writable: { _ in true })
+    XCTAssertNoThrow(try slider.resolve("AXSlider.AXValue.Set", argument: 1.25))
+    for invalid: Any in [true, "1", Double.infinity, -2, 4] {
+      XCTAssertThrowsError(try slider.resolve("AXSlider.AXValue.Set", argument: invalid))
+    }
+    let text = try AXActionCatalog(role: "AXTextArea", actions: [], attributes: ["AXValue", "AXSelectedTextRange"],
+      text: "A😀B", writable: { _ in true })
+    XCTAssertThrowsError(try text.resolve("AXTextArea.AXValue.Set", argument: 1))
+    let selection = "AXTextArea.AXSelectedTextRange.Set"
+    XCTAssertNoThrow(try text.resolve(selection, argument: ["location": 1, "length": 2]))
+    for invalid in [["location": 1, "length": 1], ["location": -1, "length": 0], ["location": 4, "length": 1]] {
+      XCTAssertThrowsError(try text.resolve(selection, argument: invalid))
+    }
+  }
+
+  func testAdmissionIsSeparateFromMembershipAndCannotEnableDisabledTargets() throws {
+    let ask = try AXActionCatalog(role: "AXButton", actions: ["AXPreviewPanelV2"],
+      admission: { _, _ in .requiresApproval })
+    let entry = try ask.resolve("AXPreviewPanelV2")
+    XCTAssertTrue(entry.canRequest)
+    XCTAssertFalse(entry.canExecute)
+    let disabled = try AXActionCatalog(role: "AXButton", actions: ["AXPreviewPanelV2"], enabled: false,
+      admission: { _, _ in .approved })
+    XCTAssertEqual(disabled.names, ask.names)
+    XCTAssertNotEqual(disabled, ask)
+    XCTAssertEqual(disabled.entries.first?.canRequest, false)
+    XCTAssertThrowsError(try disabled.resolve("AXPreviewPanelV2"))
+  }
+
+  func testProbeFailuresNeverBecomeEmptyOrPartialLists() throws {
+    XCTAssertTrue(try AXActionCatalog(role: "AXButton", actions: []).names.isEmpty)
+    XCTAssertEqual(try AXActionCatalog.strings(.success, [] as CFArray), [])
+    XCTAssertThrowsError(try AXActionCatalog.strings(.success, nil))
+    XCTAssertThrowsError(try AXActionCatalog.strings(.success, ["AXPress", 1] as CFArray))
+    XCTAssertThrowsError(try AXActionCatalog.strings(.cannotComplete, nil))
+    XCTAssertThrowsError(try AXActionCatalog.strings(.apiDisabled, nil)) { XCTAssertTrue($0 is AXPermissionDenied) }
+    XCTAssertThrowsError(try AXActionCatalog(role: "AXWindow", actions: ["AXRaise"], attributes: ["AXSize"],
+      writable: { _ in throw Refusal.unavailable }))
+  }
+}

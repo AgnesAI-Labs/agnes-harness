@@ -6,13 +6,12 @@ extension Desktop {
     admission: WindowAdmission? = nil, tracker: ActivityTracker? = nil,
     stateBytes: Int? = nil, check: @escaping () throws -> Void
   ) throws -> Any {
-    if call.kind == .listActions { listedAction = nil }
     try check()
-    _ = try process.validate()
-    evidence.evictExpired(grant: call.grant, epoch: call.epoch)
     let p = call.params
-    if call.kind != .getApp && call.kind != .getActionSchema {
-      try demand(try p.string("appHandle") == instance)
+    if call.kind != .getActionSchema {
+      _ = try process.validate()
+      evidence.evictExpired(grant: call.grant, epoch: call.epoch)
+      if call.kind != .getApp { try demand(try p.string("appHandle") == instance) }
     }
     #if DEBUG
       if call.sample {
@@ -40,7 +39,9 @@ extension Desktop {
       return try observe(call, lease: lease, deadline: deadline, stateBytes: stateBytes, check: check)
     case .activate, .show, .moveWindow, .resizeWindow, .minimizeWindow, .restoreWindow, .closeWindow:
       return try operateWindow(call, lease: lease, deadline: deadline, admission: admission, check: check)
-    case .listActions, .getActionSchema, .performAction, .invoke, .toggleMouse, .mouseMove, .click,
+    case .getActionSchema:
+      return try call.actionSchema()
+    case .listActions, .performAction, .invoke, .toggleMouse, .mouseMove, .click,
       .setValue, .selectText, .typeText, .paste, .pressKey, .sendKeyEvent, .scroll, .drag:
       let pointer = [.toggleMouse, .mouseMove, .click, .scroll, .drag].contains(call.kind)
       let verify = { [self] in

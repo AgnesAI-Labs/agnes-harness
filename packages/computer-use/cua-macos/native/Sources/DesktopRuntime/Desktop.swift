@@ -8,7 +8,6 @@ final class EvidenceStore {
   private var pixels = [String: PixelBaseline]()
   private var sequence = 0
   var hover: PointerHover?
-  var listedAction: (target: String, snapshot: String, element: String)?
 
   func target(window: String?, snapshot: String?) throws -> String {
     if let window { return window }
@@ -45,7 +44,6 @@ final class EvidenceStore {
 
   private func clearInput(_ target: String) {
     if hover?.scope.target == target { hover = nil }
-    if listedAction?.target == target { listedAction = nil }
   }
 
   func retire(_ target: String) {
@@ -132,10 +130,6 @@ final class Desktop {
   var hover: PointerHover? {
     get { evidence.hover }
     set { evidence.hover = newValue }
-  }
-  var listedAction: (target: String, snapshot: String, element: String)? {
-    get { evidence.listedAction }
-    set { evidence.listedAction = newValue }
   }
 
   init(
