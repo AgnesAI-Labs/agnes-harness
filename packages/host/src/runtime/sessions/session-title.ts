@@ -172,6 +172,11 @@ export async function startSessionTitle(
         submit(() => save({ ...seed, status: 'failed', reason }))
         continue
       }
+      // The pending row stays where it was, so the ledger of the turn itself is the same either way.
+      if (session.preset.model.backgroundRequests === 'off') {
+        submit(() => save({ ...seed, status: 'failed', reason: 'disabled' }))
+        continue
+      }
       // Yield beyond the commit notification and phase lock; never await model IO in the run path.
       submit(async () => {
         void options

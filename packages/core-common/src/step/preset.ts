@@ -45,6 +45,8 @@ export type PresetView = {
   model: {
     /** Omitted retains package defaults; an explicit empty list disables package prompt sections. */
     promptSections?: readonly string[]
+    /** `off` makes no background model request after a turn ends (session title, reply suggestion); omission keeps both. */
+    backgroundRequests?: 'off'
     systemPrompt?: import('@agnes/protocol').SystemPromptConfig
     route: Record<string, string>
     thinking: Partial<Record<string, ThinkingLevel>>
@@ -222,6 +224,7 @@ export function readPreset(raw: Record<string, unknown>, name: string): PresetVi
         }),
     disclosure: pick(raw, 'disclosure', d.disclosure),
     model: {
+      ...(get(raw, 'model.background_requests') === 'off' ? { backgroundRequests: 'off' as const } : {}),
       ...(get(raw, 'model.system_prompt') === undefined
         ? {}
         : {

@@ -116,6 +116,7 @@ export function createSessionTasks(
         const modelId = s.preset.model.id.fast
         // No primary fallback: this operation needs a configured auxiliary model.
         if (!route || !modelId) return
+        if (s.preset.model.backgroundRequests === 'off') return
         const model = s.d.provider.models().find((m) => m.route === route && m.id === modelId)
         if (!model) return
         const overrides = await s.scan({ type: 'x/core/turn-budget', order: 'desc', limit: 1 })
