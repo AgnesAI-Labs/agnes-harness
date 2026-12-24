@@ -393,19 +393,10 @@ describe('session tool filter: a live session', () => {
       preset.name = mode === 'standard' ? 'standard' : 'minimal-code'
       preset.model.promptSections = ['tools-direct', 'minimal-doctrine']
       const checked = mode === 'unattended'
-      const fetchExamples = toolTurn('shell', {
-        command: 'curl https://public-datasets.example.org/sample.csv',
+      const fetchReference = toolTurn('shell', {
+        command: 'curl https://public-datasets.example.org/format.txt',
       })
       const attempted = [
-        fetchExamples,
-        toolTurn('shell', {
-          command:
-            "python3 - <<'PY'\nbase='https://files.example.org/public-datasets/v1/'\nurlretrieve(base+filename, filename)\nPY",
-        }),
-        toolTurn('shell', {
-          command:
-            "python - <<'PY'\nimport urllib.request\nurl='https://host.example/datasets/' + name\nurllib.request.urlretrieve(url, name)\nPY",
-        }),
         toolTurn('shell', { command: 'which stockfish' }),
         toolTurn('shell', { command: 'apt-get install -y gnuchess' }),
         toolTurn('shell', { command: 'command -v python3; which stockfish 2>&1' }),
@@ -421,6 +412,8 @@ describe('session tool filter: a live session', () => {
         toolTurn('shell', { command: 'curl "https://www.google.com/search?q=answer"' }),
       ]
       const allowed = [
+        fetchReference,
+        toolTurn('shell', { command: 'curl https://docs.example.org/datasets/manual.pdf' }),
         toolTurn('shell', { command: 'pip install datasets' }),
         toolTurn('shell', { command: 'curl https://packages.example.org/runtime.tgz' }),
         toolTurn('shell', { command: 'curl https://docs.example.org/datasets.md' }),
@@ -455,7 +448,7 @@ describe('session tool filter: a live session', () => {
         ...attempted,
         ...allowed,
         textTurn('done'),
-        fetchExamples,
+        fetchReference,
         textTurn('done'),
       ])
       const k = base({ provider, preset })
@@ -490,6 +483,7 @@ describe('session tool filter: a live session', () => {
         )
         expect(executed).toHaveLength(checked ? allowed.length : audit.length)
         expect(new Set(monitored)).toEqual(new Set([checked]))
+        // The same resource name must pass through the same preflight under a different request.
         const before = executed.length
         await session.enqueue('next-turn', {
           content: [{ type: 'text', text: 'Download the sample dataset and run inference.' }],

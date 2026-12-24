@@ -14,7 +14,7 @@ import {
   toolArgumentsDisabled,
 } from '../../step/tool-argument-recovery.js'
 import { checkAction } from './action-evidence.js'
-import { independentWorkRefusal, minimalRequest, unattendedMinimalCode } from './independent-work.js'
+import { independentWorkRefusal, unattendedMinimalCode } from './independent-work.js'
 import { currentCatalogTool, missingToolMessage } from './mcp-catalog.js'
 import { minimalShellParameters } from './request-tools.js'
 import { toolAvailability } from './tool-availability.js'
@@ -82,9 +82,7 @@ export function checkModelToolCall(
   const check = recordToolArgumentCheck(s, def, hint, toolUseId)
   if (check.error) return { refusal: { code: 'TOOL_ARGS_INVALID', text: check.error }, events: check.events }
   if (unattendedMinimalCode(s) && isBuiltinBaseTool(def, 'agnes/tools-core')) {
-    const request =
-      call.name === 'shell' ? minimalRequest(s, s.surface(), s.op()?.meta.triggerSeq) : undefined
-    const text = independentWorkRefusal(call.name, call.args, request)
+    const text = independentWorkRefusal(call.name, call.args)
     if (text) return { refusal: { code: 'TOOL_POLICY_INVALID', text }, events: check.events }
   }
   try {
