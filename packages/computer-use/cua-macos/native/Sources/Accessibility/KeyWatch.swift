@@ -77,8 +77,12 @@ public final class KeyWatch {
     var key: String? = nil
     var modifiers: [String]? = nil
 
+    private var identified: Bool {
+      parent > 1 && target > 1 && target != parent && tag > 0
+    }
+
     func heldKey(layout: () throws -> KeyboardLayout = KeyboardLayout.current) throws -> HeldKey {
-      guard hold == KeyWatch.heldLimit, pointer == nil, let key, let modifiers
+      guard identified, launched > 0, hold == KeyWatch.heldLimit, pointer == nil, let key, let modifiers
       else { throw Refusal.forbidden }
       let binding = try HeldKey(key, modifiers, layout: layout())
       try demand(binding.stroke.code == code)
@@ -87,7 +91,7 @@ public final class KeyWatch {
 
     var current: Bool { ProcessRef.started(target) == launched }
     var valid: Bool {
-      guard parent > 1, target > 1, target != parent, tag > 0 else { return false }
+      guard identified else { return false }
       if let pointer {
         return key == nil && modifiers == nil && code == 0 && pointer.valid
           && (pointer.acceptsAtomicHold(hold)

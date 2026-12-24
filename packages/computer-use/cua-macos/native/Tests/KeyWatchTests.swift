@@ -232,6 +232,14 @@ final class KeyWatchTests: XCTestCase {
         hold: KeyWatch.heldLimit, key: name, modifiers: mods
       ).heldKey(layout: { layout }).stroke
     }
+    for (parent, target, launched, tag) in [(11, 11, 1, 13), (1, 12, 1, 13),
+      (11, 1, 1, 13), (11, 12, 0, 13), (11, 12, 1, 0)] {
+      let invalid = KeyWatch.Binding(parent: pid_t(parent), target: pid_t(target),
+        launched: UInt64(launched), tag: Int64(tag), code: CGKeyCode(kVK_LeftArrow),
+        hold: KeyWatch.heldLimit, key: "ArrowLeft", modifiers: [])
+      XCTAssertThrowsError(try invalid.heldKey(layout: { layout }))
+      XCTAssertFalse(invalid.valid)
+    }
     // Only a cross-request hold may delegate key release to another process.
     for key in ["Space", "ArrowLeft"] {
       let code = CGKeyCode(key == "Space" ? kVK_Space : kVK_LeftArrow)

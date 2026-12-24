@@ -32,30 +32,47 @@ struct KeyboardLayout: Equatable {
   }
 
   func commandCode(_ letter: String) throws -> CGKeyCode {
-    try letterCode(letter, command: true, shift: false)
+    try demand(letter.utf8.count == 1 && ("a"..."z").contains(letter))
+    return try stroke(letter, flags: .maskCommand).code
   }
 
-  func letterCode(_ letter: String, command: Bool, shift: Bool) throws -> CGKeyCode {
-    try demand(letter.utf8.count == 1 && ("a"..."z").contains(letter)
-      && data.count >= MemoryLayout<UCKeyboardLayout>.size)
-    let target = (shift ? letter.uppercased() : letter).utf16.first
-    let modifiers = (command ? cmdKey : 0) | (shift ? shiftKey : 0)
+  // Exclude the numeric keypad, function row and control keys. A keypad
+  // digit must not make the ordinary digit ambiguous or replace a dead key.
+  private static let characterCodes: [CGKeyCode] =
+    (0...47).filter { $0 != CGKeyCode(kVK_Return) }
+    + [CGKeyCode(kVK_ANSI_Grave), CGKeyCode(kVK_JIS_Yen), CGKeyCode(kVK_JIS_Underscore)]
+
+  static func stroke(_ key: String, flags: CGEventFlags,
+    translate: (CGKeyCode, CGEventFlags) -> UniChar?
+  ) throws -> KeyStroke {
+    try demand(key.utf8.count == 1)
+    let letter = ("a"..."z").contains(key)
+    let target = (letter && flags.contains(.maskShift) ? key.uppercased() : key).utf16.first!
+    // Command layouts may differ from text. Control bindings use the
+    // underlying character, not a control byte. Prefer an unshifted symbol.
+    let layers: [CGEventFlags] = letter ? [flags.intersection([.maskCommand, .maskShift])] : [[], .maskShift]
+    for layer in layers {
+      let codes = characterCodes.filter { translate($0, layer) == target }
+      guard codes.count <= 1 else { throw Refusal.forbidden }
+      if let code = codes.first { return KeyStroke(code: code, flags: flags.union(layer)) }
+    }
+    throw Refusal.forbidden
+  }
+
+  func stroke(_ key: String, flags: CGEventFlags) throws -> KeyStroke {
+    guard data.count >= MemoryLayout<UCKeyboardLayout>.size else { throw Refusal.unavailable }
     return try data.withUnsafeBytes { bytes in
       let layout = bytes.baseAddress!.assumingMemoryBound(to: UCKeyboardLayout.self)
-      var codes = [CGKeyCode]()
-      for code in UInt16(0)...127 {
+      return try Self.stroke(key, flags: flags) { code, layer in
+        let modifiers = (layer.contains(.maskCommand) ? cmdKey : 0)
+          | (layer.contains(.maskShift) ? shiftKey : 0)
         var dead: UInt32 = 0
         var length = 0
         var output = [UniChar](repeating: 0, count: 4)
-        let status = UCKeyTranslate(
-          layout, code, UInt16(kUCKeyActionDown),
-          UInt32(modifiers >> 8), keyboard, 0, &dead, output.count, &length, &output)
-        if status == noErr && dead == 0 && length == 1 && output[0] == target {
-          codes.append(code)
-        }
+        let status = UCKeyTranslate(layout, code, UInt16(kUCKeyActionDown), UInt32(modifiers >> 8),
+          keyboard, 0, &dead, output.count, &length, &output)
+        return status == noErr && dead == 0 && length == 1 ? output[0] : nil
       }
-      guard codes.count == 1 else { throw Refusal.forbidden }
-      return codes[0]
     }
   }
 }

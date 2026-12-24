@@ -100,3 +100,21 @@ extension Control {
     return text
   }
 }
+
+// Construction only. The selected transport and its receipt must be
+// supplied by the admitted caller. No public or private poster is implied.
+extension DirectedKeyPress where Event == CGEvent {
+  convenience init(_ route: KeyEventRoute) throws {
+    guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
+    let tag = Int64.random(in: 1...Int64.max)
+    try self.init(route) { step in
+      guard let event = CGEvent(keyboardEventSource: source, virtualKey: step.code, keyDown: step.down)
+      else { throw Refusal.unavailable }
+      event.type = step.type
+      event.flags = step.flags
+      event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+      event.setIntegerValueField(.eventSourceUserData, value: tag)
+      return event
+    }
+  }
+}

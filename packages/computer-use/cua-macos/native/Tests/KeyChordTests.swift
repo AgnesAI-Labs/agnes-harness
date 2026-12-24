@@ -3,6 +3,7 @@ import Carbon
 import XCTest
 
 @testable import CUAFeatures
+@testable import MacPrivateAPI
 
 final class KeyChordTests: XCTestCase {
   private func layout(_ id: String = "US") throws -> KeyboardLayout {
@@ -13,6 +14,15 @@ final class KeyChordTests: XCTestCase {
     return KeyboardLayout(
       id: id, data: Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data,
       keyboard: 40)
+  }
+
+  func testPhysicalCodesDoNotAssumeUSOrRequireATranslatorForFixedKeys() throws {
+    func unknown() throws -> KeyboardLayout { throw Refusal.unavailable }
+    let arrow = try KeyChord("ArrowLeft", ["shift"]).resolve(unknown())
+    XCTAssertEqual(arrow, KeyStroke(code: CGKeyCode(kVK_LeftArrow), flags: [.maskShift, .maskNumericPad]))
+    for key in ["n", "1", "0", "-", "/", ";", "[", ".", "`"] {
+      XCTAssertThrowsError(try KeyChord(key, []).resolve(unknown()), key)
+    }
   }
 
   func testNamedKeysAndFunctionRowHaveDistinctPhysicalCodes() throws {
@@ -321,5 +331,210 @@ final class KeyChordTests: XCTestCase {
     let page = KeyEffect.scroll("PageUp", old)
     XCTAssertFalse(page.matches(before: value, after: value, selection: caret, visible: old))
     XCTAssertFalse(page.matches(before: value, after: value, selection: caret, visible: nil))
+  }
+}
+
+extension KeyChordTests {
+  func testLayoutTranslatesCharactersOnlyOnTheRequiredLayer() throws {
+    let digit = CGKeyCode(kVK_ANSI_1)
+    let us = try KeyboardLayout.stroke("1", flags: []) { code, flags in
+      code == digit && flags.isEmpty ? 49 : nil
+    }
+    let shifted = try KeyboardLayout.stroke("1", flags: []) { code, flags in
+      code == digit && flags == .maskShift ? 49 : nil
+    }
+    XCTAssertEqual(us, KeyStroke(code: digit, flags: []))
+    XCTAssertEqual(shifted, KeyStroke(code: digit, flags: .maskShift))
+    let command = try KeyboardLayout.stroke("a", flags: .maskCommand) { code, flags in
+      code == CGKeyCode(flags == .maskCommand ? kVK_ANSI_Q : kVK_ANSI_A) ? 97 : nil
+    }
+    XCTAssertEqual(command, KeyStroke(code: CGKeyCode(kVK_ANSI_Q), flags: .maskCommand))
+    XCTAssertThrowsError(try KeyboardLayout.stroke("/", flags: []) { _, _ in nil })
+    XCTAssertThrowsError(try KeyboardLayout.stroke("/", flags: []) { _, _ in 47 })
+    XCTAssertThrowsError(try KeyboardLayout.stroke("1", flags: []) { code, _ in
+      code == CGKeyCode(kVK_ANSI_Keypad1) ? 49 : nil
+    })
+  }
+
+  private func route(_ form: KeyEventRoute.Form = .sequence, window: String? = "original",
+    held: [String] = [], modifiers: [String] = ["alt", "shift"], key: String = "ArrowLeft",
+    post: Bool = true, verified: Bool = true, safe: Bool = true, publicOnly: Bool = false,
+    sample: Bool = false, disabled: Bool = false, proof: Bool = true,
+    layout: KeyboardLayout? = nil, launched: UInt64 = 9, otherReceiver: Bool = false
+  ) throws -> KeyEventRoute {
+    let host = PrivateAPIHost(build: "offline", arch: "arm64", wordSize: 8)
+    let availability = PrivateAvailability(host: host, symbols: publicOnly ? [] : [.postPID],
+      disabled: disabled ? [.privatePID] : [])
+    let acceptance = PrivateAcceptance(host: host, mechanisms: [.privatePID, .publicPID],
+      receipts: [.process(.skyLight), .process(.coreGraphics)])
+    return try KeyEventRoute(target: .init(pid: 42, launched: launched, window: window),
+      chord: KeyChord(key, modifiers), held: held, layout: layout, form: form,
+      availability: availability, acceptance: proof ? acceptance : nil, postAllowed: post,
+      isolatedOwnedSample: sample, inputSourceSafe: safe, verifiedReceiver: { route in
+        guard verified else { return nil }
+        return otherReceiver ? .init(pid: 42, launched: launched, window: "sibling") : route.target
+      })
+  }
+
+  func testDirectedRouteRequiresIndependentKeyboardEvidenceAndNeverDowngrades() throws {
+    XCTAssertEqual(try route().delivery, .skyLight)
+    XCTAssertEqual(try route(publicOnly: true, sample: true).delivery, .coreGraphics)
+    XCTAssertThrowsError(try route(publicOnly: true))
+    XCTAssertThrowsError(try route(sample: true, disabled: true))
+    XCTAssertThrowsError(try route(post: false))
+    XCTAssertThrowsError(try route(proof: false))
+    XCTAssertThrowsError(try route(verified: false))
+    XCTAssertThrowsError(try route(safe: false))
+    XCTAssertThrowsError(try route(window: nil))
+    XCTAssertThrowsError(try route(window: ""))
+    XCTAssertThrowsError(try route(launched: 0))
+    XCTAssertThrowsError(try route(otherReceiver: true))
+    XCTAssertThrowsError(try route(held: ["shift"]))
+    XCTAssertThrowsError(try route(held: ["meta"], modifiers: [], key: "v"))
+    XCTAssertThrowsError(try route(held: ["ArrowLeft"], modifiers: []))
+    XCTAssertThrowsError(try route(window: nil, modifiers: ["meta"], key: "n"))
+    let layout = KeyboardLayout(id: "fixture", data: Data(), keyboard: 40)
+    let app = try route(.flags, window: nil, modifiers: ["meta"], key: "n", layout: layout)
+    XCTAssertNil(app.target.window)
+    XCTAssertThrowsError(try DirectedKeyPress(app, make: { $0 }))
+    XCTAssertThrowsError(try route(.flags, window: nil, modifiers: ["meta"], key: "n",
+      verified: false, layout: layout))
+  }
+
+  func testDirectedPressPreparesEveryReleaseAndRestoresOnlyItsOwnFlags() throws {
+    typealias Step = DirectedKeyPress<KeyEventStep>
+    let left = CGKeyCode(kVK_LeftArrow)
+    let shift = CGKeyCode(kVK_Shift)
+    let alt = CGKeyCode(kVK_Option)
+    let all: CGEventFlags = [.maskAlternate, .maskShift, .maskNumericPad]
+    let sequence = try route()
+    XCTAssertThrowsError(try Step(sequence) { step in
+      if step.code == left && !step.down { throw Refusal.unavailable }
+      return step
+    })
+    for (binding, codes, flags) in [
+      (sequence, [alt, shift, left, left, shift, alt],
+        [CGEventFlags.maskAlternate, [.maskAlternate, .maskShift], all, all, .maskAlternate, []]),
+      (try route(.flags), [left, left], [all, all]),
+      (try route(held: ["alt"], modifiers: ["shift"]), [shift, left, left, shift],
+        [[.maskAlternate, .maskShift], all, all, .maskAlternate]),
+    ] {
+      var prepared = [KeyEventStep]()
+      let press = try Step(binding) { prepared.append($0); return $0 }
+      var sent = [KeyEventStep]()
+      let result = press.run(check: { binding }, pause: {}, canRelease: { _, _ in true }, send: { route, event in
+        XCTAssertEqual(route, binding)
+        XCTAssertTrue(prepared.contains(event))
+        XCTAssertEqual(prepared.count, codes.count)
+        sent.append(event)
+        return true
+      })
+      XCTAssertEqual(result, .completed)
+      XCTAssertEqual(sent.map(\.code), codes)
+      XCTAssertEqual(sent.map(\.flags), flags)
+      XCTAssertEqual(sent.map(\.down), codes.indices.map { $0 < codes.count / 2 })
+      XCTAssertEqual(sent.map(\.type), codes.indices.map { i in
+        codes[i] == left ? (i < codes.count / 2 ? .keyDown : .keyUp) : .flagsChanged
+      })
+      XCTAssertEqual(press.run(check: { binding }, pause: {},
+        canRelease: { _, _ in true }, send: { _, _ in XCTFail(); return true }), .refused)
+    }
+  }
+
+  func testDirectedInterruptionNeverReplaysOrReleasesAnUnpressedKey() throws {
+    let original = try route()
+    let alt = CGKeyCode(kVK_Option), shift = CGKeyCode(kVK_Shift), left = CGKeyCode(kVK_LeftArrow)
+    let keys = [alt, shift, left]
+    for cut in 0...6 {
+      var sent = [KeyEventStep]()
+      let press = try DirectedKeyPress(original, make: { $0 })
+      let result = press.run(check: {
+        if sent.count >= cut { throw CancellationError() }
+        return original
+      }, pause: {}, canRelease: { _, _ in true }, send: { route, step in
+        XCTAssertEqual(route.target, original.target)
+        sent.append(step)
+        return true
+      })
+      XCTAssertEqual(result, cut == 0 ? .refused : .interrupted)
+      let own = Array(keys.prefix(cut))
+      XCTAssertEqual(sent.filter(\.down).map(\.code), own)
+      XCTAssertEqual(sent.filter { !$0.down }.map(\.code), own.reversed())
+    }
+    for changed in [try route(window: "other"), try route(launched: 10), try route(.flags),
+      try route(publicOnly: true, sample: true), try route(layout: .init(id: "changed", data: Data(), keyboard: 0))] {
+      let press = try DirectedKeyPress(original, make: { $0 })
+      var sent = [KeyEventStep]()
+      let result = press.run(check: { sent.isEmpty ? original : changed }, pause: {},
+        canRelease: { _, _ in true }, send: { route, step in
+          XCTAssertEqual(route, original)
+          sent.append(step)
+          return true
+        })
+      XCTAssertEqual(result, .interrupted)
+      XCTAssertEqual(sent.map(\.code), [alt, alt])
+    }
+    for lostUp in [false, true] {
+      let press = try DirectedKeyPress(original, make: { $0 })
+      var sent = [KeyEventStep]()
+      let result = press.run(check: { original }, pause: {}, canRelease: { _, _ in true }, send: { _, event in
+        sent.append(event)
+        return event.code != shift || event.down == lostUp
+      })
+      XCTAssertEqual(result, lostUp ? .isolated : .interrupted)
+      XCTAssertEqual(sent.map(\.code), lostUp ? [alt, shift, left, left, shift, alt] : [alt, shift, shift, alt])
+    }
+  }
+}
+
+extension KeyChordTests {
+  func testDirectedGuardianKeepsTheWholeChordUnderOneMarker() throws {
+    for reason in ["revoke", "unsafe", "noEffect", "verified", "borrowed", "missingWindow"] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("stage4-A034-" + ref())
+      let login = try LoginLock(path: url.path)
+      defer { try? FileManager.default.removeItem(at: url) }
+      let windows = WindowActivity()
+      if reason != "missingWindow" {
+        windows.publish(["original": .init(pid: 42, id: 81)])
+        try windows.select("original")
+      }
+      let fence = SessionFence(windowActivity: windows)
+      try fence.protectKeys(login.marker)
+      let owner = KeyGuardian.Owner(lease: "lease", action: "press", epoch: 1)
+      try fence.open(owner.lease, owner.epoch)
+      let binding = try reason == "borrowed" ? route(held: ["alt"], modifiers: ["shift"]) : route()
+      let press = try DirectedKeyPress(binding, make: { $0 })
+      var sent = [KeyEventStep]()
+      let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
+        press.perform(in: fence, owner: owner, activity: 0, check: { binding }, pause: {},
+          canRelease: { target, code in
+            XCTAssertEqual(target, binding.target)
+            return reason != "unsafe" || code != CGKeyCode(kVK_Shift)
+          }, send: { _, event in
+            XCTAssertNil(try? login.marker.snapshot())
+            sent.append(event)
+            if reason == "revoke" && sent.count == 2 { _ = try? fence.stop("lease", epoch: 2) }
+            return true
+          }, verifyEffect: { reason == "verified" })
+      }
+      if reason == "borrowed" || reason == "missingWindow" {
+        XCTAssertEqual(result, .refused)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+        continue
+      }
+      XCTAssertEqual(sent.filter(\.down).count, reason == "revoke" ? 2 : 3)
+      XCTAssertEqual(sent.last?.code, CGKeyCode(kVK_Option))
+      XCTAssertEqual(sent.last?.down, false)
+      if reason == "unsafe" {
+        XCTAssertEqual(result, .isolated)
+        XCTAssertTrue(fence.keys.blocked)
+        XCTAssertThrowsError(try login.marker.snapshot())
+        XCTAssertFalse(sent.contains { !$0.down && $0.code == CGKeyCode(kVK_Shift) })
+      } else {
+        XCTAssertEqual(result, reason == "verified" ? .completed : .interrupted)
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+      }
+    }
   }
 }
