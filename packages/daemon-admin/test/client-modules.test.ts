@@ -31,6 +31,30 @@ import { createPackageAdminService, type PackageActivationObservation } from '..
 import { FilePackageOperationStore } from '../src/packages/operations.js'
 import { previewRole, roleDigest } from '../src/packages/role-selection.js'
 
+// Keep the abortable promise timer on the same fake clock as the asset reads.
+vi.mock('node:timers/promises', async (original) => {
+  const timers = await original<typeof import('node:timers/promises')>()
+  return {
+    ...timers,
+    setTimeout: (ms: number, value: unknown, options?: { signal?: AbortSignal }) => {
+      if (!vi.isFakeTimers()) return timers.setTimeout(ms, value, options)
+      const signal = options?.signal
+      if (signal?.aborted) return Promise.reject(signal.reason)
+      return new Promise((resolve, reject) => {
+        const abort = () => {
+          clearTimeout(timer)
+          reject(signal?.reason)
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', abort)
+          resolve(value)
+        }, ms)
+        signal?.addEventListener('abort', abort, { once: true })
+      })
+    },
+  }
+})
+
 const installedAt = '2026-11-26T00:00:00.000Z'
 
 const roots: string[] = []
@@ -1641,6 +1665,7 @@ describe('client module immutable snapshots', () => {
       inventory: inventory(row),
       refreshInventory: async () => inventory(row),
     }
+    const publish = () => registry.list({ ...base, actual: async () => active })
 
     try {
       expect((await registry.list({ ...base, actual: async () => undefined })).statuses[0]).toMatchObject({
@@ -1652,17 +1677,33 @@ describe('client module immutable snapshots', () => {
           state: 'pending-activation',
         },
       )
-      const ready = await registry.list({ ...base, actual: async () => active })
+      const ready = await publish()
       expect(ready.statuses[0]).toMatchObject({ state: 'ready', backendRevision: row.entry.integrity })
       const module = ready.modules[0]
       expect(module?.extIds).toEqual(['acme/panel'])
       const styleUrl = module?.styleUrls[0]
       if (!module || !styleUrl) throw new Error('missing published entry or stylesheet')
 
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const paths = [module.entryUrl, styleUrl]
       const readPublishedAssets = (
         observations: Pick<Parameters<typeof registry.read>[0], 'actual' | 'refreshInventory'>,
       ) => Promise.all(paths.map((path) => registry.read({ ...base, ...observations, path })))
+      const advanceUntil = async <T>(pending: Promise<T>) => {
+        let settled = false
+        const markSettled = () => {
+          settled = true
+        }
+        void pending.then(markSettled, markSettled)
+        await vi.waitUntil(
+          () => {
+            if (!settled) vi.advanceTimersToNextTimer()
+            return settled
+          },
+          { interval: 5, timeout: 5_000 },
+        )
+        return pending
+      }
       const served = [
         { found: true, base64: Buffer.from('export const value = "v1"\n').toString('base64') },
         { found: true, base64: Buffer.from('.panel { color: red }\n').toString('base64') },
@@ -1677,7 +1718,7 @@ describe('client module immutable snapshots', () => {
         const transition = sawStarting.promise.then(() => {
           startupObserved = true
         })
-        const results = await readPublishedAssets({
+        const reads = readPublishedAssets({
           refreshInventory: async () => (startupObserved ? nextInventory : base.inventory),
           actual: async () => {
             if (startupObserved) return next
@@ -1687,6 +1728,7 @@ describe('client module immutable snapshots', () => {
             return starting
           },
         })
+        const results = await advanceUntil(reads)
         expect(startupObserved).toBe(true)
         return results
       }
@@ -1697,44 +1739,92 @@ describe('client module immutable snapshots', () => {
       const installCommitted = { ...base.inventory, hash: 'install-committed' }
       const startupRecorded = { ...base.inventory, hash: 'startup-recorded' }
       const installSettled = { ...base.inventory, hash: 'install-settled' }
-      let currentInventory = base.inventory
-      let publishedInventoryChecked = false
-      const installReads = await readPublishedAssets({
-        refreshInventory: async () => {
-          if (currentInventory === base.inventory) publishedInventoryChecked = true
-          return currentInventory
-        },
-        actual: async () => {
-          if (currentInventory === base.inventory && publishedInventoryChecked) {
-            // Confirm the published revision, then commit the install before delivery.
-            currentInventory = installCommitted
-          } else if (currentInventory === installCommitted) {
-            currentInventory = startupRecorded
-            return starting
-          } else if (currentInventory === startupRecorded) {
-            // The backend is still starting when the last inventory update lands.
-            currentInventory = installSettled
-            return starting
-          }
-          return active
-        },
-      })
+      const recovered = { ...active, actualVersion: row.entry.version }
+      const readAcrossInstall = ({
+        inventoryOnRecovery = installSettled,
+        observeRecovery = async () => recovered,
+      } = {}) => {
+        let currentInventory = base.inventory
+        let restartRequested = false
+        const startupPhases = [
+          'restart-requested',
+          'worker-spawning',
+          'plugin-loading',
+          'service-registering',
+        ]
+        const reads = readPublishedAssets({
+          refreshInventory: async (purpose) => {
+            if (purpose === 'asset-delivery') return currentInventory
+            if (currentInventory === base.inventory) {
+              // Commit another package's install while the published revision is still running.
+              currentInventory = installCommitted
+            } else if (currentInventory === installCommitted) {
+              restartRequested = true
+            }
+            return currentInventory
+          },
+          actual: async () => {
+            if (!restartRequested) return active
+            const phase = startupPhases.shift()
+            if (!phase) {
+              currentInventory = inventoryOnRecovery
+              return observeRecovery()
+            }
+            if (phase === 'restart-requested') currentInventory = startupRecorded
+            if (phase === 'service-registering') currentInventory = installSettled
+            return { ...starting, actualReason: phase }
+          },
+        })
+        return { reads, currentInventory: () => currentInventory }
+      }
+
+      const install = readAcrossInstall()
+      const installReads = await advanceUntil(install.reads)
       expect
-        .soft(installReads, 'published assets survive install and successive startup updates')
+        .soft(installReads, 'published assets arrive after the same revision finishes starting')
         .toEqual(served)
-      expect.soft(currentInventory, 'installation settles during the asset reads').toBe(installSettled)
+      expect
+        .soft(install.currentInventory(), 'installation settles during the asset reads')
+        .toBe(installSettled)
 
       const refused = [{ found: false }, { found: false }]
       expect(await readDuringStartup(starting), 'backend stays starting').toEqual(refused)
       expect(await readDuringStartup({ actual: 'not-running' }), 'backend stopped').toEqual(refused)
       expect(await readDuringStartup(otherRevision), 'backend changed revision').toEqual(refused)
       const revoked = installed({ directory: files.packageDirectory, backend: true, trusted: false })
-      expect(
-        await readDuringStartup(active, { ...inventory(revoked), hash: 'trust-revoked' }),
-        'package trust revoked',
-      ).toEqual(refused)
+      const revokedInventory = { ...inventory(revoked), hash: 'trust-revoked' }
+      expect(await readDuringStartup(active, revokedInventory), 'package trust revoked').toEqual(refused)
+
+      await publish()
+      const revocation = readAcrossInstall({ inventoryOnRecovery: revokedInventory })
+      expect(await advanceUntil(revocation.reads), 'trust revoked at same-version recovery').toEqual(refused)
+      expect(revocation.currentInventory()).toBe(revokedInventory)
+
+      await publish()
+      const observingRecovery = deferred()
+      const releaseRecovery = deferred()
+      try {
+        const closing = readAcrossInstall({
+          observeRecovery: async () => {
+            observingRecovery.resolve()
+            await releaseRecovery.promise
+            return recovered
+          },
+        })
+        const progress = Promise.race([observingRecovery.promise.then(() => 'observing'), closing.reads])
+        expect(await advanceUntil(progress), 'the original reads are waiting for recovery').toBe('observing')
+        registry.close()
+        // Keep the observation blocked and the fake clock stopped while checking the original reads.
+        expect(
+          await Promise.race([closing.reads, new Promise<void>((resolve) => setImmediate(resolve))]),
+          'closing refuses the original reads while recovery is still pending',
+        ).toEqual(refused)
+      } finally {
+        releaseRecovery.resolve()
+      }
     } finally {
       registry.close()
+      vi.useRealTimers()
     }
   })
 

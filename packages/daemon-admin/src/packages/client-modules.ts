@@ -38,7 +38,6 @@ import {
   authoritySet,
   checkAuthority,
   clientAssetRowVisible,
-  createAssetReadRetries,
   createPublishedAssetReads,
   filterClientRoster as filterRoster,
   isAdditiveAssetPath,
@@ -46,7 +45,7 @@ import {
   type ObservationStatus,
   observationAllows,
   type PendingRead,
-  type PublishedDocumentReadState,
+  type PublishedDocumentRead,
   type PublishedSnapshotRows,
   publishedDocumentReadState,
   type ReadAuthority,
@@ -54,6 +53,7 @@ import {
   type RowAssets,
   readAssetBatch,
   requestedPublishedPaths,
+  retryAssetReadBatch,
   assetRoute as route,
   runtimeObservation,
   type SelectedAsset,
@@ -196,7 +196,7 @@ type Reconciled = {
   resourcesChanged: boolean
   /** How the runtime looked when the assets were selected; `runtime-changed` withholds every asset. */
   freshness: ObservationStatus
-  documentReads: ReadonlyMap<string, PublishedDocumentReadState>
+  documentReads: ReadonlyMap<string, PublishedDocumentRead>
   authorities: ReadonlySet<ReadAuthority>
   checkCurrent(
     authorities: ReadonlySet<ReadAuthority>,
@@ -373,6 +373,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
   const additiveSuspended = new Set<string>()
   const queuedReads = new Map<string, ReadBatch>()
   const pendingReads = new Set<PendingRead>()
+  const readLifetime = new AbortController()
   let closed = false
   const { tails, serialize, list, clearLists } = createClientModuleQueue(() => closed)
   const inputs = new Map<string, Parameters<ClientModuleRegistry['list']>[0]>()
@@ -480,7 +481,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     let resourceFailure = false
     const packages: Record<string, PackageState> = {}
     const publishedRows = new Map<string, PublishedSnapshotRows>()
-    const documentReads = new Map<string, PublishedDocumentReadState>()
+    const documentReads = new Map<string, PublishedDocumentRead>()
     const artifacts = input.archive
       ? { desired: input.archive.artifact, lastGood: input.archive.artifact }
       : options.runtimeArtifacts?.(input.profile)
@@ -787,8 +788,14 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
         if (documentState && published && documentPaths) {
           const paths = requestedPublishedPaths(documentPaths, published, item, tree, rendererEntries)
           const selection = paths.length ? options.composition?.(input.profile) : undefined
+          const document = {
+            state: documentState,
+            packageId: row.id,
+            revision: selectedRevision,
+            version: tree.version,
+          }
           if (clientAssetRowVisible(selection, item.rowId, item.moduleName, row.id, item.client.slots))
-            for (const path of paths) documentReads.set(path, documentState)
+            for (const path of paths) documentReads.set(path, document)
         }
         if (needsRunning && !observation?.actualIntegrity) {
           statuses.push({ ...baseStatus, state: 'blocked', reason: 'backend-revision-unavailable' })
@@ -1234,7 +1241,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
       async (input) => {
         const startupRetry = input.purpose === 'document' && startupPaths.has(input.path)
         const documentState =
-          input.purpose === 'document' ? prepared.documentReads.get(input.path) : undefined
+          input.purpose === 'document' ? prepared.documentReads.get(input.path)?.state : undefined
         // A startup retry requires a still-current publication as well as fresh admission below.
         if (startupRetry && documentState !== 'ready') return
         const root = options.snapshotDirectory(input.profile, input.profileDirectory)
@@ -1278,54 +1285,53 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     const reads = [read]
     void serialize(profile, async () => {
       if (queuedReads.get(profile)?.reads === reads) queuedReads.delete(profile)
-      try {
-        await pruneGenerationAssets(input)
+      await pruneGenerationAssets(input)
+      if (closed) return
+      inputs.set(profile, input)
+      const published = await publishedReads.batch(input, reads)
+      if (closed) return
+      let selected = input
+      let remaining = reads
+      if (published) {
+        await readAssetBatch(reads, published.select, published.checkCurrent, delivery)
         if (closed) return
-        inputs.set(profile, input)
-        const published = await publishedReads.batch(input, reads)
-        if (closed) return
-        let selected = input
-        let remaining = reads
-        if (published) {
-          await readAssetBatch(reads, published.select, published.checkCurrent, delivery)
-          if (closed) return
-          const failure = published.failure()
-          if (!failure) return
-          if (failure.kind === 'terminal') {
-            emitResourceFailure(input)
-            return
-          }
-          remaining = reads.filter(
-            (member) => pendingReads.has(member) && failure.paths.has(member.input.path),
-          )
-          if (!remaining.length) return
-          selected = { ...input, inventory: failure.inventory }
-          inputs.set(profile, selected)
+        const failure = published.failure()
+        if (!failure) return
+        if (failure.kind === 'terminal') {
+          emitResourceFailure(input)
+          return
         }
-        const retries = createAssetReadRetries(pendingReads, settleRead)
-        while (remaining.length && !closed) {
-          const documentPaths = new Set<string>()
-          for (const { input } of remaining)
-            if (!input.archive && input.purpose === 'document' && !isAdditiveAssetPath(input.path))
-              documentPaths.add(input.path)
+        remaining = reads.filter((member) => pendingReads.has(member) && failure.paths.has(member.input.path))
+        if (!remaining.length) return
+        selected = { ...input, inventory: failure.inventory }
+        inputs.set(profile, selected)
+      }
+      return retryAssetReadBatch(remaining, pendingReads, settleRead, readLifetime.signal, {
+        actual: (id) => selected.actual(id),
+        prepare: async (batch, documentPaths, startupPaths, canRetryRuntime) => {
           const prepared = await reconcile(selected, documentPaths)
           if (closed) return
           let moved = prepared.freshness === 'runtime-changed'
-          if (!moved || !retries.canRetryRuntime()) {
+          if (!moved || !canRetryRuntime) {
             recordRoster(selected, prepared.roster, prepared.resourcesChanged)
-            moved =
-              (await readBatch(remaining, prepared, retries.startupPaths)) === 'runtime-changed' || moved
+            moved = (await readBatch(batch, prepared, startupPaths)) === 'runtime-changed' || moved
           }
+          return { documents: prepared.documentReads, moved }
+        },
+        refresh: async () => {
+          const inventory = await selected.refreshInventory('asset-delivery')
           if (closed) return
-          remaining = retries.next(remaining, prepared.documentReads, moved)
-          if (!remaining.length) return
-          selected = { ...selected, inventory: await selected.refreshInventory('asset-delivery') }
+          selected = { ...selected, inventory }
           inputs.set(profile, selected)
-        }
-      } finally {
+        },
+        serialize: (task) => serialize(profile, task),
+      })
+    })
+      .then((resume) => resume?.())
+      .finally(() => {
         for (const member of reads) settleRead(member)
-      }
-    }).catch(() => undefined)
+      })
+      .catch(() => undefined)
     // Only callers adjacent at the profile's queue tail may share this preparation.
     if (!input.archive) queuedReads.set(profile, { input, reads, tail: tails.get(profile) })
   }
@@ -1453,6 +1459,7 @@ export function createClientModuleRegistry(options: ClientModuleRegistryOptions)
     },
     close() {
       closed = true
+      readLifetime.abort()
       clearLists()
       for (const read of pendingReads) settleRead(read)
       generations.close()

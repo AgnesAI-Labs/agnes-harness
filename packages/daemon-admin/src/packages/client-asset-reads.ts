@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { compositionModuleAllowed } from '@agnes/host'
 import {
   CLIENT_RESOURCE_MAX_FILE_BYTES,
@@ -33,7 +34,13 @@ import type { PackageActivationObservation } from './handler.js'
 type ReadContext = Parameters<ClientModuleRegistry['list']>[0]
 export type ReadInput = ReadContext & Pick<ClientModuleReadParams, 'path' | 'purpose'>
 export type PendingRead = { input: ReadInput; resolve(result: ClientModuleReadResult): void }
-export type PublishedDocumentReadState = 'starting' | 'ready'
+type PublishedDocumentReadState = 'starting' | 'ready'
+export type PublishedDocumentRead = {
+  state: PublishedDocumentReadState
+  packageId: string
+  revision: string
+  version: string
+}
 export type ReadAuthority = 'approved-presentation' | 'approved-additive'
 type AuthorityStatus = 'current' | 'changed' | 'unavailable'
 export type ObservationStatus = 'runtime-changed' | Readonly<Partial<Record<ReadAuthority, AuthorityStatus>>>
@@ -128,40 +135,122 @@ export function publishedDocumentReadState(
   if (observation.actual === 'running' && observation.actualIntegrity === revision) return 'ready'
 }
 
-export function createAssetReadRetries(
+export function retryAssetReadBatch(
+  reads: PendingRead[],
   pending: ReadonlySet<PendingRead>,
   settle: (read: PendingRead) => void,
-) {
+  lifetime: AbortSignal,
+  retry: {
+    actual: ReadContext['actual']
+    prepare(
+      reads: readonly PendingRead[],
+      documentPaths: ReadonlySet<string>,
+      startupPaths: ReadonlySet<string>,
+      canRetryRuntime: boolean,
+    ): Promise<{ documents: ReadonlyMap<string, PublishedDocumentRead>; moved: boolean } | undefined>
+    refresh(): Promise<void>
+    serialize<T>(task: () => Promise<T>): Promise<T>
+  },
+): Promise<(() => Promise<void>) | undefined> {
   const startupPaths = new Set<string>()
   let runtimeRetries = 2
   let startupRetries = 2
-  return {
-    startupPaths,
-    canRetryRuntime: () => runtimeRetries > 0,
-    next(
-      reads: readonly PendingRead[],
-      documents: ReadonlyMap<string, PublishedDocumentReadState>,
-      moved: boolean,
-    ): PendingRead[] {
+  const prepare = (batch: readonly PendingRead[]) => {
+    const documentPaths = new Set<string>()
+    for (const { input } of batch)
+      if (!input.archive && input.purpose === 'document' && !isAdditiveAssetPath(input.path))
+        documentPaths.add(input.path)
+    return retry.prepare(batch, documentPaths, startupPaths, runtimeRetries > 0)
+  }
+  const run = async (refresh: boolean): Promise<(() => Promise<void>) | undefined> => {
+    while (reads.length && !lifetime.aborted) {
+      if (refresh) await retry.refresh()
+      if (lifetime.aborted) return
+      const prepared = await prepare(reads)
+      if (!prepared || lifetime.aborted) return
+      const { documents, moved } = prepared
       // Use the runtime budget first when freshness moved. Only startup paths can spend the other budget.
       const retryRuntime = moved && runtimeRetries > 0
-      const remaining = reads.filter((read) => {
+      const waiting = new Map<string, PublishedDocumentRead>()
+      reads = reads.filter((read) => {
         if (!pending.has(read)) return false
         const { path, purpose } = read.input
-        const state = purpose === 'document' ? documents.get(path) : undefined
-        if (state === 'starting') startupPaths.add(path)
+        const document = purpose === 'document' ? documents.get(path) : undefined
+        if (document?.state === 'starting') {
+          startupPaths.add(path)
+          if (!retryRuntime && startupRetries === 1) waiting.set(document.packageId, document)
+        }
         // A delivery race may still interrupt the first ready observation after startup.
-        const retryStartup = state === 'starting' || (moved && state === 'ready' && startupPaths.has(path))
+        const retryStartup =
+          document?.state === 'starting' || (moved && document?.state === 'ready' && startupPaths.has(path))
         if (retryRuntime || (startupRetries > 0 && retryStartup)) return true
         settle(read)
         return false
       })
-      if (remaining.length) {
-        if (retryRuntime) runtimeRetries--
-        else startupRetries--
+      if (!reads.length) return
+      if (retryRuntime) runtimeRetries--
+      else startupRetries--
+      if (waiting.size) {
+        // Yield the profile queue during polling. The last startup recheck starts from fresh inventory.
+        return async () => {
+          const ready = await waitForAssetStartup(waiting, retry.actual, lifetime)
+          if (lifetime.aborted) return
+          reads = reads.filter((read) => {
+            if (!pending.has(read)) return false
+            const { path, purpose } = read.input
+            const document = purpose === 'document' ? documents.get(path) : undefined
+            if (
+              document?.state !== 'starting' ||
+              !waiting.has(document.packageId) ||
+              ready.has(document.packageId)
+            )
+              return true
+            settle(read)
+            return false
+          })
+          if (!reads.length) return
+          const resume = await retry.serialize(() => run(true))
+          await resume?.()
+        }
       }
-      return remaining
-    },
+      refresh = true
+    }
+  }
+  return run(false)
+}
+
+async function waitForAssetStartup(
+  targets: ReadonlyMap<string, PublishedDocumentRead>,
+  actual: ReadContext['actual'],
+  lifetime: AbortSignal,
+): Promise<ReadonlySet<string>> {
+  const stop = new AbortController()
+  const signal = AbortSignal.any([lifetime, stop.signal])
+  const ready = new Set<string>()
+  const budget = 1000
+  const expiresAt = performance.now() + budget
+  const expired = () => signal.aborted || performance.now() >= expiresAt
+  const deadline = delay(budget, undefined, { signal }).catch(() => undefined)
+  const probes = [...targets.values()].map(async ({ packageId, revision, version }) => {
+    try {
+      for (const ms of [25, 50, 100, 200, 250, 350]) {
+        await delay(ms, undefined, { signal })
+        if (expired()) return
+        const observation = await actual(packageId)
+        if (expired()) return
+        const state = publishedDocumentReadState(observation, revision, version)
+        if (state === 'ready') ready.add(packageId)
+        if (state !== 'starting') return
+      }
+    } catch {
+      // This package has no ready observation for the final recheck.
+    }
+  })
+  try {
+    await Promise.race([deadline, Promise.all(probes)])
+    return ready
+  } finally {
+    stop.abort()
   }
 }
 
@@ -257,7 +346,8 @@ export function sameActivation(
   return (
     left?.actual === right?.actual &&
     left?.actualIntegrity === right?.actualIntegrity &&
-    left?.actualVersion === right?.actualVersion
+    left?.actualVersion === right?.actualVersion &&
+    Boolean(left?.cleanupPending) === Boolean(right?.cleanupPending)
   )
 }
 
