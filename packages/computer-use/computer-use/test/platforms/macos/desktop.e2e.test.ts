@@ -7,11 +7,11 @@ import { createProvider, macControlStamp, macDevelopmentDial } from '@agnes/cua-
 import { syntheticCall, syntheticDesktop } from '@agnes/cua-testkit'
 import type { JsonValue } from '@agnes/protocol'
 import { expect, it } from 'vitest'
-import { verifyDebug } from '../../cua-macos/scripts/artifact.mjs'
-import { createToolDefinition } from '../src/plugin.js'
-import { createDesktopGrants } from '../src/runtime/index.js'
-import { macArchitecture, macInstaller } from '../src/runtime/mac-install.js'
-import { metadata, setup } from './fixtures/desktop.js'
+import { verifyDebug } from '../../../../cua-macos/scripts/artifact.mjs'
+import { createToolDefinition } from '../../../src/plugin.js'
+import { createDesktopGrants } from '../../../src/runtime/index.js'
+import { macArchitecture, macInstaller } from '../../../src/runtime/mac-install.js'
+import { metadata, setup } from '../../fixtures/desktop.js'
 
 it.skipIf(process.env.AGH_CUA_MACOS_LIVE !== '1')(
   '26M signs one approved write, denies a second and fences two sessions across disable and revocation',

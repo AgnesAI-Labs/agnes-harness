@@ -72,8 +72,8 @@ try {
   const paths = {
     '--26m': [
       'packages/cli/test/mac-native-chat.e2e.test.ts',
-      'packages/computer-use/computer-use/test/mac-desktop.e2e.test.ts',
-      'packages/computer-use/computer-use/test/mac-summary.e2e.test.ts',
+      'packages/computer-use/computer-use/test/platforms/macos/desktop.e2e.test.ts',
+      'packages/computer-use/computer-use/test/platforms/macos/summary.e2e.test.ts',
       '--retry=0',
     ],
     '--document': [document, '-t', 'creates one isolated document'],
@@ -82,7 +82,7 @@ try {
       client,
       document,
       'packages/computer-use/cua-macos/test/desktop.e2e.test.ts',
-      'packages/computer-use/computer-use/test/mac-desktop.e2e.test.ts',
+      'packages/computer-use/computer-use/test/platforms/macos/desktop.e2e.test.ts',
     ],
     full: [
       'packages/computer-use/cua-macos/test/',

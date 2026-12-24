@@ -3,10 +3,10 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { verifyDebug } from '../../cua-macos/scripts/artifact.mjs'
-import { macNativeAction } from '../src/runtime/mac.js'
-import { macInstaller } from '../src/runtime/mac-install.js'
-import { setup } from './fixtures/desktop.js'
+import { verifyDebug } from '../../../../cua-macos/scripts/artifact.mjs'
+import { macNativeAction } from '../../../src/runtime/mac.js'
+import { macInstaller } from '../../../src/runtime/mac-install.js'
+import { setup } from '../../fixtures/desktop.js'
 
 // Only substitute the installation root. Keep the real uid, signed binary, locks,
 // permission probes and admission path. Never install into the login user's home.

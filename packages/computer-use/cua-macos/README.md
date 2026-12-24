@@ -285,7 +285,7 @@ Desktop 和 CLI 的配对聊天共用同一套工具。Host 按模型的图像�
 构建调试版后，可在仓库根目录单独运行下列只读测试。测试在临时用户目录安装配套应用，连续查询 20 次权限，中途验证未配对目标被拒，关闭后验证读写请求均被拒。它使用测试调用身份，不会操作应用窗口或调用外部模型。
 
 ```sh
-AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/mac-summary.e2e.test.ts --maxWorkers=1
+AGH_CUA_MACOS_LIVE=1 node tools/toolchain/run.mjs exec vitest run packages/computer-use/computer-use/test/platforms/macos/summary.e2e.test.ts --maxWorkers=1
 ```
 
 在有人参与的对话中调用 `{"method":"getCapabilities","params":{}}`，读取已核验的系统权限和桌面状态。此查询不会选择或启动目标应用、显示权限引导或取得执行租约。当前配套 Helper 需要辅助功能和录屏权限。缺少任一权限或桌面被锁定时，只列出 `getCapabilities`。

@@ -1,9 +1,9 @@
 import { macDevelopmentDial } from '@agnes/cua-macos'
 import { syntheticDesktop } from '@agnes/cua-testkit'
 import { expect, it, vi } from 'vitest'
-import { macNativeAction } from '../src/runtime/mac-row.js'
-import { setup } from './fixtures/desktop.js'
-import { mockMacConnection } from './fixtures/mac-connection.js'
+import { macNativeAction } from '../../../src/runtime/mac-row.js'
+import { setup } from '../../fixtures/desktop.js'
+import { mockMacConnection } from '../../fixtures/mac-connection.js'
 
 vi.mock('@agnes/cua-macos', async (load) => ({
   ...(await load<typeof import('@agnes/cua-macos')>()),
@@ -13,7 +13,7 @@ const fake = vi.hoisted(() => ({ epoch: 0, screen: false, release: vi.fn() }))
 function inspectMac() {
   return { locked: false, screen: fake.screen, accessibility: true, helperBuild: 'fixture' }
 }
-vi.mock('../src/runtime/mac-device.js', () => ({
+vi.mock('../../../src/runtime/mac-device.js', () => ({
   acquireMacDevice: async () => ({
     verified: {
       helperBuild: 'fixture',
@@ -24,7 +24,7 @@ vi.mock('../src/runtime/mac-device.js', () => ({
     release: fake.release,
   }),
 }))
-vi.mock('../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
+vi.mock('../../../src/runtime/mac-install.js', () => ({ macArchitecture: () => 'arm64' }))
 
 it('reviews a global summary without pairing, selecting an app, launching or reusing its permit', async () => {
   const { origin, id } = setup()
@@ -82,47 +82,6 @@ it('reviews a global summary without pairing, selecting an app, launching or reu
     await lifecycle.close('exit')
   }
 })
-it('publishes only scoped discovery references before app selection', async () => {
-  const { applicationCatalog } = await import('../src/runtime/catalog.js')
-  const source = {
-    name: '备忘录',
-    bundle: 'com.apple.Notes',
-    alternateName: 'Notes',
-    identity: 'a'.repeat(64),
-    binding: 'b'.repeat(64),
-    running: false,
-    strong: true,
-  }
-  const running = {
-    ...source,
-    name: 'Notes Plus',
-    bundle: 'org.notes',
-    alternateName: 'Another',
-    binding: 'c'.repeat(64),
-    running: true,
-  }
-  let now = 0
-  const first = applicationCatalog(() => now)
-  const second = applicationCatalog(() => now)
-  const apps = first.apps([source, running], 'notes')
-  expect(apps.map((x) => x.displayName)).toEqual(['备忘录', 'Notes Plus'])
-  expect(Object.keys(apps[0]!).sort()).toEqual(['displayName', 'id', 'identity', 'isRunning'])
-  expect(first.apps([source, running], null).map((x) => x.displayName)).toEqual(['Notes Plus'])
-  expect(first.apps([source], 'missing')).toEqual([])
-  const app = apps[0]!.id
-  expect(second.resolve(app)).toBeUndefined()
-  expect(first.resolve(app)?.binding).toBe(source.binding)
-  expect(first.apps([source], source.bundle)[0]?.id).toBe(app)
-  expect(() =>
-    first.apps(
-      Array.from({ length: 21 }, (_, i) => ({ ...source, binding: i.toString(16).padStart(64, '0') })),
-      'notes',
-    ),
-  ).toThrow('AMBIGUOUS_APP')
-  now = 120001
-  expect(first.resolve(app)).toBeUndefined()
-})
-
 it('binds a debug chat to the isolated sample without a Desktop grant or a second picker', async () => {
   const { origin, id } = setup()
   fake.screen = true

@@ -141,3 +141,43 @@ it('keeps every selector from a single unfiltered response valid beyond the cach
   expect(apps).toHaveLength(rows.length)
   expect(apps.every(({ id }) => catalog.resolve(id)?.running === false)).toBe(true)
 })
+
+it('publishes only scoped discovery references before app selection', () => {
+  const source = {
+    name: '备忘录',
+    bundle: 'com.apple.Notes',
+    alternateName: 'Notes',
+    identity: 'a'.repeat(64),
+    binding: 'b'.repeat(64),
+    running: false,
+    strong: true,
+  }
+  const running = {
+    ...source,
+    name: 'Notes Plus',
+    bundle: 'org.notes',
+    alternateName: 'Another',
+    binding: 'c'.repeat(64),
+    running: true,
+  }
+  let now = 0
+  const first = applicationCatalog(() => now)
+  const second = applicationCatalog(() => now)
+  const apps = first.apps([source, running], 'notes')
+  expect(apps.map((x) => x.displayName)).toEqual(['备忘录', 'Notes Plus'])
+  expect(Object.keys(apps[0]!).sort()).toEqual(['displayName', 'id', 'identity', 'isRunning'])
+  expect(first.apps([source, running], null).map((x) => x.displayName)).toEqual(['Notes Plus'])
+  expect(first.apps([source], 'missing')).toEqual([])
+  const app = apps[0]!.id
+  expect(second.resolve(app)).toBeUndefined()
+  expect(first.resolve(app)?.binding).toBe(source.binding)
+  expect(first.apps([source], source.bundle)[0]?.id).toBe(app)
+  expect(() =>
+    first.apps(
+      Array.from({ length: 21 }, (_, i) => ({ ...source, binding: i.toString(16).padStart(64, '0') })),
+      'notes',
+    ),
+  ).toThrow('AMBIGUOUS_APP')
+  now = 120001
+  expect(first.resolve(app)).toBeUndefined()
+})
