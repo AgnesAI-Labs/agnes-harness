@@ -1,7 +1,7 @@
 import AppKit
 
-// Only a known creation command is reviewable. No free-form title, key event,
-// coordinate fallback or automatic retry is permitted.
+// Only a known creation command is reviewable. Never retry an AX command
+// as a keystroke, or infer creation from the key equivalent alone.
 struct NewDocument {
   let node: AXUIElement
   let role: String
@@ -57,7 +57,7 @@ struct NewDocument {
     guard windows.focused == window.ax else { throw Refusal.stale }
   }
 
-  // Cmd+N is a semantic AXPress on the exact menu item, never a keystroke.
+  // The menu route is a semantic AXPress on the exact menu item.
   // Recheck this on capability lookup, prepare and commit, including under IMEs.
   static func menuCommand(_ anchor: ElementState, in obs: Observation, budget: AXReadBudget) throws -> Self {
     guard !KeyboardPlan.sensitive(obs.window.title),
@@ -105,8 +105,6 @@ struct NewDocument {
             check: @escaping () throws -> Void) throws
     -> CreatedEditor?
   {
-    let window = observation.window.window
-    let app = AXUIElementCreateApplication(window.owner.pid)
     // A truncated observation cannot establish that its only visible
     // table is the only document collection. Still allow a distinct new
     // window or document identity, with independent original text evidence.
@@ -117,6 +115,29 @@ struct NewDocument {
     // the document. Never press twice. Require the same independent proof.
     let reply = AXUIElementPerformAction(node, kAXPressAction as CFString)
     guard reply == .success || reply == .failure || reply == .cannotComplete else { return nil }
+    return try Self.readback(in: observation, activity: activity, deadline: deadline, windows: windows,
+      original: original, priorRows: priorRows, check: check)
+  }
+
+  static func sendDirected(_ input: InputDispatch, anchor: ElementState) throws
+    -> (KeyGuardian.Result, CreatedEditor?)
+  {
+    guard let original = try OriginalEditor(anchor) else { throw Refusal.forbidden }
+    var editor: CreatedEditor?
+    let result = try KeyboardInput.sendCreation(input, anchor: anchor) { windows in
+      editor = try readback(in: input.observation, activity: input.activity, deadline: input.deadline,
+        windows: windows, original: original, priorRows: nil, check: input.check)
+      return editor != nil
+    }
+    return (result, result == .completed ? editor : nil)
+  }
+
+  private static func readback(in observation: Observation, activity: Int, deadline: ContinuousClock.Instant,
+    windows: DocumentWindows<AXUIElement>, original: OriginalEditor?, priorRows: DocumentRows?,
+    check: @escaping () throws -> Void
+  ) throws -> CreatedEditor? {
+    let window = observation.window.window
+    let app = AXUIElementCreateApplication(window.owner.pid)
     let until = min(deadline, observation.expires, ContinuousClock.now + .milliseconds(1200))
     let budget = AXReadBudget(deadline: until, check: check)
     repeat {

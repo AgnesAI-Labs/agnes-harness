@@ -96,7 +96,16 @@ extension Desktop {
       try budget.spend(0)
       return command
     }
-    let command = try resolve()
+    // Select once. A disabled, ambiguous or unreadable menu cannot authorize
+    // another mechanism. sendDirected checks the absence again at dispatch.
+    let command: NewDocument?
+    if shortcut, directedKeys, call.params["windowId"] == nil, obs.window.window.keyboardTransport != nil,
+      try AXUIElementCreateApplication(process.pid).linkedElement(kAXMenuBarAttribute,
+        budget: AXReadBudget(recoveryCalls: obs.limit, deadline: min(deadline, obs.expires), check: check)) == nil {
+      command = nil
+    } else {
+      command = try resolve()
+    }
     try confirmLocal(call, observation: obs, element: anchor, deadline: deadline,
       message: "新建空白文稿或备忘录。应用可能自动保存并同步。")
     let activity = access.activity
@@ -106,15 +115,31 @@ extension Desktop {
         try access.checkDispatch(lease, epoch: call.epoch, action: call.operation, activity: activity)
       }
       let previous = windowStore
+      func retire() {
+        needsCreatedEditor = true
+        createdEditor = nil
+        access.windowActivity?.didDispatch(obs.target)
+        invalidateWindows()
+      }
+      guard let command else {
+        let input = InputDispatch(call: call, lease: lease, observation: obs, deadline: min(deadline, obs.expires),
+          activity: activity, access: access, check: verify)
+        let (result, editor) = try NewDocument.sendDirected(input, anchor: anchor)
+        // Keep the window selection alive through the guardian's last
+        // release. Even a partial chord retires the original observation.
+        if result != .refused { retire() }
+        try requireDelivery(result)
+        guard let editor else { throw Refusal.unconfirmed }
+        createdEditor = editor
+        rememberDocumentWindows(previous)
+        return
+      }
       var dispatched = false
       do {
         let editor = try command.send(in: obs, activity: activity, deadline: deadline, beforeSend: {
           try command.check(resolve())
           try verify()
-          needsCreatedEditor = true
-          createdEditor = nil
-          access.windowActivity?.didDispatch(obs.target)
-          invalidateWindows()
+          retire()
           dispatched = true
         }, check: verify)
         guard let editor else { throw Refusal.unconfirmed }

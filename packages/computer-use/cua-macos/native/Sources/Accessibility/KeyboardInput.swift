@@ -5,13 +5,10 @@ import MacPrivateAPI
 // identified menu-less document window is eligible here. A failed, disabled
 // or ambiguous AX menu command must never be retried as a key event.
 enum KeyboardInput {
-  typealias CreationCheck = (PrivateAcceptance.Stroke, KeyEventRoute.Form) throws -> Bool
-
   static func creation<Node: Hashable>(
     window: String, binding: AXWindowBinding<Node>, screenID: CGWindowID?,
     roots: AXRootSources<Node>, menu: Node?, source: KeyboardSource,
-    availability: PrivateAvailability, accepted: PrivateAcceptance, postAllowed: Bool,
-    approved: @escaping CreationCheck
+    availability: PrivateAvailability, accepted: PrivateAcceptance, postAllowed: Bool
   ) throws -> KeyEventRoute {
     guard menu == nil, roots.focused == binding.element,
       roots.appChildren == [binding.element], roots.windows == [binding.element]
@@ -20,14 +17,15 @@ enum KeyboardInput {
     return try KeyEventRoute(window: window, binding: binding, screenID: screenID,
       chord: chord, source: source, stroke: chord.resolve(source.layout),
       availability: availability, accepted: accepted, postAllowed: postAllowed,
-      approvedCreation: approved)
+      approvedCreation: { stroke, form in
+        availability.confirmsCreation(accepted, stroke, form, postAllowed: postAllowed)
+      })
   }
 
   // Called inside the original dispatch, before any menu action. The caller
   // must independently authorize creation for this application and verify
   // the blank editor and preservation of the original document on readback.
   static func sendCreation(_ input: InputDispatch, anchor: ElementState,
-    approved: @escaping CreationCheck,
     verifyEffect: (DocumentWindows<AXUIElement>) throws -> Bool
   ) throws -> KeyGuardian.Result {
     let obs = input.observation
@@ -66,7 +64,7 @@ enum KeyboardInput {
       let route = try creation(window: obs.target, binding: window.binding, screenID: obs.window.screenID,
         roots: app.rootSources(budget: budget), menu: app.linkedElement(kAXMenuBarAttribute, budget: budget),
         source: source, availability: transport.server.availability, accepted: transport.accepted,
-        postAllowed: CGPreflightPostEventAccess(), approved: approved)
+        postAllowed: CGPreflightPostEventAccess())
       try KeyboardPlan.released(nil)
       try obs.context.check(window)
       try current()

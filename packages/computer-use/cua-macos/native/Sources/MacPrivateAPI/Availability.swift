@@ -64,6 +64,8 @@ package struct PrivateAcceptance {
   enum Receipt: Hashable {
     case process(PrivateAvailability.Delivery), window(PrivateAvailability.Delivery), exactFocusL2
     case keyboard(PrivateAvailability.Delivery, Stroke, KeyForm)
+    // A delivery receipt alone says nothing about the application's command.
+    case documentCreation(PrivateAvailability.Delivery, Stroke, KeyForm)
   }
 
   package let host: PrivateAPIHost
@@ -138,6 +140,13 @@ package struct PrivateAvailability {
     return [PrivateAcceptance.KeyForm.flags, .sequence].first {
       proof.receipts.contains(.keyboard(route, stroke, $0))
     }
+  }
+
+  package func confirmsCreation(_ proof: PrivateAcceptance, _ stroke: PrivateAcceptance.Stroke,
+    _ form: PrivateAcceptance.KeyForm, postAllowed: Bool
+  ) -> Bool {
+    keyboard(proof, stroke, postAllowed: postAllowed) == form &&
+      proof.receipts.contains(.documentCreation(pidRoute.delivery, stroke, form))
   }
 
   // Before first dispatch the caller must recheck permission. Public PID is

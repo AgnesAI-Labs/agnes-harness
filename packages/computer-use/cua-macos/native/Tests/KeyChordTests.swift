@@ -838,17 +838,27 @@ extension KeyChordTests {
       let stroke = PrivateAcceptance.Stroke(pid: 42, launched: 9, window: 81,
         key: "meta+n", code: CGKeyCode(code), flags: CGEventFlags.maskCommand.rawValue)
       func resolve(_ forms: [PrivateAcceptance.KeyForm], menu: Int? = nil,
+        effect: PrivateAcceptance.KeyForm? = nil, receiver: PrivateAcceptance.Stroke? = nil,
+        delivery: PrivateAvailability.Delivery = .skyLight,
         inventory: AXRootSources<Int>? = nil, approved: Bool = true, layout: KeyboardSource? = nil
       ) throws -> KeyEventRoute {
+        var receipts = Set(forms.map { PrivateAcceptance.Receipt.keyboard(.skyLight, stroke, $0) })
+        for accepted in (effect.map { [$0] } ?? forms) where approved {
+          receipts.insert(.documentCreation(delivery, receiver ?? stroke, accepted))
+        }
         let proof = PrivateAcceptance(host: host, mechanisms: [.keyboard, .privatePID, .axIdentity],
-          receipts: Set(forms.map { .keyboard(.skyLight, stroke, $0) }).union([.process(.skyLight)]))
+          receipts: receipts.union([.process(.skyLight)]))
         return try KeyboardInput.creation(window: "original", binding: binding, screenID: 81,
           roots: inventory ?? roots, menu: menu, source: layout ?? source,
-          availability: available, accepted: proof, postAllowed: true,
-          approved: { expected, form in approved && expected == stroke && forms.contains(form) })
+          availability: available, accepted: proof, postAllowed: true)
       }
       XCTAssertThrowsError(try resolve([]))
       XCTAssertThrowsError(try resolve([.flags], approved: false))
+      XCTAssertThrowsError(try resolve([.flags], effect: .sequence))
+      XCTAssertThrowsError(try resolve([.sequence, .flags], effect: .sequence))
+      XCTAssertThrowsError(try resolve([.flags], delivery: .coreGraphics))
+      XCTAssertThrowsError(try resolve([.flags], receiver: .init(pid: 42, launched: 10,
+        window: 81, key: "meta+n", code: CGKeyCode(code), flags: CGEventFlags.maskCommand.rawValue)))
       XCTAssertThrowsError(try resolve([.flags], menu: 2))
       XCTAssertThrowsError(try resolve([.flags], layout: commandSource(kVK_ANSI_Q)))
       for inventory in [
