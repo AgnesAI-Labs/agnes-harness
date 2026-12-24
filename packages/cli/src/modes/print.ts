@@ -284,6 +284,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
   const machine = p.mode === 'json' || p.mode === 'stream-json'
   // Switched off before the result line so a late row cannot land after it.
   let streaming = p.mode === 'stream-json'
+  const resumed = resumedSessionId(p) !== undefined || p.continue === true
   const transcript = printTranscript(streaming, (line) => stdout.write(line))
   let sessionId = resumedSessionId(p) ?? p.key ?? ''
   let lastEventSeq = 0
@@ -367,7 +368,23 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
       signalArrived()
       await session.cancel()
     })
-    await session.attach({ filter: { acpUpdates: false } })
+    // A log begins with the row that says which preset, build and system prompt the rows after it belong
+    // to. The attach replays the ledger before it answers, so only a listener already there gets these
+    // rows. A new session's log is its whole ledger; of an earlier session it shows that one row, which
+    // for a fork is its own and not the one of its source.
+    let firstRows: EventEnvelope[] = []
+    const keepFirstRows: Parameters<typeof session.listeners.add>[0] = (_method, params, meta) => {
+      const event = params.event as EventEnvelope | undefined
+      if (event?.type === 'session/start') firstRows = []
+      else if (!event || resumed) return
+      firstRows.push({ ...event, _meta: meta } as EventEnvelope)
+    }
+    if (streaming) session.listeners.add(keepFirstRows)
+    try {
+      await session.attach({ filter: { acpUpdates: false } })
+    } finally {
+      session.listeners.delete(keepFirstRows)
+    }
     // Everything at or below this is history: a fresh session has its session/start row, and a
     // resumed one replays its whole transcript through the same attach. Without the watermark the
     // collector would stop on a turn/end from a turn that ended yesterday.
@@ -389,6 +406,7 @@ export async function printTurn(booted: Booted, p: ParsedArgs, io: PrintIO, stdo
     let writing: Promise<void> | undefined
     const ledger = session.events()[Symbol.asyncIterator]()
     const collector = (async () => {
+      for (const row of firstRows) await stdout.write(cliEventLine(row))
       for await (const e of { [Symbol.asyncIterator]: () => ledger }) {
         if (e.seq <= lastEventSeq) continue
         lastEventSeq = e.seq

@@ -59,6 +59,7 @@ import { createClient, memoryJournal } from '@agnes/sdk'
 import { packagedPackages } from '../../launch/packaged-host.js'
 import { resolveLaunchResources } from '../../launch/resources.js'
 import { BootError } from '../errors.js'
+import { runtimeBuildInfo } from '../runtime-update/build-info.js'
 import { resolveLocale } from '../tui/locale.js'
 import type { BootDeps, Booted, ParsedArgs } from '../types.js'
 import { profileNameFrom, readProfileInputs, resolveHome } from './inputs.js'
@@ -219,6 +220,7 @@ export async function assembleLocalHost(
     },
     log: hostLogger(deps.log).warn,
   })
+  const { commit } = runtimeBuildInfo()
   host = await createHost(profile, {
     dataDir: profile.dataDir,
     profileDir: deps.runtimeDirectory ?? profileDir,
@@ -231,6 +233,7 @@ export async function assembleLocalHost(
     ...(deps.requestMedia ? { requestMedia: deps.requestMedia } : {}),
     ...(deps.refinementSave ? { refinementSave: deps.refinementSave } : {}),
     agnesVersion: deps.agnesVersion,
+    ...(commit ? { buildCommit: commit } : {}),
     ...(windowsNodeExecutable !== undefined ? { windowsNodeExecutable } : {}),
     ...(deps.extensionIsolation ? { extensionIsolation: deps.extensionIsolation } : {}),
     ...(deps.loader ? { loader: deps.loader } : await defaultPackages(deps, profile, profileDir, hostRoot)),

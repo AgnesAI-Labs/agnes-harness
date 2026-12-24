@@ -122,6 +122,7 @@ export async function contextStartRow(
     preset: preset.name,
     resolvedProfileHash: so.resolvedProfileHash,
     agnesVersion: options.agnesVersion ?? '0.0.0',
+    ...options.build,
     ...(systemPrompt ? { systemPrompt } : {}),
     ...(preset.permission ? { permission: preset.permission } : {}),
     ...(so.resolvedPresetHash ? { resolvedPresetHash: so.resolvedPresetHash } : {}),

@@ -325,6 +325,11 @@
         "presetId": { "type": ["string", "null"], "maxLength": 128 },
         "resolvedPresetHash": { "type": ["string", "null"], "maxLength": 128 },
         "permission": { "enum": ["read-only", "workspace-write", "full-access"] },
+        "commit": {
+          "description": "Commit the running build was made from; absent when the build does not know it.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
         "platform": {
           "type": "object",
           "additionalProperties": false,

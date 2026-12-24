@@ -143,6 +143,23 @@ describe('packaged host wiring', () => {
     expect(options?.skillInstall).toBe(skillInstall)
   })
 
+  it.each([['b'.repeat(40)], [null]])(
+    'tells the Host which commit it was built from (%s)',
+    async (commit) => {
+      vi.stubGlobal('AGNES_BUILD_INFO', {
+        schemaVersion: 1,
+        version: '0.1.0',
+        buildId: null,
+        commit,
+        builtAt: null,
+        distribution: 'dev',
+      })
+      const { home, profile, entryFile } = await packagedHome()
+      await createPackagedHost(profile, prompter, { home, cwd: home, entryFile })
+      expect(createHost.mock.calls[0]?.[1].buildCommit).toBe(commit ?? undefined)
+    },
+  )
+
   it('assembles a packaged Host when no Skill runtime is present', async () => {
     const { home, profile, entryFile } = await packagedHome()
     const configuration = createConfigurationService({ home, profile: profile.name })

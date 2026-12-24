@@ -203,17 +203,18 @@ submission of those rounds must say so.
 
 ## What the log does not show
 
-The log of a run is the output of `agh -p --mode stream-json`. It has the user's message, every note
-AGH sent, every reply and call of the model, including a reply that was cut off, the text of every
-tool result, and the tool definitions that went with each request. It lacks the following, and a
-submission should say so; a trajectory made from the log has the same gaps. The list comes from
+The log of a run is the output of `agh -p --mode stream-json`. Its first line says which preset ran,
+the version and the commit of the build, the platform and the thinking level. After it come the user's
+message, every note AGH sent, every reply and call of the model, including a reply that was cut off,
+the text of every tool result, and the tool definitions that went with each request. It lacks the
+following, and a submission should say so; a trajectory made from the log has the same gaps. The list comes from
 comparing the 2,071 captured requests of 45 earlier attempts (build `7a317804f`), and those of
 scripted runs of the build with `container-task`, with the log of the same run.
 
 Text the model reads that is not in the log:
 
 - The system prompt. The log has its hash and, for each section, the name, the source and the size in
-  tokens. The text is the same on every task.
+  tokens. Publish the text next to the log, see [below](#publishing-the-system-prompt).
 - Two fixed lines that go with an image a tool returned:
 
   ```
@@ -232,9 +233,10 @@ In the log, but not as the model reads it:
 
 About the run and its requests:
 
-- The build. The log names the preset, not the commit.
-- The thinking level, the output allowance and the provider routing. Publish the run's profile and
-  launch settings with the log.
+- The build, for rounds run with a build before the first line was added, `7a317804f` among them: their
+  logs do not name the preset, the commit or the thinking level.
+- The output allowance and the provider routing. Publish the run's profile and launch settings with the
+  log.
 - Refused tries. A request that the provider refuses for a passing reason, such as status 429 or 503,
   is sent again unchanged. The log has one row for it and no trace of the refusals.
 - Which provider served a request and what it charged. The log has the response id and the tokens; for
@@ -242,6 +244,31 @@ About the run and its requests:
 
 If the harness is killed from outside, the log ends there, without its closing rows. Runs with the
 comparison presets can also make the two background requests, whose text the log does not show.
+
+## Publishing the system prompt
+
+AGH keeps the text of the system prompt with the requests it sent, under
+`<AGH_HOME>/data/model-requests/`. That folder is limited in size and age, so take the text out when the
+run ends, before the container is removed:
+
+```
+node bench/system-prompt.mjs <log> <AGH_HOME>/data/model-requests <output folder>
+```
+
+It writes `system-prompt-<first 8 characters of the hash>.txt`, one file for each system prompt the run
+used, and only if the text has the hash that the log carries. If a text is missing it writes nothing and
+exits with 1.
+
+To check a published file against a log without AGH, compute the SHA-256 of the word `turn`, a line feed
+and the file's content. It must equal `prompt_prefix_hash` in the log's `request/header` rows:
+
+```
+{ printf 'turn\n'; cat system-prompt-<hash>.txt; } | shasum -a 256
+```
+
+The text names the platform and the version label of the process that ran the turn: `0.1.0` in a
+`--standalone` run, `0.0.0` through the daemon. The same build therefore has two hashes. The hash of the
+`session/start` line is another one: it covers the prompt as it was when the session opened.
 
 ## Running a comparison preset
 

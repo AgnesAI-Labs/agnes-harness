@@ -169,6 +169,8 @@ export type KernelOptions = {
   onRunFailure?: SessionDeps['onRunFailure']
   logger?: Logger
   agnesVersion?: string
+  /** What this build is and where it runs, written into every session's first row. */
+  build?: SessionDeps['build']
   /** Host-resolved session owner by session key, asked per tool call; undefined when unknown. */
   sessionPrincipal?: SessionDeps['sessionPrincipal']
   leaseTtlMs?: number
@@ -534,6 +536,7 @@ export class Kernel {
         },
         actor: so.actor,
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
+        ...(this.o.build ? { build: this.o.build } : {}),
         preset: preset.name,
         ...(preset.permission ? { permission: preset.permission } : {}),
         resolvedProfileHash: so.resolvedProfileHash,
@@ -788,6 +791,7 @@ export class Kernel {
         ...(this.o.quiet ? { quiet: this.o.quiet } : {}),
         ...(this.o.quiet ? { quietGroup } : {}),
         agnesVersion: this.o.agnesVersion ?? '0.0.0',
+        ...(this.o.build ? { build: this.o.build } : {}),
       })
       bindRefinement(session, refinement)
       await this.bindSessionScope(session, so)

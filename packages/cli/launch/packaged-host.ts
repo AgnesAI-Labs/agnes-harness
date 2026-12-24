@@ -16,6 +16,7 @@ import {
   verifyLockIntegrity,
 } from '@agnes/host'
 import type { AgnesPluginManifestEntry } from '@agnes/package-manager'
+import { runtimeBuildInfo } from '../src/runtime-update/build-info.js'
 import { AGNES_BASE_PLUGIN_METADATA } from './base-plugin-metadata.js'
 
 declare const AGNES_BASE_EXTENSION_MANIFESTS: NonNullable<PackageModule['embeddedExtensions']> | undefined
@@ -347,12 +348,14 @@ export async function createPackagedHost(
 ) {
   const { home, cwd, entryFile, ...resources } = options
   const ordinaryPluginLayers = await loadChildEnginePluginLayers({ home, profile: profile.name })
+  const { commit } = runtimeBuildInfo()
   return createHost(profile, {
     dataDir: profile.dataDir,
     profileDir: join(home, 'profiles', profile.name),
     workspaceRoot: cwd,
     hostRoot: dirname(entryFile),
     agnesVersion: '0.0.0',
+    ...(commit ? { buildCommit: commit } : {}),
     prompter,
     log: { debug() {}, info() {}, warn() {}, error() {} },
     ...packagedPackages(profile, home, entryFile),
