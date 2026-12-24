@@ -300,6 +300,24 @@ it('checks action and image results including strict action schemas and canonica
   expect(
     Check(P.HoverResult, { dispatched: true, hoverRoute: 'window-message', systemPointerMoved: false }),
   ).toBe(true)
+  const move = { method: 'mouseMove', params: position } as const
+  const system = { ...move, params: { ...position, useSystemInput: true } } as const
+  const pointer = { dispatched: true, hoverRoute: 'system-pointer', systemPointerMoved: true }
+  expect(P.validateActionResult(system, pointer)).toEqual(pointer)
+  // A system request can already be at its destination.
+  const stationary = { ...pointer, systemPointerMoved: false }
+  expect(P.validateActionResult(system, stationary)).toEqual(stationary)
+  expect(() => P.validateActionResult(system, { ...pointer, dispatched: false })).toThrow('INVALID_RESULT')
+  for (const hoverRoute of ['window-message', 'accessibility']) {
+    const directed = { ...stationary, hoverRoute }
+    expect(P.validateActionResult(move, directed)).toEqual(directed)
+    expect(() => P.validateActionResult(system, directed)).toThrow('INVALID_RESULT')
+    expect(() => P.validateActionResult(move, { ...pointer, hoverRoute })).toThrow('INVALID_RESULT')
+  }
+  for (const params of [position, { ...position, useSystemInput: false }]) {
+    for (const reply of [pointer, stationary])
+      expect(() => P.validateActionResult({ ...move, params }, reply)).toThrow('INVALID_RESULT')
+  }
   const image = {
     mimeType: 'image/png',
     data: 'AQ==',

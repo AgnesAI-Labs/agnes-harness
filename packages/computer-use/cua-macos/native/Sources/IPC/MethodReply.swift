@@ -38,6 +38,16 @@ extension MethodCall {
       let partial = try flag(delta["partial"])
       try demand(!partial || !structural)
       try demand(changed || (!structural && updates.isEmpty))
+    case .mouseMove:
+      guard let row = value as? Object,
+        (try? row.fields(["dispatched", "hoverRoute", "systemPointerMoved"], ["foregroundChanged"])) != nil,
+        let sent = try? flag(row["dispatched"]), let moved = try? flag(row["systemPointerMoved"]),
+        let route = row["hoverRoute"] as? String,
+        ["accessibility", "window-message", "system-pointer"].contains(route),
+        !semanticHover || route == "accessibility",
+        (route == "system-pointer") == (params["useSystemInput"] as? Bool == true),
+        !moved || (sent && route == "system-pointer")
+      else { throw Refusal.unconfirmed }
     case .scroll:
       guard let row = value as? Object, (try? row.fields(["dispatched"], ["foregroundChanged"])) != nil,
         (try? flag(row["dispatched"])) != nil else { throw Refusal.unconfirmed }

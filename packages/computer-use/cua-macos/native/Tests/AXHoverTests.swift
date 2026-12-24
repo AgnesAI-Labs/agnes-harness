@@ -165,5 +165,18 @@ final class AXHoverTests: XCTestCase {
     XCTAssertThrowsError(try admit("click"))
     XCTAssertThrowsError(try admit("mouseMove", ["windowId": "peer"]))
     XCTAssertThrowsError(try admit("mouseMove", ["snapshotId": "old"]))
+    let call = try signedCall("mouseMove", ["appHandle": "a", "windowId": "w", "x": 4, "y": 12])
+    for route in ["accessibility", "window-message", "system-pointer", "other"] {
+      var reply: Object = ["dispatched": true, "hoverRoute": route, "systemPointerMoved": false]
+      if route == "accessibility" || route == "window-message" {
+        XCTAssertNoThrow(try call.validateReply(reply))
+      } else {
+        XCTAssertThrowsError(try call.validateReply(reply))
+      }
+      reply["systemPointerMoved"] = true
+      XCTAssertThrowsError(try call.validateReply(reply))
+      reply["systemPointerMoved"] = 0
+      XCTAssertThrowsError(try call.validateReply(reply))
+    }
   }
 }

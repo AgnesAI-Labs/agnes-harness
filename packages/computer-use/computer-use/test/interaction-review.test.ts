@@ -247,22 +247,30 @@ it('binds an approved semantic hover without granting directed gestures or chang
   }
 })
 
-it('does not accept a pointer-message reply for a semantic hover or try another route', async () => {
-  const { prepare, review, invoke } = session('step')
-  try {
-    const request = await prepare('mouseMove', element, '仅后台悬停')
-    invoke.mockResolvedValueOnce({
-      dispatched: true,
-      hoverRoute: 'window-message',
-      systemPointerMoved: false,
-    })
-    await expect(request.run()).rejects.toThrow()
-    await expect(request.run()).rejects.toThrow()
-    expect(invoke).toHaveBeenCalledOnce()
-  } finally {
-    await review.close()
-  }
-})
+it.each([
+  [element, '仅后台悬停', 'window-message', false],
+  [point, '仅后台操作，要求真实鼠标轨迹', 'system-pointer', true],
+  [point, '仅后台操作，要求真实鼠标轨迹', 'window-message', true],
+] as const)(
+  'rejects a mismatched hover receipt without retrying %j',
+  async (params, text, hoverRoute, moved) => {
+    const { prepare, review, invoke } = session('step')
+    try {
+      const request = await prepare('mouseMove', params, text)
+      expect(request.ready.kind).toBe('write')
+      invoke.mockResolvedValueOnce({
+        dispatched: true,
+        hoverRoute,
+        systemPointerMoved: moved,
+      })
+      await expect(request.run()).rejects.toThrow()
+      await expect(request.run()).rejects.toThrow()
+      expect(invoke).toHaveBeenCalledOnce()
+    } finally {
+      await review.close()
+    }
+  },
+)
 
 it('uses background evidence only while it is current, without escalating the same request', async () => {
   const { prepare, review, invoke, probe } = session('step')

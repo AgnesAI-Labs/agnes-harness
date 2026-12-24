@@ -201,6 +201,12 @@ export function validateActionResult<M extends CuaMethod>(
       return fail()
   }
   const p = op.params
+  if (op.method === 'mouseMove') {
+    const hover = value as CuaResult<'mouseMove'>
+    const system = 'useSystemInput' in p && p.useSystemInput === true
+    if ((hover.hoverRoute === 'system-pointer') !== system) return fail()
+    if (hover.systemPointerMoved && (!system || !hover.dispatched)) return fail()
+  }
   if (op.method === 'getState') {
     const state = value as CuaResult<'getState'>
     if (state.nextCursor !== undefined && (options?.platform !== 'darwin' || options.statePages !== true))
