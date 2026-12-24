@@ -75,6 +75,7 @@ export type CompositeTargetActivationOptions = Readonly<{
   collectGenerations?(): Promise<void>
   generationStatus?(profile: string): Promise<PluginGenerationStatus>
   publicationStatus?: PackageActivationAdapter['publicationStatus']
+  modelUsage?: PackageActivationAdapter['modelUsage']
   migrateSession?: PackageActivationAdapter['migrateSession']
   revokePackage?(packageId: string): Promise<void>
   releaseRetiring?(packageId: string): Promise<void>
@@ -292,6 +293,7 @@ export function createCompositeTargetActivation(
     },
     ...(options.generationStatus ? { generations: options.generationStatus } : {}),
     ...(options.publicationStatus ? { publicationStatus: options.publicationStatus } : {}),
+    ...(options.modelUsage ? { modelUsage: options.modelUsage } : {}),
     ...(options.migrateSession ? { migrateSession: options.migrateSession } : {}),
     async prepareRemoval(_profile, packageId) {
       if (!packageStopped(options.store, options.workerGeneration?.(), packageId))

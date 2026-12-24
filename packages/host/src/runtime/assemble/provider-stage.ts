@@ -1,3 +1,5 @@
+import type { SideModelEntry } from '@agnes/extension-api'
+import type { BillingSeam } from '@agnes/extension-api/seams'
 import { HostError } from '@agnes/host-common/errors'
 import type { ResolvedProfile } from '@agnes/host-common/profile/types'
 import { businessLimit } from '@agnes/host-common/profile-policy'
@@ -25,7 +27,7 @@ import {
   sweepAwsDestination,
   verifyRoutes,
 } from '@agnes/host-providers/assemble/routes'
-import type { RouteTable } from '@agnes/protocol'
+import type { ModelRecord, RouteTable } from '@agnes/protocol'
 import { limitChildModels } from './child-model-scope.js'
 import type { AssemblyContext } from './context.js'
 import type { PresetCatalog } from './presets.js'
@@ -46,6 +48,7 @@ export async function assembleProvider(
   tree: {
     runtimeTarget: Pick<RuntimeTargetHost, 'pluginTree' | 'setModelOwnerReconciler'>
     rowHosts: Pick<RowHosts, 'setSideModels'>
+    seams: Readonly<{ billing: BillingSeam }>
   },
 ) {
   const { deps, rollback, clock, env, say, providerSelections } = ctx
@@ -123,9 +126,8 @@ export async function assembleProvider(
     say('provider.dispose_failed', { message: error instanceof Error ? error.message : String(error) })
   })
   disposeProvider = () => models.dispose()
-  tree.rowHosts.setSideModels(() =>
-    models.provider.models().map(({ route, id, api }) => ({ route, model: id, api })),
-  )
+  const sideModels = () => sideModelEntries(models.provider.models(), routes?.primary, uncredentialedRoutes)
+  tree.rowHosts.setSideModels(sideModels)
   limitChildModels(
     models.provider,
     () => pluginTree.root.modelAdapters.catalog(),
@@ -198,9 +200,7 @@ export async function assembleProvider(
     providerFingerprint = built.provider.registry?.fingerprint() ?? null
     ctx.profile = next
     modelOwners = nextOwners
-    tree.rowHosts.setSideModels(() =>
-      models.provider.models().map(({ route, id, api }) => ({ route, model: id, api })),
-    )
+    tree.rowHosts.setSideModels(sideModels)
   }
   const applyModelProfile = (next: ResolvedProfile): Promise<void> =>
     serializeModels(() => applyModelProfileNow(next))
@@ -229,6 +229,8 @@ export async function assembleProvider(
   // The view the sessions run on carries the resolved route and model, not the sentinel: see
   // pinPresetRoutes for what core would otherwise record in request/header.
   const view = routes ? pinPresetRoutes(bootstrapView(ctx.profile), routes) : presets.defaultPreset.view
+  proc.billing.set(tree.seams.billing)
+  proc.pluginModels.bind({ list: sideModels, run: (call) => models.run(() => call(models.provider)) })
   return {
     models,
     view,
@@ -247,6 +249,23 @@ export async function assembleProvider(
       return preconfiguredRoutes
     },
   }
+}
+
+/** The configured models as plugins see them: no endpoint and no credential. */
+function sideModelEntries(
+  models: readonly ModelRecord[],
+  primary: Readonly<{ route: string; model: string }> | undefined,
+  uncredentialed: readonly string[],
+): readonly SideModelEntry[] {
+  return models.map(({ route, id, api, contextWindow, maxTokens }) => ({
+    route,
+    model: id,
+    api,
+    ...(route === primary?.route && id === primary.model ? { default: true } : {}),
+    ...(uncredentialed.includes(route) ? { unavailable: 'no-credential' } : {}),
+    contextWindow,
+    maxOutputTokens: Math.min(maxTokens, contextWindow),
+  }))
 }
 
 export type ProviderStage = Awaited<ReturnType<typeof assembleProvider>>

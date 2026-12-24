@@ -2,30 +2,26 @@ import { canonicalJson, sha256Hex } from '@agnes/core-common/request/hash'
 import { CoreError } from '@agnes/core-common/types'
 import { withTimeout } from '@agnes/core-effects/effects/wrap'
 import type { PreparedSideCall, SideCallOptions } from '@agnes/extension-api'
-import {
-  inspectJsonData,
-  type JsonValue,
-  type ModelRecord,
-  type Provider,
-  type RequestBody,
-  validateAgainst,
-} from '@agnes/protocol'
-import { RequestMessage as MessageSchema, ThinkingLevel as ThinkingSchema } from '@agnes/protocol/gen/model'
+import type { ModelRecord, Provider, RequestBody } from '@agnes/protocol'
 import { estimateTokens } from '../execution/model-tokens.js'
 import { contextWindowFor } from '../execution/turn/gate.js'
 import { SIDE_CALL_DEADLINE_MS, sideCallEffectId } from '../orchestrator/side-call-effect-port.js'
 import type { SideCallPlan } from '../orchestrator/side-call-executor.js'
-import { bounded, ownData } from '../orchestrator/side-call-terminal.js'
+import { bounded } from '../orchestrator/side-call-terminal.js'
 import { inputBound } from '../request/model-limits.js'
 import { isSystemOne, quoteDecision } from '../request/side-call-bounds.js'
 import type { SessionImpl } from '../step/session.js'
+import {
+  checkSideCallImages,
+  deepFreeze,
+  sideCallEnvelope as envelope,
+  sideCallContent,
+  sideCallLabel,
+} from './side-call-options.js'
 
-const LABEL = /^[a-z][a-z0-9._-]{0,63}$/u
 const INVOCATION_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,122}$/u
 const SENSITIVE = /(?:authorization|bearer|credential|secret|password|api[_-]?key|token|sk-[A-Za-z0-9])/iu
 const HOST = /^[^\s/\\@?#]+$/u
-const MAX_BYTES = 1_048_576
-const MAX_SYSTEM_CHARS = 1_048_576
 const DEFAULT_DEADLINE_MS = 10_000
 const COUNT_TIMEOUT_MS = 5_000
 
@@ -38,7 +34,6 @@ export type SideCallRequest = SideCallPlan &
     currentTarget(): boolean
   }>
 
-const envelope = (reason: string, message: string) => new CoreError('E_ENVELOPE', message, { reason })
 const digest = (value: unknown) => sha256Hex(canonicalJson(value))
 
 export const noTurn = () =>
@@ -48,14 +43,6 @@ export const noTurn = () =>
 export function checkInvocationId(value: unknown): string {
   if (typeof value !== 'string' || !INVOCATION_ID.test(value) || SENSITIVE.test(value))
     throw envelope('invocation-id', 'Side call invocationId is invalid')
-  return value
-}
-
-function deepFreeze<T>(value: T): T {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.freeze(value)
-    for (const child of Object.values(value)) deepFreeze(child)
-  }
   return value
 }
 
@@ -102,53 +89,6 @@ function adapterOf(description: RouteDescription): PreparedSideCall['adapter'] {
     api: description.api,
     endpointHost: bounded(host, 253) && HOST.test(host) ? host : null,
   })
-}
-
-function messagesOf(value: unknown): RequestBody['messages'] {
-  if (value === undefined) return []
-  let messages: unknown
-  try {
-    messages = structuredClone(value)
-  } catch {
-    messages = undefined
-  }
-  if (
-    !Array.isArray(messages) ||
-    messages.some(
-      (message) =>
-        !validateAgainst(MessageSchema, message).ok ||
-        (message.role !== 'user' && message.role !== 'assistant') ||
-        Object.hasOwn(message, 'toolCalls'),
-    )
-  )
-    throw envelope('messages', 'Side call messages are user and assistant content with no tool calls')
-  return deepFreeze(messages as RequestBody['messages'])
-}
-
-function samplingOf(value: unknown): RequestBody['sampling'] {
-  if (value === undefined) return undefined
-  const sampling = ownData(value, [], ['temperature', 'maxTokens', 'thinking'])
-  const { temperature, maxTokens, thinking } = sampling ?? {}
-  if (
-    !sampling ||
-    (temperature !== undefined &&
-      !(typeof temperature === 'number' && temperature >= 0 && temperature <= 2)) ||
-    (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && (maxTokens as number) >= 1)) ||
-    (thinking !== undefined && !validateAgainst(ThinkingSchema, thinking).ok)
-  )
-    throw envelope('sampling', 'Side call sampling is invalid')
-  return Object.freeze(
-    Object.fromEntries(Object.entries(sampling).filter(([, field]) => field !== undefined)),
-  ) as RequestBody['sampling']
-}
-
-function payloadOf(value: unknown): { payload?: JsonValue; bytes: number | null } {
-  if (value === undefined) return { bytes: null }
-  const checked = inspectJsonData(value, MAX_BYTES)
-  if (!checked.ok) throw envelope('payload-size', 'Side call payload must be JSON data of at most 1 MiB')
-  // A plain copy in the caller's key order; the adapter receives it as written.
-  const payload = deepFreeze(JSON.parse(JSON.stringify(checked.value)) as JsonValue)
-  return { payload, bytes: new TextEncoder().encode(canonicalJson(payload)).byteLength }
 }
 
 /** A provider count when it can bind one to this exact request, otherwise the text estimate. */
@@ -220,9 +160,8 @@ export function sideCallRequests(
       const turn = boundary?.turn ?? s.op()?.meta.turn
       if (turn === undefined) throw noTurn()
       const given: Partial<SideCallOptions> = options ?? {}
-      const { label, deadlineMs = DEFAULT_DEADLINE_MS, output = 'text', system = '' } = given
-      if (typeof label !== 'string' || !LABEL.test(label))
-        throw envelope('label', 'Side call label is invalid')
+      const { deadlineMs = DEFAULT_DEADLINE_MS } = given
+      const label = sideCallLabel(given)
       if (
         !Number.isSafeInteger(deadlineMs) ||
         deadlineMs < SIDE_CALL_DEADLINE_MS.min ||
@@ -230,24 +169,14 @@ export function sideCallRequests(
       )
         throw envelope('deadline', 'Side call deadlineMs must be 100 to 120000')
       const invocationId = checkInvocationId(given.invocationId ?? s.d.ids.effectId())
-      if (output !== 'text' && output !== 'json')
-        throw envelope('output', 'Side call output must be text or json')
-      if (typeof system !== 'string' || system.length > MAX_SYSTEM_CHARS)
-        throw envelope('system', 'Side call system prompt must be a string of at most 1 MiB')
-      const messages = messagesOf(given.messages)
-      const requested = samplingOf(given.sampling)
-      const { payload, bytes } = payloadOf(given.payload)
+      const { output, system, messages, sampling: requested, payload, payloadBytes } = sideCallContent(given)
       const resolved = resolveTarget(s, given.target?.route, given.target?.model)
       if (!resolved)
         throw new CoreError('E_MODEL_UNKNOWN', 'Side call target is not in the model catalog', {
           reason: 'target-unknown',
         })
       const { record } = resolved
-      if (
-        !record.input.includes('image') &&
-        messages.some((message) => message.content.some((block) => block.type === 'image'))
-      )
-        throw envelope('image-input', 'Side call target model does not accept images')
+      checkSideCallImages(record, messages)
 
       const target = Object.freeze({ route: record.route, model: record.id })
       const currentTarget = () => resolveTarget(s, target.route, target.model)?.digest === resolved.digest
@@ -345,7 +274,7 @@ export function sideCallRequests(
             inputTokens,
             estimateSource: source,
             projectedCredits,
-            payloadBytes: bytes,
+            payloadBytes,
           }),
           turnId: turn,
           currentTarget,

@@ -1,6 +1,20 @@
 import { type ExtensionContext, ExtensionError, type SideModelEntry } from '@agnes/extension-api'
 import type { HostCapabilityGrant } from '@agnes/package-manager'
 
+/** The fields a plugin may see; anything else a catalogue record carries stays with the Host. */
+export function publicSideModel(entry: SideModelEntry): SideModelEntry {
+  const { route, model, api, unavailable, contextWindow, maxOutputTokens } = entry
+  return Object.freeze({
+    route,
+    model,
+    api,
+    ...(entry.default ? { default: true } : {}),
+    ...(unavailable ? { unavailable } : {}),
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+  })
+}
+
 export function sideModelsPort(
   grant: () => HostCapabilityGrant | undefined,
   declared: boolean | undefined,
@@ -49,7 +63,7 @@ export function sideModelsPort(
       : {}),
     async list() {
       check()
-      return Object.freeze(list().map(({ route, model, api }) => Object.freeze({ route, model, api })))
+      return Object.freeze(list().map(publicSideModel))
     },
   })
 }
