@@ -251,18 +251,14 @@ export function VersionCheck({
           <div className="agnes-runtime-version-detail" data-testid="desktop-updater-detail">
             {desktopState.kind === 'downloading' && (
               <div className="agnes-runtime-version-progress-group">
-                <div
+                <progress
                   className="agnes-runtime-version-progress"
-                  role="progressbar"
+                  max={100}
+                  value={Math.min(100, Math.max(0, desktopState.percent))}
                   aria-valuenow={desktopState.percent}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                >
-                  <span
-                    className="agnes-runtime-version-progress-fill"
-                    style={{ width: `${Math.min(100, Math.max(0, desktopState.percent))}%` }}
-                  />
-                </div>
+                />
                 <span className="agnes-runtime-version-progress-meta" data-testid="desktop-updater-size">
                   {t('desktopDownloadSize', {
                     received: formatMegabytes(desktopState.receivedBytes),

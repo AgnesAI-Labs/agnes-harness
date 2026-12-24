@@ -553,7 +553,7 @@ it('renders all desktop updater states, actions, and bilingual release notes whe
   )
   expect(host.textContent).toContain('Downloading v0.1.2 (25%)')
   expect(host.querySelector('[data-testid="desktop-updater-size"]')?.textContent).toBe('12.0 MB / 48.0 MB')
-  expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25')
+  expect(host.querySelector('progress')?.getAttribute('aria-valuenow')).toBe('25')
   await act(async () =>
     host.querySelector<HTMLButtonElement>('[data-testid="desktop-updater-cancel"]')?.click(),
   )

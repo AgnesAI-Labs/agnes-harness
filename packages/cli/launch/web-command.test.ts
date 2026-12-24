@@ -568,7 +568,7 @@ describe('Web command launch contract', () => {
         ensureBackend,
         createServer,
         activeTasksTimeoutMs: 40,
-        querySessionActivity: scenario.query,
+        ...(scenario.query ? { querySessionActivity: scenario.query } : {}),
         setDesktopActiveTasksChecker: (checker) => {
           registered = checker
         },
