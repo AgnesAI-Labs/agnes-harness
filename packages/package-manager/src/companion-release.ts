@@ -19,7 +19,20 @@ export type ApprovedCompanionRelease = Readonly<{
   companion: 'skypilot'
 }>
 
-export const APPROVED_COMPANION_RELEASES: readonly ApprovedCompanionRelease[] = freezeData([])
+export const APPROVED_COMPANION_RELEASES: readonly ApprovedCompanionRelease[] = freezeData([
+  {
+    packageId: '@yuzigewmy/skypilot',
+    repository: 'yuzigewmy/skypilot',
+    commit: '24b1f616c5050ac79679eaa600d3cca1de141794',
+    version: '0.1.0',
+    integrity: 'sha256-ef6a676b9b21ac50ee708c07781950cbdbfb922dead81d9f2e7c38eaac0a3b36',
+    treeIntegrity: 'sha256-ef6a676b9b21ac50ee708c07781950cbdbfb922dead81d9f2e7c38eaac0a3b36',
+    capabilityHash: '1097cb5713b73564d266695db59b4c30dc7fc6b9dc1ae6a6ba5011387f9e386a',
+    rowId: 'ext:yuzigewmy.skypilot/main',
+    exportName: 'main',
+    companion: 'skypilot',
+  },
+])
 
 /** Recheck the exact reviewed tree and its in-process owner for each grant or projection. */
 export function approvedCompanionRelease(
