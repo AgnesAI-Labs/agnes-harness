@@ -63,15 +63,22 @@ export function serveCompanionAttestations(child) {
     return true
   }
 
+  // A failed reply must not block subsequent requests or retire a live listener on a transient write error.
+  function onReply(error) {
+    if (error && !child.connected) close()
+  }
+
   child.on('message', (message) => {
     if (message?.type !== 'companion-attest') return
     const { digest } = message
-    pending = pending.then(async () => {
-      if (!child.connected) return
-      const ok = await attest(digest)
-      if (!child.connected) return close()
-      child.send({ type: 'companion-attested', digest, ok })
-    })
+    pending = pending
+      .then(async () => {
+        if (!child.connected) return
+        const ok = await attest(digest)
+        if (!child.connected) return close()
+        child.send({ type: 'companion-attested', digest, ok }, onReply)
+      })
+      .catch(onReply)
   })
   child.once('disconnect', close)
   child.once('exit', close)

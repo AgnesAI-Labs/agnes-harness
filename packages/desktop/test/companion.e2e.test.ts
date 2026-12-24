@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer, Server, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -137,6 +137,28 @@ describe.runIf(process.platform === 'darwin')('Desktop companion attestation', (
     expect(existsSync(socketPath(id))).toBe(false)
     expect(await request(id)).toEqual(reply(id, true))
     const peer = await connect(id)
+    peer.end()
+    await once(peer, 'close')
+  })
+
+  it('continues processing queued attestations after synchronous and asynchronous IPC failures', async () => {
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('send failed')
+      })
+      .mockImplementationOnce((_, done) => queueMicrotask(() => done(new Error('write failed'))))
+      .mockImplementation((_, done) => done(null))
+    const child = Object.assign(new EventEmitter(), { connected: true, send })
+    serveCompanionAttestations(child)
+    onTestFinished(() => {
+      child.emit('disconnect')
+    })
+    const last = digest()
+    for (const id of [digest(), digest(), last])
+      child.emit('message', { type: 'companion-attest', digest: id })
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(reply(last, true), expect.any(Function)))
+    const peer = await connect(last)
     peer.end()
     await once(peer, 'close')
   })
