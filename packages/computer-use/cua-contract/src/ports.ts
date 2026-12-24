@@ -17,6 +17,8 @@ export type DeviceFeature =
   | 'backgroundPointer'
   | 'semanticClick'
   | 'dynamicActions'
+  | 'expandedState'
+  | 'statePages'
   | 'menus'
   | 'html'
   | 'heldInput'
@@ -27,6 +29,7 @@ export type DeviceCapabilities<M extends string = string> = Readonly<{
   methods: readonly M[]
   appLevelAccessibility: boolean
   keyboard: readonly ('app' | 'window')[]
+  directedScroll: boolean
   systemInput: readonly M[]
   features: readonly DeviceFeature[]
 }>
@@ -47,5 +50,7 @@ export type DeviceInspection<M extends string = string> =
 
 export interface DeviceSource<M extends string = string> {
   readonly capabilities: DeviceCapabilities<M>
+  /** Replace before aborting the previous signal on a device or permission change. */
+  readonly invalidated?: AbortSignal
   inspect(signal: AbortSignal): Promise<DeviceInspection<M>>
 }

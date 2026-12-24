@@ -38,6 +38,128 @@ function fixture() {
 }
 
 describe('connection window targets', () => {
+  it('rotates displayed metadata on an app-only no-op and again on a limited state read', () => {
+    const { refs, remembered } = fixture()
+    const appShow = { method: 'show', params: app } as const
+    refs.resolve('show', [displayed])
+    const complete = refs.begin(appShow)
+    complete({ ...shown, windowId: 'fresh' })
+    expect(() => complete({ ...shown, windowId: 'other' })).toThrow('STALE_TARGET')
+    expect(refs.has('d')).toBe(false)
+    expect(remembered).toEqual(['fresh'])
+    refs.require('fresh', 'getState')
+    expect(() => refs.require('fresh', 'show')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(() => refs.require('fresh', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    const read = { method: 'getState', params: { ...app, windowId: 'fresh' } } as const
+    refs.begin(read)({
+      ...observed('fresh', [{ ...displayed, windowId: 'new' }]),
+      truncated: true,
+      hasUnreadableElements: true,
+    })
+    expect(remembered).toEqual(['fresh', 'new'])
+    expect(() => refs.require('fresh', 'getState')).toThrow('STALE_TARGET')
+    expect(() => refs.begin(read)).toThrow('STALE_TARGET')
+    refs.require('new', 'getState')
+    for (const method of ['show', 'invoke', 'click', 'pressKey', 'closeWindow', 'screenshot'] as const)
+      expect(() => refs.require('new', method)).toThrow('WINDOW_NOT_EXPOSED')
+  })
+
+  it('never grants an unknown show result the authority of an existing window', () => {
+    const { refs, remembered } = fixture()
+    const appShow = { method: 'show', params: app } as const
+    const changed = { ...shown, windowId: 'fresh' }
+    for (const rows of [[row('w')], [row('w'), displayed], [displayed, metadata]]) {
+      refs.resolve('show', rows)
+      expect(() => refs.begin(appShow)(changed)).toThrow('STALE_TARGET')
+    }
+    for (const foregroundChanged of [true, null]) {
+      refs.resolve('show', [displayed])
+      expect(() => refs.begin(appShow)({ ...changed, foregroundChanged })).toThrow()
+    }
+    for (const impossible of [
+      { ...changed, dispatched: true },
+      { ...changed, windowId: null },
+    ]) {
+      refs.resolve('show', [displayed])
+      expect(() => refs.begin(appShow)(impossible)).toThrow('STALE_TARGET')
+    }
+    refs.begin(list)([displayed])
+    expect(() => refs.begin(appShow)(changed)).toThrow('STALE_TARGET')
+    refs.resolve('show', [displayed])
+    expect(() => refs.begin({ method: 'show', params: { ...app, windowId: 'd' } })(changed)).toThrow()
+    expect(remembered).toEqual(['d'])
+    expect(refs.has('fresh')).toBe(false)
+  })
+
+  it('rejects an actionable state, alias or reused writable token for a metadata target', () => {
+    const { refs } = fixture()
+    const read = { method: 'getState', params: { ...app, windowId: 'm' } } as const
+    const limited = { ...observed('m', [displayed]), truncated: true, hasUnreadableElements: true }
+    for (const reply of [
+      { ...limited, windows: [row('m')] },
+      { ...limited, windows: [row('m'), displayed] },
+      { ...limited, windowId: 'd' },
+      { ...limited, tree: 'button' },
+      { ...limited, truncated: false },
+      { ...limited, hasUnreadableElements: false },
+      { ...limited, windows: [row('fresh')] },
+    ]) {
+      refs.begin(list)([metadata])
+      expect(() => refs.begin(read)(reply)).toThrow()
+      expect(() => refs.require('m', 'click')).toThrow()
+      expect(refs.has('fresh')).toBe(false)
+    }
+    refs.begin(list)([row('w'), row('sibling'), metadata, { ...metadata, windowId: 'lost' }])
+    refs.begin(read)({ ...limited, windows: [row('w'), displayed, row('unseen')] })
+    refs.require('w', 'click')
+    refs.require('sibling', 'getState')
+    refs.require('d', 'getState')
+    for (const id of ['m', 'lost', 'unseen']) expect(refs.has(id)).toBe(false)
+    expect(() => refs.begin(state)(observed('w', [row('d')]))).toThrow('INVALID_RESULT')
+    expect(() => refs.begin(list)([row('d')])).toThrow('INVALID_RESULT')
+    expect(() => refs.require('d', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    const interrupted = refs.begin({ method: 'getState', params: { ...app, windowId: 'd' } })
+    expect(() => refs.require('d', 'getState')).toThrow('STALE_TARGET')
+    refs.require('w', 'click')
+    expect(() => interrupted(observed('d', [row('d')]))).toThrow('INVALID_RESULT')
+    expect(refs.has('d')).toBe(false)
+  })
+
+  it('does not let a continuation grant window access or discard a sibling', () => {
+    const remembered: string[] = []
+    const refs = createWindowTargets((id) => remembered.push(id), { platform: 'darwin', statePages: true })
+    const next = { method: 'getState', params: { ...target, cursor: 'next' } } as const
+    refs.begin(list)([row('w'), metadata])
+    const first = { ...observed('w', []), truncated: true, nextCursor: 'next' }
+    expect(() => refs.begin(state)({ ...first, focusedWindowId: 'unexpected' })).toThrow('INVALID_RESULT')
+    expect(() => refs.begin(state)({ ...first, windows: [{ ...metadata, windowId: 'w' }] })).toThrow(
+      'INVALID_RESULT',
+    )
+    refs.begin(state)(first)
+    for (const extra of [row('m'), row('unexpected')]) {
+      expect(() => refs.begin(next)({ ...observed('w', [extra]), truncated: true })).toThrow('STALE_TARGET')
+    }
+    const page = { ...observed('w', []), truncated: true }
+    expect(() => refs.begin(next)({ ...page, focusedWindowId: 'unexpected' })).toThrow('STALE_TARGET')
+    refs.begin(next)({ ...observed('w', []), truncated: true })
+    expect(() => refs.require('m', 'click')).toThrow('WINDOW_NOT_EXPOSED')
+    expect(refs.has('unexpected')).toBe(false)
+    refs.require('w', 'getState')
+    expect(remembered).toEqual(['w', 'm'])
+  })
+
+  it('rejects a cursor on a metadata target before it can retire any read references', () => {
+    const refs = createWindowTargets(() => {}, { platform: 'darwin', statePages: true })
+    refs.begin(list)([row('w'), metadata, displayed])
+    for (const windowId of ['m', 'd']) {
+      const params = { ...app, windowId, cursor: 'guess' }
+      expect(() => refs.begin({ method: 'getState', params })).toThrow('STALE_TARGET')
+    }
+    refs.require('m', 'getState')
+    refs.require('d', 'show')
+    refs.require('w', 'click')
+  })
+
   it('keeps displayed and metadata-only references restricted to their original scopes', () => {
     const { refs, remembered } = fixture()
     refs.begin(list)([row('w'), metadata, displayed])

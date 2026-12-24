@@ -8,6 +8,7 @@ export const windowsCapabilities = declareCapabilities({
   methods: [],
   appLevelAccessibility: false,
   keyboard: [],
+  directedScroll: false,
   systemInput: [],
   features: [],
 })

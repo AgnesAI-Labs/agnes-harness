@@ -10,7 +10,14 @@ import type {
 import { wireMethods } from '@agnes/cua-contract/wire'
 
 type Method = (typeof wireMethods)[number]
-const systemMethods = ['toggleMouse', 'mouseMove', 'click', 'pressKey', 'sendKeyEvent', 'drag'] as const
+export const systemMethods = [
+  'toggleMouse',
+  'mouseMove',
+  'click',
+  'pressKey',
+  'sendKeyEvent',
+  'drag',
+] as const
 type Execution = Extract<DeviceInspection<Method>, { kind: 'execution' }>
 export type DeviceFixture = 'full' | 'no-screenshot' | 'diagnostics'
 
@@ -31,7 +38,12 @@ export function syntheticDevice(call: Call, platform: Platform, fixture: DeviceF
     methods: diagnostics ? [] : [...wireMethods],
     appLevelAccessibility: !diagnostics,
     keyboard: diagnostics ? [] : ['app', 'window'],
-    systemInput: diagnostics ? [] : [...systemMethods],
+    directedScroll: !diagnostics,
+    systemInput: diagnostics
+      ? []
+      : platform === 'win32'
+        ? [...systemMethods, 'scroll' as const]
+        : [...systemMethods],
     features: diagnostics
       ? []
       : ([
@@ -42,6 +54,7 @@ export function syntheticDevice(call: Call, platform: Platform, fixture: DeviceF
           'heldInput',
           'html',
           'menus',
+          ...(platform === 'darwin' ? ['expandedState', 'statePages'] : []),
         ] as DeviceFeature[]),
   } satisfies DeviceCapabilities<Method>
   const lifetime = new AbortController()

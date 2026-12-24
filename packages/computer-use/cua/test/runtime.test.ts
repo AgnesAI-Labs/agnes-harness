@@ -4,6 +4,14 @@ import { expect, it } from 'vitest'
 
 const signal = new AbortController().signal
 const window = { appHandle: 'app', windowId: 'window' }
+const verified = {
+  windowId: window.windowId,
+  appName: 'Editor',
+  title: '',
+  isOnScreen: true,
+  onCurrentSpace: true,
+  bounds: { x: 0, y: 0, width: 320, height: 200 },
+}
 const read = { method: 'getState', params: window }
 const write = { method: 'invoke', params: { ...window, snapshotId: 'obs', elementId: 'submit' } }
 
@@ -33,13 +41,14 @@ it.each(['darwin', 'win32'] as const)(
       return service.invokeOnce(owner, proof(ready, owner), signal)
     }
     const wait = { method: 'wait', params: { ...window, after: 'obs', condition: 'tree', timeoutMs: 5000 } }
+    await expect(run({ ...call, toolUseId: 'baseline' }, read)).resolves.toMatchObject({ snapshotId: 'obs' })
     const pending = run(call, wait)
     const stopped = pending.catch((error) => error)
     try {
       await Promise.race([entered.promise, pending])
       await expect(run(other, read)).resolves.toMatchObject({ windowId: 'window' })
       await expect(run({ ...other, toolUseId: 'write' }, write)).resolves.toEqual({ dispatched: true })
-      expect(state.operations).toEqual([wait, read, write])
+      expect(state.operations).toEqual([read, wait, read, write])
       expect(leases.size).toBe(2)
       await expect(service.control(call.session, 'stop', signal)).resolves.toMatchObject({ cleanup: 'clear' })
       expect(await stopped).toMatchObject({ code: 'CANCELLED' })
@@ -63,13 +72,772 @@ it('refuses a stale cancellation acknowledgement even when the close receipt is 
 function fixture() {
   const f = syntheticDesktop()
   const service = createRuntime(f.ports, f.helper, undefined, f.clock.now)
-  async function prepare(input: unknown = write) {
-    const ready = await service.prepare(call, input, signal)
+  async function prepare(input: unknown = write, owner = call) {
+    const ready = await service.prepare(owner, input, signal)
     if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
     return ready
   }
-  return { ...f, service, prepare }
+  async function run(input: unknown, owner = call) {
+    return service.invokeOnce(owner, proof(await prepare(input, owner), owner), signal)
+  }
+  return { ...f, service, prepare, run }
 }
+it.each(['tree', 'focus', 'state', 'pixels', 'windows'] as const)(
+  'requires a delivered %s baseline from the same source, lease and surface',
+  async (condition) => {
+    const { state, service, ports } = fixture()
+    ports.readGrant = async () => ({ ...state.grant, term: { lifetime: 'persistent' } })
+    state.facts.readModes = ['ax', 'vision', 'readPixels', 'publishModel']
+    const run = async (input: unknown, toolUseId = 'next', session = call.session) => {
+      const owner = { ...call, toolUseId, session }
+      const ready = await service.prepare(owner, input, signal)
+      if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+      return service.invokeOnce(owner, proof(ready, owner), signal)
+    }
+    const app = { appHandle: window.appHandle }
+    const source =
+      condition === 'pixels'
+        ? { method: 'screenshot', params: window }
+        : condition === 'windows'
+          ? { method: 'listWindows', params: app }
+          : read
+    const after = source === read ? 'obs' : 'baseline'
+    const params = { ...(condition === 'windows' ? app : window), after, condition, timeoutMs: 10 }
+    const wait = { method: 'wait', params }
+    const stale = { code: 'STALE_TARGET' }
+    const timeout = { matched: false, timedOut: true, changed: false }
+    try {
+      state.result = timeout
+      await expect(run(wait)).rejects.toMatchObject(stale)
+      expect(state.operations).toEqual([])
+      state.result =
+        condition === 'pixels'
+          ? {
+              windowId: window.windowId,
+              mimeType: 'image/png',
+              data: 'AQ==',
+              pixelWidth: 1,
+              pixelHeight: 1,
+              bounds: { x: 0, y: 0, width: 1, height: 1 },
+              coordinateSpace: 'screenshot-pixels',
+            }
+          : condition === 'windows'
+            ? []
+            : undefined
+      await run(source, 'baseline')
+      state.result = timeout
+      await expect(run(wait, 'other', 'foreign')).rejects.toMatchObject(stale)
+      for (const patch of [
+        { after: window.windowId },
+        { appHandle: 'foreign' },
+        ...(condition === 'windows'
+          ? []
+          : [{ windowId: 'foreign' }, { condition: condition === 'pixels' ? 'tree' : 'pixels' }]),
+      ])
+        await expect(run({ ...wait, params: { ...params, ...patch } })).rejects.toMatchObject(stale)
+      expect(state.operations).toEqual([source])
+      await expect(run(wait)).resolves.toEqual(timeout)
+      state.result = { matched: true, timedOut: false, changed: true }
+      await expect(run(wait)).resolves.toEqual(state.result)
+      await expect(run(wait)).rejects.toMatchObject(stale)
+      expect(state.operations).toEqual([source, wait, wait])
+      if (condition === 'windows') {
+        const cg = { ...verified, windowId: 'cg', metadataOnly: true }
+        for (const rows of [[cg], [verified, cg]]) {
+          state.result = rows
+          await run(source, after)
+          state.result = timeout
+          const sent = state.operations.length
+          await expect(run(wait)).rejects.toMatchObject(stale)
+          for (const kind of ['state', 'focus']) {
+            const scoped = { ...params, condition: kind, windowId: cg.windowId }
+            await expect(run({ method: 'wait', params: scoped })).rejects.toMatchObject(stale)
+          }
+          expect(state.operations).toHaveLength(sent)
+        }
+        const focus = { method: 'wait', params: { ...params, ...window, condition: 'focus' } }
+        await expect(run(focus)).resolves.toEqual(timeout)
+      }
+      if (condition === 'tree') {
+        const limited = {
+          ...window,
+          snapshotId: after,
+          tree: '',
+          truncated: true,
+          hasUnreadableElements: true,
+          windows: [
+            {
+              windowId: 'fresh',
+              appName: 'Editor',
+              title: '',
+              isOnScreen: false,
+              onCurrentSpace: null,
+              metadataOnly: true,
+              bounds: { x: 0, y: 0, width: 320, height: 200 },
+            },
+          ],
+        }
+        state.result = limited
+        await run(read, 'metadata')
+        state.result = timeout
+        await expect(run(wait)).rejects.toMatchObject(stale)
+        await expect(run({ ...wait, params: { ...params, windowId: 'fresh' } })).rejects.toMatchObject(stale)
+        expect(state.operations).toEqual([source, wait, wait, read])
+        state.result = { ...limited, snapshotId: 'cg', nextCursor: 'forged' }
+        await expect(run(read, 'forged')).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+        const next = { method: 'getState', params: { ...window, cursor: 'forged' } }
+        await expect(run(next)).rejects.toMatchObject(stale)
+        expect(state.operations).toEqual([source, wait, wait, read, read])
+      }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+const comparisonFaults = [
+  'truncated',
+  'unreadable',
+  'missing-page',
+  'retried-page',
+  'unreadable-page',
+  'lost-wait',
+  'lost-page',
+  'lost-windows',
+] as const
+it.each(comparisonFaults)('requires a new observation after a broken tree comparison (%s)', async (fault) => {
+  const { state, service, run } = fixture()
+  const tree = { ...window, snapshotId: 's', tree: 'first', windows: [], truncated: false }
+  const wait = { method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 10 } }
+  const page = { method: 'getState', params: { ...window, cursor: 'next' } }
+  const list = { method: 'listWindows', params: { appHandle: window.appHandle } }
+  const changed = { matched: true, changed: true, timedOut: false }
+  try {
+    state.result = {
+      ...tree,
+      truncated: fault === 'truncated' || fault.endsWith('-page'),
+      hasUnreadableElements: fault === 'unreadable',
+      ...(fault.endsWith('-page') ? { nextCursor: 'next' } : {}),
+    }
+    await run(read)
+    if (fault === 'retried-page' || fault === 'unreadable-page') {
+      state.result = {
+        ...tree,
+        tree: 'middle',
+        truncated: true,
+        hasUnreadableElements: fault === 'unreadable-page',
+        nextCursor: 'last',
+      }
+      await run(page)
+      await run(page)
+      if (fault === 'unreadable-page') {
+        state.result = { ...tree, tree: 'last', truncated: true }
+        await run({ method: 'getState', params: { ...window, cursor: 'last' } })
+      }
+    }
+    state.result = {
+      ...changed,
+      delta: { added: 0, removed: 1, updated: [], reordered: false, partial: false },
+    }
+    const failed = fault === 'lost-page' ? page : fault === 'lost-windows' ? list : wait
+    if (fault === 'lost-wait') state.result = { matched: true }
+    await expect(run(failed)).rejects.toMatchObject({ code: 'INVALID_RESULT' })
+    const before = state.operations.length
+    state.result = changed
+    await expect(run(wait)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    await expect(run(page)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toHaveLength(before)
+    state.result = { ...tree, snapshotId: 'fresh' }
+    await run(read)
+    state.result = changed
+    await expect(run({ ...wait, params: { ...wait.params, after: 'fresh' } })).resolves.toEqual(changed)
+  } finally {
+    await service.close()
+  }
+})
+
+it('binds continuation pages to the original snapshot, surface and grant without advancing on retries', async () => {
+  const { state, service, run } = fixture()
+  const page = { ...window, snapshotId: 's', tree: 'start', windows: [], truncated: true }
+  const next = { method: 'getState', params: { ...window, cursor: 'c1' } }
+  try {
+    state.result = { ...page, nextCursor: 'c1' }
+    await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toEqual([])
+    await run(read)
+    for (const change of [{ windowId: 'other' }, { appHandle: 'other' }, { cursor: 'guess' }])
+      await expect(run({ ...next, params: { ...next.params, ...change } })).rejects.toMatchObject({
+        code: 'STALE_TARGET',
+      })
+    expect(state.operations).toEqual([read])
+    const second = { ...page, tree: 'second', nextCursor: 'c2' }
+    state.result = second
+    await expect(run(next, { ...call, toolUseId: 'second' })).resolves.toEqual(state.result)
+    await expect(run(next)).resolves.toEqual(state.result)
+    state.result = { ...page, tree: 'last' }
+    await expect(run({ ...next, params: { ...window, cursor: 'c2' } })).resolves.toEqual(state.result)
+    state.result = second
+    await expect(run(next)).resolves.toEqual(second)
+    state.result = {
+      matched: false,
+      timedOut: true,
+      changed: false,
+      delta: { added: 0, removed: 0, updated: [], reordered: false, partial: false },
+    }
+    const wait = { method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 10 } }
+    await expect(run(wait)).resolves.toEqual(state.result)
+    const before = state.operations.length
+    state.grant = { ...state.grant, revision: state.grant.revision + 1 }
+    await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toHaveLength(before)
+  } finally {
+    await service.close()
+  }
+})
+
+it.each(['view', 'grant', 'permissions', 'changed', 'unchanged'] as const)(
+  'checks the original observation before resuming after %s',
+  async (change) => {
+    const { state, service, prepare } = fixture()
+    const page = { ...window, snapshotId: 's', tree: 'first', windows: [], truncated: true }
+    const run = async (input: unknown) => service.invokeOnce(call, proof(await prepare(input)), signal)
+    try {
+      state.result = { ...page, nextCursor: 'cursor' }
+      await run(read)
+      const original = { ...state.facts }
+      const grant = state.grant
+      if (change === 'view') Object.assign(state.facts, { view: 'text' })
+      if (change === 'permissions') state.facts.readModes = ['ax', 'vision']
+      if (change === 'grant') state.grant = { ...grant, revision: grant.revision + 1 }
+      if (change === 'changed' || change === 'unchanged') {
+        state.result =
+          change === 'changed'
+            ? { changed: true, timedOut: false, matched: true, snapshotId: 'other' }
+            : { changed: false, timedOut: true, matched: false }
+        await run({ method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 5000 } })
+      }
+      state.result = { ...page, tree: 'second' }
+      const before = state.operations.length
+      const next = { method: 'getState', params: { ...window, cursor: 'cursor' } }
+      if (change === 'unchanged') {
+        await expect(run(next)).resolves.toEqual(state.result)
+      } else {
+        await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+        state.grant = grant
+        Object.assign(state.facts, original)
+        await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+        expect(state.operations).toHaveLength(before)
+      }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it('does not refresh a cursor lifetime or disclose it across sessions', async () => {
+  const { ports, state, clock, service, prepare } = fixture()
+  ports.readGrant = async () => ({ ...state.grant, term: { lifetime: 'persistent' } })
+  const other = { ...call, session: 'other' }
+  const next = { method: 'getState', params: { ...window, cursor: 'cursor' } }
+  try {
+    Object.assign(state.facts, { validUntilTick: 100 })
+    state.result = {
+      ...window,
+      snapshotId: 'snapshot',
+      tree: '',
+      windows: [],
+      truncated: true,
+      nextCursor: 'cursor',
+    }
+    await service.invokeOnce(call, proof(await prepare(read)), signal)
+    const ready = await service.prepare(other, next, signal)
+    if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+    await expect(service.invokeOnce(other, proof(ready, other), signal)).rejects.toMatchObject({
+      code: 'STALE_TARGET',
+    })
+    Object.assign(state.facts, { validUntilTick: 200 })
+    clock.advance(100)
+    await expect(service.invokeOnce(call, proof(await prepare(next)), signal)).rejects.toMatchObject({
+      code: 'STALE_TARGET',
+    })
+    expect(state.operations).toEqual([read])
+  } finally {
+    await service.close()
+  }
+})
+
+it.each([{ session: 'foreign' }, { lane: 'foreign' }])(
+  'isolates cursor owners even if a transport aliases the lease for %o',
+  async (patch) => {
+    const { helper, ports, state, service, run } = fixture()
+    ports.readGrant = async () => ({ ...state.grant, term: { lifetime: 'persistent' } })
+    const lease = await helper.open(call, signal)
+    helper.open = async () => lease
+    const other = { ...call, ...patch }
+    try {
+      await run(read, other)
+      const page = { ...window, snapshotId: 's', tree: 'first', windows: [], truncated: true }
+      state.result = { ...page, nextCursor: 'private' }
+      await run(read)
+      state.result = { ...page, tree: 'second' }
+      const next = { method: 'getState', params: { ...window, cursor: 'private' } }
+      await expect(run(next, other)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      expect(state.operations).toEqual([read, read])
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it.each(['same windows', 'other app', 'changed roots', 'other window'] as const)(
+  'rechecks the paginated surface after observing %s',
+  async (event) => {
+    const { state, service, run } = fixture()
+    const app = { appHandle: window.appHandle }
+    const surface = event === 'changed roots' ? app : window
+    const page = {
+      ...surface,
+      windowId: event === 'changed roots' ? null : window.windowId,
+      snapshotId: 's',
+      windows: [verified],
+      focusedWindowId: window.windowId,
+      tree: 'first',
+      truncated: true,
+    }
+    try {
+      state.facts.readModes = ['ax', 'vision', 'readPixels', 'publishModel']
+      state.result = { ...page, nextCursor: 'c' }
+      await run({ method: 'getState', params: surface })
+      if (event === 'other window') {
+        state.result = {
+          windowId: 'other',
+          mimeType: 'image/png',
+          data: 'AQ==',
+          pixelWidth: 1,
+          pixelHeight: 1,
+          bounds: { x: 0, y: 0, width: 1, height: 1 },
+          coordinateSpace: 'screenshot-pixels',
+        }
+        await run({ method: 'screenshot', params: { ...app, windowId: 'other' } })
+      } else {
+        state.result = event === 'changed roots' ? [] : [verified]
+        await run({ method: 'listWindows', params: event === 'other app' ? { appHandle: 'other' } : app })
+      }
+      const next = { method: 'getState', params: { ...surface, cursor: 'c' } }
+      state.result = { ...page, tree: 'second' }
+      if (event === 'same windows') await expect(run(next)).resolves.toEqual(state.result)
+      else {
+        await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET', next: 'reobserve' })
+        expect(state.operations).toHaveLength(2)
+      }
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it.each(['concurrent retry', 'expiry', 'revocation', 'expired wait'] as const)(
+  'checks an in-flight paginated observation against its original authority after %s',
+  async (event) => {
+    const { helper, state, service, run, clock } = fixture()
+    const page = { ...window, snapshotId: 's', tree: 'first', windows: [], truncated: true }
+    const next = { method: 'getState', params: { ...window, cursor: 'c' } }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    try {
+      Object.assign(state.facts, { validUntilTick: 100 })
+      state.result = { ...page, nextCursor: 'c' }
+      await run(read)
+      Object.assign(state.facts, { validUntilTick: event === 'expired wait' ? 50 : 200 })
+      const { operate } = helper
+      helper.operate = async (...args) => {
+        helper.operate = operate
+        const value = await operate(...args)
+        entered.resolve()
+        await release.promise
+        return value
+      }
+      const wait = { method: 'wait', params: { ...window, after: 's', condition: 'tree', timeoutMs: 100 } }
+      const operation = event === 'expired wait' ? wait : next
+      state.result =
+        event === 'expired wait'
+          ? { matched: false, timedOut: true, changed: false }
+          : { ...page, tree: 'second' }
+      const pending = run(operation)
+      await Promise.race([entered.promise, pending])
+      if (event === 'expired wait') {
+        clock.advance(50)
+        Object.assign(state.facts, { validUntilTick: 200 })
+      }
+      if (event === 'expiry') clock.advance(100)
+      if (event === 'revocation') state.grant = { ...state.grant, revision: state.grant.revision + 1 }
+      if (event === 'concurrent retry')
+        await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+      release.resolve()
+      if (event === 'concurrent retry') {
+        await expect(pending).resolves.toEqual(state.result)
+        await expect(run(next)).resolves.toEqual(state.result)
+        expect(state.operations).toEqual([read, next, next])
+      } else {
+        const failure =
+          event === 'revocation'
+            ? { code: 'DENIED', next: 'stop' }
+            : { code: 'STALE_TARGET', next: 'reobserve' }
+        await expect(pending).rejects.toMatchObject(failure)
+        await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+        expect(state.operations).toEqual([read, operation])
+      }
+    } finally {
+      release.resolve()
+      await service.close()
+    }
+  },
+)
+
+const pageFaults = [
+  'snapshot',
+  'cycle',
+  'modified retry',
+  'repeated first page',
+  'repeated middle page',
+  'new window',
+  'new focus',
+  'changed focus',
+  'scope upgrade',
+  'changed retry boundary',
+  'new observation',
+  'write',
+] as const
+it.each(pageFaults)('retires a paginated observation after %s', async (cause) => {
+  const { state, service, run } = fixture()
+  const sibling = { ...verified, windowId: 'sibling' }
+  const metadata = { ...verified, windowId: 'metadata', metadataOnly: true }
+  const page = { ...window, snapshotId: 's', tree: 'first', windows: [], truncated: true }
+  const next = { method: 'getState', params: { ...window, cursor: 'c' } }
+  try {
+    state.result = {
+      ...page,
+      windows: [sibling, metadata],
+      focusedWindowId: window.windowId,
+      nextCursor: 'c',
+    }
+    await run(read)
+    if (cause === 'write' || cause === 'new observation') {
+      state.result = undefined
+      await run(cause === 'write' ? write : read)
+    } else {
+      if (
+        cause === 'modified retry' ||
+        cause === 'changed retry boundary' ||
+        cause === 'repeated middle page'
+      ) {
+        state.result =
+          cause === 'modified retry'
+            ? { ...page, tree: 'second' }
+            : { ...page, tree: 'middle', nextCursor: 'last' }
+        await run(next)
+      }
+      const second = { ...page, tree: 'second' }
+      state.result = {
+        snapshot: { ...second, snapshotId: 'other' },
+        cycle: { ...second, nextCursor: 'c' },
+        'modified retry': page,
+        'changed retry boundary': { ...page, tree: 'middle' },
+        'repeated first page': page,
+        'repeated middle page': { ...page, tree: 'middle' },
+        'new focus': { ...second, focusedWindowId: 'foreign' },
+        'changed focus': { ...second, focusedWindowId: sibling.windowId },
+        'new window': { ...second, windows: [{ ...verified, windowId: 'foreign' }] },
+        'scope upgrade': { ...second, windows: [{ ...verified, windowId: metadata.windowId }] },
+      }[cause]
+      const last = { method: 'getState', params: { ...window, cursor: 'last' } }
+      await expect(run(cause === 'repeated middle page' ? last : next)).rejects.toMatchObject({
+        code: 'INVALID_RESULT',
+      })
+    }
+    const before = state.operations.length
+    await expect(run(next)).rejects.toMatchObject({ code: 'STALE_TARGET' })
+    expect(state.operations).toHaveLength(before)
+  } finally {
+    await service.close()
+  }
+})
+
+it.each(['readModes', 'destinations', 'persistent', 'invalid lifetime'] as const)(
+  'rejects a narrowed grant after preparation but before send without trusting the revision alone (%s)',
+  async (change) => {
+    const { ports, helper, state } = syntheticDesktop()
+    state.facts.mayPersist = false
+    const service = createRuntime(
+      {
+        ...ports,
+        async around(_owner, _op, _id, _signal, send) {
+          const grant = state.grant
+          if (grant.access !== 'granted') throw Error('fixture')
+          if (change === 'readModes' || change === 'destinations')
+            Object.assign(grant.scope, { [change]: [] })
+          else Object.assign(grant, { term: { lifetime: change } })
+          return send()
+        },
+      },
+      helper,
+    )
+    try {
+      const ready = await service.prepare(call, write, signal)
+      if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+      await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toMatchObject({ code: 'DENIED' })
+      expect(state.operations).toEqual([])
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it.each([
+  ['closeWindow', 'restore', 'human_once'],
+  ['closeWindow', 'background', 'deny'],
+  ['moveWindow', 'background', 'deny'],
+  ['resizeWindow', 'background', 'deny'],
+  ['activate', 'restore', 'deny'],
+  ['outward', 'focus', 'deny'],
+  ['paste', 'focus', 'deny'],
+  ['typeText', 'focus', 'deny'],
+  ['setValue', 'focus', 'deny'],
+  ['getState', 'focus', 'deny'],
+  ['unverified', 'focus', 'deny'],
+] as const)('applies the actual %s effect to an app-granted alias at %s', async (effect, way, expected) => {
+  const owner = { ...call, permissionMode: 'app' as const }
+  const { ports, helper, state } = syntheticDesktop(owner)
+  Object.assign(state.facts, { way })
+  state.subject.effects = [effect]
+  const service = createRuntime(ports, helper)
+  try {
+    const alias = { method: 'performAction', params: { ...write.params, action: 'Action' } }
+    const ready = await service.prepare(owner, alias, signal)
+    if (expected === 'deny') {
+      expect(ready).toMatchObject({ kind: 'deny' })
+    } else {
+      expect(ready).toMatchObject({ kind: 'write', approval: expected })
+      if (ready.kind !== 'write') throw Error('missing alias review')
+      const { decisionId: _, ...withoutDecision } = proof(ready, owner)
+      await expect(service.invokeOnce(owner, withoutDecision, signal)).rejects.toThrow()
+      await expect(service.invokeOnce(owner, proof(ready, owner), signal)).rejects.toThrow()
+      expect(state.operations).toEqual([])
+      const confirmed = await service.prepare(owner, alias, signal)
+      if (confirmed.kind !== 'write') throw Error('missing new review')
+      const commit = proof(confirmed, owner)
+      await expect(service.invokeOnce(owner, commit, signal)).resolves.toEqual({ dispatched: true })
+      await expect(service.invokeOnce(owner, commit, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([alias])
+      return
+    }
+    expect(state.operations).toEqual([])
+  } finally {
+    await service.close()
+  }
+})
+
+it.each(['target', 'effects', 'deadline', 'escaped', 'in progress'] as const)(
+  'does not let scoped preparation outlive an approved write (%s)',
+  async (change) => {
+    const { ports, helper, state, clock } = syntheticDesktop()
+    let later: (() => Promise<unknown>) | undefined
+    const service = createRuntime(
+      {
+        ...ports,
+        async around(_owner, _op, _id, _signal, send) {
+          if (change === 'escaped' || change === 'in progress') {
+            if (change === 'escaped') later = send
+            else {
+              const pending = send()
+              later = () => pending
+            }
+            return
+          }
+          if (change === 'target') state.facts.targetDigest = 'other'
+          if (change === 'effects') state.subject.effects.push('click')
+          if (change === 'deadline') clock.advance(30001)
+          return send()
+        },
+      },
+      helper,
+      undefined,
+      clock.now,
+    )
+    try {
+      const ready = await service.prepare(call, write, signal)
+      if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+      const commit = proof(ready)
+      await expect(service.invokeOnce(call, commit, signal)).rejects.toMatchObject({
+        code: change === 'escaped' || change === 'in progress' ? 'INVALID_RESULT' : 'STALE_REVIEW',
+      })
+      if (change === 'escaped' || change === 'in progress') {
+        if (!later) throw Error('missing send')
+        await expect(later()).rejects.toThrow('STALE_REVIEW')
+      }
+      await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+      expect(state.operations).toEqual([])
+    } finally {
+      await service.close()
+    }
+  },
+)
+
+it.each([
+  ['before send', 'TIMEOUT', 'stop', 0],
+  ['after send', 'READBACK_FAILED', 'verify', 1],
+  ['swallowed timeout', 'UNKNOWN_OUTCOME', 'verify', 1],
+  ['masked partial', 'PARTIAL', 'verify', 1],
+  ['changed receipt', 'READBACK_FAILED', 'verify', 1],
+  ['cleanup after send', 'CLEANUP_FAILED', 'handoff', 1],
+] as const)('retains the native send boundary on a scoped failure (%s)', async (phase, code, next, count) => {
+  const { ports, helper, state } = syntheticDesktop()
+  const receipts: unknown[] = []
+  const operate = helper.operate
+  helper.operate = async (...args) => {
+    const value = await operate(...args)
+    if (phase === 'masked partial') throw Error('PARTIAL')
+    if (phase === 'swallowed timeout') throw Error('TIMEOUT')
+    return value
+  }
+  const service = createRuntime(
+    {
+      ...ports,
+      recordReceipt: (_call, receipt) => receipts.push(receipt),
+      async around(_owner, _op, _id, _signal, send) {
+        if (phase === 'before send') throw Error('TIMEOUT')
+        try {
+          const value = await send()
+          if (phase === 'changed receipt') Object.assign(value, { dispatched: false })
+        } catch {
+          if (phase === 'swallowed timeout') return
+          throw Error('USER_BUSY')
+        }
+        if (phase === 'cleanup after send') throw Error('CLEANUP_FAILED')
+        throw Error('TIMEOUT')
+      },
+    },
+    helper,
+  )
+  try {
+    const ready = await service.prepare(call, write, signal)
+    if (ready.kind !== 'write') throw Error('missing review')
+    const commit = proof(ready)
+    await expect(service.invokeOnce(call, commit, signal)).rejects.toMatchObject({ code, next })
+    await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+    expect(state.operations).toHaveLength(count)
+    expect(receipts).toEqual([
+      expect.objectContaining({
+        operationId: ready.operationId,
+        connection: ports.binding.peer.connection,
+        epoch: call.cancelEpoch,
+        dispatch:
+          phase === 'before send'
+            ? 'not_sent'
+            : phase === 'swallowed timeout' || phase === 'masked partial'
+              ? 'may_have_sent'
+              : 'sent',
+        effect: count ? 'effect_unconfirmed' : 'not_attempted',
+        cleanup: phase === 'cleanup after send' ? 'unknown' : 'clear',
+      }),
+    ])
+  } finally {
+    if (phase === 'cleanup after send') await expect(service.close()).rejects.toThrow('CLEANUP_FAILED')
+    else await service.close()
+  }
+})
+
+it.each([
+  ['accepted', 'effect_verified'],
+  ['local_echo', 'effect_unconfirmed'],
+  ['final_rejection', 'effect_mismatch'],
+  ['none', 'effect_unconfirmed'],
+] as const)('records outward evidence %s independently of dispatch', async (evidence, effect) => {
+  const { helper, ports, state } = syntheticDesktop()
+  const receipts: unknown[] = []
+  const service = createRuntime(
+    {
+      ...ports,
+      verifySubject: async () => ({
+        kind: 'matched',
+        subject: {
+          ...state.subject,
+          risk: 'outward',
+          evidence: {
+            submit: 'send',
+            destinationDigest: 'private-destination',
+            contentDigest: 'private-content',
+            fieldsDigest: 'fields',
+            contentRevision: 1,
+            baseline: 'before',
+          },
+        },
+      }),
+      verifySubmission: async () => ({
+        sameAction: true,
+        uniqueMatch: true,
+        conflicting: false,
+        proof: evidence,
+        mayStillSend: false,
+      }),
+      recordReceipt: (_call, receipt) => receipts.push(receipt),
+    },
+    helper,
+  )
+  try {
+    const ready = await service.prepare(call, write, signal)
+    if (ready.kind !== 'write') throw Error(JSON.stringify(ready))
+    const commit = proof(ready)
+    const result = service.invokeOnce(call, commit, signal)
+    if (evidence === 'accepted') await expect(result).resolves.toEqual({ dispatched: true })
+    else await expect(result).rejects.toMatchObject({ code: 'VERIFY_REQUIRED' })
+    await expect(service.invokeOnce(call, commit, signal)).rejects.toThrow()
+    expect(state.operations).toEqual([write])
+    expect(receipts).toEqual([
+      expect.objectContaining({
+        operationId: ready.operationId,
+        dispatch: 'sent',
+        effect,
+        cleanup: 'clear',
+        ...(evidence === 'local_echo' && { evidence: 'local_echo' }),
+      }),
+    ])
+    expect(JSON.stringify(receipts)).not.toContain('private-')
+  } finally {
+    await service.close()
+  }
+})
+
+it('withholds an otherwise valid read if the model destination is removed in flight', async () => {
+  const { state, helper, ports } = syntheticDesktop()
+  let published = false
+  const service = createRuntime(
+    {
+      ...ports,
+      async around(_owner, _op, _id, _signal, send) {
+        await send()
+        published = true
+      },
+    },
+    helper,
+  )
+  const operate = helper.operate
+  helper.operate = async (...args) => {
+    const value = await operate(...args)
+    if (state.grant.access === 'granted') Object.assign(state.grant.scope, { destinations: [] })
+    return value
+  }
+  try {
+    const ready = await service.prepare(call, read, signal)
+    if (!('reviewId' in ready)) throw Error(JSON.stringify(ready))
+    await expect(service.invokeOnce(call, proof(ready), signal)).rejects.toMatchObject({ code: 'DENIED' })
+    expect(state.operations).toEqual([read])
+    expect(published).toBe(false)
+  } finally {
+    await service.close()
+  }
+})
+
 it.each([read, write])('dispatches the original immutable %j exactly once', async (input) => {
   const { state, service, prepare } = fixture()
   const op = structuredClone(input)

@@ -103,6 +103,7 @@ export function intersectCapabilities<M extends string>(
     capabilitySet: declared.capabilitySet,
     methods,
     keyboard: common(declared.keyboard, live.keyboard),
+    directedScroll: declared.directedScroll === true && live.directedScroll === true,
     features: common(declared.features, live.features),
     systemInput: common(declared.systemInput, live.systemInput).filter((method) => methods.includes(method)),
     appLevelAccessibility: declared.appLevelAccessibility === true && live.appLevelAccessibility === true,
@@ -116,7 +117,8 @@ export function verifyInspection(
   peer?: ConnectionPeer,
 ) {
   if (status.kind === 'diagnostics') {
-    if (status.platform !== platform) throw Error('UNVERIFIED_HELPER')
+    if (status.platform !== platform || status.capabilitySet !== declared.capabilitySet)
+      throw Error('UNVERIFIED_HELPER')
     return
   }
   const known = (value: unknown) => value === null || typeof value === 'boolean'
@@ -133,6 +135,7 @@ export function verifyInspection(
     !known(status.inputIsolated) ||
     !Array.isArray(status.capabilities.methods) ||
     !Array.isArray(status.capabilities.systemInput) ||
+    typeof status.capabilities.directedScroll !== 'boolean' ||
     !Array.isArray(status.capabilities.keyboard) ||
     !Array.isArray(status.capabilities.features) ||
     typeof status.capabilities.appLevelAccessibility !== 'boolean' ||
@@ -145,6 +148,60 @@ export function verifyInspection(
     throw Error('UNVERIFIED_HELPER')
 }
 
+// One probe belongs to one authenticated connection generation. A completed
+// result must never stand in for the fresh pre-dispatch permission check.
+function inspectionGroup(read: ProviderProbe, peer: ConnectionPeer, source?: DeviceSource) {
+  const lifetime = new AbortController()
+  const closed = AbortSignal.any([peer.closed, lifetime.signal])
+  function start() {
+    const owner = new AbortController()
+    const invalidated = source?.invalidated
+    const isolation = peer.inputIsolation
+    const stop = AbortSignal.any([
+      owner.signal,
+      closed,
+      ...(invalidated ? [invalidated] : []),
+      ...(isolation && !isolation.aborted ? [isolation] : []),
+    ])
+    if (stop.aborted) throw Error('CONTROL_LOST')
+    const result = read(stop).finally(() => {
+      if (inFlight?.owner === owner) inFlight = undefined
+    })
+    return { result, owner, stop, waiters: 0 }
+  }
+  let inFlight: ReturnType<typeof start> | undefined
+  return {
+    close: () => lifetime.abort(),
+    async inspect(signal: AbortSignal) {
+      signal.throwIfAborted()
+      if (closed.aborted) throw Error('CONTROL_LOST')
+      if (!inFlight || inFlight.stop.aborted) inFlight = start()
+      const group = inFlight
+      group.waiters++
+      const waiting = AbortSignal.any([signal, group.stop])
+      let reject!: (reason: unknown) => void
+      const cancelled = new Promise<never>((_, fail) => {
+        reject = fail
+      })
+      function cancel() {
+        reject(signal.aborted ? signal.reason : Error('CONTROL_LOST'))
+        if (group.waiters === 1 && !group.stop.aborted) group.owner.abort()
+      }
+      waiting.addEventListener('abort', cancel, { once: true })
+      if (waiting.aborted) cancel()
+      try {
+        const status = await Promise.race([group.result, cancelled])
+        signal.throwIfAborted()
+        if (group.stop.aborted) throw Error('CONTROL_LOST')
+        return structuredClone(status)
+      } finally {
+        waiting.removeEventListener('abort', cancel)
+        if (--group.waiters === 0 && inFlight === group) group.owner.abort()
+      }
+    },
+  }
+}
+
 // Dial belongs to the verified installation. No endpoint, executable or permission
 // is inferred from the caller's launch spec. A probe never opens an execution lease.
 export function createNativeProvider(
@@ -154,20 +211,13 @@ export function createNativeProvider(
   probe?: ProviderProbe,
 ): CuaProvider {
   const capabilities = declareCapabilities(declaration)
-  let current: Connection | undefined
+  let current: ReturnType<typeof inspectionGroup> | undefined
+  let generation = 0
   async function inspect(signal: AbortSignal): Promise<DeviceInspection<DeviceMethod>> {
     signal.throwIfAborted()
-    const active = current
-    if (active?.peer?.closed.aborted) throw Error('CONTROL_LOST')
-    const read = probe ?? active?.device?.inspect.bind(active.device)
-    if (capabilities.capabilitySet === 'diagnostics-v1' || !read)
+    if (capabilities.capabilitySet === 'diagnostics-v1' || !current)
       return { kind: 'diagnostics', platform, capabilitySet: capabilities.capabilitySet }
-    const status = structuredClone(await read(signal))
-    signal.throwIfAborted()
-    if (active !== current || active?.peer?.closed.aborted) throw Error('CONTROL_LOST')
-    verifyInspection(platform, capabilities, status, active?.peer)
-    if (status.kind === 'diagnostics') return status
-    return { ...status, capabilities: intersectCapabilities(capabilities, status.capabilities) }
+    return current.inspect(signal)
   }
   return Object.freeze<CuaProvider>({
     platform,
@@ -177,9 +227,16 @@ export function createNativeProvider(
       signal.throwIfAborted()
       const spec = validateLaunchSpec(input, platform)
       if (typeof dial !== 'function') throw Error('UNVERIFIED_HELPER')
+      // Retire the previous inspection scope before awaiting a replacement.
+      // A slow handshake cannot reclaim a newer desktop, even if that dial fails.
+      const attempt = ++generation
+      const previous = current
+      current = undefined
+      previous?.close()
       const conn = await dial(spec, signal)
       try {
         signal.throwIfAborted()
+        if (attempt !== generation) throw Error('CONTROL_LOST')
         // Diagnostics can release a transport handle, never open a lease or operate.
         if (
           capabilities.capabilitySet === 'diagnostics-v1' &&
@@ -189,16 +246,28 @@ export function createNativeProvider(
         if (!conn.peer && !conn.device && !probe) return conn
         if (!conn.peer || !equal(conn.peer.spec, spec) || conn.peer.closed.aborted)
           throw Error('UNVERIFIED_HELPER')
-        current = conn
+        const peer = conn.peer
+        const read = probe ?? conn.device?.inspect.bind(conn.device)
+        if (!read) throw Error('UNVERIFIED_HELPER')
+        const group = inspectionGroup(
+          async (stop) => {
+            const status = structuredClone(await read(stop))
+            if (stop.aborted) throw Error('CONTROL_LOST')
+            verifyInspection(platform, capabilities, status, peer)
+            if (status.kind === 'diagnostics') return status
+            return { ...status, capabilities: intersectCapabilities(capabilities, status.capabilities) }
+          },
+          peer,
+          conn.device,
+        )
+        current = group
         const device = Object.freeze({
           capabilities,
-          async inspect(signal: AbortSignal) {
-            if (current !== conn) throw Error('CONTROL_LOST')
-            return inspect(signal)
-          },
+          inspect: group.inspect,
         })
-        return bindDevice(conn, conn.peer, device, () => {
-          if (current === conn) current = undefined
+        return bindDevice(conn, peer, device, () => {
+          group.close()
+          if (current === group) current = undefined
         })
       } catch (error) {
         await conn.dispose()

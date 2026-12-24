@@ -60,7 +60,7 @@ it('requires an independent clipboard or system-input decision and never escalat
   const op = validateOperation(
     { method: 'pressKey', params: { ...window, key: 'A', useSystemInput: true } },
     'vision',
-    true,
+    { platform: 'darwin', systemInput: ['pressKey'] },
   )
   const system = { ...facts, way: 'system_input' as const, maxWay: 'system_input' as const }
   expect(permitsInteraction(op, system)).toBe(false)

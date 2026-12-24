@@ -23,13 +23,15 @@ import {
   type SendFacts,
 } from './policy.js'
 import {
+  actionResults,
   type CuaCapabilities,
   type CuaMethod,
   type CuaOperation,
   type CuaResult,
   operationKind,
-  validateOperation,
 } from './protocol.js'
+import type { SystemInputMethod } from './provider.js'
+import type { WriteReceipt } from './receipts.js'
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
@@ -81,6 +83,8 @@ export type TargetFacts = Readonly<{
   maxWay: Way
   allowClipboard: boolean
   allowSystemInput: boolean
+  /** Independently accepted system mechanisms for this platform and build. */
+  c10?: readonly SystemInputMethod[]
   validUntilTick?: number
 }>
 export type SendEvidence = Readonly<{
@@ -96,7 +100,9 @@ export type Subject = Readonly<
   {
     scopeDigest: string
     targetDigest: string
+    /** Verified semantic effects, never raw action names from the element. */
     effects: readonly string[]
+    localPreview?: true
   } & (
     | { risk: 'outward'; evidence: SendEvidence }
     | { risk: Exclude<Risk, 'outward' | 'unknown' | 'blocked'> }
@@ -143,10 +149,12 @@ export interface RuntimePorts {
     op: CuaOperation,
     operationId: string,
     signal: AbortSignal,
-    send: (destination?: 'sample') => Promise<CuaResult<CuaMethod>>,
+    send: (destination?: 'sample', stateBytes?: number) => Promise<CuaResult<CuaMethod>>,
   ): Promise<unknown>
   /** Optional consent-checked Host evidence. This may never issue another device operation. */
   record?(call: Call, operationId: string, phase: 'before' | 'after', signal: AbortSignal): Promise<void>
+  /** Synchronous private bookkeeping. Not a tool result or a second dispatch path. */
+  recordReceipt?(call: Call, receipt: WriteReceipt, failure?: string): void
 }
 export type Access = {
   kind: 'access'
@@ -174,6 +182,55 @@ export type Pending = {
   deadline: number
 }
 
+export function coversTarget(grant: GrantState, facts: TargetFacts) {
+  if (grant.access !== 'granted') return false
+  const { term, scope } = grant
+  return (
+    (term.lifetime === 'session' || (term.lifetime === 'persistent' && facts.strong && facts.mayPersist)) &&
+    Array.isArray(scope.readModes) &&
+    Array.isArray(scope.destinations) &&
+    facts.readModes.every((mode) => scope.readModes.includes(mode)) &&
+    facts.destinations.every((dest) => scope.destinations.includes(dest))
+  )
+}
+
+// Check the effects resolved by the trusted target verifier as well as the
+// requested gesture. An action label is not evidence of its effect.
+function effectApproval(call: Call, op: CuaOperation, facts: TargetFacts, subject: Subject): Approval {
+  check(Array.isArray(subject.effects) && subject.effects.length > 0, 'UNVERIFIED')
+  const effects = new Set([op.method, ...subject.effects])
+  for (const effect of effects) {
+    if (effect === 'outward') {
+      check(subject.risk === 'outward', 'UNVERIFIED')
+      continue
+    }
+    check(
+      typeof effect === 'string' &&
+        Object.hasOwn(actionResults, effect) &&
+        operationKind(effect as CuaMethod) === 'write' &&
+        facts.admitted.includes(effect),
+      'BLOCKED',
+    )
+    if (['moveWindow', 'resizeWindow', 'minimizeWindow', 'restoreWindow', 'closeWindow'].includes(effect))
+      check(facts.way === 'restore' || facts.way === 'focus', 'BLOCKED')
+    if (effect === 'activate') check(facts.way === 'focus', 'BLOCKED')
+    if (effect === op.method) continue
+    if (effect === 'paste') check(facts.allowClipboard === true, 'BLOCKED')
+    if (effect === 'setValue' && op.method === 'performAction') {
+      const value = op.params.argument
+      if (typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) continue
+    }
+    if (effect === 'typeText' || effect === 'paste' || effect === 'setValue')
+      check(subject.localPreview === true, 'UNVERIFIED')
+  }
+  if (subject.localPreview) check(subject.risk === 'critical', 'BLOCKED')
+  if (effects.has('closeWindow') || effects.has('paste') || subject.localPreview) {
+    check(subject.risk !== 'outward', 'BLOCKED')
+    return 'human_once'
+  }
+  return approvalFor(call.permissionMode, subject.risk, op, facts)
+}
+
 export function createReviewer(ports: RuntimePorts, now: () => number, profile: Profile, conn: Connection) {
   async function inspect(call: Call, op: CuaOperation, signal: AbortSignal) {
     const facts = structuredClone(await ports.resolveTarget(call, op, signal))
@@ -192,7 +249,14 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
       'BLOCKED',
     )
     check(facts.admitted.includes(op.method), 'UNSUPPORTED')
-    validateOperation(op, facts.view, facts.allowSystemInput)
+    // The candidate has already passed structural validation. Session exclusions
+    // precede probing, while device-specific refusals remain UNSUPPORTED.
+    check(facts.view === 'vision' || (facts.view === 'text' && !readsPixels(op)), 'INVALID_REQUEST')
+    if ('useSystemInput' in op.params)
+      check(
+        facts.allowSystemInput === true && (op.method !== 'scroll' || facts.platform === 'win32'),
+        'INVALID_REQUEST',
+      )
     check(permitsInteraction(op, facts), 'BLOCKED')
     if (readsPixels(op)) check(pixelAccess(facts), 'BLOCKED')
     const device =
@@ -229,13 +293,7 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
       }
       return { facts, device, grantRevision: grant.revision, accessReview }
     }
-    check(
-      grant.access === 'granted' &&
-        (grant.term.lifetime === 'session' || (facts.strong && facts.mayPersist)) &&
-        facts.readModes.every((mode) => grant.scope.readModes.includes(mode)) &&
-        facts.destinations.every((dest) => grant.scope.destinations.includes(dest)),
-      'BLOCKED',
-    )
+    check(coversTarget(grant, facts), 'BLOCKED')
     return { facts, device, grantRevision: grant.revision }
   }
 
@@ -251,7 +309,7 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
     if (verified.kind === 'sensitive') throw Error('SENSITIVE')
     check(verified.kind === 'matched', 'UNVERIFIED')
     const subject = structuredClone(verified.subject)
-    check(subject.targetDigest === facts.targetDigest && subject.scopeDigest && subject.effects.length > 0)
+    check(subject.targetDigest === facts.targetDigest && subject.scopeDigest)
     check(subject.risk === 'ordinary' || subject.risk === 'critical' || subject.risk === 'outward', 'BLOCKED')
     if (subject.risk === 'outward') {
       const e = subject.evidence
@@ -266,7 +324,7 @@ export function createReviewer(ports: RuntimePorts, now: () => number, profile: 
         'UNVERIFIED',
       )
     }
-    const approval = approvalFor(call.permissionMode, subject.risk, op, facts)
+    const approval = effectApproval(call, op, facts, subject)
     check(facts.base !== 'ask' || approval !== 'covered', 'BLOCKED')
     return { kind, subject, approval } as const
   }

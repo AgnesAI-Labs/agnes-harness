@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { Connection, Lease, MethodCall } from '@agnes/cua-contract'
 import { readsPixels } from './capabilities.js'
 import { accessFor, verifySend } from './policy.js'
-import { type CuaOperation, operationKind, validateActionResult } from './protocol.js'
-import { type Commit, check, isCatalog, type Pending, type RuntimePorts } from './review.js'
+import { type ActionOptions, type CuaOperation, operationKind, validateActionResult } from './protocol.js'
+import { trackWrite } from './receipts.js'
+import { type Commit, check, coversTarget, isCatalog, type Pending, type RuntimePorts } from './review.js'
+import type { createObservations } from './targets.js'
 
 const recovery = {
   STALE_TARGET: 'reobserve',
@@ -88,6 +90,7 @@ async function permitted(p: Pending, ports: RuntimePorts, signal: AbortSignal) {
   const grant = await ports.readGrant(call, facts.identity, signal)
   check(
     accessFor(call.permissionMode, facts.identity, grant, call.session) === 'granted' &&
+      coversTarget(grant, facts) &&
       grant.revision === p.grantRevision,
     'DENIED',
   )
@@ -103,6 +106,7 @@ export async function dispatch(
   open: () => Promise<Lease>,
   recheck: () => Promise<void>,
   hot: boolean,
+  observations: ReturnType<typeof createObservations>,
 ) {
   const { call, op, ready, grantRevision } = p
   const { operationId } = ready
@@ -119,9 +123,8 @@ export async function dispatch(
       (ready.kind !== 'write' || ready.approval === 'covered' || commit.decisionId),
   )
   await ports.verifyCommit(call, commit, signal)
-  // Revalidate before opening a cold lease or taking optional history. The hot
-  // path has no intervening work and needs only the final check below.
-  if (isCatalog(op) || op.method === 'handoff' || !hot || ports.record) await recheck()
+  // Revalidate before opening a cold lease, platform preparation or optional history.
+  if (isCatalog(op) || op.method === 'handoff' || !hot || ports.record || ports.around) await recheck()
   if (isCatalog(op)) {
     const value = op.method === 'getCapabilities' ? p.device.summary : await ports.catalog(call, op, signal)
     await permitted(p, ports, signal)
@@ -133,6 +136,8 @@ export async function dispatch(
     return validateActionResult(op, value)
   }
 
+  // A wait or continuation cannot refer to an observation on a cold lease.
+  if (op.method === 'wait' || (op.method === 'getState' && 'cursor' in op.params)) check(hot, 'STALE_TARGET')
   const lease = await open()
   check(
     p.device.status?.kind === 'execution' &&
@@ -150,14 +155,33 @@ export async function dispatch(
     }
   }
   await record('before')
-  await recheck()
   check(conn.peer, 'CONTROL_LOST')
-  let sent = false
+  const trace = ready.kind === 'write' ? trackWrite(lease, operationId) : undefined
+  function settle(reason?: MethodError) {
+    if (!trace) return
+    const result = trace.finish(reason?.code === 'CLEANUP_FAILED' || !!conn.peer?.inputIsolation?.aborted)
+    try {
+      ports.recordReceipt?.(call, result, reason?.code)
+    } catch {
+      // A retired owner cannot clear a pending write or replace the native outcome.
+    }
+  }
+  let active = true
+  let consumed = false
+  let started = false
+  let nativeFailure: MethodError | undefined
   let receipt: Awaited<ReturnType<typeof dispatchMethod>> | undefined
-  async function send(destination?: 'sample') {
-    check(!sent)
-    sent = true
+  let commitObservation: ReturnType<typeof observations>
+  async function send(destination?: 'sample', stateBytes?: number) {
+    check(active && !consumed)
+    consumed = true
+    // A platform may await local approval, recording or feedback. Check the
+    // original scope again here and never let a retained callback send later.
     await permitted(p, ports, signal)
+    await recheck()
+    check(active)
+    commitObservation = observations(lease, p)
+    started = true
     receipt = await dispatchMethod(
       conn,
       lease,
@@ -169,15 +193,39 @@ export async function dispatch(
         operationId,
         permit: commit.permit,
         ...(destination ? { destination } : {}),
+        ...(stateBytes === undefined ? {} : { stateBytes }),
       },
       signal,
-    )
-    return receipt
+      'options' in p.device && p.device.options.platform !== 'linux'
+        ? { ...p.device.options, platform: p.device.options.platform }
+        : undefined,
+      trace,
+    ).catch((error) => {
+      nativeFailure = failure(error, signal)
+      throw nativeFailure
+    })
+    // A scoped wrapper can publish pixels or window references before returning.
+    if (ports.around && ready.kind === 'read') await permitted(p, ports, signal)
+    return ports.around && ready.kind === 'write' ? structuredClone(receipt) : receipt
   }
-  if (ports.around) await ports.around(call, op, operationId, signal, send)
-  else await send()
+  try {
+    if (ports.around) await ports.around(call, op, operationId, signal, send)
+    else await send()
+    check(receipt !== undefined, 'INVALID_RESULT')
+  } catch (error) {
+    const reason = failure(error, signal)
+    settle(reason.code === 'CLEANUP_FAILED' ? reason : (nativeFailure ?? reason))
+    if (ready.kind !== 'write' || !started || reason.code === 'CLEANUP_FAILED') throw reason
+    // A scoped observer cannot turn a partial or unacknowledged write into a
+    // pre-dispatch refusal, even if it catches or replaces the transport error.
+    if (nativeFailure) throw nativeFailure
+    if (!receipt || !('dispatched' in receipt)) throw new MethodError('UNKNOWN_OUTCOME')
+    if (!receipt.dispatched) throw reason
+    throw new MethodError('READBACK_FAILED')
+  } finally {
+    active = false
+  }
   const result = receipt
-  check(sent && result !== undefined, 'INVALID_RESULT')
   try {
     await permitted(p, ports, signal)
     if (readsPixels(op)) await recheck()
@@ -186,14 +234,19 @@ export async function dispatch(
       if (subject.risk === 'outward' && 'dispatched' in result && result.dispatched) {
         const evidence = await ports.verifySubmission?.(call, subject.evidence, operationId, signal)
         await permitted(p, ports, signal)
-        if (!evidence || verifySend(evidence) !== 'confirmed') throw new MethodError('VERIFY_REQUIRED')
+        const outcome = evidence ? verifySend(evidence) : 'uncertain'
+        trace?.verified(outcome)
+        if (outcome !== 'confirmed') throw new MethodError('VERIFY_REQUIRED')
       }
       await record('after')
       await permitted(p, ports, signal)
     }
+    commitObservation?.(result)
+    settle()
     return result
   } catch (error) {
     const err = failure(error, signal)
+    settle(err)
     if (ready.kind !== 'write' || err.code === 'CLEANUP_FAILED') throw err
     if (err.code === 'INVALID_RESULT') throw new MethodError('UNKNOWN_OUTCOME')
     throw new MethodError(err.code, 'verify')
@@ -208,20 +261,38 @@ export async function dispatchMethod(
   op: CuaOperation,
   proof: Omit<MethodCall, 'request'>,
   signal: AbortSignal,
+  options?: ActionOptions,
+  trace?: ReturnType<typeof trackWrite>,
 ) {
   signal.throwIfAborted()
   check(lease.epoch === proof.cancelEpoch && proof.permit && proof.operationId && proof.toolUseId)
+  if (proof.stateBytes !== undefined)
+    check(
+      op.method === 'getState' &&
+        options?.platform === 'darwin' &&
+        proof.destination === undefined &&
+        Number.isSafeInteger(proof.stateBytes) &&
+        proof.stateBytes > 0 &&
+        proof.stateBytes <= 1_048_576,
+      'INVALID_REQUEST',
+    )
   const peer = conn.peer
   if (peer) check(!peer.closed.aborted && peer.connection === lease.connection, 'CONTROL_LOST')
   const write = operationKind(op.method) === 'write'
   if (write) check(!peer?.inputIsolation?.aborted, 'CLEANUP_FAILED')
   const call = Object.freeze({ ...proof, request: JSON.stringify(op) })
   try {
-    const raw = await conn.operate(lease, call, signal)
+    trace?.sending()
+    const raw = await conn.operate(lease, call, signal, options)
     signal.throwIfAborted()
     check(!peer?.closed.aborted, 'CONTROL_LOST')
-    return validateActionResult(op, raw)
+    const result = validateActionResult(op, raw, options)
+    if (proof.stateBytes !== undefined)
+      check(Buffer.byteLength(JSON.stringify(result)) <= proof.stateBytes, 'INVALID_RESULT')
+    if ('dispatched' in result) trace?.acknowledged(result.dispatched)
+    return result
   } catch (error) {
+    trace?.rejected(error)
     const refusal = failure(error, signal)
     if (
       write &&

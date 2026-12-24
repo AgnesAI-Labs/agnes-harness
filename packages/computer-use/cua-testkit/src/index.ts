@@ -10,7 +10,7 @@ import type {
   Platform,
 } from '@agnes/cua-contract'
 import { wireMethods } from '@agnes/cua-contract/wire'
-import { type DeviceFixture, syntheticDevice } from './capabilities.js'
+import { type DeviceFixture, syntheticDevice, systemMethods } from './capabilities.js'
 
 export { type DeviceFixture, syntheticDevice } from './capabilities.js'
 
@@ -97,6 +97,7 @@ export function syntheticDesktop(
       maxWay: 'focus' as const,
       allowClipboard: false,
       allowSystemInput: false,
+      c10: systemMethods,
     },
     subject: { scopeDigest: 'scope', targetDigest: 'target', effects: ['invoke'], risk: 'ordinary' as const },
     stopped: false,

@@ -2,7 +2,6 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Call, Connection, Lease, Overlay, StopResult } from '@agnes/cua-contract'
 import { isRetiring } from './channel.js'
 import { dispatch, failure } from './dispatch.js'
-import { snapshotOperation } from './protocol.js'
 import { bindDevice } from './provider.js'
 import {
   type Commit,
@@ -15,6 +14,8 @@ import {
   type Review,
   type RuntimePorts,
 } from './review.js'
+import { createObservations } from './targets.js'
+import { snapshotCandidate } from './tool/actions.js'
 
 export { desktopVerified, readsPixels, summarizeCapabilities } from './capabilities.js'
 export { type NativeAuthority, type NativeChannel, openNativeChannel } from './channel.js'
@@ -84,6 +85,7 @@ export function createRuntime(
   if (!conn.peer && !conn.device && binding?.transport === conn)
     conn = bindDevice(conn, binding.peer, binding.device)
   const sessions = new Map<string, Session>()
+  const observations = createObservations(now)
   const pending = new Map<string, Pending>()
   const reviewer = createReviewer(ports, now, adapter, conn)
   let closing: Promise<void> | undefined
@@ -185,7 +187,7 @@ export function createRuntime(
       let current = signal
       try {
         const call = structuredClone(ctx)
-        const request = snapshotOperation(input, 'vision', true)
+        const request = snapshotCandidate(input)
         const { combined } = active(call, signal)
         current = combined
         for (const [id, p] of pending) if (p.deadline <= now()) pending.delete(id)
@@ -230,6 +232,7 @@ export function createRuntime(
             check(!isolated && !closing)
           },
           s.leases.has(key),
+          observations,
         )
       } catch (error) {
         const reason = failure(error, combined)

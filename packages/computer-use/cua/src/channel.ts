@@ -103,14 +103,19 @@ export async function openNativeChannel(options: ChannelOptions, signal: AbortSi
         if (!active || !equal({ ...call, toolUseId: owner.toolUseId }, owner)) throw Error('STALE_TARGET')
         return bound
       },
-      async operate(candidate, method, abort) {
+      async operate(candidate, method, abort, view) {
         abort.throwIfAborted()
         if (method.destination === 'sample' && !options.sampleReview) throw Error('UNVERIFIED')
         if (inFlight || !grantCurrent(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
         inFlight = true
         pending = Object.freeze({ ...method })
         try {
-          const result = await conn.operate(candidate, method, AbortSignal.any([abort, lifetime.signal]))
+          const result = await conn.operate(
+            candidate,
+            method,
+            AbortSignal.any([abort, lifetime.signal]),
+            view,
+          )
           if (pending || !grantCurrent(candidate, method.grantRevision)) throw Error('STALE_REVIEW')
           return result
         } finally {

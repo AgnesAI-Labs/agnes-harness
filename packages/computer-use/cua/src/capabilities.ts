@@ -14,6 +14,7 @@ import {
 } from './protocol.js'
 import { intersectCapabilities, localMethods, type SystemInputMethod, verifyInspection } from './provider.js'
 import type { TargetFacts } from './review.js'
+import { acceptsVariant } from './tool/actions.js'
 
 const local = new Set<CuaMethod>(localMethods)
 const methods = Request.anyOf.map((branch) => branch.properties.method.const)
@@ -24,6 +25,7 @@ const systemMethods: readonly SystemInputMethod[] = [
   'pressKey',
   'sendKeyEvent',
   'drag',
+  'scroll',
 ]
 const keyboard = (m: CuaMethod) => m === 'pressKey' || m === 'sendKeyEvent'
 const pointer = (m: CuaMethod) => ['click', 'mouseMove', 'toggleMouse', 'drag', 'scroll'].includes(m)
@@ -48,6 +50,7 @@ type CapabilityPolicy = Pick<
   | 'admitted'
   | 'allowClipboard'
   | 'allowSystemInput'
+  | 'c10'
   | 'maxWay'
 >
 type DeviceSnapshot = Pick<
@@ -113,6 +116,9 @@ function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefine
   })
   const system = systemMethods.filter(
     (method) =>
+      (method !== 'scroll' || platform === 'win32') &&
+      Array.isArray(facts.c10) &&
+      facts.c10.includes(method) &&
       facts.allowSystemInput &&
       facts.maxWay === 'system_input' &&
       admitted.includes(method) &&
@@ -125,23 +131,32 @@ function available(declared: DeviceCapabilities, live: DeviceSnapshot | undefine
     keyboard: admitted.some(keyboard) ? targets : [],
     systemInput: system.length > 0,
     sessionLocked,
-    methods: admitted,
+    methods: admitted.filter((m) => m !== 'scroll' || supported?.directedScroll || system.includes('scroll')),
     coordinateSpace: 'screenshot-pixels',
     browser: false,
   }
-  return { summary, has, system }
+  const options = {
+    platform,
+    systemInput: system,
+    directedScroll: supported?.directedScroll === true,
+    expandedState: platform === 'darwin' && has('expandedState'),
+    statePages: platform === 'darwin' && has('statePages'),
+  }
+  return { summary, has, options }
 }
 
 // Target-dependent variants are checked on the original request, never by
 // removing all variants of a method or silently changing parameters.
 function supports(op: CuaOperation, facts: TargetFacts, scope: ReturnType<typeof available>) {
   const { method, params } = op
-  const { summary, has, system } = scope
+  const { summary, has, options } = scope
   if (!summary.methods.includes(method)) return false
-  if ('useSystemInput' in params && params.useSystemInput && !system.some((m) => m === method)) return false
+  if (facts.platform !== 'darwin' && facts.platform !== 'win32') return false
+  if (!acceptsVariant(op, facts.view, { ...options, platform: facts.platform })) return false
   if (method === 'paste' && params.format === 'html' && !has('html')) return false
   if (
     method === 'getState' &&
+    'includeMenus' in params &&
     params.includeMenus &&
     (!has('menus') || (!params.windowId && !summary.appLevelAccessibility))
   )
@@ -195,5 +210,5 @@ export async function inspectCapabilities(
     throw Error('STALE_REVIEW')
   const scope = available(device.capabilities, status.kind === 'execution' ? status : undefined, facts)
   if (!supports(op, facts, scope)) throw Error('UNSUPPORTED')
-  return { status, summary: scope.summary }
+  return { status, summary: scope.summary, options: scope.options }
 }

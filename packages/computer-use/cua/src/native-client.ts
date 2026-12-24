@@ -3,7 +3,9 @@ import { isDeepStrictEqual as equal } from 'node:util'
 import type { Connection, LaunchSpec, Lease, Method, StopResult, WireFrame } from '@agnes/cua-contract'
 import { nativeProtocol } from '@agnes/cua-contract/manifest'
 import { assertWireFrame, parseJson, records, requireWire } from '@agnes/cua-contract/wire'
+import { createHeldInputs } from './inputs.js'
 import { type Channel, codec, handshake, type Lane } from './native-client/codec.js'
+import { nativeRefusal } from './receipts.js'
 import { operationKind, validateActionResult, validateOperation } from './tool/actions.js'
 
 export type NativeDial = (spec: LaunchSpec, signal: AbortSignal) => Promise<Connection>
@@ -93,6 +95,7 @@ export function createNativeDial(connect: TrustedConnect): NativeDial {
 }
 
 type Pending = {
+  writeId?: string
   method: Method
   channel: Channel
   sequence: number
@@ -151,6 +154,7 @@ function session(
   const writes = new Set<string>()
   const lifetime = new AbortController()
   const inputIsolation = new AbortController()
+  const inputs = createHeldInputs()
   const seq = { work: 0, control: 0 }
   let disposed = false
   let streamSeq = 0,
@@ -173,6 +177,7 @@ function session(
   function dispose() {
     if (disposed) return
     disposed = true
+    if (inputs.pending) inputIsolation.abort()
     lifetime.abort()
     clearInterval(timer)
     keys.work.destroy()
@@ -214,7 +219,8 @@ function session(
         requireWire((x.kind === 'response' || x.kind === 'cancelAck') && x.seq === p.sequence)
         if (x.kind === 'response' && !x.ok) {
           if (x.code === 'CLEANUP_FAILED') inputIsolation.abort()
-          p.fail(new Error(x.code))
+          const lease = p.leaseId && leases.get(p.leaseId)?.lease
+          p.fail(p.writeId && lease ? nativeRefusal(x.code, p.writeId, lease) : new Error(x.code))
         } else {
           const value = x.kind === 'cancelAck' ? x.result : x.payload
           if (x.kind === 'cancelAck' || p.method === 'close') {
@@ -310,6 +316,7 @@ function session(
       pending.set(requestId, {
         method,
         channel,
+        ...(writeId !== undefined ? { writeId } : {}),
         sequence: header.seq,
         deadline,
         ...(leaseId !== undefined ? { leaseId } : {}),
@@ -362,6 +369,7 @@ function session(
         ...(scope?.actionId !== undefined ? { actionId: scope.actionId } : {}),
       })
       if (result.epoch !== epoch) throw new Error('CLEANUP_FAILED')
+      if (result.cleanup === 'clear' && !result.inFlight.length) inputs.cleared(state.lease)
       // Cancel and close can have multiple observers. Preserve the authenticated receipt for all of them.
       return Object.freeze({ ...result, inFlight: Object.freeze(result.inFlight) })
     } catch (error) {
@@ -437,7 +445,7 @@ function session(
         if (!disposed) void close(lease).catch(() => inputIsolation.abort())
       })
     },
-    async operate(lease, input, signal) {
+    async operate(lease, input, signal, view) {
       const op = structuredClone(input)
       const state = active(lease)
       requireWire(
@@ -446,11 +454,17 @@ function session(
           typeof op.request === 'string' &&
           t.grantCurrent(state.lease, op.grantRevision) === true,
       )
-      const operation = validateOperation(parseJson(Buffer.from(op.request)))
+      if (view && view.platform !== spec.platform) throw new Error('INVALID_REQUEST')
+      const scope = structuredClone(view)
+      const operation = validateOperation(parseJson(Buffer.from(op.request)), 'vision', scope)
+      if (op.stateBytes !== undefined)
+        requireWire(spec.platform === 'darwin' && operation.method === 'getState' && !op.destination)
       if (op.destination === 'history') requireWire(operation.method === 'screenshot')
       if (op.destination === 'sample')
         requireWire(['getState', 'invoke', 'performAction', 'click'].includes(operation.method))
       const write = operationKind(operation.method) === 'write'
+      if (write) requireWire(!writes.has(op.operationId))
+      const finishInput = write ? inputs.begin(state.lease, operation, op.grantRevision) : undefined
       state.busy = true
       let received = false
       try {
@@ -467,8 +481,23 @@ function session(
             !signal.aborted &&
             t.grantCurrent(state.lease, op.grantRevision) === true,
         )
-        return validateActionResult(operation, reply.result)
+        const result = validateActionResult(operation, reply.result, scope)
+        if (op.stateBytes !== undefined) requireWire(Buffer.byteLength(JSON.stringify(result)) <= op.stateBytes)
+        if (finishInput) {
+          requireWire('dispatched' in result)
+          finishInput(result.dispatched)
+        }
+        return result
       } catch (error) {
+        if (finishInput) {
+          if (!writes.has(op.operationId)) finishInput(false)
+          else if (!disposed && !state.stopped) {
+            // Never construct an up from the new focus. Ask the independent
+            // control lane to drain only the lease that owns the original down.
+            const epoch = ++state.epoch
+            await cancel(state, { leaseId: lease.id, epoch }, 3000).catch(() => inputIsolation.abort())
+          }
+        }
         const lost =
           error instanceof Error &&
           ['CONTROL_LOST', 'TIMEOUT', 'UNAVAILABLE', 'CANCELLED'].includes(error.message)

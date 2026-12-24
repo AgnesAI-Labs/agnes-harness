@@ -39,8 +39,9 @@ export const macCapabilities = declareCapabilities({
   ],
   appLevelAccessibility: false,
   keyboard: ['window'],
+  directedScroll: true,
   systemInput: [],
-  features: ['backgroundScreenshot', 'semanticClick', 'dynamicActions', 'heldInput'],
+  features: ['backgroundScreenshot', 'semanticClick', 'dynamicActions', 'heldInput', 'expandedState', 'statePages'],
 })
 
 const run = promisify(execFile)
@@ -62,7 +63,7 @@ export function macDevice(
           methods: macCapabilities.methods.filter(
             (method) => !['launchApp', 'sendKeyEvent', 'toggleMouse', 'paste', 'pressKey'].includes(method),
           ),
-          features: ['backgroundScreenshot', 'semanticClick', 'dynamicActions'],
+          features: ['backgroundScreenshot', 'semanticClick', 'dynamicActions', 'expandedState', 'statePages'],
           keyboard: [],
         })
   let previous: string | undefined

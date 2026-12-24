@@ -1,5 +1,8 @@
+import { createNativeProvider, openNativeChannel } from '@agnes/cua'
 import type { Call, LaunchSpec } from '@agnes/cua-contract'
+import { syntheticDevice } from '@agnes/cua-testkit'
 import { describe, expect, it, vi } from 'vitest'
+import { dispatchMethod } from '../src/dispatch.js'
 import { codec } from '../src/native-client/codec.js'
 import { nativePeer, stop } from './native-peer.js'
 
@@ -75,6 +78,89 @@ function fixture(fault = '') {
 }
 
 describe('private native client', () => {
+  it.each(
+    (['darwin', 'win32'] as const).flatMap((platform) =>
+      [true, false].map((adopted) => ({ platform, adopted })),
+    ),
+  )(
+    'carries only reviewed $platform variants without changing Wire v2 (adopted=$adopted)',
+    async ({ platform, adopted }) => {
+      const target = { ...spec, platform }
+      const window = { appHandle: 'a', windowId: 'w' }
+      const request =
+        platform === 'darwin'
+          ? ({ method: 'getState', params: { ...window, cursor: 'page' } } as const)
+          : ({
+              method: 'scroll',
+              params: { ...window, x: 1, y: 2, deltaLinesX: 0, deltaLinesY: 1, useSystemInput: true },
+            } as const)
+      const result =
+        platform === 'darwin'
+          ? { ...window, snapshotId: 's', windows: [], tree: '', truncated: true, nextCursor: 'more' }
+          : { dispatched: true }
+      const { request: _, ...baseProof } = op
+      const proof = platform === 'darwin' ? { ...baseProof, stateBytes: 4096 } : baseProof
+      const peer = nativePeer(target, ({ payload }, reply) => {
+        expect(payload).toEqual({ ...proof, request: JSON.stringify(request) })
+        reply({ result })
+      })
+      const { device } = syntheticDevice(ctx, platform)
+      const channel = adopted
+        ? await openNativeChannel(
+            {
+              owner: ctx,
+              current: () => true,
+              revision: () => proof.grantRevision,
+              target,
+              capabilities: device.capabilities,
+              provider: (authority) =>
+                createNativeProvider(platform, device.capabilities, async (spec, abort) => {
+                  const raw = await peer.dial(spec, abort)
+                  return {
+                    ...raw,
+                    device,
+                    async operate(lease, signed, active, scope) {
+                      if (!authority.consumeMethod(lease, signed)) throw Error('DENIED')
+                      return raw.operate(lease, signed, active, scope)
+                    },
+                  }
+                }),
+            },
+            signal,
+          )
+        : undefined
+      const conn = channel?.connection ?? (await peer.dial(target, signal))
+      try {
+        const lease = await conn.open(ctx, signal)
+        const dispatch = (view?: Parameters<typeof dispatchMethod>[5]) =>
+          dispatchMethod(conn, lease, request, proof, signal, view)
+        const scope = { platform, statePages: true, systemInput: ['scroll'] } as const
+        for (const stateBytes of [0, -1, 1.5, 1048577, ...(platform === 'win32' ? [4096] : [])]) {
+          await expect(
+            dispatchMethod(conn, lease, request, { ...baseProof, stateBytes }, signal, scope),
+          ).rejects.toThrow('INVALID_REQUEST')
+        }
+        await expect(dispatch()).rejects.toThrow('INVALID_REQUEST')
+        await expect(
+          dispatch({
+            platform: platform === 'darwin' ? 'win32' : 'darwin',
+            statePages: true,
+            systemInput: ['scroll'],
+          }),
+        ).rejects.toThrow()
+        expect(peer.seen).not.toContain('operate')
+        await expect(
+          dispatch(
+            platform === 'darwin' ? { platform, statePages: true } : { platform, systemInput: ['scroll'] },
+          ),
+        ).resolves.toEqual(result)
+        await conn.close(lease, signal)
+      } finally {
+        await conn.dispose()
+      }
+    },
+  )
+
   it('fails before open on bad peer identity or key proof', async () => {
     for (const fault of ['auth', 'identity']) {
       const f = fixture(fault)
@@ -124,9 +210,30 @@ describe('private native client', () => {
     try {
       const lease = await conn.open(ctx, signal)
       await expect(conn.operate(lease, { ...call, cancelEpoch: 1 }, signal)).rejects.toThrow()
+      await expect(conn.operate(lease, { ...call, stateBytes: 4096 }, signal)).rejects.toThrow()
+      expect(peer.seen).not.toContain('operate')
       await expect(conn.operate(lease, call, signal)).resolves.toEqual([])
       await conn.close(lease, signal)
       await expect(conn.operate(lease, call, signal)).rejects.toThrow()
+    } finally {
+      await conn.dispose()
+    }
+  })
+
+  it('checks escaped UTF-8 bytes before publishing a getState result', async () => {
+    const window = { appHandle: 'a', windowId: 'w' }
+    const result = { ...window, snapshotId: 's', windows: [], tree: '界🪶"\n', truncated: false }
+    const stateBytes = Buffer.byteLength(JSON.stringify(result))
+    const peer = nativePeer(mac, (_, reply) => reply({ result }))
+    const conn = await peer.dial(mac, signal)
+    try {
+      const lease = await conn.open(ctx, signal)
+      const call = { ...op, request: JSON.stringify({ method: 'getState', params: window }), stateBytes }
+      const scope = { platform: 'darwin', statePages: true } as const
+      await expect(conn.operate(lease, call, signal, scope)).resolves.toEqual(result)
+      await expect(
+        conn.operate(lease, { ...call, stateBytes: stateBytes - 1 }, signal, scope),
+      ).rejects.toThrow()
     } finally {
       await conn.dispose()
     }
