@@ -30,6 +30,59 @@ final class ChannelTests: XCTestCase {
     XCTAssertThrowsError(try invalid.open(vector))
   }
 
+  func testSealedEnvelopeMustFitAndFailedSealDoesNotConsumeSequence() throws {
+    let work = lane(.work)
+    let tooLargeAfterEncoding = Data(repeating: 65, count: 192 * 1024)
+    XCTAssertThrowsError(try work.seal(tooLargeAfterEncoding))
+    let packet = try work.seal(Data("{}".utf8))
+    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: packet.dropFirst(4)) as? [String: Any])
+    XCTAssertEqual(envelope["seq"] as? Int, 1)
+  }
+
+  func testResultByteLimitFitsWorkPayloadAndSealedResponseExactly() throws {
+    func json(_ value: Any) throws -> Data {
+      try JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes])
+    }
+    for seq in [-1, 0, 9_007_199_254_740_992] {
+      XCTAssertThrowsError(try AuthenticatedLane.resultByteLimit(requestID: "r", sequence: seq))
+    }
+    let escaped = String(repeating: "界", count: 1000) + "\"/\\"
+    for (id, seq) in [("r", 1), (escaped, 1), (escaped, 10)] {
+      let header: Object = [
+        "v": 2, "method": "operate", "requestId": id, "seq": seq, "timeoutMs": 5000,
+        "connection": "c", "leaseId": "lease",
+      ]
+      let request: Object = ["kind": "request", "header": header, "payload": Object()]
+      let (_, _, base) = try Wire.request(json(request), seq)
+      let limit = try AuthenticatedLane.resultByteLimit(requestID: id, sequence: seq)
+      func response(_ size: Int) throws -> (payloadBytes: Int, data: Data) {
+        let value = [String(repeating: "x", count: size - #"[""]"#.utf8.count)]
+        XCTAssertEqual(try json(value).count, size)
+        let payload = ["result": value]
+        var frame = base
+        frame["payload"] = payload
+        return try (json(payload).count, json(frame))
+      }
+      let work = lane(.work)
+      for _ in 1..<seq { _ = try work.seal(Data("{}".utf8)) }
+      let exact = try response(limit)
+      let over = try response(limit + 1)
+      XCTAssertLessThan(exact.payloadBytes, 190 * 1024)
+      XCTAssertLessThanOrEqual(exact.data.count, 256 * 1024)
+      if id == escaped {
+        XCTAssertLessThan(over.payloadBytes, 190 * 1024)
+        XCTAssertThrowsError(try work.seal(over.data)) { error in
+          XCTAssertEqual(error as? Refusal, .unavailable)
+        }
+      } else {
+        XCTAssertEqual(over.payloadBytes, 190 * 1024)
+      }
+      let packet = try work.seal(exact.data)
+      XCTAssertLessThanOrEqual(packet.count - 4, 256 * 1024)
+      if id == escaped && seq == 1 { XCTAssertEqual(packet.count - 4, 256 * 1024) }
+    }
+  }
+
   func testRejectWrongHostProof() throws {
     let pairing = try Pairing(
       secret: Data(repeating: 1, count: 32), firstHello: Data("fixture".utf8),

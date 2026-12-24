@@ -43,15 +43,40 @@ package struct Pairing {
 }
 
 package final class AuthenticatedLane {
+  private static let frameByteLimit = 256 * 1024
+
   private struct Envelope: Decodable {
     let seq: UInt64
     let body, tag: Data
+    static func json(seq: UInt64, body: String, tag: String) -> String {
+      #"{"seq":\#(seq),"body":"\#(body)","tag":"\#(tag)"}"#
+    }
     var encoded: Data {
-      Data(
-        #"{"seq":\#(seq),"body":"\#(body.base64EncodedString())","tag":"\#(tag.base64EncodedString())"}"#
-          .utf8)
+      Data(Self.json(seq: seq, body: body.base64EncodedString(), tag: tag.base64EncodedString()).utf8)
     }
   }
+
+  /// Inclusive byte limit for the JSON value at payload.result in a successful work reply.
+  package static func resultByteLimit(requestID: String, sequence: Int) throws -> Int {
+    let payload: Object = ["result": Object()]
+    let response: Object = [
+      "kind": "response", "requestId": requestID, "seq": sequence, "ok": true, "payload": payload,
+    ]
+    _ = try response.string("requestId")
+    try demand(try response.number("seq") > 0)
+    func overhead(_ object: Object) throws -> Int {
+      // Remove only the empty result object, keeping the escaped ID and both wrappers.
+      try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]).count - 2
+    }
+
+    // DiagnosticSession seals one reply per serial work request, including failures.
+    // GCM preserves body length. Its 16-byte tag occupies 24 padded Base64 bytes.
+    let envelope = Envelope.json(seq: UInt64(sequence), body: "", tag: "").utf8.count + 24
+    let plainLimit = min(frameByteLimit, (frameByteLimit - envelope) / 4 * 3)
+    // WorkSession checks the entire payload with a strict less-than bound.
+    return try min(190 * 1024 - 1 - overhead(payload), plainLimit - overhead(response))
+  }
+
   private let transcript: Data
   private var tx, rx: SymmetricKey?
   private var sent: UInt64 = 0
@@ -77,7 +102,7 @@ package final class AuthenticatedLane {
 
   package func open(_ record: Data) throws -> Data {
     do {
-      guard let key = rx, record.count <= 262144 else { throw Refusal.forbidden }
+      guard let key = rx, record.count <= Self.frameByteLimit else { throw Refusal.forbidden }
       let msg = try JSONDecoder().decode(Envelope.self, from: record)
       // Require canonical envelope bytes including key order, avoiding
       // duplicate key, unexpected field and non-canonical base64 ambiguity.
@@ -96,12 +121,12 @@ package final class AuthenticatedLane {
     }
   }
   package func seal(_ data: Data) throws -> Data {
-    guard let key = tx, !data.isEmpty, data.count <= 262144 else { throw Refusal.forbidden }
+    guard let key = tx, !data.isEmpty, data.count <= Self.frameByteLimit else { throw Refusal.forbidden }
     let nonce = try iv(sent + 1)
     let box = try AES.GCM.seal(
       data, using: key, nonce: AES.GCM.Nonce(data: nonce), authenticating: transcript + nonce)
     let bytes = Envelope(seq: sent + 1, body: box.ciphertext, tag: box.tag).encoded
-    guard bytes.count <= 262144 else { throw Refusal.unavailable }
+    guard bytes.count <= Self.frameByteLimit else { throw Refusal.unavailable }
     sent += 1
     return withUnsafeBytes(of: UInt32(bytes.count).bigEndian) { Data($0) } + bytes
   }
