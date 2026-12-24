@@ -68,6 +68,9 @@ system-input wake path, without owner-identity input or additional approval auth
   injects `sideCall` and declares `model: true`; trusting the plugin is the grant. Calls stop in every
   open session once the plugin is disabled, updated or no longer trusted (`E_CLOSED`,
   `plugin-inactive`).
+- That grant covers a row that only a bundle or a preset enables, and enabling the same version again
+  restores it. A failing hook of a plugin whose grant was withdrawn does not block. When the Host
+  cannot read the plugin's state, it refuses only that call (`E_CLOSED`, `plugin-state-unknown`).
 - The hooks of such a plugin may ask for a longer time limit with `timeoutMs`, up to the existing caps:
   15,000 ms for `turn_stopping` and `tool_result`, 3,500 ms for `tool_call`.
 - Session side calls report `finishReason`, except on a replayed result, and the unparsed `text` of an

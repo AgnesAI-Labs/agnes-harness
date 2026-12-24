@@ -81,6 +81,15 @@ function assertCloneableData(value: unknown, seen = new WeakSet<object>()): void
   }
 }
 
+/** Whether the owner took this plugin's model access away. An unreadable answer counts as no. */
+function withdrawn(authority: ToolSource['sideCallAuthority']): boolean {
+  try {
+    return authority !== undefined && !authority.check()
+  } catch {
+    return false
+  }
+}
+
 function snapshotSession(
   session: HookContext['session'],
   retainIdentity?: (session: HookContext['session']) => boolean,
@@ -213,6 +222,7 @@ export class HookEngine {
             // promise with the invocation scope so its lease cannot be released underneath it.
             return context.workspaceSandbox?.track ? context.workspaceSandbox.track(() => invoke()) : invoke()
           },
+          withdrawn: () => withdrawn(registration.meta.sideCallAuthority),
           close: () => sideCall?.close(),
         }
       }),

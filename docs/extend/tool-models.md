@@ -44,17 +44,37 @@ async execute({ text }, call) {
 ctx.hooks.register('turn_stopping', handler, { timeoutMs: 15_000 })
 ```
 
+`tool_call` fails closed: when its handler throws or runs out of time, the tool does not run. If the tool should run without the model's answer, catch the error, give the call a shorter deadline than the hook has, and return a decision of your own:
+
+```ts
+ctx.hooks.register(
+  'tool_call',
+  async (payload, hook) => {
+    try {
+      return await judge(payload, hook.sideCall, { deadlineMs: 2_500 })
+    } catch {
+      return { allow: true }
+    }
+  },
+  { timeoutMs: 3_500 },
+)
+```
+
+`judge` stands for your own function that makes the call and turns its result into a decision.
+
 [Side model calls from a loop](../develop/plugins.md#side-model-calls-from-a-loop) describes every option, result and error; tools and hooks use the same port.
 
 - `deadlineMs` is 10 seconds by default and 120 seconds at most. The tool's or hook's own time limit applies as well.
 - `finishReason: 'length'` on a result means the output limit cut the answer off. An `invalid-output` failure carries the unparsed `text`. A replayed result has no `finishReason`.
 - The request holds only what the plugin passes: no conversation history, no AGH system prompt, no tools. The Host never retries and never switches to another model.
 - A call belongs to the tool or hook invocation that prepared it. When the invocation ends, Core cancels its calls. Await them.
-- The conversation's budget applies. A call over it returns `refused` with reason `budget`.
+- The conversation's budget applies. A call is refused when its estimate is above the per-request cap, or when a tree budget has no room left. The calls of one step are not added up, so limit how many you start. Once a per-request cap is set, a model without a catalog price is always refused. The result is `refused` with reason `budget`.
 
 ## When the owner withdraws the plugin
 
-A conversation keeps the plugin version it opened with, so its tools may still run after the owner disables or updates the plugin or withdraws its trust. Model calls stop at once in every conversation: running calls end as `cancelled`, and new ones throw `E_CLOSED` with `detail.reason` `plugin-inactive`. Enabling the plugin again restores them in new conversations.
+A conversation keeps the plugin version it opened with, so its tools may still run after the owner disables or updates the plugin or withdraws its trust. Model calls stop at once in every conversation: running calls end as `cancelled`, and new ones throw `E_CLOSED` with `detail.reason` `plugin-inactive`. A hook of such a plugin that fails no longer blocks anything. Enabling the same version again restores model calls in every conversation.
+
+`detail.reason` `plugin-state-unknown` means the Host could not read whether the plugin is still enabled. Only that call is refused; try again.
 
 ## Test it
 

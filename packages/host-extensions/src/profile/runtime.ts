@@ -663,9 +663,8 @@ export function createProfileServiceRuntime(deps: {
     streams: deps.streams,
     managed: deps.managed,
     modelUsage: deps.modelUsage,
-    publishCurrent() {
-      deps.publishCurrent?.()
-    },
+    recheckGrants: () => deps.activations.recheck(),
+    publishCurrent: () => deps.publishCurrent?.(),
     call,
     readOperation,
     async serviceIdentity(

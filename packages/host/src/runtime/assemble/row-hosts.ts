@@ -16,6 +16,7 @@ import {
 } from '@agnes/package-manager'
 import type { RowOrigin } from '@agnes/plugin-runtime/host'
 import { createSessionWorkAuthority } from '../sessions/session-work-authority.js'
+import { createSideCallAuthority } from '../sessions/side-call-authority.js'
 import { channelState } from './channel-state.js'
 import type { AssemblyContext } from './context.js'
 import type { PackageSet } from './packages.js'
@@ -79,6 +80,15 @@ export function createRowHosts(
         packageId: origin.packageId,
         integrity,
         mountIdentity: origin.mountIdentity ?? '',
+        profileDir: deps.profileDir,
+        profile: ctx.profile.name,
+        agnesVersion: deps.agnesVersion ?? '0.0.0',
+      }),
+    sideCallAuthority: (origin, integrity) =>
+      createSideCallAuthority({
+        activations: proc.profileActivations,
+        packageId: origin.packageId,
+        integrity,
         profileDir: deps.profileDir,
         profile: ctx.profile.name,
         agnesVersion: deps.agnesVersion ?? '0.0.0',

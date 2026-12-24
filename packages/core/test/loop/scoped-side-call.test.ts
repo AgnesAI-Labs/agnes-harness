@@ -316,3 +316,78 @@ it.each(['unused', 'prepare', 'status', 'invoke'] as const)(
     })
   },
 )
+
+it('refuses only the call that asked when the plugin state cannot be read', async () => {
+  await withSession({}, async ({ session }) => {
+    let readable = false
+    const authority = {
+      check: () => {
+        if (!readable) throw new Error('synthetic unreadable lock')
+        return true
+      },
+      signal: signal(),
+    }
+    const port = createScopedSideCallPort(session, { ...scope(), authority })
+    await expect(port.prepare(options())).rejects.toMatchObject({
+      code: 'E_CLOSED',
+      detail: { reason: 'plugin-state-unknown' },
+    })
+    readable = true
+    expect(await port.invoke(await port.prepare(options()), signal())).toMatchObject({ status: 'ok' })
+    await port.close()
+  })
+})
+
+it.each([
+  ['blocks the tool while the plugin is enabled', () => true, 'rejected'],
+  ['has no say once the owner withdrew the plugin', () => false, 'ok'],
+  [
+    'blocks the tool when the plugin state cannot be read',
+    () => {
+      throw new Error('synthetic unreadable lock')
+    },
+    'rejected',
+  ],
+] satisfies [string, () => boolean, string][])('a failing tool_call hook %s', async (_name, check, kind) => {
+  const { HookEngine } = await import('../../src/hooks/engine.js')
+  await withSession({}, async ({ session }) => {
+    const engine = new HookEngine({
+      platform: { shell: 'posix', fs: { caseSensitive: true, pathSep: '/' }, terminal: { color: false } },
+      onFailure() {},
+      diag() {},
+    })
+    const meta = { trust: 'trusted', sideCall: true } as const
+    engine.on('tool_call', () => Promise.reject(new Error('no model')), {
+      ...meta,
+      source: 'plugin/owner',
+      pluginRowId: 'ext:sample/gate',
+      sideCallAuthority: { check, signal: signal() },
+    })
+    // Another plugin's answer still counts after a hook that has no say.
+    engine.on('tool_call', () => ({ allow: false, reason: 'policy' }), {
+      ...meta,
+      source: 'plugin/policy',
+      pluginRowId: 'ext:sample/policy',
+    })
+    const dispatch = (abort: AbortSignal) =>
+      engine.dispatch(
+        'tool_call',
+        () => ({ callId: 'c1', name: 'read', args: {}, turn: 1, step: 0 }) as never,
+        {
+          session: { key: session.key, lane: session.lane, workspaceRoot: '/w' },
+          signal: abort,
+          replayed: false,
+          log: session.d.logger,
+          lease: { expiresAt: '2099-01-01T00:00:00Z', scope: {}, budget: { remaining: 1 } },
+        },
+      )
+    expect(await dispatch(signal())).toMatchObject(
+      kind === 'ok'
+        ? { kind, results: [{ source: 'plugin/policy', value: { allow: false } }] }
+        : { kind, source: 'plugin/owner' },
+    )
+    expect(await dispatch(AbortSignal.abort()), 'a cancelled turn allows nothing').toMatchObject({
+      kind: 'rejected',
+    })
+  })
+})

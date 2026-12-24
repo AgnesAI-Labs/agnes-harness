@@ -43,6 +43,11 @@ export type RowExtensionHostOptions = Readonly<{
     origin: Readonly<RowOrigin>,
     integrity: string,
   ) => import('./ports.js').SessionWorkAuthority & { dispose(): void }
+  /** For a side-call grant that follows the owner's trust in the package. */
+  sideCallAuthority?: (
+    origin: Readonly<RowOrigin>,
+    integrity: string,
+  ) => NonNullable<import('@agnes/core').ToolSource['sideCallAuthority']> & { dispose(): void }
   projectionNames?: (origin: Readonly<RowOrigin>) => readonly string[]
   sideModels?: () => readonly import('@agnes/extension-api').SideModelEntry[]
   subscribeSideModels?: (listener: () => void) => () => void
@@ -351,7 +356,7 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
     const requestPluginManage = options.pluginManage
     const sourceIntegrity = info?.integrity
     const backgroundAuthority = options.sessionWorkAuthority
-    const { store: openStore, bindWake, projectionNames, hostGrants } = options
+    const { store: openStore, bindWake, projectionNames, hostGrants, sideCallAuthority } = options
     record.api = buildRowExtensionAPI({
       assertCurrent() {
         if (
@@ -364,6 +369,9 @@ export function createRowExtensionHost(options: RowExtensionHostOptions) {
       rowId,
       ...(backgroundAuthority && sourceIntegrity
         ? { sessionWorkAuthority: () => backgroundAuthority(origin, sourceIntegrity) }
+        : {}),
+      ...(sideCallAuthority && sourceIntegrity
+        ? { sideCallAuthority: () => sideCallAuthority(origin, sourceIntegrity) }
         : {}),
       ...(projectionNames ? { projectionNames: () => projectionNames(origin) } : {}),
       ...(hostGrants ? { hostGrants: () => hostGrants(origin) } : {}),

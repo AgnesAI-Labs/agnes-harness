@@ -36,6 +36,7 @@ it.skipIf(process.platform === 'win32')(
         PROBE_FIRST: ask('What is the refund window?'),
         PROBE_HELD: ask('HOLD_THIS_TURN'),
         PROBE_AFTER: ask('Still allowed?'),
+        PROBE_AGAIN: ask('What is the refund window?'),
       },
     })
     onTestFinished(() => provider.close())
@@ -121,6 +122,14 @@ it.skipIf(process.platform === 'win32')(
       provider.requests.slice(sent).some((raw) => raw.includes('"Still allowed?"')),
       'the refused call sent nothing',
     ).toBe(false)
+
+    // Enabling the same version again gives the open conversation its model calls back.
+    await operation(
+      await client.packages.enable({ ...(await command()), id: PACKAGE }),
+      SOURCE_WORKER_STARTUP_MS,
+    )
+    await turn('PROBE_AGAIN')
+    expect(answered()).toContain('"status":"ok"')
   },
   300_000,
 )
