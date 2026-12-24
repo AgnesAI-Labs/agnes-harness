@@ -408,6 +408,13 @@ extension KeyChordTests {
     let alt = CGKeyCode(kVK_Option)
     let all: CGEventFlags = [.maskAlternate, .maskShift, .maskNumericPad]
     let sequence = try route()
+    let flags = try route(.flags)
+    let single = try Step(flags, make: { $0 })
+    // A flags pair must not be runnable as an unguarded sequence.
+    var bypass = [KeyEventStep]()
+    XCTAssertEqual(single.run(check: { flags }, pause: {}, canRelease: { _, _ in true },
+      send: { _, event in bypass.append(event); return true }), .refused)
+    XCTAssertTrue(bypass.isEmpty)
     XCTAssertThrowsError(try Step(sequence) { step in
       if step.code == left && !step.down { throw Refusal.unavailable }
       return step
@@ -415,7 +422,6 @@ extension KeyChordTests {
     for (binding, codes, flags) in [
       (sequence, [alt, shift, left, left, shift, alt],
         [CGEventFlags.maskAlternate, [.maskAlternate, .maskShift], all, all, .maskAlternate, []]),
-      (try route(.flags), [left, left], [all, all]),
       (try route(held: ["alt"], modifiers: ["shift"]), [shift, left, left, shift],
         [[.maskAlternate, .maskShift], all, all, .maskAlternate]),
     ] {
@@ -489,7 +495,8 @@ extension KeyChordTests {
 
 extension KeyChordTests {
   func testDirectedGuardianKeepsTheWholeChordUnderOneMarker() throws {
-    for reason in ["revoke", "unsafe", "noEffect", "verified", "borrowed", "missingWindow"] {
+    for reason in ["revoke", "unsafe", "noEffect", "verified", "borrowed", "missingWindow",
+      "guardianStop", "guardianBeforeDown"] {
       let url = FileManager.default.temporaryDirectory.appendingPathComponent("stage4-A034-" + ref())
       let login = try LoginLock(path: url.path)
       defer { try? FileManager.default.removeItem(at: url) }
@@ -506,24 +513,28 @@ extension KeyChordTests {
       let press = try DirectedKeyPress(binding, make: { $0 })
       var sent = [KeyEventStep]()
       let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
-        press.perform(in: fence, owner: owner, activity: 0, check: { binding }, pause: {},
+        press.perform(in: fence, owner: owner, activity: 0, check: {
+          if reason == "guardianBeforeDown" { fence.keys.cancel(owner.action) }
+          return binding
+        }, pause: {},
           canRelease: { target, code in
             XCTAssertEqual(target, binding.target)
             return reason != "unsafe" || code != CGKeyCode(kVK_Shift)
           }, send: { _, event in
             XCTAssertNil(try? login.marker.snapshot())
             sent.append(event)
+            if reason == "guardianStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
             if reason == "revoke" && sent.count == 2 { _ = try? fence.stop("lease", epoch: 2) }
             return true
           }, verifyEffect: { reason == "verified" })
       }
-      if reason == "borrowed" || reason == "missingWindow" {
+      if ["borrowed", "missingWindow", "guardianBeforeDown"].contains(reason) {
         XCTAssertEqual(result, .refused)
         XCTAssertTrue(sent.isEmpty)
         XCTAssertTrue(try login.marker.snapshot().isEmpty)
         continue
       }
-      XCTAssertEqual(sent.filter(\.down).count, reason == "revoke" ? 2 : 3)
+      XCTAssertEqual(sent.filter(\.down).count, ["revoke", "guardianStop"].contains(reason) ? 2 : 3)
       XCTAssertEqual(sent.last?.code, CGKeyCode(kVK_Option))
       XCTAssertEqual(sent.last?.down, false)
       if reason == "unsafe" {
@@ -533,6 +544,65 @@ extension KeyChordTests {
         XCTAssertFalse(sent.contains { !$0.down && $0.code == CGKeyCode(kVK_Shift) })
       } else {
         XCTAssertEqual(result, reason == "verified" ? .completed : .interrupted)
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+      }
+    }
+  }
+}
+
+extension KeyChordTests {
+  func testDirectedFlagsReleaseImmediatelyEvenWhenTheKeyMovesFocus() throws {
+    for reason in ["tab", "stop", "before", "permission", "transport", "receiver", "form",
+      "downLost", "upLost", "unsafe", "ignored"] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("stage4-A034-" + ref())
+      let login = try LoginLock(path: url.path)
+      defer { try? FileManager.default.removeItem(at: url) }
+      let windows = WindowActivity()
+      windows.publish(["original": .init(pid: 42, id: 81)])
+      try windows.select("original")
+      let fence = SessionFence(windowActivity: windows)
+      try fence.protectKeys(login.marker)
+      let owner = KeyGuardian.Owner(lease: "lease", action: "tab", epoch: 1)
+      try fence.open(owner.lease, owner.epoch)
+      let binding = try route(.flags, modifiers: ["shift"], key: "Tab", publicOnly: true, sample: true)
+      let press = try DirectedKeyPress(binding, make: { $0 })
+      var sent = [Bool]()
+      let result = try fence.dispatch(owner.lease, epoch: 1, action: owner.action, activity: 0) {
+        press.perform(in: fence, owner: owner, activity: 0, check: {
+          if reason == "before" { fence.keys.cancel(owner.action) }
+          // After Tab the old focus is no longer a valid precondition.
+          if !sent.isEmpty { throw Refusal.stale }
+          return try self.route(reason == "form" ? .sequence : .flags,
+            window: reason == "receiver" ? "other" : "original", modifiers: ["shift"], key: "Tab",
+            post: reason != "permission", publicOnly: reason != "transport", sample: true)
+        }, pause: { XCTFail("A single pair cannot delay its release") },
+          canRelease: { target, code in
+            XCTAssertEqual(target, binding.target)
+            XCTAssertEqual(code, CGKeyCode(kVK_Tab))
+            return reason != "unsafe"
+          }, send: { route, event in
+            XCTAssertEqual(route, binding)
+            XCTAssertEqual(event.flags, .maskShift)
+            XCTAssertEqual(event.code, CGKeyCode(kVK_Tab))
+            XCTAssertEqual(event.type, event.down ? .keyDown : .keyUp)
+            XCTAssertNil(try? login.marker.snapshot())
+            sent.append(event.down)
+            if event.down && reason == "stop" { fence.keys.cancel(owner.action) }
+            return reason != (event.down ? "downLost" : "upLost")
+          }, verifyEffect: { reason != "ignored" })
+      }
+      switch reason {
+      case "before", "permission", "transport", "receiver", "form":
+        XCTAssertEqual(result, .refused, reason)
+        XCTAssertTrue(sent.isEmpty, reason)
+      case "unsafe", "upLost":
+        XCTAssertEqual(result, .isolated, reason)
+        XCTAssertTrue(fence.keys.blocked)
+        XCTAssertThrowsError(try login.marker.snapshot())
+        XCTAssertEqual(sent, reason == "unsafe" ? [true] : [true, false])
+      default:
+        XCTAssertEqual(result, reason == "tab" ? .completed : .interrupted, reason)
+        XCTAssertEqual(sent, [true, false])
         XCTAssertTrue(try login.marker.snapshot().isEmpty)
       }
     }

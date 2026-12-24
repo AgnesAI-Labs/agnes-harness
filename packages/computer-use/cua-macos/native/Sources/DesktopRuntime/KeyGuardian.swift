@@ -56,20 +56,35 @@ final class KeyGuardian {
     }
   }
 
+  // A route check can block outside the guardian. Recheck the owner's
+  // cancellation after it returns and before each new down. Cleanup must
+  // remain possible after cancellation, even if the old focus is gone.
+  func press(_ id: Owner, marker: ResumeMarker, alive: () -> Bool,
+    ready: () -> Bool = { true }, body: (_ active: () -> Bool) -> Result
+  ) -> Result {
+    withPress(id, marker) {
+      func active() -> Bool {
+        !Task.isCancelled && condition.withLock { owner == id && !stopped }
+      }
+      guard ready(), alive(), active() else { return .refused }
+      let result = body(active)
+      guard result == .completed else { return result }
+      return alive() && active() ? .completed : .interrupted
+    }
+  }
+
   // A single stroke never waits for a timer, a tap or a child. Once down
   // starts, cancellation can only change the outcome, never skip cleanup.
   func tap(_ id: Owner, marker: ResumeMarker, alive: () -> Bool,
     ready: () -> Bool = { true }, down: () -> Void, release: () -> Bool
   ) -> Result {
-    withPress(id, marker) {
-      guard ready(), alive(), !condition.withLock({ stopped }) else { return .refused }
+    press(id, marker: marker, alive: alive, ready: ready) { _ in
       var released = false
       do {
         defer { released = release() }
         down()
       }
-      guard released else { return .isolated }
-      return alive() && !condition.withLock({ stopped }) ? .completed : .interrupted
+      return released ? .completed : .isolated
     }
   }
 

@@ -1,16 +1,38 @@
 import AppKit
 
-extension KeyStroke {
-  func events(tag: Int64 = .random(in: 1...Int64.max)) throws -> (down: CGEvent, up: CGEvent) {
-    guard let source = CGEventSource(stateID: .privateState),
-      let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-      let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+private extension KeyEventStep {
+  func event(source: CGEventSource, tag: Int64) throws -> CGEvent {
+    guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
     else { throw Refusal.unavailable }
-    for event in [down, up] {
-      event.flags = flags
-      event.setIntegerValueField(.eventSourceUserData, value: tag)
-    }
-    return (down, up)
+    event.type = type
+    event.flags = flags
+    event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
+    event.setIntegerValueField(.eventSourceUserData, value: tag)
+    return event
+  }
+}
+
+extension KeyStroke {
+  func events<Event>(make: (KeyEventStep) throws -> Event) rethrows -> (down: Event, up: Event) {
+    try (make(.init(code: code, flags: flags, down: true, type: .keyDown)),
+      make(.init(code: code, flags: flags, down: false, type: .keyUp)))
+  }
+
+  func events(tag: Int64 = .random(in: 1...Int64.max)) throws -> (down: CGEvent, up: CGEvent) {
+    guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
+    return try events { try $0.event(source: source, tag: tag) }
+  }
+
+  // Both the existing foreground sender and a verified flags route use
+  // this boundary. A lost down acknowledgement still requires the original
+  // up. No sleep, focus lookup or effect polling can intervene in the pair.
+  static func send<Event>(_ pair: (down: Event, up: Event), in fence: SessionFence,
+    owner: KeyGuardian.Owner, marker: ResumeMarker, alive: () -> Bool, ready: () -> Bool,
+    down: (Event) -> Void, release: (Event) -> Bool
+  ) -> KeyGuardian.Result {
+    guard fence.pressMarker === marker else { return .refused }
+    return fence.keys.tap(owner, marker: marker, alive: alive, ready: ready,
+      down: { down(pair.down) }, release: { release(pair.up) })
   }
 
   // Modifiers are flags on the pair. No separate modifier downs are posted.
@@ -18,15 +40,15 @@ extension KeyStroke {
   func send(to target: ProcessRef, in fence: SessionFence, owner: KeyGuardian.Owner,
     marker: ResumeMarker, units: [UniChar]? = nil, alive: () -> Bool, ready: () -> Bool
   ) throws -> KeyGuardian.Result {
-    let (down, up) = try events()
-    if let units { try UnicodeInsertion.encode(units, on: down) }
-    return fence.keys.tap(owner, marker: marker, alive: alive, ready: {
+    let pair = try events()
+    if let units { try UnicodeInsertion.encode(units, on: pair.down) }
+    return Self.send(pair, in: fence, owner: owner, marker: marker, alive: alive, ready: {
       ready() && CGPreflightPostEventAccess()
         && (try? KeyboardPlan.released(code)) != nil && target.isCurrent
-    }, down: {
+    }, down: { down in
       down.timestamp = DispatchTime.now().uptimeNanoseconds
       down.postToPid(target.pid)
-    }, release: {
+    }, release: { up in
       guard CGPreflightPostEventAccess(), !CGEventSource.keyState(.hidSystemState, key: code),
         target.isCurrent else {
         InputDiagnostic.releaseFailure(.unsafeRelease)
@@ -107,14 +129,6 @@ extension DirectedKeyPress where Event == CGEvent {
   convenience init(_ route: KeyEventRoute) throws {
     guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
     let tag = Int64.random(in: 1...Int64.max)
-    try self.init(route) { step in
-      guard let event = CGEvent(keyboardEventSource: source, virtualKey: step.code, keyDown: step.down)
-      else { throw Refusal.unavailable }
-      event.type = step.type
-      event.flags = step.flags
-      event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)
-      event.setIntegerValueField(.eventSourceUserData, value: tag)
-      return event
-    }
+    try self.init(route) { try $0.event(source: source, tag: tag) }
   }
 }

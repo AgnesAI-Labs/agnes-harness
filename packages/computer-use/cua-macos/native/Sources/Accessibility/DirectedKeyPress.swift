@@ -81,9 +81,8 @@ final class DirectedKeyPress<Event> {
         prior.append(name)
       }
     }
-    pending.append((stroke.code,
-      try make(.init(code: stroke.code, flags: stroke.flags, down: true, type: .keyDown)),
-      try make(.init(code: stroke.code, flags: stroke.flags, down: false, type: .keyUp))))
+    let pair = try stroke.events(make: make)
+    pending.append((stroke.code, pair.down, pair.up))
     pairs = pending
   }
 
@@ -112,14 +111,41 @@ final class DirectedKeyPress<Event> {
       try Task.checkCancellation()
       return current
     }
-    var outcome = KeyGuardian.Result.refused
-    let receipt = fence.keys.tap(owner, marker: marker, alive: live, down: {
-      outcome = run(check: revalidate, pause: pause, canRelease: canRelease, send: send)
-    }, release: { outcome != .isolated })
+    let receipt: KeyGuardian.Result
+    switch route.form {
+    case .flags:
+      guard claim(), pairs.count == 1, let pair = pairs.first else { return .refused }
+      // Rebuild the selected route once at the last pre-send check. Tab
+      // can legitimately change the receiver, so only verifyEffect may
+      // decide whether its postcondition holds after release.
+      var acknowledged = false
+      receipt = KeyStroke.send((pair.down, pair.up), in: fence, owner: owner, marker: marker,
+        alive: live, ready: { (try? revalidate()) == route },
+        down: { acknowledged = send(route, $0) }, release: {
+          canRelease(route.target, pair.code) && send(route, $0)
+        })
+      if receipt == .completed && !acknowledged { return .interrupted }
+    case .sequence:
+      receipt = fence.keys.press(owner, marker: marker, alive: live) { active in
+        run(check: {
+          guard active() else { throw CancellationError() }
+          let current = try revalidate()
+          guard active() else { throw CancellationError() }
+          return current
+        }, pause: pause, canRelease: canRelease, send: send)
+      }
+    }
     guard receipt == .completed else { return receipt }
-    guard outcome == .completed else { return outcome }
     guard (try? verifyEffect()) == true, live(), !Task.isCancelled else { return .interrupted }
     return .completed
+  }
+
+  private func claim() -> Bool {
+    lock.withLock {
+      guard !consumed else { return false }
+      consumed = true
+      return true
+    }
   }
 
   // A failed down acknowledgement can still mean delivery. Never retry it.
@@ -128,11 +154,7 @@ final class DirectedKeyPress<Event> {
   func run(check: () throws -> KeyEventRoute, pause: () -> Void,
     canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> Bool
   ) -> KeyGuardian.Result {
-    guard lock.withLock({
-      if consumed { return false }
-      consumed = true
-      return true
-    }) else { return .refused }
+    guard route.form == .sequence, claim() else { return .refused }
     var pressed = 0
     var interrupted = false
     var isolated = false

@@ -316,3 +316,37 @@ final class KeyWatchTests: XCTestCase {
     }
   }
 }
+
+extension KeyWatchTests {
+  func testForegroundPairNeverUsesAnotherFencesMarkerOrReplaysAfterStop() throws {
+    let base = FileManager.default.temporaryDirectory
+    let files = (0..<2).map { _ in base.appendingPathComponent("stage4-A034-" + ref()) }
+    defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+    let login = try LoginLock(path: files[0].path)
+    let foreign = try LoginLock(path: files[1].path)
+    let fence = SessionFence(activity: { 0 })
+    try fence.protectKeys(login.marker)
+    try fence.open("pair", 1)
+    for reason in ["foreign", "revoked", "lateStop"] {
+      let owner = KeyGuardian.Owner(lease: "pair", action: reason, epoch: 1)
+      var trace = [String]()
+      let result = try fence.dispatch(owner.lease, epoch: owner.epoch, action: reason, activity: 0) {
+        KeyStroke.send(("down", "up"), in: fence, owner: owner,
+          marker: reason == "foreign" ? foreign.marker : login.marker,
+          alive: { fence.holding(owner, activity: 0) }, ready: { reason != "revoked" },
+          down: { event in
+            trace.append(event)
+            fence.keys.cancel(owner.action)
+          }, release: { event in
+            XCTAssertNil(try? login.marker.snapshot())
+            trace.append(event)
+            return true
+          })
+      }
+      XCTAssertEqual(result, reason == "lateStop" ? .interrupted : .refused)
+      XCTAssertEqual(trace, reason == "lateStop" ? ["down", "up"] : [])
+      XCTAssertTrue(try login.marker.snapshot().isEmpty)
+      XCTAssertTrue(try foreign.marker.snapshot().isEmpty)
+    }
+  }
+}
