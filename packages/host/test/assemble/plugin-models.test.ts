@@ -43,18 +43,17 @@ function memoryNamespace(): PersistenceMetadataNamespace & { rows: Map<string, u
 }
 
 type Reply = InferenceEvent[] | ((req: RequestBody, signal: AbortSignal) => AsyncIterable<InferenceEvent>)
-/** A provider whose replies a test writes; `sent` is added in front of a plain list of events. */
+/** A provider whose replies a test writes. Like the real one it says `sent` even before a refusal, and
+ * reports the dispatch only of a request that left: every reply but a list that starts with an error. */
 function scripted(reply: Reply, models: ModelRecord[] = [fakeModel({ id: 'm1', route: 'gw' })]) {
   const requests: RequestBody[] = []
   const provider: Provider = {
     models: () => models,
-    async *infer(req, { signal }) {
+    async *infer(req, { signal, onPhysicalDispatch }) {
       requests.push(req)
-      if (typeof reply === 'function') yield* reply(req, signal)
-      else {
-        if (reply[0]?.type !== 'error') yield { type: 'sent', stamp: stampFor(req) }
-        yield* reply
-      }
+      yield { type: 'sent', stamp: stampFor(req) }
+      if (typeof reply === 'function' || reply[0]?.type !== 'error') onPhysicalDispatch?.()
+      yield* typeof reply === 'function' ? reply(req, signal) : reply
     },
   }
   return { provider, requests }
@@ -62,11 +61,11 @@ function scripted(reply: Reply, models: ModelRecord[] = [fakeModel({ id: 'm1', r
 
 function setup(
   reply: Reply,
-  over: { store?: ReturnType<typeof memoryNamespace>; models?: ModelRecord[] } = {},
+  over: { store?: ReturnType<typeof memoryNamespace>; models?: ModelRecord[]; gone?: unknown[] } = {},
 ) {
   const store = over.store ?? memoryNamespace()
   const billed: BillingRow[] = []
-  const gone = new Set<unknown>()
+  const gone = new Set<unknown>(over.gone)
   const clock = { now: NOW }
   const log = vi.fn()
   const usageStore = new PluginModelUsage({
@@ -221,8 +220,20 @@ describe('background plugin model calls', () => {
     expect(await t.read()).toMatchObject([{ calls: 1, usdMicros: 0, unpricedCalls: 1 }])
   })
 
-  const hanging: Reply = async function* (req) {
-    yield { type: 'sent', stamp: stampFor(req) }
+  it('estimates a cut call from its payload and its thinking, not only from its text', async () => {
+    const payload = { rows: 'word '.repeat(4000) }
+    const t = setup(async function* () {
+      yield { type: 'thinking_delta', delta: 'considering '.repeat(1000) }
+      await new Promise(() => {})
+    })
+    t.bind()
+    expect(await t.invoke({ messages: [], payload, deadlineMs: 100 })).toMatchObject({ reason: 'deadline' })
+    const [row] = await t.read()
+    expect(row?.input).toBeGreaterThan(3000)
+    expect(row?.output).toBeGreaterThan(900)
+  })
+
+  const hanging: Reply = async function* () {
     yield text('par')
     await new Promise(() => {})
   }
@@ -358,6 +369,17 @@ describe('background plugin model usage', () => {
     expect(pending(t.store)).toEqual([])
     expect(await t.read()).toEqual([{ ...TARGET, ...tokens, calls: 1, usdMicros: 0, unpricedCalls: 1 }])
     expect(t.billed).toMatchObject([{ creditSource: 'unknown', interrupted: true }])
+  })
+
+  it('counts and bills a call of a dead process only once billing is ready', async () => {
+    const store = memoryNamespace()
+    await setup(answer('ok'), { store }).usage.begin(call)
+    const t = setup(answer('ok'), { store, gone: ['this-process'] })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(pending(store)).toHaveLength(1)
+    t.bind()
+    await vi.waitFor(() => expect(t.billed).toHaveLength(1))
+    expect(pending(store)).toEqual([])
   })
 
   it('counts a call whose process cannot be identified once no call can still run', async () => {

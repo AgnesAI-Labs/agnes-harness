@@ -52,7 +52,8 @@ if (result.status === 'ok') {
 - `output: 'json'` 会解析回答。整段回答必须是 JSON；前后有其他文字（包括 Markdown 代码围栏）时以 `invalid-output` 失败。
 - `label` 说明用途，例如 `report.summarize`。
 - 中止 `signal` 即可取消。调用立即结束；服务商已经用掉的 token 仍然计入。
-- 宿主从不重试。`retryable` 为 true 时由插件自己重试；带有 `retryAfterMs` 时先等待这段时间。
+- 宿主从不重试。`retryable` 为 true 时由插件自己重试；带有 `retryAfterMs` 时先等待这段时间。服务商要求等待较久时，该插件对同一模型的其他调用不会发出，以 `RATE_LIMIT` 结束，并带上剩余时间。
+- 没有必要时不要传 `sampling.maxTokens`。有些线路（目前是 Amazon Bedrock）会拒绝带它的调用。
 
 ## 读取结果
 
@@ -62,7 +63,7 @@ if (result.status === 'ok') {
 | `failed` | `reason` 是 `adapter-error`、`deadline`、`cancelled` 或 `invalid-output`。`dispatch: 'not-sent'` 表示没有发出任何内容，也没有费用。`invalid-output` 时，`text` 是无法解析的原文，`finishReason` 说明它是否被截断。 |
 | `refused` | `usage-unrecorded`：宿主写不了用量记录，所以没有发送。 |
 
-`usage.tokens` 包含输入、输出、缓存读取和缓存写入的 token。服务商没有报告时（例如取消之后）是估算值。`usage.unpriced: true` 表示价格未知；这时 `credits` 是 0，不代表免费。
+`usage.tokens` 包含输入、输出、缓存读取和缓存写入的 token。服务商没有报告时（例如取消之后）是估算值；被服务商拒绝的请求记 0。`usage.unpriced: true` 表示价格未知；这时 `credits` 是 0，不代表免费。
 
 选项超出范围时，在发送之前抛出 `E_ENVELOPE`，原因在 `detail.reason`；目标不存在时抛出 `E_MODEL_UNKNOWN`。插件被停用、更新或不再受信任之后，调用抛出 `CAPABILITY_DENIED`，正在进行的调用会被取消。
 
@@ -75,7 +76,7 @@ if (result.status === 'ok') {
 | 单次调用最长 | 30 分钟，不含排队时间 | 会话里一次模型输出的最长时间 |
 | `deadlineMs` | 可选，100 到 1,800,000；包含排队时间 | 由插件自己定 |
 | `system`、`payload`、回答 | 各 1 MiB | 会话内附加调用的限制 |
-| 输出 token | 模型的 `maxOutputTokens` | 模型 |
+| 输出 token | 你传的 `sampling.maxTokens`，不超过 `maxOutputTokens`；不传时用 AGH 对该模型的默认值 | 模型 |
 
 输入长度由模型的 `contextWindow` 决定。宿主不会截断你的文本；服务商拒绝时，调用以 `adapter-error` 结束。
 
