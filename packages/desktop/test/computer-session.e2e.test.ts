@@ -18,6 +18,7 @@ import { macDevelopmentDial } from '../../computer-use/cua-macos/src/index.js'
 import { syntheticDesktop } from '../../computer-use/cua-testkit/src/index.js'
 import { computerAccess } from '../src/computer-access.mjs'
 import { computerTransport } from '../src/computer-transport.mjs'
+import { bindSubmissionReview } from '../src/submission-preview.mjs'
 import { platformInput, preload } from './computer-preload.js'
 
 // Real Desktop owner socket and Host review. Only Electron and the OS-facing
@@ -92,7 +93,19 @@ async function desktop(home: string, mode: Mode) {
   for (const [name, value] of send.mock.calls) forward(name, value)
   const access = computerAccess(home, {}, () => {}, cards.ask, visible)
   access.mode(mode)
-  const stop = access.listen(() => true, computerTransport(process.platform))
+  const handle = vi.fn<(name: string, read: (source: unknown, ref: unknown) => unknown) => void>()
+  const stop = bindSubmissionReview({ macRelease: true }, Object.assign(ipc, { handle }), access, {
+    enabled: () => true,
+    transport: computerTransport(process.platform),
+    local: (source: unknown) => source === event,
+    visible,
+    pending: cards.pending,
+    focused: win.isFocused,
+  })
+  const preview = handle.mock.calls.find(([name]) => name === 'agh:control:preview')?.[1]
+  if (!preview) throw Error('Missing Desktop preview handler')
+  const read = (ref: unknown) => preview(event, ref)
+  const click = (ref: unknown) => ipc.emit('agh:control:review-click', event, ref)
   let stopped = false
   function disconnect() {
     if (stopped) return
@@ -130,7 +143,7 @@ async function desktop(home: string, mode: Mode) {
   }
   const answers = () =>
     send.mock.calls.filter(([channel]) => channel === 'agh:control:answer').map(([, answer]) => answer.term)
-  return { switchTo, action, displayed, selections, disconnect, socket, access, shadow, answers }
+  return { switchTo, action, displayed, selections, disconnect, socket, access, shadow, answers, read, click }
 }
 
 const verse = '山间明月起\n风吹一池星\n👩🏽‍🔬\ne\u0301'
@@ -139,9 +152,12 @@ function nativePeer(mode: Mode, socket: string) {
   // redeeming each signature through this test's private Desktop socket.
   const changes: string[] = []
   const presses: string[] = []
+  let document = ''
+  const identity = hash('editor')
   const record = () => ({
-    binding: hash('fixture'),
-    identity: hash('editor'),
+    // ApplicationTarget.catalogApp binds the installation to its process generation.
+    binding: hash(`${identity}|${changes.length ? '17|42' : '0|0'}`),
+    identity,
     strong: true,
     running: changes.length > 0,
     name: 'Editor',
@@ -170,6 +186,7 @@ function nativePeer(mode: Mode, socket: string) {
     const offer = JSON.stringify({
       protocol: 4,
       candidate: app,
+      clipboard: true,
       newInstance: true,
       challenge: hash(randomUUID()),
       apps: [record()],
@@ -256,7 +273,12 @@ function nativePeer(mode: Mode, socket: string) {
           windows,
           snapshotId: 'obs',
           truncated: false,
-          tree: JSON.stringify({ elementId: 'body', role: 'AXTextArea', focused: true }),
+          tree: JSON.stringify({
+            elementId: 'body',
+            role: 'AXTextArea',
+            focused: true,
+            characterCount: document.length,
+          }),
         }
       if (method === 'sendKeyEvent') {
         expect(params.key).toBe('shift')
@@ -264,6 +286,7 @@ function nativePeer(mode: Mode, socket: string) {
       } else {
         expect(['typeText', 'paste']).toContain(method)
         expect(params.text).toBe(verse)
+        document += params.text
         presses.push(method)
       }
       return { dispatched: true }
@@ -288,7 +311,19 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     const peer = nativePeer(mode, ui.socket)
     const { origin, id } = setup()
     const row = macNativeAction(
-      { manifest: '', signature: '', archive: '', publicKey: '', contractSha256: '' },
+      {
+        manifest: '',
+        signature: '',
+        archive: '',
+        publicKey: '',
+        contractSha256: '',
+        channel: 'release',
+        keyId: 'release-1',
+        releaseSequence: 1,
+        helperBuild: 'fixture',
+        teamId: 'fixture',
+        manifestSha256: 'a'.repeat(64),
+      },
       'local-dev',
       home,
     )(origin, { integrity: 'trusted', current: () => true })
@@ -334,11 +369,39 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
           request.params.direction !== 'up' &&
           ['typeText', 'sendKeyEvent', 'launchApp'].includes(request.method))
       if (ready.kind === 'write') expect(ready.approval).toBe(needsStep ? 'human_once' : 'covered')
+      const decisionId = needsStep ? randomUUID() : undefined
+      if (needsStep && (request.method === 'paste' || request.method === 'typeText')) {
+        if (ready.kind !== 'write' || !ready.localPreview || !review.present || !decisionId)
+          throw Error('Missing body review')
+        const decision = { id: decisionId, revision: 1, expires: Date.parse(ready.expiresAt) }
+        const before = [...peer.presses]
+        const confirm = await review.present(call, ready, decision, cancel)
+        const ref = { session, id: decisionId, revision: decision.revision, summary: ready.summary }
+        expect(await ui.read({ ...ref, session: 'other' })).toBeUndefined()
+        expect(await ui.read(ref)).toMatchObject({
+          application: { bundle: 'org.editor' },
+          fields: {
+            kind: 'edit',
+            source: 'user',
+            action: request.method,
+            content: verse,
+            format: 'text',
+            app: request.params.appHandle,
+            window: request.params.windowId,
+          },
+        })
+        expect(await ui.read(ref)).toBeUndefined()
+        expect(await confirm()).toBe(false)
+        ui.click(ref)
+        expect(await confirm()).toBe(true)
+        expect(await confirm()).toBe(false)
+        expect(peer.presses).toEqual(before)
+      }
       const token = await review.issuePermit(
         call,
         {
           ...ready,
-          ...(needsStep ? { decisionId: randomUUID() } : {}),
+          ...(decisionId && { decisionId }),
           generation: call.generation,
           attempt: 1,
           authorizationId: randomUUID(),
@@ -414,10 +477,14 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
       ).toEqual({ dispatched: true })
     }
     expect(peer.presses).toEqual(['down', 'up'])
+    let expectedLength = 0
     for (const method of ['typeText', 'paste', 'paste']) {
       const paste = method === 'paste'
       const snapshot = await run('one', { method: 'getState', params: surface }, signal, prompt(), paste)
       expect(snapshot).toMatchObject({ snapshotId: 'obs' })
+      expect(JSON.parse((snapshot as { tree: string }).tree)).toMatchObject({
+        characterCount: expectedLength,
+      })
       expect(
         await run(
           'one',
@@ -427,8 +494,12 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
           paste,
         ),
       ).toEqual({ dispatched: true })
+      expectedLength += verse.length
     }
     expect(peer.presses).toEqual(['down', 'up', 'typeText', 'paste', 'paste'])
+    const final = await run('one', { method: 'getState', params: surface })
+    expect(JSON.parse((final as { tree: string }).tree)).toMatchObject({ characterCount: expectedLength })
+    expect(JSON.stringify(final)).not.toContain(verse)
 
     // Access to an app must not stand in for a separate step decision.
     const call = { ...id, session: 'one', generation: review.generation, ...prompt() }
@@ -457,6 +528,8 @@ it.skipIf(process.platform !== 'darwin').each(['app', 'step'] as const)(
     // The other session must approve its own selection, even for a running app.
     await ui.switchTo('two')
     const running = await discover('two')
+    expect(running.params.selector).not.toBe(b.params.selector)
+    expect(await run('two', b)).toMatchObject({ kind: 'deny', code: 'STALE_TARGET' })
     const selecting = run('two', running)
     const grant = await ui.action('Allow for this session')
     grant()
