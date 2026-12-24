@@ -772,7 +772,7 @@ describe('turn limits the model is told about', () => {
     ).rejects.toThrow(/time limit/)
   })
 
-  it('tightens shell default and cap timeouts when remaining time is low in timed unattended minimal-code-dv turns', async () => {
+  it('tightens only implicit shell default timeout in the final 4 minutes while preserving explicit timeout ceiling up to remaining turn time', async () => {
     const runShellSequence = async (name: string, unattended: boolean) => {
       let now = T0
       const deltas = [550_000, 190_000, 80_000]
@@ -811,12 +811,12 @@ describe('turn limits the model is told about', () => {
       }
     }
 
-    // Remaining time at each shell call in an 840s turn: 840s (>35%), 290s (<=35%), 100s (<=35%).
+    // Remaining time at each shell call in an 840s turn: 840s (>240s), 290s (>240s), 100s (<=240s).
     const unattendedDv = await runShellSequence('minimal-code-dv', true)
     expect(unattendedDv).toEqual([
       { timeoutMs: 598_000, defaultTimeoutMs: 120_000 },
-      { timeoutMs: 90_000, defaultTimeoutMs: 45_000 },
-      { timeoutMs: 50_000, defaultTimeoutMs: 35_000 },
+      { timeoutMs: 285_000, defaultTimeoutMs: 120_000 },
+      { timeoutMs: 95_000, defaultTimeoutMs: 35_000 },
     ])
     // Attended DV and non-DV presets keep their normal shell timeouts.
     for (const other of [

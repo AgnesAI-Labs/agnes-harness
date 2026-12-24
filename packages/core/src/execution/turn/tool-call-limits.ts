@@ -6,7 +6,6 @@ import { isUnattended } from '../../step/turn-restore.js'
 const DEADLINE_MARGIN_MS = 5_000
 /** The shortest timeout a call is told near the deadline, so a quick check can still run. */
 const DEADLINE_FLOOR_MS = 1_000
-const TIMED_DV_LOW_TIME_FRACTION = 0.35
 const TIMED_DV_LOW_TIME_FLOOR_MS = 240_000
 
 /**
@@ -39,20 +38,18 @@ export function toolCallLimits(
     left !== undefined
       ? Math.min(timeoutMs, left, Math.max(DEADLINE_FLOOR_MS, left - DEADLINE_MARGIN_MS))
       : timeoutMs
+  // Only tighten the implicit default timeout in the final 4 minutes; never silently clamp an
+  // explicit long timeoutMs (e.g. compiling or training) below the remaining turn time.
   const lowTimeShell =
     unattendedDv &&
     call?.name === 'shell' &&
     limit !== undefined &&
     left !== undefined &&
-    (left <= Math.floor(limit.timeLimitMs * TIMED_DV_LOW_TIME_FRACTION) ||
-      (limit.timeLimitMs > TIMED_DV_LOW_TIME_FLOOR_MS * 2 && left <= TIMED_DV_LOW_TIME_FLOOR_MS))
-  const effectiveTimeoutMs = lowTimeShell
-    ? Math.min(baseTimeoutMs, Math.max(30_000, Math.min(90_000, Math.floor(left * 0.5))))
-    : baseTimeoutMs
+    left <= TIMED_DV_LOW_TIME_FLOOR_MS
   const defaultTimeoutMs = lowTimeShell
     ? Math.min(
         s.preset.tools.timeoutMs,
-        effectiveTimeoutMs,
+        baseTimeoutMs,
         Math.max(15_000, Math.min(45_000, Math.floor(left * 0.35))),
       )
     : s.preset.tools.timeoutMs
@@ -60,7 +57,7 @@ export function toolCallLimits(
     ...(delivery ? { deliveryShell: multiShell ? ('batch' as const) : ('single' as const) } : {}),
     ...(delivery && call.name === 'shell' && unattendedDv ? { restrictDeliveryLookup: true } : {}),
     ...(call?.name === 'read' && unattendedDv ? { compactReadImage: true } : {}),
-    timeoutMs: effectiveTimeoutMs,
+    timeoutMs: baseTimeoutMs,
     defaultTimeoutMs,
     outputMaxBytes: s.preset.tools.outputMaxBytes,
     collapseRepeatedOutput: s.preset.tools.collapseRepeatedOutput,
