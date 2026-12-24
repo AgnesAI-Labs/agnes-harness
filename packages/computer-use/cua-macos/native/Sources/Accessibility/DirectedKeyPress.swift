@@ -18,6 +18,7 @@ struct KeyEventRoute: Equatable {
   let held: [String]
   let layout: KeyboardLayout?
   private let host: PrivateAPIHost
+  private let isolatedOwnedSample: Bool
 
   init(target: Target, chord: KeyChord, held: [String], layout: KeyboardLayout?, form: Form,
     availability: PrivateAvailability, acceptance: PrivateAcceptance?, postAllowed: Bool,
@@ -43,7 +44,28 @@ struct KeyEventRoute: Equatable {
     self.held = held
     self.layout = layout
     host = availability.host
+    self.isolatedOwnedSample = isolatedOwnedSample
     guard verifiedReceiver(self) == target else { throw Refusal.unavailable }
+  }
+
+  // Bind one distinct handle per step, including all emergency releases.
+  // The adapter must prepare the entire group through the selected PID route.
+  func prepare<Handle: AnyObject>(
+    availability: PrivateAvailability, accepted: PrivateAcceptance?, postAllowed: Bool,
+    keyFree: (CGKeyCode) -> Bool,
+    delivery transport: (Handle) -> PrivateAvailability.Delivery,
+    batch: ([KeyEventStep], pid_t, Bool) throws -> [Handle]?
+  ) throws -> DirectedKeyPress<(step: KeyEventStep, event: Handle)> {
+    guard availability.host == host,
+      availability.delivery(accepted, window: false, postAllowed: postAllowed,
+        isolatedOwnedSample: isolatedOwnedSample) == delivery else { throw Refusal.unavailable }
+    return try DirectedKeyPress(preparing: self) { steps in
+      guard steps.allSatisfy({ !$0.down || keyFree($0.code) }),
+        let handles = try batch(steps, target.pid, isolatedOwnedSample),
+        handles.count == steps.count, Set(handles.map(ObjectIdentifier.init)).count == steps.count,
+        handles.allSatisfy({ transport($0) == delivery }) else { throw Refusal.unavailable }
+      return zip(steps, handles).map { (step: $0, event: $1) }
+    }
   }
 }
 
@@ -54,6 +76,10 @@ struct KeyEventStep: Equatable {
   let type: CGEventType
 }
 
+// A refused one-shot handle has not posted anything. A lost acknowledgement
+// may still own a down and needs its matching release.
+enum KeyEventAttempt { case notSent, sent, unconfirmed }
+
 // One admitted operation. Construct both directions before claiming the
 // guardian, including the exact prior flags for each owned modifier.
 final class DirectedKeyPress<Event> {
@@ -62,28 +88,34 @@ final class DirectedKeyPress<Event> {
   private let lock = NSLock()
   private var consumed = false
 
-  init(_ route: KeyEventRoute, make: (KeyEventStep) throws -> Event) throws {
+  convenience init(_ route: KeyEventRoute, make: (KeyEventStep) throws -> Event) throws {
+    try self.init(preparing: route) { try $0.map(make) }
+  }
+
+  fileprivate init(preparing route: KeyEventRoute, batch: ([KeyEventStep]) throws -> [Event]) throws {
     self.route = route
     func layout() throws -> KeyboardLayout {
       guard let layout = route.layout else { throw Refusal.unavailable }
       return layout
     }
     let stroke = try route.chord.resolve(layout())
-    var pending = [(CGKeyCode, Event, Event)]()
+    var pending = [(down: KeyEventStep, up: KeyEventStep)]()
     if route.form == .sequence {
       var prior = route.held
       for name in route.chord.modifiers where !route.held.contains(name) {
         let modifier = try HeldKey(name, prior, layout: layout())
         let code = modifier.stroke.code
-        pending.append((code,
-          try make(.init(code: code, flags: modifier.stroke.flags, down: true, type: .flagsChanged)),
-          try make(.init(code: code, flags: modifier.prior, down: false, type: .flagsChanged))))
+        pending.append((
+          .init(code: code, flags: modifier.stroke.flags, down: true, type: .flagsChanged),
+          .init(code: code, flags: modifier.prior, down: false, type: .flagsChanged)))
         prior.append(name)
       }
     }
-    let pair = try stroke.events(make: make)
-    pending.append((stroke.code, pair.down, pair.up))
-    pairs = pending
+    pending.append(stroke.events { $0 })
+    let steps = pending.map(\.down) + pending.reversed().map(\.up)
+    let prepared = try batch(steps)
+    guard prepared.count == steps.count else { throw Refusal.unavailable }
+    pairs = pending.indices.map { (pending[$0].down.code, prepared[$0], prepared[steps.count - 1 - $0]) }
   }
 
   // Keep the durable marker armed across all pairs and their cleanup.
@@ -92,9 +124,9 @@ final class DirectedKeyPress<Event> {
   func perform(in fence: SessionFence, owner: KeyGuardian.Owner, activity: Int,
     check: () throws -> KeyEventRoute, pause: () -> Void = { Thread.sleep(forTimeInterval: 0.008) },
     canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool,
-    send: (KeyEventRoute, Event) -> Bool, verifyEffect: () throws -> Bool
+    send: (KeyEventRoute, Event) -> KeyEventAttempt, verifyEffect: () throws -> Bool
   ) -> KeyGuardian.Result {
-    guard let marker = fence.pressMarker else { return .refused }
+    guard claim(), let marker = fence.pressMarker else { return .refused }
     func live() -> Bool { fence.holding(owner, activity: activity) }
     func revalidate() throws -> KeyEventRoute {
       try Task.checkCancellation()
@@ -114,20 +146,21 @@ final class DirectedKeyPress<Event> {
     let receipt: KeyGuardian.Result
     switch route.form {
     case .flags:
-      guard claim(), pairs.count == 1, let pair = pairs.first else { return .refused }
+      guard pairs.count == 1, let pair = pairs.first else { return .refused }
       // Rebuild the selected route once at the last pre-send check. Tab
       // can legitimately change the receiver, so only verifyEffect may
       // decide whether its postcondition holds after release.
-      var acknowledged = false
+      var attempt = KeyEventAttempt.notSent
       receipt = KeyStroke.send((pair.down, pair.up), in: fence, owner: owner, marker: marker,
         alive: live, ready: { (try? revalidate()) == route },
-        down: { acknowledged = send(route, $0) }, release: {
-          canRelease(route.target, pair.code) && send(route, $0)
+        down: { attempt = send(route, $0) }, release: {
+          attempt == .notSent || (canRelease(route.target, pair.code) && send(route, $0) == .sent)
         })
-      if receipt == .completed && !acknowledged { return .interrupted }
+      if receipt != .isolated && attempt == .notSent { return .refused }
+      if receipt == .completed && attempt == .unconfirmed { return .interrupted }
     case .sequence:
       receipt = fence.keys.press(owner, marker: marker, alive: live) { active in
-        run(check: {
+        sequence(check: {
           guard active() else { throw CancellationError() }
           let current = try revalidate()
           guard active() else { throw CancellationError() }
@@ -148,13 +181,20 @@ final class DirectedKeyPress<Event> {
     }
   }
 
-  // A failed down acknowledgement can still mean delivery. Never retry it.
-  // The adapter must check the original process and safe release even when
-  // ordinary input is no longer permitted. A lost up isolates the guardian.
+  // Only inert steps can be replayed in a simulation without a guardian.
+  // A prepared transport handle must go through perform and its marker.
   func run(check: () throws -> KeyEventRoute, pause: () -> Void,
-    canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> Bool
-  ) -> KeyGuardian.Result {
+    canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> KeyEventAttempt
+  ) -> KeyGuardian.Result where Event == KeyEventStep {
     guard route.form == .sequence, claim() else { return .refused }
+    return sequence(check: check, pause: pause, canRelease: canRelease, send: send)
+  }
+
+  // A failed down acknowledgement can still mean delivery. Never retry it.
+  // Even when ordinary input is no longer permitted, release the owned keys.
+  private func sequence(check: () throws -> KeyEventRoute, pause: () -> Void,
+    canRelease: (KeyEventRoute.Target, CGKeyCode) -> Bool, send: (KeyEventRoute, Event) -> KeyEventAttempt
+  ) -> KeyGuardian.Result {
     var pressed = 0
     var interrupted = false
     var isolated = false
@@ -164,8 +204,9 @@ final class DirectedKeyPress<Event> {
         interrupted = true
         break
       }
-      pressed += 1
-      guard send(route, pair.down) else {
+      let attempt = send(route, pair.down)
+      if attempt != .notSent { pressed += 1 }
+      guard attempt == .sent else {
         interrupted = true
         break
       }
@@ -176,7 +217,7 @@ final class DirectedKeyPress<Event> {
         pause()
         if (try? check()) != route { interrupted = true }
       }
-      if !canRelease(route.target, pair.code) || !send(route, pair.up) { isolated = true }
+      if !canRelease(route.target, pair.code) || send(route, pair.up) != .sent { isolated = true }
     }
     if isolated { return .isolated }
     guard !interrupted, (try? check()) == route else { return .interrupted }

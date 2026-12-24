@@ -1,4 +1,5 @@
 import AppKit
+import MacPrivateAPI
 
 private extension KeyEventStep {
   func event(source: CGEventSource, tag: Int64) throws -> CGEvent {
@@ -123,12 +124,44 @@ extension Control {
   }
 }
 
-// Construction only. The selected transport and its receipt must be
-// supplied by the admitted caller. No public or private poster is implied.
-extension DirectedKeyPress where Event == CGEvent {
-  convenience init(_ route: KeyEventRoute) throws {
-    guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
-    let tag = Int64.random(in: 1...Int64.max)
-    try self.init(route) { try $0.event(source: source, tag: tag) }
+extension KeyEventRoute {
+  // Called only inside the original dispatch. The caller must independently
+  // re-resolve the exact keyboard receiver and confirm release and effect.
+  func performPrepared(
+    using server: WindowServerAPI, accepted: PrivateAcceptance?,
+    in fence: SessionFence, owner: KeyGuardian.Owner, activity: Int,
+    check: () throws -> KeyEventRoute, canRelease: (Target, CGKeyCode) -> Bool,
+    verifyRelease: (Target, CGKeyCode) -> Bool, verifyEffect: () throws -> Bool
+  ) throws -> KeyGuardian.Result {
+    func current() -> Bool { ProcessRef.started(target.pid) == target.launched }
+    func keyFree(_ code: CGKeyCode) -> Bool {
+      !CGEventSource.keyState(.hidSystemState, key: code)
+        && !CGEventSource.keyState(.combinedSessionState, key: code)
+    }
+    try Task.checkCancellation()
+    guard !Thread.isMainThread, let accepted, fence.pressMarker != nil,
+      fence.holding(owner, activity: activity), current() else { return .refused }
+    let press = try prepare(availability: server.availability, accepted: accepted,
+      postAllowed: CGPreflightPostEventAccess(), keyFree: keyFree,
+      delivery: { (event: PreparedPIDEvent) in event.delivery }
+    ) { steps, pid, sample in
+      guard let source = CGEventSource(stateID: .privateState) else { throw Refusal.unavailable }
+      let tag = Int64.random(in: 1...Int64.max)
+      let events = try steps.map { try $0.event(source: source, tag: tag) }
+      return server.prepareProcess(events, pid: pid, accepted: accepted,
+        postAllowed: CGPreflightPostEventAccess(), isolatedOwnedSample: sample)
+    }
+    return press.perform(in: fence, owner: owner, activity: activity, check: check,
+      canRelease: canRelease, send: { _, pair in
+        let step = pair.step
+        // Revocation stops new downs. Cleanup retains its original PID, key,
+        // owner check and permission even when ordinary input has stopped.
+        let safe = step.down ? keyFree(step.code) : !CGEventSource.keyState(.hidSystemState, key: step.code)
+        guard safe, current(),
+          !step.down || (!Task.isCancelled && fence.holding(owner, activity: activity)),
+          pair.event.post(postAllowed: CGPreflightPostEventAccess()) else { return .notSent }
+        if !step.down && (!verifyRelease(target, step.code) || !current()) { return .unconfirmed }
+        return .sent
+      }, verifyEffect: { try current() && verifyEffect() && current() })
   }
 }

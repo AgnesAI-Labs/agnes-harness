@@ -378,6 +378,7 @@ extension KeyChordTests {
 
   func testDirectedRouteRequiresIndependentKeyboardEvidenceAndNeverDowngrades() throws {
     XCTAssertEqual(try route().delivery, .skyLight)
+    XCTAssertNotEqual(try route(), try route(sample: true))
     XCTAssertEqual(try route(publicOnly: true, sample: true).delivery, .coreGraphics)
     XCTAssertThrowsError(try route(publicOnly: true))
     XCTAssertThrowsError(try route(sample: true, disabled: true))
@@ -401,6 +402,96 @@ extension KeyChordTests {
       verified: false, layout: layout))
   }
 
+  private final class Handle {
+    let delivery: PrivateAvailability.Delivery
+    init(_ delivery: PrivateAvailability.Delivery) { self.delivery = delivery }
+  }
+
+  func testPreparedChordRejectsAPartialOrMismatchedBatchBeforeClaim() throws {
+    let binding = try route()
+    for fault in ["none", "host", "disabled", "permission", "proof", "route", "busyMain", "nil",
+      "missingUp", "extra", "reused", "mixed"] {
+      let host = PrivateAPIHost(build: fault == "host" ? "changed" : "offline", arch: "arm64", wordSize: 8)
+      let available = PrivateAvailability(host: host, symbols: fault == "route" ? [] : [.postPID],
+        disabled: fault == "disabled" ? [.privatePID] : [])
+      let proof = PrivateAcceptance(host: host, mechanisms: [.privatePID, .publicPID],
+        receipts: [.process(.skyLight), .process(.coreGraphics)])
+      var steps = [KeyEventStep]()
+      var handles = [Handle]()
+      do {
+        let press = try binding.prepare(availability: available, accepted: fault == "proof" ? nil : proof,
+          postAllowed: fault != "permission",
+          keyFree: { fault != "busyMain" || $0 != CGKeyCode(kVK_LeftArrow) },
+          delivery: { (handle: Handle) in handle.delivery }
+        ) { group, pid, sample in
+          XCTAssertEqual(pid, binding.target.pid)
+          XCTAssertFalse(sample)
+          steps = group
+          handles = group.map { _ in Handle(.skyLight) }
+          switch fault {
+          case "nil": return nil
+          case "missingUp": handles.removeLast()
+          case "extra": handles.append(Handle(.skyLight))
+          case "reused": handles[5] = handles[0]
+          case "mixed": handles[5] = Handle(.coreGraphics)
+          case "none": break
+          default: XCTFail("Unexpected preparation for \(fault)")
+          }
+          return handles
+        }
+        XCTAssertEqual(fault, "none")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("A11-42-" + ref())
+        let login = try LoginLock(path: url.path)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let windows = WindowActivity()
+        windows.publish(["original": .init(pid: binding.target.pid, id: 81)])
+        try windows.select("original")
+        let fence = SessionFence(windowActivity: windows)
+        try fence.protectKeys(login.marker)
+        let owner = KeyGuardian.Owner(lease: "lease", action: "press", epoch: 1)
+        try fence.open(owner.lease, owner.epoch)
+        var order = [Int]()
+        let result = try fence.dispatch(owner.lease, epoch: owner.epoch, action: owner.action, activity: 0) {
+          func perform() -> KeyGuardian.Result {
+            press.perform(in: fence, owner: owner, activity: 0, check: { binding }, pause: {},
+              canRelease: { target, _ in target == binding.target }, send: { _, pair in
+                XCTAssertNil(try? login.marker.snapshot())
+                XCTAssertEqual(pair.step, steps[order.count])
+                order.append(handles.firstIndex { $0 === pair.event } ?? -1)
+                return .sent
+              }, verifyEffect: { order == Array(0..<6) })
+          }
+          let first = perform()
+          XCTAssertEqual(perform(), .refused)
+          return first
+        }
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(order, Array(0..<6))
+        XCTAssertTrue(try login.marker.snapshot().isEmpty)
+      } catch Refusal.unavailable {
+        XCTAssertNotEqual(fault, "none")
+      }
+    }
+  }
+
+  func testPreparedRefusalReleasesOnlyAttemptedDowns() throws {
+    let binding = try route()
+    for refused in 0..<6 {
+      let press = try DirectedKeyPress(binding, make: { $0 })
+      var attempts = [KeyEventStep]()
+      let result = press.run(check: { binding }, pause: {}, canRelease: { _, _ in true },
+        send: { _, step in
+          attempts.append(step)
+          return attempts.count == refused + 1 ? .notSent : .sent
+        })
+      XCTAssertEqual(result, refused == 0 ? .refused : refused < 3 ? .interrupted : .isolated)
+      let owned = attempts.prefix(min(refused, 3)).map(\.code)
+      XCTAssertEqual(attempts.filter { !$0.down }.map(\.code), owned.reversed())
+      XCTAssertEqual(press.run(check: { binding }, pause: {}, canRelease: { _, _ in true },
+        send: { _, _ in XCTFail("replay"); return .sent }), .refused)
+    }
+  }
+
   func testDirectedPressPreparesEveryReleaseAndRestoresOnlyItsOwnFlags() throws {
     typealias Step = DirectedKeyPress<KeyEventStep>
     let left = CGKeyCode(kVK_LeftArrow)
@@ -413,7 +504,7 @@ extension KeyChordTests {
     // A flags pair must not be runnable as an unguarded sequence.
     var bypass = [KeyEventStep]()
     XCTAssertEqual(single.run(check: { flags }, pause: {}, canRelease: { _, _ in true },
-      send: { _, event in bypass.append(event); return true }), .refused)
+      send: { _, event in bypass.append(event); return .sent }), .refused)
     XCTAssertTrue(bypass.isEmpty)
     XCTAssertThrowsError(try Step(sequence) { step in
       if step.code == left && !step.down { throw Refusal.unavailable }
@@ -433,9 +524,11 @@ extension KeyChordTests {
         XCTAssertTrue(prepared.contains(event))
         XCTAssertEqual(prepared.count, codes.count)
         sent.append(event)
-        return true
+        return .sent
       })
       XCTAssertEqual(result, .completed)
+      // The one-shot transport returns a positional handle for every step.
+      XCTAssertEqual(prepared, sent)
       XCTAssertEqual(sent.map(\.code), codes)
       XCTAssertEqual(sent.map(\.flags), flags)
       XCTAssertEqual(sent.map(\.down), codes.indices.map { $0 < codes.count / 2 })
@@ -443,7 +536,7 @@ extension KeyChordTests {
         codes[i] == left ? (i < codes.count / 2 ? .keyDown : .keyUp) : .flagsChanged
       })
       XCTAssertEqual(press.run(check: { binding }, pause: {},
-        canRelease: { _, _ in true }, send: { _, _ in XCTFail(); return true }), .refused)
+        canRelease: { _, _ in true }, send: { _, _ in XCTFail(); return .sent }), .refused)
     }
   }
 
@@ -460,7 +553,7 @@ extension KeyChordTests {
       }, pause: {}, canRelease: { _, _ in true }, send: { route, step in
         XCTAssertEqual(route.target, original.target)
         sent.append(step)
-        return true
+        return .sent
       })
       XCTAssertEqual(result, cut == 0 ? .refused : .interrupted)
       let own = Array(keys.prefix(cut))
@@ -475,7 +568,7 @@ extension KeyChordTests {
         canRelease: { _, _ in true }, send: { route, step in
           XCTAssertEqual(route, original)
           sent.append(step)
-          return true
+          return .sent
         })
       XCTAssertEqual(result, .interrupted)
       XCTAssertEqual(sent.map(\.code), [alt, alt])
@@ -485,7 +578,7 @@ extension KeyChordTests {
       var sent = [KeyEventStep]()
       let result = press.run(check: { original }, pause: {}, canRelease: { _, _ in true }, send: { _, event in
         sent.append(event)
-        return event.code != shift || event.down == lostUp
+        return event.code != shift || event.down == lostUp ? .sent : .unconfirmed
       })
       XCTAssertEqual(result, lostUp ? .isolated : .interrupted)
       XCTAssertEqual(sent.map(\.code), lostUp ? [alt, shift, left, left, shift, alt] : [alt, shift, shift, alt])
@@ -525,7 +618,7 @@ extension KeyChordTests {
             sent.append(event)
             if reason == "guardianStop" && sent.count == 2 { fence.keys.cancel(owner.action) }
             if reason == "revoke" && sent.count == 2 { _ = try? fence.stop("lease", epoch: 2) }
-            return true
+            return .sent
           }, verifyEffect: { reason == "verified" })
       }
       if ["borrowed", "missingWindow", "guardianBeforeDown"].contains(reason) {
@@ -553,7 +646,7 @@ extension KeyChordTests {
 extension KeyChordTests {
   func testDirectedFlagsReleaseImmediatelyEvenWhenTheKeyMovesFocus() throws {
     for reason in ["tab", "stop", "before", "permission", "transport", "receiver", "form",
-      "downLost", "upLost", "unsafe", "ignored"] {
+      "downLost", "upLost", "unsafe", "ignored", "notSent"] {
       let url = FileManager.default.temporaryDirectory.appendingPathComponent("stage4-A034-" + ref())
       let login = try LoginLock(path: url.path)
       defer { try? FileManager.default.removeItem(at: url) }
@@ -586,13 +679,17 @@ extension KeyChordTests {
             XCTAssertEqual(event.code, CGKeyCode(kVK_Tab))
             XCTAssertEqual(event.type, event.down ? .keyDown : .keyUp)
             XCTAssertNil(try? login.marker.snapshot())
+            if reason == "notSent" {
+              XCTAssertTrue(event.down)
+              return .notSent
+            }
             sent.append(event.down)
             if event.down && reason == "stop" { fence.keys.cancel(owner.action) }
-            return reason != (event.down ? "downLost" : "upLost")
+            return reason == (event.down ? "downLost" : "upLost") ? .unconfirmed : .sent
           }, verifyEffect: { reason != "ignored" })
       }
       switch reason {
-      case "before", "permission", "transport", "receiver", "form":
+      case "before", "permission", "transport", "receiver", "form", "notSent":
         XCTAssertEqual(result, .refused, reason)
         XCTAssertTrue(sent.isEmpty, reason)
       case "unsafe", "upLost":
