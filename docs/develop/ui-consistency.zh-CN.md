@@ -208,6 +208,7 @@ SettingsPage 的 `headingId` / `bodyClassName` 保留原有标题 ID 与正文�
 `ListRow` 的 `variant="file"` 用于紧凑文件卡片，复用现有交付物皮肤钩子与主题 token。预览内容放在行外，保持文件操作相互独立。
 `Button` 新增 `appearance="primary|secondary|ghost|danger|link"`；
 `dangerFilled` 只用于破坏性确认。用 `disabledReason` 解释不可用动作。
+设置页的填充按钮随内容伸缩，最小宽度为 40px，内部间距为 8px。小按钮高 26px，圆角 8px，内边距为上下 4px、左右 12px。大按钮高 36px，圆角 12px，内边距为上下 8px、左右 16px。
 纯图标动作必带 label 和共享 tooltip。动作菜单用 `role="menu"`，值选择器用 `role="listbox"`。
 原生 `positionSubmenu` 优先放在父面板右/左侧；两侧空间不足时回退到上/下方。
 安装或创建、添加外部工具和新建技能等纯文字操作菜单复用 `TextSelect` 的浮层和行尺寸。

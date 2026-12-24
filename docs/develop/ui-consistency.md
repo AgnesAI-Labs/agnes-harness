@@ -205,6 +205,7 @@ Review each inventory surface in en and zh-CN, light and dark, at desktop and 39
 `Button` additionally accepts `appearance="primary|secondary|ghost|danger|link"`;
 `dangerFilled` is reserved for destructive confirmations. Use `disabledReason` to
 explain unavailable actions. Icon actions require a label and shared tooltip.
+Filled settings buttons size to their content with a 40px minimum width and an 8px gap. Compact buttons are 26px high with an 8px radius and 4px × 12px padding. Regular buttons are 36px high with a 12px radius and 8px × 16px padding.
 Menus contain actions (`role="menu"`); value pickers use `role="listbox"`. Native `positionSubmenu`
 prefers the right/left side and falls back above/below the parent when neither side fits.
 Plain-text command menus such as Install or create, Add external tools, and New skill use the same surface and row sizing as `TextSelect`.
